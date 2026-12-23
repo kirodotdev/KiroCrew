@@ -72,7 +72,7 @@ from kiro_crew.acp.install_removed import (
     is_own_install_removed,
     restart_available,
 )
-from kiro_crew.acp.launch import LaunchRequest, launch, refuse_moved_workspace
+from kiro_crew.acp.launch import AcpNodeMissing, LaunchRequest, launch, refuse_moved_workspace
 from kiro_crew.acp.launch_child_stop import admitted_until_resume
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
@@ -1493,6 +1493,12 @@ async def ensure_ready(self: AcpClient) -> None:
                 # user-worded reason instead of paying a second preflight / probe / digest
                 # / git scan. Before the generic handler, which would retry it once.
                 _startup_outcome = "project_config_held"
+                await self._cleanup_failed_live_spawn()
+                self._reset_state()
+                raise
+            except AcpNodeMissing:
+                # No node.exe for an npm harness's script: a respawn finds the same answer.
+                # Before the generic handler, which would retry it once.
                 await self._cleanup_failed_live_spawn()
                 self._reset_state()
                 raise

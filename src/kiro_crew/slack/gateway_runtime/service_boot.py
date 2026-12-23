@@ -824,6 +824,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         schedule_memory_preparation=self._schedule_memory_preparation,
         approval_mode=self._approval_mode,
         headless=self._headless,
+        gateway_approval_mode=self._approval_mode or self._cfg.agent.approval_mode,
     )
     # When --port auto was requested, read the OS-assigned ephemeral port
     # back from the runner so subsequent URL building and the READY line
@@ -853,7 +854,8 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
 
         restart_admission.wire(self.dashboard_state, self)
     if self.dashboard_state and not self._test_mode:
-        # Told when Crew bots cannot follow the Settings harness and run on KAS.
+        # Told when Crew bots cannot follow the Settings harness; the notice says
+        # where they run instead.
         from kiro_crew import crewmate_harness_notice
 
         crewmate_harness_notice.schedule(self.dashboard_state)
@@ -917,6 +919,7 @@ async def _init_api_server(self: GatewayOrchestrator) -> None:
         kiro_prerequisite_service=self._boot_kiro_service,
         conversation_log=self.conv_log,
         schedule_memory_preparation=self._schedule_memory_preparation,
+        gateway_approval_mode=self._approval_mode or self._cfg.agent.approval_mode,
     )
     if dashboard_port == 0 and self._dashboard_runner is not None:
         addresses = self._dashboard_runner.addresses
@@ -1330,6 +1333,12 @@ async def run(self: GatewayOrchestrator) -> None:
             _warn_task = asyncio.create_task(asyncio.to_thread(_warn))
             self._background_tasks.add(_warn_task)
             _warn_task.add_done_callback(self._background_tasks.discard)
+
+        # An existing Windows workspace root outside the profile becomes owner-only, in a
+        # daemon thread a stopping gateway does not wait for (its next start finishes it).
+        from kiro_crew.workspace_root_lock import start_workspace_root_lock
+
+        start_workspace_root_lock()
 
         # Same contract: name files another account owns, with the repair line.
         from kiro_crew.data_home_owner import warn_if_data_home_not_owned

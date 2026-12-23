@@ -40,6 +40,12 @@ export interface SourceLocation {
   source_id: string
   section_title?: string
   chunk_range?: string
+  /** The source's display name. */
+  source_name?: string | null
+  /** The cited file within a folder or vault source. */
+  file_path?: string
+  /** The cited artifact's display name, shown as is: it may hold a slash. */
+  artifact_name?: string
 }
 
 /**
@@ -101,6 +107,10 @@ export interface Source {
   /** True while a folder scan of this source runs. sync_status reads 'synced'
    *  once the scan's first file lands, so this is what says the counts still move. */
   scanning?: boolean
+  /** Who reads it: null or absent is Global (every bot); else the one bot's member id. */
+  audience?: string | null
+  /** The name of the bot in `audience`, or null when it is Global or that bot is gone. */
+  audience_bot?: string | null
 }
 
 export interface SourceFileInfo {
@@ -132,6 +142,8 @@ export interface NamespaceInfo {
 export interface IngestionJob {
   name: string
   status: 'uploading' | 'done' | 'error'
+  /** Audience to restore for a retry; undefined means Global. */
+  bot?: string
   /** The failure message, when the upload failed with one. */
   error?: string
 }

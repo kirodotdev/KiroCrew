@@ -488,7 +488,7 @@ def conflict_body(resolution: Resolution) -> dict[str, Any]:
 
 # -- Approval handler seams ------------------------------------------------
 #
-# ``dashboard.chat_api.slot_approval`` calls these after every existing gate has
+# ``dashboard.chat_api.slot_approve`` calls these after every existing gate has
 # admitted the caller. Replies are ``(status, body)`` so the handler keeps its
 # own ``web.json_response`` calls.
 

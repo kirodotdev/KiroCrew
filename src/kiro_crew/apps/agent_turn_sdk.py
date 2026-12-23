@@ -783,7 +783,7 @@ class AgentTurnSDK:
         except BaseException:
             sessions.release(key)
             raise
-        reply = await self._drive(
+        reply, _billed = await self._drive(
             provider,
             sessions,
             key,
@@ -851,7 +851,10 @@ class AgentTurnSDK:
             await self._end(sessions, key)
             raise
         try:
-            reply = await self._drive(
+            # The session is this turn's alone (ended before it opened), so its billing
+            # is this turn's: the total its usage row read, before the session ends. A
+            # second read would find that total consumed and get the last attempt only.
+            return await self._drive(
                 provider,
                 sessions,
                 key,
@@ -863,11 +866,6 @@ class AgentTurnSDK:
                 gate_agent=bot,
                 release=False,
             )
-            from kiro_crew.llm_helpers import provider_last_turn_usage
-
-            # The session is this turn's alone (ended before it opened), so its billing
-            # is this turn's; read it before the session ends.
-            return reply, provider_last_turn_usage(provider)
         finally:
             await self._end(sessions, key)
 
@@ -899,8 +897,9 @@ class AgentTurnSDK:
         release: bool = True,
         observer: Callable[[Any], Awaitable[None]] | None = None,
         controls: TaskControls | None = None,
-    ) -> str:
-        """Stream *text* on the held session *key* through the gate, admitted; the reply.
+    ) -> tuple[str, Any]:
+        """Stream *text* on the held session *key* through the gate, admitted; the reply
+        and the ``TurnUsage`` the turn's usage row read (the turn's whole billed total).
 
         *gate_agent* is the name the hook gate judges each call under, with *running*
         (the agent the session runs) judged too when it differs; empty is *running*
@@ -922,8 +921,9 @@ class AgentTurnSDK:
             approver = _approver_for(app, own_agent=own_agent) or _refuse_unsettled
         also_agent = running if gate_agent and gate_agent != running else ""
 
-        async def _run_turn() -> str:
+        async def _run_turn() -> tuple[str, Any]:
             from kiro_crew.channel_spec_hooks import SessionSpecGate
+            from kiro_crew.dashboard.handlers.usage import turn_usage_row
             from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
             from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
             from kiro_crew.session_directive import strip_quoted_markers
@@ -938,28 +938,32 @@ class AgentTurnSDK:
                 if observer is not None:
                     await observer(event)
 
-            reply = await stream_and_collect(
-                provider,
-                text,
-                approval_policy=ToolApprovalPolicy.HOOK_BASED,
-                hooks=hooks,
-                session_key=key,
-                agent=gate_agent or running,
-                # A Bot's turn only; a plain turn's is empty, judged under one name.
-                also_agent=also_agent,
-                app=app,
-                on_tool_approval=approver,
-                on_event=_on_event,
-                # The session agent's own spec PreToolUse hooks, asked first.
-                spec_hooks=SessionSpecGate(provider, key),
-                **(controls.stream_options() if controls is not None else {}),
-            )
+            async with turn_usage_row(
+                key, provider, surface="app", trigger="app", agent=running, app=app
+            ) as billed:
+                reply = await stream_and_collect(
+                    provider,
+                    text,
+                    approval_policy=ToolApprovalPolicy.HOOK_BASED,
+                    hooks=hooks,
+                    session_key=key,
+                    agent=gate_agent or running,
+                    # A Bot's turn only; a plain turn's is empty, judged under one name.
+                    also_agent=also_agent,
+                    app=app,
+                    on_tool_approval=approver,
+                    on_event=_on_event,
+                    # The session agent's own spec PreToolUse hooks, asked first.
+                    spec_hooks=SessionSpecGate(provider, key),
+                    **(controls.stream_options() if controls is not None else {}),
+                )
+                # A directive tool result the reply quotes is protocol, not reply text.
+                reply = "\n\n".join([*refusals, strip_quoted_markers(reply)])
+                billed.delivered = bool(reply)
             if controls is not None:
                 controls.settle()
-            # A directive tool result the reply quotes is protocol, not reply text.
-            reply = "\n\n".join([*refusals, strip_quoted_markers(reply)])
             # The app's code is never the owner alone: a secret the model repeats is masked.
-            return await redacted_for_app_off_loop(reply)
+            return await redacted_for_app_off_loop(reply), billed.usage
 
         from kiro_crew.shared_crew.admission import OperationKind
         from kiro_crew.shared_crew.turn_gate import run_admitted_or_raise
@@ -1063,18 +1067,27 @@ class AgentTurnSDK:
         await self._require_spawn_permit(key, _ONESHOT_AGENT, own_only=False)
 
         async def _call() -> str:
+            from kiro_crew.dashboard.handlers.usage import turn_usage_row
             from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 
             provider, _is_new, _resumed = await sessions.get_or_create(
                 key, agent=_ONESHOT_AGENT, crew_agent="", **open_kwargs
             )
             await self._require_recorded_agent(sessions, key, _ONESHOT_AGENT, own_only=False)
-            reply = await stream_and_collect(
+            async with turn_usage_row(
+                key,
                 provider,
-                prompt,
-                approval_policy=ToolApprovalPolicy.REJECT_ALL,
-                allow_image=False,
-            )
+                surface="bg:app_oneshot",
+                trigger="app",
+                agent=_ONESHOT_AGENT,
+                app=self._app,
+            ):
+                reply = await stream_and_collect(
+                    provider,
+                    prompt,
+                    approval_policy=ToolApprovalPolicy.REJECT_ALL,
+                    allow_image=False,
+                )
             return await redacted_for_app_off_loop(reply)
 
         from kiro_crew.shared_crew.admission import OperationKind

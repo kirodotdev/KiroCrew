@@ -324,6 +324,7 @@ async def post_linked_approval(
     future: asyncio.Future[str] | None = None,
     channel_trust: bool = False,
     thread_trust: bool = False,
+    offer_trust: bool = True,
     requester: str = "",
 ) -> str | None:
     """Mirror a dashboard tool-approval prompt into a linked Slack thread.
@@ -341,7 +342,8 @@ async def post_linked_approval(
     "Trust this channel" button, answered by
     :mod:`kiro_crew.slack.code_channels.approval_picker` with that module's
     owner gates; this function grants nothing for it. With ``thread_trust`` too
-    (a Conductor thread's conductor) the button reads "Trust this thread".
+    (a Conductor thread's conductor) the button reads "Trust this thread". With
+    ``offer_trust`` False (Approve already covers the session) neither is drawn.
 
     Returns the Slack message ts on success, or ``None`` if the post failed.
     The caller (``_on_permission_prompt`` in chat_turn/permission_prompt.py) treats ``None``
@@ -396,6 +398,7 @@ async def post_linked_approval(
         is_dm=trust_grantable,
         channel_trust=channel_trust and not trust_grantable,
         thread_trust=thread_trust,
+        offer_trust=offer_trust,
     )
     try:
         approval_ts = await slack.post_blocks(
@@ -438,6 +441,7 @@ def _build_approval_blocks(
     *,
     channel_trust: bool = False,
     thread_trust: bool = False,
+    offer_trust: bool = True,
     notice: str = "",
 ) -> list[dict]:
     """Build Block Kit blocks for tool approval prompt.
@@ -453,6 +457,8 @@ def _build_approval_blocks(
             stays the one primary button).
         thread_trust: With *channel_trust*, a Conductor thread's conductor: the
             button reads "Trust this thread" and its dialog names the thread.
+        offer_trust: False for a card whose Approve covers its kind for the session
+            (``dashboard/session_approvals.py``): it has no Trust button.
         notice: The host's warning line above the buttons (a held irreversible
             cloud command's high-risk line, ``person_ask.soft_card_line``).
 
@@ -483,7 +489,7 @@ def _build_approval_blocks(
             "value": req_value,
         },
     ]
-    if is_dm:
+    if is_dm and offer_trust:
         buttons.append(
             {
                 "type": "button",
@@ -492,7 +498,7 @@ def _build_approval_blocks(
                 "value": req_value,
             },
         )
-    elif channel_trust:
+    elif channel_trust and offer_trust:
         from kiro_crew.slack.code_channels.approval_picker import (
             TRUST_CALL_ACTION_ID,
             TRUST_CALL_CONFIRM,
@@ -667,6 +673,11 @@ def _resolve_linked_click(
             resources=linked_entry.session_key,
             error="" if trusted else "trust_grant_unavailable",
         )
+    if action_id == _ACTION_APPROVE:
+        # The prompt says what a yes covers for the session; a Trust press is no such yes.
+        from kiro_crew.dashboard.session_approvals import note_session_yes
+
+        note_session_yes(linked_entry.future)
     resolved = False
     slot = (getattr(_dashboard_state, "_slots", None) or {}).get(linked_entry.slot_key)
     if _dashboard_state is not None and slot is not None:

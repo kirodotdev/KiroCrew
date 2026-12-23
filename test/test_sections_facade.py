@@ -23,6 +23,7 @@ _OWNERS = tuple(
     f"kiro_crew.config.sections_{name}"
     for name in (
         "defaults",
+        "agent_capacity",
         "agent_env",
         "agent_fields",
         "agent",
@@ -38,6 +39,7 @@ _OWNERS = tuple(
         "stt",
         "browser",
         "computer_use",
+        "pods",
         "files",
         "decisions",
         "telemetry",

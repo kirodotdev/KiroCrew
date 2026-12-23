@@ -56,6 +56,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_agent_env.py` | The environment an agent process receives: the `agent.env` name policy and its refusals, `agent.child_env_defaults` and `agent.deepseek_env`, and the keyed dashboard writes of `agent.strands_env` and `agent.deepseek_env` (`DASHBOARD_KEYED_ENV_MAPS`: one validator per map over a shared body, one merge). |
 | `config/strands_providers.py` | `agent.strands_providers`, the user's own Strands provider list: type coercion, the entry rules (id, wire, base URL, region, key, extra headers) checked at dashboard save and at spawn, the dashboard's change keyed by entry id and its merge, the plaintext-key and plaintext-header-value check the publish floor runs, and the entry's key-file names. Not on the `sections` facade; consumers import it directly. |
 | `config/sections_agent_fields.py` | Field coercion for `agent` and the crew records: model pins, role maps, effort, the context-token map, approval modes, the avatar record and bot-name filter, the jail, ACP-backend, YOLO-duration and completion-keep readers, and the KAS bundle url. |
+| `config/sections_agent_capacity.py` | `CAPACITY_META`: the labels and help texts of the `AgentConfig` fields for runtime sharing, sub-agent limits, memory thresholds, admission, start limits and dependency waits. The fields and their defaults stay in `config/sections_agent.py`. |
 | `config/sections_agent.py` | `AgentConfig`, and the readers that resolve against its declared defaults. |
 | `config/sections_session.py` | `session`, the crew record `KiroCrewAgentConfig`, `workspaces`, `session_environments` (its DTOs; validation lives in `config/session_environments.py`) and a session's `ResolvedBindings`. |
 | `config/sections_limits.py` | The bounds constants the loader's clamps and the dashboard's write gate share, and `resource_limits`. |
@@ -63,6 +64,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_slack.py`, `config/sections_telegram.py`, `config/sections_channels.py` | The messaging channels: Slack with its per-channel records and the activation modes; Telegram; and the others with the coercers they share. |
 | `config/sections_stt.py`, `config/sections_decisions.py`, `config/sections_telemetry.py` | Speech-to-text and its degradation rules; `decisions`; `telemetry` and `wakatime`. |
 | `config/sections_computer_use.py` | `computer_use`: `ComputerUseConfig`, the accessibility-walk and screenshot limits and the cursor overlay switch. The enable is not a field here (see [Computer use: no `enabled` field here](#computer-use-no-enabled-field-here)). |
+| `config/sections_pods.py` | `pods`: `PodsConfig`, `pods.sign_in` (`host` or `api_key`), how the pods `kirocrew pod up` starts sign in (see [Pod sign-in](#pod-sign-in-podssign_in)). |
 | `config/sections_files.py` | `files`: the file viewer's on-disk budgets (`files.diff_cache_max_bytes`, read by `dashboard/file_diff/cache.py` at each store; see [file-diff.md](file-diff.md)). |
 | `config/memory_sections.py` | `memory`, `knowledge`, `skills`, `session_summary` and the named `memory_stores` records. |
 | `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `aws` and the external app `registries`. It imports `ComputerUseConfig` from `sections_computer_use.py`, so `integration_sections.ComputerUseConfig` stays the same class. |
@@ -271,7 +273,7 @@ inside that window does not keep serving the attempted values. The Settings list
 off the event loop. Why, and the threat it closes:
 [security](../modules/security.md).
 
-**The harness-choice record.** `agent.acp_backend` and `agent.member_acp_backend` absent or `""` mean no harness choice. `agent.acp_backend` then resolves to its default; `agent.member_acp_backend` follows the resolved `agent.acp_backend` instead (`crewmate_inherited_backend`, `agent_sdk/backends_members.py`): Kiro CLI reads as KAS, and a harness outside `ACP_BACKENDS_MEMBER_CAPABILITIES` ∩ `ACP_BACKENDS_MEMBER_DISPATCH` ∩ `ACP_BACKENDS_MATE_WORKER_KIT` (the Crew bot's workers run on the same backend, `mate_worker.worker_kit_backend_refusal`) gives KAS with a once-per-harness warning (`_note_member_fallback`, [harness-parity](harness-parity.md) H3) and a bell note (`crewmate_harness_notice`). A stored `agent.member_acp_backend` is the legacy setting and still wins over `agent.acp_backend`; `member_acp_backend_declared()` tells the two apart for the Settings readout (`crewmate_harness.inherited_harness_source`). A stored `"kiro"` (the removed Kiro CLI harness, [harness-parity](harness-parity.md) H1) reads as KAS in both fields (`backend_from_stored`, logged once per process), so the field and the dashboard response read `"kas"` while `config.json` keeps `"kiro"`; `acp_backend_stored_as_kiro()` (`config/loader_document.py`, overlay first) is the one reader of the stored choice, for the once-only bell note and the Agent Harness panel's save-KAS offer. The loader maps the stored vocabulary to runtime ids on the way in (`_read_backend_choice`), and `to_dict()` maps back (`_stored_agent_dict`), so `config get`, the dashboard response and every full-document writer see `"kiro"` for a Kiro CLI harness that runs as itself, never the runtime `""`. `to_dict()` carries the RESOLVED value; `save()` writes both keys back as `config.json` stores them (`_restore_stored_harness_fields`, read from disk like `unsandboxed_exec_declared`), so it never invents a choice and never replaces a policy-denied pick with the floor. An in-memory change to either key is therefore not persisted by `save()`; the delta writers (`config set`, the dashboard PATCH) are the write path. `acp_backend_declared()` reports a stored choice, overlay first.
+**The harness-choice record.** `agent.acp_backend` and `agent.member_acp_backend` absent or `""` mean no harness choice. `agent.acp_backend` then resolves to its default; `agent.member_acp_backend` follows the resolved `agent.acp_backend` instead (`crewmate_inherited_backend`, `agent_sdk/backends_members.py`): Kiro CLI reads as KAS, and a harness outside `ACP_BACKENDS_MEMBER_CAPABILITIES` ∩ `ACP_BACKENDS_MEMBER_DISPATCH` ∩ `ACP_BACKENDS_MATE_WORKER_KIT` (the Crew bot's workers run on the same backend, `mate_worker.worker_kit_backend_refusal`) gives KAS with a warning (`_note_member_fallback`, [harness-parity](harness-parity.md) H3) and a bell note (`crewmate_harness_notice`). Where a policy denies KAS, Crew bots land instead where a Bot pin to such a harness does (`crewmate_harness.bot_fallback_backend`), not wherever the gate's first selectable harness happens to be, and the warning, logged once per harness and landing, names it; when no selectable harness carries a Bot, the gate's own fallback stays and nothing is logged. A stored `agent.member_acp_backend` is the legacy setting and still wins over `agent.acp_backend`; `member_acp_backend_declared()` tells the two apart for the Settings readout (`crewmate_harness.inherited_harness_source`). A stored `"kiro"` (the removed Kiro CLI harness, [harness-parity](harness-parity.md) H1) reads as KAS in both fields (`backend_from_stored`, logged once per process), so the field and the dashboard response read `"kas"` while `config.json` keeps `"kiro"`; `acp_backend_stored_as_kiro()` (`config/loader_document.py`, overlay first) is the one reader of the stored choice, for the once-only bell note and the Agent Harness panel's save-KAS offer. The loader maps the stored vocabulary to runtime ids on the way in (`_read_backend_choice`), and `to_dict()` maps back (`_stored_agent_dict`), so `config get`, the dashboard response and every full-document writer see `"kiro"` for a Kiro CLI harness that runs as itself, never the runtime `""`. `to_dict()` carries the RESOLVED value; `save()` writes both keys back as `config.json` stores them (`_restore_stored_harness_fields`, read from disk like `unsandboxed_exec_declared`), so it never invents a choice and never replaces a policy-denied pick with the floor. An in-memory change to either key is therefore not persisted by `save()`; the delta writers (`config set`, the dashboard PATCH) are the write path. `acp_backend_declared()` reports a stored choice, overlay first.
 
 **The extraction harness.** `knowledge.extraction_backend` (`KnowledgeConfig`, default `""`) is the Knowledge Library extraction pool's own harness choice, stored in `agent.acp_backend`'s vocabulary and loaded as written (stripped); only that pool reads it, from the raw document ([knowledge](knowledge.md) §3). Its PATCH allowlist is `agent.acp_backend`'s, and `GET /api/config/schema` supplies `""` plus the harnesses the pool can run a pick on now (`extraction_backend.choices`; in the gateway that includes `kas` wherever chats run, through the pool's own KAS process). It applies at the pool's next idle boundary, with no restart.
 
@@ -347,11 +349,10 @@ start, never cached on the worker; a save that changes it reloads the Bot's
 workers so each reads it again soon (an idle one at once, a busy one at its turn
 end). On, each worker the Bot's own thread opens may conduct: it gets the
 thread's session-control mount, the conductor's ledger grants and rules, and its
-own `session_create` opens the Bot's worker. While it
-is on, the Bot's `agents.<name>.max_workers` always applies: 0 (no limit) reads
-as `BOT_MAX_WORKERS_CONDUCTING` (4, `config/sections_session.py`), read at each
-create, revive and fork; a limit the owner set is used as is, and with the
-switch off 0 still sets no limit. Owned by
+own `session_create` opens the Bot's worker. The switch sets no limit of its
+own: the Bot's `agents.<name>.max_workers` applies as it does with the switch
+off, so 0 sets no limit and a limit the owner set is used as is
+([decision](../../decisions/2026-12-22-conducting-bot-no-fixed-worker-cap.md)). Owned by
 [crew-mode](crew-mode.md#conductor-and-worker) ("A Bot's worker conducts only
 when its owner says so") and
 [rfc-bot-workers-conduct](../../request-for-change/rfc-bot-workers-conduct.md).
@@ -700,9 +701,47 @@ be built, this user) in the create call, so no list is written by path afterward
 session folders and the outbox made in it inherit that list. On an earlier 3.12 it is
 a plain mkdir, and the root inherits its parent's grants. A FAT or exFAT drive keeps
 no access list, so a root there is open as before. `kirocrew setup` creates
-the folder it saves the same way. A root that already exists keeps its access list,
-and the folders created in it inherit that list. The folders above the root, a root
-under the profile and every POSIX root are created as before.
+the folder it saves the same way. The folders above the root, a root under the profile
+and every POSIX root are created as before.
+
+A root that already exists outside the profile on Windows gets the same list from the
+gateway (`workspace_root_lock.start_workspace_root_lock`): once per gateway process, past
+`KIROCREW_READY`, in a daemon thread nothing waits for. The root is the one the lookup
+resolves (a link configured as the root is followed there). A `\\?\X:\` root is opened as
+given, so a long path still opens, and is judged, recorded and logged as `X:\`. The profile
+is told apart by folder identity, not by name: a folder whose name differs from it only in
+case is not under it. The root is then opened once without
+following a link (a link put in its place after that is left alone), and the owner and list
+it reads and the list it writes all go through that handle
+(`windows_acl.lock_directory_owner_only`). The open's final path must be the resolved root,
+so a root reached through a link put above it after the lookup is left as it is, with a
+warning. The first time, Windows rewrites the inherited
+entries of every object already in the root that takes its parent's list and whose list this
+account may change (about 0.24 ms each); an object it has not
+reached yet keeps the access it had. A finished pass is recorded in the data home
+(`run/workspace-root-lock/`, one record per root, keyed by its path as given with its case
+kept, naming that path and the folder's volume serial and file index); the record is removed
+before every write, so a pass a stop, a crash or a refused write cut runs again in full at
+the next start, and a recorded root whose list
+is unchanged costs one read. Left as they are, with one warning: a root another account owns
+(an Administrators-owned root on a local volume counts as this user's), a root whose own list
+grants another account explicitly, a root whose list denies an account some access or holds
+an entry of a kind the check cannot read (a conditional grant; the new list would drop
+either), a root this account may not change the list of (an
+Administrators-owned root that gives it no Full control, under a gateway that is not
+elevated), a recorded root whose list was
+changed after its pass (`icacls <root> /reset /t` or a new grant stays), a root on a network
+volume, a root with no access list (a FAT or exFAT drive), a drive root or Windows system
+folder, a root that is not a plain directory when it is opened (a link put in its place after
+the lookup, or a reparse point that is not a link, such as a cloud-files folder), and every
+root when this account's SID cannot be read. Without its record (another data home, a lost record,
+or a record that could not be written, which logs a warning) a reset root is locked again; a
+grant on the root itself is kept either way. A folder deleted and made
+again at a recorded path is a new folder, and is locked. A root whose list was set by hand
+and grants no other account and denies no account is left as it is, silently. A file or
+folder another account made in the root before the first pass stays theirs. A standalone
+`kirocrew chat` or `kirocrew run` with no gateway does not lock a root, and a root saved
+while the gateway runs is locked at its next start.
 
 ## Project Directory Resolution
 
@@ -1595,8 +1634,15 @@ rule (`_editable_config_spec`: the curated one, else the schema-derived one), an
 (`cli_config_settings_checks.settings_value_error`, exit 1, nothing written; an
 object value is checked leaf by leaf; a rule with a clamp function is unchanged),
 because the loader answers such a value by clamping or replacing it, or by falling
-back to UTC.
+back to UTC. `memory.history_max_days` and `memory.history_idle_hours` have no PATCH
+rule (the Memory page writes them through its own route), so the same check holds them
+to the lowest value the loader keeps: 0 days and `HISTORY_IDLE_HOURS_MIN` (0.5) hours.
+A number above the page's ceiling stays writable, because the loader keeps it.
 The other `_TEXT_CHECKS` keys and `--file` documents are not checked here.
+The time zone check is `cron_service.schedule.timezone_setting_error`, which the
+`_TEXT_CHECKS` entry asks too: it lives in the scheduler's module, so
+`config set timezone` does not import `kiro_crew.dashboard.handlers`
+(`test/test_cli_config_set_timezone_import.py` holds that in a fresh interpreter).
 
 A list-typed key (`agent.apps_trusted`, `slack.allowed_users`, ...) takes a JSON array with
 no control character in its items (`kirocrew config set agent.apps_trusted '["a","b"]'`);
@@ -1615,11 +1661,22 @@ and exits 0, then prints a stderr warning per overlay key that decides a written
 non-object value at an ancestor, which the deep merge puts in place of the whole
 subtree. An empty object written where the overlay holds an object is not named: the
 merge keeps the overlay's keys over it, and the write still clears every other key
-there (`_written_leaves_overlay_decides`). Paths are segment tuples, so a mapping key with a literal dot (a model id)
+there (`_written_leaves_overlay_decides`). An unmodelled key outside
+`resolution.OVERLAY_READ_UNMODELLED_KEYS` is not named either when it sits at the top level
+or directly inside a modelled section or a named record: no reader takes the overlay's value
+for it, and where it has a reader, that reader takes `config.json` alone
+(`resolution.overlay_keys_not_in_effect`). That rule runs the loader's capture on the model's
+shape, each record the overlay names standing in by its map's record type, so it needs no
+loaded config. The legacy `wechat` section (`resolution._LEGACY_SECTION_ALIASES`) is still
+named when neither file holds `wecom`: the loader then reads it from the merged document. A key deeper inside a modelled
+field's own object is not judged by that rule, and neither is whether the loader builds a
+record: a modelled field of one it skips (an empty `apps` or `templates` name, an unsafe
+`agents` row) is still named. The warning's keys and that
+judgement come from one read of the overlay. Paths are segment tuples, so a mapping key with a literal dot (a model id)
 stays one segment, and the warning names its parent, the deepest dotted key that can
 address it. The overlay is read as the loader reads it (`read_endorsed_config_text`),
 shared with the `config defaults --adopt` report through `_read_overlay`. The
-overlay's value is what loads, and the warning points at `config get` and
+warning points at `config get` and
 `config set --local`. The overlay's value is not printed. For a shadowed `agent.bot_name` the "will load as" sanitizer warning is
 left out, since the typed name does not load at all.
 
@@ -2091,6 +2148,27 @@ resolves `0` (auto) values against a caller-supplied automatic Crew width and ca
 per-person limits at the Crew's. Every switch that changes behaviour is off by
 default. Defaults and meanings: [shared-crew.md](shared-crew.md) section 4, Defaults
 and API.
+
+## Pod sign-in (`pods.sign_in`)
+
+`config/sections_pods.py` owns the section. `pods.sign_in` is `host` (the default),
+`api_key` or `host_login`; any other value reads as `host`. No running gateway reads it: a pod's boot
+reads it from the host's `config.json` through `build_config(read_config_document())`
+under `run_with_data_home`, without the loader's write-back, so it carries no
+`restart=True` mark. The Kiro API key it refers to is not a config value: it is
+`POD_KIRO_API_KEY` in the data home's `.env`, the one member of
+`loader_credentials.UNEXPORTED_CREDENTIAL_KEYS`, which `load_credentials` and
+`apply_env_credential_changes` never write into `os.environ` (they remove it). `POST /api/pods/sign-in` writes the field
+under the shared config lock, config first and `.env` second, and refuses with `locked`
+or `local_override` when this build or `config.local.json` holds a `pods` key the
+request writes, or with 409 `file_pending_review` while
+`config.json` has an edit waiting for review. It writes only a value that changes: one already in effect is neither
+written nor checked against an override. The writes run under `asyncio.shield`, so a
+cancelled request still finishes them (or rolls config back) and writes its audit row.
+A key a container launch set is neither replaced nor removed there
+(`launch_key`). Settings ->
+Advanced shows it read-only (`WHY_SIGN_IN`). What each mode does at boot:
+[`pod/README.md`](../../../src/kiro_crew/pod/README.md), "Sign in with a Kiro API key".
 
 ## Connected computers (`dashboard.feature_previews.connected_computers`)
 
@@ -4504,7 +4582,7 @@ class DashboardConfig:
     url: str = ""                  # public URL for the dashboard (used in Slack links); restart=True
     # ... restore_sessions / bot_name / avatar / widget_density / auto_open_browser / etc.
     default_memory_mode: str = "persistent"  # persistent | incognito | temporary; default for user-created dashboard chats only
-    default_approval_mode: str = "off"  # off | normal_all_chats | trust_reads | approve_for_me | trust (ALL_CHATS_VALUES; a Normal press stores `normal_all_chats`, `all_chats_stored`, and the dashboard reads it back as `normal`, `all_chats_choice`); the chat picker's All chats mode: the approval mode the machine owner's plain New chat opens on, and the mode `POST /api/chat/all-chats-mode` applies to every open plain chat the owner drives, own picks included (`dashboard/mode_scope.py`; `approve_for_me` reaches only a chat that can hold it and is Normal elsewhere); `off` (the lit pill pressed again) lights no pill, opens new chats on Normal (`chat_default_mode.configured_mode`) and changes no open chat (decision 2026-12-20-the-all-chats-pill-reaches-every-chat-and-turns-off.md) (set with the picker's **All chats** pill; a mode `approval_modes` denies is left out of the choices with the policy reason, and the row is disabled when only Normal is left; the browser announces a `default_mode_refused` reply once per page load, `website/src/lib/defaultModeNotice.ts`). A Reads, Approve for me or Trust written before `off` existed keeps loading as that mode, on; a bare `"normal"` (the old default every full save wrote, `asdict` in `to_dict`) builds "off", so Normal's pill is not lit for a mode nobody pressed; the load check reads it as `off` before its enum check (`validation.validate_config_data`, step 3g), so such a config loads with no enum-violation warning and the file is not rewritten. Any other value, a wrong type or an absent key builds "off". `PUT /api/dashboard/config` takes `off` or a mode name (`ALL_CHATS_CHOICES`) and stores it through `all_chats_stored`, after it cancels a pending old-YOLO move under the All chats lock (`yolo_migration.cancel`; a drop the disk refused answers 503 `mode_not_saved` and writes nothing); the All chats press refuses 409 `all_chats_overlay_owned` while `config.local.json` sets this key; `GET` reports the mode name. Read/written via GET/PUT /api/dashboard/config (rejects values outside `ALL_CHATS_VALUES`, `invalid_default_approval_mode`; only the machine owner may write it, `is_host_owner_dashboard_request`, so a Shared Crew teammate's write, and a relayed pane's, is refused 403 `default_approval_mode_owner_only`). `POST /api/chat/slots` seeds it once, before the new slot's first frame, through `slot_approval_seed.seed_slot_approval` under the SEL caller `chat_default_mode` (`dashboard/chat_default_mode.py`): clamped to the `approval_modes` policy (a refused Reads or Trust answers `default_mode_refused: "policy"` and the chat stays on Normal), never ending a YOLO grant. A Trust start writes `_trust_owner_set` (`seed_slot_approval(owner_set=True)`): the owner chose it, so it answers override cards as the owner's own Trust press does; no other seeder passes it, and a create relayed through an instance pane (`instance_pane_marker.relayed_by_pane`) never starts on Trust, since a relayed pane gives no standing grant (docs/decisions/2026-12-12-the-owner-may-start-every-new-chat-in-trust.md). Only a create that asks for it (`start_mode_default: true`, which the browser sends from the person's own New chat entry points: those that pass `crewModeDefault`, plus New Incognito / Temporary, the first message on an empty chat page, a template's Chat button, a milestone's chat, and split view's and a scene's New session, through `createSlot`'s `startModeDefault` or `api.createChatSlot`'s last argument; `website/src/store/chat/newChatStartModeCallsites.test.ts` pins every create site to one kind or the other), unnamed, by the machine owner's own browser session and not a crewmate's chat (`crewmate_approval.crewmate_name_for`), an app's, a cron's, an ephemeral helper's, a work item's or an app page's gets it; a Shared Crew teammate, session_create / session_fork, channels and subagents keep how they start (rfc-default-approval-mode section 3.2). `trust` is the rfc's phase 4, accepted on 2026-12-12
+    default_approval_mode: str = "off"  # off | normal_all_chats | trust_reads | approve_for_me | trust (ALL_CHATS_VALUES; a Normal press stores `normal_all_chats`, `all_chats_stored`, and the dashboard reads it back as `normal`, `all_chats_choice`); the new-chat default, set in Settings › Chat › Sessions › Default Approval Mode (`DefaultApprovalModeSetting.tsx`; decision 2026-12-22-the-chat-approval-menu-sets-this-chat-and-the-new-chat-default-lives-in-settings.md): the approval mode the machine owner's plain New chat opens on, and the mode `POST /api/chat/all-chats-mode` applies to every open plain chat the owner drives, own picks included (`dashboard/mode_scope.py`; `approve_for_me` reaches only a chat that can hold it and is Normal elsewhere); `off` (Normal chosen in that row) opens new chats on Normal (`chat_default_mode.configured_mode`) and changes no open chat (decision 2026-12-20-the-all-chats-pill-reaches-every-chat-and-turns-off.md) (the row's **Apply to open chats** switch, turned on, sends it through that route; a mode `approval_modes` denies is left out of the choices with the policy reason, and the row is disabled when only Normal is left; the browser announces a `default_mode_refused` reply once per page load, `website/src/lib/defaultModeNotice.ts`). A Reads, Approve for me or Trust written before `off` existed keeps loading as that mode, on; a bare `"normal"` (the old default every full save wrote, `asdict` in `to_dict`) builds "off", so Normal's pill is not lit for a mode nobody pressed; the load check reads it as `off` before its enum check (`validation.validate_config_data`, step 3g), so such a config loads with no enum-violation warning and the file is not rewritten. Any other value, a wrong type or an absent key builds "off". `PUT /api/dashboard/config` takes `off` or a mode name (`ALL_CHATS_CHOICES`) and stores it through `all_chats_stored`, after it cancels a pending old-YOLO move under the All chats lock (`yolo_migration.cancel`; a drop the disk refused answers 503 `mode_not_saved` and writes nothing); the All chats press refuses 409 `all_chats_overlay_owned` while `config.local.json` sets this key; `GET` reports the mode name. Read/written via GET/PUT /api/dashboard/config (rejects values outside `ALL_CHATS_VALUES`, `invalid_default_approval_mode`; only the machine owner may write it, `is_host_owner_dashboard_request`, so a Shared Crew teammate's write, and a relayed pane's, is refused 403 `default_approval_mode_owner_only`). `POST /api/chat/slots` seeds it once, before the new slot's first frame, through `slot_approval_seed.seed_slot_approval` under the SEL caller `chat_default_mode` (`dashboard/chat_default_mode.py`): clamped to the `approval_modes` policy (a refused Reads or Trust answers `default_mode_refused: "policy"` and the chat stays on Normal), never ending a YOLO grant. A Trust start writes `_trust_owner_set` (`seed_slot_approval(owner_set=True)`): the owner chose it, so it is kept as the owner's own Trust press is; no other seeder passes it, and a create relayed through an instance pane (`instance_pane_marker.relayed_by_pane`) never starts on Trust, since a relayed pane gives no standing grant (docs/decisions/2026-12-12-the-owner-may-start-every-new-chat-in-trust.md). Only a create that asks for it (`start_mode_default: true`, which the browser sends from the person's own New chat entry points: those that pass `crewModeDefault`, plus New Incognito / Temporary, the first message on an empty chat page, a template's Chat button, a milestone's chat, and split view's and a scene's New session, through `createSlot`'s `startModeDefault` or `api.createChatSlot`'s last argument; `website/src/store/chat/newChatStartModeCallsites.test.ts` pins every create site to one kind or the other), unnamed, by the machine owner's own browser session and not a crewmate's chat (`crewmate_approval.crewmate_name_for`), an app's, a cron's, an ephemeral helper's, a work item's or an app page's gets it; a Shared Crew teammate, session_create / session_fork, channels and subagents keep how they start (rfc-default-approval-mode section 3.2). `trust` is the rfc's phase 4, accepted on 2026-12-12
     verbosity: str = "answer_only" # "default" | "concise" | "answer_only" (retired "ultra" is read as "answer_only"); anything but "default" injects a [RESPONSE PREFERENCES] block into SESSION CONTEXT for every agent (see "Response verbosity reaches every agent" below). Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). A fresh install starts at "answer_only"; an existing config keeps the level it already stores, since every full save writes the key. An unrecognized value injects nothing.
     preferred_language: str = ""  # "" (auto: reply in the user's language) | one of PREFERRED_LANGUAGES' codes, the dashboard's UI languages ("en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "ja", "tr", "ko", "it"). A set code adds a "## Reply language" section to the same [RESPONSE PREFERENCES] block, at every verbosity level including "default". The language name in that section comes from the fixed PREFERRED_LANGUAGES table, never from the stored value, so an unrecognized value injects nothing. A set code also picks the language of the gateway-written return brief (session.md, "The four parts"), English where the brief has no row for it. Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). Independent of `language`, which sets only the dashboard UI.
     theme_mode: str = ""           # "dark" | "light" | "system" | "schedule"; empty = unset (frontend falls back to localStorage or "system")

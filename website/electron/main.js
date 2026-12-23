@@ -1096,6 +1096,12 @@ app.whenReady().then(async () => {
   // spawned (the same ownership test). Re-checked on every spawn, exit or
   // switch the supervisor announces, and each time the main window connects to
   // that gateway (onOwnGatewayServing above).
+  const askApp = createAskAppOpener({
+    appBundle: () => appBundlePath(process.resourcesPath),
+    readdir: (dir) => fs.readdirSync(dir),
+    openPath: (target) => shell.openPath(target),
+    log: glog,
+  });
   desktopAgent = initDesktopAgent({
     electron,
     store,
@@ -1114,12 +1120,8 @@ app.whenReady().then(async () => {
     reservations: shellShortcutReservations,
     refreshTrayMenu: () => windows.refreshTrayMenu(),
     openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
-    openAskApp: createAskAppOpener({
-      appBundle: () => appBundlePath(process.resourcesPath),
-      readdir: (dir) => fs.readdirSync(dir),
-      openPath: (target) => shell.openPath(target),
-      log: glog,
-    }).open,
+    openAskApp: askApp.open,
+    hasAskApp: askApp.present,
     log: glog,
   });
   // A macOS update that did not land (the app was opened while ShipIt swapped

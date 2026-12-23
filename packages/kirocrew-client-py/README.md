@@ -259,7 +259,8 @@ the status.
   errors.
 - `AsyncCrew` with `aio` (one coroutine per operation) and `astream_response`
   is the asyncio form. `models` holds the request and response types.
-- `stream_events` follows `GET /v1/crew/events`; `resume_response` picks a
-  turn's stream up again after a dropped connection.
+- `stream_events` follows `GET /v1/crew/events`, for one conversation with
+  `conversation=` or, for the machine owner, one dashboard chat with `chat=`;
+  `resume_response` picks a turn's stream up again after a dropped connection.
 - The source and the issue tracker are in
   [kirodotdev/KiroCrew](https://github.com/kirodotdev/KiroCrew/tree/main/packages/kirocrew-client-py).

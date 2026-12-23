@@ -583,6 +583,7 @@ the vault. The session's MCP report places the server:
 | `ready` at once | `granted`, no URL: the vault already holds a working sign-in, or the server needs none |
 | `failed`, no saved tokens for the url | `failed`, `mint_server_failed` |
 | `failed`, saved tokens for the url | as `awaiting_auth`: the engine keeps tokens whose refresh the vendor refused with an error other than `invalid_grant` / `invalid_client` / `unauthorized_client`, reports the server failed and asks for no sign-in, so Connect replaces them (the `startOAuth` reset drops every credential first) |
+| no state yet (none of `ready`, `awaiting_auth`, `failed`), saved tokens for the url, after `_SAVED_SIGN_IN_SETTLE_SECONDS` (20 s, never past `_MINT_READY_TIMEOUT_SECONDS`) | as when the token endpoint holds the saved sign-in's refresh, which keeps the server connecting until its 300 s `timeout`, past the row's 60 s wait for a link, and a `startOAuth` reset sent meanwhile joins that connect and opens no URL. A server that reports `ready`, `failed` or `awaiting_auth` within 20 s takes the row for that state instead. A second process signs in while the first is kept until it reports a state or `_MINT_READY_TIMEOUT_SECONDS` from its start passes, its stores and deletes from then on landing only while the vault entry is the one it last read or wrote (`kas_secret_storage.SecretStorageServer.write_over_seen_only`, through `McpGrantStore.store_if_revision` / `SecretVault.set_if_revision_sync`), so a refresh it sent and the token endpoint answers within that deadline is saved, and one answered after a sign-in the second process completed is dropped. The saved sign-in is not removed: the second process keeps the url's sign-in entries apart from the vault (`kas_secret_storage.SecretStorageServer.keep_apart` on `mcp_grant_kas.kas_saved_sign_in_names`: `tokens`, `kiro-path-tokens` and both client registrations), set after the spawn and before the session mounts the server, so it reads none and the server reports `awaiting_auth`, and its `startOAuth` reset deletes none of the vault's. It never releases that hold (`release_apart`): the hold goes with the process. Its completed sign-in, the first store of a tokens entry, is written to the vault in one write with the client registration it holds, replacing those entries only then (an entry it does not store again stays); the row turns `granted` only once the session also reports the server connected, whatever the vault held as it began, since this process read none of it. Until then every KAS chat keeps reading the saved sign-in, so a slow `initialize` on tokens that still work still connects there. A sign-in the person abandons or that fails leaves the saved sign-in as it was. A second process spawned with no secret server (sign-in saving turned off since the row started) cannot keep them apart and its sign-in would not be saved, so the row is `mint_server_failed` before its session opens. A second process that reports `failed` goes on to the sign-in like a failed start with saved tokens, whether or not the vault still holds them (the first process's refused refresh may have cleared them), so a server that needs consent opens its link, and a retry after a rejected URL starts kept apart too. A row cancelled or replaced by a newer Connect by then shows no link: its process is released, and the mint is logged as `superseded`, or with the process's own failure when that comes first |
 | `awaiting_auth` | the engine is sent `_kiro/mcp/resetServer` with `startOAuth`; the consent URL it opens as `_kiro/openExternalUrl` runs the same discovery step and credential gate (one fresh process before `mint_url_rejected` is final) and the row turns `waiting` |
 
 The process and its PID claim are held while the user consents, because the engine's callback
@@ -1887,8 +1888,20 @@ or the entry's `dcr_client_name`) once per card in the vault entry
 `CONNECTIONS_<SLUG>_OAUTH_CLIENT`, with the token auth method the AS lists
 (`none` first), and registers again when the redirect or issuer differs, the
 secret has expired, the entry does not decrypt (a vault key that opens no entry
-raises instead, and nothing is written), or after `invalid_client` (the card then
-asks to reconnect).
+raises instead, and nothing is written), after `invalid_client` (the card then
+asks to reconnect), or when a sign-in opened with the stored client got no answer
+on its callback in this gateway run (`crew_oauth_dcr.sign_in_opened`: one mark per
+key, for the stored client only, set once the mint row shows the link, cleared by
+any answer for that sign-in's `state` (`sign_in_answered`; the answer of a staged
+or owner-supplied client clears nothing, even under the same id) or when the
+client is replaced). A server that refuses the client's redirect shows its own
+error page and never calls back, so the next Connect registers a new client
+instead of failing the same way. That client is staged (`Plan.staged`), on a card
+as on an owner-added server: the stored client and the pair it issued stay until
+the new client's code swap succeeds, which writes both in one vault write
+(`keep_client`). When the server refuses that new registration (a 429, for
+example) and the stored client is still usable, the Connect reuses the stored
+client.
 Every authorize, token and refresh call sends `resource`; `offline_access` is
 asked for when listed; the callback's `iss` is checked (one that does not parse
 is a mismatch). A pre-registered provider's callback `iss` is checked the same way when its

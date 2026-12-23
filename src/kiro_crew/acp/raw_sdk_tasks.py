@@ -92,6 +92,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from kiro_crew.acp import raw_sdk_workflow_cards as cards
+from kiro_crew.acp import workflow_steer
 from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp.session_handle_native_children import NATIVE_CHILD_ROSTER_CAP
 from kiro_crew.acp.types import (
@@ -100,6 +101,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
     JsonRpcMessage,
 )
+from kiro_crew.acp.workflow_agent_calls import WorkflowAgentCalls
 from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_RAW_SDK_TASKS
 
@@ -212,6 +214,18 @@ class TaskRecord:
 
 
 @dataclass
+class TurnWorkflows:
+    """Whether a Workflow of the session ran at any time in one turn (:func:`track_turn`).
+
+    Its agents' tool calls come on the session with no mark of their own, and a shared
+    session's turn handles a frame later than the reader reads it, so a turn asks about
+    all of itself, never about now. Set where a task frame is read and never cleared.
+    """
+
+    ran: bool = False
+
+
+@dataclass
 class RawSdkState:
     """``AcpClient._raw_sdk``: the session's tasks; what the next dashboard turn draws,
     in the order it was read (a notice, or a Workflow run whose cards moved); whether
@@ -228,10 +242,14 @@ class RawSdkState:
     on_lost: Callable[[], None] | None = None
     dashboard_turn: bool = False
     seen_cards: OrderedDict[str, None] = field(default_factory=OrderedDict)
+    #: Calls on the session with no result yet, a Workflow agent's among them.
+    agent_calls: WorkflowAgentCalls = field(default_factory=WorkflowAgentCalls)
     #: Items :attr:`pending` dropped at its bound, and tasks refused at
     #: :data:`MAX_TRACKED_TASKS`, since the last drain said them.
     dropped: int = 0
     untracked: int = 0
+    #: The running turn's, or the last one's (:func:`track_turn`).
+    turn_workflows: TurnWorkflows = field(default_factory=TurnWorkflows)
     #: The session whose shells this state put in the background-task record
     #: (``_publish``), so they end under it even after the client's id moved on.
     record_session: str = ""
@@ -397,12 +415,17 @@ def forget_tasks(client: Any) -> None:
 
     Tasks run inside the process that started them and are named by its session, so
     none of them reports to the next one. The dashboard's mark (a respawn can come
-    between it and the turn's dispatch) and the card ids seen are kept.
+    between it and the turn's dispatch), the card ids seen and the running turn's
+    :class:`TurnWorkflows` are kept.
     """
     lost = getattr(client, "_raw_sdk", None)
     if not isinstance(lost, RawSdkState):
         return
-    client._raw_sdk = RawSdkState(dashboard_turn=lost.dashboard_turn, seen_cards=lost.seen_cards)
+    client._raw_sdk = RawSdkState(
+        dashboard_turn=lost.dashboard_turn,
+        seen_cards=lost.seen_cards,
+        turn_workflows=lost.turn_workflows,
+    )
     if lost.record_session:
         # Its background shells died with it, unreported. Named by the session they
         # were recorded under: a fresh conversation sets the new id first.
@@ -415,6 +438,23 @@ def forget_tasks(client: Any) -> None:
         lost.on_lost()
     except Exception:
         logger.debug("closing the cards of lost raw SDK tasks failed", exc_info=True)
+
+
+def track_turn(client: Any) -> TurnWorkflows:
+    """Start a turn's :class:`TurnWorkflows`: a Workflow still running counts now, and
+    one that starts, resumes or first reports in the turn counts where it is read
+    (:func:`_note_started`, :func:`_progress`). One that ended before the turn does not:
+    its agents' calls were read before its end, so before any steer of this turn."""
+    state = getattr(client, "_raw_sdk", None)
+    if not isinstance(state, RawSdkState):
+        return TurnWorkflows()
+    state.turn_workflows = TurnWorkflows(
+        ran=any(
+            record.task_type == TASK_TYPE_WORKFLOW and not record.ended
+            for record in state.tasks.values()
+        )
+    )
+    return state.turn_workflows
 
 
 def on_cards_lost(client: Any, callback: Callable[[], None]) -> None:
@@ -443,18 +483,21 @@ def expect_dashboard_turn(client: Any, expected: bool = True) -> None:
         state.dashboard_turn = expected
 
 
-def begin_draw(client: AcpClient) -> bool:
+def begin_draw(client: AcpClient, *, prompted: bool = True) -> bool:
     """Start a dispatch; whether it is the dashboard turn :func:`expect_dashboard_turn`
     marked, which takes the mark and alone draws what waits (:func:`pending_events`).
 
     That turn has drawn no retry notice yet, and every card listed with its final status
     in the last one is settled, so a later turn's fresh card tracker never draws it
-    again. Any other dispatch changes nothing: what waits stays for the next dashboard
-    turn.
+    again. Any other dispatch leaves what waits for the next dashboard turn.
+
+    Each dispatch starts what is noted of who works in it (``workflow_steer``);
+    *prompted* says that a prompt started it, not the agent.
     """
     if client.backend not in ACP_BACKENDS_RAW_SDK_TASKS:
         return False
     state = client._raw_sdk
+    workflow_steer.start_dispatch(state.agent_calls.steer, prompted=prompted)
     if not state.dashboard_turn:
         return False
     state.dashboard_turn = False
@@ -654,6 +697,7 @@ def _note_started(state: RawSdkState, task_id: str, message: dict[str, Any]) -> 
         run_id=run_id,
     )
     if task_type == TASK_TYPE_WORKFLOW:
+        state.turn_workflows.ran = True
         run = _workflow(record, task_id)
         run.name = cards.card_text(message.get("workflow_name")) or cards.card_text(
             message.get("description")
@@ -676,6 +720,7 @@ def _progress(state: RawSdkState, task_id: str, message: dict[str, Any]) -> None
     if not isinstance(rows, list) or not _live_run(record):
         return
     if record is None:
+        state.turn_workflows.ran = True
         record = TaskRecord(task_type=TASK_TYPE_WORKFLOW, run_id=_run_id(message))
         if not _admit(state, task_id, record):
             return

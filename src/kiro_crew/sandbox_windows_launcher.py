@@ -38,6 +38,7 @@ if __name__ == "__main__":  # pragma: no cover
     sys.path[:] = [p for p in sys.path if p not in ("", sys.path[0])]
 
 import ctypes  # noqa: E402
+import ipaddress  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
@@ -168,7 +169,7 @@ def load_plan(path):
         raise Refusal("the sandbox plan has a version this launcher does not know")
     if not _abs_list(plan.get("hide")) or not plan["hide"]:
         raise Refusal("the sandbox plan hides nothing")
-    for key in ("expose", "write", "grant", "program", "ceiling"):
+    for key in ("expose", "write", "grant", "program", "ceiling", "kiro_cli", "kiro_home"):
         if not _abs_list(plan.get(key, [])):
             raise Refusal(f"the sandbox plan has a malformed {key!r} list")
     for key in ("home", "data_home"):
@@ -208,35 +209,77 @@ def _plain(path):
     return path[4:] if path.startswith("\\\\?\\") else path
 
 
-#: A drive's administrative share on THIS machine: ``\\localhost\C$\x``,
-#: ``\\127.0.0.1\C$\x``, ``\\MYHOST\C$\x`` through one of the machine's own names or
-#: addresses, and their ``\\?\UNC\``, ``\\.\UNC\`` and ``\??\UNC\`` forms open the local
-#: ``C:\x`` for a local administrator, and a drive letter mapped to one resolves to it.
-#: The grammar of ``security.paths_resolver``'s fold and no wider (its comment names the
+#: A drive's administrative share on THIS machine (``\\localhost\C$\x``, ``\\[::1]\C$\x``,
+#: ``\\;LanmanRedirector\localhost\C$\x``, ``\\MYHOST\C$\x`` through one of the machine's
+#: own names or addresses) and its
+#: ``\\?\UNC\``, ``\\.\UNC\`` and ``\??\UNC\`` forms open the local ``C:\x`` for a local
+#: administrator, and a drive letter mapped to one resolves to it. The grammar and host
+#: reading of ``security.paths_resolver``'s fold and no wider (its comment names the
 #: spellings it leaves), which this launcher cannot import; a test pins the two together.
 #: The gateway reads the machine's own names and addresses as that fold does and writes
 #: them to the plan's ``own_hosts``; :func:`fold_own_hosts` adds them here.
-_LOOPBACK_HOSTS = r"localhost|127(?:\.\d{1,3}){3}|::1|0--1\.ipv6-literal\.net"
+_ADMIN_SHARE = re.compile(
+    r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
+    r"(?:;LanmanRedirector[\\/](?:;[^\\/]*[\\/])?)?"
+    r"([^\\/]+)[\\/]([A-Za-z])\$(?=[\\/]|$)",
+    re.ASCII | re.IGNORECASE,
+)
+_LOOPBACK_V4_TEXT = re.compile(r"127(?:\.\d{1,3}){3}", re.ASCII)
+_OWN_HOSTS = ()
 
 
-def _admin_share_re(own_hosts=()):
-    """The admin-share prefix on a loopback host or one of *own_hosts*, in any ASCII case."""
-    hosts = "|".join([_LOOPBACK_HOSTS, *map(re.escape, sorted(own_hosts))])
-    return re.compile(
-        r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
-        r"(?:" + hosts + r")"
-        r"[\\/]([A-Za-z])\$(?=[\\/]|$)",
-        re.ASCII | re.IGNORECASE,
-    )
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
-_LOOPBACK_ADMIN_SHARE = _admin_share_re()
+def _share_host_key(host):
+    """The host a UNC server name names: an IPv6 address (bare, in brackets or as an
+    ``ipv6-literal.net`` name, not IPv4-mapped) with its zone, a decimal one read as a
+    number, 0 as none, or a plain dotted-decimal IPv4 one, as that address; anything else
+    as its name, its ASCII letters in lower case; one trailing dot is dropped unless the
+    name holds a ``:``."""
+    name = (host[:-1] if host[-1:] == "." and ":" not in host else host).translate(_ASCII_LOWER)
+    if name.endswith(".ipv6-literal.net"):
+        text = name[: -len(".ipv6-literal.net")].replace("-", ":").replace("s", "%")
+    else:
+        text = name[1:-1] if name[:1] == "[" and name[-1:] == "]" else name
+    if ":" in text:
+        addr, _, zone = text.partition("%")
+        try:
+            if zone.isascii() and zone.isdigit():
+                text = f"{addr}%{int(zone)}".removesuffix("%0")
+            ip = ipaddress.IPv6Address(text)
+        except ValueError:
+            return name
+        return name if ip.ipv4_mapped else ip
+    if text == name:
+        try:
+            return ipaddress.IPv4Address(name)
+        except ValueError:
+            pass
+    return name
+
+
+def _local_admin_share(path):
+    """The admin-share prefix of *path* when its host is this machine, else ``None``."""
+    m = _ADMIN_SHARE.match(path)
+    if m is None:
+        return None
+    host = _share_host_key(m[1])
+    if isinstance(host, ipaddress.IPv6Address) and host.scope_id and not host.is_link_local:
+        # With a zone Windows opens this machine's own address, but not the loopback one. A
+        # link-local one keeps its zone: it is this machine's only on the link it names.
+        host = None if host.is_loopback else ipaddress.IPv6Address(int(host))
+    elif host == "localhost" or getattr(host, "is_loopback", False):
+        return m
+    elif _LOOPBACK_V4_TEXT.fullmatch(m[1]):
+        return m
+    return m if host in set(map(_share_host_key, _OWN_HOSTS)) else None
 
 
 def fold_own_hosts(plan):
     """Fold a share on the plan's ``own_hosts`` (this machine's own names) to its drive too."""
-    global _LOOPBACK_ADMIN_SHARE
-    _LOOPBACK_ADMIN_SHARE = _admin_share_re(plan.get("own_hosts", []))
+    global _OWN_HOSTS
+    _OWN_HOSTS = tuple(plan.get("own_hosts", []))
 
 
 _DOT_DOT_SEGMENT = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
@@ -250,17 +293,19 @@ def _fold_loopback_admin_share(path, apply_dots=True):
     ``\\localhost\C$\x`` is judged as ``C:\x``, and a share on another host as written.
     """
     dev = re.match(r"[\\/]{2}[.?][\\/]", path) and not path.startswith("\\\\?\\")
-    if apply_dots and dev and re.search(r"[\\/][\\/]|\.(?:[\\/]|$)", path[3:]):
+    prov = None if dev else re.match(r"(?ai)[\\/]{2};LanmanRedirector[\\/]+[^\\/]+(?=[\\/])", path)
+    if apply_dots and (dev or prov) and re.search(r"[\\/][\\/]|\.(?:[\\/]|$)", path[3:]):
         names: list[str] = []
-        for name in re.split(r"[\\/]+", path[4:]):
+        for name in re.split(r"[\\/]+", path[prov.end() if prov else 4 :]):
             if name == "..":
                 del names[-1:]
             elif name not in ("", "."):
                 names.append(name[:-1] if name[-1:] == "." and name[-2:] != ".." else name)
-        normal = "\\\\.\\" + "\\".join(names)
-        looped = _LOOPBACK_ADMIN_SHARE.match(normal)
+        top = "\\\\" + re.sub(r"[\\/]+", r"\\", prov[0][2:]) + "\\" if prov else "\\\\.\\"
+        normal = top + "\\".join(names)
+        looped = _local_admin_share(normal)
         return _fold_loopback_admin_share(normal, apply_dots=False) if looped else path
-    m = _LOOPBACK_ADMIN_SHARE.match(path)
+    m = _local_admin_share(path)
     if m is None:
         return path
     rest = path[m.end() :]
@@ -274,7 +319,7 @@ def _fold_loopback_admin_share(path, apply_dots=True):
             elif name not in ("", "."):
                 kept.append(name)
         rest = "\\" + "\\".join(kept)
-    return m[1].upper() + ":" + (rest or "\\")
+    return m[2].upper() + ":" + (rest or "\\")
 
 
 def _is_abs(value):
@@ -357,16 +402,35 @@ def program_folders(plan):
     return list(dict.fromkeys([*(os.path.normpath(p) for p in plan.get("program", [])), *folders]))
 
 
-def project_refusal(project, home, data_home, what="the project folder", program=()):
+#: How the refusals name the folders Kiro loads from, which a project must neither be
+#: nor sit in.
+_KIRO_FOLDERS = "Kiro loads hooks, agents or settings from"
+
+
+def project_refusal(
+    project,
+    home,
+    data_home,
+    what="the project folder",
+    program=(),
+    kiro_cli=(),
+    kiro_home=(),
+):
     """Why *project* cannot be made writable for the harness, or ``""``.
 
     Labelling a folder Low makes everything in it writable from Low integrity. The
     profile and the data home must never be that, so a folder that IS one of them, or
     holds one of them, is refused. So is a volume root, and so is a folder that
-    holds, or sits in, one of *program* (:func:`program_folders`). The rule is the
-    same for every folder the harness is given, and *what* names which one the
-    sentence is about: a state folder comes from a variable (``CODEX_HOME``) that can
-    point anywhere.
+    holds, or sits in, one of *program* (:func:`program_folders`), a folder that is, or
+    sits in, one of *kiro_cli* (the hooks, agents and settings folders Kiro loads; the
+    Linux and macOS sandbox seal the first two read-only, and the MCP registry file in
+    the third), and a folder that is one of *kiro_home*, the Kiro homes that hold them.
+    A folder that only holds one of them, or what a link at one of them leads to, is
+    not refused: an ordinary repository can hold its ``KIRO_HOME``, and a dotfiles
+    folder the target of such a link. Its label reaches what it holds, so the mask
+    does not cover that layout. The rule is the same for every folder the harness is
+    given, and *what* names which one the sentence is about: a state folder comes from
+    a variable (``CODEX_HOME``) that can point anywhere.
     """
     if not project:
         return ""
@@ -378,6 +442,10 @@ def project_refusal(project, home, data_home, what="the project folder", program
             return f"{what} is, or contains, {name}"
     if any(is_under(part, folder) or is_under(folder, part) for part in program):
         return f"{what} holds, or is inside, the Kiro Crew program this gateway runs"
+    if any(is_under(folder, part) for part in kiro_cli):
+        return f"{what} is, or is inside, a folder {_KIRO_FOLDERS}"
+    if any(is_under(folder, part) and is_under(part, folder) for part in kiro_home):
+        return f"{what} is the Kiro home, which holds the folders {_KIRO_FOLDERS}"
     return ""
 
 
@@ -838,22 +906,34 @@ class Mask:
     def apply(self, user):
         """Label everything once, before the harness starts. Raises :class:`Refusal`."""
         program = program_folders(self._plan)
+        kiro_cli = [os.path.normpath(p) for p in self._plan.get("kiro_cli", [])]
+        kiro_home = [os.path.normpath(p) for p in self._plan.get("kiro_home", [])]
         project = self._plan.get("project", "")
         reason = project_refusal(
             project and _plain(os.path.realpath(project)),
             self._home,
             self._plan["data_home"],
             program=program,
+            kiro_cli=kiro_cli,
+            kiro_home=kiro_home,
         )
         if reason:
+            # A folder below one of Kiro's folders is refused too.
+            where = "another folder" if reason.endswith(_KIRO_FOLDERS) else "a folder below it"
             raise Refusal(
                 f"{reason}, and a masked harness needs a project folder it can be given "
-                "write access to; start the session in a folder below it"
+                f"write access to; start the session in {where}"
             )
         ceiling = [path for path in self._ceiling_paths if os.path.lexists(path)]
         for folder in self.write_folders():
             reason = project_refusal(
-                folder, self._home, self._plan["data_home"], "a folder the harness writes", program
+                folder,
+                self._home,
+                self._plan["data_home"],
+                "a folder the harness writes",
+                program,
+                kiro_cli,
+                kiro_home,
             )
             if not reason and any(is_under(folder, hidden) for hidden in self._hide):
                 reason = "a folder the harness writes is on the credential mask"

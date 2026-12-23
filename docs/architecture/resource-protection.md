@@ -71,13 +71,18 @@ its persisted `timeout_secs` supplies a per-wake deadline.
 `_spawn_exec_shim.py` applies **after `exec`**, in the single-threaded child.
 `sandbox.create_subprocess_limited()` is the accessor every agent-influenced ASYNC spawn
 uses: it prepends the shim via `spawn_shim_argv()` and passes `preexec_fn=None`. The
-shim's interpreter is `supervised_tree.supervisor_interpreter()`: on Linux
+shim's interpreter is `supervised_tree.supervisor_interpreter_prefix()`: on Linux
 `/proc/self/exe`, the program the gateway runs, never a virtual environment's
 `bin/python` or a standard library its `pyvenv.cfg` names, both writable to the
-sandbox; `sys.executable` where there is no `/proc`, and `sys.executable` with
-its symlinks resolved where `/proc/self/exe` names the dynamic loader that started
-Python ([security](../system-specs/modules/security.md), "On Linux the interpreters a
-sandboxed spawn starts outside the sandbox").
+sandbox; `sys.executable` where there is no `/proc`. Where `/proc/self/exe` names the
+dynamic loader that started Python, it is that loader by `/proc/self/exe` with its
+library options (`--argv0` dropped; only absolute, non-empty library-path entries, each
+root-owned down its whole path unless the program is the account's own file; no preload
+or audit library; no hwcaps-prepend name with a `/`; no value or program with a `$`) and
+the program resolved at import; with a value or program it does not carry it is
+`sys.executable` with its symlinks resolved, as before
+([security](../system-specs/modules/security.md), "On Linux the interpreters a sandboxed
+spawn starts outside the sandbox").
 
 Seven profiles:
 

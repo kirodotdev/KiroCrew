@@ -992,7 +992,7 @@ jobs:
   # would skip every heavy job behind a green gate.
   #
   # The AI review hold is a step of this job (off unless CI_AI_BLOCK_HOLD is
-  # set). The two blocking line reviewers (Opus 5.5 Review, GPT 6.1 Review) run
+  # set). The two blocking line reviewers (Opus 5.5 Review, GPT 6.2 Review) run
   # in their own workflows and usually publish a verdict before the lint jobs
   # finish. A head one of them BLOCKed is replaced by a new push, so the heavy
   # jobs that start on it test a commit nobody will merge. The hold reads the
@@ -3580,6 +3580,7 @@ jobs:
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
             test/test_sandbox_kiro_hook_links_real_sandbox.py \
+            test/test_sandbox_permission_rules_seal.py \
             test/test_scratch_root_seal_real_sandbox.py \
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             test/test_sandbox_launcher_ssh_includes_real_sandbox.py \
