@@ -2,9 +2,10 @@
 
 Decision: ``docs/request-for-change/rfc-kas-session-head-in-agent-prompt.md``. The
 head is built only for the default agent with the managed prompt stub on a dashboard
-key; each block leaves the first message only when the session records exactly that
-text; and a resumed chat whose session cannot hold the head any more gets its agent
-prompt back.
+key, and only for a session its claim starts or loads for a dashboard turn; each
+block leaves the first message only when the session records exactly that text; and
+a resumed chat whose session cannot hold the head any more gets its agent prompt
+back.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ from kiro_crew.memory import MemoryStore
 from kiro_crew.skills import SkillsLoader
 
 KEY = "dashboard:head-chat"
+#: The interface a head is built for, as a dashboard turn's claim names it.
+DASHBOARD = "dashboard"
 STUB_SPEC = {"name": "kirocrew", "prompt": _NATIVE_PROMPT_STUB}
 AGENT_BLOCK = "[AGENT SYSTEM PROMPT]"
 RULES_BLOCK = "[CRITICAL RULES"
@@ -64,7 +67,14 @@ def _recorded(blocks) -> dict[str, str]:
     return held
 
 
-def _turn(tmp_path, provider, *, resumed: bool = False, agent: str | None = None) -> str:
+def _turn(
+    tmp_path,
+    provider,
+    *,
+    resumed: bool = False,
+    agent: str | None = None,
+    runtime_source: str = DASHBOARD,
+) -> str:
     builder = ContextBuilder(
         memory=MemoryStore(workspace=tmp_path / "ws"),
         skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
@@ -76,14 +86,14 @@ def _turn(tmp_path, provider, *, resumed: bool = False, agent: str | None = None
         agent=agent,
         resumed=resumed,
         provider_type=PROVIDER_LABEL_KAS,
-        runtime_source="dashboard",
+        runtime_source=runtime_source,
         context_provider=provider,
     )
     return msg
 
 
 def test_the_head_holds_the_three_blocks_and_parses_back(fixed_readings):
-    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS)
+    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
     assert [key for key, _ in blocks] == [
         session_head.AGENT_PROMPT_KEY,
         session_head.RULES_KEY,
@@ -123,11 +133,57 @@ def test_the_head_holds_the_three_blocks_and_parses_back(fixed_readings):
     ],
 )
 def test_no_head_off_the_default_agent_stub_and_dashboard(fixed_readings, agent, spec, key):
-    assert session_head.head_blocks(agent, spec, key, PROVIDER_LABEL_KAS) == ()
+    assert session_head.head_blocks(agent, spec, key, PROVIDER_LABEL_KAS, DASHBOARD) == ()
+
+
+@pytest.mark.parametrize("source", ["", "discord", "slack", "telegram", "teams", "cron", "web"])
+def test_no_head_for_a_session_claimed_for_another_interfaces_turn(fixed_readings, source):
+    """A dashboard chat's key alone earns no head: the turn the session starts or
+    loads for is the dashboard's, or the head's dashboard rules would sit ahead of
+    the rules that turn's message carries. A source nobody named is not the dashboard."""
+    assert session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, source) == ()
+    assert session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
+
+
+@pytest.mark.parametrize(
+    ("source", "linked", "named"),
+    [
+        (DASHBOARD, False, DASHBOARD),
+        (DASHBOARD, True, ""),
+        ("slack", False, "slack"),
+        ("slack", True, ""),
+    ],
+)
+def test_a_chat_with_a_linked_slack_thread_names_no_source(source, linked, named):
+    """A linked thread's reply runs on the chat's own live session, so the chat is
+    never claimed for the dashboard: it gets no head a Slack turn could meet."""
+    assert session_head.claim_source_for(source, slack_linked=linked) == named
+
+
+def test_a_claim_names_its_source_only_while_it_runs():
+    """No claim names no source; a start the claim awaits or schedules reads its name."""
+    import asyncio
+
+    async def started_by_the_claim() -> str:
+        return session_head.claim_source()
+
+    async def claim() -> tuple[str, str]:
+        with session_head.claimed_for(DASHBOARD):
+            task = asyncio.ensure_future(started_by_the_claim())
+            inline = await started_by_the_claim()
+        return inline, await task
+
+    assert session_head.claim_source() == ""
+    assert asyncio.run(claim()) == (DASHBOARD, DASHBOARD)
+    with session_head.claimed_for(DASHBOARD):
+        with session_head.claimed_for("slack"):
+            assert session_head.claim_source() == "slack"
+        assert session_head.claim_source() == DASHBOARD
+    assert session_head.claim_source() == ""
 
 
 def test_the_head_replaces_only_the_default_agents_own_prompt(fixed_readings):
-    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS)
+    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
     target = {"id": "reviewer", "prompt": "You review."}
     batch = [{"id": "kirocrew", "prompt": _NATIVE_PROMPT_STUB}, target]
     out = session_head.with_head(batch, blocks)
@@ -139,7 +195,7 @@ def test_the_head_replaces_only_the_default_agents_own_prompt(fixed_readings):
 
 
 def test_a_head_is_recorded_only_for_the_default_agent(fixed_readings):
-    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS)
+    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
     prompt = session_head.with_head([{"id": "kirocrew"}], blocks)[0]["prompt"]
     held: dict[str, str] = {}
     session_head.record(held, "gpu-dev", prompt)
@@ -151,7 +207,7 @@ def test_a_head_is_recorded_only_for_the_default_agent(fixed_readings):
 
 
 def test_a_fresh_turn_leaves_out_exactly_the_blocks_the_head_holds(tmp_path, fixed_readings):
-    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS)
+    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
     # Control: with nothing recorded, the first message carries all three blocks.
     control = _turn(tmp_path, _kas_provider({}))
     assert AGENT_BLOCK in control and RULES_BLOCK in control and TOOLS_BLOCK in control
@@ -173,14 +229,16 @@ def test_the_held_blocks_keep_their_charge_on_memory_admission(
         return admit(blocks, protected_chars=protected_chars, **kwargs)
 
     monkeypatch.setattr(budget, "admit_background", spy)
-    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS)
+    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
     _turn(tmp_path, _kas_provider({}))
     _turn(tmp_path, _kas_provider(_recorded(blocks)))
     assert len(charged) == 2 and charged[0] == charged[1]
 
 
 def test_a_block_whose_record_differs_is_sent_as_before(tmp_path, fixed_readings):
-    recorded = _recorded(session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS))
+    recorded = _recorded(
+        session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
+    )
     recorded[session_head.RULES_KEY] += " "
     msg = _turn(tmp_path, _kas_provider(recorded))
     assert msg.count(RULES_BLOCK) == 1
@@ -191,7 +249,9 @@ def test_a_resume_that_lost_the_head_gets_the_agent_prompt_back(tmp_path, fixed_
     plain = _turn(tmp_path, _kas_provider({}), resumed=True)
     assert AGENT_BLOCK not in plain
     resent = _turn(tmp_path, _kas_provider({}, started=True), resumed=True)
-    contract = dict(session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS))
+    contract = dict(
+        session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
+    )
     block = session_head.agent_prompt_block(contract[session_head.AGENT_PROMPT_KEY])
     assert str(resent).count(session_head.fold(block)) == 1
     # The re-sent block precedes the resume marker, which names no place for it.
@@ -202,9 +262,147 @@ def test_a_resume_that_lost_the_head_gets_the_agent_prompt_back(tmp_path, fixed_
     # The resume message re-anchors the critical rules on every slim resume, so a
     # head-started chat keeps them too.
     assert RULES_BLOCK in resent
-    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS)
+    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
     held = _turn(tmp_path, _kas_provider(_recorded(blocks), started=True), resumed=True)
     assert AGENT_BLOCK not in held
+
+
+def test_a_channel_resume_of_a_head_started_chat_gets_its_prompt_and_the_channels_rules(
+    tmp_path, fixed_readings
+):
+    """A chat that started with a head and is resumed from a channel is sent no head,
+    so its resume message carries the agent prompt and that channel's own rules, and
+    nothing of the dashboard's rules reaches the turn."""
+    from kiro_crew.context_assembly import output_contract
+
+    resumed = _turn(
+        tmp_path, _kas_provider({}, started=True), resumed=True, runtime_source="discord"
+    )
+    contract = dict(
+        session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
+    )
+    block = session_head.agent_prompt_block(contract[session_head.AGENT_PROMPT_KEY])
+    assert str(resumed).count(session_head.fold(block)) == 1
+    assert session_head.fold(output_contract._CRITICAL_RULES_CHANNEL) in resumed
+    assert session_head.fold(output_contract._DIFF_RULE_DASHBOARD) not in resumed
+
+
+_SLACK_REPLY = {"_directive_channel_origin": True, "_directive_source_channels": ("C1",)}
+
+
+@pytest.mark.parametrize(
+    ("run_kwargs", "linked", "source"),
+    [
+        ({}, False, DASHBOARD),
+        (_SLACK_REPLY, False, "slack"),
+        ({}, True, ""),
+        (_SLACK_REPLY, True, ""),
+    ],
+    ids=["typed-in-the-dashboard", "slack-reply", "linked-chat-typed", "linked-chat-slack-reply"],
+)
+def test_a_dashboard_turn_claims_its_session_for_the_interface_that_carries_it(
+    monkeypatch, run_kwargs, linked, source
+):
+    """A real dashboard turn claims inside ``claimed_for``, naming the source its
+    message is built for: a Slack reply runs in the dashboard slot and is not a
+    dashboard turn. A chat with a linked Slack thread names none, whoever typed."""
+    import asyncio
+    import contextlib
+
+    from turn_harness import SlotSpec, TurnScript, run_turn
+
+    named: list[str] = []
+    real = session_head.claimed_for
+
+    @contextlib.contextmanager
+    def recording(claimed):
+        named.append(claimed)
+        with real(claimed):
+            yield
+
+    def link(ctx):
+        ctx.slot._slack_linked = linked
+        ctx.slot._slack_channel = "C1" if linked else ""
+
+    monkeypatch.setattr(session_head, "claimed_for", recording)
+    record = asyncio.run(run_turn(TurnScript(run_kwargs=run_kwargs, setup=link), slot=SlotSpec()))
+    assert record.allocations and named and set(named) == {source}
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["session-holds-a-head", "no-head"])
+def test_a_linked_slack_reply_resets_no_session(held):
+    """A real reply from a chat's linked Slack thread runs on the session it is
+    handed and ends nothing, so a KAS background job that session runs is not
+    stopped: one claim, no reset, whether or not the session holds a head (a thread
+    linked after the head was sent is the gap the decision states)."""
+    import asyncio
+
+    from turn_harness import ScriptedProvider, SlotSpec, TurnScript, run_turn
+
+    class _Provider(ScriptedProvider):
+        session_head_held = held
+
+    def link(ctx):
+        ctx.slot._slack_linked = True
+        ctx.slot._slack_channel = "C1"
+
+    reply = {"_directive_channel_origin": True, "_directive_source_channels": ("C1",)}
+    record = asyncio.run(
+        run_turn(TurnScript(run_kwargs=reply, provider=_Provider, setup=link), slot=SlotSpec())
+    )
+    ended = [call.name for call in record.session_calls if call.name in ("reset", "remove")]
+    assert (len(record.allocations), ended) == (1, [])
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["head", "no-head"])
+def test_an_mcp_reload_keeps_the_head_its_session_holds(fixed_readings, held):
+    """The reload re-sends the session's projection mid-conversation: a session that
+    holds a head is loaded for the dashboard again, and one that holds none is not."""
+    import asyncio
+    import contextlib
+
+    from kiro_crew.acp.session_provider_mcp_reinject import apply_pending_mcp_reinjection
+
+    blocks = session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
+    old = SimpleNamespace(
+        session_id="sid-1",
+        active_agent="kirocrew",
+        _bound_cwd="",
+        _crew_agent="",
+        native_context_documents=_recorded(blocks) if held else {},
+    )
+    seen: list[str] = []
+
+    class _Runtime:
+        acp_backend = "kas"
+        _agent = "kirocrew"
+
+        def is_alive(self):
+            return True
+
+        def keep_record_on_teardown(self, _sid):
+            return contextlib.nullcontext()
+
+        async def evict_session(self, _sid):
+            return None
+
+        async def load_session(self, *_a, **_kw):
+            seen.append(session_head.claim_source())
+            raise RuntimeError("stop after the reload's projection")
+
+    provider = SimpleNamespace(
+        _mcp_reinject_pending=True,
+        _handle=old,
+        _runtime=_Runtime(),
+        _session_key=KEY,
+        _channel_id="",
+        _harness_options=None,
+        kas_memory_mode="",
+    )
+    with pytest.raises(Exception, match="could not be loaded"):
+        asyncio.run(apply_pending_mcp_reinjection(provider))
+    assert seen and set(seen) == {DASHBOARD if held else ""}
+    assert session_head.claim_source() == ""
 
 
 @pytest.mark.parametrize(

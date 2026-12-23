@@ -1955,9 +1955,10 @@ whose body equals it. A session's own custom agent whose prompt carries Crew's
 placeholders is sent that prompt as the block renders it, on live readings
 (`acp/kas_prompt.py`), so the two are equal unless a reading moved before the first
 turn; a session whose record names a Bot keeps the raw text its essentials compare.
-On the relay at that floor (`KasHarness.session_head_sent`;
-never Crew's bundled engine), a dashboard session of the default agent whose spec
-prompt is the managed stub
+On a KAS known that way to apply the prompt (`KasHarness.agent_prompt_applied`,
+the relay and Crew's bundled engine alike), a dashboard session of the default agent
+whose spec prompt is the managed stub, started or loaded for a dashboard turn (its
+claim names the interface that carries the turn, `session_head.claimed_for`),
 gets the session head in the stub's place (`session_head.py`, decision
 `docs/request-for-change/rfc-kas-session-head-in-agent-prompt.md`): the three blocks
 that do not change within a session, `[AGENT SYSTEM PROMPT]`, the dashboard
@@ -1970,7 +1971,11 @@ only when its record equals it byte for byte. A resumed chat that started with a
 (`head_sid` on the session map) and whose resumed session holds none gets
 `[AGENT SYSTEM PROMPT]` back in its resume message, because the engine then rebuilt
 its first message from the stub. Another agent, a prompt a person wrote, a
-non-dashboard key and every other harness get no head. Resource
+non-dashboard key, a session claimed for a Slack reply's turn or for no named
+interface (a chat with a linked Slack thread, a channel's own dispatcher, a cron
+run, a pre-warmed session) and every other harness get no head; an MCP reload keeps
+the head its session holds. No live session is ended to drop a head, so a thread
+linked after the head was sent leaves it there until the next load. Resource
 URIs and their order remain unchanged on the wire, and conditional, skill and knowledge resources keep native selection.
 Exact template and body matches omit initial manual copies. The complete-envelope
 budget is checked BEFORE omission: 65,000 characters including wrappers, plus

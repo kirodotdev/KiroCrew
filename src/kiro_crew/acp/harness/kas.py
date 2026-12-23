@@ -207,10 +207,8 @@ class KasHarness(MembershipHarness):
     #: Whether that process is known to apply a custom agent's prompt: Crew's own
     #: engine at or above the release that ships it (``kas_engine_prompt``). An
     #: unknown release is not.
+    #: It also decides whether the process is sent the session head (``session_head.py``).
     agent_prompt_applied = False
-    #: Whether that process is sent the session head (``session_head.py``). Crew's
-    #: own engine keeps those blocks in the first message, so this stays False.
-    session_head_sent = False
     #: The sandbox tier the process this harness last spawned was asked for, so
     #: the launch's SSH forward verdict is re-judged on the engine's own tier, never
     #: on a later config. None until a spawn: then no socket is relayed.
@@ -335,7 +333,6 @@ class KasHarness(MembershipHarness):
         # Crew's own engine: kiro-cli's release says nothing about it, its own does.
         self.agent_prompt_notice = ""
         self.agent_prompt_applied = engine_applies_agent_prompt(bundle.version)
-        self.session_head_sent = False
         self.untested_version_notice = ""
         self.bundle_engine_version = bundle.version
         if getattr(self, "_sharing_preview_on", False):
@@ -1091,9 +1088,12 @@ class KasHarness(MembershipHarness):
                 )
                 if n
             )
-            # Only the route the session head was measured on carries it.
-            if self.session_head_sent:
-                head = session_head.head_blocks(agent, spec, session_key, PROVIDER_LABEL_KAS)
+            # Only an engine known to apply a client prompt carries the session head,
+            # and only for a session its claim names a dashboard turn's.
+            if self.agent_prompt_applied:
+                head = session_head.head_blocks(
+                    agent, spec, session_key, PROVIDER_LABEL_KAS, session_head.claim_source()
+                )
                 custom_agents = session_head.with_head(custom_agents, head)
             folder = session_cwd or work_dir
             from kiro_crew.agent_sdk.kas_project_hooks import with_folder_pre_tool_mark

@@ -14,14 +14,22 @@ below, beside ``template://<agent>#prompt``) and the session-start build leaves 
 block out only when its record equals it byte for byte. Any difference sends the
 block in the message as before.
 
-The harness check (KAS with ``session_head_sent``, the relay at the floor) is the
-caller's: only :class:`~kiro_crew.acp.harness.kas.KasHarness` holds that evidence.
+The harness check (KAS with ``agent_prompt_applied``: Kiro Crew's own engine at its
+floor) is the caller's: only :class:`~kiro_crew.acp.harness.kas.KasHarness` holds
+that evidence.
+
+A head carries the dashboard's ``[CRITICAL RULES]``, so it is built only for a
+session started or loaded for a dashboard turn. The claim's caller names the
+interface that carries the turn (:func:`claimed_for`); a start that names none gets
+no head and keeps every block in its message.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -32,6 +40,44 @@ HEAD_AGENT = "kirocrew"
 AGENT_PROMPT_KEY = "crew-head://agent-prompt"
 RULES_KEY = "crew-head://critical-rules"
 TOOL_NAMES_KEY = "crew-head://tool-names"
+
+#: The source a head is built for, as ``_resolve_runtime_source`` spells it.
+HEAD_SOURCE = "dashboard"
+#: The interface carrying the turn a session is being started or loaded for
+#: (:func:`claimed_for`). Empty, the default, is "not known": no head.
+_CLAIM_SOURCE: ContextVar[str] = ContextVar("session_head_claim_source", default="")
+
+
+@contextmanager
+def claimed_for(source: str) -> Iterator[None]:
+    """Name *source* as the interface whose turn the session claims made inside serve.
+
+    A claim starts or loads its session in the caller's context, so the KAS
+    projection reads the name through :func:`claim_source`. A start made anywhere
+    else (a channel's turn, a cron run, a pre-warmed session) names none.
+    """
+    token = _CLAIM_SOURCE.set(source)
+    try:
+        yield
+    finally:
+        _CLAIM_SOURCE.reset(token)
+
+
+def claim_source() -> str:
+    """The interface the current session claim was made for, ``""`` when not known."""
+    return _CLAIM_SOURCE.get()
+
+
+def claim_source_for(source: str, *, slack_linked: bool) -> str:
+    """*source* as a dashboard claim names it: ``""`` for a chat with a linked Slack thread.
+
+    A reply typed in that thread runs in the chat's own slot, on its live session.
+    A head built there for a dashboard turn would still hold the dashboard's rules
+    when the reply's message brings Slack's, and only ending the session could take
+    it away. So such a chat is never claimed for the dashboard and never gets a head.
+    """
+    return "" if slack_linked else source
+
 
 #: Closes the head. The managed stub it replaces told the model its instructions
 #: arrive in the first user turn and that the session context there is part of
@@ -52,14 +98,22 @@ def agent_prompt_block(agent_prompt: str) -> str:
 
 
 def head_blocks(
-    agent: str, spec: Mapping[str, Any], session_key: str, provider_label: str
+    agent: str,
+    spec: Mapping[str, Any],
+    session_key: str,
+    provider_label: str,
+    runtime_source: str,
 ) -> tuple[tuple[str, str], ...]:
     """The ``(record key, block)`` pairs of *session_key*'s head, or ``()``.
 
     ``()`` unless *agent* is the default agent, its *spec* prompt is the managed
     stub (a prompt a person wrote is sent as it is), and the session key is a
     dashboard key: a cron, channel or sub-agent start may not send every block, and
-    a head must never add one. *provider_label* is the session's provider label, the
+    a head must never add one. ``()`` too unless *runtime_source*, the interface
+    carrying the turn the session starts or loads for (:func:`claim_source`), is the
+    dashboard: a dashboard chat resumed from a channel gets that channel's rules in
+    its message, and a head would put the dashboard's ahead of them. An empty or
+    unknown source is not the dashboard. *provider_label* is the session's provider label, the
     one ``[TOOL NAMES]`` is selected by. Built for the agent of the request at hand, so after
     an agent switch the head follows the new agent (none for any other agent).
     """
@@ -72,7 +126,9 @@ def head_blocks(
     prompt = spec.get("prompt")
     if agent != HEAD_AGENT or not isinstance(prompt, str) or not is_managed_prompt(prompt):
         return ()
-    if not session_key or _resolve_runtime_source(session_key) != "dashboard":
+    if not session_key or _resolve_runtime_source(session_key) != HEAD_SOURCE:
+        return ()
+    if runtime_source != HEAD_SOURCE:
         return ()
     try:
         contract = _agent_spec.render_live_contract(
@@ -82,7 +138,7 @@ def head_blocks(
         # No head is the safe direction: every block then rides in the message.
         logger.warning("session head not rendered for %s", session_key, exc_info=True)
         return ()
-    rules = ctx._critical_rules_for(session_key, None)
+    rules = ctx._critical_rules_for(session_key, runtime_source)
     tools = tool_names_block(provider_label)
     if not (contract and rules and tools):
         return ()

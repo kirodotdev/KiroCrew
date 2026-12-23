@@ -4,7 +4,9 @@ The engine is handed the prompt on the ``customAgents`` definition. From KAS 0.6
 it applies that prompt, so the runtime records it (``template://<agent>#prompt``) and
 a Bot's first message keeps only the header of its ``#prompt`` essential document. An
 engine below that release, or one whose release cannot be read, records nothing and
-the message keeps the whole document. The session head stays on the relay. A spec
+the message keeps the whole document. A default dashboard chat follows the same
+release: from it the engine is sent the session head and the first message leaves the
+head's blocks out, and below it the chat keeps them (kirodotdev/KiroCrew#41994). A spec
 still pointing at the managed contract file is sent the managed stub on every route,
 so the session-start block is that contract's one copy, and a person's own prompt that
 carries Kiro Crew's placeholders is sent as that block renders it, so the block is left
@@ -18,6 +20,7 @@ cases read the spawn plan and the projection, which start none.
 
 from __future__ import annotations
 
+import functools
 import json
 import sys
 from pathlib import Path
@@ -29,6 +32,16 @@ from test_kas_mode_binding import (  # noqa: F401 - fixtures
     _fast_no_report_ceiling,
     crew_agent,
     mode_stub,
+)
+from test_session_head import (  # noqa: F401 - fixtures
+    AGENT_BLOCK,
+    DASHBOARD,
+    KEY,
+    RULES_BLOCK,
+    TOOLS_BLOCK,
+    _kas_provider,
+    _turn,
+    fixed_readings,
 )
 
 from kiro_crew import session_head
@@ -160,29 +173,73 @@ async def test_a_bots_worker_on_crews_own_engine_gets_its_inline_prompt_once(
     assert f"{AGENT}.json#prompt]" in wire_message
 
 
-@pytest.mark.asyncio
-async def test_a_default_chat_on_crews_own_engine_keeps_its_head_in_the_message(
-    crew_agent, tmp_path, monkeypatch  # noqa: F811
-):
-    """The engine applies a prompt, yet the session head is the relay's alone: the
-    projection sends the managed stub as it is, so the head blocks stay in the message."""
+HEAD_KEYS = [session_head.AGENT_PROMPT_KEY, session_head.RULES_KEY, session_head.TOOL_NAMES_KEY]
+
+
+def _default_agent_on_the_managed_stub(crew_agent) -> None:  # noqa: F811
     spec = json.loads((crew_agent / "kirocrew.json").read_text(encoding="utf-8"))
     spec["prompt"] = _NATIVE_PROMPT_STUB
     (crew_agent / "kirocrew.json").write_text(json.dumps(spec), encoding="utf-8")
-    _crews_own_engine(monkeypatch, tmp_path, KAS_PIN_VERSION)
+
+
+@pytest.mark.parametrize(
+    ("version", "key", "source", "headed"),
+    [
+        (KAS_PIN_VERSION, KEY, DASHBOARD, True),
+        (KAS_PIN_AL2_VERSION, KEY, DASHBOARD, True),
+        ("0.66.58", KEY, DASHBOARD, True),
+        ("0.66.57", KEY, DASHBOARD, False),
+        (DROPPING_ENGINE, KEY, DASHBOARD, False),
+        ("not-a-version", KEY, DASHBOARD, False),
+        # The head's own gate holds on this route too: a key that is not a dashboard's,
+        (KAS_PIN_VERSION, "cli:headed", DASHBOARD, False),
+        # a dashboard chat started or loaded for a channel's turn,
+        (KAS_PIN_VERSION, KEY, "discord", False),
+        # and a start whose claim names no interface.
+        (KAS_PIN_VERSION, KEY, None, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_default_chat_on_crews_own_engine_is_sent_its_head_from_the_floor_release(
+    crew_agent, fixed_readings, tmp_path, monkeypatch, version, key, source, headed  # noqa: F811
+):
+    """An engine that applies a client prompt is sent the session head in the managed
+    stub's place when its session is claimed for a dashboard turn, and the first
+    message of a session that recorded that prompt carries none of its blocks; an
+    older or unreadable release, and a session claimed for any other turn or for
+    none, is sent the stub, so the blocks stay in the message."""
+    _default_agent_on_the_managed_stub(crew_agent)
+    _crews_own_engine(monkeypatch, tmp_path, version)
     harness = kas_harness.KasHarness()
     await harness.resolve_spawn(
         SpawnContext(
             agent="kirocrew", work_dir=str(tmp_path), model=None, environ={}, home=tmp_path
         )
     )
-    assert harness.agent_prompt_applied is True
-    extras = await harness.session_extras(
-        "kirocrew", work_dir=str(tmp_path), session_key="dashboard:headed"
+    project = functools.partial(
+        harness.session_extras, "kirocrew", work_dir=str(tmp_path), session_key=key
     )
+    if source is None:
+        extras = await project()
+    else:
+        with session_head.claimed_for(source):
+            extras = await project()
     (prompt,) = [a["prompt"] for a in extras.custom_agents if a["id"] == "kirocrew"]
-    assert prompt == _NATIVE_PROMPT_STUB
-    assert session_head.parse(prompt) == ()
+    # What the runtime records off the definition it sent, where the engine applies it.
+    recorded: dict[str, str] = {}
+    session_head.record(recorded, "kirocrew", prompt)
+    message = _turn(tmp_path, _kas_provider(recorded))
+    if headed:
+        assert [block_key for block_key, _ in session_head.parse(prompt)] == HEAD_KEYS
+        assert list(recorded) == HEAD_KEYS
+        assert AGENT_BLOCK not in message
+        assert RULES_BLOCK not in message
+        assert TOOLS_BLOCK not in message
+    else:
+        assert prompt == _NATIVE_PROMPT_STUB
+        assert recorded == {}
+        assert AGENT_BLOCK in message and RULES_BLOCK in message and TOOLS_BLOCK in message
+    assert "[CURRENT DATE]" in message and "hello" in message
 
 
 @pytest.mark.parametrize("where", ["current", "older-install"])

@@ -784,16 +784,19 @@ put on the wire definition (`template://<agent>#prompt`), and the session-start 
 is left out when it is that text word for word. A Bot's essentials then keep only the
 header of the `#prompt` document that would repeat it. Any other text keeps the
 block: a remote-workspace session (whose wire prompt carries an added notice), and an
-older or unreadable engine. Crew replaces a prompt on the wire in two
+older or unreadable engine. Crew replaces a prompt on the wire in three
 cases. A session's own agent on a managed `file://` pointer is sent the stub (above;
 a sub-agent target or the engine's helper keeps the file's text). A session's own
 agent whose persona carries Crew's placeholders is sent it as the block renders it
 (`acp/kas_prompt.py`), so the block is left out unless a reading such as the
 delegation cap moved before the first turn; a Bot's own session keeps the raw text
-its essentials compare. The session head (`session_head.py`: `[AGENT SYSTEM
-PROMPT]`, the dashboard `[CRITICAL RULES]` and `[TOOL NAMES]` sent in place of
-the stub) is not sent: Crew's own engine keeps those blocks in the first
-message. The turn after a compaction re-sends the block on every
+its essentials compare. And on Crew's bundled engine at KAS 0.66.58 or later, a
+dashboard chat on the default agent, started or re-opened for a turn typed in the
+dashboard, sends its session head in place of the stub
+(`[AGENT SYSTEM PROMPT]`, the dashboard
+`[CRITICAL RULES]` and `[TOOL NAMES]`), so the engine's prompt cache serves them on
+later chats (`session_head.py`); a remote-workspace notice after the head does not
+stop it being recognised. The turn after a compaction re-sends the block on every
 backend but claude, where Claude Code keeps the envelope's system prompt through its
 compaction and the block carries only text that prompt does not hold. On kiro-cli the persona still arrives both
 natively and through the injection.

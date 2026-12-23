@@ -370,15 +370,16 @@ class TestModeBinding:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("prompt", "headed"),
-        [("stub", False), ("You are Kiro.", False)],
+        [("stub", True), ("You are Kiro.", False)],
         ids=["managed-stub", "person-written-prompt"],
     )
-    async def test_crews_own_engine_is_sent_no_session_head(
+    async def test_a_dashboard_session_records_its_head_only_on_the_managed_stub(
         self, mode_stub, crew_agent, tmp_path, monkeypatch, prompt, headed
     ):
-        """Crew's own engine keeps the session head's blocks in the first message
-        (``KasHarness.session_head_sent``), so neither the default agent's managed
-        stub nor a prompt a person wrote is replaced by a head on the wire."""
+        """The default agent's managed stub is replaced on the wire by the session head
+        and the session records its blocks; a prompt a person wrote is sent as it is.
+        The head is the dashboard turn's: the same chat loaded for a channel's turn,
+        whose claim names no dashboard, is sent the stub and records no head."""
         from kiro_crew import session_head
         from kiro_crew.agent_parts.spec_build import _NATIVE_PROMPT_STUB
 
@@ -388,16 +389,31 @@ class TestModeBinding:
         runtime = AcpRuntime(
             work_dir=tmp_path / "wsh", agent="kirocrew", sandbox_mode="off", acp_backend="kas"
         )
+        session_file = tmp_path / "prior.jsonl"
+        session_file.write_text("", encoding="utf-8")
+        chat = {"cwd": tmp_path / "wsh", "agent": "kirocrew", "session_key": "dashboard:headed"}
         try:
             await runtime.spawn()
-            handle = await runtime.create_session(
-                cwd=tmp_path / "wsh", agent="kirocrew", session_key="dashboard:headed"
-            )
+            with session_head.claimed_for("dashboard"):
+                handle = await runtime.create_session(**chat)
+            with session_head.claimed_for("discord"):
+                from_channel = await runtime.load_session(
+                    str(session_file), "kas-mode-session", **chat
+                )
+            sent_to_channel = json.loads(mode_stub.read_text(encoding="utf-8"))["injected"]
+            with session_head.claimed_for("dashboard"):
+                from_dashboard = await runtime.load_session(
+                    str(session_file), "kas-mode-session", **chat
+                )
         finally:
             await runtime.kill()
         wire = handle.native_context_documents.get("template://kirocrew#prompt")
         assert session_head.applied(handle.native_context_documents) is headed
         assert (session_head.parse(wire) != ()) is headed
+        assert session_head.applied(from_dashboard.native_context_documents) is headed
+        assert not session_head.applied(from_channel.native_context_documents)
+        (channel_prompt,) = [a["prompt"] for a in sent_to_channel if a["id"] == "kirocrew"]
+        assert channel_prompt == spec["prompt"]
 
     @pytest.mark.asyncio
     async def test_runtime_default_agent_is_activated_without_explicit_request(

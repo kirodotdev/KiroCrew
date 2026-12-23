@@ -680,15 +680,21 @@ that runs on the KAS path is a KAS session and is parked like any other.
 A dashboard chat of the default agent sends its session-stable blocks as the KAS
 agent's prompt instead of in the first message (`session_head.py`,
 [providers.md](providers.md)). The gate is positive (H5): `KasHarness` builds the head
-only while its own `session_head_sent` holds (a relay whose spawned kiro-cli is at
+only while its own `agent_prompt_applied` holds, the fact that the engine applies a
+custom agent's prompt (a relay whose spawned kiro-cli is at
 or above `KAS_AGENT_PROMPT_MIN_KIRO_CLI`, the version the agent-prompt notice
-reads), so Crew's bundled engine and every other harness
-build none and their first message is unchanged. `agent_prompt_applied` is the
-wider fact, that the engine applies a custom agent's prompt: it also holds on
-Crew's bundled engine from `KAS_AGENT_PROMPT_MIN_ENGINE`, and it gates only the
-record of that prompt (`template://<agent>#prompt`), never the head. The records
+reads, or Crew's bundled engine at or above `KAS_AGENT_PROMPT_MIN_ENGINE`), so an
+older or unreadable release and every other harness
+build none and their first message is unchanged. The head is also built only for a
+session its claim names a dashboard turn's (`session_head.claimed_for`): the head
+carries the dashboard's `[CRITICAL RULES]`, so a dashboard chat started or loaded
+for a Slack reply's turn, a chat with a linked Slack thread, and a claim that names
+no interface build none. The same
+fact gates the
+record of that prompt (`template://<agent>#prompt`). The records
 it writes are read by an exact match, so a harness that writes none keeps every
-block in its message (`test_session_head.py`). The `claude` harness writes the
+block in its message (`test_session_head.py`, `test_kas_engine_prompt_once.py`).
+The `claude` harness writes the
 same record for a named agent whose prompt it sends as `_meta.systemPrompt`
 ([claude-code-provider](claude-code-provider.md)), read back only for the agent
 the current turn runs (`test_claude_spec_prompt.py`). On claude the record is read

@@ -88,7 +88,8 @@ begin on its own line; the assembly newline-terminates the caller's
 | 21 | `[CONVERSATION HISTORY …]` | outer replay, `build_session_replay`; its header names what a text replay omits (tool calls, their results, unwritten reasoning) | compressed history passed |
 
 **The session head moves rows 1, 2 and 4a out of the message on KAS.** For a
-dashboard chat of the default agent with the managed prompt stub, on a KAS known to
+dashboard chat of the default agent with the managed prompt stub, started or loaded
+for a dashboard turn on a KAS known to
 apply a client prompt, those three blocks ride in the agent's prompt, the engine's
 first message, so its prompt cache serves them on every later chat; every other row
 stays in the message (`session_head.py`; decision

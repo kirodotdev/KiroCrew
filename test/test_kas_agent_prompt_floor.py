@@ -223,26 +223,20 @@ async def test_a_respawn_onto_an_old_engine_drops_what_an_earlier_spawn_establis
     the engine floor does not keep what an earlier process established."""
     harness = kas_harness.KasHarness()
     harness.agent_prompt_applied = True
-    harness.session_head_sent = True
     _bundle(monkeypatch, tmp_path)
     await harness.resolve_spawn(_ctx(tmp_path))
     assert not harness.agent_prompt_applied
-    assert not harness.session_head_sent
 
 
 @pytest.mark.asyncio
-async def test_crews_own_engine_at_the_pin_applies_the_prompt_and_takes_no_head(
-    monkeypatch, tmp_path
-):
-    """The pinned engine is past the release that applies a custom agent's prompt;
-    the session head stays off it, the engine it was not measured on."""
+async def test_crews_own_engine_at_the_pin_applies_the_prompt(monkeypatch, tmp_path):
+    """The pinned engine is past the release that applies a custom agent's prompt."""
     from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
 
     harness = kas_harness.KasHarness()
     _bundle(monkeypatch, tmp_path, version=KAS_PIN_VERSION)
     await harness.resolve_spawn(_ctx(tmp_path))
     assert harness.agent_prompt_applied
-    assert not harness.session_head_sent
 
 
 @pytest.mark.parametrize(("agents", "warns"), [(AGENTS, True), ([], False), (None, False)])

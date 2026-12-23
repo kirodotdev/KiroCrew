@@ -114,6 +114,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.prompt_assembly import (
         _expand_prompt_mention_off_loop,
         _prewarm_startup_query,
+        _turn_runtime_source,
     )
     from kiro_crew.dashboard.chat_turn.prompt_file_notice import _notice_unread_prompt_file
     from kiro_crew.dashboard.chat_turn.recipient import _deliver_linked_slack_message
@@ -1106,11 +1107,15 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # skips the unattended check the manager runs for every other acquire.
     # A person's own turn marks its claims, so a ``cron:``-keyed KAS session it
     # starts projects the folder agent's hooks (``kas_project_hooks.PERSON_TURN``).
+    # Each claim names the interface that carries this turn, for the session head.
+    from kiro_crew import session_head
     from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
     from kiro_crew.agent_sdk.spec_hooks_reproject import reproject_person_turn
 
     async def _claim_session(wait_if_busy: bool) -> tuple[Any, bool, bool]:
-        with person_turn_claim(_person_turn):
+        linked = getattr(slot, "_slack_linked", False) is True
+        named = session_head.claim_source_for(_turn_runtime_source(turn), slack_linked=linked)
+        with person_turn_claim(_person_turn), session_head.claimed_for(named):
             return await state.sessions.get_or_create(
                 session_key,
                 wait_if_busy=wait_if_busy,
