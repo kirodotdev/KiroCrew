@@ -578,6 +578,8 @@ async def apply_all_chats(
     plan: list[tuple[Any, int]] | None = None,
     saved_keys: set[str] | None = None,
     still: Callable[[], bool] | None = None,
+    may_raise: bool = True,
+    stops: Callable[[str], bool] | None = None,
 ) -> int:
     """Put every chat All chats reaches on *mode*. Returns how many changed.
 
@@ -589,7 +591,8 @@ async def apply_all_chats(
     the final write so the record keeps what the chats took; *saved_keys*, when
     given, are the only chats Approve for me may turn on in (the ones saved first),
     and every other one stays on Normal; *still*, asked with each chat's own check,
-    stops the rest once it answers False.
+    stops the rest once it answers False. *may_raise* and *stops* bound what reaches
+    each chat's workers (``apply_approval_mode``'s cascade).
     """
     from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
     from kiro_crew.dashboard.chat_handlers import apply_approval_mode
@@ -653,6 +656,8 @@ async def apply_all_chats(
                 cron_creator="",
                 audit_caller=lambda _label: _SEL_CALLER,
                 still_live=_still_follows,
+                cascade_may_raise=may_raise,
+                cascade_stops=stops,
                 owner_set=True,
             )
         except Exception:
@@ -687,6 +692,160 @@ async def apply_all_chats(
     await record_or_notify(state, yolo_saved.ok)
     state.push_slots_update()
     return applied
+
+
+_WAITING_ATTR = "_all_chats_waiting"
+_SETTLED_ATTR = "_all_chats_settled"
+
+
+class _WaitingPress:
+    """An All chats press made before the kept modes are back (:func:`_hold_press`)."""
+
+    def __init__(self, mode: str, seen: dict[str, int], reach: list[Any], own: set[str]) -> None:
+        self.mode = mode
+        #: Per session, the pick count at the press: a chat with a newer one keeps its pick.
+        self.seen = seen
+        #: The chats open at the press, then each one the restore adds. A chat opened
+        #: since is newer than the press, which does not reach it.
+        self.reach = reach
+        #: The sessions the press itself is lowering now; those writes are no newer pick.
+        self.own = own
+        #: The sessions picked since.
+        self.since: set[str] = set()
+
+
+def waiting_press(state: Any) -> _WaitingPress | None:
+    press = getattr(state, _WAITING_ATTR, None)
+    return press if isinstance(press, _WaitingPress) else None
+
+
+def note_restored(state: Any, slot: Any) -> None:
+    """The restore brought *slot* back: a waiting All chats press reaches it too."""
+    press = waiting_press(state)
+    if press is not None:
+        press.reach.append(slot)
+
+
+def note_pick_after_press(state: Any, slot: Any) -> None:
+    """A mode was picked in *slot* (every chat when ``None``): newer than a waiting press."""
+    press = waiting_press(state)
+    if press is None:
+        return
+    if slot is None:
+        setattr(state, _WAITING_ATTR, None)
+    elif _session_of(slot) not in press.own:
+        press.since.add(_session_of(slot))
+
+
+def press_waits_for(state: DashboardState, slot: Any) -> bool:
+    """Whether a waiting All chats press is to set *slot*, so an older kept mode must not."""
+    press = waiting_press(state)
+    return (
+        press is not None
+        and _session_of(slot) not in press.since
+        and any(slot is reached for reached in press.reach)
+        and slot in all_chats_targets(state)
+    )
+
+
+def _holds_more(state: Any, slot: Any, mode: str) -> bool:
+    """Whether *slot* approves more on its own now than *mode* would."""
+    from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+
+    if chat_yolo.live(_session_of(slot)):
+        return True
+    held = 0
+    if _session_of(slot) in approve_for_me_keys(state):
+        held = 1
+    if _holds_trust(slot):
+        held = 2 if getattr(slot, "_trust", False) is not True else 3
+    return held > ("normal", "approve_for_me", "trust_reads", "trust").index(mode)
+
+
+async def _hold_press(
+    state: DashboardState, mode: str, plan: list[tuple[Any, int]], saved: Pick
+) -> None:
+    """Keep an All chats press until the kept modes are back (:func:`apply_held_press`).
+
+    Applied now, it would miss the chats not back yet, and a kept Trust restored later
+    would stand over it. Until then it only lowers: a chat that approves more than *mode*
+    takes *mode* now, and no chat is raised. The newest press replaces an older one.
+    Under the All chats lock.
+    """
+    from kiro_crew.dashboard.chat_trust_restart import (
+        drop_proposals,
+        drop_unrestored,
+        end_app_picks_below,
+    )
+
+    more = [(slot, seen) for slot, seen in plan if _holds_more(state, slot, mode)]
+    lowering = {_session_of(slot) for slot, _ in more}
+    seen_at = dict(_pick_gens(state))
+    seen_at.update((_session_of(slot), seen) for slot, seen in plan)
+    press = _WaitingPress(mode, seen_at, list(state._slots.values()), lowering)
+    setattr(state, _WAITING_ATTR, press)
+    drop_unrestored(state)
+    # The record follows what the chats hold; a crash now leaves them asking.
+    saved.release()
+    claims = _press_claims(state)
+    try:
+        for slot, seen in plan:
+            session = _session_of(slot)
+            if mode != "trust":
+                end_app_picks_below(state, slot)
+            if session in lowering:
+                continue  # the write below claims it
+            # A pick that began in this chat before the press never lands over it.
+            claims[session] = claims.get(session, 0) + 1
+
+            def _unpicked(session: str = session, seen: int = seen) -> bool:
+                return _pick_gens(state).get(session, 0) == seen
+
+            await asyncio.to_thread(drop_proposals, state, session, still=_unpicked)
+        await apply_all_chats(state, mode, plan=more, may_raise=False)
+    finally:
+        press.own = set()
+
+
+async def apply_held_press(state: DashboardState) -> None:
+    """The kept modes are back, or will not come: apply the All chats press that waited.
+
+    From here a press applies at once. A chat picked since the press keeps its pick, and
+    so do the workers below it. Never raises: a chat it could not set asks for approval.
+    """
+    async with _all_chats_lock(state):
+        press = waiting_press(state)
+        try:
+            if press is not None:
+                plan = await all_chats_plan(state)
+                if waiting_press(state) is press:
+                    setattr(state, _WAITING_ATTR, None)
+                    reach = {id(slot) for slot in press.reach}
+                    due = [
+                        (slot, press.seen.get(_session_of(slot), 0))
+                        for slot, _ in plan
+                        if id(slot) in reach and _session_of(slot) not in press.since
+                    ]
+                    await apply_all_chats(
+                        state, press.mode, plan=due, stops=press.since.__contains__
+                    )
+        except Exception:
+            logger.warning("Could not apply the waiting All chats press", exc_info=True)
+        finally:
+            setattr(state, _WAITING_ATTR, None)
+            setattr(state, _SETTLED_ATTR, True)
+
+
+def _press_must_wait(state: Any) -> bool:
+    """Whether a press is held: the kept modes are not back, or an older press still waits.
+
+    Without the second, that older press would be applied after this one, and over it.
+    """
+    from kiro_crew.dashboard.chat_trust_restart import restore_running
+
+    if getattr(state, _SETTLED_ATTR, False):
+        return False
+    return restore_running(state) or waiting_press(state) is not None
 
 
 def _holds_trust(slot: Any) -> bool:
@@ -869,6 +1028,10 @@ async def _press_all_chats(
     # so the press is refused, as Off is, before anything is saved or written.
     if not await asyncio.to_thread(yolo_migration.cancel):
         return not_saved_response()
+    if _press_must_wait(state):
+        from kiro_crew.dashboard.chat_trust_restart import stop_following
+
+        stop_following(state)  # a chat with a kept mode of its own is one the press reaches
     plan = await all_chats_plan(state, pressed, pressed_seen)
     saved = plan_pick(state, plan)
     keeps = [slot for slot, _ in plan]
@@ -932,9 +1095,13 @@ async def _press_saved(
         )
     except Exception:
         logger.warning("SEL audit failed for the All chats mode", exc_info=True)
-    applied = await apply_all_chats(
-        state, mode, pressed, saved=saved, plan=plan, saved_keys=saved_keys
-    )
+    if _press_must_wait(state):
+        await _hold_press(state, mode, plan, saved)
+        applied = len(plan)
+    else:
+        applied = await apply_all_chats(
+            state, mode, pressed, saved=saved, plan=plan, saved_keys=saved_keys
+        )
     return web.json_response({"ok": True, "mode": mode, "applied": applied, "saved": written})
 
 

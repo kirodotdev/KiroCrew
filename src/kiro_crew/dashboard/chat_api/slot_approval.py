@@ -415,6 +415,7 @@ async def apply_approval_mode(
     audit_caller: Callable[[str], str],
     still_live: Callable[[], bool] | None = None,
     cascade_may_raise: bool = True,
+    cascade_stops: Callable[[str], bool] | None = None,
     owner_set: bool = False,
     clears_wake_mark: int | None = None,
 ) -> web.Response:
@@ -436,6 +437,9 @@ async def apply_approval_mode(
     change that only takes a grant away from *slot* (a Slack Code channel
     lowering one of its workers): *slot*'s tie to the caller may be unverified,
     so its children are never raised on its behalf.
+
+    *cascade_stops* names the sessions the cascade leaves alone, with every chat below
+    them (:func:`_apply_inherited_postures`).
 
     *owner_set* is True only for the machine owner's own dashboard request: a
     ``trust`` it sets marks ``_trust_owner_set``; every other caller's leaves it
@@ -762,6 +766,7 @@ async def apply_approval_mode(
             slot,
             may_raise=not request_app and not cron_creator and cascade_may_raise,
             audit_caller=audit_caller,
+            stops=cascade_stops,
         )
 
     # The slots whose held calls the sweep below approves; their held Kiro
@@ -1084,6 +1089,7 @@ def _apply_inherited_postures(
     *,
     may_raise: bool,
     audit_caller: Callable[[str], str],
+    stops: Callable[[str], bool] | None = None,
 ) -> set[str]:
     """Hand *slot*'s new mode to the sessions it created.
 
@@ -1098,6 +1104,9 @@ def _apply_inherited_postures(
 
     Only a person's own change (*may_raise*) marks *slot* explicit: a mode an app
     or cron set on it must still give way to its creator's next lowering.
+
+    *stops*, asked with a session key, names the sessions picked after this change was
+    made: each keeps its mode, and so does everything below it.
     """
     from kiro_crew.dashboard.approval_inheritance import plan_descendant_postures
 
@@ -1106,7 +1115,12 @@ def _apply_inherited_postures(
         for _sharing in state._slots.values():
             if effective_session_key(_sharing) == target_key:
                 _sharing._posture_inherited = False
-    plan = plan_descendant_postures(list(state._slots.values()), slot, may_raise=may_raise)
+    reached = [
+        s
+        for s in list(state._slots.values())
+        if s is slot or stops is None or not stops(effective_session_key(s))
+    ]
+    plan = plan_descendant_postures(reached, slot, may_raise=may_raise)
     trusted: set[str] = set()
     for change in plan:
         key = effective_session_key(change.slot)

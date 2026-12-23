@@ -741,26 +741,13 @@ def note_mode_pick(state: Any, slot: Any) -> None:
             picked = set()
             setattr(state, _PICKS_ATTR, picked)
         picked.add(_session_of(slot) if slot is not None else _ALL_SESSIONS)
+        from kiro_crew.dashboard.mode_scope import note_pick_after_press
+
+        note_pick_after_press(state, slot)
         if not getattr(state, _RESTORED_ATTR, False):
-            # Durable before it is acknowledged: the record the boot has not applied
-            # yet goes, so a crash cannot bring back what this pick overrode. Fewer
-            # kept chats after such a crash, never more.
-            writer = getattr(state, _WRITER_ATTR, None)
-            if isinstance(writer, _Writer):
-                with writer.commit:
-                    writer.gen += 1
-                    # Once the unapplied entries are gone no later write holds them
-                    # (each is fenced by the bump above), so only the first pick, or a
-                    # widening pick's save (:func:`propose`), drops the record.
-                    if writer.pending:
-                        writer.pending = frozenset()
-                        if kept_grants.remove_record(kept_grants.CHATS_RECORD):
-                            writer.written = frozenset()
-            else:
-                kept_grants.remove_record(kept_grants.CHATS_RECORD)
-            _stop_following(state)
+            drop_unrestored(state)
             if slot is not None:
-                _end_app_picks_below(state, slot)
+                end_app_picks_below(state, slot)
         else:
             # A chat still waiting on its turned-off report is in the record only
             # until the report is done; a pick that reaches it now replaces it.
@@ -778,7 +765,37 @@ def note_mode_pick(state: Any, slot: Any) -> None:
         logger.debug("Could not record an approval-mode pick", exc_info=True)
 
 
-def _stop_following(state: Any) -> None:
+def drop_unrestored(state: Any) -> None:
+    """A pick comes before the kept modes are back: a crash must not undo it.
+
+    Durable before the pick is acknowledged: the record the boot has not applied yet
+    goes, so a crash cannot bring back what this pick overrode. Fewer kept chats after
+    such a crash, never more. This boot still restores them (:data:`_HELD_ATTR`).
+    """
+    writer = getattr(state, _WRITER_ATTR, None)
+    if isinstance(writer, _Writer):
+        with writer.commit:
+            writer.gen += 1
+            # Once the unapplied entries are gone no later write holds them (each is
+            # fenced by the bump above), so only the first pick, or a widening pick's
+            # save (:func:`propose`), drops the record.
+            if writer.pending:
+                writer.pending = frozenset()
+                if kept_grants.remove_record(kept_grants.CHATS_RECORD):
+                    writer.written = frozenset()
+    else:
+        kept_grants.remove_record(kept_grants.CHATS_RECORD)
+    stop_following(state)
+
+
+def restore_running(state: Any) -> bool:
+    """Whether this boot's kept modes are still to come back (:func:`restore_or_report`)."""
+    if getattr(state, _RESTORED_ATTR, False):
+        return False
+    return getattr(state, _EXPECTED_ATTR, False) is True or hasattr(state, _HELD_ATTR)
+
+
+def stop_following(state: Any) -> None:
     """Take each chat with a kept Trust or Reads of its own out of its creator's reach.
 
     Restoring the mode does so too (:func:`_restore_kept`). Until then the chat reads as
@@ -799,7 +816,7 @@ def _stop_following(state: Any) -> None:
             slot._posture_inherited = False
 
 
-def _end_app_picks_below(state: Any, slot: Any) -> None:
+def end_app_picks_below(state: Any, slot: Any) -> None:
     """Turn off the modes apps picked since the boot on chats *slot*'s creation led to.
 
     A pick on *slot* lowers them through the chats between. Those are not back in their
@@ -998,6 +1015,13 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     if _picked_since_boot(state, entry.session):
         _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:picked_since_boot")
         return False
+    from kiro_crew.dashboard.mode_scope import press_waits_for, waiting_press
+
+    if waiting_press(state) is not None and entry.mode not in _QUIET_MODES:
+        slot._posture_inherited = False  # a mode of its own: the press reaches it too
+    if press_waits_for(state, slot):
+        _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:all_chats_pressed")
+        return False
     sharing = [s for s in list(state._slots.values()) if effective_session_key(s) == entry.session]
     _restore_wake_mark(slot, entry)
     if entry.mode in _QUIET_MODES:
@@ -1034,24 +1058,18 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
         _undo_restore(state, slot, sharing, entry, policy_written=True)
         return False
     _audit(f"mode_change:{entry.mode}", "enabled", f"{entry.key}, kept_after_restart")
-    # A worker picked since the boot keeps what that pick gave it, and so do the chats
-    # below it: this older mode stops there, as at a worker whose mode a person set.
-    picked = [
-        s
-        for s in list(state._slots.values())
-        if s._posture_inherited and _picked_since_boot(state, effective_session_key(s))
-    ]
-    for other in picked:
-        other._posture_inherited = False
     try:
+        # A worker picked since the boot keeps what that pick gave it, and so do the
+        # chats below it: this older mode stops there.
         _apply_inherited_postures(
-            state, slot, may_raise=True, audit_caller=lambda _c: "dashboard:kept_after_restart"
+            state,
+            slot,
+            may_raise=True,
+            audit_caller=lambda _c: "dashboard:kept_after_restart",
+            stops=lambda session: _picked_since_boot(state, session),
         )
     except Exception:
         logger.warning("Could not hand a kept mode to the workers of %s", entry.key, exc_info=True)
-    finally:
-        for other in picked:
-            other._posture_inherited = True
     return True
 
 
@@ -1201,6 +1219,8 @@ def _drop_approve_for_me(state: Any, entry: HeldMode) -> None:
 
 async def _restore(state: Any, held: tuple[HeldMode, ...]) -> list[tuple[HeldMode, Any]]:
     """Give each kept chat its mode back. Returns the recorded chats owed a report."""
+    from kiro_crew.dashboard.mode_scope import press_waits_for
+
     lost: list[tuple[HeldMode, Any]] = []
     for entry in held:
         slot = state.get_slot(entry.key)
@@ -1220,6 +1240,8 @@ async def _restore(state: Any, held: tuple[HeldMode, ...]) -> list[tuple[HeldMod
                 _drop_approve_for_me(state, entry)
         # A mode somebody picked over the kept one is not a loss to report.
         if entry.mode in _QUIET_MODES or _picked_since_boot(state, entry.session):
+            continue
+        if press_waits_for(state, slot):
             continue
         if _owed(state, slot, entry.mode):
             lost.append((entry, slot))

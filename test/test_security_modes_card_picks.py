@@ -9,11 +9,17 @@ and only the owner's press is the chat's own pick. As a picker pick is, it is on
 disk before it is answered: a card's Trust before the press gets its reply, a
 card's Reads when the chat's turn takes the card's answer
 (``mode_scope.record_or_notify``).
+
+A mode picked while the chats come back never ends wider than the same pick made later.
+The session list shows the chats before their kept approval modes are back, so a person
+or an app can pick a mode in that window. The cases with ``play`` play the picks twice:
+in the window, and after the restore has ended.
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -22,7 +28,11 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
-from kiro_crew.dashboard import chat_trust_restart, mode_scope
+from kiro_crew.crew_log import session_tree_projection
+from kiro_crew.dashboard import chat_trust_restart, mode_scope, yolo_migration
+from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+from kiro_crew.dashboard.chat_handlers import apply_approval_mode
+from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state import _ChatSlot
 
 
@@ -272,3 +282,248 @@ async def test_a_card_reads_is_on_disk_once_the_turn_takes_the_answer(
     assert seen == [True] and slot._trust_reads is True
     client.approve_tool.assert_awaited_once_with("req-cov-1")
     assert _not_saved(state) == ([] if disk_ok else [kept_grants.NOT_SAVED])
+
+
+#: Each chat created the next one.
+CHAIN = ("lead", "worker", "helper")
+CREATOR = dict(zip(CHAIN[1:], CHAIN))
+RANK = {"normal": 0, "approve_for_me": 1, "trust_reads": 2, "trust": 3}
+#: What the record holds for a chat; "" is a chat that follows its creator.
+KEPT = ("", "normal", "approve_for_me", "trust_reads", "trust")
+PICKS = tuple(
+    itertools.product(("person", "app"), CHAIN, ("normal", "trust_reads", "trust")),
+)
+#: A press on All chats. Only a person can make one.
+PRESSES = tuple(("person", "all chats", mode) for mode in ("normal", "trust_reads", "trust"))
+
+#: Kept modes for the cases with an All chats press.
+MIXED = (
+    ("trust", "", ""),
+    ("trust", "trust_reads", ""),
+    ("normal", "trust", "trust_reads"),
+    ("", "approve_for_me", "trust"),
+)
+
+
+@pytest.fixture
+def play(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_tree_projection, "creator_of", lambda key: CREATOR.get(key, ""))
+    monkeypatch.setattr(chat_trust_restart.kept_grants, "remove_record", lambda _name: True)
+    state = _make_state(tmp_path)
+    state.push_slots_update = lambda *_a, **_k: None
+    policies: dict[str, str] = {}
+    state.sessions.set_approval_policy = policies.__setitem__
+
+    async def _no_restart(*_a) -> None:
+        return None
+
+    monkeypatch.setattr(chat_trust_restart, "_restart_for_approve_for_me", _no_restart)
+
+    async def _default_written(*_a, **_k) -> bool:
+        return True
+
+    monkeypatch.setattr(mode_scope, "_write_default", _default_written)
+    monkeypatch.setattr(yolo_migration, "cancel", lambda: True)
+    monkeypatch.setattr(chat_trust_restart, "_profile_modes", lambda _slots: {})
+
+    def _shown() -> dict[str, str]:
+        shown = {}
+        for key, slot in state._slots.items():
+            mode = chat_trust_restart._held_mode(slot)
+            if not mode and effective_session_key(slot) in approve_for_me_keys(state):
+                mode = "approve_for_me"
+            shown[key] = mode or "normal"
+            # What the chat's sub-agents run under.
+            auto = policies.get(effective_session_key(slot)) == "auto"
+            shown[f"{key}'s agents"] = "trust" if auto else "normal"
+        return shown
+
+    async def _pick(who: str, key: str, mode: str) -> None:
+        if key == "all chats":
+            answer = await mode_scope._press_all_chats(state, mode, None, None)
+            assert answer.status == 200
+            return
+        slot = state._slots[key]
+        answer = await apply_approval_mode(
+            state,
+            mode=mode,
+            slot=slot,
+            slot_key=key,
+            request_app="" if who == "person" else "an-app",
+            cron_creator="",
+            audit_caller=lambda label: label,
+            owner_set=who == "person",
+        )
+        assert answer.status == 200
+        if who == "person":
+            mode_scope.note_own_pick(state, slot, True)
+
+    async def _play(modes, order, picks, *, built=None, fails=False) -> list[dict[str, str]]:
+        """The modes after each pick and at the end. *built*: how many chats are back when
+        each pick comes; None: all come after the restore. *fails*: the restore of the
+        kept modes does not run."""
+        for name in [n for n in vars(state) if n.startswith(("_chat_trust_", "_all_chats_"))]:
+            delattr(state, name)
+        state._slots.clear()
+        policies.clear()
+        approve_for_me_keys(state).clear()
+        held = tuple(
+            chat_trust_restart.HeldMode(
+                key, modes[key], f"dashboard:{key}", keep=True, own_pick=True
+            )
+            for key in order
+            if modes[key]
+        )
+        state._chat_trust_held = held
+        seen: list[dict[str, str]] = []
+
+        async def _make_picks(count: int | None) -> None:
+            for pick, when in zip(picks, built or itertools.repeat(None)):
+                if when == count:
+                    await _pick(*pick)
+                    seen.append(_shown())
+
+        for count, key in enumerate(CHAIN, 1):
+            slot = state._slots[key] = _ChatSlot(key)
+            if key in CREATOR:
+                slot._created_by = CREATOR[key]
+                slot._posture_inherited = True
+            mode_scope.note_restored(state, slot)
+            await _make_picks(count)
+        if not fails:
+            await chat_trust_restart._restore(state, held)
+        setattr(state, chat_trust_restart._RESTORED_ATTR, True)
+        await mode_scope.apply_held_press(state)
+        await _make_picks(None)
+        seen.append(_shown())
+        return seen
+
+    return _play
+
+
+def _wider(window: list[dict[str, str]], later: list[dict[str, str]]) -> list[tuple]:
+    return [
+        (step, key, mode, after[key])
+        for step, (now, after) in enumerate(zip(window, later))
+        for key, mode in now.items()
+        if key in after and RANK[mode] > RANK[after[key]]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_kept_modes_come_back_the_same_in_every_record_order(play) -> None:
+    [end] = await play({"lead": "trust", "worker": "trust_reads", "helper": ""}, CHAIN, ())
+    assert [end[key] for key in CHAIN] == ["trust", "trust_reads", "trust_reads"]
+    for modes in itertools.product(KEPT, repeat=3):
+        case = dict(zip(CHAIN, modes))
+        first = await play(case, CHAIN, ())
+        for order in itertools.permutations(CHAIN):
+            assert await play(case, order, ()) == first, (case, order)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("built", [1, 2, 3])
+@pytest.mark.parametrize("who", ["person", "app"])
+async def test_one_pick_in_the_window_ends_no_wider_than_after_it(play, who, built) -> None:
+    for modes in itertools.product(("", "trust_reads", "trust"), repeat=3):
+        case = dict(zip(CHAIN, modes))
+        for pick in PICKS:
+            if pick[0] == who and CHAIN.index(pick[1]) < built:
+                window = await play(case, CHAIN, (pick,), built=(built,))
+                assert _wider(window, await play(case, CHAIN, (pick,))) == [], (case, pick)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "modes, picks",
+    [
+        # The helper's app pick would outlast the lead's lower one.
+        (("trust", "", ""), (("app", "helper", "trust"), ("app", "lead", "trust_reads"))),
+        # The lead's kept Trust would lift both again.
+        (("trust", "", ""), (("app", "helper", "normal"), ("app", "worker", "normal"))),
+        # The person's Trust on the lead would lift a helper with its own kept Reads.
+        (
+            ("normal", "", "trust_reads"),
+            (("person", "lead", "trust"), ("person", "helper", "trust_reads")),
+        ),
+        (("trust", "trust_reads", "trust"), (("app", "worker", "normal"),) * 2),
+    ],
+)
+async def test_two_picks_in_the_window_end_no_wider_than_after_it(play, modes, picks) -> None:
+    case = dict(zip(CHAIN, modes))
+    for order in itertools.permutations(CHAIN):
+        window = await play(case, order, picks, built=(3, 3))
+        assert _wider(window, await play(case, order, picks)) == [], order
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("built", [1, 2, 3])
+async def test_an_all_chats_press_in_the_window_ends_as_one_after_it(play, built) -> None:
+    for modes in MIXED:
+        case = dict(zip(CHAIN, modes))
+        for press in PRESSES:
+            later = await play(case, CHAIN, (press,))
+            for order in (CHAIN, CHAIN[::-1]):
+                window = await play(case, order, (press,), built=(built,))
+                assert window[-1] == later[-1], (case, press, order)
+                assert _wider(window, later) == [], (case, press, order)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("built", [(1, 1), (1, 3), (2, 3), (3, 3)])
+@pytest.mark.parametrize("who", ["person", "app"])
+async def test_an_all_chats_press_and_a_pick_keep_their_order(play, who, built) -> None:
+    picks = [pick for pick in PICKS if pick[0] == who]
+    for modes in MIXED:
+        case = dict(zip(CHAIN, modes))
+        for press, pick in itertools.product(PRESSES, picks):
+            for pair in ((press, pick), (pick, press)):
+                if CHAIN.index(pick[1]) >= built[pair.index(pick)]:
+                    continue
+                window = await play(case, CHAIN, pair, built=built)
+                later = await play(case, CHAIN, pair)
+                assert _wider(window, later) == [], (case, pair)
+                if who == "person":
+                    # The later of the two decides in the picked chat.
+                    assert window[-1][pick[1]] == pair[1][2], (case, pair)
+
+
+@pytest.mark.asyncio
+async def test_the_last_of_two_all_chats_presses_wins(play) -> None:
+    case = dict(zip(CHAIN, ("trust", "trust_reads", "trust")))
+    for first, last in itertools.permutations(PRESSES, 2):
+        for built in ((1, 1), (1, 3), (3, 3)):
+            window = await play(case, CHAIN, (first, last), built=built)
+            assert {window[-1][key] for key in CHAIN} == {last[2]}, (first, last, built)
+
+
+@pytest.mark.asyncio
+async def test_an_all_chats_press_raises_no_chat_before_the_kept_modes_are_back(play) -> None:
+    for press in PRESSES:
+        [held, _] = await play(dict.fromkeys(CHAIN, "trust"), CHAIN, (press,), built=(3,))
+        assert {held[key] for key in CHAIN} == {"normal"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_restore_still_applies_the_press(play) -> None:
+    for press in PRESSES:
+        case = dict.fromkeys(CHAIN, "trust")
+        end = (await play(case, CHAIN, (press,), built=(2,), fails=True))[-1]
+        # The workers follow the chat that made them.
+        assert {end[key] for key in CHAIN} == {press[2]}
+
+
+@pytest.mark.asyncio
+async def test_a_press_as_the_restore_ends_wins_over_the_one_that_waited(tmp_path, play) -> None:
+    state = _make_state(tmp_path)
+    state.push_slots_update = lambda *_a, **_k: None
+    state._chat_trust_held = ()
+    slot = state._slots["lead"] = _ChatSlot("lead")
+    await mode_scope._press_all_chats(state, "trust", None, None)
+    # The step has ended, and the press that waited is not applied yet.
+    await chat_trust_restart.restore_or_report(state, ())
+    await mode_scope._press_all_chats(state, "normal", None, None)
+    await mode_scope.apply_held_press(state)
+    assert slot._trust is False
+    await mode_scope._press_all_chats(state, "trust_reads", None, None)
+    assert slot._trust_reads is True

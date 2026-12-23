@@ -49,7 +49,7 @@ def test_each_restored_chat_can_be_sent_with_the_count(tmp_path, monkeypatch):
     frames = _slot_frames(state, monkeypatch)
     counters: list[int] = []
 
-    def _publish() -> None:
+    def _publish(_slot: object) -> None:
         assert state.publish_restored_slots() is True
         counters.append(state._slot_counter)
 
@@ -137,7 +137,7 @@ def _paced(monkeypatch, *, build_s: float, chats: int, chat_s: float) -> list[fl
     )
     for _ in range(chats):
         clock.now += chat_s
-        publish()
+        publish(None)
     return sent
 
 
@@ -167,9 +167,9 @@ def test_a_batch_that_could_not_go_is_tried_at_the_next_chat():
     publish = restore_batches.restored_slots_publisher(
         SimpleNamespace(publish_restored_slots=_send)  # type: ignore[arg-type]
     )
-    publish()
-    publish()
-    publish()
+    publish(None)
+    publish(None)
+    publish(None)
     assert calls == [False, True]
 
 

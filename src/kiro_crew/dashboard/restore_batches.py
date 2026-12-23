@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -20,16 +20,19 @@ MAX_GAP_S = 15.0
 COST_FACTOR = 20
 
 
-def restored_slots_publisher(state: DashboardState) -> Callable[[], None]:
+def restored_slots_publisher(state: DashboardState) -> Callable[[Any], None]:
     """Return a call to make after each restored chat: it sends the list when one is due.
 
     The first call sends at once, so the first chat shows as soon as it is back.
     """
+    from kiro_crew.dashboard.mode_scope import note_restored
+
     due = float("-inf")
     gap = FIRST_GAP_S
 
-    def publish() -> None:
+    def publish(slot: Any) -> None:
         nonlocal due, gap
+        note_restored(state, slot)
         started = time.monotonic()
         if started < due or not state.publish_restored_slots():
             return

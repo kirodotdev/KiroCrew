@@ -36,12 +36,13 @@ from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  #
 
 from kiro_crew import atomic_write, kept_grants
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
-from kiro_crew.dashboard import chat_persistence, chat_trust_restart
+from kiro_crew.dashboard import chat_persistence, chat_trust_restart, mode_scope
 from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard import token_secret
 from kiro_crew.dashboard.chat_handlers import api_chat_mode
 from kiro_crew.dashboard.chat_utils import _history_key_for, slot_history_key
 from kiro_crew.dashboard.crewmate_approval import seed_for_turn
+from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.history import transcript_sort_key
 from kiro_crew.members import member_slot_key
@@ -444,6 +445,54 @@ class TestARecordItCannotTrustKeepsNothing:
             await _boot(home)
         after = await _boot(home)
         assert after.get_slot(KEY)._trust is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ends", ["restored", "crash", "failed"])
+    async def test_an_all_chats_press_before_the_restore_reaches_the_kept_chat(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, ends: str
+    ) -> None:
+        before = await _booted_with_mode(home, "trust")
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+        real_restore = chat_trust_restart.restore_or_report
+        opened: list[_ChatSlot] = []
+
+        async def _press_first(state, held):
+            # The press is answered here, while the restore has not begun its step.
+            answer = await mode_scope._press_all_chats(state, "trust_reads", None, None)
+            assert json.loads(answer.text) == {
+                "ok": True,
+                "mode": "trust_reads",
+                "applied": 1,
+                "saved": True,
+            }
+            slot = state.get_slot(KEY)
+            assert (slot._trust, slot._trust_reads) == (False, False)
+            opened.append(state._slots.setdefault("chat-9-new", _ChatSlot("chat-9-new")))
+            if ends == "crash":
+                raise asyncio.CancelledError
+            if ends == "failed":
+                raise RuntimeError("the restore failed")
+            await real_restore(state, held)
+
+        with monkeypatch.context() as pressed:
+            pressed.setattr(chat_trust_restart, "restore_or_report", _press_first)
+            if ends == "restored":
+                state = await _boot(home)
+            else:
+                _new_process()
+                state = _make_state(home / "sessions")
+                with pytest.raises((asyncio.CancelledError, RuntimeError)):
+                    await srv._restore_dashboard_sessions(state, _cfg())
+        slot = state.get_slot(KEY)
+        assert slot._trust is False
+        assert slot._trust_reads is (ends != "crash")
+        # A chat opened after the press is newer than it.
+        assert opened[0]._trust_reads is False
+        await _settle(state)
+        if ends == "crash":
+            after = await _boot(home)
+            assert after.get_slot(KEY)._trust is False
+            await _settle(after)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("before_restore", ["flush", "mode_change"])
