@@ -15,6 +15,8 @@ app's own namespace (``token_auth_app_scope._app_owns_path``), so the app declar
 
 from __future__ import annotations
 
+import asyncio
+
 from aiohttp import web
 
 from kiro_crew.apps.app_call_callers import app_call_caller, is_host_owner
@@ -28,7 +30,9 @@ from kiro_crew.apps.connection_calls import (
     ConnectionCallError,
     audit_connection_call,
     call_connection_tool,
+    call_deadline,
     parse_call_body,
+    time_left,
 )
 
 _READ_CHUNK = 64 * 1024
@@ -77,8 +81,22 @@ async def _read_body(request: web.Request) -> bytes:
     return bytes(raw)
 
 
+async def _read_body_in_time(request: web.Request, deadline: float) -> bytes:
+    """The body, or 504 when it has not ended by *deadline*: nothing was sent to the vendor."""
+    try:
+        return await asyncio.wait_for(_read_body(request), timeout=time_left(deadline))
+    except asyncio.TimeoutError:
+        raise ConnectionCallError(
+            504, "connection_unreachable", "The request body did not arrive in time."
+        ) from None
+
+
 async def handle_connection_call(request: web.Request) -> web.Response:
-    """Call one approved Connection tool for the app the path names."""
+    """Call one approved Connection tool for the app the path names.
+
+    One deadline runs from here: the body's upload and the call share it.
+    """
+    deadline = call_deadline()
     name = request.match_info["name"]
     slug = request.match_info["slug"]
     caller = app_call_caller(request, name)
@@ -92,14 +110,16 @@ async def handle_connection_call(request: web.Request) -> web.Response:
     try:
         if request.content_length is not None and request.content_length > MAX_REQUEST_BYTES:
             raise ConnectionCallError(413, "body_too_large", "The request is too large.")
-        tool, arguments = parse_call_body(await _read_body(request))
+        tool, arguments = parse_call_body(await _read_body_in_time(request, deadline))
     except ConnectionCallError as exc:
         # A body refused before the call path still writes its one row: the code
         # only, never the body, and no tool name, since none was validated.
         audit_connection_call(name, slug, "", caller, "denied", exc.code)
         return _error(exc)
     try:
-        result = await call_connection_tool(name, slug, tool, arguments, caller=caller)
+        result = await call_connection_tool(
+            name, slug, tool, arguments, caller=caller, deadline=deadline
+        )
     except ConnectionCallError as exc:
         return _error(exc)
     return web.json_response(result)

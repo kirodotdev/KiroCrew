@@ -19178,8 +19178,12 @@ message is passed over. A server's `ping` is answered and any other request of i
 "method not found" (-32601), on a POST of its own to the same endpoint with the same sign-in,
 8 at once at most, without holding the call and without changing its outcome. A reply that
 ends with no answer is a bad reply: the stream is not resumed and `tools/call` is not sent
-again, since the tool may have run. The whole call is bounded at 60 seconds (504
-`connection_unreachable`). A vendor 401 renews the sign-in once, naming the revision it
+again, since the tool may have run. The whole call is bounded at 60 seconds, which on the
+route start before the body is read, so a stalled upload ends there too. `tools/call` going
+out splits the outcome: a timeout or a dropped connection before it is 504 / 502
+`connection_unreachable` (nothing ran), after it 504 / 502 `connection_bad_reply`, whose
+message says the tool may have run and whose audit row says "outcome unknown". A connection
+that could not be opened for `tools/call` counts as before it. A vendor 401 renews the sign-in once, naming the revision it
 refused (`usable_grant(refused=...)`, so a pair another call renewed since is sent as it
 is), and runs the session once more; a second 401 is 409 `connection_sign_in_required`.
 Only a grant known to be absent or refused is that code. A vault that could not be read, or

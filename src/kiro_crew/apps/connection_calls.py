@@ -292,16 +292,46 @@ def _bad_reply(what: str) -> ConnectionCallError:
     return ConnectionCallError(502, "connection_bad_reply", f"The Connection's reply {what}.")
 
 
+class _LostReply(ConnectionCallError):
+    """``tools/call`` went out and no answer came back: the tool may have run.
+
+    Never ``connection_unreachable``, which an app may send again.
+    """
+
+    def __init__(self, status: int, what: str) -> None:
+        super().__init__(
+            status,
+            "connection_bad_reply",
+            f"The Connection's reply {what}. The tool may have run: check before you call again.",
+        )
+
+
+#: What aiohttp raises before a request leaves: no connection, or no tunnel through the proxy.
+_NOT_SENT = (aiohttp.ClientConnectorError, aiohttp.ClientHttpProxyError)
+
+
+class _Sent(list[str]):
+    """Every token a call sent, and whether its ``tools/call`` is out."""
+
+    tool_call = False
+
+
 class _Session:
     """One MCP session against one endpoint with one token. Holds the token; ``repr`` does not."""
 
     def __init__(
-        self, http: aiohttp.ClientSession, url: str, token: str, proxy: str | None
+        self,
+        http: aiohttp.ClientSession,
+        url: str,
+        token: str,
+        proxy: str | None,
+        sent: _Sent,
     ) -> None:
         self._http = http
         self._url = url
         self._token = token
         self._proxy = proxy
+        self._sent = sent
         self._headers: dict[str, str] = {}
         self._next_id = 0
         self.last_status: int | str = "-"
@@ -354,6 +384,8 @@ class _Session:
         if not notify:
             self._next_id += 1
             body["id"] = self._next_id
+        if method == "tools/call":
+            self._sent.tool_call = True
         try:
             async with self._http.post(
                 self._url,
@@ -364,6 +396,8 @@ class _Session:
             ) as resp:
                 self.last_status = resp.status
                 if resp.status == 401:
+                    # Refused before the tool ran: the session runs again with a new token.
+                    self._sent.tool_call = False
                     raise _Unauthorized
                 if notify:
                     if not 200 <= resp.status < 300:
@@ -378,6 +412,8 @@ class _Session:
             raise _bad_reply(str(exc)) from None
         except aiohttp.ClientError as exc:
             # The type only: the message can carry the URL or a header.
+            if method == "tools/call" and not isinstance(exc, _NOT_SENT):
+                raise _LostReply(502, f"was lost ({type(exc).__name__})") from None
             raise ConnectionCallError(
                 502,
                 "connection_unreachable",
@@ -555,12 +591,13 @@ async def _session_call(
     tool: str,
     arguments: dict[str, Any],
     proxy: str | None,
+    sent: _Sent,
 ) -> tuple[dict[str, Any], int | str]:
     from kiro_crew.validation import ValidationError, validate_mcp_tool_arguments  # noqa: PLC0415
 
     async with (
         aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None)) as http,
-        _Session(http, url, token, proxy) as session,
+        _Session(http, url, token, proxy, sent) as session,
     ):
         await session.start()
         cached = _tools_cache.get(slug)
@@ -598,7 +635,7 @@ async def _session_call(
 
 
 async def _token_for_approved(
-    app: str, slug: str, tool: str, seams: Seams, sent: list[str], refused: str | None
+    app: str, slug: str, tool: str, seams: Seams, sent: _Sent, refused: str | None
 ) -> tuple[str, str, str]:
     """A token to send, read with its grant id, and refused unless approved for that grant.
 
@@ -627,7 +664,7 @@ async def _token_for_approved(
 
 
 async def _run(
-    app: str, slug: str, tool: str, arguments: dict[str, Any], seams: Seams, sent: list[str]
+    app: str, slug: str, tool: str, arguments: dict[str, Any], seams: Seams, sent: _Sent
 ) -> tuple[dict[str, Any], int | str]:
     """The MCP session, renewed once on a 401. Every token it uses is appended to *sent*."""
     url = seams.endpoint(slug)
@@ -643,12 +680,12 @@ async def _run(
         ) from None
     token, grant, revision = await _token_for_approved(app, slug, tool, seams, sent, None)
     try:
-        return await _session_call(url, token, grant, slug, tool, arguments, proxy)
+        return await _session_call(url, token, grant, slug, tool, arguments, proxy, sent)
     except _Unauthorized:
         _tools_cache.pop(slug, None)
     token, grant, renewed = await _token_for_approved(app, slug, tool, seams, sent, revision)
     try:
-        return await _session_call(url, token, grant, slug, tool, arguments, proxy)
+        return await _session_call(url, token, grant, slug, tool, arguments, proxy, sent)
     except _Unauthorized:
         await seams.note_dead(slug, renewed)
         raise ConnectionCallError(
@@ -675,27 +712,29 @@ async def call_connection_tool(
     *,
     caller: str,
     seams: Seams | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     """Call *tool* on Connection *slug* for *app*; the tool's ``CallToolResult``.
 
     *caller* names who asked (``backend``, ``owner`` or ``hook``) for the audit row.
     Raises :class:`ConnectionCallError`; nothing reaches the vendor unless every check
     before the session passed. A tool's own ``isError: true`` is a result, not an error.
+    *deadline* is a :func:`call_deadline` the caller already started; else one starts here.
 
     This is the single exit of every call: each way out writes exactly one audit row
     here, and every token the call sent is removed from the answer and the error.
     """
-    sent: list[str] = []
+    sent = _Sent()
     failure: ConnectionCallError | None = None
     try:
-        result = await _in_time(_call(app, slug, tool, arguments, seams or DEFAULT_SEAMS, sent))
+        result = await _in_time(
+            _call(app, slug, tool, arguments, seams or DEFAULT_SEAMS, sent), sent, deadline
+        )
     except _Refused as refused:
         audit_connection_call(app, slug, tool, caller, "denied", refused.reason)
         failure = _redacted_error(refused.error, sent)
     except ConnectionCallError as exc:
-        # A timeout after the request went out may have run the tool at the vendor. With
-        # no token read yet, nothing went out.
-        detail = f"{exc.code} (outcome unknown)" if exc.status == 504 and sent else exc.code
+        detail = f"{exc.code} (outcome unknown)" if isinstance(exc, _LostReply) else exc.code
         audit_connection_call(app, slug, tool, caller, "error", detail)
         failure = _redacted_error(exc, sent)
     except asyncio.CancelledError:
@@ -730,14 +769,30 @@ def _redacted_error(exc: ConnectionCallError, sent: list[str]) -> ConnectionCall
     )
 
 
-async def _in_time(call: Coroutine[Any, Any, dict[str, Any]]) -> dict[str, Any]:
+def call_deadline() -> float:
+    """The loop time at which a call that starts now ends (:data:`TIMEOUT_S`)."""
+    return asyncio.get_running_loop().time() + TIMEOUT_S
+
+
+def time_left(deadline: float) -> float:
+    """The seconds until *deadline*; 0 once it has passed."""
+    return max(0.0, deadline - asyncio.get_running_loop().time())
+
+
+async def _in_time(
+    call: Coroutine[Any, Any, dict[str, Any]], sent: _Sent, deadline: float | None
+) -> dict[str, Any]:
     """*call* under the one deadline of a call: its checks and its session together.
 
     The cut ends the wait, not a sign-in renewal already running, which is its own task.
     """
     try:
-        return await asyncio.wait_for(call, timeout=TIMEOUT_S)
+        return await asyncio.wait_for(
+            call, timeout=TIMEOUT_S if deadline is None else time_left(deadline)
+        )
     except asyncio.TimeoutError:
+        if sent.tool_call:
+            raise _LostReply(504, "did not arrive in time") from None
         raise ConnectionCallError(
             504, "connection_unreachable", "The Connection did not answer in time."
         ) from None
@@ -749,7 +804,7 @@ async def _call(
     tool: str,
     arguments: Any,
     seams: Seams,
-    sent: list[str],
+    sent: _Sent,
 ) -> dict[str, Any]:
     """The checks and the session. Writes no audit row: :func:`call_connection_tool` does."""
     approved = await asyncio.to_thread(app_connection_calls, app)
@@ -820,8 +875,10 @@ __all__ = [
     "Seams",
     "audit_connection_call",
     "call_connection_tool",
+    "call_deadline",
     "check_arguments",
     "connection_endpoint",
     "governance_denial",
     "parse_call_body",
+    "time_left",
 ]

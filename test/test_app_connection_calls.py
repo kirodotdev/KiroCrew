@@ -23,12 +23,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import aiohttp
 import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.apps import connection_call_grants as grants
+from kiro_crew.apps import connection_call_routes
 from kiro_crew.apps import connection_calls as calls
 from kiro_crew.apps import execution, mcp_reply
 from kiro_crew.apps.connection_call_routes import (
@@ -355,6 +357,8 @@ class FakeMcp:
         #: Set when a ``tools/call`` arrives; while ``hold`` is set the answer waits on it.
         self.called = asyncio.Event()
         self.hold: asyncio.Event | None = None
+        #: The method whose request is read and then dropped with no answer.
+        self.drop: str | None = None
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         msg = await request.json()
@@ -367,6 +371,9 @@ class FakeMcp:
                 "params": msg.get("params"),
             }
         )
+        if method == self.drop:
+            assert request.transport is not None
+            request.transport.abort()
         if self.unauthorized > 0:
             self.unauthorized -= 1
             return web.Response(status=401)
@@ -915,7 +922,7 @@ async def test_inputs_replies_and_time_are_bounded(
     fake.delay = 5.0
     with pytest.raises(calls.ConnectionCallError) as err:
         await _call()
-    assert (err.value.status, err.value.code) == (504, "connection_unreachable")
+    assert err.value.status == 504
 
 
 @pytest.mark.asyncio
@@ -958,7 +965,7 @@ async def test_the_token_reaches_no_answer_error_log_or_audit(
     fake.error = {"code": 1, "message": f"echo Authorization: Bearer {TOKEN}"}
     with pytest.raises(calls.ConnectionCallError) as err:
         await _call()
-    session = calls._Session(None, "https://example.invalid", TOKEN, None)  # type: ignore[arg-type]
+    session = calls._Session(None, "https://example.invalid", TOKEN, None, calls._Sent())  # type: ignore[arg-type]
     assert TOKEN not in repr(session)
     for text in (json.dumps(out), json.dumps(err.value.body()), caplog.text, json.dumps(rows)):
         assert TOKEN not in text
@@ -1111,23 +1118,111 @@ async def test_a_vendor_error_writes_one_row(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approved")
-async def test_a_timeout_writes_one_row(
+async def test_a_timeout_after_the_tool_was_called_says_it_may_have_run(
     mcp: tuple[FakeMcp, FakeSeams],
     monkeypatch: pytest.MonkeyPatch,
     rows: list[tuple[str, str]],
 ) -> None:
     fake, _seams = mcp
     fake.hold = asyncio.Event()  # never set during the call: the vendor never answers
-    monkeypatch.setattr(calls, "TIMEOUT_S", 0.2)  # flake-ok: outcome does not depend on speed
+
+    async def _deadline(work: Any, timeout: float) -> Any:
+        # ``wait_for`` at its deadline, reached exactly when the vendor has the tool call.
+        task = asyncio.ensure_future(work)
+        await await_until(fake.called)
+        task.cancel()
+        await asyncio.wait({task})
+        raise asyncio.TimeoutError
+
+    timed = SimpleNamespace(**{**vars(asyncio), "wait_for": _deadline})
+    monkeypatch.setattr(calls, "asyncio", timed)
     try:
         with pytest.raises(calls.ConnectionCallError) as err:
-            await asyncio.wait_for(_call(), timeout=30)
+            await finished(_call(), "the call ends while the vendor holds its answer")
     finally:
         fake.hold.set()
-    assert err.value.status == 504
-    assert (
-        rows == [("error", "connection_unreachable (outcome unknown)")] and calls._in_flight == {}
-    )
+    assert (err.value.status, err.value.code) == (504, "connection_bad_reply")
+    assert _MAY_HAVE_RUN in err.value.message
+    assert rows == [("error", "connection_bad_reply (outcome unknown)")] and calls._in_flight == {}
+
+
+_MAY_HAVE_RUN = "The tool may have run: check before you call again."
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+@pytest.mark.parametrize("dropped", ["initialize", "tools/list", "tools/call"])
+async def test_a_dropped_connection_is_safe_to_retry_only_before_the_tool_is_called(
+    mcp: tuple[FakeMcp, FakeSeams], rows: list[tuple[str, str]], dropped: str
+) -> None:
+    """A vendor that did the write and lost the reply must not read as "try again"."""
+    fake, _seams = mcp
+    fake.drop = dropped
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    ran = dropped == "tools/call"
+    code = "connection_bad_reply" if ran else "connection_unreachable"
+    assert (err.value.status, err.value.code) == (502, code)
+    assert (_MAY_HAVE_RUN in err.value.message) is ran
+    assert rows == [("error", f"{code} (outcome unknown)" if ran else code)]
+    assert fake.methods().count(dropped) == 1, "nothing is sent twice"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+@pytest.mark.parametrize("refused", ["initialize", "tools/call"])
+async def test_a_refused_connection_is_safe_to_retry_at_any_step(
+    mcp: tuple[FakeMcp, FakeSeams],
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[tuple[str, str]],
+    refused: str,
+) -> None:
+    fake, _seams = mcp
+    post = aiohttp.ClientSession.post
+
+    def _post(self: Any, url: str, *, data: bytes, **kwargs: Any) -> Any:
+        if json.loads(data)["method"] == refused:
+            key: Any = SimpleNamespace(host="vendor.test", port=443, ssl=True)
+            raise aiohttp.ClientConnectorError(key, ConnectionRefusedError())
+        return post(self, url, data=data, **kwargs)
+
+    monkeypatch.setattr(aiohttp.ClientSession, "post", _post)
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert (err.value.status, err.value.code) == (502, "connection_unreachable")
+    assert rows == [("error", "connection_unreachable")]
+    assert "tools/call" not in fake.methods()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_tool_call_the_vendor_refused_with_401_did_not_run(
+    mcp: tuple[FakeMcp, FakeSeams],
+) -> None:
+    """So a timeout during the renewal that follows leaves nothing unknown."""
+    fake, seams = mcp
+    sent = calls._Sent()
+    fake.status_for = {"tools/call": 401}
+    async with aiohttp.ClientSession() as http:
+        async with calls._Session(http, seams.url, TOKEN, None, sent) as session:
+            with pytest.raises(calls._Unauthorized):
+                await session.call(TOOL, dict(ARGS))
+    assert sent.tool_call is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_call_whose_deadline_has_passed_sends_nothing(
+    mcp: tuple[FakeMcp, FakeSeams],
+) -> None:
+    fake, seams = mcp
+    past = asyncio.get_running_loop().time() - 1
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await calls.call_connection_tool(
+            APP, SLUG, TOOL, dict(ARGS), caller="backend", deadline=past
+        )
+    assert (err.value.status, err.value.code) == (504, "connection_unreachable")
+    assert fake.seen == [] and seams.tokens == []
 
 
 @pytest.mark.asyncio
@@ -1433,6 +1528,62 @@ async def test_a_body_the_route_refuses_writes_one_row(
     ]
     assert all(f"caller=backend connection={SLUG} tool=<invalid>" in r["resources"] for r in rows)
     assert secret not in json.dumps(rows) and fake.seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_upload_ends_at_the_deadline_and_calls_no_vendor(
+    gateway: tuple[TestClient, FakeMcp], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body that arrives after the deadline starts no write at the vendor."""
+    client, fake = gateway
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "kiro_crew.sel.sel", lambda: SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
+    )
+    # The upload never ends before its answer, so this is 504 wherever the bound lands.
+    monkeypatch.setattr(calls, "TIMEOUT_S", 0.2)  # flake-ok: outcome does not depend on speed
+    rest = asyncio.Event()
+    body = json.dumps({"tool": TOOL, "arguments": ARGS}).encode()
+
+    async def _upload() -> AsyncIterator[bytes]:
+        yield body[:5]
+        await rest.wait()
+        yield body[5:]
+
+    headers = {"X-Test-Caller": "app", "X-Test-App": APP}
+    try:
+        resp = await finished(client.post(_PATH, data=_upload(), headers=headers), "the answer")
+        answer = await resp.json()
+    finally:
+        rest.set()
+    assert (resp.status, answer["code"]) == (504, "connection_unreachable")
+    assert [r["error"] for r in rows] == ["connection_unreachable"] and fake.seen == []
+
+
+@pytest.mark.asyncio
+async def test_the_upload_and_the_call_share_one_deadline(
+    gateway: tuple[TestClient, FakeMcp], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _fake = gateway
+    loop = asyncio.get_running_loop()
+    read_body = connection_call_routes._read_body
+    began: list[float] = []
+    given: list[float] = []
+
+    async def _read(request: web.Request) -> bytes:
+        began.append(loop.time())
+        return await read_body(request)
+
+    async def _tool(*_a: Any, deadline: float, **_kw: Any) -> dict[str, Any]:
+        given.append(deadline)
+        return RESULT
+
+    monkeypatch.setattr(connection_call_routes, "_read_body", _read)
+    monkeypatch.setattr(connection_call_routes, "call_connection_tool", _tool)
+    headers = {"X-Test-Caller": "app", "X-Test-App": APP}
+    resp = await client.post(_PATH, json={"tool": TOOL, "arguments": ARGS}, headers=headers)
+    assert resp.status == 200
+    assert given[0] - calls.TIMEOUT_S <= began[0], "it started before the body was read"
 
 
 @pytest.mark.asyncio

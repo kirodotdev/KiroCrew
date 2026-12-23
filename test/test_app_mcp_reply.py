@@ -110,7 +110,9 @@ async def server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Server,
 
 
 async def _call(url: str) -> dict[str, Any]:
-    call = asyncio.ensure_future(calls._session_call(url, TOKEN, "g", "atlassian", TOOL, {}, None))
+    call = asyncio.ensure_future(
+        calls._session_call(url, TOKEN, "g", "atlassian", TOOL, {}, None, calls._Sent())
+    )
     result, _status = await await_until(call, what="the tool call")
     return result
 
@@ -276,7 +278,9 @@ async def test_a_flood_of_pings_sends_a_bounded_number_of_answers(
 
     async with aiohttp.ClientSession() as http:
         monkeypatch.setattr(http, "post", lambda *_a, **_k: Hanging())
-        async with calls._Session(http, "https://vendor.test/mcp", TOKEN, None) as session:
+        async with calls._Session(
+            http, "https://vendor.test/mcp", TOKEN, None, calls._Sent()
+        ) as session:
             for _ in range(100):
                 session._on_request(PING)
             tasks = list(session._answers)

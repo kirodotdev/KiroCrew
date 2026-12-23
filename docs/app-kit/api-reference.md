@@ -390,9 +390,9 @@ agent.
 | `connection_tool_list_truncated` | 502 | The tool is not on the 10 pages of tools the gateway reads, and the server lists more |
 | `connection_permission_denied` | 403 | The vendor answered HTTP 403: the account that signed in lacks access to the tool, so signing in again does not help |
 | `connection_invalid_arguments` | 400 | The arguments do not fit the tool's `inputSchema` |
-| `connection_call_failed` | 502 | The vendor answered an error; `upstream` has `{status, type, message}` |
-| `connection_unreachable` | 502 / 504 | Network error, no answer in 60 seconds, or the sign-in could not be read or renewed right now. It says nothing about the sign-in: try again later |
-| `connection_bad_reply` | 502 | The reply is past 8 MiB, nested too deep, not JSON-RPC, holds a number JSON cannot carry (`NaN`, `Infinity`, `1e400`), or ended with no answer. The tool may have run, so check before you call again |
+| `connection_call_failed` | 502 | The vendor answered an error; `upstream` has `{status, type, message}`. With an `upstream.status` of 500 or more the tool may have run, so check before you call again |
+| `connection_unreachable` | 502 / 504 | The tool was not called: a network error before it, the 60 seconds ended before it (they start with your request, its upload included), or the sign-in could not be read or renewed right now. It says nothing about the sign-in: try again later |
+| `connection_bad_reply` | 502 / 504 | The tool was called and its reply was lost or did not come within the 60 seconds (504), or the reply is past 8 MiB, nested too deep, not JSON-RPC, holds a number JSON cannot carry (`NaN`, `Infinity`, `1e400`), or ended with no answer. The tool may have run, so check before you call again |
 
 ## Embedded Chat
 
