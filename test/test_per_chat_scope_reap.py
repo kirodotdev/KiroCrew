@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterator
 from unittest.mock import AsyncMock, MagicMock
 
@@ -76,7 +77,7 @@ async def test_a_kept_scope_survives_a_clock_that_did_not_move(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Windows' clock steps every 16 ms: the kept record must not take the detached one's name."""
-    monkeypatch.setattr(backend_record.time, "time_ns", lambda: 7)
+    monkeypatch.setattr(backend_record, "time", SimpleNamespace(time_ns=lambda: 7))
     record = backend_record.record_path(tmp_path / "gw.sock")
     record.write_text(f"999999999 s1 {UNIT_A}\n", encoding="utf-8")
 
