@@ -193,7 +193,7 @@ def _moved_rows() -> list[tuple[str, str, str]]:
 
 def test_s6_the_data_file_holds_one_row_per_name():
     rows = _rows()
-    assert len(rows) == 108
+    assert len(rows) == 110
     assert len({(old, name) for old, name, _, _ in rows}) == len(rows)
     assert {kind for *_, kind in rows} <= {"moved", "renamed", "import-dropped"}
     assert all((home == "-") == (kind == "import-dropped") for _, _, home, kind in rows)

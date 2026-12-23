@@ -123,6 +123,7 @@ FABRIC_ONLY_PLANNED: dict[str, str] = {
 
 #: Added modules that hold main's code moved verbatim: not fabric-only.
 BYTE_MOVE: dict[str, str] = {
+    "kiro_crew.context_assembly.turn_message_rails": "L9",
     "kiro_crew.acp.harness.kas_projection": "L1",
     "kiro_crew.acp.session_mode_refusal": "L6b",
     "kiro_crew.acp.session_provider_lifecycle": "L6b",
@@ -224,6 +225,7 @@ SWITCH_VALUE_PROXIES: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.llm_helpers_parts.backend_errors", "wide_fanout_transient_retries"),
         ("kiro_crew.mcp_gateway.shutdown_budget", "copy_scope_stops_secs"),
         ("kiro_crew.metrics.chat_runtime_share", "tenants_bucket"),
+        ("kiro_crew.session_lifecycle_parts.turn_stop", "_shared_child_tokens"),
         ("kiro_crew.validation_parts.input_bounds", "max_broadcast_targets"),
         ("kiro_crew.work_ledger_records", "max_goal_concurrency_cap"),
         ("kiro_crew.work_ledger_records", "max_items_per_conductor"),

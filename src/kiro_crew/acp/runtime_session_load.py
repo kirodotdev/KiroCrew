@@ -130,7 +130,7 @@ from kiro_crew.bot_chat_ending_fence import (
 )
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
 from kiro_crew.edition_locks import runtime_fabric_on
-from kiro_crew.mcp_gateway.manager_http_regrant import revoked_on_failed_start
+from kiro_crew.mcp_gateway.manager_http_regrant import note_http_start, revoked_on_failed_start
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import StartPriority
 
@@ -965,10 +965,7 @@ async def load_session(
     )
     # Mirrors create_session: the resumed session's own stub token.
     handle.stub_session_token = stub_token
-    if runtime_fabric_on():
-        from kiro_crew.mcp_gateway.http_session import note_http_session  # noqa: PLC0415
-
-        note_http_session(self, getattr(handle, "session_id", ""), stub_token, request_sent_at)
+    note_http_start(self, handle, stub_token, request_sent_at)
     handle.mcp_projection_fingerprint = mcp_fingerprint
     handle.kas_memory_mode = sent_kas_memory_mode
     # A load that replayed turns restored a conversation the engine holds.

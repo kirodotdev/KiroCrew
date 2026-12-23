@@ -106,3 +106,6 @@ mcp_shared_dispatch	contextlib	-	import-dropped
 mcp_shared_dispatch	os	-	import-dropped
 sandbox_slice	errno	-	import-dropped
 acp.runtime_session_create	kas_offered	-	import-dropped
+context_assembly.turn_message	_aws_access	context_assembly.turn_message_rails:_aws_access	moved
+context_assembly.turn_message	_mcp_servers	context_assembly.turn_message_rails:_mcp_servers	moved
+context_assembly.turn_message	_worker_mcp	context_assembly.turn_message_rails:_worker_mcp	moved

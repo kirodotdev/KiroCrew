@@ -37,6 +37,7 @@ src/kiro_crew/config/integration_sections.py	_resolve_stub_base
 src/kiro_crew/config/section_builders.py	_build_mcp_gateway_config
 src/kiro_crew/config/service_sections.py	WorkLedgerConfig
 src/kiro_crew/consolidation_gate.py	<module>
+src/kiro_crew/context.py	<module>
 src/kiro_crew/context_assembly/turn.py	rail_parts
 src/kiro_crew/context_assembly/turn_message.py	build_message
 src/kiro_crew/context_assembly/worker_mcp.py	turn_block
@@ -74,7 +75,6 @@ src/kiro_crew/llm_helpers_parts/backend_errors.py	throttle_retry_delay
 src/kiro_crew/llm_helpers_parts/turn_stream.py	stream_and_collect
 src/kiro_crew/mate_capability_catalog.py	_lookup_names
 src/kiro_crew/mate_capability_catalog.py	lookup
-src/kiro_crew/mcp_gateway/abort.py	build_abort_frame
 src/kiro_crew/mcp_gateway/backend.py	spawn_backend
 src/kiro_crew/mcp_gateway/backend_liveness.py	<module>
 src/kiro_crew/mcp_gateway/backend_record.py	<module>
@@ -98,7 +98,6 @@ src/kiro_crew/metrics/chat_runtime_share.py	record_reclaimed
 src/kiro_crew/metrics/chat_runtime_share.py	tenants_bucket
 src/kiro_crew/notifications/memory_sharing_hint.py	<module>
 src/kiro_crew/providers/acp.py	AcpProvider.new_conversation
-src/kiro_crew/providers/base.py	LLMProvider.runtime_abort_target
 src/kiro_crew/providers/mirrors/identity.py	control_plane_instance_env
 src/kiro_crew/runtime_reconcile.py	_leases_on_pid
 src/kiro_crew/sandbox_slice.py	_default_max_total_memory_mb
@@ -108,6 +107,7 @@ src/kiro_crew/session_allocation_parts/get_or_create.py	_held_start_permit
 src/kiro_crew/session_cleanup_spare.py	rss_limit_for
 src/kiro_crew/session_lifecycle_parts/parent_end.py	_cancel_parent_children
 src/kiro_crew/session_lifecycle_parts/teardown.py	_pid_is_still_held
+src/kiro_crew/session_lifecycle_parts/turn_stop.py	_shared_child_tokens
 src/kiro_crew/shared_crew/identity.py	derive_principal
 src/kiro_crew/slack/gateway_runtime/mcp_broker.py	_apply_mcp_gateway_enabled
 src/kiro_crew/subagent_manager/admission/gate_execution.py	<module>

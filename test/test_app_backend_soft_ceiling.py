@@ -19,6 +19,12 @@ from kiro_crew.apps.manager import install_app
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
+class _Process(SimpleNamespace):
+    """A spawned process: hashable and weakly held, as the backend registry keeps it."""
+
+    __hash__ = object.__hash__
+
+
 @pytest.fixture
 def scoped_host(monkeypatch):
     """A KAS gateway whose chats share, on a host where every scope can be made."""
@@ -50,7 +56,7 @@ def test_rf_row_36_an_app_backend_scope_keeps_mains_memory_high(
 
     def popen(argv, *_a, **_k):
         spawned.append(list(argv))
-        return SimpleNamespace(
+        return _Process(
             pid=UNALLOCATABLE_PID, returncode=None, stdout=None, stderr=None, poll=lambda: None
         )
 
