@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router-dom'
 import { useMutation } from '@tanstack/react-query'
 import { useAppSelector, useAppDispatch, useAppStore } from '../store'
+import { selectSlotListWaiting } from '../store/dashboardSlice'
 import { createChatForView, type CreatedChatView } from '../lib/createdChatView'
 import { X, Plus } from 'lucide-react'
 import ErrorNotice from './ErrorNotice'
@@ -199,12 +200,18 @@ export default function EmbedTabStrip() {
     }
   }, [activeSlot, persist, navigate])
 
-  // Remove tabs whose slots were deleted (skip if slots not yet hydrated)
+  // Remove tabs whose slots were deleted (skip if slots not yet hydrated). While the
+  // list may still be missing sessions, only one that was listed and has left it is gone.
+  const listWaiting = useAppSelector(selectSlotListWaiting)
+  const prevKeysRef = useRef<ReadonlySet<string>>(new Set())
   useEffect(() => {
+    const prevKeys = prevKeysRef.current
+    prevKeysRef.current = new Set(slots.map(s => s.key))
     if (slots.length === 0) return
     const currentTabs = tabsRef.current
     const currentIndex = activeIndexRef.current
     const slotKeys = new Set(slots.map(s => s.key))
+    if (listWaiting) for (const t of currentTabs) if (!prevKeys.has(t.slug)) slotKeys.add(t.slug)
     const filtered = currentTabs.filter(t => t.slug === '' || slotKeys.has(t.slug))
     if (filtered.length < currentTabs.length) {
       const newTabs = filtered.length > 0 ? filtered : [{ slug: '' }]
@@ -219,7 +226,7 @@ export default function EmbedTabStrip() {
         else navigate('/embed/sessions')
       }
     }
-  }, [slots, persist, navigate])
+  }, [slots, listWaiting, persist, navigate])
 
   const selectTab = (index: number) => {
     setActiveIndex(index)

@@ -672,6 +672,23 @@ describe('useSessionTabs', () => {
     expect(result.current.tabs).toEqual(['chat-1', 'chat-2'])
   })
 
+  it('keeps a tab whose session is still being restored, and its pin, and drops one closed meanwhile', () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-3', 'chat-1', 'chat-2']))
+    localStorage.setItem('mc-session-tabs-pinned-chat', JSON.stringify(['chat-3']))
+    const { result, rerender } = renderHook(
+      ({ live, waiting }: { live: { key: string }[]; waiting: boolean }) =>
+        useSessionTabs('chat', 'chat-1', live, true, null, false, null, waiting),
+      { initialProps: { live: [{ key: 'chat-1' }, { key: 'chat-2' }], waiting: true } },
+    )
+    expect(result.current.tabs).toEqual(['chat-3', 'chat-1', 'chat-2'])
+    expect(result.current.pinned).toEqual(['chat-3'])
+    rerender({ live: [{ key: 'chat-1' }], waiting: true })
+    expect(result.current.tabs).toEqual(['chat-3', 'chat-1'])
+    // The list is complete and still leaves it out: the session is gone.
+    rerender({ live: [{ key: 'chat-1' }], waiting: false })
+    expect(result.current.tabs).toEqual(['chat-1'])
+  })
+
   it('keys storage by surface mode', () => {
     const { result } = renderHook(() => useSessionTabs('orchestrator', 'chat-1', LIVE, true))
     act(() => result.current.openInNewTab('chat-2'))

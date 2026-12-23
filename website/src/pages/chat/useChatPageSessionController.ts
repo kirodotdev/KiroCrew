@@ -175,7 +175,10 @@ export function useChatPageSessionController({
     lastCreatedActivation: s.chat.lastCreatedActivation,
     lastOwnTabOpen: s.chat.lastOwnTabOpen ?? null,
   }), shallowEqual)
-  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab, lastOwnTabOpen)
+  // A chat the list leaves out while this holds may still come back, so nothing
+  // below calls it missing or opens another one in its place.
+  const listWaiting = useAppSelector(selectSlotListWaiting)
+  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab, lastOwnTabOpen, listWaiting)
   /**
    * Every tab path that activates a session is gated on `connected`, for the
    * reason the sidebar row's own click already documents: an offline
@@ -917,9 +920,6 @@ export function useChatPageSessionController({
   // be the final restored list.
   const slotsLoaded = useAppSelector(s => s.dashboard.slotsLoaded)
   const slotListComplete = useAppSelector(selectSlotListComplete)
-  // A chat the list leaves out while this holds may still come back, so nothing
-  // below calls it missing or opens another one in its place.
-  const listWaiting = useAppSelector(selectSlotListWaiting)
   // A full key the roster lacks can still have its transcript on disk, when the
   // session was closed or its open-tab entry was lost (#29460). The notice then
   // says it was closed and offers Resume. A click, not an automatic resume: this
@@ -1471,7 +1471,9 @@ export function useChatPageSessionController({
     if (segment && !slotsLoaded) return
     let addressed: string | null = null
     if (segment && !bound && !hintable) {
-      const pick = addressedFirstPick(segment, filteredSlots, eligible, landingViewerIds, landingWaiting)
+      // A title waits for the whole list: a chat that ranks above the match may still
+      // come. An exact key opens at once.
+      const pick = addressedFirstPick(segment, filteredSlots, eligible, landingViewerIds, landingWaiting || listWaiting)
       if (pick.kind === 'wait' || (pick.kind !== 'open' && listWaiting)) return
       if (pick.kind === 'open') addressed = pick.key
       else {

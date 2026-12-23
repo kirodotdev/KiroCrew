@@ -32,6 +32,7 @@ vi.mock('../store/chatSlice', async () => {
 
 import EmbedTabStrip from '../components/EmbedTabStrip'
 import { createSlot, setActiveSlot } from '../store/chatSlice'
+import { removeSlotOptimistic, sseSlotsPartial, sseSlotsRestoring } from '../store/dashboardSlice'
 
 const STORAGE_KEY = 'kirocrew-embed-tabs'
 const STORAGE_INDEX_KEY = 'kirocrew-embed-active-index'
@@ -63,6 +64,8 @@ function makeStore(opts: { slots?: Slots; activeSlot?: string | null; unread?: s
   return createTestStore({
     dashboard: {
       ...defaults.dashboard,
+      // The socket is open and has sent its list, so a session it leaves out is gone.
+      connected: true,
       slots: opts.slots ?? DEFAULT_SLOTS,
       unreadSlots: opts.unread ?? [],
     },
@@ -366,6 +369,20 @@ describe('EmbedTabStrip — deleted slots', () => {
     mockNavigate.mockClear()
     expect(tabTitles()).toEqual(['First Chat'])
     expect(mockNavigate).not.toHaveBeenCalledWith('/embed/sessions')
+  })
+
+  it('keeps tabs whose sessions are still being restored, and drops one closed meanwhile', () => {
+    seed(['chat-9', 'chat-1', 'chat-2'], 0)
+    const store = makeStore()
+    act(() => { store.dispatch(sseSlotsPartial(true)); store.dispatch(sseSlotsRestoring([3, 4])) })
+    wrap(store)
+    expect(storedTabs()).toEqual(['chat-9', 'chat-1', 'chat-2'])
+    expect(mockNavigate).not.toHaveBeenCalledWith('/embed/chat/chat-1?sid=chat-1')
+    act(() => { store.dispatch(removeSlotOptimistic('chat-2')) })
+    expect(storedTabs()).toEqual(['chat-9', 'chat-1'])
+    // The list is complete and still leaves it out: the session is gone.
+    act(() => { store.dispatch(sseSlotsPartial(false)); store.dispatch(sseSlotsRestoring(null)) })
+    expect(storedTabs()).toEqual(['chat-1'])
   })
 })
 

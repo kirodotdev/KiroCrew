@@ -11,6 +11,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 import { fetchSlots, sseConnected, sseSlotListHolds, sseSlots, sseSlotsPartial, sseSlotsRestoring } from '../store/dashboardSlice'
+import { switchSlot } from '../store/chatSlice'
 import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import { noteFeaturePreviewLockKnown } from '../utils/editionLocks'
 import { api } from '../api/client'
@@ -197,8 +198,34 @@ describe('ChatPage while chats are being restored', () => {
     renderChatPage(store, '/chat/alpha-plan')
     await settle()
     expect(active(store)).toBeNull()
-    push(store, [slot('chat-1-100'), wanted], [2, 3])
+    push(store, [slot('chat-1-100'), wanted], null, false)
     await waitFor(() => expect(active(store)).toBe('chat-2-200'))
+  })
+
+  it('holds an address by title until every chat is back, then picks as on a full list', async () => {
+    // A Bot's session of the same title comes back first; the ordinary chat ranks above it.
+    const bot = { ...slot('chat-1-100'), title: 'Alpha plan', mate_root: 'member-a' } as ChatSlot
+    const wanted = { ...slot('chat-2-200'), title: 'Alpha plan' }
+    const store = makeStore([bot])
+    renderChatPage(store, '/chat/alpha-plan')
+    await settle()
+    expect(active(store)).toBeNull()
+    push(store, [bot, wanted], [2, 3])
+    await settle()
+    expect(active(store)).toBeNull()
+    push(store, [bot, wanted], null, false)
+    await waitFor(() => expect(active(store)).toBe('chat-2-200'))
+  })
+
+  it('leaves a held address behind once the person opens another chat', async () => {
+    const wanted = { ...slot('chat-2-200'), title: 'Alpha plan' }
+    const store = makeStore([slot('chat-1-100')])
+    renderChatPage(store, '/chat/alpha-plan')
+    await settle()
+    await act(async () => { await store.dispatch(switchSlot('chat-1-100')) })
+    push(store, [slot('chat-1-100'), wanted], null, false)
+    await settle()
+    expect(active(store)).toBe('chat-1-100')
   })
 
   it('keeps an address on a Shared Crew while only another person\'s chat of that title is back', async () => {
@@ -220,7 +247,7 @@ describe('ChatPage while chats are being restored', () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     expect(active(store)).toBeNull()
     expect(created(store)).toBe(false)
-    push(store, [theirs, another, mine], [2, 3])
+    push(store, [theirs, another, mine], null, false)
     await waitFor(() => expect(active(store)).toBe('chat-2-200'))
   })
 
@@ -262,7 +289,7 @@ describe('ChatPage while chats are being restored', () => {
     renderChatPage(store, '/chat/alpha-plan')
     await settle()
     expect(active(store)).toBeNull()
-    push(store, [slot('chat-1-100'), wanted], [2, 3])
+    push(store, [slot('chat-1-100'), wanted], null, false)
     await waitFor(() => expect(active(store)).toBe('chat-2-200'))
   })
 

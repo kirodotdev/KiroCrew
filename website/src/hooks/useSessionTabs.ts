@@ -120,6 +120,8 @@ export function useSessionTabs(
   /** The store's last open that asked for its own tab (`chat.lastOwnTabOpen`),
    *  honoured under the same setting as `createdOpensTab`. */
   lastOwnTabOpen: { slot: string; requestId: string } | null = null,
+  /** The list may still be missing sessions (`selectSlotListWaiting`). */
+  listWaiting = false,
 ): SessionTabsApi {
   // A new chat started on another page has already moved `activeSlot` to its
   // session when this page mounts, and a set of one tab is stored as empty.
@@ -195,8 +197,12 @@ export function useSessionTabs(
   // Skipped while the list is empty: on a cold load the slots arrive after the
   // first paint, and pruning against nothing would discard the restored set
   // before it could ever be shown. A deleted successor gives its tab back first,
-  // so the old session keeps its place.
+  // so the old session keeps its place. While the list may still be missing
+  // sessions, only one that was listed and has left it is gone.
+  const prevLiveRef = useRef(liveKeys)
   useEffect(() => {
+    const prevLive = prevLiveRef.current
+    prevLiveRef.current = liveKeys
     if (!enabled || liveKeys.size === 0) return
     // The old session leaving the list is NOT the commit: a delete removes the
     // row before the server answers, and a failed delete brings it back.
@@ -204,12 +210,15 @@ export function useSessionTabs(
     if (h && liveKeys.has(h.from) && !liveKeys.has(h.to)) giveBack(h, false)
     // Most row writes leave every tab listed. Skip the update then: even one
     // that changes nothing renders the page a second time.
-    if (tabsRef.current.every(k => liveKeys.has(k))) return
+    const kept = listWaiting
+      ? new Set([...liveKeys, ...tabsRef.current.filter(k => !prevLive.has(k))])
+      : liveKeys
+    if (tabsRef.current.every(k => kept.has(k))) return
     setTabs(prev => {
-      const next = pruneSessionTabs(prev, liveKeys)
+      const next = pruneSessionTabs(prev, kept)
       return next.length === prev.length ? prev : next
     })
-  }, [enabled, liveKeys, giveBack])
+  }, [enabled, liveKeys, listWaiting, giveBack])
 
   // A switch that gave up with both sessions alive forgets the succession
   // (memoryModeSwitch.ts, paneLayout.tsx). Nothing else marks that moment, so

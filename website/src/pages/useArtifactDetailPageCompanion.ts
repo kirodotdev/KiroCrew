@@ -142,7 +142,8 @@ export function useArtifactDetailPageCompanion({
   // archive it (the second 404s and proceeds by design), and both create a
   // replacement. That yields two active bound sessions for one artifact, the
   // exact invariant the archive-then-create ordering exists to protect.
-  const sessionOpBusyRef = useRef(false)
+  // 'lookup' while `findBoundSlot` waits for the list: the chat can still be closed then.
+  const sessionOpBusyRef = useRef<boolean | 'lookup'>(false)
   // MEMORY ONLY, and scoped to this page's lifetime. A resolved POST is not a durable-write
   // acknowledgment, so a claim that outlived the page could skip a nudge for a lost entry.
   const injectedVersionRef = useRef<Map<string, number>>(new Map())
@@ -157,12 +158,17 @@ export function useArtifactDetailPageCompanion({
    *  Undefined when the chat panel or the artifact was left first: create nothing then. */
   const findBoundSlot = useCallback(async (): Promise<ChatSlot | null | undefined> => {
     chatLeftRef.current = false
+    sessionOpBusyRef.current = 'lookup'
     setChatCreating(true)
     try {
       if (!appStore.getState().dashboard.slotsLoaded) {
         try {
-          const found = pickBoundSlot(await dispatch(fetchSlots()).unwrap(), slug)
-          if (found) return chatLeftRef.current ? undefined : found
+          // Leaving ends the wait for the read too, so the next press is not lost.
+          const left = new Promise<null>((resolve) => { checkWaitRef.current = () => resolve(null) })
+          const list = await Promise.race([dispatch(fetchSlots()).unwrap(), left])
+          if (chatLeftRef.current || !list) return undefined
+          const found = pickBoundSlot(list, slug)
+          if (found) return found
         } catch { /* a failed read must not wedge the button */ }
       }
       return await new Promise<ChatSlot | null | undefined>((resolve) => {
@@ -179,6 +185,7 @@ export function useArtifactDetailPageCompanion({
         check()
       })
     } finally {
+      sessionOpBusyRef.current = true
       setChatCreating(false)
     }
   }, [appStore, dispatch, slug])

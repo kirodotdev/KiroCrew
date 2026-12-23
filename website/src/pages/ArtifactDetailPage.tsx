@@ -260,8 +260,9 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
    *  prefill is always picked up.) */
   const openCompanionChat = useCallback(async (opts?: { address?: boolean }) => {
     if (!artifact) return
-    if (sessionOpBusyRef.current) return
     const address = opts?.address ?? false
+    // A press that closes the chat also ends the wait for the list (`findBoundSlot`).
+    if (sessionOpBusyRef.current && (sessionOpBusyRef.current !== 'lookup' || address || panel !== 'chat')) return
     if (!address && panel === 'chat') { sidebarUserToggledRef.current = true; setPanel('none'); return }
     sidebarUserToggledRef.current = true
     const addressMsg = address && commentCount > 0

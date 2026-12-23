@@ -1174,6 +1174,65 @@ describe('ArtifactDetailPage companion chat', () => {
     await waitFor(() => expect(vi.mocked(api).createChatSlot).toHaveBeenCalledTimes(1))
   })
 
+  it('closes on a second press of the toggle while it waits, and makes no session after', async () => {
+    const store = await openDuringRestore()
+    fireEvent.click(screen.getByLabelText('Toggle agent chat'))
+    expect(screen.getByLabelText('Toggle agent chat')).toHaveAttribute('aria-pressed', 'false')
+    await frame(store, [mkSlot({ key: 'chat-other' })], null)
+    await settleRender()
+    expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Toggle agent chat')).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('opens again on a third press, and makes one session once the restore ends', async () => {
+    const store = await openDuringRestore()
+    const toggle = screen.getByLabelText('Toggle agent chat')
+    fireEvent.click(toggle)
+    await settleRender()
+    fireEvent.click(toggle)
+    await settleRender()
+    expect(screen.getByText('Starting session…')).toBeInTheDocument()
+    await frame(store, [mkSlot({ key: 'chat-other' })], null)
+    await waitFor(() => expect(vi.mocked(api).createChatSlot).toHaveBeenCalledTimes(1))
+    await settleRender()
+    expect(vi.mocked(api).createChatSlot).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes and opens again while the first list is still being read', async () => {
+    const store = createTestStore()
+    const answers: ((slots: ChatSlot[]) => void)[] = []
+    vi.mocked(api).chatSlots = vi.fn(() => new Promise<ChatSlot[]>((resolve) => { answers.push(resolve) }))
+    renderPage(false, store)
+    await waitForLoaded()
+    const toggle = screen.getByLabelText('Toggle agent chat')
+    fireEvent.click(toggle)
+    await settleRender()
+    fireEvent.click(toggle)
+    await settleRender()
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(toggle)
+    await settleRender()
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await act(async () => { answers.forEach(answer => answer([mkSlot({ key: 'chat-bound', artifact: 'cr-queue' })])) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-bound'))
+    expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('keeps ignoring a second press while the session itself is being made', async () => {
+    const store = await openDuringRestore()
+    let release: () => void = () => {}
+    vi.mocked(api).createChatSlot = vi.fn(() => new Promise<never>((resolve) => {
+      release = () => resolve({ key: 'slot-new', title: 'Artifact: CR Queue' } as never)
+    }))
+    await frame(store, [mkSlot({ key: 'chat-other' })], null)
+    await waitFor(() => expect(vi.mocked(api).createChatSlot).toHaveBeenCalledTimes(1))
+    const toggle = screen.getByLabelText('Toggle agent chat')
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await act(async () => { release(); await Promise.resolve() })
+    expect(vi.mocked(api).createChatSlot).toHaveBeenCalledTimes(1)
+  })
+
   // ── webapp kind ─────────────────────────────────────────────────────────────
 
   it('renders the chat panel for a webapp artifact', async () => {
