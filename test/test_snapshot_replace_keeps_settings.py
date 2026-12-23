@@ -274,3 +274,57 @@ def test_merge_asks_for_the_pick_only_for_the_documents_replace_holds_back(home,
     }
     assert "--include-config" in lines["hooks.json"], out
     assert "--include-config" not in lines["ui-prefs.json"], out
+
+
+SAVED_HOOKS = {"hooks": [{"id": "saved-meanwhile"}]}
+
+
+def _no_backup_copy(home: Path) -> list[Path]:
+    return [p for p in home.rglob("hooks.json") if p != home / "hooks.json"]
+
+
+def test_a_hook_saved_after_the_keep_check_is_never_moved_aside(
+    home, tmp_path, monkeypatch, capsys
+):
+    """hooks.json is missing when Replace decides to fill it. Another tab saves the first
+    hook before the restore reaches that name: the saved file stays live, is not moved to a
+    backup, and the archive's copy is not written over it."""
+    (home / "config.json").write_text(json.dumps(LIVE), encoding="utf-8")
+    real = snap.pinned_fs.is_regular_at
+
+    def racing(dir_fd, name):
+        if name == "hooks.json" and not (home / "hooks.json").exists():
+            (home / "hooks.json").write_text(json.dumps(SAVED_HOOKS), encoding="utf-8")
+        return real(dir_fd, name)
+
+    monkeypatch.setattr(snap.pinned_fs, "is_regular_at", racing)
+
+    rc = snap.restore_main([str(_bundle(tmp_path)), "--mode", "replace", "--force"])
+
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert json.loads((home / "hooks.json").read_text(encoding="utf-8")) == SAVED_HOOKS
+    assert _no_backup_copy(home) == [], "the saved hook was moved to a backup"
+
+
+def test_a_hook_saved_after_the_keep_check_is_kept_without_pinned_staging(
+    home, tmp_path, monkeypatch, capsys
+):
+    (home / "config.json").write_text(json.dumps(LIVE), encoding="utf-8")
+    real = snap.pinned_fs.is_reparse_point
+
+    def racing(path):
+        if Path(path).name == "hooks.json" and not (home / "hooks.json").exists():
+            (home / "hooks.json").write_text(json.dumps(SAVED_HOOKS), encoding="utf-8")
+        return real(path)
+
+    monkeypatch.setattr(snap.pinned_fs, "is_reparse_point", racing)
+    # The by-name branch is the one a platform without directory descriptors runs.
+    monkeypatch.setattr(snap, "_staging_is_pinned", lambda **_kw: False)
+
+    rc = snap.restore_main(_replace(_bundle(tmp_path), "--allow-unpinned-staging"))
+
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert json.loads((home / "hooks.json").read_text(encoding="utf-8")) == SAVED_HOOKS
+    assert _no_backup_copy(home) == [], "the saved hook was moved to a backup"

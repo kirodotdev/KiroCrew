@@ -64,12 +64,16 @@ describe('portability settings-document copy', () => {
     }
   })
 
-  it('names the files the English dialog text is about', () => {
+  it('words the English dialog text by what the settings hold, with no file names', () => {
     const en = JSON.parse(readFileSync(path.join(LOCALES_DIR, 'en.manual.json'), 'utf-8'))
-    expect(lookup(en, 'replace_keeps_settings')).toContain('config.json')
-    expect(lookup(en, 'replace_keeps_settings')).toContain('hooks.json')
-    expect(lookup(en, 'replace_overwrites_settings_dialog')).toContain('config.json')
-    expect(lookup(en, 'replace_overwrites_settings_dialog')).toContain('hooks.json')
+    for (const key of ['replace_keeps_settings', 'replace_overwrites_settings_dialog']) {
+      expect(lookup(en, key), key).toContain('agent, approval, channel and automation settings')
+      expect(lookup(en, key), key).not.toMatch(/\.json/)
+    }
+    // Only the jail waits for a restart: agent.sandbox applies to the next session.
+    const dialog = lookup(en, 'replace_overwrites_settings_dialog') as string
+    expect(dialog).toContain('process isolation (jail)')
+    expect(dialog).not.toMatch(/sandbox/i)
   })
 
   it('words the box tip by what the settings hold, and says only command hooks are disabled', () => {

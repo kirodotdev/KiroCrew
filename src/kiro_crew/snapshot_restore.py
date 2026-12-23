@@ -485,6 +485,10 @@ def _backup_and_copy(
         for f in files
         if not _keeps_live_settings(mc, f, include_settings, config_was_live=config_was_live)
     ]
+    # The unpicked settings documents that got past the filter had no live file then. They
+    # are only ever FILLED: a file that has appeared since belongs to whoever saved it, so
+    # it is left where it is, never moved to the backup, and never recorded for rollback.
+    fill_only = frozenset(f for f in files if f in SETTINGS_PICK_FILES and not include_settings)
     if not _facade()._staging_is_pinned(
         allow_unpinned=allow_unpinned, what=f"restore of {component!r}"
     ):
@@ -499,6 +503,8 @@ def _backup_and_copy(
                     print(f"⚠️  Skipping symlinked file from snapshot: {snap / f}")
                 continue
             live = mc / f
+            if f in fill_only and os.path.lexists(live):
+                continue  # saved since the keep check: kept, not moved aside
             # Both directories exist BEFORE the name is recorded: a mkdir that fails must
             # not leave a file in the ledger that this run never touched, or recovery
             # would delete the live copy.
@@ -510,7 +516,9 @@ def _backup_and_copy(
             if installed is not None:
                 installed.add(f)
             try:
-                if live.is_symlink() or pinned_fs.is_reparse_point(live):
+                if f in fill_only:
+                    pass  # nothing to move aside; the create below is exclusive
+                elif live.is_symlink() or pinned_fs.is_reparse_point(live):
                     print(f"⚠️  Moving symlinked core file aside during backup: {live}")
                     shutil.move(str(live), str(backup / f))
                 elif live.is_file():
@@ -538,6 +546,12 @@ def _backup_and_copy(
                     on_skip=pinned_fs.fatal_skip_reporter(f"restore of {f!r}"),
                 )
             except FileExistsError as exc:
+                if f in fill_only:
+                    # Created by someone else between the check and this create: theirs
+                    # stays, and nothing of ours was written, so recovery must not touch it.
+                    if installed is not None:
+                        installed.discard(f)
+                    continue
                 raise pinned_fs.PinnedPathRefusal(
                     f"refusing to restore {f!r}: its name was recreated while the restore "
                     "was running, so writing it would overwrite that file. The previous "
@@ -562,7 +576,9 @@ def _backup_and_copy(
                 for parent, names in groups.items():
                     if parent == ".":
                         fds = (src_fd, dst_fd, backup_fd)
-                        _restore_files_at(mc, snap, component, fds, names, installed, _db_sidecars)
+                        _restore_files_at(
+                            mc, snap, component, fds, names, installed, _db_sidecars, fill_only
+                        )
                         continue
                     # A core file one directory down (the cron store). Absent from the
                     # bundle: nothing to restore there, as for an absent top-level file.
@@ -582,7 +598,9 @@ def _backup_and_copy(
                             )
                         )
                         fds = (sub[0], sub[1], sub[2])
-                        _restore_files_at(mc, snap, component, fds, names, installed, _db_sidecars)
+                        _restore_files_at(
+                            mc, snap, component, fds, names, installed, _db_sidecars, fill_only
+                        )
                     finally:
                         for fd in sub:
                             os.close(fd)

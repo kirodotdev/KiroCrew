@@ -571,10 +571,13 @@ export default function PortabilityTab() {
           // files come back with a plain Replace, so naming the box for them would
           // overwrite the live config as well.
           const files = fmtList(keptFiles.map(settingsFileLabel))
+          // A Replace is already in Replace: the only step left is the box.
           warnings.push(
-            keptFiles.some(file => SETTINGS_BOX_FILES.includes(file))
-              ? i18nT('pages.overview.portabilityTab.import_settings_kept', { files })
-              : i18nT('pages.overview.portabilityTab.import_settings_kept_replace', { files }),
+            summary.mode === 'replace'
+              ? i18nT('pages.overview.portabilityTab.import_settings_kept_in_replace', { files })
+              : keptFiles.some(file => SETTINGS_BOX_FILES.includes(file))
+                ? i18nT('pages.overview.portabilityTab.import_settings_kept', { files })
+                : i18nT('pages.overview.portabilityTab.import_settings_kept_replace', { files }),
           )
         }
         // An install whose home is unknown (Windows) moves no saved folder.

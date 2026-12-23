@@ -363,15 +363,24 @@ describe('PortabilityTab restoring browser settings', () => {
 
   it('says a withheld overlay was not installed, and does not call it kept', async () => {
     await importWith({
+      mode: 'replace',
       items: ['full replace'],
       settings_kept: ['config.json'],
       settings_not_installed: ['config.local.json'],
+      settings_installed: ['hooks.json'],
     })
 
-    const text = (await screen.findAllByTestId('portability-import-warning')).map(n => n.textContent).join(' ')
-    expect(text).toContain('Not installed from the archive: local settings overrides.')
-    expect(text).toContain('This install kept its own agent and gateway settings.')
-    expect(text).not.toMatch(/kept its own[^.]*local settings overrides/)
+    const lines = (await screen.findAllByTestId('portability-import-warning')).map(n => n.textContent ?? '')
+    // One line per outcome, none of them contradicting another.
+    expect(lines.filter(l => l.startsWith('Installed from the archive: '))).toHaveLength(1)
+    expect(lines.filter(l => l.startsWith('Not installed: local settings overrides.'))).toHaveLength(1)
+    const kept = lines.filter(l => l.startsWith('This install kept its own'))
+    expect(kept).toHaveLength(1)
+    expect(kept[0]).toContain('agent and gateway settings')
+    expect(kept[0]).not.toContain('local settings overrides')
+    // Already in Replace: the step is the box, never "set the mode to Replace".
+    expect(kept[0]).toContain('tick "Also replace this install')
+    expect(kept[0]).not.toContain('set the mode to Replace')
   })
 
   it('names the settings box for a kept file only that box brings over', async () => {
@@ -791,8 +800,9 @@ describe('PortabilityTab replace-import confirmation', () => {
       const { fetchMock, dialog } = await askToReplace()
       const keeps = within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_keeps_settings'), { selector: 'p' })
       // Only files this install already has are kept; a missing one still installs.
-      expect(keeps.textContent).toContain('A settings file this install does not have is installed from the archive')
-      expect(keeps.textContent).toContain('except config.local.json while config.json is kept')
+      expect(keeps.textContent).toContain('stay as they are')
+      expect(keeps.textContent).toContain('taken from the archive')
+      expect(keeps.textContent).not.toMatch(/\.json/)
       expect(within(dialog).queryByText(i18nT('pages.overview.portabilityTab.replace_settings_foreign_archive'), { selector: 'p' })).toBeNull()
       // The "kept" line must not be followed by a line saying a settings file is installed.
       expect(within(dialog).queryByText(/no settings file/)).toBeNull()
@@ -804,8 +814,8 @@ describe('PortabilityTab replace-import confirmation', () => {
     it('sends include_settings=1 when ticked, names the files, and warns about a foreign archive', async () => {
       const { fetchMock, dialog } = await askToReplace({ includeSettings: true })
       const overwrites = within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_overwrites_settings_dialog'), { selector: 'p' })
-      expect(overwrites.textContent).toContain('config.json')
-      expect(overwrites.textContent).toContain('hooks.json')
+      expect(overwrites.textContent).not.toMatch(/\.json/)
+      expect(overwrites.textContent).toContain('process isolation (jail)')
       expect(overwrites.textContent).toContain('restart the gateway')
       // The longer detail stays in the page hint only.
       expect(overwrites.textContent).not.toContain('disabled or paused')
