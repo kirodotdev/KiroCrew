@@ -3504,9 +3504,8 @@ without taking the permit; compaction probes retain their busy response and mode
 switch probes remain deferred. `is_retiring` continues to mean account retirement.
 
 The dashboard's terminal error handler writes a `chat_below_sandbox_floor` row
-without recording a runtime failure or scheduling recovery. App SDK sends reject
-an already-live below-floor provider before appending a user row; allocation-time
-refusals reach that same terminal error row through the returned turn task.
+without recording a runtime failure or scheduling recovery. A turn an app
+started ends with that same row.
 Companion creation applies `session_tier` only when constructing a new runtime;
 existing-runtime reuse and the configured-tier restart behavior below are unchanged.
 The complete storage, deletion and SDK contract is [App Kit §41](app-kit-platform.md).

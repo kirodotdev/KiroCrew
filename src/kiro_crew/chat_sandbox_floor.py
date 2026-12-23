@@ -21,7 +21,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_stores import UnknownMemoryStore
 
 UNKNOWN_SANDBOX = "unknown_sandbox"
@@ -35,9 +34,9 @@ _OPENING: Counter[str] = Counter()
 # gateway on the same data home, whatever its port.
 _WRITE_LOCK = threading.RLock()
 _CACHE_LOCK = threading.RLock()
-# SDK publication is loop-affine; serialize it through the disk read/write and
-# mint so simultaneous SDK opens agree which one creates the chat.
-_OPEN_LOCK = LoopBoundLock()
+# One lock per chat, through the disk read, write and mint, so simultaneous SDK opens
+# agree which one creates it. Weak, so an idle chat's lock goes with its last holder.
+_OPEN_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 logger = logging.getLogger(__name__)
 
 
@@ -270,6 +269,11 @@ def _sources(session_key: str) -> set[str]:
             if keys[1] == key:
                 sources.update(keys)
     return sources
+
+
+def open_lock(session_key: str) -> asyncio.Lock:
+    """The lock every SDK open of this chat takes."""
+    return _OPEN_LOCKS.setdefault(_key(session_key), asyncio.Lock())
 
 
 @contextmanager

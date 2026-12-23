@@ -732,7 +732,6 @@ async def restore_open_slots_async(state: DashboardState) -> int:
     # pending_backfills note, and restore_recent_sessions_async's equivalent drain.
     pending_backfills: list[tuple[str, dict]] = []
     try:
-        await asyncio.to_thread(warm_saved_floors)
         # No conversation log means persistence is a no-op this process, but the
         # restore has still "run": fall through to the finally so the latch
         # flips and the persist writers resume pruning instead of staying in the
@@ -755,6 +754,8 @@ async def restore_open_slots_async(state: DashboardState) -> int:
         )
         if (known_event := getattr(state, "owed_slot_keys_known", None)) is not None:
             known_event.set()
+        # After the keys, which a new chat waits for, and before any tab is published.
+        await asyncio.to_thread(warm_saved_floors)
         if not keys:
             enumerated = True
             # Both ways, like the generator: a readable registry with no keys reports

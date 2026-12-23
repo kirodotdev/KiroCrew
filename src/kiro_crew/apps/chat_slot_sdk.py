@@ -617,7 +617,7 @@ class ChatSlotSDK:
 
         async def publish() -> tuple[Any, bool] | None:
             nonlocal created_floor
-            async with floors._OPEN_LOCK:
+            async with floors.open_lock(own_key):
                 if state.get_slot(key) is not existing:
                     return None
                 check_key_is_free()
@@ -912,9 +912,8 @@ class ChatSlotSDK:
         chat runner's own consumption callbacks, passed through. A slot restored as
         a sidebar row must come through :meth:`open` or :meth:`restore` first, which
         read its rows in off the event loop; one that has not raises
-        ``RuntimeError``. A live process below the chat's fixed sandbox floor raises
-        ``ChatBelowSandboxFloor`` before appending the user row. A refusal discovered
-        during allocation appears as the turn task's typed dashboard error row.
+        ``RuntimeError``. A process below the chat's fixed sandbox floor gets no message:
+        the turn ends with an error row whose ``code`` is ``chat_below_sandbox_floor``.
 
         A ``sendId`` in *meta* is checked by the dashboard's own rule
         (``chat_delivery.normalize_send_id``, seam level 21): an id outside its
@@ -925,15 +924,6 @@ class ChatSlotSDK:
         dropped.
         """
         self._require_live(state, slot)
-        from kiro_crew.chat_sandbox_floor import refuse_below_floor
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-
-        session_key = effective_session_key(slot)
-        provider_for = getattr(getattr(state, "sessions", None), "get_provider", None)
-        provider = provider_for(session_key) if callable(provider_for) else None
-        # A dead process is the turn's to replace; its claim checks what it gets.
-        if provider is not None and provider.is_alive():
-            refuse_below_floor(provider, session_key)
         meta = _with_usable_send_id(meta)
         if getattr(slot, "window_pending", False) is True:
             raise RuntimeError("open() the slot first: its rows are not read in yet")

@@ -15316,7 +15316,7 @@ wrong-key or unknown-tier records refuse open and start. Transcript edits,
 compaction and vouch withdrawal leave floors intact. An open that asks for no
 floor on a live slot reads no record and takes no lock: it answers as before level 105.
 
-SDK opens serialize disk judgment and slot publication. A creating open reserves
+SDK opens of one chat serialize disk judgment and slot publication (`open_lock`). A creating open reserves
 its keys until publication, writes off-loop without publishing its cache, then
 checks that no slot, process or saved owner changed and no delete window is open.
 If another creator won, it undoes only its new record and retries ownership and
@@ -15352,9 +15352,8 @@ its account-change meaning.
 
 The dashboard appends the typed diagnostic, localized through the
 `chat_below_sandbox_floor` notice, without recording a runtime failure or
-triggering recovery. App `chat_slots.send` raises it synchronously for a live
-below-floor provider, before appending the user message. A refusal found during
-allocation is delivered by the task's ordinary dashboard error-row path. The chat
+triggering recovery. A turn an app started with
+`chat_slots.send` ends the same way: its task finishes and the row carries the code. The chat
 channels show the same sentence, because the exception is an `UnknownMemoryStore`,
 the start refusal they already show as worded and never charge to the session.
 

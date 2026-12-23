@@ -900,7 +900,6 @@ async def test_below_floor_claim_refuses_without_restarting_or_holding_a_permit(
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
-    from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
     from kiro_crew.dashboard.chat_runner import _on_error
     from kiro_crew.slack.transport_dispatch import _transport_error_text
     from kiro_crew.telegram.transport_dispatch import _user_safe_failure_reason
@@ -922,10 +921,7 @@ async def test_below_floor_claim_refuses_without_restarting_or_holding_a_permit(
             for shown in (_transport_error_text, _user_safe_failure_reason):
                 assert "Open a new chat" in (shown(caught.value) or "")
             slot = SimpleNamespace(key="floor-refusal", _app="floor", append=Mock())
-            state = SimpleNamespace(sessions=manager, get_slot=lambda name: slot)
-            with pytest.raises(chat_sandbox_floor.ChatBelowSandboxFloor, match="Open a new chat"):
-                ChatSlotSDK("floor").send(state, slot, "must not be sent")
-            slot.append.assert_not_called()
+            state = SimpleNamespace(sessions=manager)
             record_failure = AsyncMock()
             monkeypatch.setattr(manager, "record_failure", record_failure)
             turn = SimpleNamespace(
