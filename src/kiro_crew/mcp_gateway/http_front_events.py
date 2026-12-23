@@ -19,9 +19,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import secrets
 from collections import deque
 from typing import Any, Iterable, Optional
+
+logger = logging.getLogger("kiro_crew.mcp_gateway.http_front")
 
 #: How many server-initiated messages wait for a GET stream; the oldest go first.
 MAX_QUEUED_EVENTS = 256
@@ -70,6 +73,8 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
         #: Of the frames streams took (:meth:`take`) and have not written yet: how many, and
         #: their bytes. Each keeps its place until then, so giving it back passes no bound.
         self.taken, self.taken_bytes = 0, 0
+        #: Frames dropped for room; the first is logged.
+        self.dropped = 0
 
     def _put(self, item: Any) -> None:
         super()._put(item)  # type: ignore[misc]
@@ -105,7 +110,10 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
         """Queue *frame*, taking off the oldest until it fits (:meth:`_oldest`); the frames
         that lost their place, for refusal. *frame* is the one, and none is taken off, when an empty queue
         would not hold it beside what streams took and have not written. Alone, with
-        nothing waiting or taken, it is queued whatever its size."""
+        nothing waiting or taken, it is queued whatever its size. A list change equal to one
+        that waits is not queued again: its reader asks the list after reading that one."""
+        if _is_list_change(frame) and frame in self._queue:  # type: ignore[attr-defined]
+            return []
         size = frame_bytes(frame) + self.taken_bytes
         if (self.taken or self.qsize()) and (self.taken >= self.maxsize or size > MAX_QUEUED_BYTES):
             return [frame]
@@ -114,22 +122,31 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
             self.qsize() + self.taken >= self.maxsize or self.held_bytes + size > MAX_QUEUED_BYTES
         ):
             dropped.append(self._oldest())
+        if dropped and not self.dropped:
+            logger.warning("http_front: a session's event queue is full; its oldest frames go")
+        self.dropped += len(dropped)
         self.put_nowait(frame)
         return dropped
 
     def _oldest(self) -> Any:
-        """Take off the oldest frame that is no answer, or the oldest when all are.
+        """Take off the oldest frame that is no answer, or the oldest when all are. A list
+        change goes only when nothing but those and answers waits: nothing sends it again.
 
         Only a per-chat copy's queue holds answers, one at most to each request the copy
         sent, and its relay acts on each (``http_per_chat.PerChatCopy._answered``).
         """
         frames: Any = self._queue  # type: ignore[attr-defined]
-        at = next((i for i, frame in enumerate(frames) if "method" in frame), 0)
+        asked = [i for i, frame in enumerate(frames) if "method" in frame]
+        at = next((i for i in asked if not _is_list_change(frames[i])), (asked or [0])[0])
         frame = frames[at]
         del frames[at]
         self.held_bytes -= self._sizes[at]
         del self._sizes[at]
         return frame
+
+
+def _is_list_change(frame: Any) -> bool:
+    return str(frame.get("method", "")).endswith("/list_changed")
 
 
 def is_ask(frame: Any) -> bool:

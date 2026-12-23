@@ -149,3 +149,18 @@ def test_a_queue_of_answers_alone_still_keeps_its_bound() -> None:
     answers = [{"jsonrpc": "2.0", "id": n, "result": {}} for n in range(_CAP + 1)]
     assert [old for each in answers for old in queue.admit(each)] == answers[:1]
     assert queue.qsize() == _CAP
+
+
+def test_a_list_change_outlives_a_burst_and_waits_once() -> None:
+    """Nothing sends it again, so a dropped one leaves the chat its old list."""
+    queue = http_front_events.EventQueue()
+    changed = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+    assert queue.admit(dict(changed)) == [] and queue.admit(dict(changed)) == []
+    assert queue.qsize() == 1
+    dropped = [frame for i in range(_CAP) for frame in queue.admit(_note(i))]
+    assert dropped == [_note(0)] and queue.qsize() == _CAP
+    assert queue.get_nowait() == changed
+    # Alone they keep the bound too.
+    for i in range(2 * _CAP):
+        queue.admit({**changed, "params": {"n": i}})
+    assert queue.qsize() == _CAP
