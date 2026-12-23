@@ -1844,9 +1844,11 @@ absolute path then names a removed file. `platform_compat.current_bundle_command
 answers the same file in the running runtime, only when the saved path is missing, it
 sits in a runtime directory of this app's `backend-dist`, and the running runtime
 holds an executable at the same relative path; every other command comes back
-unchanged. Four readers of a saved command apply it: the spec rebuild's resolver,
-the merge of a per-template addition, the MCP page's probe, and its comparison of
-`mcp.json` with the agent spec, so a followed command does not read as out of sync.
+unchanged. Four readers of a saved command apply it: the command step the spec rebuild
+and the change-card checks share (`mcp_sources._resolve_spec_command`), so a card that
+kept the saved line still matches the launch it approves; the merge of a per-template
+addition; the MCP page's probe; and its comparison of `mcp.json` with the agent spec,
+so a followed command does not read as out of sync.
 The saved line (`mcp.json`, `additions.json`) is not rewritten.
 
 ### Per-template MCP additions

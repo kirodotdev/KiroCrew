@@ -13,16 +13,18 @@ import json
 import shutil
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
 
 import pytest
 from mcp_merge_helpers import bundled_defaults, run_install_mcp_merge
 
-from kiro_crew import agent, platform_compat
+from kiro_crew import agent, mcp_discovery_probe, platform_compat
 from kiro_crew import template_mcp_additions as tma
 from kiro_crew.agent_files import CONDUCTOR_AGENT_FILENAME
+from kiro_crew.dashboard.handlers.request_server_page import missing_command
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
 from kiro_crew.mcp_discovery import McpServerInfo, _commands_diverged, probe_server
+from kiro_crew.mcp_gateway import launch_resolve
+from kiro_crew.mcp_gateway.launch_approval import env_fingerprint, launch_fingerprint
 
 _OLD = "kirocrew-backend-arm64"
 _NEW = "kirocrew-backend"
@@ -86,14 +88,39 @@ def test_a_server_in_mcp_json_is_kept_on_the_current_payload(dist: Path, tmp_pat
     assert config["mcpServers"]["workbench"]["args"] == ["/srv/server.py"]
 
 
+def test_a_card_that_kept_the_saved_line_matches_the_rebuilt_launch(dist: Path) -> None:
+    """Sharing is approved against the launch the rebuild wrote, on the current payload."""
+    current = _python(dist, _NEW)
+    args = ["/srv/server.py"]
+    launch = launch_resolve.ResolvedLaunch(
+        fingerprint=launch_fingerprint(current, args, {}),
+        command=current,
+        args=tuple(args),
+        derived_env=frozenset({env_fingerprint({})}),
+    )
+    saved = {"command": _python(dist, _OLD), "args": args}
+    assert launch_resolve.matches_entry(saved, [launch])
+    assert not launch_resolve.matches_entry({**saved, "args": ["/srv/other.py"]}, [launch])
+    assert missing_command(saved) == ""
+    gone = {"command": str(dist / _OLD / "bin" / "python3.11"), "args": args}
+    assert missing_command(gone) == gone["command"]
+
+
 @pytest.mark.asyncio
-async def test_the_probe_starts_what_a_session_starts(dist: Path) -> None:
+async def test_the_probe_starts_what_a_session_starts(
+    dist: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read at the sandbox seam, so the host needs no working sandbox."""
+    prepared: list[list[str]] = []
+
+    def prepare(argv: list[str], **_: object) -> tuple[list[str], dict[str, str], str | None]:
+        prepared.append(list(argv))
+        raise OSError("stop before the spawn")
+
+    monkeypatch.setattr(mcp_discovery_probe, "sandboxed_spawn_argv", prepare)
     server = McpServerInfo(name="workbench", command=_python(dist, _OLD), args=["/srv/server.py"])
-    spawn = AsyncMock(side_effect=OSError("stop at the spawn"))
-    with patch("asyncio.create_subprocess_exec", spawn):
-        await probe_server(server)
-    assert "not found" not in (server.error or "")
-    assert any(_python(dist, _NEW) in map(str, call.args) for call in spawn.await_args_list)
+    await probe_server(server)
+    assert prepared == [[_python(dist, _NEW), "/srv/server.py"]]
 
 
 def test_a_followed_command_is_in_sync_and_a_stale_pin_is_not(dist: Path) -> None:
