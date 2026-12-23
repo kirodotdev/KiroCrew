@@ -11,7 +11,7 @@ import pytest
 
 from kiro_crew.mcp_gateway import http_per_chat, per_chat_record
 from kiro_crew.testing.clock import ManualClock
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import await_until, finished
 
 #: The shared fixture, bound here by name so pytest registers it for this module.
 record_dir = mcp_http_front_helpers.record_dir
@@ -113,7 +113,7 @@ async def test_the_first_call_starts_the_copy_replays_the_handshake_and_announce
         "tools/call",
     ]
     assert log[1]["params"] == _INIT
-    assert session.events.get_nowait() == {
+    assert await finished(session.events.get(), "the changed list's notification") == {
         "jsonrpc": "2.0",
         "method": "notifications/tools/list_changed",
     }

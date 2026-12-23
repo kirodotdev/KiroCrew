@@ -17,7 +17,6 @@ import asyncio
 import json
 import os
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -40,11 +39,9 @@ pytestmark = [
 ]
 
 _FAKE_SERVER = Path(__file__).with_name("fake_pool_mcp_server.py")
-#: The gate's hold for an ``initialize`` that never comes, scaled down from 30 s.
-_WINDOW = 20.0
-#: How long Kiro Crew's own server may take to answer its first ``initialize`` here:
-#: a fake backend's spawn and handshake, well under the window.
-_BOUND = 8.0
+#: The gate's hold for an ``initialize`` that never comes: past every wait here, so a
+#: server behind a held permit never answers, and one that answers was not behind one.
+_WINDOW = 3600.0
 _WAIT = 60.0
 
 
@@ -79,7 +76,7 @@ async def _daemon(tmp_path: Path, monkeypatch, sock: Path) -> tuple[asyncio.Task
     launches = tmp_path / "launches.txt"
     monkeypatch.setattr(
         gw, "SPAWN_PERMIT_INIT_WINDOW_SECS", _WINDOW
-    )  # flake-ok: scaled gate window
+    )  # flake-ok: a window no test waits out
 
     def resolver(_key: object) -> tuple[str, list[str], dict[str, str], str]:
         return sys.executable, [str(_FAKE_SERVER), str(launches)], {}, str(work_dir)
@@ -107,22 +104,20 @@ async def _daemon(tmp_path: Path, monkeypatch, sock: Path) -> tuple[asyncio.Task
     return task, stop
 
 
-async def _first_initialize(element: dict[str, Any]) -> float:
-    """Seconds until *element*'s server answers a first ``initialize``."""
+async def _first_initialize(element: dict[str, Any]) -> None:
+    """*element*'s server answers a first ``initialize``: no permit was held against it."""
     headers = {h["name"]: h["value"] for h in element["headers"]}
     body = {
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": "2024-11-05", "capabilities": {},
                    "clientInfo": {"name": "cold", "version": "0"}},
     }  # fmt: skip
-    t0 = time.monotonic()
     async with aiohttp.ClientSession() as http:
         async with http.post(
             element["url"], json=body, headers=headers, timeout=_WAIT
         ) as resp:  # flake-ok: bounds one loopback request
             assert resp.status == 200, resp.status
             assert "result" in await resp.json()
-    return time.monotonic() - t0
 
 
 @pytest.mark.asyncio
@@ -150,19 +145,14 @@ async def test_a_persons_cold_server_does_not_delay_kiro_crews_own(
         )  # fmt: skip
         # Chat A's person's server is cold, so it keeps that stub.
         assert [e.get("type", "stdio") for e in a] == ["http", "stdio"]
-        assert (
-            await _first_initialize(a[0]) < _BOUND
-        )  # flake-ok: the delay is the defect under test
+        await _first_initialize(a[0])
         # Chat B starts next and waits for its own Kiro Crew server.
         [b] = await http_session.serve_over_http(
             str(sock), os.getpid(), "dashboard:chat-b", "stub-b",
             [_stub_entry("kirocrew-cron", work_dir)],
         )  # fmt: skip
         assert b["type"] == "http"
-        took = await _first_initialize(b)
-        assert (
-            took < _BOUND
-        ), f"Kiro Crew's own server answered after {took:.1f} s"  # flake-ok: the delay is the defect under test
+        await _first_initialize(b)
         # Only Kiro Crew's two servers started; nothing opened the cold one.
         assert len(recorded(tmp_path / "launches.txt")) == 2
     finally:
@@ -217,7 +207,7 @@ async def test_the_second_chat_gets_http_once_the_first_chats_stub_started_it(
         )
         assert b["type"] == "http" and "command" not in b
         await name_no_rule("stub-b")
-        assert await _first_initialize(b) < _BOUND  # flake-ok: the delay is the defect under test
+        await _first_initialize(b)
         # Both chats are served by the one backend the first chat's stub started.
         assert len(recorded(tmp_path / "launches.txt")) == 1
     finally:

@@ -118,6 +118,9 @@ async def test_a_forwarded_cancel_settles_the_cancelled_calls_post(daemon):
 
         async def held() -> Any:
             async with http.post(daemon.url, json=call, headers=headers) as resp:
+                # Headers go out as a stream once the plain-JSON window has passed.
+                if resp.headers["Content-Type"].startswith("text/event-stream"):
+                    return await _data_line(resp)
                 return await resp.json()
 
         post = asyncio.ensure_future(held())

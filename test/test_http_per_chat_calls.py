@@ -15,9 +15,10 @@ from types import SimpleNamespace
 from typing import Any, Iterator
 
 import pytest
+from mcp_http_front_helpers import start_takes_as_long_as_it_needs
 
 from kiro_crew.mcp_gateway import backend_routing, http_per_chat, per_chat_copy, per_chat_record
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("runtime_fabric_on")]
 
@@ -66,6 +67,7 @@ class _Server:
 @pytest.fixture
 def servers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_Server]]:
     monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    start_takes_as_long_as_it_needs(monkeypatch)
     yield [_Server(), _Server()]
     for copy in list(http_per_chat._COPIES.values()):
         copy.close()
@@ -297,7 +299,8 @@ async def test_a_copy_started_again_is_checked_against_what_a_running_one_answer
     await await_until(_call(session, 9, "navigate"), what="the call that starts it again")
     assert [m["params"] for m in second.calls("logging/setLevel")] == [level]
     assert len(second.calls("tools/list")) == 1
-    changed = [session.events.get_nowait() for _ in range(session.events.qsize())]
+    changed = [await finished(session.events.get(), "the changed list's notification")]
+    changed += [session.events.get_nowait() for _ in range(session.events.qsize())]
     assert [m["method"] for m in changed] == ["notifications/tools/list_changed"]
 
 
@@ -477,6 +480,6 @@ async def test_a_closed_copy_checks_no_list_behind_a_call(servers, monkeypatch):
     assert late is not None
     await await_until(asked, what="the late list request")
     copy.close()
-    await asyncio.wait([late])
+    await finished(asyncio.wait([late]), "the late start's end")
     assert late.cancelled()
     assert session.events.empty()
