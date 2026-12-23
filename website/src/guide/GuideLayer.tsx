@@ -451,6 +451,11 @@ const overlap = (a: Box, b: Box) =>
  * steering around every neighbour pushed it far away. `obstacles` only keeps
  * the ARROW clear of neighbouring controls. The panel stays non-modal either
  * way: it only ever floats over the page.
+ *
+ * `within` is a hard bound (an app's page area): every spot, the corners and
+ * the last fallback stay inside it (and the viewport), and the panel narrows
+ * to fit it. It outranks the target: over a target that fills the area the
+ * panel covers part of the target rather than leave the area.
  */
 export function popoverPlacement(
   rect: GuideRect,
@@ -458,18 +463,26 @@ export function popoverPlacement(
   height: number,
   obstacles: readonly Box[] = [],
   reserved: readonly Box[] = [],
+  within?: Box,
 ): PanelPlacement {
   const m = PANEL_MARGIN
-  const width = panelWidth(viewport.width)
+  // The room the panel may use: the viewport, cut to `within` when given.
+  const T = within ? Math.max(0, within.top) : 0
+  const L = within ? Math.max(0, within.left) : 0
+  const B = within ? Math.min(viewport.height, within.bottom) : viewport.height
+  const R = within ? Math.min(viewport.width, within.right) : viewport.width
+  const width = within ? Math.min(panelWidth(viewport.width), Math.max(0, R - L - 2 * m)) : panelWidth(viewport.width)
   const arrow = arrowPlacement(rect, viewport, obstacles)
   const outline: Box = { top: rect.top - OUTLINE, left: rect.left - OUTLINE, bottom: rect.top + rect.height + OUTLINE, right: rect.left + rect.width + OUTLINE }
   const arrowBox: Box = { top: arrow.top, left: arrow.left, bottom: arrow.top + ARROW, right: arrow.left + ARROW }
-  const maxLeft = Math.max(m, viewport.width - width - m)
-  const maxTop = Math.max(m, viewport.height - height - m)
-  const centred = Math.min(Math.max(rect.left + rect.width / 2 - width / 2, m), maxLeft)
+  const maxLeft = Math.max(L + m, R - width - m)
+  // shortcut: an area shorter than the panel keeps it at the area's top and
+  // lets it run past the area's bottom; scroll inside the panel if that bites.
+  const maxTop = Math.max(T + m, B - height - m)
+  const centred = Math.min(Math.max(rect.left + rect.width / 2 - width / 2, L + m), maxLeft)
   // Above or below, the panel stays beside the target's span: centred on it,
   // else flush with its left or right edge.
-  const clampLeft = (x: number) => Math.min(Math.max(x, m), maxLeft)
+  const clampLeft = (x: number) => Math.min(Math.max(x, L + m), maxLeft)
   const lefts = [centred, clampLeft(rect.left), clampLeft(rect.left + rect.width - width)]
   // On a phone the control a step points at is usually followed by the field
   // it acts on (Check again, then the voice's speed): the strip right under
@@ -491,16 +504,16 @@ export function popoverPlacement(
   // centred on the target, then flush with its top or bottom edge, before the
   // viewport corners -- a target at the right edge whose arrow points in from
   // the left gets its panel just left of the arrow, not a far corner.
-  const clampTop = (y: number) => Math.min(Math.max(y, m), maxTop)
+  const clampTop = (y: number) => Math.min(Math.max(y, T + m), maxTop)
   const tops = [clampTop(rect.top + rect.height / 2 - height / 2), clampTop(outline.top), clampTop(outline.bottom - height)]
   const rightOf = Math.max(outline.right, arrow.dir === 'left' ? arrowBox.right : -Infinity) + GAP
   const leftOf = Math.min(outline.left, arrow.dir === 'right' ? arrowBox.left : Infinity) - GAP - width
   const sides = arrow.dir === 'right' ? [leftOf, rightOf] : [rightOf, leftOf]
   for (const left of sides) for (const top of tops) cands.push({ top, left, side: 'beside' })
-  for (const top of [maxTop, m]) for (const left of [maxLeft, m]) cands.push({ top, left, side: 'corner' })
+  for (const top of [maxTop, T + m]) for (const left of [maxLeft, L + m]) cands.push({ top, left, side: 'corner' })
 
   const boxOf = (c: Cand): Box => ({ top: c.top, left: c.left, bottom: c.top + height, right: c.left + width })
-  const inView = (c: Cand) => c.top >= m - 0.5 && c.left >= m - 0.5 && c.top + height <= viewport.height - m + 0.5 && c.left + width <= viewport.width - m + 0.5
+  const inView = (c: Cand) => c.top >= T + m - 0.5 && c.left >= L + m - 0.5 && c.top + height <= B - m + 0.5 && c.left + width <= R - m + 0.5
   // The panel stays next to the step it describes. It never covers the
   // target or the arrow, and keeps off the page chrome (on a phone the top
   // bar holds the menu button), but it is free to float over other controls
@@ -573,7 +586,11 @@ export function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, pan
   onBlur?: (e: React.FocusEvent<HTMLElement>) => void
   /** No card of its own: the body draws its background (an app's own step). */
   bare?: boolean
-  /** The part of the page the bottom chip is centred in; the viewport without it. */
+  /**
+   * The part of the page the panel never leaves (an app's page area): the
+   * anchored panel is placed inside it and the bottom chip is centred in it.
+   * The viewport without it.
+   */
   area?: Box
   /** Called once the panel is visible; given, the panel can take focus. */
   onShown?: () => void
@@ -611,15 +628,18 @@ export function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, pan
   onShownRef.current = onShown
   useEffect(() => { if (!hidden) onShownRef.current?.() }, [hidden])
 
-  const width = wide
+  const fullWidth = wide
     ? Math.min(WIDE_PANEL_MAX_WIDTH, Math.max(0, viewport.width - 2 * PANEL_MARGIN))
     : panelWidth(viewport.width)
-  const place = rect ? popoverPlacement(rect, viewport, height, obstacles, reserved) : null
+  const areaLeft = area ? Math.max(0, area.left) : 0
+  const areaRight = area ? Math.min(viewport.width, area.right) : viewport.width
+  const width = area ? Math.min(fullWidth, Math.max(0, areaRight - areaLeft - 2 * PANEL_MARGIN)) : fullWidth
+  const place = rect ? popoverPlacement(rect, viewport, height, obstacles, reserved, area) : null
   const style: React.CSSProperties = place
     ? { top: place.top, left: place.left, width: place.width }
     : { width }
   if (!place && area) {
-    style.left = Math.max(PANEL_MARGIN, (area.left + area.right - width) / 2)
+    style.left = Math.max(areaLeft + PANEL_MARGIN, (areaLeft + areaRight - width) / 2)
     style.right = 'auto'
     style.marginLeft = 0
     style.marginRight = 0
@@ -633,7 +653,7 @@ export function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, pan
       // from the left-aligned reply it would otherwise cover.
       if (viewport.width >= NARROW) {
         const right = Math.max(...below.map(b => b.right))
-        style.left = Math.max(PANEL_MARGIN, Math.min(right - width, viewport.width - width - PANEL_MARGIN))
+        style.left = Math.max(areaLeft + PANEL_MARGIN, Math.min(right - width, areaRight - width - PANEL_MARGIN))
         style.right = 'auto'
         style.marginLeft = 0
         style.marginRight = 0
@@ -1571,7 +1591,11 @@ export default function GuideLayer() {
       {body && drawing.highlight && <AppHighlightLayer drawing={drawing} />}
       {body && anchor && !drawing.highlight && <OverlayPortal><GuideArrow rect={anchor} also={view?.step ? pickAlternativeRects(view.step, { width: window.innerWidth, height: window.innerHeight }) : []} obstacles={obstacles} reduceMotion={reduceMotion} /></OverlayPortal>}
       {body && (
-        <GuidePanel rect={anchor} obstacles={obstacles} reserved={reserved} label={label} reduceMotion={reduceMotion} panelRef={panelEl} onFocus={onPanelFocus} onBlur={onPanelBlur} wide={!!announced} bare={!!body && drawing.showStep}>
+        <GuidePanel
+          rect={anchor} obstacles={obstacles} reserved={reserved} label={label} reduceMotion={reduceMotion} panelRef={panelEl} onFocus={onPanelFocus} onBlur={onPanelBlur} wide={!!announced} bare={!!body && drawing.showStep}
+          // A card the app draws stays inside the app's page area.
+          area={drawing.showStep ? { top: drawing.area.top, left: drawing.area.left, bottom: drawing.area.top + drawing.area.height, right: drawing.area.left + drawing.area.width } : undefined}
+        >
           {body}
         </GuidePanel>
       )}

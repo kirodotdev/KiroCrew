@@ -20,7 +20,7 @@ import { useAppGuideHostValue, useGuideLayerBusy, type AppGuideHostStore } from 
 import { shownAppTargets } from './appTargets'
 import { modalDialogOpen } from './openModalDialog'
 import type { GuideStepPlan } from './guideActions'
-import { GuideArrow, GuidePanel, clampToViewport, useGuideSurroundings, useOpenModal, type Box } from './GuideLayer'
+import { GuideArrow, GuidePanel, clampToViewport, useGuideSurroundings, useOpenModal } from './GuideLayer'
 import { useGuideStepTracker } from './useGuideStepTracker'
 
 const nothingSent = () => false
@@ -133,10 +133,6 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
 
   if (!shown || !current) return null
   const { area } = drawing
-  const beside: Box[] = [
-    { top: 0, left: 0, bottom: window.innerHeight, right: area.left },
-    { top: 0, left: area.left + area.width, bottom: window.innerHeight, right: window.innerWidth },
-  ]
   return (
     <>
       {drawing.highlight
@@ -145,7 +141,7 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
       <GuidePanel
         rect={anchor}
         obstacles={obstacles}
-        reserved={[...reserved, ...beside]}
+        reserved={reserved}
         label={t('components.guideLayer.region_label')}
         reduceMotion={reduceMotion}
         panelRef={panelEl}

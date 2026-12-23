@@ -206,6 +206,25 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
     expect(card()).toBeNull()
     expect(warn.mock.calls[0].join(' ')).toContain('only on the app\'s own page')
   })
+
+  it('keeps the card inside the app\'s page area, never over the dashboard beside it', async () => {
+    // A page area from x=100 to x=500; centred on the control (x=150) the card
+    // would start left of it, over the sidebar.
+    const main = document.createElement('div')
+    main.id = 'main-content'
+    main.getBoundingClientRect = () => ({ top: 0, left: 100, width: 400, height: 768, right: 500, bottom: 768, x: 100, y: 0, toJSON: () => ({}) }) as DOMRect
+    document.body.appendChild(main)
+    try {
+      render(<Host />)
+      await start()
+      const style = card()!.style
+      const left = parseFloat(style.left)
+      expect(left).toBeGreaterThanOrEqual(108)
+      expect(left + parseFloat(style.width)).toBeLessThanOrEqual(492)
+    } finally {
+      main.remove()
+    }
+  })
 })
 
 describe('the app draws its own look', () => {

@@ -190,6 +190,29 @@ describe('an agent\'s app.show drawn by the app', () => {
     await waitFor(() => expect(outcomes).toEqual(['observed']))
   })
 
+  it.each([['the app\'s card stays inside the page area', { showStep: Bubble }, true], ['our own card keeps its usual place', {}, false]] as const)('%s', async (_name, ui, bound) => {
+    // A page area from x=100 to x=500; centred on the control (x=150) a card
+    // would start left of it, over the sidebar.
+    const main = document.createElement('div')
+    main.id = 'main-content'
+    main.getBoundingClientRect = () => ({ top: 0, left: 100, width: 400, height: 768, right: 500, bottom: 768, x: 100, y: 0, toJSON: () => ({}) }) as DOMRect
+    document.body.appendChild(main)
+    try {
+      await start(ui)
+      await tickTracker(2)
+      const style = screen.getByTestId('guide-pill').style
+      const left = parseFloat(style.left)
+      if (bound) {
+        expect(left).toBeGreaterThanOrEqual(108)
+        expect(left + parseFloat(style.width)).toBeLessThanOrEqual(492)
+      } else {
+        expect(left).toBeLessThan(100)
+      }
+    } finally {
+      main.remove()
+    }
+  })
+
   it('goes before the page\'s own guide: one card at a time', async () => {
     await start({}, true)
     await tickTracker(2)
