@@ -780,18 +780,19 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # at the consume seam so a Stop, correction, steer, or session rebind cannot
     # run a cancelled destructive continuation. Before _run_chat's main try: the exit
     # guard runs this turn's tail.
-    if await _replay_vetoed_at_consume(state, slot, _replay, "before_allowances"):
-        return _Flow.END
-    # Someone else's input is not taken in while the kept chats record still holds
-    # the chat clean (``chat_trust_restart.foreign_write_saved``): the next boot would
-    # clear the mark it just made. Sending it again tries the record again.
-    if _marks_wake and not foreign_write_saved(state, slot):
+    # Someone else's input is not taken in while the kept chats record could still
+    # hold the chat clean (``chat_trust_restart.foreign_write_saved``): the next boot
+    # would clear the mark it just made. Sending it again tries the record again.
+    # Before the veto check below, which stays the last await before the main try.
+    if _marks_wake and not await foreign_write_saved(state, slot):
         slot.append(
             "error",
             FOREIGN_WRITE_SAVE_FAILED_ROW,
             "msg msg-err",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_FOREIGN_WRITE_SAVE_FAILED),
         )
+        return _Flow.END
+    if await _replay_vetoed_at_consume(state, slot, _replay, "before_allowances"):
         return _Flow.END
 
     # Model-activity marker for the poisoned-conversation streak ONLY:

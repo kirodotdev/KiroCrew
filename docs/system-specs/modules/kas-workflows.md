@@ -675,10 +675,11 @@ abandoned, about two and a half minutes after the restart.
   without asking); and before a resume, `retry`, `restart`, `grant`, a reply to a
   parked step or the end of a paused one (`router_gate._check_drive`). The hook marks
   the parent chat as written by someone else and answers no while the kept chats
-  record still holds that chat clean (`chat_trust_restart.foreign_write_saved`); the
-  reattach then writes that run's line saying it was not driven and goes on with the
-  others, and a control answers an error. No hook, or no open chat, answers yes; a
-  hook that raises answers no. An observe turn of a channel-origin run checks the same
+  record still holds that chat clean, or its last rename or unlink is not on disk yet
+  (`chat_trust_restart.foreign_write_saved`, which syncs the directory first); the
+  router logs a warning, the reattach writes that run's line saying it did not
+  continue and goes on with the others, and a control answers an error. No hook, or
+  no open chat, answers yes; a hook that raises answers no. An observe turn of a channel-origin run checks the same
   before it spends its token (`holds_observe`), so a refused one can be sent again.
   A run's origin is kept in memory only, so a run a restart interrupted has unknown
   origin: driving it again marks its chat, whose next job-wake turn then asks even

@@ -324,28 +324,31 @@ def _from_channel(self: KasWorkflowRouter, workflow_id: str) -> bool:
 
 
 #: Why a run of channel or unknown origin was not driven (:func:`_may_drive`).
-DRIVE_REFUSED = "Try again. The run was not driven."
+DRIVE_REFUSED = "Try again in a moment. This run did not continue."
 
 
-def _may_drive(self: KasWorkflowRouter, slot_key: str | None) -> bool:
+async def _may_drive(self: KasWorkflowRouter, slot_key: str | None) -> bool:
     """Whether a run of channel or unknown origin may run on under chat *slot_key*.
 
     Its end reaches that chat, folded into a running turn by Kiro Agent itself, so
     the dashboard marks the chat first and answers False while the kept chats
-    record still holds it clean (``DashboardHooks.drive_ok``). No hook or no chat
-    answers True; a hook that raises answers False.
+    record could still hold it clean (``DashboardHooks.drive_ok``). No hook or no
+    chat answers True; a hook that raises answers False.
     """
     hook = self._hooks.drive_ok
     if hook is None or not slot_key:
         return True
     try:
-        return hook(slot_key) is True
+        if await hook(slot_key) is True:
+            return True
     except Exception:  # noqa: BLE001 -- refuse: the record may still hold the chat clean
         logger.warning("KAS workflow drive check failed for %s", slot_key, exc_info=True)
         return False
+    logger.warning("KAS workflow run held: the kept chats record may still hold %s clean", slot_key)
+    return False
 
 
-def _check_drive(self: KasWorkflowRouter, workflow_id: str | None) -> None:
+async def _check_drive(self: KasWorkflowRouter, workflow_id: str | None) -> None:
     """Raise :data:`DRIVE_REFUSED` before a step of *workflow_id* is moved on, when it may not be.
 
     For a run of channel or unknown origin (:func:`_from_channel`) whose chat
@@ -353,7 +356,7 @@ def _check_drive(self: KasWorkflowRouter, workflow_id: str | None) -> None:
     to a parked step, or the end of a paused one.
     """
     if workflow_id and _from_channel(self, workflow_id):
-        if not _may_drive(self, self.slot_of(workflow_id)):
+        if not await _may_drive(self, self.slot_of(workflow_id)):
             raise KasWorkflowError(DRIVE_REFUSED)
 
 

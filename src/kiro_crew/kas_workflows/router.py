@@ -1566,7 +1566,7 @@ class KasWorkflowRouter:
                 or wire.as_str(state.get("pauseReason")) == STALE_RUNNING_PAUSE_REASON
             )
             if moves and _r_gate._from_channel(self, wid):
-                if not _r_gate._may_drive(self, slot_key):
+                if not await _r_gate._may_drive(self, slot_key):
                     lines.append(f"{label}: {_r_gate.DRIVE_REFUSED}")
                     continue
             if status in wire.TERMINAL_RUN_STATUSES:
@@ -1710,7 +1710,7 @@ class KasWorkflowRouter:
             raise KasWorkflowError(str(exc)) from exc
         driver = self._driver(workflow_id)
         self._require(driver, wire.METHOD_UPDATE, "ending a step")
-        _r_gate._check_drive(self, workflow_id)
+        await _r_gate._check_drive(self, workflow_id)
         response = await self._call(driver, wire.METHOD_UPDATE, params)
         message = wire.as_str(response.get("message")) or ""
         if response.get("updated") is not True:

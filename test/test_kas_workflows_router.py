@@ -1068,12 +1068,13 @@ def _refusing_drives(router) -> list[str]:
     from types import SimpleNamespace
 
     asked: list[str] = []
+
+    async def drive_ok(key: str) -> bool:
+        asked.append(key)
+        return False
+
     hooks = {name: None for name in ("notify", "retire", "append_marker", "changed")}
-    router.set_dashboard_hooks(
-        SimpleNamespace(
-            **hooks, transcript_changed=None, drive_ok=lambda key: asked.append(key) or False
-        )
-    )
+    router.set_dashboard_hooks(SimpleNamespace(**hooks, transcript_changed=None, drive_ok=drive_ok))
     return asked
 
 
@@ -1091,7 +1092,7 @@ async def test_a_run_of_unknown_origin_is_not_driven_while_its_chat_cannot_be_ma
         await router.control("w1", "resume")
     except KasWorkflowError as exc:
         refused = str(exc)
-    assert "was not driven" in refused
+    assert refused == router_gate.DRIVE_REFUSED
     assert wire.METHOD_RESUME not in [m for m, _ in chat_rt.calls]
     chat_rt.alive = False
     new_rt = FakeRuntime()
@@ -1103,7 +1104,7 @@ async def test_a_run_of_unknown_origin_is_not_driven_while_its_chat_cannot_be_ma
     new_rt.calls.clear()
     new_rt.answers[wire.METHOD_LOAD] = _loaded("paused", STALE_RUNNING_PAUSE_REASON)
     lines = await router.reattach("chat-1", new_rt, "acp-parent")
-    assert len(lines) == 1 and "was not driven" in lines[0]
+    assert len(lines) == 1 and lines[0].endswith(router_gate.DRIVE_REFUSED)
     assert [m for m, _ in new_rt.calls] == [wire.METHOD_LOAD] and asked == ["chat-1", "chat-1"]
     # A run this gateway saw launched from the dashboard is driven as before.
     router_gate._note_run_origin(router, "w1", from_channel=False)
@@ -1554,6 +1555,8 @@ async def test_a_reply_to_a_parked_step_is_a_prompt_on_its_own_session(tmp_path)
 async def test_a_parked_step_of_unknown_origin_is_not_moved_on_while_its_chat_cannot_be_marked(
     tmp_path,
 ):
+    from kiro_crew.kas_workflows import router_gate
+
     router, chat_rt, _sink = await _parked(tmp_path)
     asked = _refusing_drives(router)
     router._run_from_channel.pop("w1")
@@ -1567,7 +1570,7 @@ async def test_a_parked_step_of_unknown_origin_is_not_moved_on_while_its_chat_ca
             await move
         except KasWorkflowError as exc:
             refused = str(exc)
-        assert "was not driven" in refused
+        assert refused == router_gate.DRIVE_REFUSED
     # Neither the reply's prompt (nor a retry after a load) nor the update was sent.
     assert chat_rt.calls[sent:] == [] and asked == ["chat-1", "chat-1"]
 

@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from typing import Any, Callable, Collection
+from typing import Any, Awaitable, Callable, Collection
 
 from kiro_crew import runtime_death
 from kiro_crew.kas_workflows import chat as kas_chat
@@ -332,7 +332,7 @@ def _death_listener(
 _UNSUBSCRIBE: list[Callable[[], None]] = []
 
 
-def _drive_ok(state: Any) -> Callable[[str], bool]:
+def _drive_ok(state: Any) -> Callable[[str], Awaitable[bool]]:
     """``DashboardHooks.drive_ok``: before a run of channel or unknown origin runs on.
 
     Its end reaches the chat with no turn of the gateway's to hold it, so the chat is
@@ -341,7 +341,7 @@ def _drive_ok(state: Any) -> Callable[[str], bool]:
     has no turn the end could join.
     """
 
-    def drive_ok(slot_key: str) -> bool:
+    async def drive_ok(slot_key: str) -> bool:
         from kiro_crew.dashboard import chat_trust_restart
         from kiro_crew.dashboard.deny_override import mark_wake_foreign
 
@@ -349,7 +349,7 @@ def _drive_ok(state: Any) -> Callable[[str], bool]:
         if slot is None:
             return True
         mark_wake_foreign(slot)
-        return chat_trust_restart.foreign_write_saved(state, slot)
+        return await chat_trust_restart.foreign_write_saved(state, slot)
 
     return drive_ok
 

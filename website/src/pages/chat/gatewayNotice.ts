@@ -622,7 +622,7 @@ const LEGACY: readonly Legacy[] = [
     token: 'cron_run_read_only',
   },
   {
-    re: /^Send this message again\. The agent did not get it\.$/u,
+    re: /^Send this message again in a moment\. The agent did not get it\.$/u,
     token: 'foreign_write_save_failed',
   },
   {

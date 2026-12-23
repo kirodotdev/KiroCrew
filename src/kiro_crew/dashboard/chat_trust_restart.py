@@ -169,6 +169,10 @@ class _Writer:
     # A widening pick's entries, saved before the pick takes effect (:func:`propose`)
     # and held in every write until it took effect or was refused.
     proposed: dict[str, HeldMode] = field(default_factory=dict)
+    # Counts the record's renames and unlinks; ``synced`` is the count a directory sync
+    # has made durable. Until they match, a power loss could bring an older record back.
+    moves: int = 0
+    synced: int = 0
 
 
 def _held_mode(slot: Any) -> str:
@@ -323,17 +327,18 @@ def note_wake_mark_changed() -> None:
 
 #: The row a turn refused by :func:`foreign_write_saved` leaves in its chat (its notice
 #: token is ``gateway_notice.GATEWAY_NOTICE_FOREIGN_WRITE_SAVE_FAILED``).
-FOREIGN_WRITE_SAVE_FAILED_ROW = "Send this message again. The agent did not get it."
+FOREIGN_WRITE_SAVE_FAILED_ROW = "Send this message again in a moment. The agent did not get it."
 
 
-def foreign_write_saved(state: Any, slot: Any) -> bool:
-    """Whether no chats record on disk still holds marked *slot* clean. Never raises.
+async def foreign_write_saved(state: Any, slot: Any) -> bool:
+    """Whether no chats record on disk still holds marked *slot* clean, durably. Never raises.
 
     Read after someone else's input marked the chat (``deny_override.mark_wake_foreign``)
-    and before that input reaches it: while the record still holds the chat clean (its
-    unlink refused and its rewrite failed), the next boot would clear the mark again,
-    so the input waits. Each call tries the unlink and the rewrite again first. False
-    on an error.
+    and before that input reaches it. While the record still holds the chat clean (its
+    unlink refused and its rewrite failed), or a rename or unlink of it is not durable
+    yet, the next boot could clear the mark again, so the input waits. Each call tries
+    the unlink and the rewrite again, then syncs the record's directory
+    (``kept_grants.settle``) while a change to it is not durable. False on an error.
     """
     try:
         writer = getattr(state, _WRITER_ATTR, None)
@@ -345,10 +350,19 @@ def foreign_write_saved(state: Any, slot: Any) -> bool:
             with writer.commit:
                 return any(h.key == key and h.wake_clean for h in writer.written)
 
-        if not held_clean():
-            return True
-        note_wake_mark_changed()
-        return not held_clean()
+        if held_clean():
+            note_wake_mark_changed()
+            if held_clean():
+                return False
+        with writer.commit:
+            moves = writer.moves
+            if moves <= writer.synced:
+                return True
+        if not await kept_grants.settle():
+            return False
+        with writer.commit:
+            writer.synced = max(writer.synced, moves)
+        return True
     except Exception:
         logger.warning("Could not check the chats record for a marked chat", exc_info=True)
         return False
@@ -401,6 +415,7 @@ def _drop_record_if_narrowed(target: _PromptTarget) -> None:
                 # write tries again and an acknowledged change says not saved.
                 if kept_grants.remove_record(kept_grants.CHATS_RECORD):
                     writer.written = frozenset()
+                    writer.moves += 1
     except Exception:
         logger.debug("Could not drop the chats record after a mode change", exc_info=True)
 
@@ -471,8 +486,13 @@ def record(state: Any) -> bool:
 
             # What the writer knows is on disk changes under the same lock as the
             # file, so a mode change that follows sees the record it must remove.
+            moved = 0
+
             def _committed() -> None:
+                nonlocal moved
                 writer.written = held
+                writer.moves += 1
+                moved = writer.moves
 
             outcome = kept_grants.commit_then_publish(
                 kept_grants.CHATS_RECORD,
@@ -482,6 +502,10 @@ def record(state: Any) -> bool:
                 still=lambda: writer.gen == gen,
                 on_rename=_committed,
             )
+            if outcome is True:
+                # The directory sync after the rename made it and every earlier move durable.
+                with writer.commit:
+                    writer.synced = max(writer.synced, moved)
             if outcome is True and len(every) > len(held):
                 # Once per record saved: those chats come back marked and ask.
                 logger.warning(
@@ -861,6 +885,7 @@ def note_mode_pick(state: Any, slot: Any) -> None:
                         writer.pending = frozenset()
                         if kept_grants.remove_record(kept_grants.CHATS_RECORD):
                             writer.written = frozenset()
+                            writer.moves += 1
             else:
                 kept_grants.remove_record(kept_grants.CHATS_RECORD)
         else:

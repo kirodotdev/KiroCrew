@@ -370,6 +370,44 @@ async def test_a_steer_waits_while_the_record_still_holds_the_chat_clean(
 
 
 @pytest.mark.asyncio
+async def test_a_steer_waits_until_the_records_removal_is_on_disk(
+    home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    from kiro_crew.dashboard import chat_delivery
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    state = await _boot(home)
+    slot = state.get_slot(KEY)
+    slot._wake_foreign_wrote = False
+    state._flush_dirty_slots()
+    assert _entries(home)[KEY]["wake_clean"] is True
+    client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+    client.steer = AsyncMock(return_value=None)
+    slot._acp_client = client
+    real_sync = kept_grants._sync_dir
+
+    def refused(directory: Path, *, best_effort: bool = True) -> None:
+        if not best_effort:
+            raise OSError("the disk did not confirm the sync")
+        real_sync(directory, best_effort=best_effort)
+
+    try:
+        with monkeypatch.context() as m:
+            # The unlink lands, but the disk confirms neither it nor a rewrite: a power
+            # loss could bring the record, and the chat's clean mark, back.
+            m.setattr(kept_grants, "_sync_dir", refused)
+            for _ in range(2):  # sending it again waits too
+                outcome = await chat_delivery.steer_into_running_turn(state, slot, "rebase first")
+                assert outcome == chat_delivery.STEER_UNAVAILABLE
+            client.steer.assert_not_awaited()
+        # Once the directory sync lands, the same text goes in.
+        await chat_delivery.steer_into_running_turn(state, slot, "rebase first")
+        client.steer.assert_awaited_once()
+    finally:
+        await _settle(state)
+
+
+@pytest.mark.asyncio
 async def test_a_workflow_run_of_unknown_origin_waits_while_the_record_holds_its_chat_clean(
     home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
@@ -390,9 +428,9 @@ async def test_a_workflow_run_of_unknown_origin_waits_while_the_record_holds_its
             m.setattr(kept_grants, "remove_record", lambda *a, **k: False)
             m.setattr(kept_grants, "commit_then_publish", lambda *a, **k: False)
             # Its end would reach the chat with no turn of the gateway's to hold.
-            assert drive_ok(KEY) is False
+            assert await drive_ok(KEY) is False
             assert slot._wake_foreign_wrote is True
-        assert drive_ok(KEY) is True
+        assert await drive_ok(KEY) is True
         assert not _record(home).exists()
     finally:
         kas_workflow_triggers.uninstall_kas_workflow_triggers()

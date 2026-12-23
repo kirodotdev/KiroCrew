@@ -599,6 +599,15 @@ async def steer_into_running_turn(
     # circular import: steer_retract imports this module at module level.
     from kiro_crew.dashboard import steer_retract
 
+    # Text that marks the wake queues while the kept chats record could still hold the
+    # chat clean. Here, before the turn is aimed at: no await may follow the checks below.
+    loop_wake = nudge_meta is not None
+    vouched = not owner_origin and creator_vouches(state, slot, sender_key)
+    if not owner_origin and steer_marks_wake(loop_wake=loop_wake, creator_sent=vouched):
+        mark_wake_foreign(slot)
+        if not await foreign_write_saved(state, slot):
+            return STEER_UNAVAILABLE
+
     # The clear's answer can come from the turn ending or from a Stop, and either
     # one's teardown finishes before this resumes. A steer written then reaches no
     # turn, so it goes back to the caller's queue path instead.
@@ -707,14 +716,6 @@ async def steer_into_running_turn(
             MAX_PENDING_STEERS,
         )
         return STEER_UNAVAILABLE
-
-    # Text that marks the wake queues while the kept chats record still holds the chat clean.
-    loop_wake = nudge_meta is not None
-    vouched = not owner_origin and creator_vouches(state, slot, sender_key)
-    if not owner_origin and steer_marks_wake(loop_wake=loop_wake, creator_sent=vouched):
-        mark_wake_foreign(slot)
-        if not foreign_write_saved(state, slot):
-            return STEER_UNAVAILABLE
 
     # A real identity, not a content match: text cannot survive the transitions,
     # because consumed, requeued, drained, or merged into a larger row all look

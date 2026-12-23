@@ -11669,7 +11669,7 @@
         "crew_name_undispatchable": "Bu ileti dizisinin ekip adı gönderilemiyor. Botu yeniden adlandırın veya yeniden oluşturun.",
         "crew_turn_no_permit": "Bu ekibin turu hiç başlamadı: boş bir arka plan turu yuvası bekledi ve vazgeçti. Hiçbir şey çalıştırılmadı ve hiçbir şey geri alınmadı. Ekip, bir sonraki sinyalinde veya boşta döngüsünde yeni bir tur alır; filo sınırda kuyruğa giriyorsa `dashboard.max_background_turns` değerini yükseltin.",
         "cron_run_read_only": "Bu zamanlanmış görev çalıştırmasının dökümü burada okunabilir ancak yanıtlanamaz. Devamını getirmek için yeni bir sohbet başlatın.",
-        "foreign_write_save_failed": "Bu mesajı yeniden gönderin. Ajan mesajı almadı.",
+        "foreign_write_save_failed": "Bu mesajı birazdan yeniden gönderin. Ajan mesajı almadı.",
         "deferred_followup": "Yanıt bir güncelleme vaat ediyor, ancak ajanı uyandıracak hiçbir şey kurulmadı. O güncellemeyi istediğinizde bir mesaj gönderin veya ajandan bir izleyici kurmasını isteyin.",
         "eager_spawn_stopped_one": "Bu sohbetin ajanı {{count}} kez başlatılamadı ve arka planda denemeyi bıraktı. Yeniden başlatmak için bir mesaj gönderin. Son hata: {{detail}}",
         "eager_spawn_stopped_other": "Bu sohbetin ajanı {{count}} kez başlatılamadı ve arka planda denemeyi bıraktı. Yeniden başlatmak için bir mesaj gönderin. Son hata: {{detail}}",

@@ -151,7 +151,7 @@ async def _turn_kas_workflows(
             # while the kept chats record still holds the chat clean.
             slot._others_wrote = True
             mark_wake_foreign(slot)
-            if not foreign_write_saved(state, slot):
+            if not await foreign_write_saved(state, slot):
                 slot.append(
                     "error",
                     FOREIGN_WRITE_SAVE_FAILED_ROW,

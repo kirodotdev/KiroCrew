@@ -492,8 +492,8 @@ class DashboardHooks:
     - ``transcript_changed(workflow_id, node_id)``: a step's transcript
       (``step_transcripts``) changed; called on the loop by every frame that
       changed it and must return at once (the dashboard coalesces and pushes).
-    - ``drive_ok(slot_key) -> bool``: whether a run of channel or unknown origin
-      may run on under that chat (``router_gate._may_drive``); called on the loop.
+    - ``await drive_ok(slot_key) -> bool``: whether a run of channel or unknown
+      origin may run on under that chat (``router_gate._may_drive``); on the loop.
 
     Every hook is best effort: a missing one or one that raises costs the
     signal, never the run. ``drive_ok`` is the exception: one that raises refuses.
@@ -504,7 +504,7 @@ class DashboardHooks:
     append_marker: Callable[[str, str, Mapping[str, Any]], bool] | None = None
     changed: Callable[[int], None] | None = None
     transcript_changed: Callable[[str, str], None] | None = None
-    drive_ok: Callable[[str], bool] | None = None
+    drive_ok: Callable[[str], Awaitable[bool]] | None = None
 
 
 async def _name_grant_refusal(command: str) -> Any:
