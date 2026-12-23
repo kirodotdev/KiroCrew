@@ -390,7 +390,7 @@ class TestBotsPage:
         key.parent.mkdir(parents=True)
         key.write_text("{}", encoding="utf-8")
         assert row()["restart_needed"] is False
-        # The shared server is the one asked whether it listens (issue 56763).
+        # The shared server is the one asked whether it listens.
         (down,) = bot_channels.connections_for(
             servers,
             "Momo",
