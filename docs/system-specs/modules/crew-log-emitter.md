@@ -1667,8 +1667,10 @@ More lanes than `lanes` stuck at once is single-worker behaviour again: the rest
 wait. In a bench of 20 sessions at 5 Hz, one session's fsync slowed to 500 ms and
 no busy threads, the other sessions' append p50 went from 574 ms on one worker to 12 ms,
 and p99 from 1060 ms to 25 ms. With the Runtime Fabric on, a session whose entry a
-work-ledger write waits for (`on_work_recorded`, five seconds) is taken between any two
-sessions of a pass already under way (`crew_log/waited_units_fabric.py`): with 256 chats
+work-ledger write waits for (`on_work_recorded`, five seconds) is taken between two
+sessions of a pass already under way (`crew_log/waited_units_fabric.py`), at most one
+before each, so a pass makes at most twice the batches it owes and no other session
+starves however many wait: with 256 chats
 busy one walk over every owed session took longer than that wait, so a conductor's writes
 were refused and undone for minutes. One session's own order does not change. The backlog behind a hang is bounded by the hard count and byte ceilings;
 the in-flight storage call itself has no retry bound until it returns.

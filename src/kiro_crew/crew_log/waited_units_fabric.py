@@ -4,7 +4,7 @@ A pass of the crew-log writer walks every unit that owes entries, one batch each
 256 chats busy one walk outlasts the five seconds a work-ledger write waits for its
 entry (``emit_surfaces.on_work_recorded``), so the write was refused and undone, and a
 conductor's first step failed again and again for minutes. A unit with such a waiter is
-taken between any two units of a walk already under way. The order of one unit's own
+taken between two units of a walk already under way, one before each. The order of one unit's own
 entries, and what a unit may be written beside, are the writer's and do not change.
 
 Fabric-only: imported only from the switch-on branches of the writer and the emitter.
@@ -28,17 +28,25 @@ def note_waited(unit: str, timeout: float) -> None:
         _waited[unit] = max(until, _waited.get(unit, 0.0))
 
 
-def _still_waited() -> list[str]:
+def _next_waited(owed: Container[str]) -> str | None:
+    """The waited unit in *owed* that was picked longest ago, now picked last."""
     now = time.monotonic()
     with _lock:
         for unit in [unit for unit, until in _waited.items() if until <= now]:
             del _waited[unit]
-        return list(_waited)
+        picked = next((unit for unit in _waited if unit in owed), None)
+        if picked is not None:
+            _waited[picked] = _waited.pop(picked)
+        return picked
 
 
 def waited_first(units: Iterable[str], owed: Container[str]) -> Iterator[str]:
-    """*units* in order, each preceded by the waited units that are in *owed* then."""
+    """*units* in order, with at most one waited unit that is in *owed* before each.
+
+    One, not all: however many wait and however long, a walk makes at most twice the
+    batches it owes, so every other unit is still reached within twice its own time.
+    """
     for unit in units:
-        if _waited:
-            yield from (waited for waited in _still_waited() if waited in owed)
+        if _waited and (waited := _next_waited(owed)) is not None:
+            yield waited
         yield unit

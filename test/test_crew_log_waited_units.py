@@ -53,6 +53,51 @@ def test_off_the_walk_keeps_its_order() -> None:
     assert order == [f"{unit}/{step}" for unit in UNITS for step in range(2)]
 
 
+def test_waiters_that_never_stop_at_most_double_the_walk() -> None:
+    """Three units always owe a waited entry; every other unit is still reached in turn."""
+    for unit in ("busy-0", "busy-1", "busy-2"):
+        waited.note_waited(unit, 60.0)
+    others = [f"unit-{n}" for n in range(9)]
+    walk = list(waited.waited_first(others, {"busy-0", "busy-1", "busy-2"}))
+    assert [unit for unit in walk if unit.startswith("unit")] == others
+    assert len(walk) == 2 * len(others)
+    for n, unit in enumerate(others):
+        assert walk.index(unit) == 2 * n + 1
+    # And the waiters take turns, so none of them waits for another's next entries.
+    assert [unit for unit in walk if unit.startswith("busy")] == ["busy-0", "busy-1", "busy-2"] * 3
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_waited_units_failed_write_keeps_its_own_order() -> None:
+    """The retained batch goes ahead of what the unit owes since, as for any unit."""
+    order: list[str] = []
+    failures = [OSError(5, "input/output error")]
+    now = [0.0]
+
+    def sleep(secs: float) -> None:
+        now[0] += max(secs, 0.01)
+
+    writer = CrewLogWriter(lambda _unit: None, executor=None, clock=lambda: now[0], sleep=sleep)
+
+    def job(unit: str, step: int) -> None:
+        if unit == "unit-4" and step == 1 and failures:
+            raise failures.pop()
+        order.append(f"{unit}/{step}")
+
+    async def fill() -> None:
+        for step in range(4):
+            for unit in UNITS:
+                writer.submit(
+                    unit, WriteJob.append(lambda u=unit, s=step: job(u, s), "a test entry")
+                )
+
+    waited.note_waited("unit-4", 60.0)
+    asyncio.run(fill())
+    assert writer.flush(timeout=60.0)
+    for unit in UNITS:
+        assert [o for o in order if o.startswith(unit)] == [f"{unit}/{step}" for step in range(4)]
+
+
 def test_a_waiter_that_gave_up_is_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
     now = [100.0]
     monkeypatch.setattr(waited, "time", SimpleNamespace(monotonic=lambda: now[0]))
