@@ -52,7 +52,7 @@ _RUN = """
 import fcntl, json, os, signal, subprocess, sys, termios
 signal.alarm(120)
 record, kids, tty = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
-if tty:
+if tty != "no-tty":
     fcntl.ioctl(os.open(tty, os.O_RDWR), termios.TIOCSCTTY, 0)
 sleep = [sys.executable, "-c", "import signal; signal.alarm(120); signal.pause()"]
 pids = {"run": os.getpid()}
@@ -181,7 +181,7 @@ class _Runs:
         kids: tuple[str, ...] = ("worker",),
         shell: bool = False,
         own_session: bool = False,
-        tty: str = "",
+        tty: str = "no-tty",
         stay: bool = False,
         more_args: tuple[str, ...] = (),
     ) -> int:
@@ -309,8 +309,11 @@ class TestALeftoverRunIsEnded:
         assert sp.kill_orphan_mcps([run]) == 1
         assert not runs.gone("run")
         wait_until(lambda: runs.gone("worker") or runs.gone("second"))
-        left = sp.find_leftover_test_runs(set())
-        assert sp.end_leftover_test_runs(left, set(), budget=30) == 2
+        monkeypatch.setattr(sp, "_ORPHAN_SWEEP_MAX_KILLS", 30)
+        # A look that cannot read the run for sure ends nothing, and the next tick looks
+        # again. The first round that ends anything has to end all that is left.
+        ended = wait_until(lambda: sp.kill_orphan_mcps(sp.find_leftover_test_runs(set())))
+        assert ended == 2
 
 
 @_POSIX_ONLY
@@ -505,7 +508,7 @@ def test_a_macos_runner_below_a_folder_with_a_space_is_found(
     env = [f"{key}={value}".encode() for key, value in _marks().items()]
     monkeypatch.setattr(sp, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(sp.platform_compat, "IS_WINDOWS", False)
-    monkeypatch.setattr(sp.platform_compat, "darwin_process_argv", argv.get)
+    monkeypatch.setattr(sp.platform_compat, "darwin_process_argv", lambda pid, **_: argv.get(pid))
     monkeypatch.setattr(sp.platform_compat, "darwin_process_environ", lambda pid: env)
     monkeypatch.setattr(sp, "_accepted_subreaper_pids", lambda: {1})
     monkeypatch.setattr(sp.os, "getsid", lambda pid: pid, raising=False)
@@ -514,6 +517,52 @@ def test_a_macos_runner_below_a_folder_with_a_space_is_found(
         for pid, ppid in ((4241, 1), (4242, 4241))
     }
     assert sp.find_leftover_test_runs(set(), None, table) == [4242]
+
+
+@pytest.mark.parametrize(
+    ("runner", "above", "ends"),
+    [
+        (["pytest"], ["/bin/zsh", "-c", "a\nb"], True),
+        (["/work/pytest tools/worker"], ["/bin/zsh", "-c", "x"], False),
+        (["python", "-W", "", "pytest", "-q"], ["/bin/zsh", "-c", "x"], False),
+        (["python", "-m", "pytest", "-k", "a\nb"], ["/bin/zsh", "-c", "x"], False),
+        (None, ["/bin/zsh", "-c", "x"], False),
+        (["pytest"], ["/work/bash tools/server"], False),
+        (["pytest"], None, False),
+    ],
+)
+def test_a_macos_run_ends_only_when_every_command_line_is_read_for_sure(
+    monkeypatch: pytest.MonkeyPatch,
+    runner: list[str] | None,
+    above: list[str] | None,
+    ends: bool,
+) -> None:
+    argv = {4242: runner, 4241: above}
+    env = [f"{key}={value}".encode() for key, value in _marks().items()]
+    monkeypatch.setattr(sp, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(sp.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(
+        sp.platform_compat, "darwin_process_argv", lambda pid, *, keep_empty: argv.get(pid)
+    )
+    monkeypatch.setattr(sp.platform_compat, "darwin_process_environ", lambda pid: env)
+    monkeypatch.setattr(sp, "_accepted_subreaper_pids", lambda: {1})
+    monkeypatch.setattr(sp.os, "getsid", lambda pid: pid, raising=False)
+    table = {
+        4241: sp._PsRow(1, False, 9e9, " ".join(above or ["/bin/zsh", "tools"]).encode()),
+        4242: sp._PsRow(4241, False, 9e9, " ".join(runner or ["pytest", "tools"]).encode()),
+    }
+    assert sp.find_leftover_test_runs(set(), None, table) == ([4242] if ends else [])
+
+
+def test_a_macos_program_with_a_space_in_its_path_is_one_word(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sp, "sys", SimpleNamespace(platform="darwin"))
+    argv = {4242: ["/work/pytest tools/worker"], 4243: ["/work/my tools/pytest"], 4244: []}
+    monkeypatch.setattr(sp.platform_compat, "darwin_process_argv", lambda pid, **_: argv.get(pid))
+    assert not sp._runs_a_test_runner(sp._argv_bytes(4242))
+    assert sp._runs_a_test_runner(sp._argv_bytes(4243))
+    assert sp._argv_bytes(4244) == sp._argv_bytes(4245) == b""
 
 
 def _home() -> str:
@@ -527,7 +576,7 @@ def test_a_macos_agent_below_a_folder_with_a_space_owns_its_runs(
     env = [f"{key}={value}".encode() for key, value in _marks().items()]
     monkeypatch.setattr(sp, "sys", SimpleNamespace(platform="darwin"))
     argv = {4242: [path, "acp"], 4243: ["python", "-m", "pytest"]}
-    monkeypatch.setattr(sp.platform_compat, "darwin_process_argv", argv.get)
+    monkeypatch.setattr(sp.platform_compat, "darwin_process_argv", lambda pid, **_: argv.get(pid))
     monkeypatch.setattr(sp.platform_compat, "darwin_process_environ", lambda pid: env)
     monkeypatch.setattr(sp.platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(sp, "_accepted_subreaper_pids", lambda: {1})
@@ -542,7 +591,11 @@ def test_a_macos_agent_below_a_folder_with_a_space_owns_its_runs(
     ("argv", "starts_commands"),
     [
         (b"bash\0-c\0cd x && pytest", True),
-        (b"-zsh", True),
+        (b"-zsh\0", True),
+        (b"bash", False),
+        (b"/work/bash tools/server", False),
+        (b"/work/bash tools/server\0", False),
+        (b"\0bash\0", False),
         (b"/usr/bin/timeout\x00600\0pytest", True),
         (b"uv\0run\0pytest", True),
         (b"npm run test", False),
@@ -585,7 +638,7 @@ def test_a_test_runner_is_known(command: str) -> None:
 
 
 def test_an_xdist_worker_is_a_test_runner() -> None:
-    assert sp._runs_a_test_runner(b"\0".join([b"python3", b"-u", b"-c", sp._XDIST_BOOTSTRAP]))
+    assert sp._runs_a_test_runner(b"\0".join([b"python3", b"-u", b"-c", sp._XDIST_BOOTSTRAP, b""]))
 
 
 @pytest.mark.parametrize(
@@ -699,6 +752,9 @@ def test_a_program_that_only_names_a_test_runner_is_left_alone(command: str) -> 
         "--",
         "-",
         "@more_arguments.txt",
+        "-k @more_arguments.txt",
+        "-n @more_arguments.txt",
+        "--tb @more_arguments.txt",
     ],
 )
 def test_a_pytest_with_an_option_not_known_to_be_plain_is_left_alone(option: str) -> None:
@@ -730,6 +786,34 @@ def test_an_empty_value_hides_no_option_behind_it() -> None:
     assert sp._runs_a_test_runner(b"pytest\0-k\0name\0-q\0")
     assert not sp._runs_a_test_runner(b"pytest\0-k\0\0-f\0")
     assert not sp._runs_a_test_runner(b"python3\0-W\0\0-i\0-m\0pytest\0")
+
+
+@pytest.mark.parametrize(
+    "cmdline",
+    [
+        b"\0pytest\0-q\0",
+        b"python3\0\0-m\0pytest\0",
+        b"python3\0-W\0\0server.py\0-m\0pytest\0",
+        b"python3\0-m\0coverage\0run\0--source\0\0server.py\0-m\0pytest\0",
+        b"pytest\0-p\0\0no:x\0",
+        b"pytest\0-k\0\0",
+        b"pytest\0-k\0a\nb\0",
+        b"pytest\n\0-q\0",
+        b"pytest",
+        b"pytest -q",
+        b"\0",
+    ],
+)
+def test_a_command_line_not_read_for_sure_is_no_run(cmdline: bytes) -> None:
+    """An empty word, a word of several lines, and text whose words are a guess."""
+    assert not sp._runs_a_test_runner(cmdline)
+
+
+def test_an_option_whose_value_is_missing_is_not_plain() -> None:
+    """``PYTEST_ADDOPTS=-p`` takes its plugin from the command line behind it."""
+    assert not sp._adds_no_other_option([b"PYTEST_ADDOPTS=-p"])
+    assert not sp._adds_no_other_option([b"PYTEST_ADDOPTS=-q -k"])
+    assert not sp._runs_a_test_runner(b"pytest\0-k\0")
 
 
 def test_an_argument_with_a_space_in_it_is_one_word() -> None:
@@ -857,7 +941,7 @@ def test_the_whole_macos_find_phase_runs_ps_once(monkeypatch: pytest.MonkeyPatch
             b"  505     1 ??        02:00:00 /x/python -m pytest -q\n"
         )
 
-    def argv(pid: int) -> list[str]:
+    def argv(pid: int, **_: bool) -> list[str]:
         # 505 was given one argument with a space in it, which ``ps`` cannot show.
         return ["/x/python", "-m pytest", "-q"] if pid == 505 else ["python", "-m", "pytest"]
 

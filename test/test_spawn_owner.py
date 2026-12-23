@@ -40,6 +40,7 @@ def test_an_owner_that_ended_is_gone() -> None:
 
 def test_another_process_with_the_number_is_not_the_owner() -> None:
     assert spawn_owner_is_gone(f"{os.getpid()}:1") is True
+    assert spawn_owner_is_gone(f"{os.getpid()}:an-earlier-start") is False, "not a start id"
 
 
 @pytest.mark.parametrize(
@@ -60,7 +61,6 @@ def test_another_process_with_the_number_is_not_the_owner() -> None:
         "99999901:1.",
         "99999901:1:2",
         "99999901:1\n",
-        f"{os.getpid()}:an-earlier-start",
     ]
     + ["\u0661\u0662:1"],
 )

@@ -7014,7 +7014,9 @@ leaves the process alone:
    word further on never counts (`screen -dmS t python -m pytest`, `coverage run
    server.py -m pytest`). Every option, `PYTEST_ADDOPTS` included, must be on the lists
    of known ones, so `-f`, `--pdb` or an option nobody listed leaves it alone. So does a
-   plugin named by `-p` or `PYTEST_PLUGINS`. Options in pytest's ini file are not read.
+   plugin named by `-p` or `PYTEST_PLUGINS`, a file of more arguments (`@file`, also
+   where a value goes), and a command line whose words are not known for sure: no NUL in
+   it, an empty word, or a line break. Options in pytest's ini file are not read.
    Its own environment carries `KIROCREW_SPAWNED`, this data home in
    `KIROCREW_SPAWN_HOME`, and a `KIROCREW_SPAWN_INSTANCE`.
 2. Nothing alive may still want that instance's work: no agent runtime or gateway with

@@ -125,9 +125,9 @@ def _is_plain_run(args: list[bytes]) -> bool:
                 return False
             name, glued, value = b"-" + letters[:1], letters[1:], letters[1:].lstrip(b"=")
         if not glued:
-            value = next(words, b"")
-            if value.startswith(b"-"):
-                return False  # an empty value was dropped from *args*
+            value = next(words, b"-")  # none left: its value may be in another list
+            if value.startswith((b"-", b"@")):
+                return False  # an option, or a file that holds more arguments
         # These two can bring in any option or plugin.
         if name in (b"-o", b"--override-ini") and value.startswith(b"addopts"):
             if value != b"addopts=":
@@ -163,14 +163,21 @@ def _pytest_args(tokens: list[bytes]) -> list[bytes] | None:
     return target[1:] if target[:1] == [b"pytest"] else None
 
 
+def _starts_with_a_word(cmdline: bytes) -> bool:
+    """Whether the first word of *cmdline* is known for sure: ended by a NUL, not empty."""
+    return cmdline.find(b"\0") > 0
+
+
 def _runs_a_test_runner(cmdline: bytes) -> bool:
     """Whether *cmdline* is a plain pytest run, or one of its xdist workers.
 
-    This licenses a signal, so whatever is not read for sure is no run.
+    This licenses a signal, so whatever is not read for sure is no run. That goes for text
+    with no NUL, whose words are a guess, for an empty word, which :func:`_argv_tokens`
+    drops so that the next one takes its place, and for a word of several lines.
     """
-    tokens = _argv_tokens(cmdline)
-    if not tokens:
+    if not _starts_with_a_word(cmdline) or b"\0\0" in cmdline or b"\n" in cmdline:
         return False
+    tokens = _argv_tokens(cmdline)
     args = _pytest_args(tokens)
     if args is not None:
         return _is_plain_run(args)
@@ -212,10 +219,10 @@ def note_ended_spawn_instance(instance: str | None) -> None:
 
 
 def _argv_bytes(pid: int) -> bytes:
-    """*pid*'s NUL-joined argv from the kernel, ``b""`` when unreadable."""
+    """*pid*'s argv from the kernel, each word ended by a NUL, ``b""`` when unreadable."""
     if sys.platform == "darwin":
-        argv = platform_compat.darwin_process_argv(pid)
-        return "\0".join(argv).encode("utf-8", "replace") if argv else b""
+        argv = platform_compat.darwin_process_argv(pid, keep_empty=True)
+        return "".join(f"{word}\0" for word in argv or ()).encode("utf-8", "replace")
     return _pid_cmdline(pid)
 
 
@@ -293,10 +300,9 @@ def _names_a_gateway(cmdline: bytes) -> bool:
 
 def _only_starts_commands(cmdline: bytes) -> bool:
     """True for a shell or a wrapper such as ``timeout``."""
-    tokens = _argv_tokens(cmdline)
-    if not tokens:
+    if not _starts_with_a_word(cmdline):
         return False
-    name = _basename_of(tokens[0]).lstrip(b"-")  # a login shell is ``-zsh``
+    name = _basename_of(_argv_tokens(cmdline)[0]).lstrip(b"-")  # a login shell is ``-zsh``
     return name in _SHELL_NAMES or name in _WRAPPER_NAMES
 
 

@@ -110,6 +110,8 @@ class TestDarwinProcessEnviron:
         """An empty argument is a real argv slot; miscounting it shifts the split."""
         libc({77: _procargs([b"npx", b"", b"--headless"], [_MARKER])})
         assert pc.darwin_process_environ(77) == [_MARKER]
+        assert pc.darwin_process_argv(77) == ["npx", "--headless"]
+        assert pc.darwin_process_argv(77, keep_empty=True) == ["npx", "", "--headless"]
 
     def test_record_without_an_environment_is_unreadable(self, libc) -> None:
         """argv alone filling the record is not evidence of an empty environment."""
@@ -281,7 +283,7 @@ class TestTheArmLicensesNothingElse:
         self, darwin_with_marker, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A test run is also asked for its data home and its spawn instance."""
-        monkeypatch.setattr(pc, "darwin_process_argv", lambda _pid: ["pytest", "test"])
+        monkeypatch.setattr(pc, "darwin_process_argv", lambda _pid, **_: ["pytest", "test"])
         table = {4242: sp._PsRow(1, False, 86_400.0, self._PYTEST_PS)}
         assert sp.find_leftover_test_runs(set(), None, table) == []
 

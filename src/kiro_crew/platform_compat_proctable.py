@@ -835,7 +835,7 @@ def _darwin_sysctl_handle() -> Any:
         return handle
 
 
-def darwin_process_argv(pid: int) -> list[str] | None:
+def darwin_process_argv(pid: int, *, keep_empty: bool = False) -> list[str] | None:
     """argv of *pid* via ``sysctl KERN_PROCARGS2``, or None when unreadable.
 
     Same-uid processes only (the kernel answers EPERM for another user's), and
@@ -844,6 +844,9 @@ def darwin_process_argv(pid: int) -> list[str] | None:
     carries the program and the head of its arguments. Returns None rather than
     an empty list when the record cannot be parsed, so a caller can fall back to
     the executable path instead of treating "unreadable" as "no arguments".
+
+    Empty arguments are left out unless *keep_empty*, for a caller to whom the
+    position of each argument matters.
     """
     libc = _darwin_sysctl_handle()
     if libc is None:
@@ -866,7 +869,7 @@ def darwin_process_argv(pid: int) -> list[str] | None:
             return None
         rest = rest[exe_end:].lstrip(b"\0")
         parts = rest.split(b"\0")[:argc]
-        argv = [p.decode("utf-8", errors="replace") for p in parts if p]
+        argv = [p.decode("utf-8", errors="replace") for p in parts if p or keep_empty]
         return argv or None
     except Exception:
         return None
