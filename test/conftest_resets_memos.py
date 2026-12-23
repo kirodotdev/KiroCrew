@@ -75,6 +75,7 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.http_front_probes", "_STARTS"),
     ("kiro_crew.mcp_gateway.http_session", "_GRANTED"),
     ("kiro_crew.mcp_gateway.http_session", "_HEARD"),
+    ("kiro_crew.acp.abandoned_load_fabric", "_CLOSING"),
     ("kiro_crew.agent_scratch_trees_fabric", "_FILES_UNSAVED"),
     ("kiro_crew.mcp_gateway.http_session", "_KEPT_STUBS"),
     ("kiro_crew.mcp_gateway.http_session", "_PASS_TOLD"),

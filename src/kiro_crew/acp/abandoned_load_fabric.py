@@ -12,20 +12,20 @@ import asyncio
 import logging
 from collections.abc import Coroutine
 from typing import Any
-from weakref import WeakKeyDictionary
 
 from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout
 from kiro_crew.acp.session_provider_shared import close_after_unconfirmed_close
 
 logger = logging.getLogger("kiro_crew.acp.runtime")
 
-#: Each engine's given-up loads by session id, until the session one left is closed.
-_CLOSING: WeakKeyDictionary[Any, dict[str, asyncio.Task[None]]] = WeakKeyDictionary()
+#: Given-up loads, by engine (its ``id``: the task holds the engine) and session id, until
+#: the session one left is closed.
+_CLOSING: dict[tuple[int, str], asyncio.Task[None]] = {}
 
 
 async def wait_closed(runtime: Any, session_id: str) -> None:
     """Wait until no load of *session_id* that was given up is left on *runtime*."""
-    closing = _CLOSING.get(runtime, {}).get(session_id)
+    closing = _CLOSING.get((id(runtime), session_id))
     if closing is not None:
         await asyncio.wait({closing})
 
@@ -41,8 +41,8 @@ async def load_or_close(
         closing = asyncio.create_task(
             _close_once_settled(runtime, session_id, session_key or "", load)
         )
-        _CLOSING.setdefault(runtime, {})[session_id] = closing
-        closing.add_done_callback(lambda _t: _CLOSING.get(runtime, {}).pop(session_id, None))
+        _CLOSING[(id(runtime), session_id)] = closing
+        closing.add_done_callback(lambda _t: _CLOSING.pop((id(runtime), session_id), None))
         raise
 
 
