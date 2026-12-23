@@ -66,7 +66,7 @@ export type StopOutcome =
   | { kind: 'lost' }
 
 /** How a soft press was answered, handed to every surface showing that press. */
-export type SettledPress = ({ kind: 'declined' } | { kind: 'refused'; message: string; detail: string }) & {
+export type SettledPress = ({ kind: 'declined' } | { kind: 'lost' } | { kind: 'refused'; message: string; detail: string }) & {
   /** The surface that sent the press; it applies its own answer itself. */
   from?: object
 }
@@ -178,6 +178,9 @@ export function useStopPress({
   // to an older press leaves a newer one alone.
   useEffect(() => pressMemo?.subscribe?.((at, settled) => {
     if (settled.from === selfRef.current || !at || softStopAtRef.current !== at) return
+    // No answer: the press stays pending (it may have armed the stop), and the
+    // surface showing it says the stop was not confirmed.
+    if (settled.kind === 'lost') { setError(i18nT('components.chatPane.stop_failed_network')); setErrorDetail(''); return }
     setOptimistic(false)
     if (settled.kind === 'declined') { setDeclinedAt(Date.now()); return }
     softStopAtRef.current = 0
@@ -243,7 +246,7 @@ export function useStopPress({
     // whichever surface now shows it, whether or not this pane still does.
     const settle = (settled: SettledPress) => {
       if (!at || !memo) return
-      if (memo.get() === at) memo.set(undefined)
+      if (settled.kind !== 'lost' && memo.get() === at) memo.set(undefined)
       memo.settle?.(at, { ...settled, from: selfRef.current })
     }
     const sentFor = slotKey
@@ -252,7 +255,7 @@ export function useStopPress({
     const stale = () =>
       slotRef.current !== sentFor || (turnScoped && (seq !== pressSeqRef.current || epoch !== turnEpochRef.current))
     void sendStop(force).then((outcome) => {
-      if (outcome.kind === 'declined') settle({ kind: 'declined' })
+      if (outcome.kind === 'declined' || outcome.kind === 'lost') settle({ kind: outcome.kind })
       const copy = outcome.kind === 'refused' ? stopRefusalCopy(outcome) : null
       if (copy) settle({ kind: 'refused', ...copy })
       if (stale()) return

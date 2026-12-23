@@ -481,6 +481,27 @@ describe('useStopPress (pressMemo)', () => {
     expect(sendStop.mock.calls.map(([force]) => force)).toEqual([false, false])
   })
 
+  it('a lost answer after a remount warns on the surface now showing the press, which stays pending', async () => {
+    let kept: number | undefined
+    const listeners = new Set<(at: number, settled: SettledPress) => void>()
+    const memo: PressMemo = {
+      get: () => kept,
+      set: (at) => { kept = at },
+      subscribe: (fn) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+      settle: (at, settled) => { for (const fn of [...listeners]) fn(at, settled) },
+    }
+    let answer: (o: StopOutcome) => void = () => {}
+    const sendStop = vi.fn(() => new Promise<StopOutcome>((resolve) => { answer = resolve }))
+    const first = surface(memo, sendStop)
+    act(() => first.result.current.onStop())
+    first.unmount()
+    const second = surface(memo, sendStop)
+    await act(async () => { answer({ kind: 'lost' }) })
+    expect(second.result.current.stopState).toBe('soft_pending')
+    expect(second.result.current.stopError).not.toBe('')
+    expect(kept).toBeDefined()
+  })
+
   it('a late refusal of an older press leaves a newer press pending', async () => {
     let kept: number | undefined = 5
     const memo: PressMemo = { get: () => kept, set: (at) => { kept = at } }

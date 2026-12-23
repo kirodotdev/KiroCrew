@@ -51,7 +51,15 @@ export function useSlotStop({ slotKey, busy, paneSlot, dispatch }: {
   }, [dispatch, slotKey])
   const turnKey = typeof paneSlot?.turn === 'number' ? `${paneSlot.turn_gen ?? ''}:${paneSlot.turn}` : undefined
   const pressMemo = useMemo((): PressMemo => ({
-    get: () => { const p = softPresses.get(slotKey); return p && p.turn === turnKey ? p.at : undefined },
+    get: () => {
+      const p = softPresses.get(slotKey)
+      if (!p) return undefined
+      if (p.turn === turnKey) return p.at
+      // A press made before the running turn was numbered is that turn's: the
+      // first numbered read takes it over, so a later turn cannot match it.
+      if (p.turn === undefined && turnKey !== undefined) { p.turn = turnKey; return p.at }
+      return undefined
+    },
     set: (at: number | undefined) => { if (at) softPresses.set(slotKey, { turn: turnKey, at }); else softPresses.delete(slotKey) },
     subscribe: (fn) => {
       const set = pressListeners.get(slotKey) ?? new Set()
@@ -61,7 +69,9 @@ export function useSlotStop({ slotKey, busy, paneSlot, dispatch }: {
       return () => { set.delete(entry); if (!set.size && pressListeners.get(slotKey) === set) pressListeners.delete(slotKey) }
     },
     settle: (at, settled) => {
-      for (const l of [...(pressListeners.get(slotKey) ?? [])]) if (l.turn === turnKey) l.fn(at, settled)
+      // A side without a number yet is the same turn as the numbered one (the
+      // press itself, `at`, still has to match on the listener's side).
+      for (const l of [...(pressListeners.get(slotKey) ?? [])]) if (l.turn === turnKey || l.turn === undefined || turnKey === undefined) l.fn(at, settled)
     },
   }), [slotKey, turnKey])
   const { stopState: paneStopState, onStop, stopError, stopErrorDetail, dismissStopError } =
