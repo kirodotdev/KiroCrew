@@ -1069,7 +1069,8 @@ class _Recovery:
             if reason == "start_failed":
                 from kiro_crew.dashboard.setup_failure_report import record_setup_failure
 
-                filed = await record_setup_failure(self.state, turn.session_key, detail)
+                owes = getattr(turn, "start_owes", None)
+                filed = await record_setup_failure(self.state, turn.session_key, detail, owes)
                 if not filed:  # no item took the report: main's dead-turn bell
                     from kiro_crew.dashboard.chat_runner import _ring_turn_died
 

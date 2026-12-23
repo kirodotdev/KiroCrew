@@ -93,7 +93,9 @@ def _ledger(monkeypatch) -> list[str]:
 
     filed: list[str] = []
 
-    async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def fake_record(
+        state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw
+    ):
         got = apply(conductor_key, item, summary=summary)
         # A person's Stop binds reason needs_human onto the same write.
         if is_setup_failure_write(apply):

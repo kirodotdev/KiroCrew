@@ -8,7 +8,9 @@ as one ``blocked`` report, recorded as a worker's own, so the conductor wakes.
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -67,34 +69,86 @@ def test_a_failed_start_leaves_a_blocked_report_with_the_error(_recorded) -> Non
     assert [e["status"] for _u, e in _recorded] == ["blocked"]
 
 
-def test_a_report_the_host_had_no_descriptor_for_is_filed_later(_recorded, monkeypatch) -> None:
+def _failing_once(real: Any, code: int, *, strict_only: bool = False) -> Any:
+    """*real*, whose first call raises an I/O error."""
+    failed: list[bool] = []
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        if not failed and (kwargs.get("strict") or not strict_only):
+            failed.append(True)
+            raise OSError(code, os.strerror(code))
+        return real(*args, **kwargs)
+
+    return call
+
+
+@pytest.mark.parametrize("fails", ["the item under its lock", "the dirty marker"])
+def test_a_report_the_host_had_no_room_for_is_filed_later(_recorded, monkeypatch, fails) -> None:
     """The shortage that failed the start failed the report too, so its conductor waited."""
+    from kiro_crew import work_ledger_writes
+
     item_id = _bound_item()
-    reads = [OSError(24, "Too many open files")] * 2
-    real = wl.read_binding
+    if fails == "the dirty marker":
+        real_text = Path.read_text
+        full = _failing_once(real_text, errno.EMFILE)
 
-    def read_binding(key: str, *, strict: bool = False) -> Any:
-        if reads:
+        def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+            read = full if self.name == wl.DIRTY_FILE else real_text
+            return read(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+    else:
+        real = work_ledger_writes.read_work_item
+
+        def read_item(*args: Any, strict: bool = False) -> Any:
             if strict:
-                raise reads.pop()
-            return None
-        return real(key, strict=strict)
+                return failing(*args, strict=True)
+            return real(*args) if failed_once() else None  # as an unreadable file reads
 
-    monkeypatch.setattr(wl, "read_binding", read_binding)
-    monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0, 0.0))
+        failing = _failing_once(real, errno.EIO, strict_only=True)
+        looks: list[int] = []
+
+        def failed_once() -> bool:
+            looks.append(1)
+            return len(looks) > 1
+
+        monkeypatch.setattr(work_ledger_writes, "read_work_item", read_item)
+    monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0,))
     assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == item_id
     assert wl.read_work_item(CONDUCTOR, item_id).status == "blocked"
 
 
-def test_a_report_that_never_finds_room_ends_without_raising(_recorded, monkeypatch) -> None:
-    _bound_item()
-
-    def read_binding(key: str, *, strict: bool = False) -> Any:
-        raise OSError(24, "Too many open files")
-
-    monkeypatch.setattr(wl, "read_binding", read_binding)
-    monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0, 0.0))
+def test_a_binding_that_cannot_be_read_at_the_failure_is_not_read_later(
+    _recorded, monkeypatch
+) -> None:
+    """A later read may find the worker's next item, so nothing is filed: the bell tells."""
+    item_id = _bound_item()
+    monkeypatch.setattr(wl, "read_binding", _failing_once(wl.read_binding, errno.EIO))
+    monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0,))
     assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == ""
+    assert wl.read_work_item(CONDUCTOR, item_id).status is None and _recorded == []
+
+
+def test_a_worker_given_another_item_before_the_report_runs_blocks_neither(
+    _recorded, monkeypatch
+) -> None:
+    first, second = _bound_item(), _new_item()
+
+    async def read_bound(turn: Any) -> None:
+        if (owes := getattr(turn, "start_owes", None)) is not None:
+            await asyncio.wait({owes})
+        wl.apply_conductor_action(CONDUCTOR, "close", item_id=first, state="abandoned")
+        wl.apply_conductor_action(CONDUCTOR, "bind", item_id=second, worker_session_key=WORKER)
+
+    monkeypatch.setattr(worker_recovery, "read_bound", read_bound)
+
+    async def main() -> None:
+        turn = SimpleNamespace(client=None, state=SimpleNamespace(), session_key=WORKER)
+        await sfr.note_turn_failure(turn, ERROR)
+        await asyncio.gather(*list(sfr._IN_FLIGHT))
+
+    asyncio.run(main())
+    assert wl.read_work_item(CONDUCTOR, second).status is None and _recorded == []
 
 
 def test_an_unbound_session_writes_nothing(_recorded) -> None:
@@ -119,7 +173,7 @@ def test_a_long_error_is_cut_to_the_summary_cap() -> None:
 def test_only_a_turn_with_no_session_reports(monkeypatch) -> None:
     seen: list[str] = []
 
-    async def fake(state: Any, key: str, text: str) -> str:
+    async def fake(state: Any, key: str, text: str, owes: Any) -> str:
         seen.append(key)
         return ""
 
@@ -177,7 +231,6 @@ def test_a_recovery_trace_for_a_former_worker_is_refused() -> None:
 def test_every_gateway_report_names_the_worker_it_is_about() -> None:
     """Each ``record_gateway_report`` over a fabric ledger write passes ``worker_key``."""
     import ast
-    from pathlib import Path
 
     names = {"apply_setup_failure_report", "apply_recovery_report"}
     seen = 0
@@ -244,21 +297,23 @@ def test_a_report_tried_again_stays_with_the_item_of_the_failed_start(
     _recorded, monkeypatch
 ) -> None:
     """During the wait the conductor closes that item and gives the worker another one."""
-    first, second = _bound_item(), _new_item()
-    real, failed = wl.read_work_item, []
+    from kiro_crew.dashboard.handlers import work_ledger as wlh
 
-    def read(key: str, item_id: str, *, strict: bool = False) -> Any:
-        if strict and not failed:
-            failed.append(item_id)
+    first, second = _bound_item(), _new_item()
+    tried: list[str] = []
+
+    def unit(*_a: Any, **_k: Any) -> tuple[str, None]:
+        tried.append("try")
+        if len(tried) == 1:
             wl.apply_conductor_action(CONDUCTOR, "close", item_id=first, state="abandoned")
             wl.apply_conductor_action(CONDUCTOR, "bind", item_id=second, worker_session_key=WORKER)
-            raise OSError(24, "Too many open files")
-        return real(key, item_id, strict=strict)
+            raise OSError(errno.EMFILE, "Too many open files")
+        return "unit-w", None
 
-    monkeypatch.setattr(wl, "read_work_item", read)
+    monkeypatch.setattr(wlh, "_acting_unit", unit)
     monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0,))
     assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == ""
-    assert failed == [first] and wl.read_work_item(CONDUCTOR, second).status is None
+    assert len(tried) == 2 and wl.read_work_item(CONDUCTOR, second).status is None
 
 
 def test_a_report_the_crew_log_did_not_take_is_filed_once_it_does(_recorded, monkeypatch) -> None:
@@ -279,58 +334,16 @@ def test_a_report_the_crew_log_did_not_take_is_filed_once_it_does(_recorded, mon
     assert len(_recorded) == 1
 
 
-LATER_NS = 4_000_000_000_000_000_000  #: a file time past every failure's
-
-
-class _Stamps:
-    """The ledger's clock: each write is stamped with the second it is set to."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from kiro_crew import work_ledger_writes
-
-        self.second = 10
-        for module in (work_ledger_writes, wl, sfr):
-            monkeypatch.setattr(module, "_now_iso", self.now)
-        monkeypatch.setattr("kiro_crew.work_ledger_records._now_iso", self.now)
-
-    def now(self) -> str:
-        return f"2026-12-23T10:00:{self.second:02d}+00:00"
-
-
-@pytest.mark.parametrize("rebound", [False, True])
-def test_a_binding_read_late_is_the_failed_starts_only_when_it_is_older(
-    _recorded, monkeypatch, rebound
-) -> None:
-    first, second = _bound_item(), _new_item()
-    real, failed = wl.read_binding, []
-
-    def read(key: str, *, strict: bool = False) -> Any:
-        if not strict or failed:
-            return real(key, strict=strict)
-        failed.append(key)
-        os.utime(wl.binding_path(WORKER), ns=(1, 1))  # bound long before the failure
-        if rebound:
-            wl.apply_conductor_action(CONDUCTOR, "close", item_id=first, state="abandoned")
-            wl.apply_conductor_action(CONDUCTOR, "bind", item_id=second, worker_session_key=WORKER)
-            os.utime(wl.binding_path(WORKER), ns=(LATER_NS, LATER_NS))
-        raise OSError(5, "Input/output error")
-
-    monkeypatch.setattr(wl, "read_binding", read)
-    monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0,))
-    got = asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR))
-    assert got == ("" if rebound else first)
-    assert wl.read_work_item(CONDUCTOR, second).status is None
-
-
 def test_a_report_newer_than_the_failure_is_kept(_recorded, monkeypatch) -> None:
+    """Also one of the same second: the stamps are whole seconds."""
+    from kiro_crew import work_ledger_writes
     from kiro_crew.dashboard.handlers import work_ledger as wlh
 
-    stamps = _Stamps(monkeypatch)
+    monkeypatch.setattr(work_ledger_writes, "_now_iso", lambda: "2026-12-23T10:00:10+00:00")
     item_id = _bound_item()
-    stamps.second = 20
+    wl.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="before")
 
     def resumed(*_a: Any, **_k: Any) -> tuple[str, None]:
-        stamps.second = 30
         wl.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="at work")
         return "unit-w", None
 

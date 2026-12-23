@@ -1025,7 +1025,7 @@ behind once nothing is held, and a Stop already handled never drops a later entr
 meanwhile has nothing left to run and ends quietly. Past the bound
 the item gets a `blocked` report, `Cause: <WHY>. Automatic resume gave up after <cap>
 tries; sending the step again resumes it. Last error: <the error>`
-(`apply_setup_failure_report`; tried again over about two and a half minutes while the host has no descriptor or disk space for it or the crew log does not take it, on the item first read, `setup_failure_report._RETRY_WAITS`; a binding that reads only after a failed read counts only when its file is older than the failure, and a report newer than the failure is never replaced), which wakes the conductor, after the worker's own `blocked`
+(`apply_setup_failure_report`; tried again over about two and a half minutes while the host has no descriptor or disk space for it or the crew log does not take it, `setup_failure_report._RETRY_WAITS`; the item and the report it holds are read once, at the failure, `setup_failure_report.owed_by`: no other item gets the report, a later report on the item is never replaced, and an item that cannot be read then gets none, so the chat's own bell tells), which wakes the conductor, after the worker's own `blocked`
 too (`ledger_wake_fabric.is_death_report`): the cause comes first and the
 provider's own words last. That summary (or an earlier build's, which started with
 `GAVE_UP_PREFIX`) counts as every try spent (`tries_spent`) on a `blocked` item, as that report leaves

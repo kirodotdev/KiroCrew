@@ -382,7 +382,9 @@ def _worker(monkeypatch):
     wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item_id, worker_session_key=WORKER)
     calls: list[str] = []
 
-    async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def fake_record(
+        state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw
+    ):
         calls.append(summary)
         return item
 
