@@ -777,6 +777,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_turn.crew_log_attribution", "_slot_predecessor_store"),
         ("kiro_crew.dashboard.chat_turn.eager_spawn", "_eager_spawn"),
         ("kiro_crew.dashboard.chat_turn.eager_spawn", "_spawn_admitted_prefetch"),
+        ("kiro_crew.dashboard.chat_turn.permission_prompt", "_on_permission_prompt"),
         ("kiro_crew.dashboard.chat_turn.prompt_assembly", "_embed_startup_query_off_loop"),
         ("kiro_crew.dashboard.chat_turn.prompt_assembly", "_prefetch_session_memory_off_loop"),
         ("kiro_crew.dashboard.chat_turn.queue_drain", "_start_next_queued_turn"),
