@@ -216,10 +216,16 @@ def front_served(monkeypatch):
 
 def test_a_server_that_lost_the_front_is_connected_again_at_once(runtime_fabric_on, front_served):
     """A gatewayd restart closed the connect; the next one waits for the next gatewayd."""
+    from kiro_crew.acp.mcp_session_report import McpSessionReport
+
     begun: list = []
     handle = front_served(begun)
+    handle._mcp_report = McpSessionReport()
+    handle._runtime._mcp_reattempts = {("s1", "aws"), ("s2", "kirocrew-core")}
     lost = _status(_failed(error="fetch failed"))
     handle._note_mcp_sign_in_status(lost, offer=False)
+    under_way = handle._mcp_report.reconnecting
+    assert under_way is not None and under_way("aws") and not under_way("kirocrew-core")
     handle._note_mcp_sign_in_status(lost, offer=False)  # the snapshot before the reset acts
     assert begun == [("s1", "aws")]
     handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connected"}), offer=False)
