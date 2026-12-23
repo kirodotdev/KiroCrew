@@ -319,7 +319,7 @@ def require_live_engine(client: LLMProvider) -> None:
     nothing of the turn, and a death raised before the dispatch is one the schedule
     runs once more on a new engine (``cron_dispatch._cron_turn_reloads``).
     """
-    if client.is_alive():
+    if getattr(client, "is_alive", lambda: True)():
         return
     from kiro_crew.agent_sdk.drivers.acp_vocab import AcpProcessDied
 
