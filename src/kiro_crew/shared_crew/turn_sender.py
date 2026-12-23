@@ -17,7 +17,7 @@ The question is answered from memory only, since it runs on every tool call:
 
 Neither path keeps a record of a person removed outside Crew (in the Tailscale
 admin console, or a team Crew grant withdrawn at the Kiro relay), so such a
-person stays admitted here until their turn ends (#57644). A relay teammate has no
+person stays admitted here until their turn ends. A relay teammate has no
 in-memory record at all and is answered admitted, as the relay re-checks their
 grant on every request it delivers.
 """
