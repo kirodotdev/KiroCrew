@@ -332,8 +332,23 @@ that limit does the budget leave them out. A session whose own
 build failed, or a seed another data home wrote, has its copy read as the project's:
 carried inline, so on Windows such a session can fail to start. A Side Chat's seed
 carries them, so its seed matches a sibling's, while its envelope and its inline
-settings carry its own deny rules for the same paths instead.
-Pinned by `test/test_claude_credential_ask_rules.py`.
+settings carry its own deny rules for the same paths instead, which count toward the
+argument limit above and below (`_finished_inline`).
+The project's own rules are never dropped, so when the exclusion's inline settings, with
+Crew's own file asks left out, still pass that limit on an adapter
+`harness.claude.settings_go_over_stdin` does not accept, the exclusion is refused: the
+session runs without Crew's MCP tools and its withheld reason names the file and its rule
+count, rather than failing every spawn with `E2BIG`. It names one file only when the
+settings fit without that file's rules, else every file that carries any
+(`_files_past_arg_limit`). It is refused only when the rules the folder's settings hold
+would then carry inline fit that limit. When they do not (a file that also grants or
+sets hooks), no delivery fits: once the handshake confirms such an adapter and the
+finished settings pass the limit, the start stops before `session/new` with a non-retried
+error that names the files the same way and the adapter upgrade
+(`_refuse_project_rules_past_arg_limit`). That stop also meets settings which only the
+rules added after the exclusion's check, such as a Bot's held limits, take past it.
+Pinned by `test/test_claude_credential_ask_rules.py` and
+`test/test_claude_inline_settings_ceiling.py`.
 
 Claude's file-edit tools also ask before they write one of Crew's static write-protected
 home rows. Every seed carries, after the credential-path rules, a `permissions.ask` rule

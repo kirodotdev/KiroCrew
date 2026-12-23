@@ -13,6 +13,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_held_project_servers``, ``_claude_inline_project_asks``,
+``_claude_inline_file_rules``,
 ``_claude_inline_settings``, ``_claude_local_memory_held``,
 ``_claude_local_settings_excluded``, ``_claude_own_asks_past_budget``, ``_claude_own_prompt``,
 ``_claude_project_mcp_unreadable``, ``_claude_project_memory_loaded``,
@@ -43,7 +44,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import launch as launch_mod
@@ -159,6 +160,12 @@ _CLAUDE_WITHHELD_PROJECT_FILE = (
     "dropping what it enforces",
     "To use Crew's tools here, remove those settings from it, or work in another "
     "folder, then start a new session.",
+)
+_CLAUDE_WITHHELD_PROJECT_FILE_TOO_LARGE = (
+    "the {count} deny and ask rules in the folder's {files} are too many for Crew to "
+    "carry on the claude command line",
+    "To use Crew's tools here, remove most of those rules or move them out of the "
+    "folder, or work in another folder, then start a new session.",
 )
 
 #: The system prompt a claude session whose spec declares ``"tools": []`` and carries
@@ -313,6 +320,30 @@ def _fits_credential_ask_argv_budget(settings: dict[str, Any]) -> bool:
     return len(text.encode("utf-8", "surrogatepass")) <= _CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET
 
 
+def _finished_inline(client: ClaudeAcpClient, settings: dict[str, Any]) -> dict[str, Any]:
+    """*settings* with what *client*'s envelope always adds to them, to measure as sent."""
+    if getattr(client, "_side_read_only", False):
+        settings = _side_chat_settings(settings, getattr(client, "_claude_side_read_denies", ()))
+    return {**settings, _CLAUDE_ADAPTER_IDLE_COMPACTION_KEY: False}
+
+
+def _files_past_arg_limit(
+    settings: dict[str, Any], rules: dict[str, list[tuple[str, str]]]
+) -> list[str]:
+    """The files of *rules* to name for *settings* past the argument limit: one whose
+    own rules' removal makes them fit, else every file that carries any."""
+    permissions = settings.get("permissions") or {}
+    for name, found in rules.items():
+        gone = set(found).difference(*(other for key, other in rules.items() if key != name))
+        left = {
+            kind: [rule for rule in permissions.get(kind) or [] if (kind, rule) not in gone]
+            for kind in _CLAUDE_CARRIED_PERMISSION_KEYS
+        }
+        if _within_settings_arg_limit({**settings, "permissions": {**permissions, **left}}):
+            return [name]
+    return [name for name, found in rules.items() if found]
+
+
 def _claude_adapter_version(client: object) -> str:
     """The claude-agent-acp version *client* is judged on: its handshake's once read,
     before that the version its launch read off disk (``_claude_adapter_disk_version``)."""
@@ -372,8 +403,11 @@ def _claude_settings_fit(client: ClaudeAcpClient, settings: dict[str, Any]) -> b
     return _claude_settings_over_stdin(client) or _fits_credential_ask_argv_budget(settings)
 
 
-def _held_rules_fit_argv_budget(client: ClaudeAcpClient) -> bool:
-    """Whether the rules the folder's settings hold would carry inline fit the budget.
+def _held_rules_fit_argv_budget(
+    client: ClaudeAcpClient,
+    fits: Callable[[dict[str, Any]], bool] = _fits_credential_ask_argv_budget,
+) -> bool:
+    """Whether the rules the folder's settings hold would carry inline fit (*fits*).
 
     Asked as for a file Crew does not own (``local_is_crews=False``), which is what
     the session's hold decides once the exclusion declines.
@@ -384,7 +418,7 @@ def _held_rules_fit_argv_budget(client: ClaudeAcpClient) -> bool:
     )
 
     hold = project_settings_hold(client._work_dir, local_is_crews=False)
-    return _fits_credential_ask_argv_budget(carry_held_rules(None, hold))
+    return fits(carry_held_rules(None, hold))
 
 
 def _side_chat_settings(settings: Any, read_denies: Iterable[str]) -> dict[str, Any]:
@@ -730,10 +764,12 @@ def _exclude_foreign_local_settings(
     request for that mode is honoured and a request for ``auto`` runs in it), when
     a project file cannot be examined or sets ``hooks`` or ``sandbox``, when the
     project files' rules do not fit the command line even without Crew's own file
-    asks, a launcher already refused those settings over stdin, and the rules the
-    folder's settings hold would carry for them fit (that hold,
-    ``_prepare_claude_project_settings_hold``, then decides those files as for any
-    folder), or when the adapter that
+    asks, those settings cannot go over stdin (they pass
+    :data:`_CLAUDE_SETTINGS_ARG_LIMIT` on an adapter that
+    ``claude_mod.settings_go_over_stdin`` does not accept, or a launcher already
+    refused them there), and the rules the folder's settings hold would carry for them
+    fit (that hold, ``_prepare_claude_project_settings_hold``, then decides those files
+    as for any folder), or when the adapter that
     answered the handshake is below
     :data:`CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION` or reported no version.
     Before the handshake the floor is read from the version the launch read (the
@@ -788,6 +824,7 @@ def _exclude_foreign_local_settings(
         # Crew's inline ``default`` must not outrank it.
         inline.get("permissions", {}).pop("defaultMode", None)
     project_rules: list[tuple[str, str]] = []
+    file_rules: dict[str, list[tuple[str, str]]] = {}
     by_hold = False
     for name in _CLAUDE_PROJECT_SETTINGS_FILES:
         path = local_settings.parent / name
@@ -818,6 +855,7 @@ def _exclude_foreign_local_settings(
             self._claude_tools_withheld_reason = (why.format(name=name), fix)
             return False
         project_rules.extend(found)
+        file_rules[str(path)] = found
     if project_rules:
         permissions = inline.setdefault("permissions", {})
         if not isinstance(permissions, dict):
@@ -829,7 +867,7 @@ def _exclude_foreign_local_settings(
             if merged:
                 permissions[kind] = merged
     project_asks = {rule for kind, rule in project_rules if kind == "ask"}
-    project_asks |= _resaved_seed_asks_kept(self, local_settings, inline)
+    project_asks |= _resaved_seed_asks_kept(self, local_settings, _finished_inline(self, inline))
     # Crew's own file asks may be left out to fit the command line; the project's rules
     # may not. Past the budget without the former, the settings go over the adapter's
     # stdin request, which a claude whose launcher adds its own ``--settings`` refuses.
@@ -848,6 +886,30 @@ def _exclude_foreign_local_settings(
         log_credential_over=_log_credential_asks_over_argv_budget,
     )
     self._claude_rules_past_budget = not _claude_settings_fit(self, least)
+    # With no stdin delivery, every start past the argument limit fails with E2BIG. Rules
+    # the hold would carry just as long gain nothing here: the envelope stops that start
+    # (_refuse_project_rules_past_arg_limit).
+    least = _finished_inline(self, least)
+    if (
+        not claude_mod.settings_go_over_stdin(_claude_adapter_version(self))
+        and not _within_settings_arg_limit(least)
+        and _held_rules_fit_argv_budget(
+            self, lambda held: _within_settings_arg_limit(_finished_inline(self, held))
+        )
+    ):
+        files = _files_past_arg_limit(least, file_rules)
+        logger.warning(
+            "%s %s and the project's %d deny/ask rule(s) are too many to carry inline on "
+            "the claude command line, so the session runs without Crew's MCP tools.",
+            local_settings,
+            whose,
+            len(project_rules),
+        )
+        why, fix = _CLAUDE_WITHHELD_PROJECT_FILE_TOO_LARGE
+        named = " and ".join(f".claude/{Path(file).name}" for file in files)
+        count = sum(len(file_rules[file]) for file in files)
+        self._claude_tools_withheld_reason = (why.format(files=named, count=count), fix)
+        return False
     if (
         self._claude_rules_past_budget
         and self._claude_stdin_settings_refused
@@ -868,6 +930,7 @@ def _exclude_foreign_local_settings(
     # adapter's version (_inline_settings_for_delivery).
     self._claude_inline_settings = inline
     self._claude_inline_project_asks = frozenset(project_asks)
+    self._claude_inline_file_rules = file_rules
     self._claude_local_settings_excluded = True
     self._claude_project_tier_by_hold = by_hold
     if requested in _CLAUDE_GATE_ESCAPING_MODES:
@@ -999,6 +1062,47 @@ def _claude_below_floor_refusal(
         f"{adapter} is not verified to honour settingSources or the other session "
         f"options this chat needs ({floor} or newer is), so {what}. Upgrade it, then "
         f"start a new chat: {upgrade}",
+        transient=False,
+        user_worded=True,
+    )
+
+
+def _refuse_project_rules_past_arg_limit(client: ClaudeAcpClient, settings: dict[str, Any]) -> None:
+    """Stop a start whose finished *settings* the claude spawn cannot take, naming the file.
+
+    On an adapter with no stdin delivery, a project file that also grants or sets hooks
+    has its rules carried inline whether the exclusion or the folder's settings hold
+    leaves it out, so neither way fits. Those rules are never dropped. Settings only
+    Crew's own file asks make too long are not the file's doing, and go as they are.
+    """
+    version = _claude_adapter_version(client)
+    if claude_mod.settings_go_over_stdin(version) or _within_settings_arg_limit(settings):
+        return
+    hold = getattr(client, "_claude_project_settings_hold", None)
+    rules = {str(path): list(found) for path, found in getattr(hold, "sources", ())}
+    project_asks = {r for kind, r in getattr(hold, "restrictions", ()) if kind == "ask"}
+    if client._claude_session_excludes_local():
+        # As the exclusion read them, off the loop: this runs on it.
+        rules = {**getattr(client, "_claude_inline_file_rules", {}), **rules}
+        project_asks |= set(getattr(client, "_claude_inline_project_asks", ()))
+    least = copy.deepcopy(settings)
+    _fit_inline_own_file_asks(
+        _own_ask_sets(client),
+        least,
+        project_asks,
+        side=True,
+        fits=_fits_credential_ask_argv_budget,
+        log_credential_over=_log_credential_asks_over_argv_budget,
+    )
+    files = [] if _within_settings_arg_limit(least) else _files_past_arg_limit(least, rules)
+    if not files:
+        return
+    named = f"claude-agent-acp {_scrub_observed(version)}" if version else "this claude-agent-acp"
+    raise AcpToolGateUnroutable(
+        f"This chat didn't start: the deny and ask rules in {' and '.join(files)} are more "
+        f"than {named} can pass to Claude Code. Remove most of those rules or move them out "
+        f"of the folder, or install the tested release with '{CLAUDE_ACP_TESTED_INSTALL}', "
+        "then start a new chat.",
         transient=False,
         user_worded=True,
     )
@@ -1563,6 +1667,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
             fits=_fits_credential_ask_argv_budget,
             log_credential_over=_log_credential_asks_over_argv_budget,
         )
+    _refuse_project_rules_past_arg_limit(self, options["settings"])
     # Recorded with the envelope: a refused start retries in the flag when it sent its
     # settings over stdin or, after a refused resume, named the flag for stdin settings
     # that fit the budget whole, which go in --settings (client_claude_mode_seams).

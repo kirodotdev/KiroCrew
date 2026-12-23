@@ -128,6 +128,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # The project file's own ask rules among them, which the envelope never drops
         # to fit the command line (client_claude_session._inline_settings_for_delivery).
         self._claude_inline_project_asks: frozenset[str] = frozenset()
+        self._claude_inline_file_rules: dict[str, list[tuple[str, str]]] = {}  # by file path
         # Whether the last exclusion's project rules were past the argv budget even
         # without Crew's own file asks, and whether a start was refused for sending
         # such settings over stdin beside the launcher's own ``--settings``. The

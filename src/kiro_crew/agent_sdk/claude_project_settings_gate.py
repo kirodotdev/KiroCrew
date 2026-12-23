@@ -175,6 +175,8 @@ class ProjectSettingsHold:
     #: (:data:`_INERT_AT_VALUE`; a ``permissions.`` key for
     #: :data:`_INERT_PERMISSION_AT_VALUE`), carried inline with the rules above.
     switches: tuple[tuple[str, object], ...] = ()
+    #: ``(path, rules)``: which file each of ``restrictions`` came from.
+    sources: tuple[tuple[Path, tuple[tuple[str, str], ...]], ...] = ()
 
     @property
     def tiers(self) -> tuple[str, ...]:
@@ -605,14 +607,14 @@ def project_settings_hold(
     held: list[HeldFile] = []
     # Dicts, not lists: a file can carry a very long rule list, and a membership
     # scan per rule would be quadratic.
-    carried: dict[tuple[str, str], None] = {}
     switches: dict[tuple[str, object], None] = {}
     unread: list[Path] = []
     # Files read and not held: when another file holds their tier out, their own
     # deny / ask rules and switches still apply (below).
     # shortcut: such a file's approved grants wait until the other file is approved
     # too; carry them inline if one tier ever holds two approvable files often.
-    loaded: list[tuple[str, dict[str, Any] | None]] = []
+    loaded: list[tuple[str, Path, dict[str, Any] | None]] = []
+    sources: dict[Path, tuple[tuple[str, str], ...]] = {}
     for tier, folder, name in _candidates(Path(work_dir), local_is_crews=local_is_crews):
         path = folder / ".claude" / name
         try:
@@ -656,14 +658,14 @@ def project_settings_hold(
                 unread.append(path)
                 continue
             if _consented(folder, name, oversized_digest(path) or ""):
-                loaded.append((tier, _parse(large)))
+                loaded.append((tier, path, _parse(large)))
                 continue
             # Parsed only for its restrictions; nothing else of it is shown or used.
             if _too_deep(large):
                 unread.append(path)
             held.append(HeldFile(tier, folder, path, (UNREADABLE,)))
             parsed = _parse(large)
-            carried.update(dict.fromkeys(_restrictions(parsed)))
+            sources[path] = tuple(_restrictions(parsed))
             switches.update(dict.fromkeys(_switches(parsed)))
             continue
         data = _parse(raw)
@@ -675,7 +677,7 @@ def project_settings_hold(
         )
         digest = granting_digest(raw, local_untrusted=local_untrusted)
         if not keys or _consented(folder, name, digest):
-            loaded.append((tier, data))
+            loaded.append((tier, path, data))
             continue
         if _too_deep(raw):
             unread.append(path)
@@ -683,14 +685,17 @@ def project_settings_hold(
         values = _values(data, local_untrusted=local_untrusted) if data is not None else ()
         shown = digest if data is not None else ""
         held.append(HeldFile(tier, folder, path, keys, hooks, values, shown))
-        carried.update(dict.fromkeys(_restrictions(data)))
+        sources[path] = tuple(_restrictions(data))
         switches.update(dict.fromkeys(_switches(data)))
     held_tiers = {f.tier for f in held} | set(tiers_out)
-    for tier, data in loaded:
+    for tier, path, data in loaded:
         if tier in held_tiers:
-            carried.update(dict.fromkeys(_restrictions(data)))
+            sources[path] = tuple(_restrictions(data))
             switches.update(dict.fromkeys(_switches(data)))
-    return ProjectSettingsHold(tuple(held), tuple(carried), tuple(unread), tuple(switches))
+    carried = dict.fromkeys(rule for found in sources.values() for rule in found)
+    return ProjectSettingsHold(
+        tuple(held), tuple(carried), tuple(unread), tuple(switches), tuple(sources.items())
+    )
 
 
 def held_project_file_gained(
