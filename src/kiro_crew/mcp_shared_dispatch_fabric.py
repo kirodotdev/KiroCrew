@@ -326,6 +326,22 @@ class LoopFabric:
         if self._ask_watch is not None:
             self._ask_watch.service(deferred, self.step_pool)
 
+    def progressing_ids(self, now: float) -> list[Any]:
+        """The parked calls the in-flight report names: main's, except a call held back
+        behind a CANCELLED call of its session that is stuck. The client has no slot of
+        that one any more, so the calls behind it age instead, as main's queue behind a
+        cancelled running call does, and the backend is recycled."""
+        named: list[Any] = []
+        stuck: set[str] = set()
+        for entry in self.deferred.values():
+            if entry.progressing(now):
+                if entry.stepping is None and entry.session_key in stuck and _orders(entry):
+                    continue
+                named.append(entry.req_id)
+            elif entry.cancelled and _orders(entry):
+                stuck.add(entry.session_key)
+        return named
+
     def finish_at_eof(
         self, deferred: dict[str, Any], harvest: Callable[[str, Any], Any], join_secs: float
     ) -> None:

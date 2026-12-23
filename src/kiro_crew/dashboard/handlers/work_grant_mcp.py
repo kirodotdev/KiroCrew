@@ -416,6 +416,7 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 "servers_added": added,
                 "already_granted": held,
                 "delivery": delivery,
+                **({} if added else {"delivered_again": names}),
                 **({"needs_sign_in": unsigned} if unsigned else {}),
                 **({"note": note} if note else {}),
                 **({"reason": reason} if reason else {}),

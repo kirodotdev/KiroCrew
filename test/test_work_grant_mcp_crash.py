@@ -525,6 +525,7 @@ async def test_a_grant_asked_again_after_a_failed_reload_is_delivered_again(recs
     third = (await _grant(asked))[1]
     assert (first["delivery"], again["delivery"]) == (grant.NOT_DELIVERED, grant.NOW)
     assert again["servers_added"] == [] and again["already_granted"] == ["puppeteer"]
+    assert again["delivered_again"] == ["puppeteer"] and "delivered_again" not in first
     assert "delivery" not in third and told == [grant.granted_text(["puppeteer"])] * 2
 
 

@@ -38,7 +38,7 @@ def run_work_grant_mcp(args: dict[str, Any], ctx: ToolContext) -> str:
     item = resp.get("item_id") or args.get("item_id")
     told_again = not added and bool(resp.get("delivery"))
     if told_again:  # granted before and not delivered then: this call delivered it again
-        added = held
+        added = [n for n in resp.get("delivered_again") or [] if isinstance(n, str)] or held
     if not added:
         return (
             f"Item `{item}`: the worker already has {', '.join(held) or 'them'}; nothing changed. "

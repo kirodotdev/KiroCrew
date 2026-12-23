@@ -16,6 +16,7 @@ import pytest
 import test_mcp_http_front_rejoin as rj
 from mcp_http_front_helpers import start_front
 from test_http_per_chat_calls import _call, _copy, _session, servers  # noqa: F401
+from test_mcp_gateway_backend_coverage import _make_backend
 from test_mcp_http_front_rejoin import OTHER, TOKEN, _front, _headers, _mine, daemon  # noqa: F401
 
 from kiro_crew.mcp_gateway import (
@@ -398,6 +399,20 @@ async def test_the_daemon_hands_a_servers_cancel_to_the_stub_it_asked(monkeypatc
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     await routed(1)
     assert delivered == [("stub-1", 1)] and len(dropped) == 2
+
+
+async def test_an_answered_question_leaves_no_route_and_a_long_id_is_kept_short():
+    """1024 answered questions once pushed out the route of the one still open."""
+    backend = _make_backend()
+    open_id = "q" * 100_000
+    connection_fabric.note_ask(backend, open_id, "stub-open")
+    for n in range(connection_fabric._ASKS_KEPT + 1):
+        connection_fabric.note_ask(backend, n, "stub-1")
+        await backend.forward_from_stub("stub-1", {"jsonrpc": "2.0", "id": n, "result": {}})
+    [key] = backend._asked_stubs
+    assert len(key) <= 64
+    cancel = {"method": "notifications/cancelled", "params": {"requestId": open_id}}
+    assert connection_fabric.asked_stub(backend, cancel) == "stub-open"
 
 
 # -- a copy that starts again ---------------------------------------------------

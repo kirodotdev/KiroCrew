@@ -39,6 +39,10 @@ CONNECT_METHODS = CONNECT_LISTS | {"initialize"}
 CONNECT_HOLD_SECS = (
     TOTAL_SHUTDOWN_BUDGET_SECS + COPY_SCOPE_STOPS_SECS + stub_link._SUPERVISOR_COLD_START_SECS
 )
+#: What a stub keeps of its unanswered lists: a connect sends about four small ones. One
+#: past either bound is forwarded and not kept, so a lost connection fails it as any call.
+LISTS_KEPT_MAX = 64
+LISTS_KEPT_BYTES_MAX = 1 << 20
 _HOLD_BACKOFF_START_SECS = 0.25
 _HOLD_BACKOFF_MAX_SECS = 1.0
 
@@ -126,14 +130,17 @@ class ConnectSession(stub_bridge.StubSession):
         super().__init__()
         #: Request id -> the line of a list forwarded and not yet answered.
         self.unanswered_lists: dict[Any, bytes] = {}
-        #: Ids sent again already: each list is sent again once.
+        #: Ids the last reconnect sent again: each list is sent again once.
         self.resent: set[Any] = set()
 
     def note_outbound(self, line: bytes, msg: dict) -> None:
         super().note_outbound(line, msg)
         method, params = msg.get("method"), msg.get("params")
         if method in CONNECT_LISTS and isinstance(msg.get("id"), (str, int)):
-            self.unanswered_lists[msg["id"]] = line
+            kept = self.unanswered_lists
+            size = sum(map(len, kept.values())) + len(line)
+            if len(kept) < LISTS_KEPT_MAX and size <= LISTS_KEPT_BYTES_MAX:
+                kept[msg["id"]] = line
         elif method == "notifications/cancelled" and isinstance(params, dict):
             if isinstance(params.get("requestId"), (str, int)):
                 self.unanswered_lists.pop(params["requestId"], None)
@@ -155,9 +162,10 @@ def resend_lists(session: stub_bridge.StubSession, abandoned: list) -> list:
     if not isinstance(session, ConnectSession):
         return abandoned
     lists, session.unanswered_lists = session.unanswered_lists, {}
+    resent, session.resent = session.resent, set()
     if session.reason == "peer_dead" or session.captured_init is None:
         return abandoned
-    again = [i for i in abandoned if i in lists and i not in session.resent]
+    again = [i for i in abandoned if i in lists and i not in resent]
     session.resent.update(again)
     session.push_front([lists[i] for i in again])
     return [i for i in abandoned if i not in again]

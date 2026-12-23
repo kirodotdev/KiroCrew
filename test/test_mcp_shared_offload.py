@@ -330,6 +330,51 @@ def test_a_call_waiting_for_a_pool_thread_stays_in_the_inflight_report():
     stub.assert_not_called()
 
 
+def test_a_call_behind_a_cancelled_stuck_call_leaves_the_inflight_report(monkeypatch):
+    """The gateway drops a cancelled request from its table, so a call stuck after its
+    cancel recycles the backend only through the calls it holds back: they are named until
+    it is past the stuck bound, and age from then on. Another session's call is named."""
+    from kiro_crew import mcp_shared, mcp_shared_calls
+    from kiro_crew.mcp_caller import INFLIGHT_CAPABILITY_KEY, INFLIGHT_NOTIFICATION
+
+    release, started = threading.Event(), threading.Semaphore(0)
+    reports: list[list[Any]] = []
+
+    def hold(name: str, args: dict) -> str:
+        started.release()
+        assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
+        return name
+
+    def note(method: str, params: Any) -> None:
+        if method == INFLIGHT_NOTIFICATION:
+            reports.append(params["requestIds"])
+
+    monkeypatch.setattr(mcp_shared, "INFLIGHT_REPORT_SECS", 0.0)
+    monkeypatch.setattr(mcp_shared, "notify", note)
+    harness = _LoopHarness(
+        monkeypatch, hold, loop_kwargs={"offload_calls": True, "reports_inflight": True}
+    )
+    try:
+        hello = _initialize(0)
+        hello["params"] = {"capabilities": {"experimental": {INFLIGHT_CAPABILITY_KEY: {}}}}
+        harness.send(hello)
+        harness.send(_call(1, "stuck", "dashboard:chat-1-w", {}))
+        assert started.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+        harness.send(_call(2, "behind", "dashboard:chat-1-w", {}))
+        assert harness.wait_for(lambda: reports and set(reports[-1]) == {1, 2})
+        cancel = {"method": "notifications/cancelled", "params": {"requestId": 1}}
+        harness.send({"jsonrpc": "2.0", **cancel})
+        harness.send(_call(3, "other", "dashboard:chat-2-o", {}))
+        assert started.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+        assert harness.wait_for(lambda: set(reports[-1]) == {1, 2, 3}), "not stuck yet"
+        entries_stuck = lambda self, now: self.req_id != 1  # noqa: E731
+        monkeypatch.setattr(mcp_shared_calls._DeferredEntry, "progressing", entries_stuck)
+        assert harness.wait_for(lambda: reports[-1] == [3]), reports[-1]
+    finally:
+        release.set()
+    harness.close()
+
+
 @pytest.mark.parametrize("tool", ["work_report", "work_brief", "work_ledger_read"])
 def test_each_ledger_route_waits_past_the_old_ten_second_read(monkeypatch, tool):
     """A route waits its turn on the board lock; a 10 s read answered "timed out"."""

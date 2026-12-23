@@ -97,3 +97,20 @@ async def test_the_tool_refuses_out_of_bounds_args_before_the_route(args):
     )
 
     assert out.startswith("Error:") and dash.requests == []
+
+
+async def test_a_grant_asked_again_names_the_servers_the_worker_was_told_of():
+    """The worker holds slack; the notice owed to it, and sent now, is of puppeteer."""
+    from kiro_crew.mcp_dashboard import TABLE
+    from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
+    from kiro_crew.mcp_tools.table import Caller, ToolContext
+
+    reply = {"item_id": "it_0000abcd", "servers_added": [], "already_granted": ["slack"]}
+    reply |= {"delivery": "now", "delivered_again": ["puppeteer"]}
+    dash = InMemoryDashboardClient({f"POST {grant.ROUTE}": lambda req: reply})
+    out = TABLE.call(
+        "work_grant_mcp",
+        {"item_id": "it_0000abcd", "servers": ["slack"]},
+        ToolContext(dash, Caller.strict("dashboard:chat-1-100")),
+    )
+    assert "already had puppeteer" in out and "slack" not in out, out

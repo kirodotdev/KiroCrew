@@ -142,7 +142,7 @@ def test_the_kept_answers_stay_under_the_byte_cap_together():
     for page in range(5):
         _answer(server, {"cursor": page}, {"tools": "x" * (lazy.MAX_ANSWER_BYTES // 2)})
     assert len(server.lists) == 3
-    assert lazy._json_size(server.lists) <= lazy.MAX_RECORD_BYTES
+    assert len(json.dumps(server.lists, separators=(",", ":"))) <= lazy.MAX_RECORD_BYTES
 
 
 def test_a_kept_answer_that_grows_past_its_cap_is_dropped_and_announced(tmp_path):
@@ -473,7 +473,7 @@ def test_a_line_there_is_no_room_for_is_refused_and_a_reply_behind_it_passes(mon
     replies: list[bytes] = []
 
     def _from_client(line: bytes) -> None:
-        if lazy._is_reply(line):
+        if "method" not in lazy._parsed(line):
             replies.append(line)
             released.set()
         else:
