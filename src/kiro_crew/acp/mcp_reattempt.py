@@ -18,8 +18,7 @@ the one that already failed, and a launcher entry is the same declaration in eve
 chat of its agent (``kas_env_launch.SHARED_SESSION``), so nothing started it for this
 session (``session_handle_mcp._note_mcp_sign_in_status``). Any other start failure
 (a bad command, a crash, a protocol error) is left alone: re-running it costs a
-process spawn and cannot succeed. With the Runtime Fabric on, a start that met a passing
-shortage or lost Crew's HTTP front qualifies (:func:`is_front_connection_failure`). A
+process spawn and cannot succeed. A
 kiro-cli session is not re-attempted: that engine exposes no client request that
 re-initializes one server, so the session's MCP report names a credential failure
 for a restart instead.
@@ -175,8 +174,6 @@ _FETCH_FAILED = "fetch failed"
 #: What KAS reports for a POST the front answered with an error status and no body, as
 #: it does while it cannot open the session (a restarting daemon, no descriptors left).
 _FRONT_REFUSED = "Error POSTing to endpoint:"
-
-
 #: How a start that ran into a passing shortage reads: gatewayd refusing a start while
 #: its breaker is open, its server gone before the handshake, a spawn the host refused,
 #: and a stub or launcher that ended because its own spawn was refused.
@@ -217,7 +214,7 @@ def is_front_connection_failure(
 
 
 def start_reattempt_reason(error_message: object, handle: Any, server: str) -> str:
-    """Why the readiness barrier's one re-attempt may fire, as its log line says, or ``""``."""
+    """Why a failed start may be re-attempted, as the readiness barrier logs it, or ``""``."""
     if is_start_timeout_failure(error_message):
         return "timed out starting"
     if not runtime_fabric_on():

@@ -17,7 +17,7 @@ Instance fields written: ``_mcp_launches``, ``_mcp_network_servers``, ``_mcp_net
 ``_mcp_sign_in_wanted``, ``_oauth_emitted_servers``, ``_pending_oauth_requests``.
 
 Instance fields read: ``_mcp_report``, ``_queue``, ``_runtime``, ``_session_id``,
-``_session_key``, ``_watchdog``, ``stub_session_token``.
+``_session_key``, ``_watchdog``.
 
 The lists cover the ``self``-first functions only; ``_take_asked_sign_ins`` takes the
 handle as ``handle`` and writes fields through it too.
@@ -45,7 +45,6 @@ from kiro_crew.acp.mcp_connect_progress import McpConnectProgress
 from kiro_crew.acp.mcp_reattempt import MAX_ATTEMPTS as REATTEMPT_MAX
 from kiro_crew.acp.mcp_reattempt import (
     MCP_NOT_CONNECTED,
-    is_front_connection_failure,
     is_recoverable_auth_failure,
     is_refused_sign_in,
     is_sse_fallback_failure,
@@ -1267,11 +1266,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             and name not in self._mcp_reattempt_waiting
         ):
             error = server.get("errorMessage")
-            if (
-                is_recoverable_auth_failure(error)
-                or is_start_timeout_failure(error)
-                or is_front_connection_failure(error, getattr(self, "stub_session_token", ""), name)
-            ):
+            if is_recoverable_auth_failure(error) or start_reattempt_reason(error, self, name):
                 self._mcp_reattempt_waiting.add(name)
                 if is_start_timeout_failure(error):
                     # A saved sign-in whose refresh hangs fails this way.

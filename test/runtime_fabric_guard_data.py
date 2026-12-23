@@ -192,9 +192,8 @@ OFF_LOAD_ALLOWED: frozenset[str] = frozenset(
 
 #: Guard 1, the seam table: (module, function) pairs that may read the switch.
 #: ``function`` is the dotted qualified name (``Class.method``); lanes add theirs (pattern h).
-#: Guard 1: switch proxies, module-level functions whose answer is the switch read
-#: (``return runtime_fabric_on()``), by name -> home module. A call to one counts as a
-#: switch read at its caller, which must then be on ``SWITCH_SEAMS``.
+#: Guard 1: functions that ``return runtime_fabric_on()``, by name -> home module. A call
+#: to one is a switch read at its caller, which must then be on ``SWITCH_SEAMS``.
 SWITCH_PROXIES: dict[str, str] = {
     "_fabric_on": "kiro_crew.crew_log.session_tree_projection_seed",
     # Returns kiro_crew.hooks_fabric on, None off: ``(gate := runtime_fabric_gate()) is
@@ -204,9 +203,8 @@ SWITCH_PROXIES: dict[str, str] = {
 }
 
 #: Functions whose returned value is the switch AND something (``and``/``or``/``not``/
-#: ``bool()``), or a method proxy: no proxy Guard 1 reads by name, so every main-module
-#: caller of one must be on ``SWITCH_SEAMS`` or ``OFF_PINNED``
-#: (``test_every_caller_of_a_switch_valued_function_is_pinned``).
+#: ``bool()``), or a method proxy: Guard 1 reads none by name, so every main-module caller is
+#: a row (``test_every_caller_of_a_switch_valued_function_is_pinned``).
 SWITCH_VALUE_PROXIES: frozenset[tuple[str, str]] = frozenset(
     {
         ("kiro_crew.spec_env_launch_hints", "launch_hint"),
