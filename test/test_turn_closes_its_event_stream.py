@@ -67,6 +67,7 @@ async def test_a_turn_closes_its_event_stream(ending: str, monkeypatch: pytest.M
 async def test_a_cancel_during_the_close_still_hands_the_session_back() -> None:
     """The turn's deadline or a closed tab can land while the stream's teardown waits."""
     landed: list[bool] = []
+    turns: list[asyncio.Task[Any]] = []
 
     class _Provider(ScriptedProvider):
         async def _slow_to_close(self, events: AsyncIterator[AcpEvent]) -> AsyncIterator[AcpEvent]:
@@ -76,6 +77,7 @@ async def test_a_cancel_during_the_close_still_hands_the_session_back() -> None:
             finally:
                 task = asyncio.current_task()
                 assert task is not None
+                turns.append(task)
                 task.cancel()
                 try:
                     await asyncio.sleep(0)
@@ -90,6 +92,7 @@ async def test_a_cancel_during_the_close_still_hands_the_session_back() -> None:
     events = [AcpEvent(kind=EVENT_TEXT_CHUNK, text="hi"), done]
     record = await run_turn(TurnScript(events=events, provider=_Provider))
     assert landed == [True]
+    assert [turn.cancelled() for turn in turns] == [True]  # held, not swallowed
     assert [call.name for call in record.session_calls].count("release") == 1
     assert [frame.kind for frame in record.ws_frames].count("chat_done") == 1
 
@@ -121,7 +124,7 @@ async def test_a_closed_stream_leaves_a_session_ready_for_the_next_prompt(backen
         chunk = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}
         _feed(reader, _update(chunk))
         _feed(reader, {"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
-        streams.append(client.stream_events("go", timeout=5))
+        streams.append(client.stream_events("go"))
         assert await _read_to_completion(streams[-1]) == "hi"
         await async_wait_until(lambda: not client._turn_lock.locked())
         assert client._turn_done.is_set()
@@ -134,7 +137,7 @@ async def test_a_closed_stream_leaves_a_shared_session_ready_too(backend: str) -
     handle, runtime = _make(compact_ends=True)
     runtime.acp_backend = backend
     for _ in range(2):
-        assert "pong" in await _read_to_completion(handle.prompt("go", timeout=5))
+        assert "pong" in await _read_to_completion(handle.prompt("go"))
         # Not taken for a reader that left early, whose turn the next prompt would cancel.
         assert handle._turn_done.is_set() and handle._abandoned_prompt_id is None
     assert runtime.wire == ["prompt", "prompt"]

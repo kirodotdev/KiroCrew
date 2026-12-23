@@ -130,7 +130,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "job_wake_starts": ("data", False, "", ""),
     "_job_wake_open_seq": ("data", False, "", ""),
     "_on_agent_turn": ("data", False, "", ""),
-    "_note_queued_frame": ("function", False, "87459833bc5c", "session_handle_agent_turns"),
+    "_note_queued_frame": ("function", False, "aa7b59b6efad", "session_handle_agent_turns"),
     "_take_agent_turn_frames": ("function", False, "f546b68d1845", "session_handle_agent_turns"),
     "_rearm_agent_turn": ("function", False, "b60c5fea256e", "session_handle_agent_turns"),
     "agent_turn_pending": ("function", False, "a6632a57e602", "session_handle_agent_turns"),
