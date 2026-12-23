@@ -83,6 +83,7 @@ def _boot_refused(c: PodConfig, bin_path: Path) -> None:
         "interpreter-is-a-folder",
         "windows-line-ending",
         "interpreter-for-another-cpu",
+        "broken-program",
     ],
 )
 def test_an_unstartable_venv_is_refused_before_the_sign_in_is_written(
@@ -100,7 +101,11 @@ def test_an_unstartable_venv_is_refused_before_the_sign_in_is_written(
             b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x02\x00\xfe\xfe\x01\x00\x00\x00" + bytes(40)
         )
         interpreter.chmod(0o755)
-    scripts = {"no-shebang": b"print()\n", "windows-line-ending": b"#!/bin/sh\r\n"}
+    scripts = {
+        "no-shebang": b"print()\n",
+        "windows-line-ending": b"#!/bin/sh\r\n",
+        "broken-program": b"\x7fELF\x02\x01\x01\x00",
+    }
     script = scripts.get(case, b"#!%s -s\n" % os.fsencode(interpreter))
     c, bin_path = _pod(tmp_path, monkeypatch, script)
     monkeypatch.setattr(os, "execve", lambda *a: pytest.fail("the boot reached the exec"))
@@ -122,27 +127,19 @@ def test_a_passing_host_problem_in_the_check_is_left_to_the_exec(
 
 
 @requires_posix_pod_lifecycle
-def test_the_check_gives_the_interpreter_no_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("program", [False, True], ids=["script", "program"])
+def test_the_check_starts_what_the_exec_starts_and_gives_it_no_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: bool
 ) -> None:
-    """The venv's startup files are worktree code, and the pod's environment is not built yet."""
-    _, bin_path = _pod(tmp_path, monkeypatch, b"#!/bin/sh\n")
+    """What starts is worktree code, and the pod's own environment is not built yet."""
+    _, bin_path = _pod(tmp_path, monkeypatch, b"\x7fELF\x00" if program else b"#!/bin/sh -e\n")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "synthetic-value-of-this-test")
     given: list[object] = []
-    monkeypatch.setattr(prov.subprocess, "run", lambda *a, **k: given.append(k.get("env")))
+    monkeypatch.setattr(
+        prov.subprocess, "run", lambda argv, **k: given.append((argv, k.get("env")))
+    )
     assert prov.venv_script_problem(bin_path) is None
-    assert given == [{}]
-
-
-@requires_posix_pod_lifecycle
-def test_a_program_in_place_of_the_script_is_left_to_the_exec(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    c, bin_path = _pod(tmp_path, monkeypatch, b"\x7fELF\x02\x01\x01\x00")
-    seen: list[str] = []
-    monkeypatch.setattr(os, "execve", lambda path, argv, env: seen.append(path))
-    assert rt.boot(c, "x") == 0
-    assert seen == [str(bin_path)]
+    assert given == [([str(bin_path) if program else "/bin/sh", "--version"], {})]
 
 
 @requires_posix_pod_lifecycle

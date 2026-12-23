@@ -326,7 +326,7 @@ def venv_bin_dir(checkout: Path) -> Path:
     return checkout / ".venv" / ("Scripts" if platform_compat.IS_WINDOWS else "bin")
 
 
-#: How long the interpreter of the venv's script may take to start with nothing to do.
+#: How long the interpreter of the venv's script may take to say its version.
 _INTERPRETER_START_SECS = 10
 
 #: The errnos that say the interpreter itself cannot start: gone, no program for this
@@ -340,9 +340,9 @@ def venv_script_problem(bin_path: Path) -> str | None:
     """Why the OS cannot start the venv's ``kirocrew`` script, or None when it can.
 
     Asked before the boot writes anything: ``os.execve`` itself fails only after the pod's
-    sign-in is written. The OS is asked by starting the script's interpreter once with an
-    empty command, so whatever stops it (gone, a folder, no execute bit, another CPU type)
-    is its own answer. A file with a NUL byte is a program, not a script, and is not judged.
+    sign-in is written. The OS is asked by starting the script's interpreter once with
+    ``--version``, so whatever stops it (gone, a folder, no execute bit, another CPU type)
+    is its own answer. A file with a NUL byte is a program, and is itself what is started.
     """
     if platform_compat.IS_WINDOWS:
         return None
@@ -351,20 +351,20 @@ def venv_script_problem(bin_path: Path) -> str | None:
             head = script.read(4096)
     except OSError:
         return None  # not readable is no proof; the exec answers
-    if b"\0" in head:
-        return None
-    first = head.split(b"\n", 1)[0]
-    # Split as the OS does, on spaces and tabs: a carriage return stays in the name.
-    words = first[2:].replace(b"\t", b" ").split(b" ") if first.startswith(b"#!") else []
-    words = [word for word in words if word]
-    if not words:
-        return "it names no interpreter"
-    interpreter = os.fsdecode(words[0])
-    if os.sep not in interpreter:
-        interpreter = os.path.join(os.curdir, interpreter)  # the exec searches no PATH
+    starts = os.fspath(bin_path)
+    if b"\0" not in head:
+        first = head.split(b"\n", 1)[0]
+        # Split as the OS does, on spaces and tabs: a carriage return stays in the name.
+        words = first[2:].replace(b"\t", b" ").split(b" ") if first.startswith(b"#!") else []
+        words = [word for word in words if word]
+        if not words:
+            return "it names no interpreter"
+        starts = os.fsdecode(words[0])
+        if os.sep not in starts:
+            starts = os.path.join(os.curdir, starts)  # the exec searches no PATH
     try:
         subprocess.run(
-            [interpreter, "-c", ""],
+            [starts, "--version"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -376,7 +376,7 @@ def venv_script_problem(bin_path: Path) -> str | None:
     except OSError as exc:
         # Any other errno (ENOMEM, EAGAIN) is a host state that a restart may clear.
         if exc.errno in _INTERPRETER_CANNOT_START:
-            return f"{exc.strerror} (errno {exc.errno}) starting its interpreter {interpreter!r}"
+            return f"{exc.strerror} (errno {exc.errno}) starting {starts!r}"
     return None
 
 
