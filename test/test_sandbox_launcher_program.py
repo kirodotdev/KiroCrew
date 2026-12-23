@@ -1178,26 +1178,40 @@ def test_entering_namespaces_signals_the_parent_and_pins_propagation(tmp_path: P
     assert libc.calls[0].target == b"/" and libc.calls[0].flags == (1 << 18) | 16384
 
 
-def _denying_open(code: int, denied):  # noqa: ANN001, ANN202
-    """``os.open`` that fails with *code* for each path *denied* accepts."""
-    real = os.open
+def _denying(real, code: int, denied):  # noqa: ANN001, ANN202
+    """*real*, a path call, failing with *code* for each path *denied* accepts."""
 
-    def _open(path, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+    def _call(path, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
         if denied(os.fsdecode(path)):
             raise OSError(code, os.strerror(code), path)
         return real(path, *args, **kwargs)
 
-    return _open
+    return _call
 
 
-def _pin_refusal(tmp_path, monkeypatch, code, denied, nondumpable=True):  # noqa: ANN001, ANN202
-    """The refusal of pinning a directory while ``os.open`` fails for *denied* paths."""
+def _pin_refusal(  # noqa: ANN202
+    tmp_path,
+    monkeypatch,
+    code,
+    denied,
+    nondumpable=True,
+    stat_denied=True,
+    worked=True,  # noqa: ANN001
+):
+    """The refusal of pinning a directory while path calls fail for *denied* paths.
+
+    With *stat_denied* false only ``os.open`` fails, as it does for a missing read permission.
+    *worked* is whether ``/`` could be looked up before the launcher turned non-dumpable.
+    """
     target = tmp_path / "home" / ".kiro"
     target.mkdir(parents=True)
     run = launch(tmp_path)
     run.nondumpable = nondumpable
+    run.root_lookup_worked = worked
     with monkeypatch.context() as mp:
-        mp.setattr(program.os, "open", _denying_open(code, denied))
+        mp.setattr(program.os, "open", _denying(os.open, code, denied))
+        if stat_denied:
+            mp.setattr(program.os, "stat", _denying(os.stat, code, denied))
         return target, refusal(program._pin_mount_path, run, str(target), stat.S_ISDIR)
 
 
@@ -1246,6 +1260,60 @@ def test_a_pin_that_fails_for_another_reason_keeps_its_own_line(
     assert "another tool" not in message
 
 
+def test_a_root_denied_all_along_is_not_blamed_on_another_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A host policy (an LSM profile, a plain seccomp filter) denies "/" whether or not the
+    # caller is dumpable, so turning non-dumpable is not what denied the pin.
+    target, message = _pin_refusal(
+        tmp_path, monkeypatch, errno.EACCES, lambda path: True, worked=False
+    )
+    assert message is not None
+    assert message.startswith(f"sandbox: BLOCKED -- cannot pin {target} to mask it:")
+    assert "another tool" not in message
+
+
+@pytest.mark.parametrize("denied_from_the_start", [True, False])
+def test_the_root_lookup_is_recorded_before_the_launcher_turns_nondumpable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denied_from_the_start: bool
+) -> None:
+    libc = RecordingLibc()
+    run = launch(tmp_path, libc=libc)
+    denying = [denied_from_the_start]
+    real_prctl = libc.prctl
+
+    def _prctl(*args: int) -> int:
+        denying[0] = True
+        return real_prctl(*args)
+
+    libc.prctl = _prctl  # type: ignore[method-assign]
+    c2p_r, c2p_w = os.pipe()
+    p2c_r, p2c_w = os.pipe()
+    os.write(p2c_w, b"x")
+    try:
+        with monkeypatch.context() as mp:
+            denied = _denying(os.stat, errno.EACCES, lambda path: denying[0] and path == "/")
+            mp.setattr(program.os, "stat", denied)
+            message = refusal(program.enter_namespaces, run, c2p_w, p2c_r)
+    finally:
+        os.close(c2p_r)
+        os.close(p2c_w)
+    assert message is None, "the record refused a launch"
+    assert run.root_lookup_worked is not denied_from_the_start
+
+
+def test_an_unlistable_root_is_not_blamed_on_another_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A mode-0711 "/" refuses a listing open and still resolves every path below it.
+    target, message = _pin_refusal(
+        tmp_path, monkeypatch, errno.EACCES, lambda path: True, stat_denied=False
+    )
+    assert message is not None
+    assert message.startswith(f"sandbox: BLOCKED -- cannot pin {target} to mask it:")
+    assert "another tool" not in message
+
+
 def test_a_denied_status_file_does_not_stop_a_launch_whose_pins_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1258,7 +1326,7 @@ def test_a_denied_status_file_does_not_stop_a_launch_whose_pins_work(
     os.write(p2c_w, b"x")
     try:
         with monkeypatch.context() as mp:
-            denied = _denying_open(errno.EACCES, lambda path: path == "/proc/self/status")
+            denied = _denying(os.open, errno.EACCES, lambda path: path == "/proc/self/status")
             mp.setattr(program.os, "open", denied)
             message = refusal(program.enter_namespaces, run, c2p_w, p2c_r)
     finally:

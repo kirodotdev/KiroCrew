@@ -4341,10 +4341,11 @@ outside it first, does not say that retrying cannot fix it, and keeps
 `agent.sandbox off` as the fallback only: a container's own seccomp profile reads the
 same value, and there a restart does not help. For the same reason nothing warns about
 it at start-up, which would flag every such container install.
-The launcher's own line names that cause too. When a mask pin is denied while the launcher
-is non-dumpable, it opens `/`. If that is denied as well, the `sandbox: BLOCKED` line
-says to start Kiro Crew from a plain terminal outside the other tool. That open only
-explains a refusal that already happened; it never adds one.
+The launcher's own line names that cause too, but only when it is proven. The launcher stats
+`/` just before it turns non-dumpable, and again when a mask pin is denied. If the first
+call worked and the second fails, the `sandbox: BLOCKED` line says to start Kiro Crew from
+a plain terminal outside the other tool. In every other case the pin's own line stands.
+Neither call adds a refusal.
 
 Classification deliberately stops there. **There is no automatic fallback to an
 unconfined spawn** — that would turn a broken host into a silently unsandboxed agent,

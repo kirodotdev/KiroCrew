@@ -286,6 +286,8 @@ class Launch:
         self.stand_in_sources = {}
         #: Whether this process made itself non-dumpable before unsharing its mounts.
         self.nondumpable = False
+        #: Whether ``/`` could be looked up just before that (:func:`_denied_by_nondumpable`).
+        self.root_lookup_worked = False
         #: ``(name, (dev, ino))`` of each root-owned file the system ssh config includes,
         #: read on the host before the fork (:func:`find_system_ssh_includes`).
         self.system_ssh_includes = []
@@ -294,22 +296,28 @@ class Launch:
 # -- the launcher program continues in sandbox_launcher_parts/pinned_mounts.py --
 
 
-def _every_lookup_denied():
-    """Whether this process is denied even the open of ``/``, which every user may read.
+def _root_lookup_error():
+    """What looking up ``/`` fails with, or ``None``. ``stat`` needs no permission on it."""
+    try:
+        os.stat("/")
+    except OSError as exc:
+        return exc
+    return None
+
+
+def _denied_by_nondumpable(launch):
+    """Whether turning non-dumpable is what got this process's path lookups denied.
 
     A seccomp user-notify supervisor outside Kiro Crew (an agent sandbox or an endpoint
     tool the gateway was started under) reads each path argument from the caller's
     memory. Once this process is non-dumpable it cannot, and it denies every such call.
-    Asked only after a mask pin was denied, to explain that refusal and never to add one.
-    An open, as the pin makes, since a supervisor may trap that call and not ``stat``.
+    ``/`` could be looked up before and cannot be now, so no mode bit, host policy or
+    plain seccomp filter is the cause: those answer the same both times. Asked only after
+    a mask pin was denied, to explain that refusal and never to add one.
     """
-    try:
-        os.close(os.open("/", os.O_RDONLY | os.O_DIRECTORY))
-    except PermissionError:
-        return True
-    except OSError:
+    if not (launch.nondumpable and launch.root_lookup_worked):
         return False
-    return False
+    return isinstance(_root_lookup_error(), PermissionError)
 
 
 def enter_namespaces(launch, c2p_w, p2c_r):
@@ -336,6 +344,7 @@ def enter_namespaces(launch, c2p_w, p2c_r):
     # detached; exec resets it for the payload in any case. The parent has already
     # written the uid/gid maps, which is the one thing that needed this process to be
     # dumpable.
+    launch.root_lookup_worked = _root_lookup_error() is None
     launch.nondumpable = bool(libc.prctl) and (libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) == 0)
 
     if libc.unshare(_CLONE_NEWNS) != 0:

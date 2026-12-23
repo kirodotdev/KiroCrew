@@ -30,7 +30,7 @@ if TYPE_CHECKING:
         _S_IFLNK,
         _S_IFMT,
         _S_IFREG,
-        _every_lookup_denied,
+        _denied_by_nondumpable,
         _mount_id_of,
         _stand_in_mkdtemp,
     )
@@ -550,7 +550,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
     """
 
     def _refuse(why):
-        if isinstance(why, PermissionError) and launch.nondumpable and _every_lookup_denied():
+        if isinstance(why, PermissionError) and _denied_by_nondumpable(launch):
             sys.exit(
                 "sandbox: BLOCKED -- Kiro Crew was most likely started inside another "
                 "tool's sandbox, for example an agent's terminal. Stop Kiro Crew and start "
