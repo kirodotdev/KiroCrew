@@ -730,7 +730,9 @@ bound worker. The throttle hold below is not gated: a turn that had not begun is
 both positions. Only a session bound to an open work item (a
 `work_dispatch` worker or a nested conductor: `work_ledger.read_binding`, item open,
 not `done` unless its verdict is `fail`, no `question` still unanswered by the
-Board's rule, no `reason`) is the recovery's; every other session keeps its Resume
+Board's rule, no `reason`) is the recovery's, and each report it or the setup failure
+files is judged by that rule again under the item's lock (`_gateway_may_report`), so a
+question or a rebind that landed while it waited for the board stands; every other session keeps its Resume
 button and dead-turn bell exactly as above (except the transient resume of an unbound
 chat, below), and so does a remotely dispatched worker,
 whose item is on a `hub:` mailbox board: its conductor holds no slot here. A failed start
@@ -911,7 +913,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   start, past the requeues) keeps its bell; it is not resumed. Both decisions run on
   the gateway's event loop and read no disk: `read_bound` reads the binding off the loop
   first, once per turn, onto `turn.worker_bound` (in `note_turn_failure`, and in the
-  turn's `finally` before the bell). A cancellation that comes during that read is held on
+  turn's `finally` before the bell). A read not back in `BOUND_READ_SECS` rings the bell
+  and resumes nothing (`turn.bound_unread`): the item nobody read may hold a question. A cancellation that comes during that read is held on
   `turn.bound_read_cancel` and raised again at the turn's end, so the turn still releases
   its session (`test_worker_recovery_bound_read.py`).
 - A model throttle inside the pre-token retry ladder (`_on_acp_transient_retry`):
@@ -1012,7 +1015,7 @@ behind once nothing is held, and a Stop already handled never drops a later entr
 meanwhile has nothing left to run and ends quietly. Past the bound
 the item gets a `blocked` report, `Cause: <WHY>. Automatic resume gave up after <cap>
 tries; sending the step again resumes it. Last error: <the error>`
-(`apply_setup_failure_report`; tried again over about two and a half minutes while the host has no descriptor or disk space for it, `setup_failure_report._RETRY_WAITS`), which wakes the conductor, after the worker's own `blocked`
+(`apply_setup_failure_report`; tried again over about two and a half minutes while the host has no descriptor or disk space for it or the crew log does not take it, on the item first read, `setup_failure_report._RETRY_WAITS`), which wakes the conductor, after the worker's own `blocked`
 too (`ledger_wake_fabric.is_death_report`): the cause comes first and the
 provider's own words last. That summary (or an earlier build's, which started with
 `GAVE_UP_PREFIX`) counts as every try spent (`tries_spent`) on a `blocked` item, as that report leaves

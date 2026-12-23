@@ -169,7 +169,11 @@ async def test_a_turn_cancelled_during_the_read_still_releases_and_hands_off(mon
 
 @pytest.mark.asyncio
 async def test_a_read_that_never_answers_does_not_hold_the_turn(monkeypatch) -> None:
-    """A home that does not answer: the turn ends as a person's chat, as on main."""
+    """A home that does not answer: the turn ends on its bell, as on main. No resume: the
+    worker's item, which nobody read, may hold a question."""
+    from kiro_crew.dashboard import transient_resume
+
+    monkeypatch.setattr(transient_resume, "takes_dead_turn", lambda *_a: True)
     go = threading.Event()
     answered: list[str] = []
 
@@ -184,5 +188,6 @@ async def test_a_read_that_never_answers_does_not_hold_the_turn(monkeypatch) -> 
     try:
         await finished(wr.read_bound(turn), "the bounded read")
         assert turn.worker_bound is False and answered == []
+        assert wr.takes_dead_turn(turn, "chat_stopped_error") is False
     finally:
         go.set()

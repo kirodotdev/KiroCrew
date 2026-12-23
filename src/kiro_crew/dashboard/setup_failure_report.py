@@ -12,7 +12,6 @@ conductor wakes through the existing report wake.
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 from typing import Any
 
@@ -41,8 +40,9 @@ async def record_setup_failure(state: Any, session_key: str, error_text: str) ->
     ``""`` when the session is bound to no item, the item is closed, done, holds a
     reasoned report or a question nobody has answered (``worker_recovery.asks``: the
     report would replace it), the item went to another worker meanwhile, or the record did
-    not land. An ``OSError`` is tried again after each of :data:`_RETRY_WAITS`, since a
-    report lost to it leaves the conductor waiting on a silent worker. Never raises.
+    not land. An ``OSError``, and a report undone because the crew log did not take it, is
+    tried again after each of :data:`_RETRY_WAITS`, on the item first read: a report lost
+    to it leaves the conductor waiting on a silent worker. Never raises.
     """
     # Imported on use: the recorder reaches the work-ledger handlers and the crew log's
     # storage, which a gateway that never fails a worker's start does not load.
@@ -51,25 +51,43 @@ async def record_setup_failure(state: Any, session_key: str, error_text: str) ->
 
     worker_key = session_ledger.ledger_key(session_key)
 
-    async def file_once() -> str:
-        binding = await asyncio.to_thread(work_ledger.read_binding, worker_key, strict=True)
-        if binding is None:
-            return ""
-        conductor_key, item_id = binding
-        item = await asyncio.to_thread(
-            work_ledger.read_work_item, conductor_key, item_id, strict=True
+    owed: list[tuple[str, str]] = []  # the item the failed start was for, read once
+    undone = False  # the last write committed; "" then means its entry did not land
+
+    def apply(conductor_key: str, item_id: str, *, summary: str) -> Any:
+        nonlocal undone
+        undone = False
+        done = work_ledger.apply_setup_failure_report(
+            conductor_key,
+            item_id,
+            summary=summary,
+            worker_key=worker_key,
+            asks=worker_recovery.asks,
         )
-        if item is not None and await asyncio.to_thread(worker_recovery.asks, conductor_key, item):
-            return ""
-        return await record_gateway_report(
+        undone = done is not None
+        return done
+
+    async def file_once() -> str:
+        if not owed:
+            binding = await asyncio.to_thread(work_ledger.read_binding, worker_key, strict=True)
+            if binding is None:
+                return ""
+            owed.append(binding)
+        conductor_key, item_id = owed[0]
+        # Strict: a file that does not read now is tried again, not taken for a gone item.
+        await asyncio.to_thread(work_ledger.read_work_item, conductor_key, item_id, strict=True)
+        filed = await record_gateway_report(
             state,
             worker_key,
             conductor_key,
             item_id,
             summary_for(error_text),
-            apply=functools.partial(work_ledger.apply_setup_failure_report, worker_key=worker_key),
+            apply=apply,
             operation=_OPERATION,
         )
+        if undone and not filed:
+            raise OSError("the crew log did not take the report")
+        return filed
 
     try:
         for wait in _RETRY_WAITS:

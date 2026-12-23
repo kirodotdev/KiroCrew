@@ -30,6 +30,16 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 _isolated_home = work_ledger_helpers._isolated_home
 
 
+def is_setup_failure_write(apply: Any) -> bool:
+    """Whether *apply* writes ``apply_setup_failure_report``: bound with its arguments, or
+    called by ``record_setup_failure``'s own step."""
+    write = getattr(apply, "func", apply)
+    return (
+        write is wl.apply_setup_failure_report
+        or write.__module__ == "kiro_crew.dashboard.setup_failure_report"
+    )
+
+
 def _bound_item() -> str:
     item_id = _new_item()
     wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item_id, worker_session_key=WORKER)
@@ -361,7 +371,7 @@ def _resume_harness(monkeypatch, slots: dict[str, Any]) -> tuple[list[str], list
         # As the real one answers: the item id when the write landed, "" when refused.
         got = await asyncio.to_thread(apply, conductor_key, item, summary=summary)
         # A person's Stop binds reason needs_human onto the same write.
-        if getattr(apply, "func", apply) is wl.apply_setup_failure_report:
+        if is_setup_failure_write(apply):
             filed.append(summary)
         return item if got is not None else ""
 
