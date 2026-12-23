@@ -318,6 +318,16 @@ class TestCost:
         prompt_fit.note_answer(probe, 500)
         assert prompt_fit._too_long(self.KEY, 1000, 1000.0) is False
 
+    def test_a_short_answered_probe_still_drops_the_timeouts_it_disproves(self):
+        short = prompt_fit.MIN_SAMPLE_TOKENS - 50
+        for _ in range(prompt_fit.SAMPLES_NEEDED):
+            self._timeout(short)
+        assert prompt_fit._too_long(self.KEY, short, 1000.0) is True
+        probe = prompt_fit.Call(key=self.KEY, tokens=short, alone=True, probe=True)
+        prompt_fit.note_answer(probe, 500)
+        assert prompt_fit._too_long(self.KEY, short, 1000.0) is False
+        assert self.KEY not in prompt_fit._samples, "too short to sample"
+
     def test_one_probe_at_a_time_per_model(self):
         spec = provider_mod.get(provider_mod.PROVIDER_LOCAL)
         provider = _config().decisions.provider
