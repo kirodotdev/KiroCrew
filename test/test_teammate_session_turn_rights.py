@@ -26,7 +26,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
-from teammate_caller import TEAMMATE_SUBJECT, enable_teammates, publish_teammate
+from teammate_caller import TEAMMATE_INVITE, TEAMMATE_SUBJECT, enable_teammates, publish_teammate
 
 from kiro_crew.dashboard import chat_runner as cr
 from kiro_crew.dashboard import session_control as sc
@@ -834,29 +834,57 @@ async def test_a_teammates_all_chats_press_reaches_only_their_sessions(tmp_path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("named", ["s1", "bot-1", "", "gone"])
-async def test_a_teammate_never_saves_the_new_chat_default_on_its_own(tmp_path, named: str) -> None:
-    """The new-chat default is the owner's write: a teammate's reaches it only through
-    an All chats press in a session, never a stand-alone save, with or without a key."""
+@pytest.mark.parametrize(
+    ("named", "revoked", "saved"),
+    [
+        ("s1", False, True),
+        ("s1", True, False),
+        ("bot-1", False, False),
+        ("", False, False),
+        ("gone", False, False),
+    ],
+    ids=["session", "revoked", "bot-chat", "no-session", "unknown"],
+)
+async def test_a_teammate_saves_the_new_chat_default_only_from_a_session(
+    tmp_path, named: str, revoked: bool, saved: bool
+) -> None:
+    """A teammate saves the new-chat default alone, as the owner does, only from a
+    session and while their access stands, audited under their own name."""
     from kiro_crew.dashboard.handlers import files as files_mod
+    from kiro_crew.shared_crew import ssm_invites
 
     path = tmp_path / "config.json"
     path.write_text("{}", encoding="utf-8")
     state = _make_state(tmp_path)
     state.get_or_create_slot("s1")
     state.get_or_create_slot("bot-1").mode = "member"
+    if revoked:
+        ssm_invites._cache.pop(TEAMMATE_INVITE)  # type: ignore[union-attr]
     app = _as_teammate(state)
     app.router.add_put("/api/dashboard/config-test", files_mod.api_dashboard_config)
     body: dict = {"default_approval_mode": "trust"}
     if named:
         body["slot"] = named
-    with patch("kiro_crew.config.loader.config_path", return_value=path):
+    audits: list[dict] = []
+    sel = MagicMock()
+    sel.log_api_access.side_effect = lambda **kw: audits.append(kw)
+    with (
+        patch("kiro_crew.config.loader.config_path", return_value=path),
+        patch("kiro_crew.sel.sel", return_value=sel),
+    ):
         async with TestClient(TestServer(app)) as client:
             resp = await client.put("/api/dashboard/config-test", json=body)
             answer = await resp.json()
-    assert resp.status == 403
-    assert answer["code"] == "default_approval_mode_owner_only"
-    assert "default_approval_mode" not in path.read_text(encoding="utf-8")
+    if saved:
+        assert resp.status == 200, answer
+        assert '"trust"' in path.read_text(encoding="utf-8")
+        (audit,) = [a for a in audits if a["operation"].startswith("default_approval_mode")]
+        assert audit["caller"] == f"dashboard:default_approval_mode:{TEAMMATE_SUBJECT}"
+        assert audit["resources"] == "s1"
+    else:
+        assert resp.status == 403
+        assert answer["code"] == "default_approval_mode_owner_only"
+        assert "default_approval_mode" not in path.read_text(encoding="utf-8")
 
 
 def test_a_continue_after_the_owners_regenerate_keeps_a_teammates_request_in_mode(

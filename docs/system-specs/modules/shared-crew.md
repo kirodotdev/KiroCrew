@@ -895,15 +895,20 @@ everyone: everyone's open chats change, and Bot, app, scheduled and Slack chats 
 their mode (`test_all_chats_press_reach_kinds`). `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
 gate (`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
 them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
-Default Approval Mode row with that session named (`?session=`). There a teammate's
-pick stays on the page and the "Apply to open chats" switch starts off; turning it on
-is an All chats press from that session (`POST /api/chat/all-chats-mode` with the key),
-also for an unchanged default: it sets the new-chat default and applies the mode to
-every open plain session, the owner's and other teammates' too, and the gateway takes it only when the named chat is a session. The
-switch is drawn once the picked mode is allowed, so a pick over a stored default the
-policy blocks shows it too. The default-only write
-(`PUT /api/dashboard/config`, `default_approval_mode`) stays the machine owner's: a
-teammate gets 403 with or without a session key. Settings opened any other way shows a teammate no row.
+Default Approval Mode row with that session named (`?session=`). That row works as the
+owner's: a pick saves the new-chat default at once (`PUT /api/dashboard/config`,
+`default_approval_mode`, naming the session as `slot`), and turning on "Apply to open
+chats" is an All chats press from that session (`POST /api/chat/all-chats-mode` with
+the key), also for an unchanged default, which applies the mode to every open plain
+session, the owner's and other teammates' too. The gateway takes a teammate's save only
+when the named chat is a session and the teammate still has access
+(`file_api/default_mode_writer`), and audits it under their own name
+(`dashboard:default_approval_mode:<subject>`); otherwise 403
+`default_approval_mode_owner_only`. Decided by Bolin Chen (maintainer) on 2026-12-23
+in Slack, relayed by an agent: a teammate's pick saves the default as the owner's
+does, replacing the narrower reading that kept the default-only save the owner's,
+since the press already does more and the row should work the same for everyone.
+Settings opened any other way shows a teammate no row.
 A teammate's turn names who sent it (`_turn_teammate_who`, `turn_sender.Senders`),
 carried through the queue, steers, retries and the drain beside the mark, and
 `turn_is_owners` and `turn_follows_chat_mode` ask `turn_sender.still_admitted` at each

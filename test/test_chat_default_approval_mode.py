@@ -369,8 +369,9 @@ async def test_a_seed_by_default_never_writes_the_owner_marker(state, cfg, sel) 
 async def test_a_teammate_cannot_set_the_owners_start_mode(
     tmp_path, sel, _floor_monkeypatch
 ) -> None:
-    """A Shared Crew teammate passes the owner gate but may not choose the owner's
-    start mode, so config.json never takes it from them."""
+    """A Shared Crew teammate who names no session passes the owner gate but may not
+    choose the start mode, so config.json never takes it from them (from a session
+    they may: ``test_teammate_session_turn_rights``)."""
     from unittest.mock import patch
 
     from kiro_crew.dashboard.handlers import files as files_mod
