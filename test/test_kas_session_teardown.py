@@ -116,7 +116,10 @@ def _readiness_subject(tmp_path, monkeypatch, wait_mcp_ready):
     monkeypatch.setattr(runtime_mod, "required_managed_servers", lambda *_a, **_k: {"core"})
     monkeypatch.setattr(runtime_mod, "active_custom_agent", lambda *_a, **_k: None)
     handle = SimpleNamespace(
-        session_id="failed", wait_mcp_ready=wait_mcp_ready, settle_kas_model_select=AsyncMock()
+        session_id="failed",
+        _session_key="dashboard:a",
+        wait_mcp_ready=wait_mcp_ready,
+        settle_kas_model_select=AsyncMock(),
     )
     return runtime, handle, send, sibling_queue
 

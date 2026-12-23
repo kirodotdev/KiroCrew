@@ -19,6 +19,7 @@ from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from acp_runtime_helpers import _make_runtime
 
+from kiro_crew.acp import abandoned_load_fabric
 from kiro_crew.acp.mcp_reattempt import SandboxRuleRefusal
 from kiro_crew.acp.runtime import AcpRuntimeError, AcpSessionHandle
 from kiro_crew.acp.types import (
@@ -85,6 +86,7 @@ async def test_a_kas_load_whose_mcp_init_failed_is_closed_and_keeps_its_record(
 def _failing_handle(sid: str, exc: BaseException) -> MagicMock:
     handle = MagicMock()
     handle.session_id = sid
+    handle._session_key = "dashboard:a"
     handle.drain_init = AsyncMock(side_effect=exc)
     return handle
 
@@ -118,6 +120,12 @@ async def test_an_unconfirmed_close_still_unregisters_and_is_not_retried(
     rt._acp_backend = ACP_BACKEND_KAS
     rt._session_queues["sid-a"] = asyncio.Queue()
     sent: list[str] = []
+    kept: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        abandoned_load_fabric,
+        "close_after_unconfirmed_close",
+        lambda _rt, key, sid: kept.append((key, sid)),
+    )
 
     async def _fake_send(method, params, timeout=None):
         sent.append(method)
@@ -131,6 +139,8 @@ async def test_an_unconfirmed_close_still_unregisters_and_is_not_retried(
     assert sent == [METHOD_SESSION_CLOSE]
     assert "sid-a" not in rt._session_queues
     assert "sid-a" in rt._unconfirmed_teardowns
+    # The chat's next start is sent back to the engine that may still hold its session.
+    assert kept == [("dashboard:a", "sid-a")]
 
 
 @pytest.mark.asyncio

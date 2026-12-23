@@ -24,6 +24,7 @@ from kiro_crew import work_ledger
 from kiro_crew.acp import kas_mcp_lazy_sign_in as lazy
 from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric as lazy_fabric
 from kiro_crew.acp import kas_mcp_open_calls_fabric as open_calls
+from kiro_crew.acp import kas_mcp_sign_in_line_fabric as line
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_KAS_MCP_STATUS, JsonRpcMessage
 from kiro_crew.agent_sdk import mcp_sign_in_fabric as engine
@@ -148,11 +149,36 @@ async def test_rf_row_32_waiters_for_the_server_just_signed_in_reconnect_without
         assert runtime.begin_mcp_sign_in(session_id, server) is True
     await resets.started()
 
+    _status(runtime, "s1", {"a": "connected"})
     sent = await resets.answer(0, success=True)
 
     assert sent[1:] == [("s2", "a", False)]
     sent = await resets.answer(1, success=True)
     assert sent[2:] == [("s3", "b", True)]
+    await resets.close()
+
+
+@pytest.mark.asyncio
+async def test_rf_row_32_a_waiter_reconnects_after_the_sign_in_that_ran_meanwhile(
+    runtime_fabric_on, monkeypatch
+):
+    """The person finished while another server's sign-in held the slot: the chat in line is
+    reconnected when that one ends, before the next sign-in, and is never signed in anew."""
+    monkeypatch.setattr(line, "_CONSENT_POLL_SECS", 0)
+    held = {"s1": "a", "s2": "a", "s3": "b", "s4": "c"}
+    runtime = _runtime(**{session_id: {name: "unsigned"} for session_id, name in held.items()})
+    resets = _Resets(runtime, monkeypatch)
+    for session_id, server in held.items():
+        assert runtime.begin_mcp_sign_in(session_id, server) is True
+    await resets.started()
+    assert (await resets.answer(0, success=True))[1:] == [("s3", "b", True)]
+
+    _status(runtime, "s1", {"a": "connected"})
+    assert (await resets.started())[2:] == [], "b's sign-in holds the slot"
+    assert runtime.mcp_sign_in_holds("s2", "a")
+
+    assert (await resets.answer(1, success=False))[2:] == [("s2", "a", False)]
+    assert (await resets.answer(2, success=True))[3:] == [("s4", "c", True)]
     await resets.close()
 
 

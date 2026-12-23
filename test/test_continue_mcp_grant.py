@@ -182,6 +182,49 @@ def test_every_refusal_writes_nothing(world, setup, code, status):
         assert "slack" in json.loads(refusal.body)["error"] or setup == "parent-lacks"
 
 
+def _bot_worker(monkeypatch) -> ExecutionContext:
+    from kiro_crew import crewmate_harness, mate_worker
+
+    monkeypatch.setattr(crewmate_harness, "crew_for_member_id", lambda _cfg, _id: "atlas")
+    kit = _spec(mate_worker.MATE_WORKER_AGENT)
+    kit["tools"].append("@jira")
+    kit["mcpServers"]["jira"] = {"command": "jira-mcp"}
+    monkeypatch.setattr(mate_worker, "member_worker_spec", {"atlas": kit}.__getitem__)
+    worker = mate_worker.MATE_WORKER_AGENT
+    return ExecutionContext(
+        "m1", MemoryStoreRef("member-m1", "m1"), "template", worker, mcp_selection=()
+    )
+
+
+def test_a_bots_worker_gets_a_server_of_that_bots_kit(world, monkeypatch):
+    world.records[KEY] = _bot_worker(monkeypatch)
+
+    _done, keys, refusal = _go(world, ["jira"])
+
+    assert refusal is None and keys == {"mcp_servers_added": ["jira"]}
+
+
+def test_a_bot_whose_harness_cannot_start_refuses_before_the_dispatch(world, monkeypatch):
+    """Typed, so the route gives the admission back instead of saying the run may have started."""
+    from kiro_crew import mate_worker
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+
+    world.records[KEY] = _bot_worker(monkeypatch)
+    refused = CrewmateHarnessUnavailable("atlas", "codex")
+
+    def start(*_args):
+        raise refused
+
+    monkeypatch.setattr(mate_worker, "subagent_start_backend", start)
+
+    done, _keys, refusal = _go(world, ["slack"])
+
+    body = json.loads(refusal.body)
+    assert done is None and world.writes == 0
+    assert (refusal.status, body["code"]) == (400, refused.code)
+    assert str(refused) in body["error"]
+
+
 def test_a_named_agents_run_is_not_narrowed_and_the_reply_says_so(world):
     world.records[KEY] = _record(selection=None, template="my-reviewer")
 

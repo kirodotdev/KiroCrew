@@ -143,7 +143,7 @@ def _guard3(g: ModuleType, data: ModuleType, files: list[str], held: str, worker
     if hint := g._rows.guard3_hint(verdict["new"]):
         lines.append(hint)
     record = {"main": held, "files": runnable, "pytest_exit": code, "verdict": verdict}
-    g._g3.write_artifact(out, g.REPO, {**record, "pytest_args": [], "red": bool(needs)})
+    g._g3.write_artifact(out, {**record, "pytest_args": [], "red": bool(needs)})
     where = g._g3.shown(out, g.REPO)
     lines.append(f"guard3: {len(runnable)} file(s), pytest exit {code}, evidence {where}")
     return lines, needs

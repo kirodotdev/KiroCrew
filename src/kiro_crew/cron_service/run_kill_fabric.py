@@ -32,8 +32,8 @@ async def read_commands(
 ) -> RunningCommands:
     """The process trees of the commands *session_key*'s run has in flight on shared engines.
 
-    Read before the reset, which ends the calls that name them. Such an engine takes no new
-    session from here on: a process the run detached is in no tree and ends only with the
+    Read before the reset, which ends the calls that name them. The run's engine takes no new
+    session from here on: on a shared one a process the run detached is in no tree and ends only with the
     engine, so the engine must end once its present sessions leave. A tree that could not be
     read is kept as None, which :func:`end_commands` reports. Never raises.
     """
@@ -41,9 +41,10 @@ async def read_commands(
     for session, handle in pairs:
         engine_pid = getattr(handle, "pid", None) or 0
         try:
+            # First, so an engine the run is alone on is still its own when the reset ends it.
+            table().close_to_joins(engine_pid)
             if not table().lease_keys_on_pid(engine_pid) - {session_key}:
                 continue
-            table().close_to_joins(engine_pid)
             calls = tool_tree.shell_calls(getattr(session, "provider", None))
             if calls is None:
                 continue

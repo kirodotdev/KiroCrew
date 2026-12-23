@@ -14,7 +14,7 @@ one does (:func:`set_waiting_hook`). A place is given up when its session left o
 longer waits for a sign-in. When the sign-in that ended was of the same server (its name and
 its saved sign-in, :class:`Offer`) and did
 not fail, the sessions in line for it are reconnected without a sign-in
-(``begin_mcp_reattempt``): a second ``startOAuth`` reset drops the grant the first one
+(``begin_mcp_reattempt``), as soon as no other sign-in holds the slot: a second ``startOAuth`` reset drops the grant the first one
 just got. The engine answers a sign-in at most 60 s in, with its consent page still open;
 the sessions in line for that server then wait until its session reports the server
 connected or failed (:func:`_until_consented`), and other servers' sign-ins go ahead.
@@ -67,6 +67,9 @@ class Offer(NamedTuple):
 _OFFERS: WeakKeyDictionary[AcpRuntime, dict[SignIn, Offer]] = WeakKeyDictionary()
 
 
+#: Each engine's places whose server was signed in meanwhile: each is reconnected, never signed
+#: in, once the slot is free.
+_GRANTED: WeakKeyDictionary[AcpRuntime, dict[SignIn, asyncio.Queue[Any]]] = WeakKeyDictionary()
 #: Each engine's answered sign-ins whose consent is still open, by server name.
 _OPEN: WeakKeyDictionary[AcpRuntime, dict[str, SignIn]] = WeakKeyDictionary()
 #: How often an open consent is looked at, and for how long: past the engine's longest
@@ -107,7 +110,8 @@ def set_waiting_hook(self: AcpRuntime, session_id: str, hook: WaitingHook) -> No
 
 def in_line(self: AcpRuntime, session_id: str, server_name: str) -> bool:
     """Whether this sign-in waits its turn."""
-    return (session_id, server_name) in _LINES.get(self, {})
+    entry = (session_id, server_name)
+    return entry in _LINES.get(self, {}) or entry in _GRANTED.get(self, {})
 
 
 def _same_server(self: AcpRuntime, one: SignIn, other: SignIn) -> bool:
@@ -133,9 +137,9 @@ def wait_in_line(self: AcpRuntime, session_id: str, server_name: str) -> bool:
     queue = self._session_queues.get(session_id)
     if queue is None or self._mcp_sign_in == entry:
         return False
-    line = _LINES.setdefault(self, {})
-    if entry in line:
+    if in_line(self, *entry):
         return True
+    line = _LINES.setdefault(self, {})
     line[entry] = queue
     busy = self._mcp_sign_in or _OPEN.get(self, {}).get(server_name)
     logger.info(
@@ -172,8 +176,12 @@ def slot_freed(self: AcpRuntime, ended: SignIn | None = None, *, signed_in: bool
             if open_now.get(ended[1]) == ended:
                 del open_now[ended[1]]
             if signed_in and not self._dead:
-                _reconnect_same(self, ended)
+                granted = _GRANTED.setdefault(self, {})
+                for place in [e for e in line if _same_server(self, e, ended)]:
+                    offers.pop(place, None)
+                    granted[place] = line.pop(place)
             offers.pop(ended, None)
+    _reconnect_granted(self)
     if not line:
         return
     if self._dead:
@@ -191,14 +199,15 @@ def slot_freed(self: AcpRuntime, ended: SignIn | None = None, *, signed_in: bool
         offers.pop(entry, None)
 
 
-def _reconnect_same(self: AcpRuntime, ended: SignIn) -> None:
-    """Reconnect, with the grant *ended* got, the sessions in line for the same server."""
-    line, offers = _LINES.get(self, {}), _OFFERS.get(self, {})
-    for entry in [e for e in line if _same_server(self, e, ended)]:
-        offers.pop(entry, None)
-        if self._session_queues.get(entry[0]) is line.pop(entry):
-            if _waits_for_sign_in(self, *entry):
-                self.begin_mcp_reattempt(*entry)
+def _reconnect_granted(self: AcpRuntime) -> None:
+    """Reconnect the sessions whose server another session signed in to, once the slot is free."""
+    granted = _GRANTED.get(self, {})
+    if self._mcp_sign_in is not None or self._dead:
+        return
+    while granted:
+        entry, queue = granted.popitem()
+        if self._session_queues.get(entry[0]) is queue and _waits_for_sign_in(self, *entry):
+            self.begin_mcp_reattempt(*entry)
 
 
 async def _until_consented(self: AcpRuntime, ended: SignIn) -> None:

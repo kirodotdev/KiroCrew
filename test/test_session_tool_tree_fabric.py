@@ -199,9 +199,10 @@ async def test_rf_row_113_a_force_end_closes_a_shared_engine_before_it_reads(
     found = await run_kill_fabric.read_commands(
         [(SimpleNamespace(), SimpleNamespace(pid=UNALLOCATABLE_PID))], "cron:a"
     )
-    # An engine the run is alone on is killed whole by main's path: nothing to read.
+    # An engine the run is alone on is killed whole by main's path: nothing to read. It takes
+    # no new session either, or one that joined during the reset would keep it alive.
     assert found == ({UNALLOCATABLE_PID: [(UNALLOCATABLE_PID + 1, "s")]} if shared else {})
-    assert (table.closed, seen) == (([UNALLOCATABLE_PID], ["sess-a"]) if shared else ([], []))
+    assert (table.closed, seen) == ([UNALLOCATABLE_PID], ["sess-a"] if shared else [])
 
 
 @pytest.mark.asyncio
@@ -230,6 +231,19 @@ def test_children_nobody_could_read_are_not_no_children(monkeypatch, engine_live
     listings = iter([None, []])
     monkeypatch.setattr(liveness, "strict_direct_children", lambda _proc, _pid: next(listings))
     assert tool_tree.capture(_calls(UNALLOCATABLE_PID, "sess-a")) == []
+
+
+@pytest.mark.asyncio
+async def test_a_host_with_no_proc_reports_the_command_it_could_not_read(monkeypatch) -> None:
+    """macOS: a child of the command in a process group of its own may outlive the run."""
+    monkeypatch.setattr(tool_tree, "_PROC", "/no/such/proc")
+    monkeypatch.setattr(run_kill_fabric, "table", lambda: _Table({"cron:a", "cron:b"}))
+    calls = _calls(UNALLOCATABLE_PID, "sess-a")
+    monkeypatch.setattr(run_kill_fabric.tool_tree, "shell_calls", lambda _p: calls)
+    pairs = [(SimpleNamespace(), SimpleNamespace(pid=UNALLOCATABLE_PID))]
+    found = await run_kill_fabric.read_commands(pairs, "cron:a")  # type: ignore[arg-type]
+    failure = await run_kill_fabric.end_commands(found)
+    assert failure == "the run's command could not be read, so it may still be running"
 
 
 @pytest.mark.asyncio

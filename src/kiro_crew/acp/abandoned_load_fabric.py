@@ -13,7 +13,7 @@ import logging
 from collections.abc import Coroutine
 from typing import Any
 
-from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout
+from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, answer_lost
 from kiro_crew.acp.session_provider_shared import close_after_unconfirmed_close
 
 logger = logging.getLogger("kiro_crew.acp.runtime")
@@ -51,8 +51,20 @@ async def _close_once_settled(
 ) -> None:
     await asyncio.wait({load})
     failure = None if load.cancelled() else load.exception()
-    if load.cancelled() or not (failure is None or isinstance(failure, AcpRequestTimeout)):
+    unanswered = isinstance(failure, AcpRequestTimeout) or answer_lost(failure)
+    if load.cancelled() or not (failure is None or unanswered):
         return  # refused: it restored nothing
+    await close_left(runtime, session_id, session_key)
+
+
+async def close_left(runtime: Any, session_id: str, session_key: str) -> None:
+    """Close the session a failed load left on *runtime*, with its record kept (``session/close``).
+
+    Left resident, the engine keeps owning the session and refuses a prompt from any other
+    engine ("loaded in another program") for as long as other chats keep it alive, and takes
+    no new array for that id. A close that is not confirmed sends *session_key*'s next start
+    back to this engine.
+    """
     gone = False
     try:
         gone = await runtime.evict_session(session_id) is not False

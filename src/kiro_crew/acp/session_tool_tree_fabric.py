@@ -76,9 +76,9 @@ def shell_calls(provider: Any) -> ShellCalls | None:
 
 def capture(calls: ShellCalls) -> list[Identity]:
     """The process trees of *calls*, leaf first. OSError when a live engine's children cannot
-    be told. Blocking: walks ``/proc``."""
+    be told, as on a host with no ``/proc``. Blocking: walks ``/proc``."""
     if not os.path.isdir(_PROC):
-        return []
+        raise OSError("this host has no /proc to read the engine's children from")
     try:
         children = _children(_engine_of(calls))
     except OSError:

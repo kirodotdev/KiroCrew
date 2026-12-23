@@ -726,6 +726,7 @@ def run_main_tests(
         _g3.exit_on_sigterm(),
         _g3.private_tree(REPO) as tree,
     ):
+        _g3.note_head(out, tree)
         base = Path(tmp)
         extract_base(rev, base, list(files))
         for rel in files:
@@ -977,7 +978,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(hint)
     red = main_tests_red(verdict)
     record = {"main": held, "main_why": held_why, "files": files, "pytest_exit": code}
-    _g3.write_artifact(out, REPO, {**record, "pytest_args": extra, "verdict": verdict, "red": red})
+    _g3.write_artifact(out, {**record, "pytest_args": extra, "verdict": verdict, "red": red})
     print(
         "Guard 3 main-tests: "
         + json.dumps({k: len(v) for k, v in verdict.items()})

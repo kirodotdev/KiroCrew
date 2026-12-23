@@ -570,12 +570,15 @@ def may_carry_selection(session_key: str) -> bool:
 def guard_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
     """:func:`session_scope` for the unresolved-ref guard, read where the array is composed.
 
-    ``(None, False)`` with the Runtime Fabric off, and no read at all then. Never raises:
-    on any error it is ``(None, False)``, so the guard judges the disk spec, and one line is
-    logged. Blocking.
+    ``(None, False)`` with the Runtime Fabric off, and no read at all then. Claude's strict
+    flag is read off it too, so a selection that cannot be read raises
+    :class:`SelectionUnreadable`, as the projection beside it does. On any other error it is
+    ``(None, False)``: the guard judges the disk spec, and one line is logged. Blocking.
     """
     try:
         return session_scope(session_key) if runtime_fabric_on() else (None, False)
+    except SelectionUnreadable:
+        raise
     except Exception:  # noqa: BLE001 - a diagnostic's input never fails a compose
         logger.warning("ref guard: the MCP selection of %r is unreadable", session_key)
         return None, False

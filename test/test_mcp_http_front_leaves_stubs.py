@@ -314,6 +314,22 @@ async def test_a_workflow_steps_call_counts_for_its_chat_when_the_sink_takes_its
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_chat_whose_live_step_is_no_longer_known_keeps_its_stubs(chat, monkeypatch):
+    """What that step calls next is counted for no chat, so the page it opens has no other guard."""
+    monkeypatch.setattr(upgrade, "_STEP_CHATS_MAX", 1)
+    runtime = SimpleNamespace(_session_queues={"sid": None})
+    http_session.note_http_session(
+        runtime, "sid", "tok", SimpleNamespace(_session_key="dashboard:c1")
+    )
+    kept = http_session.kept_stubs("tok")
+    assert kept is not None
+    upgrade.note_step(runtime, {"sessionId": "first", "parentSessionId": "sid"})
+    assert kept.called is False
+    upgrade.note_step(runtime, {"sessionId": "second", "parentSessionId": "sid"})
+    assert kept.called is True
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.parametrize("shares", [True, False])
 @pytest.mark.asyncio
 async def test_a_sub_agents_call_counts_for_the_chat_whose_servers_it_uses(chat, shares):

@@ -148,9 +148,13 @@ def twin_row(source: str, digest: str, reconciled: str, own: bool) -> str:
 
 def guard3_hint(new: Iterable[str]) -> str:
     """For the ids Guard 3 calls ``new``. An id whose COPY-NAME row does not fit its
-    failure has a row already, and a collection error (no ``::``) is no test: neither gets
-    one."""
-    ids = [tid for tid in new if "::" in tid and " [COPY-NAME," not in tid]
+    failure has a row already, a collection error (no ``::``) is no test, and a fixture
+    error is fixed, not listed: none gets one."""
+    ids = [
+        tid
+        for tid in new
+        if "::" in tid and " [COPY-NAME," not in tid and " [failed on " not in tid
+    ]
     if not ids:
         return ""
     rows = [

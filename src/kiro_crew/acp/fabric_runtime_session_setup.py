@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.acp import child_spawn_record
 from kiro_crew.acp import claude_strict_fabric as strict_fabric
 from kiro_crew.acp.joined_session_folder import _join_crew_folder
+from kiro_crew.acp.mcp_session_report import active_custom_agent
 from kiro_crew.agent import _mcp_registry_mode
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HTTP_CREW_MCP
 from kiro_crew.fabric_session_verdict import SessionFacts, http_replace_scope
@@ -48,6 +49,13 @@ def grants_nothing(kas_agents: list[dict[str, Any]], active_agent: str) -> bool:
         and not a.get("allowedTools")
         for a in kas_agents
     )
+
+
+def starts_a_server(params: dict[str, Any], wire_agent: str) -> bool:
+    """Whether a session sent *params* may start an MCP server, and so report one. A
+    tool-free one-liner (a chat's title) on an engine chats share starts none."""
+    own = active_custom_agent(params, wire_agent)
+    return bool(params.get("mcpServers")) or own is None or not grants_nothing([own], wire_agent)
 
 
 async def without_spec_side(

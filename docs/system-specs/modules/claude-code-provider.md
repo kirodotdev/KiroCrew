@@ -474,7 +474,8 @@ on, a worker whose execution record names its servers (`_mcp_ref_scope`, a selec
 is not bare) gets `strictMcpConfig: true` in its envelope (`acp/claude_strict_fabric.py`),
 so Claude Code starts none of the servers in the person's own `~/.claude.json` or the
 project's `.mcp.json` for it. That is intended: the selection is the worker's whole server
-list, on its own process and on a shared one. A chat, and a worker that names no servers,
+list, on its own process and on a shared one. A selection that cannot be read refuses the
+start (`mcp_selection_unreadable`), as the server array does. A chat, and a worker that names no servers,
 keeps them as with the fabric off.
 
 In the flag:

@@ -413,9 +413,8 @@ async def load_session(
             launch_spec,
             session_key or "",
         )
-        # As create: one answer for both halves of the array, and the start's
-        # priority and origin (``call_origin``). With the runtime fabric off a load
-        # stamps nothing, as on main.
+        # As create: one answer for both halves of the array, and the start's priority
+        # and origin (``call_origin``). Off, a load stamps nothing, as on main.
         if runtime_fabric_on():
             from kiro_crew.acp.fabric_runtime_session_create import (  # noqa: PLC0415
                 placed_pooled_servers,
@@ -1417,9 +1416,10 @@ async def _wait_managed_mcp(
                 and self._host_sends_mcp_init
                 and not self._mcp_switched_off
             )
-            if runtime_fabric_on() and handle.crew_background:
-                # A tool-free one-liner on an engine chats share: it declared no server.
-                expects_report = False
+            if expects_report and runtime_fabric_on():
+                from kiro_crew.acp import fabric_runtime_session_setup  # noqa: PLC0415
+
+                expects_report = fabric_runtime_session_setup.starts_a_server(params, wire_agent)
             await handle.drain_init(
                 stale_report_frames=stale_report_frames,
                 no_report_ceiling=None if expects_report else 0.0,
@@ -1464,21 +1464,18 @@ async def _wait_managed_mcp(
         # read it and run the served-default check on it before any prompt.
         await handle.settle_kas_model_select()
     except BaseException as failure:
-        # No handle escapes on failure. A fresh session/new has no history
-        # to preserve, so it is deleted from the host and its MCP children reaped.
-        # A session/load is closed with ``session/close``, which keeps the stored
-        # record for a later resume. Left resident, the engine keeps owning the
-        # session and refuses a prompt from any other engine ("loaded in another
-        # program"); a shared engine outlives this start, so that lasts until its
-        # last tenant leaves. On a host whose close is not proved to free the
-        # session the load is only unregistered locally. The id is the sandbox
-        # rule's retry too: the engine takes a new array only for a session it
-        # does not hold.
+        # No handle escapes on failure. A fresh session/new has no history, so it is deleted. A
+        # load keeps its record: closed (``close_left``), or unregistered with no proved close.
         if "sessionId" in params and (
             isinstance(failure, SandboxRuleRefusal)
             or (self.acp_backend in ACP_BACKENDS_SESSION_EVICTION and runtime_fabric_on())
         ):
-            await asyncio.shield(self.evict_session(handle.session_id))
+            if runtime_fabric_on():
+                from kiro_crew.acp.abandoned_load_fabric import close_left  # noqa: PLC0415
+
+                await asyncio.shield(close_left(self, handle.session_id, handle._session_key))
+            else:
+                await asyncio.shield(self.evict_session(handle.session_id))
         elif "sessionId" in params:
             self.unregister_session(handle.session_id)
         else:

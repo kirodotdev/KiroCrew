@@ -25,6 +25,7 @@ from acp_runtime_helpers import _make_runtime
 
 from kiro_crew.acp import runtime_session_load
 from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.acp.session_handle_runtime_contract import AcpFrameTooLarge
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD
 from kiro_crew.testing.wait import finished
@@ -579,9 +580,8 @@ async def test_a_reload_that_sends_nothing_keeps_what_a_child_joins(monkeypatch,
 @pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("confirms", [True, False])
-async def test_a_load_stopped_before_its_answer_leaves_no_session_behind(
-    monkeypatch, confirms
-) -> None:
+@pytest.mark.parametrize("ends", ["stopped", "answer-too-large"])
+async def test_a_load_with_no_answer_leaves_no_session_behind(monkeypatch, ends, confirms) -> None:
     """The engine outlives the chat's start, and refuses the chat's prompts anywhere else."""
     from kiro_crew.acp import abandoned_load_fabric
 
@@ -594,6 +594,8 @@ async def test_a_load_stopped_before_its_answer_leaves_no_session_behind(
         if method == METHOD_SESSION_LOAD and not asked.is_set():
             asked.set()
             await answer.wait()
+            if ends == "answer-too-large":
+                raise AcpFrameTooLarge("the reply was dropped")
         return await compose(method, params, timeout)
 
     evicted: list[str] = []
@@ -621,13 +623,17 @@ async def test_a_load_stopped_before_its_answer_leaves_no_session_behind(
 
     first = load()
     await finished(asked.wait(), "the load was sent")
-    first.cancel()
-    with pytest.raises(asyncio.CancelledError):
+    if ends == "stopped":
+        first.cancel()
+    else:
+        answer.set()
+    with pytest.raises((asyncio.CancelledError, AcpFrameTooLarge)):
         await first
     again = load()  # the next start waits until the first load's session is closed
-    await asyncio.sleep(0)
-    assert evicted == []
-    answer.set()
+    if ends == "stopped":
+        await asyncio.sleep(0)
+        assert evicted == []
+        answer.set()
     handle = await finished(again, "the second load")
     assert evicted == ["sid-9"] and handle.session_id == "sid-9"
     assert returned == ([] if confirms else [("dashboard:abc", "sid-9")])

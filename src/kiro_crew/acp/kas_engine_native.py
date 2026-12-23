@@ -172,8 +172,13 @@ def _named(spec: dict[str, Any], key: str) -> set[str]:
 def _mounts_a_subagent_tool(spec: dict[str, Any]) -> bool:
     """Whether *spec* mounts the tool that takes any agent's name, or one agent's own."""
     from kiro_crew.acp.chat_runtime_sharing import spec_grants_native_subagents
+    from kiro_crew.acp.kas_subagent_targets import _lists_per_agent_tool
 
-    return spec_grants_native_subagents(spec) or _mounts_generic_tool(spec)
+    return (
+        spec_grants_native_subagents(spec)
+        or _mounts_generic_tool(spec)
+        or _lists_per_agent_tool(spec)
+    )
 
 
 def _mounts_generic_tool(spec: dict[str, Any]) -> bool:
