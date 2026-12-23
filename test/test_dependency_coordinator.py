@@ -658,6 +658,54 @@ class TestTerminalSignals:
         v = coord.report("q", _signal(KIND_QUOTA_EXHAUSTED, retry_at=T0 + 86_400.0), generation=gen)
         assert v.outcome == "wait" and v.retry_at == T0 + 86_400.0
 
+    def test_terminal_signal_prunes_empty_scope_so_later_task_gets_fresh_schedule(
+        self, store: TaskStore, clock: Clock
+    ) -> None:
+        """When the last task on a scope terminates, drop the empty schedule so
+        its stale ``since`` and ``retry_at`` cannot poison a future unrelated task."""
+        coord = _coord(store, clock, wait_deadline_secs=60.0)
+        g1 = _running(store, "t1")
+        coord.report("t1", _signal(retry_at=T0 + 300.0), generation=g1)
+        assert coord.scopes() == [GH]
+
+        clock.advance(10.0)
+        v_term = coord.report("t1", _signal(KIND_PERMANENT_PARAM_ERROR), generation=g1)
+        assert v_term.outcome == "terminal" and v_term.state == model.FAILED
+        assert coord.scopes() == []
+        assert coord.next_deadline() is None
+
+        # Advance past t1's 60s wall-clock deadline while still before its old 300s retry_at.
+        clock.advance(60.0)
+        assert coord.tick() == []
+
+        g2 = _running(store, "t2")
+        v2 = coord.report("t2", _signal(), generation=g2)
+        assert v2.outcome == "wait" and v2.state == model.WAITING_DEPENDENCY
+        assert v2.attempts == 1 and v2.retry_at == clock.t + 2.0
+        assert store.state_of("t2") == model.WAITING_DEPENDENCY
+
+    def test_terminal_signal_prunes_empty_in_flight_scope_and_keeps_shared_scope(
+        self, store: TaskStore, clock: Clock
+    ) -> None:
+        coord = _coord(store, clock)
+        g1 = _running(store, "t1")
+        g2 = _running(store, "t2")
+        coord.report("t1", _signal(retry_at=T0 + 300.0), generation=g1)
+        coord.report("t2", _signal(retry_at=T0 + 300.0), generation=g2)
+
+        # Terminating one waiter must keep the scope for the remaining waiter.
+        coord.report("t1", _signal(KIND_AUTH_FAILED), generation=g1)
+        assert coord.scopes() == [GH]
+        assert coord.waiters(GH) == ["t2"]
+
+        # Waking the sole remaining waiter leaves it only in in_flight; a terminal
+        # report must prune the scope once neither waiters nor in_flight remain.
+        clock.advance(300.0)
+        assert coord.tick() == ["t2"]
+        coord.report("t2", _signal(KIND_PERMANENT_PARAM_ERROR), generation=_rewoken(store, "t2"))
+        assert coord.scopes() == []
+        assert coord.next_deadline() is None
+
 
 # ── parking a row that is not running ────────────────────────────────────────
 
