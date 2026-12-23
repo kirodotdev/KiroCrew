@@ -159,7 +159,8 @@ def test_off_a_cancel_during_a_forks_birth_save_cancels_it(tmp_path, monkeypatch
 
 
 def _withdrawn_logs(caplog) -> list[str]:
-    return [r.getMessage() for r in caplog.records if "withdrawn" in r.getMessage()]
+    mine = [r for r in caplog.records if r.name == "kiro_crew.dashboard.session_control"]
+    return [r.getMessage() for r in mine if "withdrawn" in r.getMessage()]
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")

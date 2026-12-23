@@ -938,6 +938,7 @@ async def test_scope_stops_in_flight_hold_no_shared_worker_thread(
     from kiro_crew import platform_compat
 
     monkeypatch.setattr(platform_compat, "trusted_system_bin_quiet", lambda name: "/usr/bin/x")
+    monkeypatch.setattr(per_chat_copy, "_SCOPE_STOP_SECS", None)  # the test ends the stops
     loop = asyncio.get_running_loop()
     pool = ThreadPoolExecutor(max_workers=2)
     loop.set_default_executor(pool)

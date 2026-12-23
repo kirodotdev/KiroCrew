@@ -14,7 +14,7 @@ from typing import Any
 import aiohttp
 import pytest
 import test_mcp_http_front_rejoin as rj
-from mcp_http_front_helpers import start_front
+from mcp_http_front_helpers import next_message, start_front
 from test_http_per_chat_calls import _call, _copy, _session, servers  # noqa: F401
 from test_mcp_gateway_backend_coverage import _make_backend
 from test_mcp_http_front_rejoin import OTHER, TOKEN, _front, _headers, _mine, daemon  # noqa: F401
@@ -228,12 +228,8 @@ async def test_an_event_a_dropped_stream_took_goes_to_the_next_stream_first(daem
             await async_wait_until(lambda: session.getter is None)  # the dead stream took it
             session.events.put_nowait(second)
             async with http.get(url, headers=headers) as stream:
-                got = b""
-                while got.count(b"list_changed") < 2:
-                    event = await finished(stream.content.readuntil(b"\n\n"), "an event")
-                    assert event, f"the stream ended after {got!r}"
-                    got += event
-            assert got.index(b"tools/list_changed") < got.index(b"prompts/list_changed")
+                got = [await next_message(stream) for _ in range(2)]
+            assert [event["method"] for event in got] == [first["method"], second["method"]]
     finally:
         await http_front.stop()
 

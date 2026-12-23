@@ -410,6 +410,6 @@ def test_a_guard_stopped_by_sigterm_mid_run_keeps_its_main_line_and_no_copy(tmp_
     finally:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # macOS: only a zombie is left
             pass
         proc.wait(timeout=FALLBACK_TIMEOUT_SECS)
