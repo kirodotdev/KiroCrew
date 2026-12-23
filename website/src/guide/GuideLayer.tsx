@@ -27,7 +27,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { motion, useReducedMotion } from 'framer-motion'
 import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Compass, Loader2, X } from 'lucide-react'
-import { openModalDialog } from './openModalDialog'
+import { inSight, openModalDialog } from './openModalDialog'
 import { Btn, IconButton } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
@@ -37,6 +37,7 @@ import { queryReadFailed } from '../utils/queryReadFailed'
 import type { MemberRosterRow } from '../api/client'
 import { GUIDE_ONLY_WITH_ITEMS } from '../uiLocations/guidePlans.gen'
 import { isDisabled } from './liveRegistry'
+import { PageAreaLayer, pageParts } from './pageAreaLayer'
 import { alreadyAt, findUiLocation, itemIsNamed, pickAlternatives, pickItems, pickNameOf, type GuideActionRefusal, type GuideStepPlan } from './guideActions'
 import { isGuideTour, liveAddress, useGuide, useViewedSlot, type GuideView } from './GuideContext'
 import { guidePageLabel } from './guidePageLabel'
@@ -46,6 +47,8 @@ import { useGuideTitleVars } from './useGuideTitleVars'
 import { clearFrozenPicks, factVerdict, freezePick, isGuideTargetVisible, offStepRoute, pickMade, resolveGuideTarget, resolveStepTarget, useGuideStepTracker, type GuideRect } from './useGuideStepTracker'
 import { GUIDE_PREDICATE_TEXT_KEYS, GUIDE_PREDICATE_TICK_MS, GUIDE_SELECTION_TEXT_KEYS, isRuntimePredicate, selectedName, useUnmetPredicates } from './guidePredicates'
 import GuideMateNote from './GuideMateNote'
+import { setGuideLayerBusy, useMountedAppGuideHost } from './appGuideStore'
+import { AppHighlightLayer, AppStepCard, useAppDrawing } from './appDrawing'
 import { openDialogsNow, watchConfirmDialog } from './guideConfirmWatch'
 import { accessibleName, contextOf, findCandidates, findPick, searchByName, setFindPick, type FindQuery } from './findByName'
 import { isCautionTarget } from './findTargetPolicy'
@@ -173,6 +176,10 @@ export function arrowPlacement(rect: GuideRect, viewport: Viewport, obstacles: r
 
 const NO_BOXES: readonly Box[] = []
 
+/** Which of the elements found are measured: all, unless a caller says otherwise. */
+type Counts = (el: Element) => boolean
+const everyElement: Counts = () => true
+
 /** How often the boxes around a tracked target are re-measured. */
 export const GUIDE_RELAYOUT_MS = 500
 
@@ -196,7 +203,7 @@ export const ARROW_BAND = OUTLINE + 2 * GAP + ARROW
  * reads them, within ARROW_BAND; the panel avoids just the target, the arrow
  * and the top bar.
  */
-export function nearbyControlBoxes(rect: GuideRect, root: ParentNode = document, band = ARROW_BAND, viewport?: Viewport): Box[] {
+export function nearbyControlBoxes(rect: GuideRect, root: ParentNode = document, band = ARROW_BAND, viewport?: Viewport, counts: Counts = everyElement): Box[] {
   const zone: Box = { top: rect.top - band, left: rect.left - band, bottom: rect.top + rect.height + band, right: rect.left + rect.width + band }
   if (viewport) {
     zone.top = Math.max(zone.top, 0); zone.left = Math.max(zone.left, 0)
@@ -212,24 +219,24 @@ export function nearbyControlBoxes(rect: GuideRect, root: ParentNode = document,
     if (!boxesTouch(b, zone, 0)) continue
     const inside = b.top >= target.top - 1 && b.left >= target.left - 1 && b.bottom <= target.bottom + 1 && b.right <= target.right + 1
     const wraps = b.top <= target.top + 1 && b.left <= target.left + 1 && b.bottom >= target.bottom - 1 && b.right >= target.right - 1
-    if (inside || wraps) continue
+    if (inside || wraps || !counts(el)) continue
     out.push(b)
   }
   return out
 }
-
 
 /**
  * The page's own chrome the panel must never cover: everything above the
  * main region (the top bar, which on a phone holds the menu button) and any
  * sticky bar pinned to the main region's top (a settings page's back bar).
  */
-export function pageChromeBoxes(viewport: Viewport, root: Document = document): Box[] {
+export function pageChromeBoxes(viewport: Viewport, root: Document = document, counts: Counts = everyElement): Box[] {
   const main = root.getElementById('main-content')
   if (!main) return []
+  const parts = (found: NodeListOf<HTMLElement>) => pageParts(found).filter(counts)
   const m = main.getBoundingClientRect()
   let bottom = m.top
-  for (const el of Array.from(main.querySelectorAll<HTMLElement>('.sticky, .fixed'))) {
+  for (const el of parts(main.querySelectorAll<HTMLElement>('.sticky, .fixed'))) {
     const r = el.getBoundingClientRect()
     if (r.height > 0 && Math.abs(r.top - m.top) <= 2 && r.width >= m.width / 2) bottom = Math.max(bottom, r.bottom)
   }
@@ -239,7 +246,7 @@ export function pageChromeBoxes(viewport: Viewport, root: Document = document): 
   // the panel stays off it too: across the screen on a phone, over the
   // header's own box on a wider one.
   // The shared PageHeader (`data-testid="page-header"`), else a page's own <header>.
-  const head = main.querySelector<HTMLElement>('[data-testid="page-header"]') ?? main.querySelector<HTMLElement>('header')
+  const head = parts(main.querySelectorAll<HTMLElement>('[data-testid="page-header"]'))[0] ?? parts(main.querySelectorAll<HTMLElement>('header'))[0]
   const hr = head?.getBoundingClientRect()
   if (hr && hr.height > 0 && hr.bottom > 0 && hr.top < viewport.height && hr.height < viewport.height / 3) {
     out.push(viewport.width < NARROW
@@ -248,20 +255,20 @@ export function pageChromeBoxes(viewport: Viewport, root: Document = document): 
   }
   // The page's own sub-navigation (Customize's tabs, a settings sub-nav): the
   // person reads the entries around the one a step points at.
-  for (const el of Array.from(main.querySelectorAll<HTMLElement>('nav, [role="tablist"]'))) {
+  for (const el of parts(main.querySelectorAll<HTMLElement>('nav, [role="tablist"]'))) {
     const r = el.getBoundingClientRect()
     if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < viewport.height && r.height < viewport.height * 0.9) {
       out.push({ top: Math.max(0, r.top), left: Math.max(0, r.left), bottom: Math.min(viewport.height, r.bottom), right: Math.min(viewport.width, r.right) })
     }
   }
   // The guide's own card in the chat ("Guide in progress"), which says what the guide is doing.
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-testid="guide-offer-card"]'))) {
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-testid="guide-offer-card"]')).filter(counts)) {
     const r = el.getBoundingClientRect()
     if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < viewport.height) {
       out.push({ top: Math.max(0, r.top), left: Math.max(0, r.left), bottom: Math.min(viewport.height, r.bottom), right: Math.min(viewport.width, r.right) })
     }
   }
-  return [...out, ...keepClearBoxes(viewport, root)]
+  return [...out, ...keepClearBoxes(viewport, root, counts)]
 }
 
 /** On a phone, the strip under a step's target kept clear for the field that follows it. */
@@ -274,9 +281,9 @@ export const KEEP_CLEAR_REPLY_PX = 72
  * The regions marked `data-guide-keep-clear` (the composer), as drawn now;
  * on a phone each also reserves the strip above it, where the reply ends.
  */
-export function keepClearBoxes(viewport: Viewport, root: Document = document): Box[] {
+export function keepClearBoxes(viewport: Viewport, root: Document = document, counts: Counts = everyElement): Box[] {
   const out: Box[] = []
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>(`[${GUIDE_KEEP_CLEAR_ATTR}]`))) {
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>(`[${GUIDE_KEEP_CLEAR_ATTR}]`)).filter(counts)) {
     if (el.closest('[data-testid="guide-pill"]')) continue
     const r = el.getBoundingClientRect()
     if (r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.top >= viewport.height) continue
@@ -371,6 +378,33 @@ function useOpenModal(enabled: boolean): boolean {
   return open
 }
 
+/** The boxes the arrow and the panel keep clear of around *anchor*. */
+export function useGuideSurroundings(anchor: GuideRect | null, counts: Counts = everyElement): { obstacles: readonly Box[]; reserved: readonly Box[] } {
+  // The neighbouring controls the arrow keeps clear of, read from the page as
+  // laid out now; the tracker hands back a new rect whenever the target moves.
+  // The page can still be moving while the target stays put (a wizard step
+  // sliding in after a recovery, a panel expanding), so the boxes the arrow
+  // and panel avoid are re-measured on a slow tick too, not only when the
+  // target moves; an unchanged measurement keeps the same arrays.
+  const [layoutTick, setLayoutTick] = useState(0)
+  const anchored = !!anchor
+  useEffect(() => {
+    if (!anchored) return
+    const id = setInterval(() => setLayoutTick(n => n + 1), GUIDE_RELAYOUT_MS)
+    return () => clearInterval(id)
+  }, [anchored])
+  const obstacles = useStableBoxes(useMemo(() => {
+    if (!anchor) return NO_BOXES
+    const vp = { width: window.innerWidth, height: window.innerHeight }
+    return nearbyControlBoxes(anchor, document, Infinity, vp, counts)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anchor, layoutTick]))
+  const reserved = useStableBoxes(useMemo(() => (anchor ? pageChromeBoxes({ width: window.innerWidth, height: window.innerHeight }, document, counts) : NO_BOXES),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [anchor, layoutTick]))
+  return { obstacles, reserved }
+}
+
 /** The part of *rect* inside the viewport (a table taller than the screen is outlined where it shows). */
 export function clampToViewport(rect: GuideRect, viewport: Viewport, margin = 8): GuideRect {
   const top = Math.max(rect.top, margin)
@@ -398,6 +432,20 @@ export interface PanelPlacement {
   side: 'opposite' | 'beyond-arrow' | 'beside' | 'corner'
 }
 
+/**
+ * The room a guide panel may use: *area* (an app's page area) cut to the
+ * viewport, or the whole viewport. The whole panel, waiting or anchored,
+ * stays inside it by PANEL_MARGIN on every side: `popoverPlacement` places
+ * it there and `GuidePanel` caps its width and height to fit.
+ */
+export function panelRoom(viewport: Viewport, area?: Box): Box {
+  return area
+    ? { top: Math.max(0, area.top), left: Math.max(0, area.left), bottom: Math.min(viewport.height, area.bottom), right: Math.min(viewport.width, area.right) }
+    : { top: 0, left: 0, bottom: viewport.height, right: viewport.width }
+}
+/** *width* cut to fit *room* by PANEL_MARGIN on each side; the whole viewport cuts nothing. */
+const roomWidth = (width: number, room: Box) => Math.min(width, Math.max(0, room.right - room.left - 2 * PANEL_MARGIN))
+
 const overlap = (a: Box, b: Box) =>
   Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
 
@@ -417,6 +465,11 @@ const overlap = (a: Box, b: Box) =>
  * steering around every neighbour pushed it far away. `obstacles` only keeps
  * the ARROW clear of neighbouring controls. The panel stays non-modal either
  * way: it only ever floats over the page.
+ *
+ * `within` is a hard bound (an app's page area): every spot, the corners and
+ * the last fallback stay inside it (and the viewport), and the panel narrows
+ * to fit it. It outranks the target: over a target that fills the area the
+ * panel covers part of the target rather than leave the area.
  */
 export function popoverPlacement(
   rect: GuideRect,
@@ -424,18 +477,22 @@ export function popoverPlacement(
   height: number,
   obstacles: readonly Box[] = [],
   reserved: readonly Box[] = [],
+  within?: Box,
 ): PanelPlacement {
   const m = PANEL_MARGIN
-  const width = panelWidth(viewport.width)
+  const room = panelRoom(viewport, within)
+  const { top: T, left: L, bottom: B, right: R } = room
+  const width = roomWidth(panelWidth(viewport.width), room)
   const arrow = arrowPlacement(rect, viewport, obstacles)
   const outline: Box = { top: rect.top - OUTLINE, left: rect.left - OUTLINE, bottom: rect.top + rect.height + OUTLINE, right: rect.left + rect.width + OUTLINE }
   const arrowBox: Box = { top: arrow.top, left: arrow.left, bottom: arrow.top + ARROW, right: arrow.left + ARROW }
-  const maxLeft = Math.max(m, viewport.width - width - m)
-  const maxTop = Math.max(m, viewport.height - height - m)
-  const centred = Math.min(Math.max(rect.left + rect.width / 2 - width / 2, m), maxLeft)
+  const maxLeft = Math.max(L + m, R - width - m)
+  // `GuidePanel` caps the panel's height to the room, so it fits top to bottom.
+  const maxTop = Math.max(T + m, B - height - m)
+  const centred = Math.min(Math.max(rect.left + rect.width / 2 - width / 2, L + m), maxLeft)
   // Above or below, the panel stays beside the target's span: centred on it,
   // else flush with its left or right edge.
-  const clampLeft = (x: number) => Math.min(Math.max(x, m), maxLeft)
+  const clampLeft = (x: number) => Math.min(Math.max(x, L + m), maxLeft)
   const lefts = [centred, clampLeft(rect.left), clampLeft(rect.left + rect.width - width)]
   // On a phone the control a step points at is usually followed by the field
   // it acts on (Check again, then the voice's speed): the strip right under
@@ -457,16 +514,16 @@ export function popoverPlacement(
   // centred on the target, then flush with its top or bottom edge, before the
   // viewport corners -- a target at the right edge whose arrow points in from
   // the left gets its panel just left of the arrow, not a far corner.
-  const clampTop = (y: number) => Math.min(Math.max(y, m), maxTop)
+  const clampTop = (y: number) => Math.min(Math.max(y, T + m), maxTop)
   const tops = [clampTop(rect.top + rect.height / 2 - height / 2), clampTop(outline.top), clampTop(outline.bottom - height)]
   const rightOf = Math.max(outline.right, arrow.dir === 'left' ? arrowBox.right : -Infinity) + GAP
   const leftOf = Math.min(outline.left, arrow.dir === 'right' ? arrowBox.left : Infinity) - GAP - width
   const sides = arrow.dir === 'right' ? [leftOf, rightOf] : [rightOf, leftOf]
   for (const left of sides) for (const top of tops) cands.push({ top, left, side: 'beside' })
-  for (const top of [maxTop, m]) for (const left of [maxLeft, m]) cands.push({ top, left, side: 'corner' })
+  for (const top of [maxTop, T + m]) for (const left of [maxLeft, L + m]) cands.push({ top, left, side: 'corner' })
 
   const boxOf = (c: Cand): Box => ({ top: c.top, left: c.left, bottom: c.top + height, right: c.left + width })
-  const inView = (c: Cand) => c.top >= m - 0.5 && c.left >= m - 0.5 && c.top + height <= viewport.height - m + 0.5 && c.left + width <= viewport.width - m + 0.5
+  const inView = (c: Cand) => c.top >= T + m - 0.5 && c.left >= L + m - 0.5 && c.top + height <= B - m + 0.5 && c.left + width <= R - m + 0.5
   // The panel stays next to the step it describes. It never covers the
   // target or the arrow, and keeps off the page chrome (on a phone the top
   // bar holds the menu button), but it is free to float over other controls
@@ -528,15 +585,26 @@ function useMeasuredHeight(): [(el: HTMLElement | null) => void, number] {
  * same element (reduced motion drops the motion, not the element); following
  * a scrolling target snaps, so it never trails the control it describes.
  */
-function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, panelRef, onFocus, onBlur, wide = false, children }: {
+export function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, panelRef, onFocus, onBlur, wide = false, bare = false, area, onShown, children }: {
   rect: GuideRect | null
   obstacles: readonly Box[]
   reserved: readonly Box[]
   label: string
   reduceMotion: boolean
   panelRef: React.MutableRefObject<HTMLElement | null>
-  onFocus: (e: React.FocusEvent<HTMLElement>) => void
-  onBlur: (e: React.FocusEvent<HTMLElement>) => void
+  onFocus?: (e: React.FocusEvent<HTMLElement>) => void
+  onBlur?: (e: React.FocusEvent<HTMLElement>) => void
+  /** No card of its own: the body draws its background (an app's own step). */
+  bare?: boolean
+  /**
+   * The part of the page the panel never leaves (an app's page area): the
+   * anchored panel is placed inside it, the bottom chip is centred in it and
+   * above its bottom edge, and neither is taller than it.
+   * The viewport without it.
+   */
+  area?: Box
+  /** Called once the panel is visible; given, the panel can take focus. */
+  onShown?: () => void
   /** A one-row body (title plus a button) that needs more than the step width. */
   wide?: boolean
   children: React.ReactNode
@@ -567,31 +635,52 @@ function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, panelRef, 
   }, [rect, anchoredOnce])
   const hidden = !rect && !anchoredOnce && !chipDue
 
-  const width = wide
+  const onShownRef = useRef(onShown)
+  onShownRef.current = onShown
+  useEffect(() => { if (!hidden) onShownRef.current?.() }, [hidden])
+
+  const fullWidth = wide
     ? Math.min(WIDE_PANEL_MAX_WIDTH, Math.max(0, viewport.width - 2 * PANEL_MARGIN))
     : panelWidth(viewport.width)
-  const place = rect ? popoverPlacement(rect, viewport, height, obstacles, reserved) : null
+  const room = panelRoom(viewport, area)
+  const width = roomWidth(fullWidth, room)
+  const place = rect ? popoverPlacement(rect, viewport, height, obstacles, reserved, area) : null
   const style: React.CSSProperties = place
     ? { top: place.top, left: place.left, width: place.width }
     : { width }
-  // The bottom chip sits above the composer, never over what is typed there.
+  if (!place && area) {
+    style.left = Math.max(room.left + PANEL_MARGIN, (room.left + room.right - width) / 2)
+    style.right = 'auto'
+    style.marginLeft = 0
+    style.marginRight = 0
+  }
   if (!place) {
-    const below = keepClearBoxes(viewport).filter(b => b.bottom >= viewport.height - KEEP_CLEAR_REPLY_PX * 3)
+    // Above the room's bottom edge (a terminal docked under the page); a room
+    // that reaches the window's bottom keeps the class's safe-area inset.
+    if (room.bottom < viewport.height) style.bottom = viewport.height - room.bottom + PANEL_MARGIN
+    // The bottom chip sits above the composer, never over what is typed there.
+    const below = keepClearBoxes(viewport, document, area ? inSight : undefined).filter(b => b.bottom >= viewport.height - KEEP_CLEAR_REPLY_PX * 3)
     if (below.length > 0) {
-      style.bottom = viewport.height - Math.min(...below.map(b => b.top)) + PANEL_MARGIN
+      const clear = viewport.height - Math.min(...below.map(b => b.top)) + PANEL_MARGIN
+      style.bottom = typeof style.bottom === 'number' ? Math.max(style.bottom, clear) : clear
       // On a wide screen the chip sits at the composer's right edge, away
       // from the left-aligned reply it would otherwise cover.
       if (viewport.width >= NARROW) {
         const right = Math.max(...below.map(b => b.right))
-        style.left = Math.max(PANEL_MARGIN, Math.min(right - width, viewport.width - width - PANEL_MARGIN))
+        style.left = Math.max(room.left + PANEL_MARGIN, Math.min(right - width, room.right - width - PANEL_MARGIN))
         style.right = 'auto'
         style.marginLeft = 0
         style.marginRight = 0
       }
     }
   }
-  style.maxHeight = Math.max(0, viewport.height - 2 * PANEL_MARGIN)
-  return <OverlayPortal>
+  // Never taller than the room, so its top stays inside too: the panel
+  // scrolls inside. With an area, the chip's height runs from its own bottom
+  // edge, which the class puts 16px above the window's bottom. (The shell keeps
+  // the page area above a safe-area inset, so there is none in that case.)
+  if (place || !area) style.maxHeight = Math.max(0, room.bottom - room.top - 2 * PANEL_MARGIN)
+  else style.maxHeight = Math.max(0, viewport.height - (typeof style.bottom === 'number' ? style.bottom : 2 * PANEL_MARGIN) - room.top - PANEL_MARGIN)
+  return <PageAreaLayer on={!!area}><OverlayPortal>
     <motion.div
       ref={ref}
       role="region"
@@ -600,23 +689,24 @@ function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, panelRef, 
       data-placement={place ? place.side : 'chip'}
       onFocus={onFocus}
       onBlur={onBlur}
+      tabIndex={onShown ? -1 : undefined}
       // No layout animation before the first placement, so the panel never
       // slides in from where it waited while hidden.
       layout={reduceMotion || !anchoredOnce ? false : 'position'}
       transition={{ layout: { duration: animateSwitch ? 0.2 : 0, ease: 'easeOut' } }}
-      className={`pointer-events-auto fixed z-[10003] flex flex-col gap-2 overflow-y-auto rounded-xl border border-border bg-card px-3 py-2.5 text-[13px] text-text shadow-lg ${place ? '' : 'left-safe right-safe bottom-safe-offset-4 mx-auto'} ${hidden ? 'invisible' : ''}`}
+      className={`pointer-events-auto fixed z-[10003] flex flex-col overflow-y-auto rounded-xl text-[13px] text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${bare ? 'gap-1.5' : 'gap-2 border border-border bg-card px-3 py-2.5 shadow-lg'} ${place ? '' : 'left-safe right-safe bottom-safe-offset-4 mx-auto'} ${hidden ? 'invisible' : ''}`}
       style={style}
     >
       {children}
     </motion.div>
-  </OverlayPortal>
+  </OverlayPortal></PageAreaLayer>
 }
 
 const ARROW_ICONS = { up: ArrowUp, down: ArrowDown, left: ArrowLeft, right: ArrowRight } as const
 /** The arrow's nudge toward the target. */
 const ARROW_NUDGE: Record<ArrowDir, { x?: number[]; y?: number[] }> = { up: { y: [0, ARROW_TRAVEL, 0] }, down: { y: [0, -ARROW_TRAVEL, 0] }, left: { x: [0, ARROW_TRAVEL, 0] }, right: { x: [0, -ARROW_TRAVEL, 0] } }
 
-function GuideArrow({ rect, also = [], obstacles, reduceMotion }: { rect: GuideRect; also?: readonly GuideRect[]; obstacles: readonly Box[]; reduceMotion: boolean }) {
+export function GuideArrow({ rect, also = [], obstacles, reduceMotion }: { rect: GuideRect; also?: readonly GuideRect[]; obstacles: readonly Box[]; reduceMotion: boolean }) {
   const place = arrowPlacement(rect, { width: window.innerWidth, height: window.innerHeight }, obstacles)
   const Icon = ARROW_ICONS[place.dir]
   return (
@@ -839,6 +929,29 @@ export function tourStopNote(view: GuideView): string | null {
 }
 
 /**
+ * The offering agent's own words, always under the dashboard's line: the intro
+ * on the guide's first step, an action's note on that action's last. A step
+ * that is both shows one block, the note when there is one, so a one-step
+ * guide never stacks two "From" lines.
+ */
+function StepNote({ view }: { view: GuideView }) {
+  const first = view.guide.action_index === 0 && view.guide.step_index === 0
+  const last = !!view.action && view.guide.step_index === view.action.steps.length - 1
+  const note = last ? view.guide.actions[view.guide.action_index]?.note : undefined
+  if (last && typeof note === 'string' && note.trim()) return <GuideMateNote text={note} testId="guide-step-note" slotKey={view.guide.slot_key} />
+  return first ? <GuideMateNote text={view.guide.intro} testId="guide-step-intro" slotKey={view.guide.slot_key} /> : null
+}
+
+/** While mounted, `GuideLayer` has something on screen: an app page's own guide waits. */
+function LayerBusy() {
+  useEffect(() => {
+    setGuideLayerBusy(true)
+    return () => setGuideLayerBusy(false)
+  }, [])
+  return null
+}
+
+/**
  * Why the current step's control cannot be drawn right now, in the person's
  * words: one line per unmet runtime predicate. Nothing when none is unmet.
  */
@@ -992,19 +1105,8 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
           <span>{t(step.cautionKey ?? 'components.guideLayer.step_caution')}</span>
         </p>
       )}
-      {/* The offering agent's own words, always under the dashboard's line: the
-          intro on the guide's first step, an action's note on that action's
-          last. A step that is both shows one block, the note when there is one,
-          so a one-step guide never stacks two "From" lines. A tour stop
-          already says its note as the step's own line. */}
-      {(() => {
-        if (tourLine !== null && tourNote) return null
-        const first = view.guide.action_index === 0 && view.guide.step_index === 0
-        const last = !!view.action && view.guide.step_index === view.action.steps.length - 1
-        const note = last ? view.guide.actions[view.guide.action_index]?.note : undefined
-        if (last && typeof note === 'string' && note.trim()) return <GuideMateNote text={note} testId="guide-step-note" slotKey={view.guide.slot_key} />
-        return first ? <GuideMateNote text={view.guide.intro} testId="guide-step-intro" slotKey={view.guide.slot_key} /> : null
-      })()}
+      {/* A tour stop already says its note as the step's own line. */}
+      {!(tourLine !== null && tourNote) && <StepNote view={view} />}
       {!factBlocked && looking && unmet.length > 0 && <PredicateBlocker unmet={unmet} />}
       {!factBlocked && looking && unmet.length === 0 && (
         // Retries exhausted: the wait will not end by itself, so say the guide
@@ -1220,28 +1322,22 @@ export default function GuideLayer() {
       el.removeEventListener('click', onPress)
     }
   }, [pressStep, stepId])
-  // The neighbouring controls the arrow keeps clear of, read from the page as
-  // laid out now; the tracker hands back a new rect whenever the target moves.
-  // The page can still be moving while the target stays put (a wizard step
-  // sliding in after a recovery, a panel expanding), so the boxes the arrow
-  // and panel avoid are re-measured on a slow tick too, not only when the
-  // target moves; an unchanged measurement keeps the same arrays.
-  const [layoutTick, setLayoutTick] = useState(0)
-  const anchored = !!anchor
-  useEffect(() => {
-    if (!anchored) return
-    const id = setInterval(() => setLayoutTick(n => n + 1), GUIDE_RELAYOUT_MS)
-    return () => clearInterval(id)
-  }, [anchored])
-  const obstacles = useStableBoxes(useMemo(() => {
-    if (!anchor) return NO_BOXES
-    const vp = { width: window.innerWidth, height: window.innerHeight }
-    return nearbyControlBoxes(anchor, document, Infinity, vp)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [anchor, layoutTick]))
-  const reserved = useStableBoxes(useMemo(() => (anchor ? pageChromeBoxes({ width: window.innerWidth, height: window.innerHeight }) : NO_BOXES),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [anchor, layoutTick]))
+  const { obstacles, reserved } = useGuideSurroundings(anchor)
+  // An agent's guide on an app's control may be drawn by that app's own components.
+  const appStep = tracking && view?.action?.id === 'app.show' && view.step?.target.kind === 'appTarget' ? view.step : null
+  const appTarget = appStep?.target.kind === 'appTarget' ? appStep.target : null
+  const appEl = appStep && anchor ? resolveGuideTarget(appStep.target) : null
+  const drawing = useAppDrawing(useMountedAppGuideHost(appTarget?.app ?? null), appStep && appTarget && view?.resolved.ok ? {
+    source: 'agent',
+    app: titleVars?.app ?? appTarget.app,
+    target: appTarget.target,
+    text: t(appEl && isDisabled(appEl) ? 'components.guideLayer.step_target_disabled' : appStep.textKey, appStep.textVars),
+    step: view.guide.action_index + 1,
+    total: view.resolved.actions.length,
+    caution: stepCaution(appStep, null),
+    next: () => { if (!offStepRoute(appStep)) ctx?.pressNext(false) },
+    close: () => ctx?.cancel(),
+  } : null, anchor, view?.guide.guide_id)
   const notePageSeen = ctx?.notePageSeen
   const seenTarget = !!rect && tracking
   // Re-run on arrival too: the target can be found in the render before the
@@ -1267,14 +1363,14 @@ export default function GuideLayer() {
   const panelEl = useRef<HTMLElement | null>(null)
   const focusInside = useRef(false)
   const focusBefore = useRef<HTMLElement | null>(null)
-  const onPanelFocus = useCallback((e: React.FocusEvent<HTMLElement>) => {
+  const onPanelFocus = useCallback((e: Pick<FocusEvent, 'relatedTarget'>) => {
     if (!focusInside.current) {
       const from = e.relatedTarget
       focusBefore.current = from instanceof HTMLElement && !panelEl.current?.contains(from) ? from : null
     }
     focusInside.current = true
   }, [])
-  const onPanelBlur = useCallback((e: React.FocusEvent<HTMLElement>) => {
+  const onPanelBlur = useCallback((e: Pick<FocusEvent, 'relatedTarget'>) => {
     const to = e.relatedTarget
     if (to instanceof Node && !panelEl.current?.contains(to)) focusInside.current = false
   }, [])
@@ -1459,7 +1555,11 @@ export default function GuideLayer() {
         </>
       )
     } else if (view.step) {
-      body = (
+      body = drawing.showStep ? (
+        <AppStepCard drawing={drawing} onFocus={onPanelFocus} onBlur={onPanelBlur} error={error}>
+          <StepNote view={view} />
+        </AppStepCard>
+      ) : (
         <>
           <PillHead title={title} closeLabel={closeLabel} />
           <ActiveStep view={view} rect={rect} preselected={preselected} awaitingConfirm={!!stepId && awaitingStep === stepId} />
@@ -1505,9 +1605,15 @@ export default function GuideLayer() {
           guide is announced into a region that already exists. Silent on the
           slot's own chat, whose result line announces it instead. */}
       <OverlayPortal><div role="status" aria-live="polite" className="sr-only" data-testid="guide-finished-status">{announced}</div></OverlayPortal>
-      {body && anchor && <OverlayPortal><GuideArrow rect={anchor} also={view?.step ? pickAlternativeRects(view.step, { width: window.innerWidth, height: window.innerHeight }) : []} obstacles={obstacles} reduceMotion={reduceMotion} /></OverlayPortal>}
+      {body && <LayerBusy />}
+      {body && drawing.highlight && <AppHighlightLayer drawing={drawing} />}
+      {body && anchor && !drawing.highlight && <PageAreaLayer on={drawing.showStep}><OverlayPortal><GuideArrow rect={anchor} also={view?.step ? pickAlternativeRects(view.step, { width: window.innerWidth, height: window.innerHeight }) : []} obstacles={obstacles} reduceMotion={reduceMotion} /></OverlayPortal></PageAreaLayer>}
       {body && (
-        <GuidePanel rect={anchor} obstacles={obstacles} reserved={reserved} label={label} reduceMotion={reduceMotion} panelRef={panelEl} onFocus={onPanelFocus} onBlur={onPanelBlur} wide={!!announced}>
+        <GuidePanel
+          rect={anchor} obstacles={obstacles} reserved={reserved} label={label} reduceMotion={reduceMotion} panelRef={panelEl} onFocus={onPanelFocus} onBlur={onPanelBlur} wide={!!announced} bare={!!body && drawing.showStep}
+          // A card the app draws stays inside the app's page area.
+          area={drawing.showStep ? { top: drawing.area.top, left: drawing.area.left, bottom: drawing.area.top + drawing.area.height, right: drawing.area.left + drawing.area.width } : undefined}
+        >
           {body}
         </GuidePanel>
       )}

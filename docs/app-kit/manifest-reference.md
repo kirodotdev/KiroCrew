@@ -1083,9 +1083,11 @@ const exportRef = sdk.useGuideTarget?.('export')
 return <button ref={exportRef}>Export</button>
 ```
 
-The guide points at the control only while exactly one marked copy of it is
-shown on your page. A control that is not marked, or not declared, is never
-pointed at. Your routed page sits inside a root the dashboard adds, a `div` with
+An agent's guide points at the control only while exactly one marked copy of it
+is shown on your page. A control that is not marked, or not declared, is never
+pointed at by one. Steps your page starts itself need the mark but no
+declaration, and your page may draw both kinds of guide with its own look: see
+[Guide on Your Page](api-reference.md#guide-on-your-page). Your routed page sits inside a root the dashboard adds, a `div` with
 `display: contents`, so it draws no box and your layout is the same as without
 it; the dashboard's own search by a control's name (`ui.find`) does not look
 inside your page.

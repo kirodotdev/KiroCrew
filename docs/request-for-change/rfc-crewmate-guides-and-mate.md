@@ -106,6 +106,15 @@ person started (409 `guide_in_progress`).)
 an installed app's own session may also start an `app.show` guide for its own
 app, and the person's own dashboard session may start one for any enabled app,
 checked against that app's declared targets.)
+(Amended 2026-12-22 for [#57252](https://github.com/kirodotdev/KiroCrew/issues/57252);
+acceptance by maintainer buluoray is pending on its pull request: an installed app's
+page may show its own steps on its own marked controls, with no agent and no gateway
+call. The app may also draw the outline and the step with its own components, for its
+own steps and for an agent's `app.show` on its page, and those components are handed
+the step's Next and Close. Kiro Crew draws both by default, and always draws which app
+the guide is from and a Close button. That the person starts a page's guide is a
+documented rule for the app, not a check: an app's page can already draw anything on
+the dashboard.)
 
 **Where the rules live.** The safety rules live in each tool's description and
 in the server's `next` hints, not in an agent prompt. They hold for every
