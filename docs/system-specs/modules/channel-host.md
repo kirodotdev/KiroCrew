@@ -499,11 +499,12 @@ longer its parent.
   and no system row; `BotHomeStream.tsx`). A reply the Bot wrote only in its own
   chat is not copied in and has no row in the stream: a transcript turn carries no
   id of the post that started it, so the stream cannot pair the two, and the Bot
-  is not bound to post in the channel. When the newest post is a person's and the
-  Bot is idle, one quiet line under it (`BotHomeUnanswered.tsx`) says the Bot has
-  not replied here and that its answer may be in the working transcript; its link
-  opens the transcript at its end. It shows only once a turn of the Bot has ended
-  since the post, or 30 s after it, so it does not flash before the Bot wakes.
+  is not bound to post in the channel. When the newest post is a person's, the
+  Bot is idle and a turn of the Bot has finished since the post (its chat's
+  `last_agent_ts` is later, or the page saw a turn end), one quiet line under it
+  (`BotHomeUnanswered.tsx`) says "radar hasn't replied here. See the working
+  transcript."; its link opens the transcript at its end. The stream's top fades
+  under the page header as the Bot chat's does (`EdgeFade`).
   The roster row keeps its unread dot for the Bot's own chat when the home count is
   0. The Bot's
   status line, only while it works or waits (the identity pill's reading, with a labelled Stop for its turn, the same
@@ -521,15 +522,17 @@ longer its parent.
   "Waiting for your answer" opens the transcript at those cards. A
   `PUT bots/{bot}/home` answered 404 (a gateway without home channels) keeps today's
   chat; any other failure shows that chat under one plain sentence ("Couldn't open
-  radar's messages. Showing its working transcript instead."), Retry and the usual Ask the
-  agent hand-off. That chat parks its draft and any staged quote (ChatPane's
-  `parkQuoteOnUnmount`) when a successful Retry or the hand-off swaps it out,
-  and the home stream, once open, takes that text into its composer
-  (`takeHandedOffDraft`); attached files stay with the Bot's chat, whose
-  read-only footer lists them with the text. The home composer's draft is kept
+  radar's messages. Showing its working transcript instead.") and Retry, with no
+  Ask the agent. That chat, opted in as it mounts (ChatPane's
+  `parkQuoteOnUnmount`, read once per slot it shows), parks its draft and any
+  staged quote when it is swapped out (a successful Retry, or leaving the page),
+  and marks that very draft handed off; the home stream, once open, takes it
+  into its composer verbatim (`takeHandedOffDraft`), and a draft changed since,
+  or an empty fallback, hands nothing. Attached files stay with the Bot's chat,
+  whose read-only footer lists them with the text. The home composer's draft is kept
   per channel in the tab's sessionStorage, so a reload keeps it. The header's
   switch is the only Working transcript control (2026-12-21 owner decision); the
-  transcript's footer names the view and holds no way back of its own.
+  transcript's footer draws no label of its own.
 - **Approvals.** A Kiro bot messaging bot's tool prompts are answered in the dashboard, as
   every channel server's are (below).
 

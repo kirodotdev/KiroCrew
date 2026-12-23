@@ -17,7 +17,6 @@ import { Btn } from '../../../components/ui'
 import Clickable from '../../../components/Clickable'
 import { DropdownMenuItem } from '../../../components/ui/dropdown-menu'
 import ErrorNotice, { HiddenWhileWaiting } from '../../../components/ErrorNotice'
-import { reportForError } from '../../../utils/errorReport'
 import { useSlotStop } from '../../../chat-core/stop/useSlotStop'
 import { StopControls } from '../../../components/chat-input/StopControls'
 import { useStopEscapeHatch } from '../../../hooks/useStopEscapeHatch'
@@ -51,13 +50,13 @@ export function BotHomeOpenFailed({ bot, error, onRetry }: { bot: string; error:
   const { t } = useTranslation()
   const name = useBotMessagingUsers().name(bot)
   // One plain sentence and Retry (2026-12-21 decision): what failed and what
-  // shows instead. The gateway's reason rides in the hand-off's report, not on
-  // screen. The hand-off is safe: the chat below parks its draft, quote too
-  // (`parkQuoteOnUnmount`), and the home stream takes it once it opens.
+  // shows instead, with no reason on screen and no Ask the agent. A Retry that
+  // opens the channel swaps the chat below out: it parks its draft, quote too
+  // (`parkQuoteOnUnmount`), and the home stream takes it.
   const message = error.message || t('pages.botMessaging.read_failed')
   return (
     <div className="flex flex-wrap items-center gap-2 px-4 pb-2" data-testid="bot-home-open-failed">
-      <ErrorNotice variant="inline" askAgent message={t('pages.botMessaging.home_open_failed', { name })} report={reportForError(error)} className="min-w-0" />
+      <ErrorNotice variant="inline" askAgent={false} message={t('pages.botMessaging.home_open_failed', { name })} className="min-w-0" />
       {/* The connection banner owns Retry while the gateway is out. */}
       <HiddenWhileWaiting message={message}>
         <Btn onClick={onRetry} data-testid="bot-home-open-retry">{t('pages.botMessaging.retry')}</Btn>
@@ -156,17 +155,19 @@ export function BotHomeStream({ bot, slotKey, channelId, topInset, activity, cov
   }, [])
   const column = chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, useIsMobile())
   // The chat shown while this channel failed to open hands its draft over
-  // here (a successful Retry, or a return after Ask the agent): what was
+  // here (a successful Retry, or a return to the page once it opens): what was
   // typed there, with its pastes spelled out and any quote, joins this
   // composer, the page's one composer now. Its files stay with the Bot's chat,
   // whose read-only footer lists them: this composer takes none.
   useEffect(() => {
     const handed = takeHandedOffDraft(slotKey)
     if (!handed) return
-    const text = expandAll(handed.text, handed.pastes).trim()
-    if (text) {
-      const kept = getBotMessagingDraft(channelId).trim()
-      setBotMessagingDraft(channelId, [kept, text].filter(Boolean).join('\n\n'))
+    // Both drafts verbatim (a code block keeps its indentation); trimmed only
+    // to tell a blank one.
+    const text = expandAll(handed.text, handed.pastes)
+    if (text.trim()) {
+      const kept = getBotMessagingDraft(channelId)
+      setBotMessagingDraft(channelId, kept.trim() ? [kept, text].join('\n\n') : text)
     }
     if (handed.files.length) writePaneDraft(slotKey, { text: '', files: handed.files, pastes: [] })
   }, [slotKey, channelId])
@@ -249,11 +250,11 @@ function focusAnswerCards(from: HTMLElement | null): boolean {
   return document.activeElement === control
 }
 
-/** The read-only working transcript's footer, in the composer's place: one line
- *  that says so (the header's switch leads back to the home channel). Opened to
- *  answer a waiting card, it takes the reader to that card once the pane draws it. */
+/** The read-only working transcript's footer, in the composer's place: it draws
+ *  nothing (the header's switch says where the reader is and leads back).
+ *  Opened to answer a waiting card, it takes the reader to that card once the
+ *  pane draws it. */
 export function TranscriptReadOnlyBar() {
-  const { t } = useTranslation()
   const { answer } = useBotMessagingView()
   const barRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -270,12 +271,7 @@ export function TranscriptReadOnlyBar() {
     frame = requestAnimationFrame(step)
     return () => cancelAnimationFrame(frame)
   }, [answer])
-  return (
-    <div ref={barRef} className="pointer-events-auto mx-auto flex w-fit items-center gap-2 rounded-full border border-border bg-bg-elevated px-3 py-1.5 mb-3 text-[12.5px] text-muted shadow-sm" data-testid="bot-home-transcript-bar">
-      <ScrollText className="lucide-inline" aria-hidden="true" />
-      <span>{t('pages.botMessaging.working_transcript')}</span>
-    </div>
-  )
+  return <div ref={barRef} className="h-3" data-testid="bot-home-transcript-bar" />
 }
 
 /** A roster row's unread count from the Bot's home channel (`useBotHomeUnread`),

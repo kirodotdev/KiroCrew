@@ -62,7 +62,8 @@ window.addEventListener('capture:frame', (e) => {
   // reads idle, for a frame whose action follows a stop.
   // radar's turn waits on the reader: an approval and a question (the slots frame).
   if (d.kind === 'waiting') store.dispatch(sseSlots([{ key: d.slot, title: 'Radar', messages: 4, running: true, pending_approval: true, waiting_for_input: true, mode: 'member', agent: 'radar' }] as never))
-  if (d.kind === 'idle') store.dispatch(sseSlots([{ key: d.slot, title: 'Radar', messages: 4, running: false, mode: 'member', agent: 'radar' }]))
+  // Its chat's last reply came after the owner's newest home post (10:40).
+  if (d.kind === 'idle') store.dispatch(sseSlots([{ key: d.slot, title: 'Radar', messages: 4, running: false, mode: 'member', agent: 'radar', last_agent_ts: '2026-12-16T10:41:05Z' }]))
   // A piece of radar's reply as it streams in (the WebSocket's `chunk` frame).
   if (d.kind === 'chunk') store.dispatch(sseChatMessage({ slot: d.slot, role: 'chunk', content: d.text ?? '' }))
   // No turn runs, but the gateway is preparing a message for the thread (the

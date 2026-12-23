@@ -865,7 +865,7 @@ export default function ChatPane({
     slotKey, crewmate, dispatch, draft, composerRef, busy, running, paneSlot, scrollToBottom, openSideChat, agentLocked, paneAgentName, pendingQuestion, markCrewmateSent, announceSent,
   })
   const { recoverInto: recoverQuoteInto } = messageQuote
-  useParkQuoteOnUnmount(parkQuoteOnUnmount, messageQuote.pendingQuote, slotKeyRef)
+  useParkQuoteOnUnmount(parkQuoteOnUnmount, messageQuote.pendingQuote, slotKey, slotKeyRef)
   // A Bot's conversation starters stand in an empty chat only: nothing said (the
   // transcript is loaded and holds no row, the Bot's own filter included), no turn
   // running or awaited, and no notice owning the pane. A press sends that prompt.

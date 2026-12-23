@@ -22221,7 +22221,7 @@
       "home_open_failed": "Não foi possível abrir as mensagens de {{name}}. Mostrando a transcrição de trabalho no lugar.",
       "stop": "Parar",
       "unanswered_here": "{{name}} não respondeu aqui.",
-      "unanswered_transcript": "A resposta pode estar na transcrição de trabalho."
+      "unanswered_transcript": "Veja a transcrição de trabalho."
     },
     "automationsPage": {
       "group_time": "Tempo",

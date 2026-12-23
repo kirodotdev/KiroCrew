@@ -23,6 +23,8 @@
  *   bot-home-kept-draft         the read-only transcript holding an unsent draft (an
  *                               answer handed back): its footer shows the text to copy
  *   bot-home-phone              a 390px window: the stream and its composer
+ *   bot-home-short-wide / -phone  a two-post stream at rest, 2200px and 390px: the
+ *                               first date stamp and row clear the floating header
  *   bot-home-flag-off-before    the Feature Preview off: today's Bot chat, unchanged
  *
  * Usage:
@@ -48,7 +50,7 @@ function check(name, ok, detail) {
 const json = (route, body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
 
 /** radar's Bot page. *working*: its turn runs a tool (the store's tool frame). */
-async function newPage({ theme = 'dark', flag = true, working = false, viewport = { width: 1600, height: 940 }, member = 'radar', waiting = false, homeFail = false, draft = '' } = {}) {
+async function newPage({ theme = 'dark', flag = true, working = false, viewport = { width: 1600, height: 940 }, member = 'radar', waiting = false, homeFail = false, draft = '', homeMsgs = null } = {}) {
   const page = await browser.newPage({ viewport, deviceScaleFactor: 1 })
   // The chat's parked draft, as the pane keeps it for this tab.
   if (draft) await page.addInitScript((d) => sessionStorage.setItem('mc-pane-drafts', JSON.stringify({ 'member-radar': { text: d, files: [], pastes: [] } })), draft)
@@ -61,6 +63,8 @@ async function newPage({ theme = 'dark', flag = true, working = false, viewport 
     if (homeFail && route.request().method() === 'PUT' && /\/bots\/[^/]+\/home$/.test(new URL(route.request().url()).pathname)) {
       return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'bot messaging host is not running' }) })
     }
+    // A short home channel: these posts only.
+    if (homeMsgs && route.request().method() === 'GET' && new URL(route.request().url()).pathname.endsWith(`/conversations/home-${member}/messages`)) return json(route, homeMsgs)
     if (await botMessaging(route)) return
     const path = new URL(route.request().url()).pathname
     if (path === '/api/members' || path === '/v1/crew/owner/bots') return json(route, { members, default_agent: 'kirocrew' })
@@ -295,6 +299,24 @@ for (const theme of ['light', 'dark']) {
   check('phone', !!stream && stream.width >= 380, `stream ${stream?.width}px`)
   await page.waitForTimeout(300)
   await page.screenshot({ path: `${OUT}/bot-home-phone.png` })
+  await page.close()
+}
+
+// A short stream (two posts, shorter than the window) at rest, wide and on a
+// phone: the first date stamp and row sit fully below the floating header.
+for (const [frame, viewport] of [['bot-home-short-wide', { width: 2200, height: 1000 }], ['bot-home-short-phone', { width: 390, height: 844 }]]) {
+  const DAY = Date.UTC(2026, 11, 16)
+  const page = await newPage({ theme: 'light', viewport, homeMsgs: [
+    { id: 1, by: 'zezhen', ts: DAY + 10 * 3_600_000, text: 'Can you fix the flaky login test?', reacts: {} },
+    { id: 2, by: 'radar', ts: DAY + 10 * 3_600_000 + 60_000, text: 'On it. I will post here when it is fixed.', reacts: {} },
+  ] })
+  await page.getByTestId('bot-home-stream').getByText('On it. I will post here').waitFor()
+  await page.waitForTimeout(400)
+  const header = await page.getByTestId('member-identity-pill').first().boundingBox()
+  const first = await page.getByTestId('bot-home-rows').locator(':scope > *').first().boundingBox()
+  const scroll = await page.getByTestId('bot-messaging-messages').evaluate(el => el.scrollTop)
+  check(frame, !!header && !!first && first.y >= header.y + header.height && scroll === 0, `header bottom=${header && Math.round(header.y + header.height)} first row top=${first && Math.round(first.y)} scrollTop=${scroll}`)
+  await page.screenshot({ path: `${OUT}/${frame}.png` })
   await page.close()
 }
 

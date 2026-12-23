@@ -242,11 +242,9 @@ describe('Bot home stream', () => {
     expect(result.current.transcript).toBe(true)
   })
 
-  it('the transcript footer names the view and leaves the way back to the header switch', () => {
+  it('the transcript footer draws no label: the header switch says where the reader is', () => {
     render(<TranscriptReadOnlyBar />, { wrapper: wrap })
-    const bar = screen.getByTestId('bot-home-transcript-bar')
-    expect(bar).toHaveTextContent('Working transcript')
-    expect(bar.textContent).not.toContain('Back to messages')
+    expect(screen.getByTestId('bot-home-transcript-bar').textContent).toBe('')
   })
 
   it('the transcript footer, opened to answer, focuses the first answer card control', async () => {
@@ -329,42 +327,63 @@ describe('Bot home stream', () => {
     const notice = screen.getByTestId('bot-home-open-failed')
     await waitFor(() => expect(notice.textContent).toContain("Couldn't open Momo's messages. Showing its working transcript instead."))
     expect(notice.textContent).not.toContain('not running')
+    // Retry alone: no Ask the agent, which would leave the page.
+    expect(notice.textContent).not.toContain('Ask the agent')
     fireEvent.click(within(notice).getByTestId('bot-home-open-retry'))
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
-  it('an unanswered post with the Bot idle says so once, and its link opens the transcript', async () => {
+  /** The Bot's chat as the slot list reads it: idle, last spoke at *spoke* (ms). */
+  const botChat = (slot: string, spoke: number | null, running = false) => act(() => {
+    store.dispatch(sseSlots([{ key: slot, title: 'momo', messages: 2, running, mode: 'member', ...(spoke === null ? {} : { last_agent_ts: new Date(spoke).toISOString() }) }] as never))
+  })
+  const UNANSWERED = "Momo hasn't replied here. See the working transcript."
+
+  it('an unanswered post, a Bot turn finished since, the Bot idle: one line, and its link opens the transcript', async () => {
+    botChat('member-momo', LATER.ts + 100)
     render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
     const cue = await screen.findByTestId('bot-home-unanswered')
-    expect(cue).toHaveTextContent("Momo hasn't replied here. Its answer may be in the working transcript.")
+    expect(cue).toHaveTextContent(UNANSWERED)
     expect(screen.getAllByTestId('bot-home-unanswered')).toHaveLength(1)
     const open = vi.spyOn(botMessagingView, 'setTranscript')
     fireEvent.click(within(cue).getByTestId('bot-home-unanswered-open'))
     expect(open).toHaveBeenCalledWith('momo')
+    act(() => { store.dispatch(sseSlots([] as never)) })
+  })
+
+  it('says nothing when no Bot turn ran after the post', async () => {
+    botChat('member-momo', LATER.ts - 100)
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
+    expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
+    act(() => { store.dispatch(sseSlots([] as never)) })
   })
 
   it('says nothing while the Bot works', async () => {
+    botChat('member-momo', LATER.ts + 100, true)
     render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'working', label: 'Working' }} />, { wrapper: wrap })
     await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
     expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
+    act(() => { store.dispatch(sseSlots([] as never)) })
   })
 
   it('says nothing once the Bot posted after the person', async () => {
+    botChat('member-momo', LATER.ts + 100)
     vi.mocked(botMessagingApi.listMessages).mockResolvedValue([LATER, { ...ROOT, id: 7, ts: 1800, text: 'Bumped.' }])
     render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
     await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bumped.')
     expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
+    act(() => { store.dispatch(sseSlots([] as never)) })
   })
 
-  it('waits on a fresh post: no line until the Bot ends a turn after it', async () => {
-    vi.mocked(botMessagingApi.listMessages).mockResolvedValue([ROOT, { ...LATER, ts: Date.now() }])
+  it('shows once a turn this page watched ends after the post', async () => {
     const view = render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
     await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
     expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
     view.rerender(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'working', label: 'Working' }} />)
     expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
     view.rerender(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />)
-    expect(await screen.findByTestId('bot-home-unanswered')).toBeInTheDocument()
+    expect(await screen.findByTestId('bot-home-unanswered')).toHaveTextContent(UNANSWERED)
   })
 
   it('an answer to a different question in the Bot\'s own chat never changes the line\'s words or where it leads', async () => {
@@ -374,9 +393,10 @@ describe('Bot home stream', () => {
       { role: 'user', content: 'What is on my calendar?', ts: new Date(1750).toISOString() },
       { role: 'assistant', content: 'Two meetings.', ts: new Date(1800).toISOString(), meta: { mid: 'm-2' } },
     ] as never, hasMore: false })) })
+    botChat('member-momo-direct', 1800)
     render(<BotHomeStream bot="momo" slotKey="member-momo-direct" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
     const cue = await screen.findByTestId('bot-home-unanswered')
-    expect(cue).toHaveTextContent("Momo hasn't replied here. Its answer may be in the working transcript.")
+    expect(cue).toHaveTextContent(UNANSWERED)
     expect(cue.textContent).not.toContain('Two meetings')
     const open = vi.spyOn(botMessagingView, 'setTranscript')
     const answer = vi.spyOn(botMessagingView, 'answerInTranscript')
@@ -384,27 +404,70 @@ describe('Bot home stream', () => {
     // The transcript opens at its end: no message is named as the reply.
     expect(open).toHaveBeenCalledWith('momo')
     expect(answer).not.toHaveBeenCalled()
+    act(() => { store.dispatch(sseSlots([] as never)) })
   })
+
+  /** A fallback chat of member-momo that unmounts: *on* at its first render, then *later*. */
+  const fallbackLeaves = (quote: { role: 'assistant'; text: string } | null, on = true, later = on) => {
+    const ref = { current: 'member-momo' }
+    const pane = renderHook(({ armed }) => useParkQuoteOnUnmount(armed, quote as never, 'member-momo', ref), { initialProps: { armed: on } })
+    pane.rerender({ armed: later })
+    pane.unmount()
+  }
+  const homeBox = async () => {
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    const box = await screen.findByTestId('bot-messaging-input') as HTMLTextAreaElement
+    await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
+    return box
+  }
 
   it('takes the draft the fallback chat handed off: text, spelled-out paste and quote join the home composer', async () => {
     const block = { id: 'p-h-1', seq: 1, lines: 2, content: 'log line 1\nlog line 2' }
     writePaneDraft('member-momo', { text: `half typed ${formatToken(block)}`, files: ['/w/shot.png'], pastes: [block] })
-    const quote = { role: 'assistant' as const, text: 'On it.' }
-    const fallback = renderHook(() => useParkQuoteOnUnmount(true, quote as never, { current: 'member-momo' }))
-    fallback.unmount()
-    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
-    const box = await screen.findByTestId('bot-messaging-input') as HTMLTextAreaElement
+    fallbackLeaves({ role: 'assistant', text: 'On it.' })
+    const box = await homeBox()
     await waitFor(() => expect(box.value).toMatch(/^> On it\./))
     expect(box.value).toContain('half typed log line 1\nlog line 2')
     // The files stay with the Bot's chat (its read-only footer lists them); the text moved.
     expect(readPaneDraft('member-momo')).toMatchObject({ text: '', files: ['/w/shot.png'] })
   })
 
+  it('a Retry in flight (the error cleared before the swap) still hands the quote and draft off', async () => {
+    writePaneDraft('member-momo', { text: 'my reply', files: [], pastes: [] })
+    fallbackLeaves({ role: 'assistant', text: 'On it.' }, true, false)
+    const box = await homeBox()
+    await waitFor(() => expect(box.value).toMatch(/^> On it\./))
+    expect(box.value).toContain('my reply')
+  })
+
+  it('joins both drafts verbatim: an indented code block keeps its indentation', async () => {
+    setBotMessagingDraft('home-momo', 'First paragraph.')
+    writePaneDraft('member-momo', { text: '    const x = 1\n    const y = 2', files: [], pastes: [] })
+    fallbackLeaves(null)
+    const box = await homeBox()
+    await waitFor(() => expect(box.value).toBe('First paragraph.\n\n    const x = 1\n    const y = 2'))
+  })
+
+  it('an empty fallback leaves no hand-off, so a later draft of the Bot\'s own chat stays there', async () => {
+    fallbackLeaves(null)
+    writePaneDraft('member-momo', { text: 'for the Bot alone', files: [], pastes: [] })
+    const box = await homeBox()
+    expect(box.value).toBe('')
+    expect(readPaneDraft('member-momo').text).toBe('for the Bot alone')
+  })
+
+  it('a hand-off whose draft was replaced since takes nothing', async () => {
+    writePaneDraft('member-momo', { text: 'fallback text', files: [], pastes: [] })
+    fallbackLeaves(null)
+    writePaneDraft('member-momo', { text: 'written later in the Bot chat', files: [], pastes: [] })
+    const box = await homeBox()
+    expect(box.value).toBe('')
+    expect(readPaneDraft('member-momo').text).toBe('written later in the Bot chat')
+  })
+
   it('leaves a draft no fallback chat handed off where it is', async () => {
     writePaneDraft('member-momo', { text: 'for the Bot alone', files: [], pastes: [] })
-    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
-    const box = await screen.findByTestId('bot-messaging-input') as HTMLTextAreaElement
-    await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
+    const box = await homeBox()
     expect(box.value).toBe('')
     expect(readPaneDraft('member-momo').text).toBe('for the Bot alone')
   })

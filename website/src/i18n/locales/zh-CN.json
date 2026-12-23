@@ -21187,7 +21187,7 @@
       "home_open_failed": "无法打开 {{name}} 的消息。改为显示它的工作记录。",
       "stop": "停止",
       "unanswered_here": "{{name}} 没有在这里回复。",
-      "unanswered_transcript": "它的回答可能在工作记录里。"
+      "unanswered_transcript": "查看工作记录。"
     },
     "automationsPage": {
       "group_time": "时间",
