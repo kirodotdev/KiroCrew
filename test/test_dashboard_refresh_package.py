@@ -107,7 +107,7 @@ def test_a_bad_entry_is_refused_naming_what_is_wrong(entry: dict[str, Any], says
 @pytest.mark.parametrize(
     "head",
     [
-        # utf-7 could hide code from the body scan, which reads the text as sent.
+        # A refresh script must be utf-8, so the owner reviews the text that runs.
         "# coding: utf-7\n",
         "#!/usr/bin/env python3\n# -*- coding: utf-7 -*-\n",
         "# vim: set fileencoding=latin-1 :\n",
