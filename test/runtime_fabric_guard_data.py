@@ -434,6 +434,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.daemon.control", "_apply_abort"),
         ("kiro_crew.mcp_gateway.daemon.control", "_apply_claim"),
         ("kiro_crew.mcp_gateway.daemon.control", "_apply_stand_down"),
+        ("kiro_crew.mcp_gateway.daemon.control", "_granted_for"),
         ("kiro_crew.mcp_gateway.daemon.control", "_pong_payload"),
         ("kiro_crew.mcp_gateway.daemon.control", "_serve_control_frame"),
         ("kiro_crew.mcp_gateway.daemon.identity", "_bind_agents"),
@@ -547,7 +548,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # An app's backend keeps main's soft memory ceiling on.
         ("kiro_crew.apps.backend", "_start_app_backend_body"),
         # The one line a session that hibernated early is told on return.
-        ("kiro_crew.context_assembly.turn_message", "build_message"),
+        ("kiro_crew.context_assembly.turn_message_rails", "append_rail_blocks"),
         # A worker another session opened never reads as the owner's.
         ("kiro_crew.shared_crew.attribution", "_another_session_opened"),
         # A worker reopened from history is labelled as its history row is.
@@ -636,6 +637,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.session_lifecycle_parts.parent_end", "_cancel_parent_children"),
         ("kiro_crew.session_lifecycle_parts.teardown", "_pid_is_still_held"),
         ("kiro_crew.session_lifecycle_parts.teardown", "reset"),
+        ("kiro_crew.session_lifecycle_parts.turn_stop", "_shared_child_tokens"),
         ("kiro_crew.session_lifecycle_parts.turn_stop", "retire_turn_permit"),
         # L7b, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.adaptive.controller", "probe_host"),
