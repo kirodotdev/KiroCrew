@@ -41,13 +41,14 @@ def release_session(stub: str, session_keys: Iterable[str]) -> None:
     """Forget what an ended session left in gatewayd: its token's bindings and its folder.
 
     Called at the session's ``http_revoke`` (``http_front.apply_revoke``) with the
-    session keys of the grants it ended. A shared engine outlives its sessions, so
+    session keys of the grants it ended, and when a chat's copy ends with its opener's. A shared engine outlives its sessions, so
     the gone-only bound never drops these. A folder goes only when no other token
     binding and no live grant names its session key: a newer life of the same key
     (a resume) may have claimed before this life's revoke landed.
     """
     from kiro_crew.mcp_gateway import folder_scope_fabric  # noqa: PLC0415
     from kiro_crew.mcp_gateway import http_front  # noqa: PLC0415
+    from kiro_crew.mcp_gateway import http_per_chat  # noqa: PLC0415
     from kiro_crew.mcp_gateway import gatewayd as facade  # noqa: PLC0415
 
     bound = facade._TOKEN_BINDINGS.pop(stub, None)
@@ -60,6 +61,8 @@ def release_session(stub: str, session_keys: Iterable[str]) -> None:
         return
     named = {caller.session_key for caller, _pid, _start in facade._TOKEN_BINDINGS.values()}
     named.update(grant.caller.session_key for grant in http_front._GRANTS.values())
+    # A chat's copy goes on as the session that opened it, whose folder its calls read.
+    named.update(http_per_chat.openers())
     folder_scope_fabric.forget_ended(keys - named)
 
 

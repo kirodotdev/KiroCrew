@@ -134,7 +134,8 @@ async def test_the_newer_get_gets_every_event_and_the_server_no_refusal(daemon, 
             assert resp.status == 200
             daemon.send.set()
             got = await finished(_events(resp, 2), "both events on the newer stream")
-    assert got == [_ELICIT, _NOTE]
+    assert got == [dict(_ELICIT, id=got[0]["id"]), _NOTE]
+    assert got[0]["id"].endswith('-"srv-1"')
     assert not [m for m in daemon.got if m.get("id") == "srv-1"]  # no refusal answered
 
 
@@ -150,7 +151,8 @@ async def test_of_three_live_gets_the_newest_gets_every_event_and_the_others_end
             for old in (first, second):  # each ended, with nothing written on it
                 assert await finished(old.content.read(), "an older stream's end") == b""
                 old.close()
-    assert got == [_ELICIT, _NOTE]
+    assert got == [dict(_ELICIT, id=got[0]["id"]), _NOTE]
+    assert got[0]["id"].endswith('-"srv-1"')
     assert not [m for m in daemon.got if m.get("id") == "srv-1"]  # no refusal answered
 
 
@@ -239,7 +241,8 @@ async def test_a_get_that_cannot_start_leaves_the_live_stream_attached(daemon, m
             monkeypatch.setattr(aiohttp.web.StreamResponse, "prepare", real)
             daemon.send.set()
             got = await finished(_events(live, 2), "both events on the live stream")
-    assert got == [_ELICIT, _NOTE]
+    assert got == [dict(_ELICIT, id=got[0]["id"]), _NOTE]
+    assert got[0]["id"].endswith('-"srv-1"')
     assert not [m for m in daemon.got if m.get("id") == "srv-1"]  # no refusal answered
 
 

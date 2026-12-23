@@ -18,7 +18,6 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from kiro_crew import cron_wake_fabric
@@ -766,16 +765,17 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
 
     # -- reads --
 
-    def join_place_free(self, folder: str = "") -> bool:
+    def join_place_free(self, **known: str | None) -> bool:
         """Whether a chat start now would join a shared process rather than found one.
 
         True when a live shared process (placed at a cap above one, open to joins,
         not drained for age, under its start burst) has room, or a launch in flight
         will. Read before a speculative start to decide whether it needs a founding
-        permit; :meth:`acquire` still places it. An engine keyed by its folder (macOS,
-        Windows) is no place for a start in another *folder*.
+        permit; :meth:`acquire` still places it. *known*: what the caller knows of its
+        start's key, by field name (its harness; its folder, which macOS and Windows key).
+        An engine whose key says otherwise is no place for it. None: not known.
 
-        shortcut: answers for any other difference of key, because the dashboard
+        shortcut: answers for every field not in *known*, because the dashboard
         cannot build a runtime key without the ACP layer. A start predicted to join
         that founds after all is still bounded by the runtime spawn admission; build
         the caller's key here if that guard ever proves too loose.
@@ -785,11 +785,15 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         burst = start_burst()
         person = _person_start()
         busy = []
-        folder = str(Path(folder)) if folder else ""
 
         def fits(key: Hashable) -> bool:
-            keyed = getattr(key, "work_dir", "")
-            return not folder or not keyed or keyed == folder
+            for name, value in known.items():
+                keyed = getattr(key, name, None)
+                if name == "work_dir":  # empty where the key holds no folder
+                    keyed = keyed or None
+                if None not in (keyed, value) and keyed != value:
+                    return False
+            return True
 
         for entry in self._entries:
             if (

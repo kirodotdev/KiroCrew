@@ -402,7 +402,7 @@ async def test_get_rebuilds_and_streams_the_sessions_server_request(daemon):
                 assert stream.status == 200
                 assert (await _post(port, _headers()))[0] == 200
                 event = await finished(_data_line(stream), "the server request on GET")
-        assert event == {"jsonrpc": "2.0", "id": "s1", "method": "elicitation/create"}
+        assert event["method"] == "elicitation/create" and event["id"].endswith('-"s1"')
         assert len(_mine(daemon)) == 1
     finally:
         await http_front.stop()

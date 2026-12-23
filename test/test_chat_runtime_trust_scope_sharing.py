@@ -443,7 +443,7 @@ def test_a_folder_with_sealed_project_mcp_files_keeps_its_own_process(tmp_path):
     assert key(**kiro, work_dir=plain).project_seal == ()
 
 
-@pytest.mark.skipif(sys.platform == "darwin", reason="macOS keys the folder itself")
+@pytest.mark.skipif(_FOLDER_KEYED, reason="macOS and Windows key the folder itself")
 @pytest.mark.parametrize("moved", ["seal", "code_intelligence"])
 def test_a_folder_that_changes_during_placement_does_not_join(tmp_path, moved):
     """A checkout adds the folder's MCP file, or its ``cli.json`` turns code intelligence

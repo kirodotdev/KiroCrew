@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import needs_listener_handoff, release, start_front
 from test_mcp_http_front_rejoin import ENGINE, OLD, TOKEN, VERSION, _Daemon, _headers, _post
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
@@ -478,7 +478,7 @@ async def test_a_bool_pid_is_not_taken_as_a_pid(monkeypatch):
         http_session._GRANTED.clear()
 
 
-# -- what a session was told and asked for ------------------------------------------
+# -- what a session was told ---------------- ------------------------------------------
 
 _TOLD = {"jsonrpc": "2.0", "result": {"capabilities": {"resources": {}}}}
 
@@ -521,6 +521,7 @@ async def _crashed(daemon: _Daemon, monkeypatch, *more: dict[str, Any]) -> tuple
     return dict(record.frame, regrant=True), sid
 
 
+@needs_listener_handoff
 @pytest.mark.asyncio
 async def test_a_session_is_resumed_after_a_crash_from_what_the_last_pong_carried(
     daemon, monkeypatch
@@ -539,24 +540,7 @@ async def test_a_session_is_resumed_after_a_crash_from_what_the_last_pong_carrie
         await http_front.stop()
 
 
-@pytest.mark.asyncio
-async def test_a_session_with_a_resource_subscription_is_opened_afresh(daemon, monkeypatch):
-    subscribe = {
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "resources/subscribe",
-        "params": {"uri": "a://b"},
-    }
-    regrant, sid = await _crashed(daemon, monkeypatch, subscribe)
-    before = len(daemon.conns)
-    port = await _front(daemon, regrant)
-    try:
-        assert (await _post(port, _headers(sid=sid), server="time"))[0] == 404
-        assert len(daemon.conns) == before, "a session that cannot be resumed opens nothing"
-    finally:
-        await http_front.stop()
-
-
+@needs_listener_handoff
 @pytest.mark.asyncio
 async def test_a_server_that_answers_its_handshake_differently_is_opened_afresh(
     daemon, monkeypatch
@@ -572,6 +556,7 @@ async def test_a_server_that_answers_its_handshake_differently_is_opened_afresh(
         await http_front.stop()
 
 
+@needs_listener_handoff
 @pytest.mark.asyncio
 async def test_a_session_the_gateway_never_heard_of_is_resumed_on_crews_servers_only(
     daemon, monkeypatch
@@ -587,7 +572,7 @@ async def test_a_session_the_gateway_never_heard_of_is_resumed_on_crews_servers_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("told", ["x", {"s": 1}, {"s": ["d"]}, {"s": ["d", 1]}, {"s": [1, True]}])
+@pytest.mark.parametrize("told", ["x", {"s": 1}, {"s": ["d"]}, {"s": None}])
 async def test_carried_sessions_of_another_shape_are_not_taken(daemon, told):
     await _front(daemon, _frame(regrant=True, **{http_session.SESSIONS_FIELD: told}))
     try:

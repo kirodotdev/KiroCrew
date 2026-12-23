@@ -493,6 +493,8 @@ async def drop_grants(state: Any, worker_key: str) -> None:
     """
     try:
         slot, session_key = _live_worker(state, worker_key)
+        if slot is not None:  # a failed delivery was of this item's grant
+            _undelivered(state).pop(slot.key, None)
         if slot is None:
             # Archived before its item closed: its record keeps the grant for a revive
             # to restore, so it is cleared all the same; there is no slot to tell.

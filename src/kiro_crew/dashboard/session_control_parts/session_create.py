@@ -1185,11 +1185,11 @@ async def create_session(
     # Ahead of the rate guard: a conductor mode crew the person paused starts no new
     # member until Resume all, from its root or from any member of its crew.
     _refuse_if_crew_paused(caller_key, live_caller)
-    if runtime_fabric_on():  # spent or waited out above; a preview is admitted
+    if runtime_fabric_on():  # spent or waited out above; a preview was only asked
         from kiro_crew import fabric_session_create as fab
 
         fab.keep_spent_place()  # main spends here, so a later refusal keeps it spent
-        admitted = rate_spent or dry_run
+        admitted = rate_spent
     else:
         admitted = (
             has_create_budget(SESSION_CREATE, caller_key)

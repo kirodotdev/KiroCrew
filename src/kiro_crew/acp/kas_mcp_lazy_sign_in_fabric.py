@@ -34,7 +34,8 @@ once meet the 401 on two connections, which open two flows: a caller already sho
 open flow of the server is passed over (:func:`flow_open`), so each chat gets a card, as
 on an engine of its own. Which of several fresh callers a link is for is a likely guess,
 so the ones passed over are kept with it (:func:`might_wait`): one that still has its call
-open and no card a moment later is told which chat has it.
+open and no card a moment later is told which chat has it. A link that names no flow may
+be a re-send of the one a caller was shown, so it passes nobody over.
 
 When no chat that draws cards has such a call (a sub-agent called, or the engine did not
 name the call's server), a session whose turn is running and holds the server gets the
@@ -200,6 +201,10 @@ def turn_holder(
             refusal,
         )
         return kept, ""
+
+    def shown_another(session_id: str) -> bool:
+        return bool(flow_id) and flow_open(self, session_id, server_name)
+
     running = [
         session_id
         for session_id in list(self._session_queues)
@@ -210,7 +215,7 @@ def turn_holder(
         for session_id in open_calls.callers(self, server_name)
         if session_id in self._mcp_consent_hooks
         and holds(session_id)
-        and not flow_open(self, session_id, server_name)
+        and not shown_another(session_id)
     ]
     if calling:
         chosen = calling[0]
@@ -218,7 +223,7 @@ def turn_holder(
         chosen = min(
             running,
             key=lambda session_id: (
-                flow_open(self, session_id, server_name),
+                shown_another(session_id),
                 *_pick_order(self, session_id),
             ),
         )

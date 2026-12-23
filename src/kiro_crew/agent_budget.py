@@ -746,7 +746,10 @@ class AgentBudget(ThrottleLine):
         own_engine = own_engine if priority != PRIORITY_PERSON and slots == 1 else False
         if priority == PRIORITY_PERSON:  # also on a key background work holds
             self._person_keys.add(key)
-        if self._claim_again(key):
+        counted = key in self._held and self._held[key].counts
+        if self._claim_again(key, priority):
+            if counted and not self._held[key].counts:
+                self._wake()  # one agent turn fewer under the learned cap
             return
         if priority == PRIORITY_PERSON_CHILD:
             self._person_children.add(key)
@@ -958,13 +961,24 @@ class AgentBudget(ThrottleLine):
             return limit
         return min(limit, max(self._lean_limit, limit // 2, MIN_SLOTS, weight))
 
-    def _claim_again(self, key: str) -> bool:
-        # Another claim on a held key: its slot keeps the weight it was granted.
+    def _claim_again(self, key: str, priority: int = PRIORITY_BACKGROUND) -> bool:
+        # Another claim on a held key: its slot keeps the weight it was granted. A
+        # person's or a conductor's makes the turn theirs, which no throttle counts.
         held = self._held.get(key)
         if held is None:
             return False
         held.claims += 1
+        if held.agent and not _is_agent(priority):
+            self._count(held, -1)
+            held.agent = False
         return True
+
+    def throttled_in_line(self, key: str) -> bool:
+        """Whether *key*'s claim waits in line behind its account's throttle now."""
+        key = canonical_key(key)
+        return any(
+            w.key == key and self._held_back(w.priority, w.key, w.throttle) for w in self._waiters
+        )
 
     def _may_overdraw(self) -> bool:
         """Whether a person's turn may run past the limit now: the budget is full
@@ -1128,7 +1142,7 @@ class AgentBudget(ThrottleLine):
                 continue
             if waiter.key in self._held:
                 self._waiters.pop(index)
-                self._held[waiter.key].claims += 1
+                self._claim_again(waiter.key, waiter.priority)
                 waiter.future.set_result(None)
                 continue
             parent = waiter.parent
@@ -1241,7 +1255,8 @@ async def hold(
     """Hold *key*'s slot for the block, as *parent*'s child when one is named; *lean*
     and *throttle* may be async callables, awaited only while the budget runs. Disabled: yields at
     once and calls nothing. Fabric-only: main's path reads the switch first. *bound*: main's
-    queue wait (0 none), past which the start fails with main's text to its parent."""
+    queue wait (0 none), past which the start fails with main's text to its parent. It
+    bounds a wait for memory: a claim its account's throttle holds then waits on."""
     if not AGENT_BUDGET.enabled:
         yield
         return
@@ -1249,13 +1264,21 @@ async def hold(
         AGENT_BUDGET.note_parent(key, parent)
     lean = lean if isinstance(lean, bool) else await lean()
     who = throttle if isinstance(throttle, ThrottleKey) else await throttle()
-    claim = AGENT_BUDGET.acquire(
-        key, priority=priority, lean=lean, own_engine=own_engine, throttle=who
+    claim = asyncio.ensure_future(
+        AGENT_BUDGET.acquire(key, priority=priority, lean=lean, own_engine=own_engine, throttle=who)
     )
+    throttled = False
     try:
-        await asyncio.wait_for(claim, bound or None)
-    except asyncio.TimeoutError:
-        raise RuntimeError(QUEUED_WAIT_EXPIRED_TEXT) from None
+        while not (await asyncio.wait({claim}, timeout=bound or None))[0]:
+            was, throttled = throttled, AGENT_BUDGET.throttled_in_line(key)
+            if not throttled and not was:  # a hold that just ended leaves a whole wait
+                raise RuntimeError(QUEUED_WAIT_EXPIRED_TEXT)
+        claim.result()
+    except BaseException:
+        if not claim.cancel() and not claim.cancelled() and claim.exception() is None:
+            AGENT_BUDGET.end_claim(key)  # granted just as this wait ended
+        await asyncio.gather(claim, return_exceptions=True)
+        raise
     try:
         yield
     finally:

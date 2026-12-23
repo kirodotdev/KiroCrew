@@ -166,9 +166,11 @@ def resolve_projected_spec(
     *,
     project_hooks: bool = True,
     read_from: list[Path] | None = None,
+    app_loader: bool = True,
 ) -> tuple[dict[str, Any], Path]:
     """:func:`_resolve_projected_spec`; with the runtime fabric on, an app's agent is
-    given the loader (``kas_app_loader``), told by the file its spec was read from."""
+    given the loader (``kas_app_loader``), told by the file its spec was read from. Not
+    with *app_loader* False: a required run (``required_harness``) keeps its file's tools."""
     if not runtime_fabric_on():
         return _resolve_projected_spec(
             agents_dir, agent, work_dir, notices, project_hooks=project_hooks, read_from=read_from
@@ -183,6 +185,8 @@ def resolve_projected_spec(
     finally:
         if read_from is not None:
             read_from.extend(found)
+    if not app_loader:
+        return spec, prompt_dir
     return with_app_tool_search_loader(agent, spec, found[0] if found else None), prompt_dir
 
 

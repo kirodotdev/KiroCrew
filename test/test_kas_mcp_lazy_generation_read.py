@@ -309,3 +309,21 @@ def test_a_launcher_that_answers_inside_its_own_wait_is_heard(tmp_path, monkeypa
             server.close()
 
     assert asyncio.run(_run()) is True
+
+
+def test_a_record_as_large_as_a_launcher_keeps_gives_its_generation(tmp_path: Path) -> None:
+    """A catalog of a few hundred KB is a real one, and its change must be seen."""
+    from kiro_crew import kas_mcp_lazy
+
+    seen = set()
+    for name in ("before", "after"):
+        lists: dict = {}
+        for page in range(kas_mcp_lazy.MAX_LISTS):
+            result = {"tools": [{"name": name, "description": "d" * (300 << 10)}]}
+            if kas_mcp_lazy.within_bounds(lists, f"tools/list\0{page}", result):
+                lists[f"tools/list\0{page}"] = result
+        assert len(lists) > 1
+        text = json.dumps({"init": {}, "lists": lists})
+        _record_path(tmp_path).write_text(text, encoding="utf-8")
+        seen.add(_generation(tmp_path))
+    assert len(seen) == 2 and "0" not in seen

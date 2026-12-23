@@ -283,7 +283,7 @@ def open_item(session_key: str, *, strict: bool = False) -> tuple[str, str, Any]
     """``(conductor_key, item_id, item)`` when the binding's item may be resumed.
 
     ``None`` when unbound, closed, ``done`` (waiting on its acceptance; one ruled
-    ``fail`` is back with the worker) or holding a reason (a person must act), and for a remotely dispatched worker: its conductor
+    ``fail`` is back with the worker), a ``question`` not answered yet or holding a reason (a person must act), and for a remotely dispatched worker: its conductor
     is on a hub (a ``hub:`` mailbox board), no slot here, so it keeps the bell.
     With ``strict`` a present file that cannot be read raises instead of reading as
     closed. Blocking IO: call off the loop.
@@ -295,9 +295,30 @@ def open_item(session_key: str, *, strict: bool = False) -> tuple[str, str, Any]
     if is_mailbox(conductor_key):
         return None
     item = work_ledger.read_work_item(conductor_key, item_id, strict=strict)
-    if item is None or item.is_terminal or _accepting(item) or item.reason is not None:
+    if item is None or item.is_terminal or item.reason is not None:
+        return None
+    if _accepting(item) or asks(conductor_key, item):
         return None
     return conductor_key, item_id, item
+
+
+def asks(conductor_key: str, item: Any) -> bool:
+    """Whether *item* holds a ``question`` nobody has answered: a resume would run
+    without the answer, and its trace would replace the question. The Board's own rule
+    (``answered_since_report``, ``ask_stands``) over the item's events, so a person's
+    answer typed into the worker counts and the order settles one second. A tail that
+    cannot be read leaves the item's stamps to decide. BLOCKING."""
+    if item.status != "question":
+        return False
+    from kiro_crew.dashboard.handlers import work_ledger_board as board
+
+    try:
+        tail = board._tail_events(conductor_key, item.item_id, board._MAX_EVENT_TAIL)
+        events = [event.to_dict() for event in tail]
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.debug("worker recovery: no events for %s", item.item_id, exc_info=True)
+        events = []
+    return board.ask_stands(item, events) or not board.answered_since_report(item, events)
 
 
 def _accepting(item: Any) -> bool:
@@ -693,6 +714,7 @@ class _Recovery:
         from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY
         from kiro_crew.dashboard.chat_handlers import SlotContinueRefusal
         from kiro_crew.dashboard.chat_resume_all import _memory_preparation_settled
+        from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
         from kiro_crew.dashboard.state import load_window_off_loop
 
         if reason == transient_resume.REASON:
@@ -763,9 +785,10 @@ class _Recovery:
         if slot.running:
             return
         trace = f"{TRACE_PREFIX} {attempt}/{cap}: {why}"
-        if reason == "signed_out" and slot._queue:
+        if reason == "signed_out" and any(not is_held_queue_entry(e) for e in slot._queue):
             # The sign-in failure held the queue (``_last_turn_auth_required``); it
-            # holds the turn's own retry, so letting the queue go IS the resume.
+            # holds the turn's own retry, so letting the queue go IS the resume. A queue of
+            # restored cards alone waits for a person: the drain starts none of them.
             if not await self._trace(
                 session_key, conductor_key, item_id, trace, RESUME_WAKE_AT_SECS
             ):
@@ -1344,9 +1367,11 @@ async def resume_after_start(state: Any) -> None:
         )
         rec = recovery(state)
         for name, why in eligible.items():
+            if (slot := state._slots.get(name)) is None:
+                continue  # its chat closed during the reads
             if why == "signed_out":  # one of them tests the sign-in, as before the stop
                 rec.signed_out.add(name)
-                rec.stops_before.setdefault(name, session_stops(state, state._slots.get(name)))
+                rec.stops_before.setdefault(name, session_stops(state, slot))
                 rec._ensure_running()
                 continue
             rec.schedule(name, "restart", "", STARTUP_DELAY_SECS + random.uniform(0, 10))
@@ -1441,6 +1466,7 @@ def _orphan(worker: str, live: set[str]) -> tuple[str, str] | None:
         or item.is_terminal
         or item.status == "blocked"
         or _accepting(item)
+        or asks(binding[0], item)
         or item.reason is not None
         or item.worker_instance_id
         or _worker_key(item.worker_session_key or "") != _worker_key(worker)

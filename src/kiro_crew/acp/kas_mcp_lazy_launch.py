@@ -102,10 +102,9 @@ def cache_key(entry: Mapping[str, Any], ignored_env: Collection[str] = ()) -> st
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-#: The most of one record :func:`list_generation` reads. shortcut: a record is one
-#: server's handshake and lists (the catalog's ``mcp-time`` record is 4.9 KB on the
-#: a test host); raise it if a real server's lists pass 256 KiB.
-RECORD_READ_MAX_BYTES = 256 << 10
+#: The most of one record :func:`list_generation` reads: all the lists a launcher keeps
+#: in one, and room for the server's handshake answer beside them.
+RECORD_READ_MAX_BYTES = kas_mcp_lazy.MAX_RECORD_BYTES + (1 << 20)
 
 
 def list_generation(key: str) -> str:

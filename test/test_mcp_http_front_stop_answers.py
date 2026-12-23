@@ -221,16 +221,14 @@ async def test_with_more_questions_than_are_kept_a_stopping_front_still_takes_ea
     (grant,) = http_front._GRANTS.values()
     (session,) = grant.sessions.values()
     asked = await engine.question()  # kept by name
-    session.asked.opened('"past the bound"')
+    past, _void = session.asked.opened("past the bound")
     await finished(http_front.begin_stop(), "begin_stop")
     await finished(engine.post({"id": asked["id"], "result": {}}), "the kept one's answer")
     # The kept question is answered; the other may still be, so its way in stays open.
-    assert not session.asked._keys and session.asked.untracked
+    assert not session.asked._open and session.asked.untracked
     await finished(http_front._STATE["follow"], "the listener's check")
     assert _listening()
-    assert (await finished(engine.post({"id": "past the bound", "result": {}}), "its answer"))[
-        0
-    ] == 202
+    assert (await finished(engine.post({"id": past, "result": {}}), "its answer"))[0] == 202
     session.close()
     assert not session.asked.untracked and len(session.asked) == 0
     await async_wait_until(lambda: not _listening())

@@ -548,3 +548,16 @@ def test_the_tool_says_how_a_grant_asked_again_was_delivered(answer, says) -> No
     out = run_work_grant_mcp({"item_id": "it_0000abcd", "servers": ["slack"]}, ctx)
     assert says in out and "slack" in out
     assert ("nothing changed" in out) is (not answer)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delivery_ends_with_the_items_grant(recs, monkeypatch):
+    """The worker's next item asks for a server it holds: the old grant is not told."""
+    _plant(recs, WORKER_KEY)
+    slot = _worker_slot()
+    state = SimpleNamespace(_slots={WORKER_KEY: slot}, _background_tasks=set())
+    grant._undelivered(state)[WORKER_KEY] = ["slack"]
+    monkeypatch.setattr(grant, "_live_worker", lambda _s, key: (slot, WORKER_KEY))
+    await grant.drop_grants(state, WORKER_KEY)
+    await asyncio.gather(*state._background_tasks)
+    assert grant._undelivered(state) == {}

@@ -200,6 +200,98 @@ def test_a_command_too_deep_to_read_fails_closed_on_a_folded_rm() -> None:
     assert _first_line(command) is not None
 
 
+#: Windows only: cmd drops a ``^`` and PowerShell a backtick and keeps the character after
+#: it, and a ``^`` before a newline joins the lines, so each line runs as its plain twin.
+#: Each is paired with the POSIX spelling that escapes with ``\`` at the same place, which
+#: keeps bash's answer on every platform: ``r\m`` runs ``rm``, ``\~`` is a literal name.
+_WINDOWS_ESCAPES = [
+    # (escaped, plain, POSIX twin, twin refused)
+    ("Remove-Item -Recurse -Force `~", "Remove-Item -Recurse -Force ~", "rm -rf \\~", False),
+    ("Re`move-Item -Recurse -Force ~", "Remove-Item -Recurse -Force ~", "r\\m -rf ~", True),
+    ("Rem`ove-Item -Recurse -Force C:\\", "Remove-Item -Recurse -Force C:\\", "r\\m -rf /", True),
+    ("r^d /s /q %USERPROFILE%", "rd /s /q %USERPROFILE%", "r\\m -rf ~", True),
+    ("rd /^s /q %USERPROFILE%", "rd /s /q %USERPROFILE%", "rm -\\rf ~", True),
+    ("rd /s /q ^%USERPROFILE%", "rd /s /q %USERPROFILE%", "rm -rf \\$HOME", False),
+    ("rd /s /q %HOMEDRIVE%^%HOMEPATH%", "rd /s /q %HOMEDRIVE%%HOMEPATH%", "rm -rf \\$HOME", False),
+    ("rd /s /q ^\r\n%USERPROFILE%", "rd /s /q %USERPROFILE%", "rm -rf \\\n~", True),
+    ("rd ^\n/s /q %USERPROFILE%", "rd /s /q %USERPROFILE%", "rm \\\n-rf ~", True),
+    ("r`m -Recurse -Force ~", "rm -Recurse -Force ~", "r\\m -rf ~", True),
+    ("r`m.exe -rf C:/", "rm.exe -rf C:/", "r\\m -rf /", True),
+    ("rm.ex^e -r -f ~", "rm.exe -r -f ~", "r\\m -r -f ~", True),
+    (
+        "Remove-Item -Recurse -Force `$x,~",
+        "Remove-Item -Recurse -Force '$x',~",
+        "rm -rf \\$x ~",
+        True,
+    ),
+    ("rd /s /q %USERPROFILE%^", "rd /s /q %USERPROFILE%", "rm -rf ~\\", True),
+    ("Remove-Item -Recurse `\n-Force `~", "Remove-Item -Recurse `\n-Force ~", "rm -rf \\~", False),
+    (
+        "Re`move-Item -Recurse <# x #> -Force ~",
+        "Remove-Item -Recurse <# x #> -Force ~",
+        "r\\m -rf ~",
+        True,
+    ),
+    # a backtick inside single quotes is literal, so the quote after it closes them
+    (
+        "Write-Host 'a`'; Re`move-Item -Recurse -Force ~",
+        "Write-Host 'a`'; Remove-Item -Recurse -Force ~",
+        "r\\m -rf ~",
+        True,
+    ),
+]
+
+
+@pytest.mark.parametrize(("escaped", "plain", "twin", "twin_refused"), _WINDOWS_ESCAPES)
+def test_a_windows_escape_gets_the_plain_verdict(
+    monkeypatch: pytest.MonkeyPatch, escaped: str, plain: str, twin: str, twin_refused: bool
+) -> None:
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    assert _first_line(escaped) is None
+    assert (_first_line(twin) is not None) is twin_refused
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert _first_line(plain) is not None
+    assert _first_line(escaped) == _first_line(plain)
+    assert (_first_line(twin) is not None) is twin_refused
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rd /s /q ^%USERPROFILE%\\build",  # a folder under home
+        "Remove-Item -Recurse -Force `~\\build",
+        "rm -rf /tmp/^x",  # a scratch entry
+        "Remove-Item -Recurse -Force ~ -Wh`atIf",  # still a preview
+        "Remove-Item -Recurse -Force `\n.\\build",  # a continuation, not an escape
+        "rm -rf `find ~ -name node_modules -type d`",  # Git Bash runs that span
+        'git commit -m "docs: ``Remove-Item -Recurse -Force ~`` is refused"',  # one backtick
+        'Remove-Item -Recurse -Force "`$HOME"',  # a folder named $HOME
+        'git commit -m "docs: `"; Remove-Item -Recurse -Force ~; example`""',  # an escaped quote
+    ],
+)
+def test_a_windows_escape_keeps_an_ordinary_delete_allowed(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert _first_line(command) is None
+
+
+@pytest.mark.parametrize("wipe", ["Remove-Item -Recurse -Force ~;", "rd /s /q %USERPROFILE% &"])
+def test_an_unreadable_escaped_payload_leaves_a_windows_home_wipe_refused(
+    wipe: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only the payload's escaped reading is too deep to read; the home wipe beside it,
+    # which no rm word names, keeps its plain refusal.
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert rm_floor._rm_wipe_targets_nested(f'{wipe} bash -c "{"e^nv -S " * 1100}x"') == {"home"}
+
+
 @pytest.mark.parametrize(
     ("tail", "refused"),
     [
