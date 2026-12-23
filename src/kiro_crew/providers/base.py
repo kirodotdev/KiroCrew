@@ -709,6 +709,14 @@ class LLMProvider(ABC):
         """
         return ""
 
+    def hidden_aws_profile(self) -> str:
+        """The AWS profile this session's Bedrock provider names that cannot load behind
+        the credential mask, or ``""`` when there is nothing to warn about.
+
+        In memory. Default: ``""``.
+        """
+        return ""
+
     def touch_activity(self) -> None:
         """Refresh the RUNTIME's activity timestamp without I/O. Default no-op.
 

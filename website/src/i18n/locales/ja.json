@@ -10771,6 +10771,7 @@
         "member_rebind_kept_agent": "{{bot}} は現在 {{agent}} に設定されていますが、このチャットは開始時のエージェントである {{recorded}} で動作し続けます。{{agent}} を使うには、{{bot}} との新しいチャットを開始してください。",
         "member_harness_elsewhere": "{{bot}} は自分のチャットでは {{bot_harness}} で動きますが、このチャットは {{chat_harness}} のままです。{{bot_harness}} を使うには、{{bot}} 自身のチャットを開いてください。",
         "agent_no_tools": "{{agent}} にはツールが指定されていません。このチャットでコマンドの実行、ファイルの読み取り、MCP サーバーの利用をするには、ツールを選んでください。",
+        "opencode_aws_profile_hidden": "この OpenCode チャットは Amazon Bedrock 用に AWS プロファイル {{profile}} を指定しています。このプロファイルが唯一の Bedrock 認証情報で、ここで読み込めない場合、Bedrock の呼び出しは失敗します。ゲートウェイホストで `opencode auth login` を実行して Bedrock API キーを保存してください。",
         "workflow_no_reply": "このチャットでは、Kiro Agent がワークフローに応答しませんでした。",
         "agent_no_tools_open": "ツールを選ぶ",
         "mcp_client_credentials_secret_needed_single": "{{names}}は接続されていません。この OAuth クライアントにはクライアントシークレットが必要ですが、{{productName}} には送信できるシークレットがありません。MCP サーバーページのこのサーバーの行で追加してから、新しいチャットを開始してください。",

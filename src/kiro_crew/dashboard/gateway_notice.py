@@ -129,6 +129,9 @@ GATEWAY_NOTICE_MEMBER_HARNESS_ELSEWHERE = "member_harness_elsewhere"
 # A new KAS chat whose agent, the user's own file, lists no tools
 # (``agent_no_tools_notice``). ``notice_args``: ``agent``.
 GATEWAY_NOTICE_AGENT_NO_TOOLS = "agent_no_tools"
+# A new OpenCode chat whose Amazon Bedrock provider names an AWS profile the
+# credential mask hides (``aws_profile_notice``). ``notice_args``: ``profile``.
+GATEWAY_NOTICE_OPENCODE_AWS_PROFILE_HIDDEN = "opencode_aws_profile_hidden"
 # MCP servers that wait for a client secret or the organization sign-in
 # (``chat_turn/mcp_auth_blocked_notice``), one server or several: a refused OAuth
 # client that may need a secret, a ``client-credentials`` server that does, and

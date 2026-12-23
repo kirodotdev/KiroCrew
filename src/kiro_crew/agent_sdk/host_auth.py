@@ -1232,6 +1232,47 @@ def reports_hidden_aws_profile(backend: str, text: str) -> bool:
     return backend == ACP_BACKEND_OPENCODE and _AWS_CHAIN_EMPTY in text.casefold()
 
 
+#: The opening of :func:`bedrock_auth_remedy`'s OpenCode text, which a notice given
+#: before any call is made leaves out.
+_BEDROCK_AUTH_FAILED = "Bedrock authentication failed. "
+#: The model-id prefix of OpenCode's Amazon Bedrock provider.
+_OPENCODE_BEDROCK_PREFIX = "amazon-bedrock/"
+
+
+def hidden_aws_profile_to_warn(backend: str, profile: str, env_profile: str, model: str) -> str:
+    """The AWS profile a session of *backend* on *model* is warned cannot load, or ``""``.
+
+    Only OpenCode, whose mask hides ``~/.aws`` where a profile is looked up. The
+    *profile* its Bedrock provider names counts on a Bedrock *model* or on no known
+    model yet. The spawn's ``AWS_PROFILE`` (*env_profile*, a project binding among its
+    sources) counts only on a known Bedrock model, since it is often set for other tools.
+    """
+    if backend == ACP_BACKEND_OPENCODE:
+        on_bedrock = model.startswith(_OPENCODE_BEDROCK_PREFIX)
+        if profile and (on_bedrock or not model):
+            return profile
+        if on_bedrock:
+            return env_profile
+    return ""
+
+
+def hidden_aws_profile_notice(profile: str) -> str:
+    """The English session-start warning for an OpenCode session whose Bedrock provider
+    names the AWS *profile* (:func:`hidden_aws_profile_to_warn`).
+
+    Worded on a condition, never as a prediction: the profile can still load (on Windows
+    a live Codex session's plan keeps ``~/.aws/config`` readable), and a Bedrock API key
+    saved in OpenCode's own ``auth.json`` signs the calls instead. Kiro Crew opens
+    neither file to check.
+    """
+    return (
+        f"This OpenCode session names the AWS profile {profile!r} for Amazon Bedrock. "
+        "If this profile is your only Bedrock credential and it cannot load here, Bedrock "
+        'calls fail, with "Could not load credentials from any providers". '
+        + bedrock_auth_remedy(ACP_BACKEND_OPENCODE).removeprefix(_BEDROCK_AUTH_FAILED)
+    )
+
+
 def signed_out_message(
     backend: str,
     environ: Optional[Mapping[str, str]] = None,

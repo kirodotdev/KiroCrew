@@ -140,6 +140,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # redacted before the row is handed to `append_and_surface`; the transcript
         # broadcast is the registered sink.
         "dashboard/harness_project_config_notice.py",
+        # The OpenCode AWS-profile warning row's text, redacted before the row is handed
+        # to `append_and_surface`; the transcript broadcast is the registered sink.
+        "dashboard/aws_profile_notice.py",
         # The held Claude settings row's text and command rows, redacted before the row
         # is handed to `append_and_surface`; the transcript broadcast is the registered sink.
         "dashboard/claude_project_settings_notice.py",

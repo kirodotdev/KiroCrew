@@ -10771,6 +10771,7 @@
         "member_rebind_kept_agent": "{{bot}} 现已设为使用 {{agent}}，但此聊天仍在运行它开始时使用的智能体 {{recorded}}。要使用 {{agent}}，请与 {{bot}} 开始一个新聊天。",
         "member_harness_elsewhere": "{{bot}} 在自己的聊天中运行在 {{bot_harness}} 上，而此聊天仍运行在 {{chat_harness}} 上。要使用 {{bot_harness}}，请打开 {{bot}} 自己的聊天。",
         "agent_no_tools": "{{agent}} 没有列出任何工具。为它选择工具，即可在此聊天中运行命令、读取文件或使用 MCP 服务器。",
+        "opencode_aws_profile_hidden": "此 OpenCode 聊天为 Amazon Bedrock 指定了 AWS 配置文件 {{profile}}。如果此配置文件是你唯一的 Bedrock 凭证，且在这里无法加载，Bedrock 调用会失败。请在网关主机上用 `opencode auth login` 保存 Bedrock API 密钥。",
         "workflow_no_reply": "Kiro Agent 没有在此聊天中回复该工作流。",
         "agent_no_tools_open": "选择它的工具",
         "mcp_client_credentials_secret_needed_single": "{{names}}未连接。它的 OAuth 客户端需要客户端密钥，而 {{productName}} 没有可发送的密钥。请在 MCP 服务器页面该服务器的行中添加密钥，然后开始一个新聊天。",

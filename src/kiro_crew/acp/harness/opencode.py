@@ -784,6 +784,7 @@ def _verify_opencode_routing(
     read_back.config_mcp_servers = config_servers
     configured_model = resolved.get("model")
     read_back.config_model = configured_model.strip() if isinstance(configured_model, str) else ""
+    read_back.bedrock_profile, read_back.env_aws_profile = _opencode_bedrock_profiles(resolved, env)
     seeded_denies = _opencode_seeded_deny_rules(config_content, setting_key)
     # Which of Crew's deny rules the harness's own resolution keeps in force. A rule
     # that lost is normally not a refusal: the projection withholds its server.
@@ -849,6 +850,57 @@ def _verify_opencode_routing(
             _OPENCODE_TASK_TOOL,
         )
     return "", ""
+
+
+#: The AWS SDK's variables that move its shared config and credentials files.
+_AWS_FILE_VARS = ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE")
+
+
+def _aws_files_moved_out(env: dict[str, str]) -> bool:
+    """Whether *env* points either AWS SDK file somewhere other than the masked ``~/.aws``.
+
+    Reads the variables only; no file is opened. A relative path counts as moved out:
+    where it resolves depends on the child's working directory, and a warning that may
+    be false is worse than none. So does a path on another Windows drive or a UNC share,
+    which ``commonpath`` cannot compare with the home folder: this check only decides a
+    warning, so it must never fail the start.
+    """
+    aws_dir = os.path.normcase(os.path.join(os.path.expanduser("~"), ".aws"))
+    for name in _AWS_FILE_VARS:
+        value = env.get(name, "").strip()
+        if not value:
+            continue
+        path = os.path.expanduser(value)
+        if not os.path.isabs(path):
+            return True
+        try:
+            common = os.path.commonpath([os.path.normcase(os.path.normpath(path)), aws_dir])
+        except ValueError:
+            return True
+        if common != aws_dir:
+            return True
+    return False
+
+
+def _opencode_bedrock_profiles(resolved: dict, env: dict[str, str]) -> tuple[str, str]:
+    """The AWS profile opencode's ``amazon-bedrock`` provider names, and the child's
+    ``AWS_PROFILE``, each ``""`` when unset.
+
+    Both are ``""`` when the child's environment carries ``AWS_BEARER_TOKEN_BEDROCK``, a
+    Bedrock API key that signs the calls instead, or moves the AWS SDK's files out of
+    ``~/.aws`` (:func:`_aws_files_moved_out`): only a profile looked up under the masked
+    ``~/.aws`` cannot load. The environment's profile is kept apart because it is often
+    there for other tools; the session-start check counts it only on a Bedrock model.
+    """
+    if env.get("AWS_BEARER_TOKEN_BEDROCK", "").strip() or _aws_files_moved_out(env):
+        return "", ""
+    providers = resolved.get("provider")
+    bedrock = providers.get("amazon-bedrock") if isinstance(providers, dict) else None
+    options = bedrock.get("options") if isinstance(bedrock, dict) else None
+    profile = options.get("profile") if isinstance(options, dict) else None
+    profile = profile.strip() if isinstance(profile, str) else ""
+    profile = "" if profile == _OPENCODE_MASKED_VALUE else profile
+    return profile, env.get("AWS_PROFILE", "").strip()
 
 
 def _opencode_task_drives_refusal(backend: str, raw: object) -> bool:

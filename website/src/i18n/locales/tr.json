@@ -11652,6 +11652,7 @@
       },
       "gatewayNotice": {
         "agent_no_tools": "{{agent}} hiçbir araç listelemiyor. Bu sohbette komut çalıştırmak, dosya okumak veya MCP sunucularını kullanmak için araçlarını seçin.",
+        "opencode_aws_profile_hidden": "Bu OpenCode sohbeti Amazon Bedrock için {{profile}} AWS profilini belirtiyor. Bu profil tek Bedrock kimlik bilginizse ve burada yüklenemiyorsa Bedrock çağrıları başarısız olur. Ağ geçidi ana makinesinde `opencode auth login` ile bir Bedrock API anahtarı kaydedin.",
         "agent_no_tools_open": "Araçlarını seç",
         "agent_switch_blocked_channel": "{{agent}} adlı ajana geçiş engellendi — bu sohbet, {{channel_agent}} tarafından hizmet verilen bir Slack kanalına bağlı. Sonraki tur o ajanda yeniden başlar.",
         "agent_switch_blocked_crew_mode": "{{agent}} adlı ajana geçiş engellendi — bu sohbet, kendi ajanında kalan Conductor mode kullanıyor. Sonraki tur o ajanda yeniden başlar.",

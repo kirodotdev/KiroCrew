@@ -13,6 +13,7 @@ from kiro_crew.agent_sdk.kas_telemetry_notice import deliver as deliver_kas_tele
 from kiro_crew.agent_sdk.mcp_problems import APP_CHAT_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.config.loader import normalize_agent_model
 from kiro_crew.context import discard_memory_prefetch
+from kiro_crew.dashboard.aws_profile_notice import surface_hidden_aws_profile
 from kiro_crew.dashboard.chat_utils import (
     _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
     APP_AGENT_REFUSED_KIND,
@@ -1492,6 +1493,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         await offer_project_mcp_cards(
             state, slot, client, session_key, kiro_agent or slot.agent or ""
         )
+    # Every turn, not only a new session's: a session an eager start warmed reaches its
+    # first turn as not new, and the start itself adds no row, so an untouched chat
+    # stays empty. In memory; the chat's notice mark keeps it to one row.
+    surface_hidden_aws_profile(state, slot, client)
     # A member DM's first turn carries the four-layer member section as
     # session-start context. Record that it is at stake HERE — the moment
     # the session client exists — not at the context build: every early

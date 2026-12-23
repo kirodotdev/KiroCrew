@@ -11263,6 +11263,7 @@
         "member_rebind_kept_agent": "{{bot}} est désormais configuré sur {{agent}}, mais ce chat continue d'exécuter {{recorded}}, l'agent avec lequel il a commencé. Démarre un nouveau chat avec {{bot}} pour utiliser {{agent}}.",
         "member_harness_elsewhere": "{{bot}} tourne sur {{bot_harness}} dans son propre chat, et ce chat reste sur {{chat_harness}}. Ouvre le chat propre à {{bot}} pour utiliser {{bot_harness}}.",
         "agent_no_tools": "{{agent}} ne liste aucun outil. Choisis ses outils pour exécuter des commandes, lire des fichiers ou utiliser des serveurs MCP dans ce chat.",
+        "opencode_aws_profile_hidden": "Ce chat OpenCode indique le profil AWS {{profile}} pour Amazon Bedrock. Si ce profil est ta seule identification Bedrock et qu’il ne peut pas se charger ici, les appels à Bedrock échouent. Enregistre une clé d’API Bedrock avec `opencode auth login` sur l’hôte de la passerelle.",
         "workflow_no_reply": "Kiro Agent n’a pas répondu au workflow dans ce chat.",
         "agent_no_tools_open": "Choisir ses outils",
         "mcp_client_credentials_secret_needed_single": "{{names}} n'est pas connecté. Son client OAuth a besoin d'un secret client, et {{productName}} n'en a aucun à envoyer. Ajoute-le sur la ligne du serveur dans Serveurs MCP, puis démarre un nouveau chat.",
