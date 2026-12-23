@@ -12,7 +12,7 @@ Instance fields written: ``_mcp_launches``, ``_mcp_network_servers``, ``_mcp_net
 ``_mcp_pre_registered``, ``_mcp_reattempt_counts``, ``_mcp_reattempt_dropped``,
 ``_mcp_reattempt_phase``, ``_mcp_reattempt_waiting``, ``_mcp_seen_starting``,
 ``_mcp_sign_in_completed``, ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``, ``_mcp_sign_in_dropped``,
-``_mcp_saved_only``, ``_mcp_sign_in_kept_apart``, ``_mcp_sign_in_needed``,
+``_mcp_sign_in_kept_apart``, ``_mcp_sign_in_needed``,
 ``_mcp_sign_in_probed``, ``_mcp_sign_in_probes``, ``_mcp_sign_in_spent``,
 ``_mcp_sign_in_wanted``, ``_oauth_emitted_servers``, ``_pending_oauth_requests``.
 
@@ -68,6 +68,7 @@ from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRuntimeError,
 )
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
+from kiro_crew.acp.transport_errors import is_auth_failure_output
 from kiro_crew.acp.types import (
     EVENT_MCP_SERVER_INIT_FAILURE,
     METHOD_KAS_MCP_GOVERNANCE_DISABLED,
@@ -1284,15 +1285,11 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             phase = self._mcp_reattempt_phase.get(name)
             if phase == "saved-acting" and not timed_out:
                 # The one try of a sign-in saved elsewhere failed (``_try_saved_sign_in``).
-                unasked = name in self._mcp_saved_only and is_sse_passing_failure(error)
-                if unasked or blocked_on(server):  # no sign-in is wanted, or can start it
-                    self._mcp_reattempt_waiting.discard(name)
-                    continue
-                _await_sign_in(self, name)
+                # Only a refusal asks for another; after any other end it reads failed.
+                self._mcp_reattempt_waiting.discard(name)
                 refused = is_sse_fallback_failure(error) and not is_sse_passing_failure(error)
-                if not (refused or is_recoverable_auth_failure(error)):
-                    # Not refused, so it may still work: only a finished sign-in replaces it.
-                    self._mcp_sign_in_kept_apart.add(name)
+                if (refused or is_auth_failure_output(str(error))) and not blocked_on(server):
+                    _await_sign_in(self, name)
             elif phase in ("acting", "saved-acting") and timed_out:
                 self._mcp_reattempt_phase[name] = "failed"
             elif phase in ("acting", "connecting"):
@@ -1398,10 +1395,11 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str, *, passing: bool = Fal
     async def _ask() -> bool:
         nonlocal saved_elsewhere
         wants = await _remote_wants_sign_in(name, url, passing=passing)
-        if wants is None:
-            self._mcp_saved_only.add(name)
-        if wants is not False and not on_ask:
-            saved_elsewhere = await _saved_sign_in_unread(self, name, url)
+        if wants is not False and not on_ask and await _saved_sign_in_unread(self, name, url):
+            # Not refused yet, so only a finished sign-in may replace it.
+            self._mcp_sign_in_kept_apart.add(name)
+            counts = self._mcp_reattempt_counts
+            saved_elsewhere = name not in counts and len(counts) < BUCKET_CAP
         return saved_elsewhere or wants is True
 
     probe = loop.create_task(_ask())
@@ -1456,14 +1454,14 @@ def _try_saved_sign_in(handle: AcpSessionHandle, name: str) -> None:
     """Send the one re-attempt that lets the engine use a sign-in saved elsewhere.
 
     For a server in phase ``"saved"``. One the runtime refuses stays owed to the next
-    turn start; one never listed, or with no budget left, ends in asking. A refusal is
+    turn start; one answered but never listed leaves the server failed. A refusal is
     listed before the reset is answered, so the answer offers the turn's held ask again.
     """
     if (handle._session_id, name) in getattr(handle._runtime, "_mcp_reattempts", ()):
         return
     counts = handle._mcp_reattempt_counts
     if name in counts or len(counts) >= BUCKET_CAP:
-        _await_sign_in(handle, name)
+        handle._mcp_reattempt_waiting.discard(name)
         return
 
     def _answered() -> None:

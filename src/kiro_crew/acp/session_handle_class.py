@@ -886,9 +886,6 @@ class AcpSessionHandle:
         # one try of a sign-in saved elsewhere (``_try_saved_sign_in``). Only names
         # in ``_mcp_reattempt_waiting``.
         self._mcp_reattempt_phase: dict[str, str] = {}
-        # Probed servers whose failure refused no saved sign-in: an unread one is
-        # tried, and a try that fails the same way asks for nothing.
-        self._mcp_saved_only: set[str] = set()
         # Failed servers whose error is the SSE fallback's non-200 answer or a start
         # timeout, each probed once for whether it wants a sign-in
         # (``_probe_mcp_sign_in``), at most ``BUCKET_CAP`` names; those whose probe
@@ -898,9 +895,10 @@ class AcpSessionHandle:
         self._mcp_sign_in_probes: dict[str, asyncio.Task[bool]] = {}
         self._mcp_sign_in_probed: set[str] = set()
         self._mcp_sign_in_spent: set[str] = set()
-        # Probed servers ``_take_asked_sign_ins`` took since they last connected or
-        # were disabled: their sign-in keeps the saved one apart from the vault,
-        # until it completes or its attempt ends (``_run_mcp_sign_in``).
+        # Probed servers ``_take_asked_sign_ins`` took, or with a saved sign-in this
+        # engine had not read, since they last connected or were disabled: their
+        # sign-in keeps the saved one apart from the vault, until it completes or
+        # its attempt ends (``_run_mcp_sign_in``).
         self._mcp_sign_in_kept_apart: set[str] = set()
         # What THIS session's MCP servers reported — parity with
         # AcpClient._mcp_report. The runtime creates it together with this

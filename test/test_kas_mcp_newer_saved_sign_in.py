@@ -44,6 +44,7 @@ class _Chat:
         self.lists_try = True
         self.error = _FALLBACK_405
         self.error_code = ""
+        self.needs_sign_in = False
         self.vault = kss.McpGrantStore(tmp_path)
         self.secrets = kss.SecretStorageServer(self.vault)
         self.probe_started = asyncio.Event()
@@ -83,7 +84,10 @@ class _Chat:
     async def _reset(self, _method, params, *, timeout):
         self.resets.append(params["startOAuth"])
         if params["startOAuth"]:
-            return {"success": True}
+            # A sign-in the person leaves unfinished: the engine first drops what it holds.
+            for name in (_TOKENS, _PATH_TOKENS):
+                await self.secrets.answer(kss.METHOD_SECRET_DELETE, {"key": name})
+            return {"success": False}
         self.reset_started.set()
         await self.reset_may_act.wait()
         connected = await self.engine_reads() is not None and self.works
@@ -95,7 +99,7 @@ class _Chat:
 
     def lists(self, status: str) -> None:
         """Deliver one status snapshot, as the dispatch loop reads it."""
-        server = {"name": "docs", "status": status, "failedAuthorization": False}
+        server = {"name": "docs", "status": status, "failedAuthorization": self.needs_sign_in}
         if status == "failed":
             server["errorMessage"] = self.error
             server["errorCode"] = self.error_code
@@ -110,6 +114,12 @@ class _Chat:
         await finished(asyncio.gather(*self.handle._mcp_sign_in_probes.values()), "the probe")
         while self.runtime._answer_tasks:
             await finished(asyncio.gather(*self.runtime._answer_tasks), "the resets")
+
+    async def still_saved(self) -> bool:
+        """Whether another chat's engine still finds the saved sign-in."""
+        other = kss.SecretStorageServer(self.vault)
+        answer = await other.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS})
+        return answer.get("value") == _sign_in("R1")
 
     def reads(self) -> tuple[list[str], list[str]]:
         payload = self.handle._mcp_report.payload()
@@ -158,22 +168,32 @@ async def test_a_saved_sign_in_that_is_refused_is_tried_once_and_then_asked_for(
     chat.handle._reattempt_failed_mcp_servers()
     await chat.settles()
     assert chat.resets == [False, True]
+    assert await chat.still_saved()
 
 
-@pytest.mark.parametrize("error", [_FALLBACK_503, "Error POSTing to endpoint: unavailable"])
-async def test_a_try_that_fails_without_a_refusal_asks_and_keeps_the_saved_sign_in(chat, error):
+@pytest.mark.parametrize("first", [_FALLBACK_405, _FALLBACK_503])
+@pytest.mark.parametrize(
+    "error, code",
+    [
+        (_FALLBACK_503, ""),
+        ("Error POSTing to endpoint: unavailable", ""),
+        (_FALLBACK_405, "client_secret_required"),
+    ],
+)
+async def test_a_try_that_ends_without_a_refusal_asks_nothing(chat, first, error, code):
     chat.works = False
+    chat.error = first
     await chat.engine_reads()
     await chat.vault.store(_TOKENS, _sign_in("R1"))
-    chat.lists("failed")
-    chat.error = error
-    await chat.settles()
-    assert (chat.resets, chat.reads()) == ([False], (["docs"], []))
     chat.handle.want_mcp_sign_in_named("Sign in to docs")
-    chat.handle._offer_mcp_sign_in()
-    assert chat.secrets.holds_apart([_TOKENS])
+    chat.lists("failed")
+    chat.error, chat.error_code = error, code
     await chat.settles()
-    assert chat.resets == [False, True]
+    chat.lists("failed")
+    chat.handle._reattempt_failed_mcp_servers()
+    await chat.settles()
+    assert (chat.resets, chat.reads()) == ([False], ([], ["docs"]))
+    assert await chat.still_saved()
 
 
 async def test_a_try_that_runs_out_of_time_is_re_attempted_as_a_start_timeout(chat):
@@ -216,7 +236,8 @@ async def test_a_try_the_runtime_refuses_is_sent_at_the_next_turn_start(chat):
     assert (chat.resets, chat.reads()) == ([False], ([], []))
 
 
-async def test_a_try_the_engine_never_lists_is_not_sent_again(chat):
+@pytest.mark.parametrize("later", ["connected", "failed"])
+async def test_a_try_that_is_never_listed_leaves_the_server_failed(chat, later):
     await chat.engine_reads()
     await chat.vault.store(_TOKENS, _sign_in("R1"))
     chat.lists_try = False
@@ -224,7 +245,47 @@ async def test_a_try_the_engine_never_lists_is_not_sent_again(chat):
     await chat.settles()
     chat.handle._reattempt_failed_mcp_servers()
     await chat.settles()
-    assert (chat.resets, chat.reads()) == ([False], (["docs"], []))
+    assert (chat.resets, chat.reads()) == ([False], ([], ["docs"]))
+    # The engine reports the server later; a sign-in it then needs is left unfinished.
+    chat.needs_sign_in = later == "failed"
+    chat.lists(later)
+    chat.handle.want_mcp_sign_in_named("Sign in to docs")
+    chat.handle._offer_mcp_sign_in()
+    await chat.settles()
+    assert chat.resets == ([False, True] if later == "failed" else [False])
+    assert await chat.still_saved()
+
+
+async def test_a_sign_in_saved_between_the_two_vault_reads_is_the_one_the_try_keeps(
+    chat, monkeypatch
+):
+    chat.works = False
+    chat.error = _FALLBACK_503
+    await chat.engine_reads()
+    observed = mcp_grant_kas.kas_grant_observed
+
+    async def _then_saved(url):
+        held = await observed(url)
+        if held is not True:
+            await chat.vault.store(_TOKENS, _sign_in("R1"))
+        return held
+
+    monkeypatch.setattr(mcp_grant_kas, "kas_grant_observed", _then_saved)
+    chat.lists("failed")
+    await chat.settles()
+    assert (chat.resets, chat.reads()) == ([False], ([], ["docs"]))
+    assert await chat.still_saved()
+
+
+async def test_with_no_re_attempt_left_the_chat_asks_and_keeps_the_saved_sign_in(chat):
+    await chat.engine_reads()
+    await chat.vault.store(_TOKENS, _sign_in("R1"))
+    chat.handle._mcp_reattempt_counts["docs"] = 1
+    chat.handle.want_mcp_sign_in_named("Sign in to docs")
+    chat.lists("failed")
+    await chat.settles()
+    assert (chat.resets, chat.reads()) == ([True], (["docs"], []))
+    assert await chat.still_saved()
 
 
 async def test_a_sign_in_the_engine_would_not_be_given_is_not_unread(chat):
@@ -263,21 +324,6 @@ async def test_a_newer_sign_in_beside_one_the_engine_read_is_unread(chat):
     assert await chat.secrets.holds_unread_sign_in(_URL) is False
 
 
-async def test_a_try_that_fails_for_want_of_a_client_secret_asks_nothing(chat):
-    chat.works = False
-    await chat.engine_reads()
-    await chat.vault.store(_TOKENS, _sign_in("R1"))
-    chat.lists("failed")
-    chat.error_code = "client_secret_required"
-    await chat.settles()
-    assert (chat.resets, chat.reads()) == ([False], ([], ["docs"]))
-    chat.handle.want_mcp_sign_in_named("Sign in to docs")
-    chat.handle._offer_mcp_sign_in()
-    chat.handle._reattempt_failed_mcp_servers()
-    await chat.settles()
-    assert chat.resets == [False]
-
-
 @pytest.mark.parametrize("read", [False, True])
 async def test_after_a_status_that_passes_only_an_unread_sign_in_is_tried(chat, read):
     chat.error = _FALLBACK_503
@@ -287,17 +333,3 @@ async def test_after_a_status_that_passes_only_an_unread_sign_in_is_tried(chat, 
     chat.lists("failed")
     await chat.settles()
     assert (chat.resets, chat.reads()) == (([], ([], ["docs"])) if read else ([False], ([], [])))
-
-
-async def test_a_try_that_meets_the_same_passing_status_leaves_the_server_failed(chat):
-    chat.works = False
-    chat.error = _FALLBACK_503
-    await chat.engine_reads()
-    await chat.vault.store(_TOKENS, _sign_in("R1"))
-    chat.handle.want_mcp_sign_in_named("Sign in to docs")
-    chat.lists("failed")
-    await chat.settles()
-    chat.lists("failed")
-    chat.handle._reattempt_failed_mcp_servers()
-    await chat.settles()
-    assert (chat.resets, chat.reads()) == ([False], ([], ["docs"]))
