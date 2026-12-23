@@ -306,6 +306,36 @@ async def test_a_slot_closed_while_waiting_for_the_switch_lock_is_not_linked(tmp
 
 
 @pytest.mark.asyncio
+async def test_a_slot_closed_during_the_final_refusal_check_is_not_linked(tmp_path, monkeypatch):
+    """The refusal check runs in a thread; the close can land while it waits."""
+    from kiro_crew.dashboard.chat_slack import SlackLinkError, link_slot_to_slack
+
+    state = _state(tmp_path, monkeypatch)
+    slot = state.get_slot("s1")
+    events = _capture_api_access(monkeypatch)
+
+    def close_during_the_refusal_hop(*_args):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            state._slots.pop("s1", None)
+        return ""
+
+    calls = {"n": 0}
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_slack._conductor_link_refusal",
+        close_during_the_refusal_hop,
+    )
+    with pytest.raises(SlackLinkError) as caught:
+        await asyncio.wait_for(
+            link_slot_to_slack(state, slot, channel=CHANNEL, backfill=False),
+            timeout=2,
+        )
+    assert caught.value.code == "slot_closed"
+    assert state.sessions.get_slack_link("dashboard:s1") == (None, None)
+    assert [e for e in events if e["outcome"] == "success"] == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("channel_type", ["telegram", "discord"])
 async def test_a_slack_link_then_a_mirror_cannot_both_persist(tmp_path, monkeypatch, channel_type):
     from chat_mirror_helpers import _fake_transport, _make_mirror_app

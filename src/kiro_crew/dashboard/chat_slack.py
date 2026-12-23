@@ -851,6 +851,14 @@ async def link_slot_to_slack(
                     refusal = await asyncio.to_thread(
                         _conductor_link_refusal, state, slot, fresh_owner_dm_anchor
                     )
+                    # The hop ran off the loop: teardown does not take
+                    # slot._lock, so a close can have begun or popped the slot
+                    # while it waited. Re-check before the write; link_slack
+                    # silently skips a slot that is not live, and this path must
+                    # path must report the close instead of an audited success.
+                    if not slot_is_live(state, slot):
+                        closed = True
+                        refusal = ""
                 if not closed and not refusal:
                     # The previous owner's control is struck through once the link
                     # is saved (below), so the thread does not visibly carry a
