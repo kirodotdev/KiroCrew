@@ -23,7 +23,7 @@ from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.acp.types import METHOD_KAS_MCP_STATUS, METHOD_KAS_TOOLS_CHANGED, JsonRpcMessage
-from kiro_crew.mcp_gateway import backend_handshake
+from kiro_crew.mcp_gateway import backend_handshake, http_rule
 
 # The classifier is imported per call, so a tree without it fails each test that asks
 # it something rather than stopping the whole run at collection.
@@ -393,6 +393,7 @@ def test_fetch_failed_on_a_front_server_qualifies(granted):
         "Connection closed",
         "spawn /opt/crew/.venv/bin/python EAGAIN",
         "spawn npx EMFILE",
+        f"the MCP server 'rf-echo' is not started: {http_rule._REFUSALS[http_rule.PENDING]}",
     ],
 )
 def test_a_start_that_met_a_passing_shortage_qualifies_on_any_path(granted, error, monkeypatch):

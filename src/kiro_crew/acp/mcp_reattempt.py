@@ -175,11 +175,12 @@ _FETCH_FAILED = "fetch failed"
 #: it does while it cannot open the session (a restarting daemon, no descriptors left).
 _FRONT_REFUSED = "Error POSTing to endpoint:"
 #: How a start that ran into a passing shortage reads: gatewayd refusing a start while
-#: its breaker is open, its server gone before the handshake, a spawn the host refused,
-#: and a stub or launcher that ended because its own spawn was refused.
+#: its breaker is open, its server gone before the handshake, a spawn the host refused, a
+#: stub or launcher that ended because its own spawn was refused, and the front holding a
+#: server back because the engine's organization rule did not arrive in time.
 _SHORTAGE = re.compile(
     r"^MCP gateway at capacity for |^backend gone: |^Connection closed$"
-    r"|^spawn .* (?:EAGAIN|EMFILE|ENFILE|ENOMEM)$"
+    r"|^spawn .* (?:EAGAIN|EMFILE|ENFILE|ENOMEM)$|named no organization rule for this session within"
 )
 
 
