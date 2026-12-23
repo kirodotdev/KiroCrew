@@ -1,17 +1,15 @@
-"""A pod whose venv cannot be exec'd refuses with a recorded terminal code.
+"""A pod whose venv cannot be started refuses with a recorded terminal code.
 
-``boot`` checks that the venv's ``kirocrew`` exists and is executable, but a
-venv whose base interpreter was removed (a Python upgrade, a ``brew cleanup``)
-still has that script: only the ``execve`` itself fails. Before the fix that
-``OSError`` escaped ``boot`` (``except OSError: if not IS_WINDOWS: raise``), so
-``kirocrew pod _run`` died with a traceback and exit 1 -- a code outside
-``RestartPreventExitStatus`` -- with no refusal note, and systemd re-ran the same
-failure every ``RestartSec=5`` while ``pod status`` / ``pod ls`` named no reason.
+``boot`` checks that the venv's ``kirocrew`` exists and is executable, but a venv whose
+base interpreter was removed (a Python upgrade, a ``brew cleanup``) still has that
+script: only the ``execve`` itself fails. Such a boot must end in a code
+``RestartPreventExitStatus`` names, with a refusal note, or systemd re-runs the same
+failure every ``RestartSec=5`` while ``pod status`` / ``pod ls`` name no reason.
 
-Every exec here is a ``monkeypatch`` of ``os.execve`` raising the errno under test,
-and the venv check's ``os.access`` answers yes for the venv script alone, so no case
-depends on the temp folder allowing execution (a noexec mount) or on how the kernel
-parses a shebang path.
+The boot reads the script's first line before it writes anything, so a refused boot
+leaves no sign-in record for a pod that never started. The refusal cases use real
+scripts; the venv check's ``os.access`` answers yes for the venv script alone, so no
+case depends on the temp folder allowing execution (a noexec mount).
 """
 
 from __future__ import annotations
@@ -31,6 +29,7 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
 
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import sign_in as pod_sign_in
 from kiro_crew.pod.config import TERMINAL_BOOT_EXIT_CODES, PodConfig
 
 _REAL_ACCESS = os.access
@@ -75,23 +74,30 @@ def _boot_refused(c: PodConfig, bin_path: Path) -> None:
 
 
 @requires_posix_pod_lifecycle
-@pytest.mark.parametrize(
-    "exec_errno",
-    [errno.ENOENT, errno.ENOEXEC, errno.EACCES],
-    # ENOENT: the shebang's interpreter was removed. ENOEXEC: no shebang.
-    # EACCES: the interpreter is there but not executable.
-    ids=["interpreter-gone", "no-shebang", "interpreter-not-executable"],
-)
-def test_an_unexecutable_venv_is_a_recorded_terminal_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exec_errno: int
+@pytest.mark.parametrize("case", ["interpreter-gone", "no-shebang", "interpreter-not-executable"])
+def test_an_unstartable_venv_is_refused_before_the_sign_in_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    c, bin_path = _pod(tmp_path, monkeypatch, b"#!/bin/sh\n")
-
-    def failing_exec(path: str, argv: list[str], env: dict[str, str]) -> None:
-        raise OSError(exec_errno, os.strerror(exec_errno), path)
-
-    monkeypatch.setattr(os, "execve", failing_exec)
+    interpreter = tmp_path / "python3"
+    if case == "interpreter-not-executable":
+        interpreter.write_text("", encoding="utf-8")
+        interpreter.chmod(0o644)
+    script = b"print()\n" if case == "no-shebang" else b"#!%s -s\n" % os.fsencode(interpreter)
+    c, bin_path = _pod(tmp_path, monkeypatch, script)
+    monkeypatch.setattr(os, "execve", lambda *a: pytest.fail("the boot reached the exec"))
     _boot_refused(c, bin_path)
+    assert not (c.home_dir("x") / pod_sign_in.RECORD_NAME).exists()
+
+
+@requires_posix_pod_lifecycle
+def test_a_program_in_place_of_the_script_is_left_to_the_exec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c, bin_path = _pod(tmp_path, monkeypatch, b"\x7fELF\x02\x01\x01\x00")
+    seen: list[str] = []
+    monkeypatch.setattr(os, "execve", lambda path, argv, env: seen.append(path))
+    assert rt.boot(c, "x") == 0
+    assert seen == [str(bin_path)]
 
 
 @requires_posix_pod_lifecycle
@@ -100,7 +106,7 @@ def test_a_transient_exec_failure_still_escapes_for_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exec_errno: int
 ) -> None:
     """An errno the venv's state does not explain (ENOMEM, EAGAIN) is left to the
-    service manager's retry, exactly as before the fix: no note, the OSError escapes."""
+    service manager's retry: no note, the OSError escapes."""
     c, _ = _pod(tmp_path, monkeypatch, b"#!/bin/sh\n")
 
     def transient(path: str, argv: list[str], env: dict[str, str]) -> None:

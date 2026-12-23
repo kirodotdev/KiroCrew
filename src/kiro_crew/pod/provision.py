@@ -325,6 +325,33 @@ def venv_bin_dir(checkout: Path) -> Path:
     return checkout / ".venv" / ("Scripts" if platform_compat.IS_WINDOWS else "bin")
 
 
+def venv_script_problem(bin_path: Path) -> str | None:
+    """Why the OS cannot start the venv's ``kirocrew`` script, or None when it can.
+
+    Asked before the boot writes anything: ``os.execve`` itself fails only after the pod's
+    sign-in is written. A file with a NUL byte is a program, not a script, and is not judged.
+    """
+    try:
+        with bin_path.open("rb") as script:
+            head = script.read(4096)
+    except OSError:
+        return None  # not readable is no proof; the exec answers
+    if b"\0" in head:
+        return None
+    first = head.split(b"\n", 1)[0]
+    words = first[2:].split() if first.startswith(b"#!") else []
+    if not words:
+        return "it names no interpreter"
+    interpreter = Path(os.fsdecode(words[0]))
+    if not interpreter.is_absolute():
+        return None
+    if not os.path.exists(interpreter):  # Path.exists raises when a folder above is unreadable
+        return f"its interpreter {interpreter} cannot be found"
+    if not os.access(interpreter, os.X_OK):
+        return f"its interpreter {interpreter} is not executable"
+    return None
+
+
 def venv_bin(checkout: Path) -> Path:
     """Path to the worktree venv's ``kirocrew`` entry point.
 

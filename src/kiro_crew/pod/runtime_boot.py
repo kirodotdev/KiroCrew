@@ -519,6 +519,17 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
 
     if not (bin_path.exists() and os.access(bin_path, os.X_OK)):
         return _refuse(cfg, name, 3, f"no kirocrew venv at {bin_path} (provision {name} first)")
+    unstartable = prov.venv_script_problem(bin_path)
+    if unstartable:
+        # A restart in 5s meets the same venv, so this is the missing-venv refusal.
+        return _refuse(
+            cfg,
+            name,
+            EXIT_PROVISIONING,
+            f"could not exec {bin_path}: {unstartable}. Its venv cannot start -- the "
+            f"interpreter it was built with may be gone; remove {checkout / '.venv'} so it "
+            f"is rebuilt, then `kirocrew pod up {name}`",
+        )
     if not (checkout / "src" / "kiro_crew" / "static" / "dist").is_dir():
         return _refuse(cfg, name, 3, f"no built dist for {name} (build the worktree first)")
 
@@ -621,7 +632,7 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             f"kiro-cli would write its settings outside the pod. Inspect {home_dir / 'kiro'} "
             f"for a replaced component, then `kirocrew pod down {name}` and bring it up again.",
         )
-    # Past every pre-exec refusal: clear any marker an earlier refused boot left,
+    # Past every terminal refusal: clear any marker an earlier refused boot left,
     # so the record means "the LAST boot refused" rather than "a boot once did".
     _clear_refusal(cfg, name)
 
@@ -782,26 +793,6 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             pod_env,
             gateway_pid_record=runtime_attestation._pod_pid_record_path(cfg, name, port),
         )
-    try:
-        with kept_across_exec():
-            os.execve(str(bin_path), [str(bin_path), *argv], pod_env)
-    except OSError as exc:
-        import errno
-
-        # The script passed the exists/X_OK check above, yet the OS cannot run it:
-        # the interpreter its shebang names is gone (ENOENT, e.g. a Python upgrade
-        # removed it), it is no script (ENOEXEC), or its interpreter is not
-        # executable (EACCES). A restart in 5s meets the same venv, so this is the
-        # missing-venv refusal. Any other errno (ENOMEM, EAGAIN) is a host state
-        # a restart may clear, so it still escapes for the service manager.
-        if exc.errno not in (errno.ENOENT, errno.ENOEXEC, errno.EACCES):
-            raise
-        return _refuse(
-            cfg,
-            name,
-            EXIT_PROVISIONING,
-            f"could not exec {bin_path}: {exc.strerror} (errno {exc.errno}). Its venv "
-            f"cannot start -- the interpreter it was built with may be gone; remove "
-            f"{checkout / '.venv'} so it is rebuilt, then `kirocrew pod up {name}`",
-        )
+    with kept_across_exec():
+        os.execve(str(bin_path), [str(bin_path), *argv], pod_env)
     return 0  # unreachable on success
