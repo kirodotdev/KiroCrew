@@ -233,7 +233,8 @@ async def write_loop(
             asks, _ASKS[:] = list(_ASKS), []
             record = render(pool.live_backend_identities(), per_chat_copy.live_scopes())
             if record != written:
-                with contextlib.suppress(OSError):
+                # RuntimeError: no thread could be started; the next pass tries again.
+                with contextlib.suppress(OSError, RuntimeError):
                     await asyncio.to_thread(write, path, record)
                     written = record
             _answer(asks, record == written)
