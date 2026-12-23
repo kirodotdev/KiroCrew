@@ -8,12 +8,14 @@
  * Approve for me gets Normal, as the route decides. A new pick turns the switch back off.
  *
  * The row is drawn for whoever passes `useCanSetApprovalModes`, the gate the
- * chat menu's "Change default mode" link uses; anyone else's save is refused.
+ * chat menu's "Change default mode" link uses; anyone else's save is refused. A
+ * Shared Crew teammate passes only when the link named the session they came from
+ * (`?session=`); both writes then name it, and the gateway checks it is theirs.
  * Modes the `approval_modes` policy disables are not offered. A stored one shows
  * no value, with a note naming the blocked mode, so picking Normal stores `off`.
  */
 import { useId, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { ApiError, saveFailureText } from '../../api/apiError'
@@ -22,7 +24,7 @@ import { SettingsSelect } from '../../components/settings'
 import { Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { claimAllChatsPress, releaseAllChatsPress, useAllChatsPressInFlight } from '../../components/allChatsPress'
-import { useCanSetApprovalModes } from '../../components/approvalModeGate'
+import { APPROVAL_SESSION_PARAM, useCanSetApprovalModes } from '../../components/approvalModeGate'
 import { GuideTrustRootRegion } from '../../guide/trustRoot'
 import { settingsPath } from '../../components/settingsPath'
 import { useAppSelector } from '../../store'
@@ -59,7 +61,9 @@ function failure(e: unknown): { code: string; error: string; mode: string } {
 const OVERLAY_CODES = new Set(['all_chats_overlay_owned', 'config_overlay_owned'])
 
 export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean }) {
-  const canSet = useCanSetApprovalModes()
+  const [params] = useSearchParams()
+  const sessionKey = params.get(APPROVAL_SESSION_PARAM) ?? ''
+  const canSet = useCanSetApprovalModes(false, { sessionKey })
   const qc = useQueryClient()
   // Read again each time the row opens and each return to the window: no push says
   // another window saved a new default, and the press sends what this row shows as `shown`.
@@ -87,7 +91,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const yoloRefused = refusedFrame !== undefined
   const pressPending = useAllChatsPressInFlight()
   const save = useMutation({
-    mutationFn: (m: StartMode) => api.updateDashboardConfig({ default_approval_mode: stored(m) }),
+    mutationFn: (m: StartMode) => api.updateDashboardConfig(
+      sessionKey ? { default_approval_mode: stored(m), slot: sessionKey } : { default_approval_mode: stored(m) }),
     onSuccess: (_data, m) => {
       qc.setQueryData<DashboardConfig>(['dashboardConfig'], cached =>
         cached ? { ...cached, default_approval_mode: stored(m) as DashboardConfig['default_approval_mode'] } : cached)
@@ -115,7 +120,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   if (yoloRefused && status !== refusedFrame && !gatewayYolo) setRefusedFrame(undefined)
   const blocked = refused(current)
   const apply = useMutation({
-    mutationFn: (m: StartMode) => api.chatAllChatsMode(m, '', shown),
+    mutationFn: (m: StartMode) => api.chatAllChatsMode(m, sessionKey, shown),
     onSuccess: (reply, m) => {
       setApplied({ mode: m, saved: reply?.saved !== false, count: typeof reply?.applied === 'number' ? reply.applied : 0 })
       // Each chat's picker reads Approve for me from its own capabilities read.

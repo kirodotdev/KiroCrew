@@ -53,10 +53,10 @@ _SEL_CALLER = "dashboard:all_chats"
 
 def _teammate_outside_session(request: web.Request, slot: Any) -> bool:
     """Whether *request* is a teammate's pressing from a slot that is not a session."""
-    from kiro_crew.dashboard.deny_override import is_teammate_session
+    from kiro_crew.dashboard.deny_override import teammate_in_session
     from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
 
-    return is_shared_crew_teammate(request) and not is_teammate_session(slot)
+    return is_shared_crew_teammate(request) and not teammate_in_session(request, slot)
 
 
 def _press_caller(request: web.Request) -> str:

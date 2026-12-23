@@ -25,8 +25,14 @@ import { ApiError } from '../api/apiError'
 vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => true }))
 
 const server = vi.hoisted(() => ({ mode: 'off', hold: false }))
-const gate = vi.hoisted(() => ({ open: true }))
-vi.mock('../components/approvalModeGate', () => ({ useCanSetApprovalModes: () => gate.open }))
+const gate = vi.hoisted(() => ({ open: true, sessionKey: '' as string | undefined }))
+vi.mock('../components/approvalModeGate', () => ({
+  APPROVAL_SESSION_PARAM: 'session',
+  useCanSetApprovalModes: (_remote?: boolean, opts?: { sessionKey?: string }) => {
+    gate.sessionKey = opts?.sessionKey
+    return gate.open
+  },
+}))
 const mocks = vi.hoisted(() => ({
   updateDashboardConfig: vi.fn(),
   chatAllChatsMode: vi.fn(),
@@ -43,11 +49,11 @@ vi.mock('../api/client', () => ({
 import { DefaultApprovalModeSetting } from '../pages/settings/DefaultApprovalModeSetting'
 
 let lastQc: QueryClient
-function renderSetting(disabled: string[] = [], yoloScope = 'off', client?: QueryClient) {
+function renderSetting(disabled: string[] = [], yoloScope = 'off', client?: QueryClient, url = '/') {
   const qc = client ?? new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
   lastQc = qc
   const store = createTestStore({ dashboard: { status: { disabled_approval_modes: disabled, yolo_scope: yoloScope } } as never })
-  return Object.assign(render(<Provider store={store}><MemoryRouter><QueryClientProvider client={qc}><DefaultApprovalModeSetting /></QueryClientProvider></MemoryRouter></Provider>), { store })
+  return Object.assign(render(<Provider store={store}><MemoryRouter initialEntries={[url]}><QueryClientProvider client={qc}><DefaultApprovalModeSetting /></QueryClientProvider></MemoryRouter></Provider>), { store })
 }
 
 const applySwitch = () => screen.getByRole('switch', { name: 'Apply to open chats' })
@@ -104,6 +110,17 @@ describe('DefaultApprovalModeSetting', () => {
     await waitFor(() => expect(lastQc.getQueryData<{ default_approval_mode: string }>(['dashboardConfig'])?.default_approval_mode).toBe('trust_reads'))
     expect(screen.getByRole('status')).toHaveTextContent(/^$/)
     expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
+  })
+
+  it('names the session the chat menu came from on both writes, for a teammate', async () => {
+    server.mode = 'trust'
+    renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    expect(gate.sessionKey).toBe('dashboard:1')
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('trust', 'dashboard:1', 'trust')
+    fireEvent.change(await select(), { target: { value: 'trust_reads' } })
+    await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads', slot: 'dashboard:1' }))
   })
 
   it('stores Normal as All chats off', async () => {

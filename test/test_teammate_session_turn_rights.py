@@ -771,3 +771,39 @@ async def test_a_teammates_all_chats_press_reaches_only_their_sessions(tmp_path)
         bot_worker_cap._BOT_SESSIONS.pop(_slot_part(key), None)
     assert plain in owners and child in owners
     assert teammates == [plain]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("named", "allowed"),
+    [("s1", True), ("bot-1", False), ("", False), ("gone", False)],
+)
+async def test_a_teammate_sets_the_new_chat_default_only_from_their_session(
+    tmp_path, named: str, allowed: bool
+) -> None:
+    """Settings' Default Approval Mode row names the session the teammate came from;
+    the gateway takes it only for a teammate's session, never a Bot's or none."""
+    from kiro_crew.dashboard.handlers import files as files_mod
+
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    state.get_or_create_slot("bot-1").mode = "member"
+    app = _as_teammate(state)
+    app.router.add_put("/api/dashboard/config-test", files_mod.api_dashboard_config)
+    body: dict = {"default_approval_mode": "trust"}
+    if named:
+        body["slot"] = named
+    with patch("kiro_crew.config.loader.config_path", return_value=path):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.put("/api/dashboard/config-test", json=body)
+            answer = await resp.json()
+    written = "default_approval_mode" in path.read_text(encoding="utf-8")
+    if allowed:
+        assert resp.status == 200, answer
+        assert written
+    else:
+        assert resp.status == 403
+        assert answer["code"] == "default_approval_mode_owner_only"
+        assert not written

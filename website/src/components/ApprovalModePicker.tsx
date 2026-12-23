@@ -8,9 +8,7 @@ import { useAppDispatch, useAppSelector } from '../store'
 import { changeApprovalMode } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
-import { queryClient as dashboardQueryClient } from '../api/queryClient'
-import { useViewerClearsOwnerGate } from '../hooks/sharedCrew/useSharedCrew'
-import { useCanSetApprovalModes } from './approvalModeGate'
+import { APPROVAL_SESSION_PARAM, useCanSetApprovalModes, useViewerTeammateGate } from './approvalModeGate'
 import { safeSetItem } from '../utils/safeStorage'
 import { settingsPath } from './settingsPath'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
@@ -232,16 +230,13 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
     && (!remote || mode !== 'yolo') && (!isModeBlocked(k) || k === mode)
   // The "Change default mode" link and the per-chat YOLO row: the same gate as
   // the Default Approval Mode setting (`useCanSetApprovalModes`).
-  const ownerControls = useCanSetApprovalModes(!!remote)
-  // A Shared Crew teammate holds this chat's own YOLO row in a session (the
-  // server's `teammate_session`), as the owner does. Settings' default stays behind
-  // the shared gate above: the route it writes takes a teammate only from a session.
-  const gateCheck = useViewerClearsOwnerGate(dashboardQueryClient)
+  // A Shared Crew teammate in a session passes it too, for this chat (`sessionKey`).
+  const ownerControls = useCanSetApprovalModes(!!remote, { sessionKey: slotKey })
   const teammateSession = useAppSelector(st => st.dashboard.slots?.find(r => r.key === slotKey)?.teammate_session === true)
-  const teammateControls = !remote && !ownerControls && gateCheck.clears && teammateSession
+  const gateCheck = useViewerTeammateGate(!remote && !ownerControls && teammateSession)
   // Whole-gateway YOLO holds every chat until Settings turns it off.
   const gatewayLocked = !remote && yoloScope === 'gateway'
-  const chatYoloOffered = (ownerControls || teammateControls) && yoloScope === 'chat' && !isModeBlocked('yolo')
+  const chatYoloOffered = ownerControls && yoloScope === 'chat' && !isModeBlocked('yolo')
   // Absent outside a QueryClientProvider (a bare picker in a test): nothing to refresh.
   const queryClient = useContext(QueryClientContext)
   // Set when the gateway refuses a pick with 403 `mode_disabled_by_policy`.
@@ -298,12 +293,13 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   const scopedTooltip = scopedTrust ? i18nT('components.approvalModePicker.trust_scope_tooltip') : ''
 
   // Settings > Chat > Sessions, its Default Approval Mode row highlighted.
-  const openDefaultMode = () => { navigate(settingsPath({ tab: 'chat', sub: 'sessions', highlight: 'key:dashboard.default_approval_mode' })) }
+  // The chat it came from rides along: a teammate sets the default from a session.
+  const openDefaultMode = () => { navigate(settingsPath({ tab: 'chat', sub: 'sessions', params: { [APPROVAL_SESSION_PARAM]: slotKey }, highlight: 'key:dashboard.default_approval_mode' })) }
 
   const onOpenChange = (o: boolean) => {
     setOpen(o)
     // A teammate's access check that failed is read again on each open.
-    if (o && !remote && !ownerControls && teammateSession && gateCheck.failed) void gateCheck.retry()
+    if (o && gateCheck.failed) void gateCheck.retry()
     if (o) {
       // Opening by any route (trigger click included) is discovery — see
       // APPROVAL_MODE_ADJUSTED_LS_KEY. Writing here also covers keyboard opens.

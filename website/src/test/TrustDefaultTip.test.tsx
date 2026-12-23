@@ -126,7 +126,8 @@ describe('trust default tip on the picker', () => {
     await switchThreeChats()
     expect(await screen.findByText(TITLE)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Change default mode' }))
-    expect(screen.getByTestId('where').textContent).toBe('/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode')
+    // The link names the chat it came from (`?session=`), as the menu's link does.
+    expect(screen.getByTestId('where').textContent).toMatch(/^\/settings\/chat\/sessions\?session=[^&]+&highlight=key%3Adashboard\.default_approval_mode$/)
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
     expect(trustDefaultTipDue()).toBe(false)
     // It changed no setting: the only write was each chat's own mode.

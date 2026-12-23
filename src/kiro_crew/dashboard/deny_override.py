@@ -556,6 +556,20 @@ def is_teammate_session(slot: Any, *, is_bot: Callable[[Any], bool] | None = Non
         return False
 
 
+def teammate_in_session(request: Any, slot: Any) -> bool:
+    """Whether *request* is a Shared Crew teammate's own, on *slot*, one of their sessions.
+
+    The check a route runs when a teammate names the session they act from (the All
+    chats press, Settings' new-chat default): :func:`is_teammate_session`. Never raises.
+    """
+    try:
+        from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+
+        return is_shared_crew_teammate(request) and is_teammate_session(slot)
+    except Exception:  # noqa: BLE001 -- unreadable is not a teammate's session
+        return False
+
+
 def teammate_steer_keeps_rights(slot: Any, teammate_origin: object) -> bool:
     """Whether a Shared Crew teammate's steer keeps *slot*'s running turn's owner rights.
 

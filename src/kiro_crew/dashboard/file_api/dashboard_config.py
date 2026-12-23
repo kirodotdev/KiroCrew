@@ -118,6 +118,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "default_session_folder",
             "model_picker_hidden_models_add",
             "model_picker_hidden_models_remove",
+            # The session a teammate sets the new-chat default from; read, never written.
+            "slot",
         }
         # One-release backward-compat shim for removed key; delete after all clients update.
         deprecated_ignored_keys = {"tail_fork_head_handling"}
@@ -264,15 +266,26 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 )
             updates["default_memory_mode"] = val
         if "default_approval_mode" in body:
+            from kiro_crew.dashboard import deny_override
             from kiro_crew.dashboard.handlers.source_providers import (
                 is_host_owner_dashboard_request,
             )
 
             # The start mode of the machine owner's own new chats, Trust included,
-            # is theirs to set: a Shared Crew teammate passes the owner gate above
-            # but may not choose it for them, and a relayed pane (which the relay
-            # already refuses this route) gives no standing grant.
-            if not is_host_owner_dashboard_request(request) or relayed_by_pane(request):
+            # is the owner's to set, and in a session a Shared Crew teammate's too:
+            # the request names that session (``slot``), which must be one of the
+            # teammate's sessions (``is_teammate_session``: never a Bot's), as the
+            # All chats route requires (the decision record "a Shared Crew teammate
+            # gets the owner's permission settings and turn rights in a session").
+            # A relayed pane (which the relay already refuses this route) gives no
+            # standing grant.
+            raw_slot = body.get("slot")
+            slots = getattr(request.app.get("state"), "_slots", {})
+            session = slots.get(raw_slot) if isinstance(raw_slot, str) and raw_slot else None
+            teammate_ok = deny_override.teammate_in_session(request, session)
+            if relayed_by_pane(request) or not (
+                is_host_owner_dashboard_request(request) or teammate_ok
+            ):
                 _sel().log_tool_invocation(
                     session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
                 )

@@ -320,7 +320,7 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     await ownerAnswered()
     open('Normal')
     fireEvent.click(screen.getByTestId('approval-mode-default-link'))
-    expect(screen.getByTestId('where')).toHaveTextContent('/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode')
+    expect(screen.getByTestId('where')).toHaveTextContent('/settings/chat/sessions?session=dashboard%3A1&highlight=key%3Adashboard.default_approval_mode')
     expect(api.chatMode).not.toHaveBeenCalled()
   })
 
@@ -385,26 +385,28 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     expect(screen.getByTestId('where')).toHaveTextContent('/settings/security/approval')
   })
 
-  it("offers a teammate this chat's YOLO row in a session, but not the default link", async () => {
+  it("offers a teammate in a session the YOLO row and the default link, which names this chat", async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
     renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
     await waitFor(() => expect(queryClient.getQueryData([...sharedCrewKeys.viewer, 'owner-gate-ok'])).toBe(true))
     open('Normal')
     expect(modeRows().some(r => rowName(r) === 'YOLO')).toBe(true)
-    expect(screen.queryByTestId('approval-mode-default-link')).toBeNull()
+    fireEvent.click(screen.getByTestId('approval-mode-default-link'))
+    expect(screen.getByTestId('where')).toHaveTextContent('/settings/chat/sessions?session=dashboard%3A1&highlight=key%3Adashboard.default_approval_mode')
   })
 
   it.each([
     ["a Bot's chat", [{ key: 'dashboard:1', mode: 'member', teammate_session: false }]],
     ['a chat the slot list does not name yet', []],
-  ])('offers a teammate no YOLO row in %s', async (_name, slots) => {
+  ])('offers a teammate no YOLO row and no default link in %s', async (_name, slots) => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
     renderScoped({ status: { yolo_scope: 'chat' }, slots })
-    await waitFor(() => expect(queryClient.getQueryData([...sharedCrewKeys.viewer, 'owner-gate-ok'])).toBe(true))
+    await ownerAnswered()
     open('Normal')
     expect(modeRows().some(r => r.textContent?.includes('YOLO'))).toBe(false)
+    expect(screen.queryByTestId('approval-mode-default-link')).toBeNull()
   })
 })
 

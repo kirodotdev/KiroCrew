@@ -888,10 +888,13 @@ turn keeps them (`deny_override.teammate_steer_keeps_rights`) and still marks th
 job wake. A teammate's Trust or YOLO pick in a session is owner-set
 (`slot_approval._teammate_outside_session`), the All chats route admits a teammate
 from a session and reaches only their sessions (`mode_scope.all_chats_plan`'s
-`sessions_only`), and `/api/auth/me`'s `owner_gate_ok` tells the chat menu to offer a
-teammate the chat's own YOLO row in a session. The "Change default mode" link and
-Settings' Default Approval Mode row stay behind `useCanSetApprovalModes`, the owner's:
-that write names no chat. Outside a session a teammate's message opens a turn that
+`sessions_only`), and `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
+gate (`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
+them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
+Default Approval Mode row with that session named (`?session=`). Both of that row's
+writes name it (`slot`), and the gateway takes a teammate's new-chat default
+(`PUT /api/dashboard/config`) or All chats press only for one of their sessions;
+Settings opened any other way shows a teammate no row. Outside a session a teammate's message opens a turn that
 does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). The
 trust-default tip stays the owner's:
 its promise is about the viewer's own new chats, and only the owner's take the
