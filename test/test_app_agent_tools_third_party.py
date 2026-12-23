@@ -1194,6 +1194,7 @@ class _FakeGateway:
         self.rows = rows
         self.answer = answer
         self.posts: list[tuple[str, Any]] = []
+        self.timeouts: list[Any] = []
 
     def get(self, path: str, *_a: Any, **_kw: Any) -> dict[str, Any]:
         assert path == "/api/app-tools/list"
@@ -1201,6 +1202,7 @@ class _FakeGateway:
 
     def post(self, path: str, body: Any = None, **_kw: Any) -> dict[str, Any]:
         self.posts.append((path, copy.deepcopy(body)))
+        self.timeouts.append(_kw.get("timeout"))
         return dict(self.answer)
 
 
@@ -1273,7 +1275,7 @@ def test_third_party_rows_use_the_callers_transport(monkeypatch, location):
         monkeypatch.setattr(mcp_core, "_post", post)
         assert app_tools.app_agent_tool("fake_app_list", {}) == "Unknown tool: fake_app_list"
         post.assert_called_once_with(
-            "/api/app-tools/call", {"tool": "fake_app_list", "arguments": {}}
+            "/api/app-tools/call", {"tool": "fake_app_list", "arguments": {}}, timeout=600
         )
         if location == "gateway":
             get.assert_not_called()
@@ -1352,6 +1354,14 @@ def test_a_held_name_goes_once_to_the_call_route_and_relays_its_words(gateway):
         ({"ok": True}, '{"ok": true}'),  # approved meanwhile: the gateway ran it, once
         ({"text": ["a ", " b"], "credential": "0" * 32}, "Error: fake_app_note returned no"),
         ({"error": "gateway unreachable", "transport_error": True}, "Error: fake_app_note failed"),
+        (
+            {"code": "invalid_arguments", "error": "bad"},
+            "Error: fake_app_note failed [invalid_arguments]: bad",
+        ),
+        (
+            {"code": "unknown_tool", "found": False},
+            '{"code": "unknown_tool"',
+        ),  # the app's own answer
     ],
 )
 def test_an_undeclared_call_relays_the_gateways_one_answer(gateway, answer, want):
@@ -1362,6 +1372,45 @@ def test_an_undeclared_call_relays_the_gateways_one_answer(gateway, answer, want
     text = mcp_tools.dispatch("fake_app_note", {"item_id": "i-1"})
     assert text.startswith(want) and "0" * 32 not in text
     assert gateway.posts == [("/api/app-tools/call", _CALL)]
+
+
+def test_an_undeclared_call_waits_and_caps_as_the_largest_tool_may(gateway):
+    from kiro_crew import mcp_tools
+    from kiro_crew.apps.manifest_agent_tools import MAX_RESULT_CHARS, MAX_TIMEOUT_SECONDS
+
+    _install(approve=[])
+    gateway.rows, gateway.answer = [], {"text": "x" * (MAX_RESULT_CHARS + 10)}
+    text = mcp_tools.dispatch("fake_app_note", {"item_id": "i-1"})
+    assert gateway.timeouts == [MAX_TIMEOUT_SECONDS]
+    assert text.startswith("x" * MAX_RESULT_CHARS)
+    assert text.endswith(f"… truncated ({MAX_RESULT_CHARS + 10} chars total).")
+
+
+def test_a_pinned_namespace_reaches_the_call_route(gateway, monkeypatch):
+    """An adopted app whose pin vouches for another namespace (``dev-fleet`` -> ``pod``):
+    its held tool hears the gateway's words, and its approved one still runs."""
+    from kiro_crew import mcp_tools
+
+    monkeypatch.setattr(
+        app_agent_tools, "_pinned_namespace", lambda app: "pod" if app == _APP else ""
+    )
+    _install(approve=[])
+    gateway.rows, gateway.answer = [], {"code": "awaiting_approval", "error": _HELD_TEXT}
+    text = mcp_tools.dispatch("pod_logs", {})
+    assert text == f"Error: pod_logs failed [awaiting_approval]: {_HELD_TEXT}"
+    gateway.answer = {"ok": True}
+    assert mcp_tools.dispatch("pod_logs", {}) == '{"ok": true}'
+    assert [p for p, _ in gateway.posts] == ["/api/app-tools/call"] * 2
+
+
+def test_a_name_in_a_first_party_namespace_posts_nothing(gateway, provenance):
+    from kiro_crew import mcp_tools
+
+    _install(approve=[])
+    provenance["first_party"].add(_APP)
+    gateway.rows = []
+    assert mcp_tools.dispatch("fake_app_typo", {}) == "Unknown tool: fake_app_typo"
+    assert gateway.posts == []
 
 
 def test_the_own_agent_grant_never_covers_a_third_party_tool():

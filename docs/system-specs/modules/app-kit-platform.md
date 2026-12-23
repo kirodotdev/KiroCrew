@@ -8887,7 +8887,8 @@ route reads the same gated reader, so a tool that is not approved gets 404
 approval (`held_tools`): it gets 403 `awaiting_approval`, which says only the owner
 approves it in the app page's permissions notice. Another app's session and a gone
 dashboard slot get the 404. `kirocrew-core` posts a name it lists no tool for once to
-this route and relays the answer, so a tool approved meanwhile runs once. A third-party
+this route, when the name is in the namespace (its own or its pin's) of an installed
+app that is not first party, and relays the answer, so a tool approved meanwhile runs once. A third-party
 tool's call from a session another app owns is refused
 403 `cross_app`, because a scoped app agent's deny universe (`shipped_tools`) cannot
 name it; a call with no owning app is the person's and is served, except from a

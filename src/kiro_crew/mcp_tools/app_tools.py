@@ -18,6 +18,9 @@ which holds the gateway's internal secret:
   text), or as the app's own text for a tool declared ``result: "text"``, which keeps
   verbatim only a credential the answer names. A tool declared ``strictSession`` is
   posted only from a strictly identified session, with that session's key.
+- a name no listed tool has, in the namespace of an installed app that is not first
+  party, is posted ONCE to the same route (:func:`_undeclared_call`): the gateway alone
+  says it is held (403), unknown (404) or, approved meanwhile, runs it.
 
 It is the LAST domain in ``DOMAIN_MODULES``, and it drops any declared name another
 domain already has: a core tool always keeps its name, its handler and its schema.
@@ -32,7 +35,11 @@ from typing import Any
 
 from kiro_crew import mcp_core
 from kiro_crew.apps import app_agent_tools
-from kiro_crew.apps.manifest_agent_tools import DEFAULT_RESULT_CHARS, tool_namespace
+from kiro_crew.apps.manifest_agent_tools import (
+    MAX_RESULT_CHARS,
+    MAX_TIMEOUT_SECONDS,
+    tool_namespace,
+)
 from kiro_crew.mcp_tools.catalog.app_tools import (  # noqa: F401
     _DOMAIN,
     _core_tool_names,
@@ -137,14 +144,24 @@ def _text_answer(name: str, resp: dict[str, Any], *, credential_passthrough: boo
 
 
 def _a_third_party_app_could_own(name: str) -> bool:
-    """Whether *name* is in the namespace of an installed app that is not first party."""
+    """Whether *name* is in the namespace of an installed app that is not first party.
+
+    The namespace is the app's own prefix or, for a pinned app, the one its pin vouches
+    for (``dev-fleet`` -> ``pod_``). Only the apps whose prefix matches are looked up.
+    """
     from kiro_crew.apps.manager import apps_dir
 
     try:
-        apps = {p.name for p in apps_dir().iterdir()} - app_agent_tools._first_party_apps()
+        installed = [p.name for p in apps_dir().iterdir()]
     except OSError:
         return False
-    return any(name.startswith(tool_namespace(app)) for app in apps)
+    owners = [
+        app
+        for app in installed
+        if name.startswith(tool_namespace(app))
+        or name.startswith(tool_namespace(app, app_agent_tools._pinned_namespace(app)))
+    ]
+    return bool(set(owners) - app_agent_tools._first_party_apps())
 
 
 def _undeclared_call(name: str, args: dict[str, Any]) -> str:
@@ -152,23 +169,32 @@ def _undeclared_call(name: str, args: dict[str, Any]) -> str:
 
     It answers 403 for a tool an update holds back (to a session no other app owns), a
     404 for every other name, or, if the owner approved it meanwhile, the tool's answer:
-    a third-party one, so an answer carrying ``credential`` is refused.
+    a third-party one, so an answer carrying ``credential`` is refused. Its declared
+    timeout and cap are not known here, so the post waits as long as any tool may and
+    the answer is cut at the largest cap any tool may declare.
     """
-    resp = mcp_core._post(_CALL_PATH, {"tool": name, "arguments": args})
+    resp = mcp_core._post(
+        _CALL_PATH, {"tool": name, "arguments": args}, timeout=MAX_TIMEOUT_SECONDS
+    )
     if not isinstance(resp, dict):
         resp = {"error": "the gateway sent no answer"}
-    if resp.get("code") == "unknown_tool":
+    if resp.get("code") == "unknown_tool" and set(resp) <= {"code", "error"}:
         return f"Unknown tool: {name}"
     if "error" in resp or "credential" in resp:  # a refusal, a failed post, or held
-        return _text_answer(name, resp, credential_passthrough=False)
-    return redact(_answer_text(resp))[:DEFAULT_RESULT_CHARS]
+        text = _text_answer(name, resp, credential_passthrough=False)
+    else:
+        text = redact(_answer_text(resp))
+    if len(text) > MAX_RESULT_CHARS:
+        text = text[:MAX_RESULT_CHARS] + f"\n… truncated ({len(text)} chars total)."
+    return text
 
 
 def app_agent_tool(name: str, args: dict[str, Any]) -> str:
     """Forward one call of an app's declared tool to the gateway, which hands it to the app.
 
-    *args* has already passed the declared schema (``mcp_core._validate_args`` reads
-    :func:`tool_schema`). The gateway checks it again, resolves the app that declares
+    *args* of a listed tool has already passed the declared schema
+    (``mcp_core._validate_args`` reads :func:`tool_schema`); a name no listed tool has
+    is posted once by :func:`_undeclared_call`, and only the gateway checks it. The gateway checks it again, resolves the app that declares
     *name* and posts ``{"tool", "arguments"}`` to that app's declared route. A
     ``strictSession`` tool is posted with the strictly resolved session key, and not at
     all when there is none. The answer echoes app state no inbound scrub touched, so it
@@ -217,8 +243,8 @@ class _DeclaredHandlers(Mapping[str, Any]):
 
     def __getitem__(self, name: str) -> Any:
         # A name a third-party app could declare goes to the gateway, which knows
-        # whether it is held; any other stays unknown here, with no round trip.
-        if name not in self and not _a_third_party_app_could_own(name):
+        # whether it is held; any other is looked up in the gateway's list as before.
+        if name not in self and not _a_third_party_app_could_own(name) and declared(name) is None:
             raise KeyError(name)
         return app_agent_tool
 
