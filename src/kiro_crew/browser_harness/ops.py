@@ -51,7 +51,12 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.browser_harness.budgets import CHANGE_AFTER_S, CHANGE_BEFORE_S
-from kiro_crew.browser_harness.frames import FRAME_READ_CAP, split_frame_ref
+from kiro_crew.browser_harness.frames import (
+    FRAME_READ_CAP,
+    shown_text,
+    split_frame_ref,
+    walker_answer,
+)
 from kiro_crew.browser_snapshots import SNAPSHOT_DIR_NAME
 from kiro_crew.browser_snapshots import prune as prune_snapshots
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -515,7 +520,9 @@ def _walker_expression(method: str, *args: Any) -> str:
     return f"{WALKER_SOURCE}.{method}({rendered})"
 
 
-async def _page(ctx: OpContext, method: str, *args: Any, frame_refs: bool = True) -> Any:
+async def _page(
+    ctx: OpContext, method: str, *args: Any, frame_refs: bool = True, long: bool = False
+) -> Any:
     """Call one method of the walker in the page: the ONLY use of the ``js`` and
     ``js_isolated`` helpers (:data:`PAGE_WORLD_METHODS` run in the first, the rest,
     guard counts included, in the walker's isolated world).
@@ -525,7 +532,8 @@ async def _page(ctx: OpContext, method: str, *args: Any, frame_refs: bool = True
     reads -- what holds focus, how many asked or password fields there are --
     take the cross-origin frames into account, failing closed when one cannot
     be read. With ``frame_refs=False``, arguments stay literal top-document
-    values, even when a CSS selector has the shape of a frame ref.
+    values, even when a CSS selector has the shape of a frame ref. With *long*
+    a field over its cap is a ``frames.LongText``, which its reader turns into text.
     """
     if method not in ("stamp", "state"):
         refused = await _refuse_current_url(ctx)
@@ -561,7 +569,9 @@ async def _page(ctx: OpContext, method: str, *args: Any, frame_refs: bool = True
         counted = await _guard_count(ctx, method)
         return 1 if counted is None else counted
     helper = "js" if method in PAGE_WORLD_METHODS else "js_isolated"
-    value = await ctx.helper(helper, expression=_walker_expression(method, *args))
+    value = await walker_answer(
+        await ctx.helper(helper, expression=_walker_expression(method, *args)), long
+    )
     if method == "activeField" and isinstance(value, dict) and value.get("frame"):
         frames = ctx.frames()
         inner = await frames.focused() if frames is not None else None
@@ -878,10 +888,10 @@ def fit_outline(outline: str, cap: int = TEXT_CAP) -> tuple[str, int]:
 async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     await _step(ctx, "Read the page")
     await _arm_console(ctx)
-    data = await _page(ctx, "snapshot")
+    data = await _page(ctx, "snapshot", long=True)
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
         return refusal("snapshot_error", "snapshot walker returned no data")
-    nodes = await _with_frames(ctx, data["nodes"])
+    nodes = shown_text(await _with_frames(ctx, data["nodes"]))
     outline, cut = fit_outline(format_outline(nodes), SNAPSHOT_OUTLINE_CAP)
     out: dict[str, Any] = {
         "ok": True,
