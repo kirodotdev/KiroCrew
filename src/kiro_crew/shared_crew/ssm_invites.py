@@ -167,6 +167,15 @@ def verify(credential: object) -> SsmGuest | None:
     return SsmGuest(invite_id=invite_id, alias=str(row.get("alias") or ""))
 
 
+def is_live(invite_id: str) -> bool:
+    """Whether *invite_id* is a live invite, from the in-memory copy only. Never reads the disk.
+
+    No copy read yet means no guest was admitted by an invite, so none is live.
+    """
+    rows = _cache
+    return rows is not None and not _unreadable and bool(invite_id) and invite_id in rows
+
+
 def mark_joined(invite_id: str) -> None:
     """Record, once, that someone opened the Crew with this invite."""
     with _LOCK:
@@ -217,6 +226,7 @@ __all__ = [
     "SsmGuest",
     "create",
     "has_invites",
+    "is_live",
     "mark_joined",
     "public_rows",
     "revoke",

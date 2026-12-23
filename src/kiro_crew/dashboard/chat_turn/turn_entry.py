@@ -402,12 +402,18 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # never in a Bot's chat, and never `_turn_owner_sent`: a crew-scoped read and
         # `crew=` dispatch stay the owner's (``deny_override.turn_is_owners``).
         from kiro_crew.dashboard import deny_override as _rights
+        from kiro_crew.shared_crew.turn_sender import merge
 
+        # Who sent it rides beside the mark: each tool call asks again whether they
+        # are still admitted, and a mark with nobody named gives no rights.
         slot._turn_teammate_sent = (
-            turn._directive_teammate_origin is True
+            bool(turn._directive_teammate_origin)
             and slot._turn_user_sent
             and not slot._turn_owner_sent
             and _rights.is_teammate_session(slot)
+        )
+        slot._turn_teammate_who = (
+            merge(turn._directive_teammate_origin) if slot._turn_teammate_sent else ()
         )
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).

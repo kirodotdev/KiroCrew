@@ -413,6 +413,7 @@ class _ChatSlot:
         "_run_automation_started",
         "_turn_owner_sent",
         "_turn_teammate_sent",
+        "_turn_teammate_who",
         "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
@@ -835,7 +836,7 @@ class _ChatSlot:
     _steer_user_origin: dict[str, bool]
     _steer_channel_origin: dict[str, bool]
     _steer_owner_origin: dict[str, bool]
-    _steer_teammate_origin: dict[str, bool]
+    _steer_teammate_origin: dict[str, tuple[str, ...]]
     _turn_channel_narrowed: bool
     _turn_foreign_steered: bool
     _turn_mode_opener: bool
@@ -853,6 +854,9 @@ class _ChatSlot:
     _run_automation_started: bool
     _turn_owner_sent: bool
     _turn_teammate_sent: bool
+    #: Who sent the running teammate turn's words (``turn_sender.Senders``): its
+    #: rights hold only while each is still admitted (``deny_override.turn_is_owners``).
+    _turn_teammate_who: tuple[str, ...]
     #: The turn running now is one of a Bot's own check-ins (``goal_reminder.fire``).
     _turn_goal_checkin: bool
     #: The turn running now is one the agent started on its own between prompts

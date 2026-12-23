@@ -197,10 +197,12 @@ def _queue_recovery(
     _recovery_owner_origin = getattr(turn.slot, "_turn_owner_sent", False) is True and bool(
         _directive_user_origin
     )
-    # The teammate mark the same way: the retry of a teammate's turn in a session
-    # keeps the owner's turn rights it held.
-    _recovery_teammate_origin = getattr(turn.slot, "_turn_teammate_sent", False) is True and bool(
-        _directive_user_origin
+    # The teammate mark the same way, with who sent it: the retry of a teammate's turn
+    # in a session keeps the owner's turn rights it held while they are admitted.
+    _recovery_teammate_origin: tuple[str, ...] = (
+        tuple(getattr(turn.slot, "_turn_teammate_who", ()) or ())
+        if getattr(turn.slot, "_turn_teammate_sent", False) is True and bool(_directive_user_origin)
+        else ()
     )
     _on_consumed = turn._on_consumed
     _on_irreversibly_consumed = turn._on_irreversibly_consumed

@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from kiro_crew.execution_context import ExecutionContext
     from kiro_crew.repeat_loop import RepeatLoopTracker
     from kiro_crew.security import StreamRedactor
+    from kiro_crew.shared_crew.turn_sender import Senders
     from kiro_crew.start_priority import StartPriority
 
 
@@ -118,7 +119,7 @@ class _ChatTurn:
     _directive_channel_origin: "bool"
     _directive_source_channels: "tuple[str, ...]"
     _directive_owner_origin: "bool"
-    _directive_teammate_origin: "bool"
+    _directive_teammate_origin: "Senders"
     _commands_off: "bool"
     _expansions_off: "bool"
     _recovery_echo_owed: "bool"
@@ -526,7 +527,7 @@ class _ChatTurn:
         _directive_channel_origin: "bool",
         _directive_owner_origin: "bool",
         _directive_source_channels: "tuple[str, ...]" = (),
-        _directive_teammate_origin: "bool" = False,
+        _directive_teammate_origin: "Senders" = (),
         _commands_off: "bool",
         _expansions_off: "bool",
         _recovery_echo_owed: "bool",

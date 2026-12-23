@@ -26,13 +26,16 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
-from teammate_caller import enable_teammates, publish_teammate
+from teammate_caller import TEAMMATE_SUBJECT, enable_teammates, publish_teammate
 
 from kiro_crew.dashboard import chat_runner as cr
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.deny_override import teammate_steer_keeps_rights, turn_is_owners
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
+
+#: Who sent a teammate's words (``turn_sender.Senders``): the admitted SSM guest.
+WHO = (TEAMMATE_SUBJECT,)
 
 #: Code names of the owner mark, each with the teammate name that must ride beside it.
 _PAIRS = {
@@ -150,6 +153,7 @@ def _slot(*, key: str = "chat-1", mode: str = "", owner: bool = False, teammate:
         mode=mode,
         _turn_owner_sent=owner,
         _turn_teammate_sent=teammate,
+        _turn_teammate_who=WHO if teammate else (),
         _turn_channel_origin=False,
         _turn_channel_narrowed=False,
     )
@@ -167,16 +171,16 @@ def test_a_teammates_turn_in_a_session_holds_the_owners_turn_rights() -> None:
 @pytest.mark.parametrize(
     ("slot", "teammate_origin", "expected"),
     [
-        (_slot(owner=True), True, True),
-        (_slot(teammate=True), True, True),
-        (_slot(), True, False),
-        (_slot(owner=True), False, False),
-        (_slot(key="member-alpha", mode="member", owner=True), True, False),
+        (_slot(owner=True), WHO, True),
+        (_slot(teammate=True), WHO, True),
+        (_slot(), WHO, False),
+        (_slot(owner=True), (), False),
+        (_slot(key="member-alpha", mode="member", owner=True), WHO, False),
     ],
     ids=["owner-turn", "teammate-turn", "no-rights", "not-a-teammate", "bot-chat"],
 )
 def test_a_teammates_steer_keeps_the_rights_only_in_a_session(
-    slot, teammate_origin: bool, expected: bool
+    slot, teammate_origin: tuple[str, ...], expected: bool
 ) -> None:
     assert teammate_steer_keeps_rights(slot, teammate_origin) is expected
 
@@ -233,7 +237,7 @@ async def test_the_turn_takes_the_teammate_mark_only_in_a_session(
     _one_turn(state, slot, seen)
 
     await cr._run_chat(
-        state, slot, "hello", _directive_user_origin=user, _directive_teammate_origin=True
+        state, slot, "hello", _directive_user_origin=user, _directive_teammate_origin=WHO
     )
     assert seen == [(False, expected)], "never the owner mark, the teammate mark in a session"
     assert slot._turn_teammate_sent is False, "the mark ends with the turn"
@@ -261,7 +265,7 @@ async def test_a_teammates_steer_into_the_owners_turn_keeps_its_rights_in_a_sess
     client.steer = AsyncMock(return_value=None)
     slot._acp_client = client
     await chat_delivery.steer_into_running_turn(
-        MagicMock(), slot, "go on", user_origin=True, owner_origin=False, teammate_origin=True
+        MagicMock(), slot, "go on", user_origin=True, owner_origin=False, teammate_origin=WHO
     )
     assert slot._turn_owner_sent is False, "a crew read stays the owner's"
     assert slot._turn_teammate_sent is keeps
@@ -289,7 +293,7 @@ async def test_a_teammates_steer_into_a_turn_nobody_typed_keeps_its_mode_in_a_se
     slot._acp_client = client
     with patch("kiro_crew.dashboard.deny_override._crew_is_owners_alone", return_value=False):
         await chat_delivery.steer_into_running_turn(
-            MagicMock(), slot, "go on", user_origin=True, owner_origin=False, teammate_origin=True
+            MagicMock(), slot, "go on", user_origin=True, owner_origin=False, teammate_origin=WHO
         )
     assert slot._turn_teammate_sent is False, "a turn nobody typed stays nobody's"
     assert slot._turn_foreign_steered is (not keeps)
@@ -309,13 +313,13 @@ async def test_a_requeued_steer_carries_the_teammate_mark(tmp_path, teammate: bo
     slot._steer_user_origin[text] = True
     slot._steer_channel_origin[text] = False
     slot._steer_owner_origin[text] = False
-    slot._steer_teammate_origin[text] = teammate
+    slot._steer_teammate_origin[text] = WHO if teammate else ()
     slot._steer_admissions[text] = sc.containment_meta(state, slot)
 
     cr._requeue_unconsumed_steers(state, slot)
 
     (entry,) = slot._queue
-    assert entry.get("_directive_teammate_origin", False) is teammate
+    assert entry.get("_directive_teammate_origin", ()) == (WHO if teammate else ())
     assert entry.get("_directive_owner_origin", False) is False
     assert slot._steer_teammate_origin == {}, "popped in lockstep with the other maps"
 
@@ -344,7 +348,7 @@ async def test_the_drain_reduces_the_teammate_mark_over_every_entry(
             f"queued {index}",
             directive_user_origin=True,
             directive_owner_origin=mark == "owner",
-            directive_teammate_origin=mark == "teammate",
+            directive_teammate_origin=WHO if mark == "teammate" else (),
         )
     seen: list[tuple[bool, bool]] = []
 
@@ -352,7 +356,7 @@ async def test_the_drain_reduces_the_teammate_mark_over_every_entry(
         seen.append(
             (
                 kwargs.get("_directive_owner_origin", False),
-                kwargs.get("_directive_teammate_origin", False),
+                kwargs.get("_directive_teammate_origin", ()) == WHO,
             )
         )
 
@@ -369,7 +373,7 @@ def test_a_restored_entry_never_carries_the_teammate_mark() -> None:
     from kiro_crew.dashboard.slot_queue_repository import sanitize_restored_queue
 
     (entry,) = sanitize_restored_queue(
-        [{"id": "q1", "content": "hi", "_directive_teammate_origin": True}]
+        [{"id": "q1", "content": "hi", "_directive_teammate_origin": WHO}]
     )
     assert "_directive_teammate_origin" not in entry
 
@@ -379,7 +383,13 @@ def test_a_restored_entry_never_carries_the_teammate_mark() -> None:
 
 @pytest.fixture(autouse=True)
 def _teammates_admitted(_floor_monkeypatch):
+    from kiro_crew.shared_crew import ssm_invites
+
     enable_teammates(_floor_monkeypatch)
+    # The SSM guest the tests name holds a live invite, as an admitted one does.
+    _floor_monkeypatch.setattr(
+        ssm_invites, "_cache", {TEAMMATE_SUBJECT.partition(":")[2]: {"secret_sha256": "x"}}
+    )
 
 
 def _as_teammate(state) -> web.Application:
@@ -409,7 +419,7 @@ async def test_a_teammates_send_marks_its_dispatch_as_a_teammates(tmp_path, monk
         assert resp.status == 200
     (kwargs,) = seen
     assert kwargs.get("_directive_owner_origin") is False
-    assert kwargs.get("_directive_teammate_origin") is True
+    assert kwargs.get("_directive_teammate_origin") == WHO, "who sent it rides beside the mark"
 
 
 @pytest.mark.asyncio
@@ -428,7 +438,7 @@ async def test_the_owners_send_is_never_a_teammates(tmp_path, monkeypatch) -> No
         assert resp.status == 200
     (kwargs,) = seen
     assert kwargs.get("_directive_owner_origin") is True
-    assert kwargs.get("_directive_teammate_origin") is False
+    assert kwargs.get("_directive_teammate_origin") == ()
 
 
 @pytest.mark.asyncio
@@ -579,7 +589,7 @@ async def test_a_teammates_steer_answers_no_card_in_a_slack_linked_chat() -> Non
     slot._acp_client = client
     with patch.object(chat_delivery, "reject_approvals_superseded_by_steer") as rejected:
         await chat_delivery.steer_into_running_turn(
-            MagicMock(), slot, "go on", user_origin=True, owner_origin=False, teammate_origin=True
+            MagicMock(), slot, "go on", user_origin=True, owner_origin=False, teammate_origin=WHO
         )
     rejected.assert_not_called()
     assert slot._turn_teammate_sent is False
@@ -779,20 +789,20 @@ def test_a_teammates_text_in_a_session_is_not_outside_text(tmp_path) -> None:
             slot=slot,
             _directive_user_origin=True,
             _directive_owner_origin=False,
-            _directive_teammate_origin=not entries,
+            _directive_teammate_origin=() if entries else WHO,
             _queued_entries=entries,
         )
 
     entry = {
         "_directive_user_origin": True,
         "_directive_owner_origin": False,
-        "_directive_teammate_origin": True,
+        "_directive_teammate_origin": WHO,
     }
     assert opener_is_outside(turn(session)) is False
     assert opener_is_outside(turn(session, (entry,))) is False
     assert opener_is_outside(turn(bot)) is True, "a Bot's chat keeps a teammate's text outside"
     assert opener_is_outside(turn(bot, (entry,))) is True
-    another = {**entry, "_directive_teammate_origin": False}
+    another = {**entry, "_directive_teammate_origin": ()}
     assert opener_is_outside(turn(session, (entry, another))) is True, "one outside entry is enough"
 
 
@@ -869,11 +879,12 @@ def test_a_continue_after_the_owners_regenerate_keeps_a_teammates_request_in_mod
 
     def turn(*, teammate: bool, owner: bool, outside: bool = False):
         slot._turn_teammate_sent = teammate
+        slot._turn_teammate_who = WHO if teammate else ()
         return SimpleNamespace(
             slot=slot,
             _directive_user_origin=True,
             _directive_owner_origin=owner,
-            _directive_teammate_origin=teammate,
+            _directive_teammate_origin=WHO if teammate else (),
             _outside_text=outside,
             _queued_entries=(),
         )

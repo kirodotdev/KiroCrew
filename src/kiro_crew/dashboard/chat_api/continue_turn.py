@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         sel,
         slot_history_key,
     )
+    from kiro_crew.shared_crew.turn_sender import Senders
 
 
 async def api_chat_slot_continue(request: web.Request) -> web.Response:
@@ -120,7 +121,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
         memory_ready_for_drain,
     )
     from kiro_crew.dashboard.outside_text import asked_by_owner
-    from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
+    from kiro_crew.shared_crew.turn_sender import sender_of
 
     paused_text = bot_pause.paused_text(slot, "turn")
     if crew_pause.root_paused(slot.key) and crew_pause.slot_is_pause_root(slot):
@@ -172,7 +173,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                 slot,
                 directive_user_origin=not bool(request.get("app", "")),
                 directive_owner_origin=asked_by_owner(request),
-                directive_teammate_origin=teammate_passes_owner_gate(request),
+                directive_teammate_origin=sender_of(request),
                 # The dashboard Resume button is a human-initiated action: allow
                 # the recovery on a slot whose queue is fully restored. The
                 # restored cards stay queued for the user to send; the drain never
@@ -229,7 +230,7 @@ async def continue_slot_turn(
     *,
     directive_user_origin: bool,
     directive_owner_origin: bool | None = None,
-    directive_teammate_origin: bool = False,
+    directive_teammate_origin: Senders = (),
     directive_channel_origin: bool = False,
     via: str = "",
     require_interrupted: bool = False,
@@ -502,7 +503,7 @@ async def continue_slot_turn(
             )
             from kiro_crew.dashboard.deny_override import is_teammate_session
 
-            _teammate = directive_teammate_origin is True and is_teammate_session(slot)
+            _teammate = bool(directive_teammate_origin) and is_teammate_session(slot)
             _outside = (
                 (directive_owner_origin is False and not _teammate)
                 or older_outside
@@ -530,7 +531,11 @@ async def continue_slot_turn(
                     directive_owner_origin=(
                         directive_owner_origin is True and not (_card_meta or _outside)
                     ),
-                    directive_teammate_origin=_teammate and not (_card_meta or _outside),
+                    directive_teammate_origin=(
+                        directive_teammate_origin
+                        if _teammate and not (_card_meta or _outside)
+                        else ()
+                    ),
                     directive_channel_origin=directive_channel_origin,
                 )
 

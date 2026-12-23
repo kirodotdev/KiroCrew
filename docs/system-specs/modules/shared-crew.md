@@ -887,14 +887,30 @@ confirm card and Approve-for-me as the owner's does; a teammate's steer into suc
 turn keeps them (`deny_override.teammate_steer_keeps_rights`) and still marks the
 job wake. A teammate's Trust or YOLO pick in a session is owner-set
 (`slot_approval._teammate_outside_session`), the All chats route admits a teammate
-from a session and reaches only their sessions (`mode_scope.all_chats_plan`'s
-`sessions_only`), and `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
+from a session and reaches every plain session on the machine, the owner's and other
+teammates' too, never a Bot's or another chat that is not a session
+(`mode_scope.all_chats_plan`'s `sessions_only` checks the kind of chat, not who
+started it), and `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
 gate (`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
 them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
-Default Approval Mode row with that session named (`?session=`). Both of that row's
-writes name it (`slot`), and the gateway takes a teammate's new-chat default
-(`PUT /api/dashboard/config`) or All chats press only for one of their sessions;
-Settings opened any other way shows a teammate no row. Outside a session a teammate's message opens a turn that
+Default Approval Mode row with that session named (`?session=`). There a teammate's
+pick stays on the page and the "Apply to open chats" switch starts off; turning it on
+is an All chats press from that session (`POST /api/chat/all-chats-mode` with the key),
+also for an unchanged default: it sets the new-chat default and applies the mode to
+those sessions, and the gateway takes it only when the named chat is a session. The
+switch is drawn once the picked mode is allowed, so a pick over a stored default the
+policy blocks shows it too. The default-only write
+(`PUT /api/dashboard/config`, `default_approval_mode`) stays the machine owner's: a
+teammate gets 403 with or without a session key. Settings opened any other way shows a teammate no row.
+A teammate's turn names who sent it (`_turn_teammate_who`, `turn_sender.Senders`),
+carried through the queue, steers, retries and the drain beside the mark, and
+`turn_is_owners` and `turn_follows_chat_mode` ask `turn_sender.still_admitted` at each
+call, from memory: the SSM invite store's copy and the live Tailscale overlay's
+revoked logins. A revoke during the turn ends its rights from the next call (the deny
+rule refuses it, as before); a mark with nobody named, or a check that cannot answer,
+gives none, and the owner's own turns are never asked. Nothing in memory records a
+person removed outside Crew (the Tailscale console) or a relay grant withdrawn, so
+those keep the rights until the turn ends (#57644). Outside a session a teammate's message opens a turn that
 does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). The
 trust-default tip stays the owner's:
 its promise is about the viewer's own new chats, and only the owner's take the

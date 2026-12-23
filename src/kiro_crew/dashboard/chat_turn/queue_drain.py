@@ -70,6 +70,7 @@ from kiro_crew.dashboard.state import (
     _displaying_slot,
 )
 from kiro_crew.history_schema import DELAYED_DELIVERY_META_KEY, HUMAN_TURN_META_KEY
+from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1090,15 +1091,18 @@ async def _start_next_queued_turn(
         item.get("_directive_owner_origin") is True for item in consumed
     )
     # A batch of the owner's and teammates' words holds the owner's turn rights in a
-    # session (``turn_entry`` adopts it): every entry is one or the other.
+    # session (``turn_entry`` adopts it): every entry is one or the other, and the
+    # turn names every teammate whose words it runs, each checked at every tool call.
     directive_teammate_origin = (
-        bool(consumed)
+        merge_senders(*(item.get("_directive_teammate_origin") for item in consumed))
+        if bool(consumed)
         and not directive_owner_origin
         and all(
             item.get("_directive_owner_origin") is True
-            or item.get("_directive_teammate_origin") is True
+            or bool(merge_senders(item.get("_directive_teammate_origin")))
             for item in consumed
         )
+        else ()
     )
     if slot._stopping and not is_system_injection:
         slot.append(

@@ -69,7 +69,7 @@ from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.sel import sel
 from kiro_crew.session_map import _kiro_sessions_dir
-from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
+from kiro_crew.shared_crew.turn_sender import sender_of
 
 logger = logging.getLogger(__name__)
 
@@ -727,7 +727,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
 
         # Decided at request time, carried by the dispatch: see ``api_chat``.
         _owner_sent = source_providers.is_host_owner_dashboard_request(request)
-        _teammate_sent = teammate_passes_owner_gate(request)
+        _teammate_sent = sender_of(request)
 
         async def _rewind_dispatch() -> None:
             await dispatch_ready.wait()

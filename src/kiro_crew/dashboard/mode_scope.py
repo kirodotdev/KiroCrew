@@ -555,7 +555,8 @@ async def all_chats_plan(
     """The chats an All chats press reaches, each with the pick count it was read at.
 
     *sessions_only*: a Shared Crew teammate pressed it, so it reaches only the chats
-    that are a teammate's sessions (``deny_override.is_teammate_session``): never a
+    that are sessions (``deny_override.is_teammate_session``, a check of the kind of
+    chat, not who started it: the owner's and every teammate's alike), never a
     Bot's chat or a session a Bot opened, which a teammate cannot set directly either.
 
     Read once, before the press saves anything (:func:`save_widening`), so the

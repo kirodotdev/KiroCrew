@@ -389,8 +389,11 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
 
     _owner_sent = _person_send and _sp.is_owner_dashboard_request(request)
     _host_owner_sent = _person_send and _sp.is_host_owner_dashboard_request(request)
-    # A teammate's send carries its own mark: the owner's turn rights in a session.
-    _teammate_sent = _owner_sent and not _host_owner_sent
+    # A teammate's send carries its own mark, the owner's turn rights in a session, as
+    # who sent it: each tool call asks again whether that person is still admitted.
+    from kiro_crew.shared_crew.turn_sender import NO_SENDER, sender_of
+
+    _teammate_sent = sender_of(request) if _owner_sent and not _host_owner_sent else NO_SENDER
     if _requested_key and (_guide_tab or _ui_lang) and _owner_sent:
         from kiro_crew.dashboard.guide_observe import note_chat_sender
 
@@ -1810,7 +1813,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # nor the owner's directive authority a typed owner send carries.
             _turn_kwargs["_directive_user_origin"] = False
             _turn_kwargs["_directive_owner_origin"] = False
-            _turn_kwargs["_directive_teammate_origin"] = False
+            _turn_kwargs["_directive_teammate_origin"] = NO_SENDER
             # Nor do they inherit an auto-approval: the turn's tool calls prompt
             # as untrusted even in a thread that trusts (RFC section 3.6).
             _turn_kwargs["_card_origin"] = True

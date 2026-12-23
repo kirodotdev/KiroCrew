@@ -14,10 +14,12 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.history_derivation import TRANSCRIPT_HEADER_MAX_BYTES
+from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.tracing import steps as trace_steps
 
 if TYPE_CHECKING:
+    from kiro_crew.shared_crew.turn_sender import Senders
     from kiro_crew.subagent import SubagentDelivery
 
 logger = logging.getLogger(__name__)
@@ -1020,7 +1022,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
-        directive_teammate_origin: bool = False,
+        directive_teammate_origin: Senders = (),
         source_channels: tuple[str, ...] = (),
     ) -> str:
         """Append an entry and return its process-local queue ID.
@@ -1045,7 +1047,7 @@ class SlotQueueRepository:
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
         if directive_teammate_origin:
-            item["_directive_teammate_origin"] = True
+            item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
         if _named_channels(source_channels):
             item[SOURCE_CHANNELS_KEY] = _named_channels(source_channels)
         owner._queue.append(item)
@@ -1073,7 +1075,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
-        directive_teammate_origin: bool = False,
+        directive_teammate_origin: Senders = (),
         source_channels: tuple[str, ...] = (),
     ) -> str:
         """Insert one entry while preserving retry callbacks and provenance.
@@ -1103,7 +1105,7 @@ class SlotQueueRepository:
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
         if directive_teammate_origin:
-            item["_directive_teammate_origin"] = True
+            item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
         if _named_channels(source_channels):
             item[SOURCE_CHANNELS_KEY] = _named_channels(source_channels)
         owner._queue.insert(index, item)
@@ -1180,7 +1182,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
-        directive_teammate_origin: bool = False,
+        directive_teammate_origin: Senders = (),
     ) -> bool:
         """Edit a user-owned entry without changing its identity or position."""
         for item in owner._queue:
@@ -1307,7 +1309,7 @@ class SlotQueueRepository:
             else:
                 item.pop("_directive_owner_origin", None)
             if directive_teammate_origin:
-                item["_directive_teammate_origin"] = True
+                item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
             else:
                 item.pop("_directive_teammate_origin", None)
             return True

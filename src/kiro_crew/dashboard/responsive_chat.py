@@ -622,11 +622,11 @@ def _owner_sent(request: web.Request) -> bool:
     return is_host_owner_dashboard_request(request)
 
 
-def _teammate_sent(request: web.Request) -> bool:
-    """Whether this send is a Shared Crew teammate's: the owner's turn rights in a session."""
-    from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
+def _teammate_sent(request: web.Request) -> tuple[str, ...]:
+    """Who sent it, when it is a Shared Crew teammate's: the owner's turn rights in a session."""
+    from kiro_crew.shared_crew.turn_sender import sender_of
 
-    return teammate_passes_owner_gate(request)
+    return sender_of(request)
 
 
 def observe_user_message(request: web.Request, message: str) -> None:

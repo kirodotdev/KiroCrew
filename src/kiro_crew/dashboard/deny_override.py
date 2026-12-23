@@ -295,6 +295,20 @@ def slot_takes_chat_mode(slot: Any) -> bool:
     )
 
 
+def teammate_turn_admitted(slot: Any) -> bool:
+    """Whether *slot*'s running turn is a teammate's whose senders are all still admitted.
+
+    The teammate mark (``_turn_teammate_sent``) with who sent it (``_turn_teammate_who``,
+    ``turn_sender.Senders``), checked from memory (``turn_sender.still_admitted``). A
+    mark with nobody named, or a check that cannot answer, gives no rights. Never raises.
+    """
+    if getattr(slot, "_turn_teammate_sent", False) is not True:
+        return False
+    from kiro_crew.shared_crew.turn_sender import still_admitted
+
+    return still_admitted(getattr(slot, "_turn_teammate_who", ()))
+
+
 def turn_is_owners(slot: Any) -> bool:
     """Whether *slot*'s running turn holds the owner's turn rights, with no channel text in it.
 
@@ -305,11 +319,11 @@ def turn_is_owners(slot: Any) -> bool:
     A turn another dashboard user sent, a cron delivery, an app injection, a loop
     wake or a sub-agent's completion is not. A messaging-channel steer admitted into
     the turn narrows it to channel authority for the rest of the turn.
+
+    A teammate's turn holds them only while every person whose words it runs is still
+    admitted (:func:`teammate_turn_admitted`), asked again at each call.
     """
-    if (
-        getattr(slot, "_turn_owner_sent", False) is not True
-        and getattr(slot, "_turn_teammate_sent", False) is not True
-    ):
+    if getattr(slot, "_turn_owner_sent", False) is not True and not teammate_turn_admitted(slot):
         return False
     return not (
         getattr(slot, "_turn_channel_origin", False)
@@ -361,6 +375,11 @@ def another_persons(
     return bool(user_origin) and not channel_origin
 
 
+def _named(teammate_origin: object) -> bool:
+    """Whether a teammate mark names who sent the text (``turn_sender.Senders``)."""
+    return isinstance(teammate_origin, tuple) and bool(teammate_origin)
+
+
 def _entry_is_outside(entry: Any, session: bool = False) -> bool:
     """:func:`opener_is_outside` for one queue *entry* a turn was drained from.
 
@@ -373,7 +392,7 @@ def _entry_is_outside(entry: Any, session: bool = False) -> bool:
         entry.get("_directive_user_origin"),
         entry.get("_directive_owner_origin"),
         entry.get("_directive_channel_origin"),
-        session and entry.get("_directive_teammate_origin") is True,
+        session and _named(entry.get("_directive_teammate_origin")),
     )
 
 
@@ -398,8 +417,8 @@ def opener_is_outside(turn: Any) -> bool:
     entries = getattr(turn, "_queued_entries", ())
     # A teammate's text in a session is the owner's (:func:`is_teammate_session`), read
     # only when some text here carries the teammate mark.
-    marked = getattr(turn, "_directive_teammate_origin", False) is True or any(
-        entry.get("_directive_teammate_origin") is True for entry in entries
+    marked = _named(getattr(turn, "_directive_teammate_origin", ())) or any(
+        _named(entry.get("_directive_teammate_origin")) for entry in entries
     )
     session = marked and is_teammate_session(getattr(turn, "slot", None))
     if entries:
@@ -408,7 +427,7 @@ def opener_is_outside(turn: Any) -> bool:
         getattr(turn, "_directive_user_origin", False),
         getattr(turn, "_directive_owner_origin", False),
         getattr(turn, "_directive_channel_origin", False),
-        session and getattr(turn, "_directive_teammate_origin", False) is True,
+        session and _named(getattr(turn, "_directive_teammate_origin", ())),
     )
 
 
@@ -557,7 +576,7 @@ def is_teammate_session(slot: Any, *, is_bot: Callable[[Any], bool] | None = Non
 
 
 def teammate_in_session(request: Any, slot: Any) -> bool:
-    """Whether *request* is a Shared Crew teammate's own, on *slot*, one of their sessions.
+    """Whether *request* is a Shared Crew teammate's own, on *slot*, a session.
 
     The check a route runs when a teammate names the session they act from (the All
     chats press, Settings' Default Approval Mode row): :func:`is_teammate_session`.
@@ -577,8 +596,9 @@ def teammate_steer_keeps_rights(slot: Any, teammate_origin: object) -> bool:
     Only in a session (:func:`is_teammate_session`), never a Bot's chat, and
     only into a turn that holds them (the owner's, or a teammate's in a session),
     as the owner's own steer would. Read before the steer clears ``_turn_owner_sent``.
+    *teammate_origin* names who sent the steer (``turn_sender.Senders``).
     """
-    if teammate_origin is not True:
+    if not isinstance(teammate_origin, tuple) or not teammate_origin:
         return False
     if (
         getattr(slot, "_turn_owner_sent", False) is not True
@@ -678,6 +698,13 @@ def turn_follows_chat_mode(slot: Any) -> bool:
         getattr(slot, name, False)
         for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_foreign_steered")
     ):
+        return False
+    if (
+        getattr(slot, "_turn_teammate_sent", False) is True
+        and getattr(slot, "_turn_owner_sent", False) is not True
+    ):
+        # A teammate's turn opened in the chat's mode by the teammate mark: once a
+        # person it runs words of has lost access, the rule refuses it.
         return False
     return getattr(slot, "_turn_mode_opener", False) is True
 
