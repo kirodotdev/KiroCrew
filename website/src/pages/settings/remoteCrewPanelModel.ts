@@ -60,11 +60,15 @@ export const cancelledRowShown = (j: LaunchJob, nowMs: number) =>
  *  sign-in can be re-run against it rather than provisioning anything. */
 export const isRegistered = (j: LaunchJob) => j.steps.some(st => st.key === 'connect' && st.state === 'done')
 
+/** A finished launch whose host is being removed, or was. */
+export const hostIsGoing = (j: LaunchJob) => isTerminal(j) && (!!j.removal_requested_at || !!j.removed_at)
+
 /** A launch that created a crew but whose Kiro sign-in never confirmed. Such a
  *  crew is registered (Stop / Delete work) but a chat on it fails with "not
- *  logged in", so it must not read as ready to connect. */
+ *  logged in", so it must not read as ready to connect. One that is going has no
+ *  machine to sign in on. */
 export const needsSignin = (j: LaunchJob) =>
-  isTerminal(j) && !!j.instance_id && j.signin_detected !== true && isRegistered(j) && !signinSkipped(j)
+  isTerminal(j) && !!j.instance_id && !hostIsGoing(j) && j.signin_detected !== true && isRegistered(j) && !signinSkipped(j)
 
 /** The owner chose to launch without the Kiro sign-in. A crew on another agent
  *  harness works without one, so this is not "Needs sign-in": the crew can sign
@@ -90,7 +94,7 @@ export const launchCardDismissable = (j: LaunchJob) =>
  *  failed one. Only the first closes by itself (`LAUNCH_CARD_SHOWN_MS`); a failed
  *  card stays, across leaving the page, until it is closed or the next launch
  *  replaces it. Closing a failed launch that left nothing (`left_nothing`) also
- *  deletes its record on the gateway. */
+ *  deletes its record on the gateway, unless an app launched it. */
 export const launchCardClosable = (j: LaunchJob) => launchCardDismissable(j) || j.status === 'failed'
 
 export function readDismissedLaunches(): string[] {

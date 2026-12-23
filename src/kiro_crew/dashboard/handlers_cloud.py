@@ -1097,9 +1097,9 @@ def _unsigned_crew_may_be_reprobed(job: lj.LaunchJob) -> bool:
     the badge shows only what the box says now.
 
     True only for: terminal (no worker owns it, so nothing else is writing it),
-    registered with an instance to probe, and not already signed in. Never a job
-    a worker is driving, and never a signed-in one: this is one probe per unsigned
-    crew the owner is looking at, not a poll of every job.
+    registered with an instance to probe that nobody asked to remove, and not already signed
+    in. Never a job a worker is driving, and never a signed-in one: this is one probe
+    per unsigned crew the owner is looking at, not a poll of every job.
 
     Only on the built-in lane: the probe asks over SSM with the job's
     ``instance_id`` and ``profile``, which hold an EC2 instance and an AWS profile
@@ -1109,6 +1109,8 @@ def _unsigned_crew_may_be_reprobed(job: lj.LaunchJob) -> bool:
     if job.provider_id != BUILTIN_PROVISIONER_ID:
         return False
     if not job.terminal or job.signin_detected or not job.instance_id:
+        return False
+    if job.removal_requested_at or job.removed_at:
         return False
     if lj.target_is_unreadable(job):
         # `from_dict` substituted the DEFAULT identity for one it could not parse,
@@ -1392,6 +1394,19 @@ async def api_cloud_launch_signin_restart(request: web.Request) -> web.Response:
                         "sign-in here would use the wrong account"
                     ),
                     "code": "login_target_unreadable",
+                    "job": job.to_dict(),
+                },
+                status=409,
+            )
+        if job.removal_requested_at or job.removed_at:
+            # An app's host that is being removed, or was: its record stays for a day.
+            # The ask is written under this same lock, so no removal starts beside a
+            # sign-in admitted here.
+            _audit("launch_signin_restart", "denied", request_id=job_id, error="crew removed")
+            return web.json_response(
+                {
+                    "error": "this crew was removed or is being removed, so it cannot sign in",
+                    "code": "launch_crew_removed",
                     "job": job.to_dict(),
                 },
                 status=409,

@@ -1270,6 +1270,12 @@ async def _tear_down(state: Any, job: Any, row: _Row, lane: str, jobs: Any) -> A
         # Forgotten since this pass read it: the owner took the machine over.
         return job
     job = asked
+    if not job.terminal:
+        # A sign-in restart claimed it since this pass read it (the claim and the ask
+        # share the launch lock). The ask is kept, no later restart is admitted, and the
+        # next pass cancels the sign-in before the host goes.
+        row.resources += " state=removing"
+        return job
     moved_on = job.removal_checks > stale_checks or job.removal_failures > stale_failures
     if job.removed_at or (moved_on and job.removal_retry_at > time.time()):
         # Another caller's teardown landed since this one read the job: it is recorded,

@@ -30,12 +30,16 @@ def _not_found() -> web.Response:
     return web.json_response({"error": "not found", "code": "launch_job_not_found"}, status=404)
 
 
-def _kept(job: "LaunchJob", operation: str, error: str) -> web.Response:
+def _kept(
+    job: "LaunchJob",
+    operation: str,
+    error: str,
+    error_text: str = "this launch may have left a machine or a crew",
+) -> web.Response:
     """``409 launch_job_kept``, with ``forget_allowed_at`` when the owner may forget it."""
     from kiro_crew.apps import hosts_sdk
 
     _audit(operation, "denied", request_id=job.id, error=error)
-    error_text = "this launch may have left a machine or a crew"
     if allowed_at := hosts_sdk.forget_allowed_at(job):
         return web.json_response(
             {"error": error_text, "code": "launch_job_kept", "forget_allowed_at": allowed_at},
@@ -67,10 +71,11 @@ async def api_cloud_launch_delete(request: web.Request) -> web.Response:
     Only a record whose ``left_nothing`` holds is removed: one that may still name a
     billing machine or a registered crew is the crew list's evidence that the row is
     a cloud crew, so it is refused with ``409 launch_job_kept`` and the card is only
-    hidden in the browser. The refusal carries ``forget_allowed_at`` when the record is
-    an app's host the owner may forget (:func:`api_cloud_launch_forget`). Not
-    POSIX-gated: it removes one local file, and a lane that launches from Windows
-    leaves failed records there too.
+    hidden in the browser. An app's record is kept too: the app reads why its launch
+    failed there (``ctx.hosts``), and only the sweep retires it. The refusal carries
+    ``forget_allowed_at`` when the record is an app's host the owner may forget
+    (:func:`api_cloud_launch_forget`). Not POSIX-gated: it removes one local file, and a
+    lane that launches from Windows leaves failed records there too.
     """
     owned = await _owned_job(request, "launch_delete")
     if isinstance(owned, web.Response):
@@ -78,6 +83,10 @@ async def api_cloud_launch_delete(request: web.Request) -> web.Response:
     store, job = owned
     if not job.left_nothing:
         return _kept(job, "launch_delete", "record kept")
+    if job.launched_by:
+        return _kept(
+            job, "launch_delete", "an app reads this record", "an app still reads this launch"
+        )
     if not await _in_executor(store.delete, job.id):
         # Another close, or the next launch's own cleanup, removed it first.
         return _not_found()

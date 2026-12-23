@@ -300,6 +300,94 @@ def test_the_owner_may_forget_only_after_the_give_up_window(
     assert [a[0][:2] for a in audited][-1] == ("launch_forget", "success")
 
 
+def test_closing_the_card_of_an_apps_failed_launch_keeps_the_record_the_app_reads(
+    granted, rows, limits, state, monkeypatch  # noqa: F811
+) -> None:
+    class _NoPreflight(_Engine):
+        def preflight(self, profile: str, region: str) -> None:
+            raise aws.AWSError("no")
+
+    monkeypatch.setattr(hc.sys, "platform", "linux")
+    state.cloud_launch_engine = _NoPreflight()
+    job_id = _run(_launch(state))["job_id"]
+    job = state.cloud_launch_store.get(job_id)
+    assert job.left_nothing is True and job.launched_by == APP
+    kept = _owner_call(state, job_id, "")
+    assert kept.status == 409 and json.loads(kept.body)["code"] == "launch_job_kept"
+    assert _run(_sdk(state).status(job_id))["error"]
+    # The owner's own launch with the same outcome still goes with its card.
+    job.launched_by = ""
+    state.cloud_launch_store.save(job)
+    assert _owner_call(state, job_id, "").status == 200
+    assert state.cloud_launch_store.get(job_id) is None
+
+
+def _unsigned_crew(state: Any) -> Any:  # noqa: F811
+    """An app's finished, registered host whose Kiro sign-in never confirmed."""
+    job = state.cloud_launch_store.get(_run(_launch(state))["job_id"])
+    job.status, job.instance_id, job.signin_detected = lj.DONE, "i-0abc123456789def0", False
+    job.step(lj.STEP_CONNECT).state = lj.STEP_DONE
+    state.cloud_launch_store.save(job)
+    return job
+
+
+@pytest.mark.parametrize("mark", ["removal_requested_at", "removed_at"])
+def test_a_host_that_is_going_is_offered_no_sign_in(
+    granted, rows, limits, state, monkeypatch, mark  # noqa: F811
+) -> None:
+    monkeypatch.setattr(hc.sys, "platform", "linux")
+    job = _unsigned_crew(state)
+    assert hc._unsigned_crew_may_be_reprobed(job) is True
+    setattr(job, mark, time.time())
+    state.cloud_launch_store.save(job)
+    assert hc._unsigned_crew_may_be_reprobed(job) is False
+    application = web.Application()
+    application["state"] = state
+    request = make_mocked_request(
+        "POST",
+        f"/api/cloud/launch/{job.id}/signin/restart",
+        app=application,
+        match_info={"id": job.id},
+    )
+    request["user"], request["app"] = "owner-1", ""
+    answer = _run(hc.api_cloud_launch_signin_restart(request))
+    assert answer.status == 409 and json.loads(answer.body)["code"] == "launch_crew_removed"
+    assert state.cloud_launch_store.get(job.id).status == lj.DONE
+
+
+def test_an_older_copy_saved_after_the_removal_keeps_it_removed(
+    granted, rows, limits, state  # noqa: F811
+) -> None:
+    store = state.cloud_launch_store
+    older = _unsigned_crew(state)
+    _run(hosts._mark_removed(state, older))
+    gone_at = store.get(older.id).removed_at
+    assert gone_at > 0 and not older.removed_at
+    older.error = "the sign-in could not reach the instance"
+    store.save(older)
+    kept = store.get(older.id)
+    assert kept.removed_at == gone_at and kept.removal_requested_at > 0
+    assert hosts.is_gone(kept) and not hosts.is_live(kept, APP)
+
+
+def test_a_sign_in_that_claimed_the_host_first_holds_its_teardown(
+    granted, rows, limits, state, monkeypatch  # noqa: F811
+) -> None:
+    def never(*a: Any, **k: Any) -> Any:
+        raise AssertionError("the host was torn down beside its sign-in")
+
+    monkeypatch.setattr(hc.ec2, "describe", never)
+    monkeypatch.setattr(hc.ec2, "destroy", never)
+    read_before = _unsigned_crew(state)
+    claimed = state.cloud_launch_store.get(read_before.id)
+    claimed.status = lj.RUNNING
+    state.cloud_launch_store.save(claimed)
+    row = hosts._Row("hosts.remove", "job=x")
+    after = _run(hosts._tear_down(state, read_before, row, read_before.provider_id, []))
+    assert after.removal_requested_at > 0 and not after.removed_at
+    assert state.cloud_launch_store.get(read_before.id).status == lj.RUNNING
+
+
 def test_a_record_with_no_failed_removal_cannot_be_forgotten(
     granted, rows, limits, state  # noqa: F811
 ):  # noqa: F811

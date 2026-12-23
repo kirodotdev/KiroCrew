@@ -277,6 +277,8 @@ class LaunchJobStore:
         self._requests: dict = {}
         # job id -> when keep_removal_request recorded that its host was asked to go.
         self._removals: dict[str, float] = {}
+        # job id -> when its host was confirmed gone, as a save here wrote it.
+        self._removed: dict[str, float] = {}
 
     @property
     def root(self) -> Path:
@@ -385,10 +387,13 @@ class LaunchJobStore:
         with self._lock:
             for flag in self._requests.get(job.id, ()):
                 setattr(job, flag, True)
+            # A worker saves its own copy, which can be older than a removal: neither the
+            # ask nor the confirmation is lost to it.
+            job.removed_at = job.removed_at or self._removed.get(job.id, 0.0)
             asked = self._removals.get(job.id, 0.0)
-            job.removal_requested_at = job.removal_requested_at or asked
+            job.removal_requested_at = job.removal_requested_at or asked or job.removed_at
             if job.removed_at:
-                # Confirmed gone: no worker copy can lose the ask any more.
+                self._removed[job.id] = job.removed_at
                 self._removals.pop(job.id, None)
             job.updated_at = time.time()
             # A parked job holds the device-code prompt (verification URL + user
@@ -719,6 +724,7 @@ class LaunchJobStore:
         # before cannot write it back after it is gone.
         with self._lock:
             self._removals.pop(job_id, None)
+            self._removed.pop(job_id, None)
             try:
                 path.unlink()
                 return True

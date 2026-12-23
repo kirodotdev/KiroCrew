@@ -1578,7 +1578,7 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   asking its lane (`hosts_sdk.tearing_down`; one runs at a time per host, and a second
   caller waits for it and answers with its outcome, its failure included), it answers `409
   launch_job_kept` with `forget_allowed_at` when there is one. It is the only way to forget a record:
-  `DELETE /api/cloud/launch/{id}` removes only one that `left_nothing`, and its `409
+  `DELETE /api/cloud/launch/{id}` removes only an owner's launch that `left_nothing`, and its `409
   launch_job_kept` carries the same `forget_allowed_at`. The route has its own path so an
   app's page can declare `/api/cloud/launch/*/forget` in `permissions.api` and offer the
   owner the button without declaring the launch, cancel or delete routes; the page calls
@@ -1607,7 +1607,11 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   confirmed once its backoff has passed, whether or not the app is still enabled or
   granted. The ask is `removal_requested_at`, written through
   `LaunchJobStore.keep_removal_request`, which writes it again on every later save of a
-  launch still running (its worker saves its own copy without it). The owner's cancel
+  launch still running (its worker saves its own copy without it). `save` keeps the
+  confirmation (`removed_at`) against an older copy the same way. The ask and a sign-in
+  restart's claim share the launch lock: a restart after the ask answers `409
+  launch_crew_removed`, and a teardown that finds the job claimed first keeps the ask and
+  leaves the host to the next pass, which cancels that sign-in. The owner's cancel
   (`cancel_requested`, a `cancelled` launch) is not an ask: it may stop only a sign-in
   retry, and a host it leaves goes at the end of its lifetime. A gateway that is stopped
   removes nothing until it starts again.

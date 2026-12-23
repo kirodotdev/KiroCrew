@@ -102,7 +102,7 @@ import {
 } from './InstanceFormFields'
 import {
   isInProgress, CLOUD_PROFILE_KEY, CLOUD_REGION_KEY, CLOUD_SIZE_KEY, CLOUD_PROVISIONER_KEY,
-  DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
+  DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, hostIsGoing, type SizeTier, SIZE_TIERS, X86_TIERS,
   type SigninNotice, cancelledRowShown,
   LAUNCH_CARD_SHOWN_MS, launchCardClosable, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
   readLaunchesClosedBefore, writeLaunchesClosedBefore,
@@ -1132,13 +1132,16 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const [closedBefore, setClosedBefore] = useState<number>(readLaunchesClosedBefore)
   const cardJob =
     activeJob && (
-      (launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id))
+      // An app's host that is going: its record stays for the app, not for a card.
+      hostIsGoing(activeJob)
+      || (launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id))
       || (closedBefore > 0 && isTerminal(activeJob) && activeJob.created_at <= closedBefore)
     ) ? null : activeJob
-  // Closing a failed launch that left nothing also drops its record. The card is
-  // closed either way; a delete that fails is said in the panel's closable notice,
-  // and the next launch's own cleanup removes the record. A 404 means another close
-  // or that cleanup removed it first.
+  // Closing a failed launch that left nothing also drops its record, unless an app
+  // launched it: the app reads why it failed there. The card is closed either way; a
+  // delete that fails is said in the panel's closable notice, and the next launch's own
+  // cleanup removes the record. A 404 means another close or that cleanup removed it
+  // first.
   const closeLaunchCard = useCallback((id: string) => {
     if (cardJob?.id !== id || cardJob.status !== 'failed') {
       dismissLaunch(id)
@@ -1147,7 +1150,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     const at = Math.max(closedBefore, cardJob.created_at)
     setClosedBefore(at)
     writeLaunchesClosedBefore(at)
-    if (cardJob.left_nothing) {
+    if (cardJob.left_nothing && !cardJob.launched_by) {
       api.cloudLaunchDelete(id)
         .catch((e: unknown) => {
           if (e instanceof ApiError && e.status === 404) return
