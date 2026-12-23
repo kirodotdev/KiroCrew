@@ -120,3 +120,34 @@ def test_the_shapes_refuse_unknown_kinds_and_are_frozen() -> None:
     assert trig.spec["k"] == 1
     with pytest.raises(TypeError):
         trig.spec["k"] = 3  # type: ignore[index]
+
+
+def test_creator_owner_and_target_stay_independent() -> None:
+    from dataclasses import replace
+
+    from kiro_crew.automation_model import Automation
+
+    person, bot = Principal(PRINCIPAL_PERSON, "u1"), Principal(PRINCIPAL_BOT, "momo")
+    auto = Automation(
+        id="a",
+        store="s",
+        record_id="r",
+        creator=person,
+        owner=bot,
+        target="dashboard:elsewhere",
+        trigger=Trigger(TRIGGER_TIME),
+        action=Action(ACTION_TURN),
+    )
+    moved = replace(auto, target="dashboard:other")
+    assert (moved.creator, moved.owner, moved.target) == (person, bot, "dashboard:other")
+    # Projection: a Bot's job made by another Bot keeps both, with no target session.
+    job = from_cron_job(_job(member_id="momo", owner_member_id="maker"))
+    assert (job.owner, job.creator, job.target) == (bot, Principal(PRINCIPAL_BOT, "maker"), "")
+    # Projection: a Bot's hook aimed at another session keeps owner = the Bot.
+    row = {"session_key": "hook:other", "execution_context": {"member_id": "momo"}}
+    hook = from_hook_registration("ci", row)
+    assert (hook.owner, hook.target) == (bot, "hook:other")
+    # Request: a session asking for a Bot's job is its creator, not its owner.
+    cron = request_for("cron_add", {"member_id": "momo"}, caller="dashboard:s1").automation
+    assert cron is not None
+    assert (cron.owner, cron.creator) == (bot, Principal(PRINCIPAL_SESSION, "dashboard:s1"))

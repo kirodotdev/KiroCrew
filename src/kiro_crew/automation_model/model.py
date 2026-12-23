@@ -75,9 +75,12 @@ class Automation:
     """One trigger paired with one action, made by *creator*, standing for *owner*.
 
     ``target`` is where the action goes (the session a turn lands in; ``""`` when
-    the record names none). The automation's lifecycle follows ``owner``, never
-    ``target``. ``store`` and ``record_id`` say which existing record this is read
-    from, so a caller can always go back to the record's own controls.
+    the record names none). Lifecycle follows ``owner``: ``target`` can change (a
+    wake re-pointed at another session) without ending the automation. Loops, and
+    hooks without a Bot, project ``owner`` = their session today only because their
+    store records nothing else, not because an automation belongs to a session.
+    ``store`` and ``record_id`` say which existing record this is read from, so a
+    caller can always go back to the record's own controls.
     """
 
     id: str
