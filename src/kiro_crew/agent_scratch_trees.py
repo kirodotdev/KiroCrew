@@ -183,10 +183,6 @@ def _index_payload(
         owned = set(rows).union(*marks.values(), *former.values())
         parents = {k: v for k, v in parents.items() if k in owned}
     # An unreadable mark or former row keeps every recorded parent: it may name any key.
-    if runtime_fabric_on():
-        from kiro_crew.agent_scratch_trees_fabric import with_files_row  # noqa: PLC0415
-
-        return with_files_row(root, _document(rows, carried, parents, former_row))
     return _document(rows, carried, parents, former_row)
 
 
