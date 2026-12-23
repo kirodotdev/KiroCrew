@@ -45,11 +45,12 @@ from kiro_crew.mcp_tools.catalog.app_tools import (  # noqa: F401
     schemas,
 )
 from kiro_crew.platform import redact_via_context as redact
+from kiro_crew.session_directive import neutralize_markers
+from kiro_crew.validation_parts.field_engine import ValidationError
 
 #: The gateway route every forwarded call reaches: strict internal, so only a process
 #: holding the internal secret may call it (``dashboard/handlers/app_agent_tools.py``).
 _CALL_PATH = "/api/app-tools/call"
-#: Its read-only twin: whether a held tool waits for approval, for this session.
 _HELD_PATH = "/api/app-tools/held"
 #: A credential a text answer keeps verbatim: one printable token, never prose, and long
 #: enough that cutting the text at it cannot split an ordinary word or a short secret.
@@ -151,13 +152,6 @@ def _held_refusal(name: str) -> str | None:
     return None
 
 
-def _not_declared(name: str) -> str:
-    """The answer for *name* when no app tool this server lists has it."""
-    if name in HANDLERS:
-        return f"Error: no installed app declares the tool {name!r}."
-    return f"Unknown tool: {name}"
-
-
 def app_agent_tool(name: str, args: dict[str, Any]) -> str:
     """Forward one call of an app's declared tool to the gateway, which hands it to the app.
 
@@ -178,10 +172,16 @@ def app_agent_tool(name: str, args: dict[str, Any]) -> str:
         refusal = _held_refusal(name)
         if refusal is not None:
             return refusal
-        # The owner may have approved it since the first look: then it runs here, once.
+        # Approved since the first look: check its arguments as for a listed one, run once.
         tool = declared(name)
+        try:
+            args = mcp_core._validate_args(name, args) if tool is not None else args
+        except ValidationError as exc:
+            return f"Error: {neutralize_markers(str(exc))}"
+    if tool is None and name not in HANDLERS:  # held, but not for this session to hear
+        return f"Unknown tool: {name}"
     if tool is None:
-        return _not_declared(name)
+        return f"Error: no installed app declares the tool {name!r}."
     body = {"tool": name, "arguments": args}
     if tool.decl.strict_session:
         # The key the gate returned is the key on the wire: re-resolving at the post
@@ -208,8 +208,8 @@ class _DeclaredHandlers(Mapping[str, Any]):
     """``HANDLERS`` for a tool set read from manifests: every name ``schemas()`` lists maps to one handler.
 
     A tool whose app is not installed has the handler too, which answers with an error
-    and posts nothing; so does a held one, which the gateway answers. An approved third-party tool is answered by the same handler but
-    not iterated: its name is not known until the gateway lists it, and the names a
+    and posts nothing; so does a held one. An approved third-party tool is answered by
+    the same handler but not iterated: its name is not known until the gateway lists it, and the names a
     scoped agent's deny universe reads stay the shipped ones.
     """
 

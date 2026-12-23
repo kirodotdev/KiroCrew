@@ -44,8 +44,8 @@ approved: told only to a session no other app owns), 404 ``unknown_tool``, 400
 
 ``GET /api/app-tools/list`` answers the approved third-party tools and the names of the
 held ones (``{"tools": [row], "held": [name]}``, ``app_agent_tools.tool_row``), and
-``GET /api/app-tools/held?tool=<name>`` the 403 or 404 a call of that name would get,
-running nothing, so the ``kirocrew-core`` server needs no read of the owner's
+``GET /api/app-tools/held?tool=<name>`` 403 ``awaiting_approval`` for a held tool
+this caller may hear about, else 404, running nothing, so the ``kirocrew-core`` server needs no read of the owner's
 approvals, which the session sandbox masks. Same trust class: strict internal, and
 each handler re-asserts ``internal_auth``.
 """
@@ -151,12 +151,8 @@ async def api_app_agent_tool_list(request: web.Request) -> web.StreamResponse:
 
 
 async def _unknown_or_held(request: web.Request, name: str) -> web.Response:
-    """404 for a name no tool this caller may use has, or 403 for a tool held back.
-
-    Only a session the declaring app owns, or the person's own, hears that the tool is
-    held. Another app's session, and a dashboard key whose slot is gone (whose app
-    cannot be known), get the same answer as a name no app declares.
-    """
+    """403 for a held tool told only to its app's session or the person's (not a gone
+    slot's, whose app cannot be known), else the 404 a name no app declares gets."""
     from kiro_crew.dashboard.token_auth_callers import caller_names_a_missing_slot
 
     held = await asyncio.to_thread(_held, name)

@@ -923,7 +923,6 @@ async def _call(**kw: Any) -> tuple[int, dict[str, Any]]:
 
 
 async def _status(**kw: Any) -> tuple[int, dict[str, Any]]:
-    """The held route's read for ``fake_app_note``: the answer a call gets, run nowhere."""
     req = _request(None, method="GET", path="/api/app-tools/held?tool=fake_app_note", **kw)
     resp = await handler_mod.api_app_agent_tool_held(req)
     return resp.status, json.loads(resp.body)
@@ -998,6 +997,7 @@ async def test_a_caller_whose_slot_is_gone_hears_nothing_about_a_held_tool(proxi
     state = SimpleNamespace(_slots={})
     status, body = await _call(session_key="dashboard:gone-slot", state=state)
     assert (status, body["code"]) == (404, "unknown_tool")
+    assert await _status(session_key="dashboard:gone-slot", state=state) == (status, body)
     assert _APP not in body["error"]
 
 
@@ -1363,7 +1363,6 @@ def test_the_server_reads_a_held_names_status_and_relays_its_words(gateway):
 
 
 def test_a_held_tool_approved_meanwhile_runs_once_through_the_normal_path(gateway):
-    """The approval lands between the look and the call: the normal path's checks hold."""
     from kiro_crew import mcp_tools
     from kiro_crew.testing.synthetic_credentials import synth
 
@@ -1375,6 +1374,9 @@ def test_a_held_tool_approved_meanwhile_runs_once_through_the_normal_path(gatewa
     text = mcp_tools.dispatch("fake_app_note", {"item_id": "i-1"})
     assert secret not in text and text.startswith("Error: fake_app_note returned no result")
     assert gateway.posts == [("/api/app-tools/call", _CALL)]
+    gateway.rows = []
+    text = mcp_tools.dispatch("fake_app_note", {"item_id": 42, "extra": 1})
+    assert text.startswith("Error:") and len(gateway.posts) == 1
 
 
 def test_a_held_name_another_apps_session_calls_is_still_unknown(gateway):

@@ -8885,10 +8885,10 @@ the secret is refused 403; it answers each tool's app, route and declaration onl
 route reads the same gated reader, so a tool that is not approved gets 404
 `unknown_tool`, except a tool an update added or changed that the page offers for
 approval (`held_tools`, listed by name as `held`): it gets 403 `awaiting_approval`, which
-says only the owner approves it in the app page's permissions notice, and only a session
-no other app owns hears that (others get the 404). `kirocrew-core` learns that status
-from `GET /api/app-tools/held?tool=<name>`, which runs nothing; if the tool was approved
-meanwhile it resolves it again and calls it once through the normal path. A third-party tool's call from a session another app owns is refused
+says only the owner approves it in the app page's permissions notice. Another app's
+session and a gone dashboard slot get the 404. `kirocrew-core` reads that status from
+`GET /api/app-tools/held?tool=<name>`, which runs nothing; a tool approved meanwhile is
+resolved again and called once through the normal path, arguments checked. A third-party tool's call from a session another app owns is refused
 403 `cross_app`, because a scoped app agent's deny universe (`shipped_tools`) cannot
 name it; a call with no owning app is the person's and is served, except from a
 dashboard slot that is gone (403 `caller_unattributable`). A third-party text answer
