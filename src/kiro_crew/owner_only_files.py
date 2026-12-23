@@ -422,6 +422,11 @@ def _chmod_file_to_owner(name: str, expected: os.stat_result, *, dir_fd: int | N
     ``OSError`` -- ``EPERM``, ``EROFS`` -- so a refusal is never mistaken for a
     success.
 
+    "Changed" is read back, not taken from the ``chmod`` returning: a filesystem
+    that takes its modes from its mount options (FAT, exFAT) accepts the call and
+    keeps the mode it had. A file that still has a group or other bit afterwards
+    answers False.
+
     It does not ``open`` + ``fchmod`` + ``close``, because closing any descriptor on
     a file releases every POSIX record lock this process holds on it (the
     SQLite-corruption hazard in the module docstring). Instead:
@@ -445,9 +450,9 @@ def _chmod_file_to_owner(name: str, expected: os.stat_result, *, dir_fd: int | N
             if not _tightenable(st) or (st.st_dev, st.st_ino) != (expected.st_dev, expected.st_ino):
                 return False
             os.chmod(f"/proc/self/fd/{fd}", stat.S_IMODE(st.st_mode) & ~GROUP_OTHER_BITS)
+            return not stat.S_IMODE(os.fstat(fd).st_mode) & GROUP_OTHER_BITS
         finally:
             os.close(fd)  # an O_PATH descriptor: closing it releases no lock
-        return True
     if not _file_chmod_supported(with_dir_fd=dir_fd is not None):
         return False
     os.chmod(
@@ -456,7 +461,8 @@ def _chmod_file_to_owner(name: str, expected: os.stat_result, *, dir_fd: int | N
         dir_fd=dir_fd,
         follow_symlinks=False,
     )
-    return True
+    after = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    return not stat.S_IMODE(after.st_mode) & GROUP_OTHER_BITS
 
 
 def _tighten_entry(name: str, dir_fd: int | None = None) -> bool:
@@ -870,7 +876,9 @@ class _Sweep:
             if _chmod_file_to_owner(name, st, dir_fd=dir_fd):
                 report.tightened += 1
             else:
-                report.errors += 1  # the name names a different inode from the lstat's
+                # The name names a different inode from the lstat's, or the
+                # filesystem accepted the chmod and kept the mode.
+                report.errors += 1
             self._refusals = 0
         except OSError as exc:
             self._failed(exc)
@@ -889,7 +897,12 @@ class _Sweep:
                 return
             if stat.S_IMODE(fst.st_mode) & GROUP_OTHER_BITS:
                 os.fchmod(fd, stat.S_IMODE(fst.st_mode) & ~GROUP_OTHER_BITS)
-                self.report.tightened += 1
+                # Read back, as _chmod_file_to_owner does: a mount that fixes its
+                # modes accepts the fchmod and changes nothing.
+                if stat.S_IMODE(os.fstat(fd).st_mode) & GROUP_OTHER_BITS:
+                    self.report.errors += 1
+                else:
+                    self.report.tightened += 1
             self._refusals = 0
             if depth + 1 < MAX_SWEEP_DEPTH:
                 handed_over = True  # _push owns the descriptor from here, listed or not
@@ -986,7 +999,9 @@ def tighten_stores_to_owner(
     :data:`MAX_SWEEP_DEPTH` below each store. The sweep stops early on ``EROFS``,
     a run of permission refusals, or *should_stop* answering True (also checked
     per entry). Whatever the filesystem answers, it never raises and logs
-    nothing per entry; the report says how far it got. Entries already
+    nothing per entry; the report says how far it got. An entry whose mode
+    change the filesystem accepted without applying it (a FAT or exFAT mount) is
+    counted under ``errors``, never under ``tightened``. Entries already
     owner-only cost one ``lstat`` and nothing else. A store list that is not
     made of relative paths raises ``ValueError`` (:func:`_store_groups`). A no-op
     on Windows, where the mode bits carry no access control.
@@ -1149,7 +1164,10 @@ def tighten_data_home(
             report.stopped,
             report.visited,
         )
-    elif report.errors:
+    # Not an ``elif``: a sweep that stopped early still has to say that entries it
+    # did reach keep their group/other access. With nothing visited the home itself
+    # could not be opened, which the stop reason above already says.
+    if report.errors and report.visited:
         logger.warning(
             "SECURITY: Owner-only sweep of the data home could not tighten %d entr(ies); "
             "they keep their current permissions",
