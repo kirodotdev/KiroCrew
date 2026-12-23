@@ -385,20 +385,25 @@ including the app's own token routes. An app could:
 The manifest's `approved-grants.json` sits in that tree too
 (`APPROVED_GRANTS_FILENAME`). There is no host-owned area per app to reuse.
 
-**Decision: one host file in the data home.** It is
-`config_dir() / "app-release-notes.json"`, alongside the host's other state
-files such as `registry_trust.json` and `denied_commands.json`. Like them, it
-is added in two places that must agree:
-- `_CREW_READONLY_LEAVES` (`sandbox_leaves.py`), so an app's sandboxed cron
-  or `setup.onInstall` script cannot rewrite it.
-- `_CREW_SECRET_LEAVES` (`security/paths_lists.py`), which
+**Decision: one host file in the gateway-only record store.** It is
+`member-records/app-release-notes/state.json` in the data home
+(`member_records.py`), beside the owner's other decisions about each app such
+as its approved permissions (`app-grants/`) and its disable (`app-disabled/`).
+The whole `member-records` directory is:
+- on `_CREW_HIDDEN_LEAVES` (`sandbox_leaves.py`), so every sandbox masks it, in
+  every mode: no agent process and no app backend, cron or `setup.onInstall`
+  script can read or write the file. A read-only seal would not be enough: it
+  would let any installed app's backend read every app's mute switch and seen
+  sections, which §4.4 keeps from apps.
+- on `_CREW_SECRET_LEAVES` (`security/paths_lists.py`), which
   `security.sensitive_home_dirs()` expands under each crew-home prefix, so an
   agent's file tools cannot read or write it either.
 
 `test_sandbox_governance_mask.py` checks that every crew-home entry on the
-second list has a sandbox disposition; for this file, the first list's
-read-only seal. The file is written only by the handlers below and by the two
-lifecycle steps in the uninstall rule below, all under the same file lock:
+second list has a sandbox disposition; for this directory, the first list's
+mask. Only the gateway reads the file. It is written only by the handlers below
+and by the two lifecycle steps in the uninstall rule below, all under the same
+file lock:
 
 ```json
 {
@@ -621,8 +626,8 @@ release is cut, so no release ships routes that nothing calls.
 - The `ReleaseNotesConfig` dataclass and its validation in
   `manifest_contributes.py`.
 - The reader, through `safe_read_file_bytes_nolink`, with the cap rules.
-- The host state file, its `_CREW_READONLY_LEAVES` entry and its
-  `_CREW_SECRET_LEAVES` entry (§5.2), the three routes, and the
+- The host state file under the sandbox-hidden `member-records/` store
+  (§5.2), the three routes, and the
   `releaseNotes` field on installed and registry rows.
 - `docs/app-kit/manifest-reference.md` and the app-kit-platform spec.
 
@@ -663,7 +668,8 @@ Exit criteria, each covered by a test:
 - A non-owner dashboard session gets 403 `owner_only` on all three routes.
 - An app token gets 403 on all three routes, including with a
   `permissions.api` grant of `/api/release-notes/*`.
-- A sandboxed app script cannot write `app-release-notes.json`.
+- No sandboxed process, an app backend included, can read or write the seen
+  state file.
 - A registry row for an app that declares the point carries
   `releaseNotes: {declared: true}`.
 - After an update, a `file` outside `data/` returns the new package's

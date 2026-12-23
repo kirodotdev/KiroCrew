@@ -260,8 +260,13 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``computer_use.types_cursor_motion`` (``types`` sat at the line-cap target) and re-exports
 #: them; the module count rose by those two files, which import nothing of the package, and
 #: nothing new loads.
+#: Raised by 1 for ``mcp-core`` (534 to 535): the ``contributes.releaseNotes`` block lives
+#: in the new owner ``apps.manifest_release_notes`` (``manifest_contributes`` sits past the
+#: line-cap target), which ``Contributes`` imports when the manifest loads; the module
+#: count rose by that one file, which imports only ``dataclasses``, and nothing new loads.
+#: The other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 534,
+    "mcp-core": 535,
     "mcp-cron": 389,
     "mcp-guide": 383,
     "mcp-mate": 387,

@@ -33,6 +33,10 @@ A third record is a choice of the owner's that the app must not undo:
   agent may browse (``apps/browser_sites.py``): sites the owner added, sites the
   owner turned off, and declared sites the owner removed. Only the owner's dashboard
   route writes it, and an uninstall removes it.
+* ``app-release-notes/state.json`` -- which app release notes the owner has seen and
+  which apps they muted (``apps.release_notes_state``), one record for every app. An
+  app that could read it would learn the owner's viewing choices; one that could
+  write it could clear its own seen state or unmute itself.
 
 It also keeps one credential: ``app-secrets/<app>``, the app's gateway secret (the
 app-token exchange and the proxy signature both use it). Only the gateway writes it,
@@ -80,6 +84,7 @@ APP_CRONS_DELETED_KIND = "app-crons-deleted"
 APP_BROWSER_SITES_KIND = "app-browser-sites"
 APP_STARTUP_KIND = "app-startup"
 APP_TOKEN_FLOORS_KIND = "app-token-floors"
+APP_RELEASE_NOTES_KIND = "app-release-notes"
 
 #: Written in ``app-grants/`` once every app's set has been carried over from the app
 #: tree. Once it exists a missing record means nothing is approved.
@@ -152,6 +157,14 @@ def memory_consent_lock() -> contextlib.AbstractContextManager[None]:
     lock is a sidecar here, where no sandboxed process can hold it.
     """
     return _exclusive_lock(member_records.records_dir(APP_GRANTS_KIND) / ".memory-consent.lock")
+
+
+def release_notes_lock() -> contextlib.AbstractContextManager[None]:
+    """Serialize every read and rewrite of the release-notes record, in any process.
+
+    A sidecar beside the record, in a directory no sandboxed process can reach.
+    """
+    return _exclusive_lock(member_records.records_dir(APP_RELEASE_NOTES_KIND) / ".lock")
 
 
 def write_grants_text(app_name: str, text: str | None) -> None:

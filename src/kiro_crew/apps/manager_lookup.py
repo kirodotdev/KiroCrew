@@ -486,6 +486,7 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pull_requests_grant import pull_requests_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.release_notes import release_notes_row  # noqa: PLC0415
     from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
     from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
 
@@ -572,6 +573,8 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
                     **harness_requirements_grant_row(entry.name, manifest_data),
                     **browser_grant_row(entry.name, manifest_data),
                     **browser_recipes_grant_row(entry.name, manifest_data),
+                    # Read from the parsed manifest: ``to_dict`` never carries the point.
+                    **release_notes_row(entry.name, manifest),
                 }
             )
         app_info["manifest"] = manifest_data
@@ -608,6 +611,7 @@ def get_app(name: str) -> dict[str, Any] | None:
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pull_requests_grant import pull_requests_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.release_notes import release_notes_row  # noqa: PLC0415
     from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
     from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
 
@@ -658,6 +662,7 @@ def get_app(name: str) -> dict[str, Any] | None:
         **harness_requirements_grant_row(name, manifest_data),
         **browser_grant_row(name, manifest_data),
         **browser_recipes_grant_row(name, manifest_data),
+        **release_notes_row(name, manifest),
         "manifest": manifest_data,
     }
     adoption_markers = _adoption_rows_context()
