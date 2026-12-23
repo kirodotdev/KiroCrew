@@ -876,12 +876,22 @@ take the hold in `cli.main` after argument parsing.
   sets `commit`: the handler then runs `restart_admission.admit_restart(force=False)`,
   the same pause, drain, census and fence as the dashboard restart below, so a turn
   that starts after the answer is spooled instead of cut. A refused commit answers
-  `idle: false` (with the counts, or the refusal `reason`). Every commit answer
-  also carries `cron_claims` (`restart_admission.cron_claims`, wired as
-  `DashboardState._cron_claims`): claimed cron runs, one waiting out its jitter
-  included, plus unfinished cron fires, which the census and so `idle` leave out
-  and which a stop cuts with nothing to rerun them. The desktop app stops an
-  idle older gateway with no dialog only when it is 0. A granted commit arms a
+  `idle: false` (with the counts, or the refusal `reason`). A claimed cron run,
+  from its claim to its end (its jitter wait and a reminder's delivery
+  included), is in no census count unless it runs a script, and a stop cancels
+  it with nothing to rerun it. So both asks count each claimed run that is not a
+  running script once as background work (`CronService.claimed_job_ids` less
+  `_running_script_ids`, read by `restart_admission.gate_cron_claims`, wired as
+  `DashboardState._restart_cron_claims`, folded in by
+  `restart_admission.with_cron_claims`; the commit's `admit_restart` refuses
+  `work_in_flight` over it), as do `POST /api/restart {"force": false}`,
+  `GET /api/restart` and the bind-refresh restart (`updates_apply._restart_census`). Every commit answer also carries `cron_claims`
+  (`restart_admission.cron_claims`, wired as `DashboardState._cron_claims`):
+  every claimed run plus unfinished cron fires. The desktop app stops an idle
+  older gateway with no dialog only when it is 0. The CLI's `--when-idle` restart
+  reads an idle commit answer with `cron_claims` above 0 as busy and releases its
+  hold, and the desktop fallback-page restart stops only on a commit answer whose
+  `cron_claims` is 0. A granted commit arms a
   `COMMIT_HOLD_SECS` (120s) timer that reopens admission if the caller never restarts
   or releases. While that hold stands the cron service claims no new run
   (`CronService.hold_claims`, wired as `DashboardState._hold_cron_claims`, set
