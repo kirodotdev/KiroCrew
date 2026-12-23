@@ -1,4 +1,4 @@
-"""Trigger, action, automation: the shapes every projection answers in."""
+"""Trigger, action, principal, automation: the shapes every projection answers in."""
 
 from __future__ import annotations
 
@@ -18,12 +18,12 @@ ACTION_COMMAND: Final = "command"
 ACTION_NOTIFY: Final = "notify"
 ACTIONS: Final = (ACTION_TURN, ACTION_SCRIPT, ACTION_COMMAND, ACTION_NOTIFY)
 
-#: Who the automation stands for. A ``session`` one lives and dies with its
-#: session; it never becomes a ``bot`` one without an explicit grant.
-SCOPE_OWNER: Final = "owner"
-SCOPE_BOT: Final = "bot"
-SCOPE_SESSION: Final = "session"
-SCOPES: Final = (SCOPE_OWNER, SCOPE_BOT, SCOPE_SESSION)
+#: The kinds of principal an automation's creator and owner can be. A ``session``
+#: owner never becomes a ``bot`` one without an explicit grant.
+PRINCIPAL_PERSON: Final = "person"
+PRINCIPAL_BOT: Final = "bot"
+PRINCIPAL_SESSION: Final = "session"
+PRINCIPALS: Final = (PRINCIPAL_PERSON, PRINCIPAL_BOT, PRINCIPAL_SESSION)
 
 _EMPTY: Mapping[str, Any] = MappingProxyType({})
 
@@ -59,22 +59,33 @@ class Action:
 
 
 @dataclass(frozen=True)
-class Automation:
-    """One trigger paired with one action, owned by *owner* in *scope*.
+class Principal:
+    """A person, a Bot or a session, named by its id (a user id, a Bot name, a session key)."""
 
-    ``store`` and ``record_id`` say which existing record this is read from, so a
-    caller can always go back to the record's own controls.
+    kind: str
+    id: str = ""
+
+    def __post_init__(self) -> None:
+        if self.kind not in PRINCIPALS:
+            raise ValueError(f"unknown principal kind {self.kind!r}")
+
+
+@dataclass(frozen=True)
+class Automation:
+    """One trigger paired with one action, made by *creator*, standing for *owner*.
+
+    ``target`` is where the action goes (the session a turn lands in; ``""`` when
+    the record names none). The automation's lifecycle follows ``owner``, never
+    ``target``. ``store`` and ``record_id`` say which existing record this is read
+    from, so a caller can always go back to the record's own controls.
     """
 
     id: str
     store: str
     record_id: str
-    owner: str
-    scope: str
+    creator: Principal
+    owner: Principal
+    target: str
     trigger: Trigger
     action: Action
     enabled: bool = True
-
-    def __post_init__(self) -> None:
-        if self.scope not in SCOPES:
-            raise ValueError(f"unknown scope {self.scope!r}")

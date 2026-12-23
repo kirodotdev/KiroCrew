@@ -1,4 +1,4 @@
-"""The internal automation model: one trigger paired with one action, with an owner.
+"""The internal automation model: one trigger, one action, a creator, an owner, a target.
 
 Every way work starts unattended today (a cron job, a monitor loop or watch, a
 registered webhook callback) is READ as an :class:`Automation` through a
@@ -16,14 +16,15 @@ from kiro_crew.automation_model.model import (
     ACTION_NOTIFY,
     ACTION_SCRIPT,
     ACTION_TURN,
-    SCOPE_BOT,
-    SCOPE_OWNER,
-    SCOPE_SESSION,
+    PRINCIPAL_BOT,
+    PRINCIPAL_PERSON,
+    PRINCIPAL_SESSION,
     TRIGGER_EVENT,
     TRIGGER_TIME,
     TRIGGER_WATCH,
     Action,
     Automation,
+    Principal,
     Trigger,
 )
 from kiro_crew.automation_model.projections import (
@@ -37,14 +38,15 @@ __all__ = [
     "ACTION_NOTIFY",
     "ACTION_SCRIPT",
     "ACTION_TURN",
-    "SCOPE_BOT",
-    "SCOPE_OWNER",
-    "SCOPE_SESSION",
+    "PRINCIPAL_BOT",
+    "PRINCIPAL_PERSON",
+    "PRINCIPAL_SESSION",
     "TRIGGER_EVENT",
     "TRIGGER_TIME",
     "TRIGGER_WATCH",
     "Action",
     "Automation",
+    "Principal",
     "Trigger",
     "from_cron_job",
     "from_hook_registration",
