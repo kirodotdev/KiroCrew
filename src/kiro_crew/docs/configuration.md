@@ -892,6 +892,15 @@ signs them with the bound profile too. Claude Code set up for Amazon Bedrock
 Bedrock model. Under the `strict` and `cc` sandbox modes `~/.aws` is hidden from
 the agent (`cc` keeps a read-only `~/.aws/config`), so there a profile that needs
 `~/.aws/credentials` or the SSO cache does not resolve for the harness either.
+OpenCode's own credential mask exposes no file in `~/.aws`, in any sandbox mode, so do
+not rely on a profile kept there, bound here or named in `opencode.json`. On Windows,
+OpenCode can still read `~/.aws/config` while a Codex session is running, because masked
+sessions share one set of file labels.
+For Amazon Bedrock, give OpenCode a Bedrock API key instead: run `opencode auth login`
+in a terminal on the gateway host and choose Amazon Bedrock. OpenCode saves the key in
+its own `auth.json`, which stays readable to it. The key's IAM identity must allow
+`bedrock:CallWithBearerToken`, and a short-term key lasts at most 12 hours. Codex
+keeps only `~/.aws/config`; see [ACP Backend](#acp-backend).
 kiro-cli and KAS sign in with Kiro's own login, and Codex,
 OpenCode, Pi, Goose, DeepSeek, Copilot and Antigravity call whichever provider their own configuration names. Kiro
 Crew does not check whether any of them also reads `AWS_PROFILE` for its model calls.
