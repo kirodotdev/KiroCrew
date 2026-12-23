@@ -6,13 +6,10 @@
  * draws the step, or asks the app's components to. This module is on the SDK
  * barrel the dashboard loads up front, so the drawing itself loads on first use.
  */
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useState } from 'react'
 import { AppGuideHostContext, type AppGuideProps, type GuideUi } from '../guide/appGuideStore'
 
 export type { AppGuideProps, AppGuideStep, GuideStepProps, GuideUi } from '../guide/appGuideStore'
-
-/** After this many renders in a row with new components, the drawing remounts on every render. */
-const UNSTABLE_AFTER = 5
 
 /**
  * Steps on this app's own page, each pointing at a control marked with
@@ -58,14 +55,5 @@ export function useGuideUi({ highlight, showStep }: GuideUi): void {
   useLayoutEffect(() => {
     host?.setUi(owner, highlight || showStep ? { highlight, showStep } : null)
   }, [host, owner, highlight, showStep])
-  // Renders in a row that brought new components: a page that switches looks has renders between.
-  const seen = useRef({ highlight, showStep, inARow: 0 })
-  useEffect(() => {
-    const before = seen.current
-    const same = before.highlight === highlight && before.showStep === showStep
-    seen.current = { highlight, showStep, inARow: same ? 0 : before.inARow + 1 }
-    // eslint-disable-next-line no-console -- tells the app's author
-    if (seen.current.inARow === UNSTABLE_AFTER) console.warn('[app guide] useGuideUi keeps getting new components. Define them outside your component, or each render remounts them.')
-  })
   useLayoutEffect(() => () => host?.setUi(owner, null), [host, owner])
 }

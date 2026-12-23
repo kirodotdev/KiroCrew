@@ -37,6 +37,7 @@ import { queryReadFailed } from '../utils/queryReadFailed'
 import type { MemberRosterRow } from '../api/client'
 import { GUIDE_ONLY_WITH_ITEMS } from '../uiLocations/guidePlans.gen'
 import { isDisabled } from './liveRegistry'
+import { PageAreaLayer, pageParts } from './pageAreaLayer'
 import { alreadyAt, findUiLocation, itemIsNamed, pickAlternatives, pickItems, pickNameOf, type GuideActionRefusal, type GuideStepPlan } from './guideActions'
 import { isGuideTour, liveAddress, useGuide, useViewedSlot, type GuideView } from './GuideContext'
 import { guidePageLabel } from './guidePageLabel'
@@ -220,7 +221,6 @@ export function nearbyControlBoxes(rect: GuideRect, root: ParentNode = document,
   return out
 }
 
-
 /**
  * The page's own chrome the panel must never cover: everything above the
  * main region (the top bar, which on a phone holds the menu button) and any
@@ -231,7 +231,7 @@ export function pageChromeBoxes(viewport: Viewport, root: Document = document): 
   if (!main) return []
   const m = main.getBoundingClientRect()
   let bottom = m.top
-  for (const el of Array.from(main.querySelectorAll<HTMLElement>('.sticky, .fixed'))) {
+  for (const el of pageParts(main.querySelectorAll<HTMLElement>('.sticky, .fixed'))) {
     const r = el.getBoundingClientRect()
     if (r.height > 0 && Math.abs(r.top - m.top) <= 2 && r.width >= m.width / 2) bottom = Math.max(bottom, r.bottom)
   }
@@ -241,7 +241,7 @@ export function pageChromeBoxes(viewport: Viewport, root: Document = document): 
   // the panel stays off it too: across the screen on a phone, over the
   // header's own box on a wider one.
   // The shared PageHeader (`data-testid="page-header"`), else a page's own <header>.
-  const head = main.querySelector<HTMLElement>('[data-testid="page-header"]') ?? main.querySelector<HTMLElement>('header')
+  const head = pageParts(main.querySelectorAll<HTMLElement>('[data-testid="page-header"]'))[0] ?? pageParts(main.querySelectorAll<HTMLElement>('header'))[0]
   const hr = head?.getBoundingClientRect()
   if (hr && hr.height > 0 && hr.bottom > 0 && hr.top < viewport.height && hr.height < viewport.height / 3) {
     out.push(viewport.width < NARROW
@@ -250,7 +250,7 @@ export function pageChromeBoxes(viewport: Viewport, root: Document = document): 
   }
   // The page's own sub-navigation (Customize's tabs, a settings sub-nav): the
   // person reads the entries around the one a step points at.
-  for (const el of Array.from(main.querySelectorAll<HTMLElement>('nav, [role="tablist"]'))) {
+  for (const el of pageParts(main.querySelectorAll<HTMLElement>('nav, [role="tablist"]'))) {
     const r = el.getBoundingClientRect()
     if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < viewport.height && r.height < viewport.height * 0.9) {
       out.push({ top: Math.max(0, r.top), left: Math.max(0, r.left), bottom: Math.min(viewport.height, r.bottom), right: Math.min(viewport.width, r.right) })
@@ -680,7 +680,7 @@ export function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, pan
   // the page area above a safe-area inset, so there is none in that case.)
   if (place || !area) style.maxHeight = Math.max(0, room.bottom - room.top - 2 * PANEL_MARGIN)
   else style.maxHeight = Math.max(0, viewport.height - (typeof style.bottom === 'number' ? style.bottom : 2 * PANEL_MARGIN) - room.top - PANEL_MARGIN)
-  return <OverlayPortal>
+  return <PageAreaLayer on={!!area}><OverlayPortal>
     <motion.div
       ref={ref}
       role="region"
@@ -699,7 +699,7 @@ export function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, pan
     >
       {children}
     </motion.div>
-  </OverlayPortal>
+  </OverlayPortal></PageAreaLayer>
 }
 
 const ARROW_ICONS = { up: ArrowUp, down: ArrowDown, left: ArrowLeft, right: ArrowRight } as const
@@ -1608,7 +1608,7 @@ export default function GuideLayer() {
       <OverlayPortal><div role="status" aria-live="polite" className="sr-only" data-testid="guide-finished-status">{announced}</div></OverlayPortal>
       {body && <LayerBusy />}
       {body && drawing.highlight && <AppHighlightLayer drawing={drawing} />}
-      {body && anchor && !drawing.highlight && <OverlayPortal><GuideArrow rect={anchor} also={view?.step ? pickAlternativeRects(view.step, { width: window.innerWidth, height: window.innerHeight }) : []} obstacles={obstacles} reduceMotion={reduceMotion} /></OverlayPortal>}
+      {body && anchor && !drawing.highlight && <PageAreaLayer on={drawing.showStep}><OverlayPortal><GuideArrow rect={anchor} also={view?.step ? pickAlternativeRects(view.step, { width: window.innerWidth, height: window.innerHeight }) : []} obstacles={obstacles} reduceMotion={reduceMotion} /></OverlayPortal></PageAreaLayer>}
       {body && (
         <GuidePanel
           rect={anchor} obstacles={obstacles} reserved={reserved} label={label} reduceMotion={reduceMotion} panelRef={panelEl} onFocus={onPanelFocus} onBlur={onPanelBlur} wide={!!announced} bare={!!body && drawing.showStep}

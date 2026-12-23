@@ -53,8 +53,8 @@ export default function Tour() {
   const start = (ownLook: boolean) => { setOwn(ownLook); setStep(0) }
   return (
     <div className="flex gap-2">
-      <Btn onClick={() => start(false)}>Show me around</Btn>
-      <Btn onClick={() => start(true)}>Show me around, our look</Btn>
+      <Btn onClick={() => start(false)}>Tour (Kiro Crew look)</Btn>
+      <Btn onClick={() => start(true)}>Tour (app look)</Btn>
       <sdk.AppGuide steps={STEPS} step={step} onStep={setStep} />
     </div>
   )

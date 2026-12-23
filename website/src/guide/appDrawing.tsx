@@ -7,12 +7,15 @@
  *
  * Used by `GuideLayer` (an agent's `app.show`) and `PageGuide` (the page's own).
  */
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Compass, X } from 'lucide-react'
 import { OverlayPortal } from '../components/overlayRoot'
+import { MORE_BELOW_MASK } from '../components/moreBelowMask'
 import { IconButton } from '../components/ui'
+import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { guideUntrusted } from './guideMarkers'
+import { PageAreaLayer } from './pageAreaLayer'
 import { useAppGuideHostValue, type AppGuideHostStore, type GuideStepProps } from './appGuideStore'
 import type { GuideRect } from './useGuideStepTracker'
 
@@ -113,17 +116,19 @@ export function AppHighlightLayer({ drawing }: { drawing: AppDrawing }) {
     setHighlightBox(el)
   })
   return (
-    <OverlayPortal>
-      <div
-        ref={ref}
-        aria-hidden="true"
-        data-testid="guide-app-highlight"
-        data-guide-layer=""
-        {...guideUntrusted}
-        className="pointer-events-none fixed z-[10002]"
-        style={{ contain: 'layout paint', top: area.top, left: area.left, width: area.width, height: area.height }}
-      />
-    </OverlayPortal>
+    <PageAreaLayer>
+      <OverlayPortal>
+        <div
+          ref={ref}
+          aria-hidden="true"
+          data-testid="guide-app-highlight"
+          data-guide-layer=""
+          {...guideUntrusted}
+          className="pointer-events-none fixed z-[10002]"
+          style={{ contain: 'layout paint', top: area.top, left: area.left, width: area.width, height: area.height }}
+        />
+      </OverlayPortal>
+    </PageAreaLayer>
   )
 }
 
@@ -165,6 +170,10 @@ export function AppStepCard({ drawing, onFocus, onBlur, children }: {
 }) {
   const { step, setStepBox } = drawing
   const [box, setBox] = useState<HTMLDivElement | null>(null)
+  // In a card cut short only the app's part scrolls, under our strip, and
+  // fades while more of it is below; whatever the app draws re-measures it.
+  const [attachScroller, edges, , attachContent] = useScrollEdgesY<HTMLDivElement>()
+  const boxRef = useCallback((el: HTMLDivElement | null) => { setBox(el); attachContent(el) }, [attachContent])
   useLayoutEffect(() => {
     setStepBox(box)
     return () => setStepBox(null)
@@ -187,7 +196,15 @@ export function AppStepCard({ drawing, onFocus, onBlur, children }: {
         {step.caution && <GuideCaution />}
         {children}
       </div>
-      <div ref={setBox} data-testid="guide-app-step" {...guideUntrusted} className="relative isolate shrink-0" style={{ contain: 'layout paint' }} />
+      <div
+        ref={attachScroller}
+        data-testid="guide-app-scroll"
+        className={`min-h-0 overflow-y-auto ${edges.bottom ? MORE_BELOW_MASK : ''}`}
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- while it hides text, the keyboard needs a stop to scroll it
+        tabIndex={edges.top || edges.bottom ? 0 : undefined}
+      >
+        <div ref={boxRef} data-testid="guide-app-step" {...guideUntrusted} className="relative isolate" style={{ contain: 'layout paint' }} />
+      </div>
     </>
   )
 }

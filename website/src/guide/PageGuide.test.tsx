@@ -13,8 +13,11 @@ import AppGuideHost from './AppGuideHost'
 import { setGuideLayerBusy } from './appGuideStore'
 import { appTargetRef, guideAppRootProps } from './appTargets'
 import { GUIDE_TARGET_WAIT_MS } from './useGuideStepTracker'
-import { GuidePanel } from './GuideLayer'
+import { GuidePanel, pageChromeBoxes } from './GuideLayer'
+import { PAGE_AREA_LAYER_CLASS } from './pageAreaLayer'
 import { tickTracker } from '../test/GuideLayerTestUtils'
+import { mainStackingClass } from '../utils/terminalFullscreen'
+import { MORE_BELOW_MASK } from '../components/moreBelowMask'
 import './PageGuide'
 
 const APP = 'ledger-lens'
@@ -194,7 +197,8 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
     expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
     expect(screen.queryByTestId('guide-target-outline')).toBeNull()
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn.mock.calls[0].join(' ')).toContain('no control marked "filter"')
+    expect(warn.mock.calls[0].join(' ')).toContain('no single control marked')
+    expect(warn.mock.calls[0]).toContain('filter')
     view.rerender(<Host controls={['filter']} />)
     await tickTracker(2)
     expect(screen.getByTestId('guide-target-outline')).toBeTruthy()
@@ -205,7 +209,7 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
     render(<Host controls={['filter', 'filter']} />)
     await start()
     await act(async () => { await vi.advanceTimersByTimeAsync(GUIDE_TARGET_WAIT_MS * 2) })
-    expect(warn.mock.calls[0].join(' ')).toContain('several controls marked "filter"')
+    expect(warn.mock.calls[0].join(' ')).toContain('no single control marked')
     fireEvent.click(screen.getByText('Bad step'))
     expect(card()).toBeNull()
     expect(warn.mock.calls.at(-1)?.join(' ')).toContain('no step 9')
@@ -469,18 +473,172 @@ describe('the app draws its own look', () => {
     expect(screen.getByTestId('bubble').textContent).toContain('(2/2)')
     expect(document.activeElement).toBe(draft)
   })
+})
 
-  it('warns when the components are new on every render, not when the page switches looks', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const warned = () => warn.mock.calls.filter(c => c.join(' ').includes('keeps getting new components')).length
-    const view = render(<Host />)
-    for (let i = 0; i < 8; i++) {
-      const ui = i % 2 ? {} : { showStep: Bubble }
-      view.rerender(<Host ui={ui} />)
-      view.rerender(<Host ui={ui} />)
+// The real sources, so a surface's level is read where it is set, not copied.
+const SOURCES = import.meta.glob(
+  ['../components/BottomTerminalPanel.tsx', '../pages/chat/page/ChatSidePanels.tsx', '../components/ui/dialog.tsx', '../components/Modal.tsx', '../components/QuickSearchSurface.tsx', '../shell/nav/navRail.tsx'],
+  { query: '?raw', import: 'default', eager: true },
+) as Record<string, string>
+
+/** The z-index the class *near* in *file* sets. */
+function levelIn(file: string, near: RegExp): number {
+  const m = SOURCES[file].match(near)
+  if (!m) throw new Error(`no ${near} in ${file}`)
+  return Number(m[1])
+}
+
+const z = (cls: string) => Number(/(?:^| )z-\[(\d+)\]/.exec(cls)![1])
+const layer = () => document.querySelector<HTMLElement>('[data-testid="guide-page-area-layer"]')
+
+/** What is drawn at a point: *cover* while set, as a surface over the page answers a hit test. */
+function hitTest() {
+  const saved = Object.getOwnPropertyDescriptor(document, 'elementFromPoint')
+  let cover: Element | null = null
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => cover })
+  return {
+    set: (el: Element | null) => { cover = el },
+    restore: () => {
+      if (saved) Object.defineProperty(document, 'elementFromPoint', saved)
+      else delete (document as unknown as Record<string, unknown>).elementFromPoint
+    },
+  }
+}
+
+describe('drawn at the page area\'s own level, under what the dashboard puts over the page', () => {
+  it('sits inside main in a stacking context of its own, and leaves the page\'s chrome to the page', async () => {
+    const main = mainContent({ top: 0, left: 0, width: 1024, height: 768 })
+    try {
+      render(<Host ui={{ highlight: Circle }} />)
+      await start()
+      const el = layer()!
+      expect(el.parentElement).toBe(document.getElementById('main-content'))
+      expect(el.className).toBe(PAGE_AREA_LAYER_CLASS)
+      // `position: fixed` with a z-index is a stacking context; no size, no clicks.
+      expect(el.className.split(' ')).toEqual(expect.arrayContaining(['fixed', 'pointer-events-none', 'h-0', 'w-0']))
+      expect(el.matches('[data-guide-layer]')).toBe(true)
+      expect(el.contains(card())).toBe(true)
+      expect(el.contains(screen.getByTestId('guide-app-highlight'))).toBe(true)
+      // The card stays over the outline and the app's ring inside it.
+      expect(z(card()!.className)).toBeGreaterThan(z(screen.getByTestId('guide-app-highlight').className))
+    } finally {
+      main.remove()
     }
-    expect(warned()).toBe(0)
-    for (let i = 0; i < 6; i++) view.rerender(<Host ui={{ showStep: () => null }} />)
-    expect(warned()).toBe(1)
+  })
+
+  it('never takes its own parts for the page\'s chrome', () => {
+    const main = mainContent({ top: 0, left: 0, width: 1024, height: 768 })
+    try {
+      const box = (el: HTMLElement, b: { top: number; height: number }) => {
+        el.getBoundingClientRect = () => ({ top: b.top, left: 0, width: 1024, height: b.height, right: 1024, bottom: b.top + b.height, x: 0, y: b.top, toJSON: () => ({}) }) as DOMRect
+        return el
+      }
+      const own = document.createElement('div')
+      own.setAttribute('data-guide-layer', '')
+      for (const [tag, cls] of [['div', 'sticky'], ['div', 'fixed'], ['header', ''], ['nav', '']]) {
+        const el = box(document.createElement(tag), { top: 0, height: 60 })
+        el.className = cls
+        own.appendChild(el)
+      }
+      document.getElementById('main-content')!.appendChild(own)
+      expect(pageChromeBoxes({ width: 1024, height: 768 })).toEqual([])
+    } finally {
+      main.remove()
+    }
+  })
+
+  it('isolates main while the terminal is full-screen, so the terminal stays over the guide', () => {
+    expect(mainStackingClass({ isTerminalFullscreen: true, terminalEnabled: true, terminalPoppedOut: false }).split(' ')).toContain('isolate')
+  })
+
+  const COVERS: [string, number | 'route'][] = [
+    ['the full-screen terminal', levelIn('../components/BottomTerminalPanel.tsx', /fullscreen \? 'absolute inset-0 z-\[(\d+)\]'/)],
+    ['the full-screen side panel', levelIn('../pages/chat/page/ChatSidePanels.tsx', /'fixed top-safe bottom-safe inset-x-safe-shell z-\[(\d+)\]/)],
+    ['the phone side panel', levelIn('../pages/chat/page/ChatSidePanels.tsx', /'fixed top-safe-offset-\[42px\] bottom-safe inset-x-safe-shell z-\[(\d+)\]/)],
+    ['the phone nav drawer\'s scrim', levelIn('../shell/nav/navRail.tsx', /"fixed inset-0 z-\[(\d+)\] bg-black\/50/)],
+    ['a dialog', levelIn('../components/ui/dialog.tsx', /'fixed inset-0 z-\[(\d+)\] bg-bg\/60/)],
+    ['a Modal', levelIn('../components/Modal.tsx', /'z-\[10000\]' : 'z-\[(\d+)\]'/)],
+    ['the command palette', levelIn('../components/QuickSearchSurface.tsx', /"fixed left-safe right-safe z-\[(\d+)\]/)],
+    ['settings', 'route'],
+    ['another route', 'route'],
+  ]
+
+  it.each(COVERS)('under %s: no Escape, no focus, no callback, and the same step after', async (_name, level) => {
+    const hits = hitTest()
+    try {
+      if (level !== 'route') expect(level).toBeGreaterThan(z(PAGE_AREA_LAYER_CLASS))
+      const view = render(<Host />)
+      const cover = document.createElement('div')
+      document.body.appendChild(cover)
+      // Covered from the first showing: the keyboard stays where the person pressed.
+      if (level === 'route') view.rerender(<Host active={false} />)
+      else hits.set(cover)
+      await start()
+      if (level === 'route') {
+        expect(card()).toBeNull()
+      } else {
+        expect(card()).toBeTruthy()
+        expect(document.activeElement).toBe(screen.getByText('Show me around'))
+      }
+      onStep.mockReset()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onStep).not.toHaveBeenCalled()
+      // The cover goes: the same step, and Escape is the guide's again.
+      if (level === 'route') view.rerender(<Host />)
+      else hits.set(null)
+      await tickTracker(2)
+      expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onStep).toHaveBeenLastCalledWith(null, false)
+      cover.remove()
+    } finally {
+      hits.restore()
+    }
+  })
+
+  it('leaves the dashboard\'s own panel where it was, with the same classes', () => {
+    const main = mainContent({ top: 0, left: 0, width: 1024, height: 768 })
+    try {
+      const props = { obstacles: [], reserved: [], label: 'Guide', reduceMotion: true, panelRef: { current: null } }
+      render(<GuidePanel rect={{ top: 100, left: 120, width: 60, height: 24 }} {...props}>step</GuidePanel>)
+      expect(layer()).toBeNull()
+      expect(card()!.parentElement).toBe(document.body)
+      expect(card()!.className).toBe('pointer-events-auto fixed z-[10003] flex flex-col overflow-y-auto rounded-xl text-[13px] text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-ring gap-2 border border-border bg-card px-3 py-2.5 shadow-lg  ')
+    } finally {
+      main.remove()
+    }
+  })
+})
+
+describe('a card cut short says there is more', () => {
+  const MASK = MORE_BELOW_MASK.split(' ')[0]
+
+  /** Fakes *el*'s scroll box and tells it the box scrolled. */
+  function scrollBox(el: HTMLElement, { scrollHeight, clientHeight, scrollTop = 0 }: { scrollHeight: number; clientHeight: number; scrollTop?: number }) {
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, value: scrollHeight })
+    Object.defineProperty(el, 'clientHeight', { configurable: true, value: clientHeight })
+    Object.defineProperty(el, 'scrollTop', { configurable: true, writable: true, value: scrollTop })
+    fireEvent.scroll(el)
+  }
+
+  it.each([
+    ['our card\'s text', undefined, 'guide-step-body'],
+    ['the app\'s part', { showStep: Bubble }, 'guide-app-scroll'],
+  ] as const)('fades %s while text is hidden below, and is a Tab stop while it hides any', async (_name, ui, id) => {
+    render(<Host ui={ui} />)
+    await start()
+    const box = screen.getByTestId(id)
+    scrollBox(box, { scrollHeight: 300, clientHeight: 100 })
+    expect(box.classList.contains(MASK)).toBe(true)
+    expect(box.tabIndex).toBe(0)
+    scrollBox(box, { scrollHeight: 300, clientHeight: 100, scrollTop: 200 })
+    expect(box.classList.contains(MASK)).toBe(false)
+    expect(box.getAttribute('tabindex')).toBe('0')
+    scrollBox(box, { scrollHeight: 100, clientHeight: 100 })
+    expect(box.classList.contains(MASK)).toBe(false)
+    expect(box.hasAttribute('tabindex')).toBe(false)
+    // Close and Next are outside what fades.
+    expect(box.contains(screen.getByTestId('guide-app-close'))).toBe(false)
+    if (!ui) expect(box.contains(screen.getByTestId('guide-next'))).toBe(false)
   })
 })

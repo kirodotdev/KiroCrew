@@ -1605,9 +1605,10 @@ function Reports() {
 - To wait for the person to do something, leave `step` as it is and set the next one when
   they have done it. Pressing the control itself does not move the guide on.
 - A step whose control is not on screen still shows its text, with Next and Close, and
-  keeps looking for the control. The console says when none, or more than one, is shown.
+  keeps looking for the control. The console says when no single one is shown.
 - It hides while a modal dialog is open, while the dashboard's own guide is showing and
-  while your kept page is hidden, then returns at the same step.
+  while your kept page is hidden, then returns at the same step. It is drawn at your page's
+  level, above your content: whatever the dashboard puts over your page covers it.
 - It works on your routed page only, not in a side-panel tab, a startup component or a
   desktop window. It cannot point into a frame, or into a dialog that is outside your page.
 
@@ -1646,7 +1647,7 @@ the dashboard draws that part.
 | `close()` | The person ended it early |
 
 - **Define the components at module level.** One made while rendering is a new component
-  each time, so React remounts it; the console says so.
+  each time, so React remounts it.
 - `highlight` draws over the page area only and takes no clicks. `showStep` draws in a box
   beside the control. Each box clips what you draw, `position: fixed` included.
 - The dashboard always draws "From &lt;your app&gt;" and a Close button above `showStep`,

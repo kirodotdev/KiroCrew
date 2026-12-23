@@ -7576,7 +7576,16 @@ until the document reloads.
   is measured again whenever `#main-content` changes size while a step is up. In a card
   cut short, the dashboard's own card scrolls only the step's text, keeping Close at the
   top and Next at the bottom; in a card the app draws, our strip with Close stays at the
-  top and the app's part scrolls under it.
+  top and the app's part scrolls under it. Either scroller fades at the bottom
+  (`MORE_BELOW_MASK`) while text is hidden below, and is a Tab stop while it hides any.
+- These guides (a page's, and an `app.show` part the app draws) are drawn at the page's
+  own level (`guide/pageAreaLayer.tsx`): one `data-guide-layer` element, the last child of
+  `#main-content`, at `z-[45]`, under every cover the dashboard puts over the page (the
+  phone nav scrim at `z-[46]`, the full-screen terminal at `z-[51]` over an isolated
+  `<main>`, dialogs and the command palette in roots outside the shell). So a cover hides
+  them with no list of surfaces. While something covers the card (`elementFromPoint` at
+  its centre is not in it), a page's guide passes Escape on and does not take focus. The
+  dashboard's own guides stay in the overlay root.
 - `next()` and `close()` make the reports the dashboard's own buttons make. The app's page
   can already press those buttons, so this grants nothing. Each showing of a step has its
   own pair; one kept from an earlier showing, or from a guide that closed, does nothing.

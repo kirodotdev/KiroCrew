@@ -6,24 +6,40 @@
  *
  * It yields to everything else: hidden while the page is off screen, while
  * `GuideLayer` shows anything, and while a modal dialog is open. It comes back
- * at the same step.
+ * at the same step. It is drawn at the page area's own level
+ * (`pageAreaLayer.tsx`), so whatever the dashboard puts over the page covers
+ * it; while covered it leaves Escape and the keyboard alone (`cardCovered`).
  */
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useReducedMotion } from 'framer-motion'
 import { Btn } from '../components/ui'
 import { OverlayPortal, useLocalCrewHidden } from '../components/overlayRoot'
+import { MORE_BELOW_MASK } from '../components/moreBelowMask'
 import { anotherEscapeOwnerIsOpen } from '../components/chat-input/escapeOwners'
 import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
+import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { AppHighlightLayer, AppStepCard, GuideCaution, GuideFromHead, useAppDrawing } from './appDrawing'
 import { useAppGuideHostValue, useGuideLayerBusy, type AppGuideHostStore } from './appGuideStore'
-import { shownAppTargets } from './appTargets'
 import { modalDialogOpen } from './openModalDialog'
 import type { GuideStepPlan } from './guideActions'
 import { GuideArrow, GuidePanel, clampToViewport, useGuideSurroundings, useOpenModal } from './GuideLayer'
+import { PageAreaLayer } from './pageAreaLayer'
 import { useGuideStepTracker } from './useGuideStepTracker'
 
 const nothingSent = () => false
+
+/**
+ * Whether something drawn over the page covers the card: what is drawn at the
+ * card's centre is not part of it. Names no surface. A card not yet shown, or
+ * a point nothing answers for, counts as not covered.
+ */
+function cardCovered(panel: HTMLElement | null): boolean {
+  if (!panel || typeof document.elementFromPoint !== 'function' || getComputedStyle(panel).visibility === 'hidden') return false
+  const r = panel.getBoundingClientRect()
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+  return !!hit && !panel.contains(hit)
+}
 
 /**
  * Notes, as the card it sits in is removed, that the keyboard was in that
@@ -74,9 +90,7 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
       if (warned.current !== stepId) {
         warned.current = stepId
         // eslint-disable-next-line no-console -- tells the app's author
-        console.warn('[app guide] %s: %s', host.app, shownAppTargets(host.app, target) > 1
-          ? `several controls marked "${target}" are shown, so none is pointed at.`
-          : `no control marked "${target}" is shown on the page.`)
+        console.warn('[app guide] %s: no single control marked "%s" is shown on the page.', host.app, target)
       }
       return false
     },
@@ -99,11 +113,12 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
     close,
   } : null, anchor)
 
-  useEscapeLayerAfterHandlers(shown, () => (anotherEscapeOwnerIsOpen() ? 'pass' : 'act'), close)
-
   // The person pressed the page's button, so the keyboard goes to the card, and
   // back when it closes; never away from somewhere they have moved to since.
   const panelEl = useRef<HTMLElement | null>(null)
+  useEscapeLayerAfterHandlers(shown, () => (anotherEscapeOwnerIsOpen() || cardCovered(panelEl.current) ? 'pass' : 'act'), close)
+  // In a card cut short the step's text fades while more of it is below.
+  const [attachBody, bodyEdges, , attachText] = useScrollEdgesY<HTMLDivElement>()
   const opener = useRef<Element | null>(null)
   const focused = useRef(false)
   useEffect(() => {
@@ -115,7 +130,7 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
     }
   }, [])
   const onShown = () => {
-    if (focused.current) return
+    if (focused.current || cardCovered(panelEl.current)) return
     focused.current = true
     const at = document.activeElement
     if (!at || at === document.body || at === opener.current) panelEl.current?.focus({ preventScroll: true })
@@ -137,7 +152,7 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
     <>
       {drawing.highlight
         ? <AppHighlightLayer drawing={drawing} />
-        : anchor && <OverlayPortal><GuideArrow rect={anchor} obstacles={obstacles} reduceMotion={reduceMotion} /></OverlayPortal>}
+        : anchor && <PageAreaLayer><OverlayPortal><GuideArrow rect={anchor} obstacles={obstacles} reduceMotion={reduceMotion} /></OverlayPortal></PageAreaLayer>}
       <GuidePanel
         rect={anchor}
         obstacles={obstacles}
@@ -159,8 +174,14 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
             <CardFocus panel={panelEl} wasIn={cardHadFocus} />
             <GuideFromHead app={displayName} onClose={close} />
             {/* In a card cut to a short page area only this part scrolls: Close and Next stay in view. */}
-            <div className="flex min-h-0 flex-col gap-2 overflow-y-auto" data-testid="guide-step-body">
-              <p className="m-0 break-words" aria-live="polite" data-testid="guide-step-text">{current.text}</p>
+            <div
+              ref={attachBody}
+              className={`flex min-h-0 flex-col gap-2 overflow-y-auto ${bodyEdges.bottom ? MORE_BELOW_MASK : ''}`}
+              data-testid="guide-step-body"
+              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- while it hides text, the keyboard needs a stop to scroll it
+              tabIndex={bodyEdges.top || bodyEdges.bottom ? 0 : undefined}
+            >
+              <p ref={attachText} className="m-0 break-words" aria-live="polite" data-testid="guide-step-text">{current.text}</p>
               {current.caution === true && <GuideCaution />}
             </div>
             <div className="flex justify-end">

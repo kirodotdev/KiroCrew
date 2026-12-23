@@ -85,11 +85,6 @@ function isRegisteredFor(el: HTMLElement, app: string): boolean {
   }
 }
 
-/** How many copies of *app*'s target *id* are shown: only one can be pointed at. */
-export function shownAppTargets(app: string, id: string): number {
-  return registeredCopies('appTarget', appTargetKey(app, id)).filter(isShownAppTarget).length
-}
-
 /** The ONE shown copy of *app*'s target *id*, or null when none or several are shown. */
 export function findAppTarget(app: string, id: string): HTMLElement | null {
   if (!APP_NAME_RE.test(app) || !APP_TARGET_ID_RE.test(id)) return null

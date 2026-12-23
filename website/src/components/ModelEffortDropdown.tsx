@@ -13,17 +13,10 @@ import { routeModelPickerKeys } from './modelPickerKeyRouting'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { i18nT } from '../i18n/t'
+import { MORE_BELOW_MASK } from './moreBelowMask'
 
-/** Bottom fade for a model list whose last visible row would otherwise be cut
- *  mid-line by whatever sits under it -- the list ends at the effort block's
- *  top border, and a half row against that border read as overlap. The
- *  gradient ends at a third of full opacity, not at nothing: a row that faded
- *  out completely read as no row at all, and a reader took the model below it
- *  for filtered out. Apply only while `useScrollEdgesY` reports content below
- *  the fold: a fade on a list that is fully visible dims a real last row for
- *  nothing. Shared with ChatPane's picker, which renders the same list. */
-export const MORE_BELOW_MASK =
-  '[mask-image:linear-gradient(to_bottom,black_calc(100%-20px),rgba(0,0,0,0.35))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-20px),rgba(0,0,0,0.35))]'
+// Its existing importers read it from here.
+export { MORE_BELOW_MASK }
 
 interface Props {
   anchorRect: DOMRect
