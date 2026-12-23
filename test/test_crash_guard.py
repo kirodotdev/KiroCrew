@@ -702,25 +702,6 @@ class TestCrashRecordIsMasked:
             token, "<masked>"
         )
 
-    def test_stderr_capture_answers_as_the_real_stream(self):
-        """The default hook decides colour and encoding from the stream it writes to."""
-
-        class _Tty:
-            encoding = "utf-8"
-
-            def isatty(self) -> bool:
-                return True
-
-            def fileno(self) -> int:
-                return 2
-
-        capture = crash_guard._StderrCapture(_Tty())
-
-        assert capture.write("abc") == 3
-        capture.flush()
-        assert capture.parts == ["abc"]
-        assert (capture.isatty(), capture.fileno(), capture.encoding) == (True, 2, "utf-8")
-
     def test_keyboard_interrupt_still_prints_and_records(self, crash_log, capsys):
         try:
             raise KeyboardInterrupt
@@ -761,8 +742,7 @@ class TestCrashRecordIsMasked:
 
         crash_guard._excepthook(ValueError, ValueError("gateway startup failed"), None)
 
-        # The default hook ran once, into the capture, and never on the real stream.
-        assert [type(stream) for stream in calls] == [crash_guard._StderrCapture]
+        assert calls == []  # the default hook would write the unmasked text
         assert sys.stderr is refusing
         assert "ValueError: gateway startup failed" in crash_log.read_text(encoding="utf-8")
 
@@ -1000,22 +980,27 @@ class TestCrashRecordIsMasked:
         assert lines[7:] == ["-" * 72, type_line, "=" * 72, ""]
         assert capsys.readouterr().err == f"{type_line}\n"
 
-    def test_capture_that_fails_prints_one_type_line_and_never_the_default_hook(
+    def test_render_that_fails_prints_type_and_frames_and_never_the_default_hook(
         self, crash_log, monkeypatch, capsys
     ):
+        """The traceback cannot be rendered: the reduced text, not the default hook's."""
         token = synth(32, seed=27)
         calls: list[tuple] = []
 
-        def broken(stream):
-            raise RuntimeError("capture broke")
+        def broken(*exc_info):
+            raise RuntimeError("render broke")
 
         monkeypatch.setattr(sys, "__excepthook__", lambda *exc: calls.append(exc))
-        monkeypatch.setattr(crash_guard, "_StderrCapture", broken)
+        monkeypatch.setattr(crash_guard.traceback, "format_exception", broken)
         try:
             raise RuntimeError(f"request failed: Bearer {token}")
         except RuntimeError:
-            crash_guard._excepthook(*sys.exc_info())
+            exc_info = sys.exc_info()
+            crash_guard._excepthook(*exc_info)
 
         assert calls == []
-        assert capsys.readouterr().err == "RuntimeError: (details withheld: masking failed)\n"
+        frame = f'  File "{__file__}", line {exc_info[2].tb_lineno}, in '
+        err = capsys.readouterr().err
+        assert err.startswith(f"RuntimeError: (details withheld: masking failed)\n{frame}")
+        assert token not in err
         assert token not in crash_log.read_text(encoding="utf-8")

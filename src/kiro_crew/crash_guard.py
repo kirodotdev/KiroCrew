@@ -197,54 +197,22 @@ def _atexit_handler() -> None:
         _write_crash("ATEXIT: process exiting with active exception", exc_info)
 
 
-class _StderrCapture:
-    """Stands in for ``sys.stderr`` while the default hook prints, and keeps the text.
-
-    Everything but ``write`` and ``flush`` answers as the real stream does
-    (``isatty``, ``fileno``, ``encoding``), so the default hook renders the
-    traceback exactly as it would have.
-    """
-
-    def __init__(self, stream) -> None:
-        self._stream = stream
-        self.parts: list[str] = []
-
-    def write(self, text: str) -> int:
-        self.parts.append(text)
-        return len(text)
-
-    def flush(self) -> None:
-        pass
-
-    def __getattr__(self, name: str):
-        return getattr(self._stream, name)
-
-
 def _print_masked_traceback(exc_type, exc_value, exc_tb) -> None:
-    """Print the default hook's traceback to stderr, masked by :func:`_mask`.
+    """Print the traceback to stderr as the default hook renders it, masked.
 
     A detached gateway's stderr is gateway.log, so the default hook would put
-    the exception's message there as it is. The default hook still renders the
-    text, into a capture; only the masked text reaches the stream, or
-    :func:`_reduced_record` when masking failed. The default hook never writes
-    to the stream itself, and a stream that refuses the text gets it once more
-    with non-ASCII characters escaped, and nothing else.
+    the exception's message there as it is. It is not called: the same text is
+    rendered here and only the masked text reaches the stream, or
+    :func:`_reduced_record` when masking failed. ``sys.stderr`` stays in place,
+    so no other thread's write is held or lost. A stream that refuses the text
+    gets it once more with non-ASCII characters escaped, and nothing else.
     """
     stream = sys.stderr
     if stream is None:
         return  # the default hook prints nothing either
-    try:
-        capture = _StderrCapture(stream)
-        sys.stderr = capture
-        try:
-            sys.__excepthook__(exc_type, exc_value, exc_tb)
-        finally:
-            sys.stderr = stream
-        text = _mask("".join(capture.parts))
-        if text is None:
-            text = _reduced_record(exc_type, exc_value, exc_tb)
-    except Exception:
-        text = f"{getattr(exc_type, '__name__', 'exception')}: {_WITHHELD}\n"
+    # shortcut: no colour on a Python 3.13+ terminal, where the default hook
+    # colours its traceback; pass ``colorize`` when a public check for it exists.
+    text = _masked_traceback(exc_type, exc_value, exc_tb)
     try:
         try:
             stream.write(text)
