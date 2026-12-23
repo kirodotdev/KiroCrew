@@ -29,6 +29,7 @@ from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk import chat_runtime_sharing
 from kiro_crew.config import live, sections
 from kiro_crew.config.sections_shared_crew import SharedCrewConfig
+from kiro_crew.mcp_gateway import host_budget
 from kiro_crew.providers import chat_share_fabric
 from kiro_crew.shared_crew import containment, preview
 
@@ -98,13 +99,16 @@ class _Config:
 
     def __init__(self) -> None:
         self.hard_limits = False
+        self.per_process = 10
 
     def section(self) -> SharedCrewConfig:
         return SharedCrewConfig(admission_enabled=True, hard_limits=self.hard_limits)
 
     def adopted(self):
         return SimpleNamespace(
-            agent=SimpleNamespace(acp_backend=ACP_BACKEND_KAS),
+            agent=SimpleNamespace(
+                acp_backend=ACP_BACKEND_KAS, chat_runtime_sharing_max_sessions=self.per_process
+            ),
             dashboard=SimpleNamespace(feature_previews={}, shared_crew=self.section()),
         )
 
@@ -180,6 +184,25 @@ def test_a_hard_limits_gateway_keeps_mains_limits_and_prices(config, monkeypatch
     assert turn_class.own_scope(OWNER_CHAT, ACP_BACKEND_KAS) is hard
     monkeypatch.setattr(chat_runtime_sharing_fabric, "KAS_PER_SESSION_FIELDS", {"work_dir"})
     assert worker_mcp_selection.engine_shares_now() is not hard
+
+
+@pytest.mark.parametrize(("per_process", "shares"), [(1, False), (2, True), (0, True)])
+def test_a_cap_of_one_session_per_process_keeps_mains_limits(
+    config, monkeypatch, per_process, shares
+):
+    """Each chat then has an engine of its own, as with sharing switched off."""
+    config.per_process = per_process
+    monkeypatch.setattr(chat_runtime_sharing_fabric, "last_kas_ready", lambda pin="": True)
+    monkeypatch.setattr(chat_runtime_sharing, "chat_runtime_sharing_enabled", lambda cfg: True)
+    monkeypatch.setattr(
+        main_sharing, "chat_runtime_sharing_harness_enabled", lambda cfg, backend: True
+    )
+    assert limits_off.shares_processes() is shares
+    assert limits_off.lifted(limits_off.HOST_MEMORY) is shares
+    procs = host_budget.resolve_limits(
+        max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=4096, max_backends=4
+    ).max_procs
+    assert (procs == 0) is shares
 
 
 def test_a_stored_hard_limits_means_nothing_with_shared_crew_off(monkeypatch):
