@@ -18,11 +18,17 @@ from kiro_crew.acp.client import AcpProcessDied
 
 
 def _run(
-    tmp_path: Path, agents: list[str], deaths: int, *, dies_after_prompt: bool = False
+    tmp_path: Path,
+    agents: list[str],
+    deaths: int,
+    *,
+    dies_after_prompt: bool = False,
+    quiet_only: bool = False,
 ) -> tuple[Any, _Arm, list[Any]]:
     """One run whose first *deaths* context builds each end with a dead engine.
 
-    With *dies_after_prompt* the engine takes the first prompt and then dies.
+    With *dies_after_prompt* the engine takes the first prompt and then dies; with
+    *quiet_only* each is an engine that runs and only sent nothing for ten minutes.
     """
     arm = _Arm(tmp_path, agents, [], _RESULT, 1, None, None)
     left = [deaths]
@@ -31,7 +37,9 @@ def _run(
     async def build(*_args: Any, **_kwargs: Any) -> tuple[str, None]:
         if left[0]:
             left[0] -= 1
-            arm.live[arm.claimed[-1]].is_alive.return_value = False
+            engine = arm.live[arm.claimed[-1]]
+            engine.is_alive.return_value = False
+            engine.is_process_alive.return_value = quiet_only
         return "full prompt", None
 
     answer = arm._stream
@@ -39,8 +47,8 @@ def _run(
     async def stream(client: Any, *args: Any, **kwargs: Any) -> Any:
         prompted.append(client)
         if dies_after_prompt:
-            client.is_alive.return_value = False
-        if client.is_alive.return_value is False:
+            client.is_process_alive.return_value = False
+        if client.is_process_alive.return_value is False:
             raise AcpProcessDied("runtime is dead")
         return await answer(client, *args, **kwargs)
 
@@ -60,6 +68,14 @@ def test_the_turn_runs_once_more_on_a_new_engine(tmp_path: Path, agents: list[st
     assert (job.last_status, job.consecutive_failures) == ("ok", 0)
     assert len(arm.claimed) == turns + 1
     assert len(prompted) == turns  # the dead engine was sent nothing
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_an_engine_that_was_only_quiet_keeps_the_turn(tmp_path: Path) -> None:
+    job, arm, prompted = _run(tmp_path, _SINGLE, deaths=1, quiet_only=True)
+
+    assert job.last_status == "ok"
+    assert len(arm.claimed) == len(prompted) == 1
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
