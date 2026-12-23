@@ -17,8 +17,15 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import kas_env_shim, kas_mcp_lazy, platform_compat, platform_compat_native
+from kiro_crew import (
+    kas_env_shim,
+    kas_mcp_lazy,
+    kas_mcp_lazy_windows_job,
+    platform_compat,
+    platform_compat_native,
+)
 from kiro_crew.acp import kas_mcp_lazy_launch as launch
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
@@ -26,7 +33,7 @@ _WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="Windows job objects"
 
 # -- the copy of the package's job struct --------------------------------------
 def test_the_job_limits_are_the_shims_and_the_struct_is_the_packages() -> None:
-    ours = kas_mcp_lazy._job_limits()
+    ours = kas_mcp_lazy_windows_job._job_limits()
     theirs = platform_compat_native._JobObjectExtendedLimitInformation
     assert ctypes.sizeof(ours) == ctypes.sizeof(theirs)
     for name, *_ in theirs._fields_:
@@ -35,7 +42,33 @@ def test_the_job_limits_are_the_shims_and_the_struct_is_the_packages() -> None:
     basic = platform_compat_native._JobObjectBasicLimitInformation
     assert type(ours.BasicLimitInformation)._fields_ == basic._fields_
     assert ours.BasicLimitInformation.LimitFlags == kas_env_shim._CHILD_JOB_LIMITS
-    assert kas_mcp_lazy._JOB_EXTENDED_LIMITS == kas_env_shim._JOB_EXTENDED_LIMITS
+    assert kas_mcp_lazy_windows_job._JOB_EXTENDED_LIMITS == kas_env_shim._JOB_EXTENDED_LIMITS
+
+
+def test_the_launcher_loads_the_job_from_the_file_beside_it(monkeypatch) -> None:
+    loaded: list[str] = []
+    real = kas_mcp_lazy.importlib.util.spec_from_file_location
+
+    def spec(name: str, path: str) -> Any:
+        found = real(name, path)
+        assert found is not None and found.loader is not None
+        run = found.loader.exec_module
+
+        def exec_module(module: Any) -> None:
+            run(module)
+            module._WindowsJob.make = classmethod(lambda _cls: loaded.append(path) or "job")
+
+        monkeypatch.setattr(found.loader, "exec_module", exec_module, raising=False)
+        return found
+
+    monkeypatch.setattr(kas_mcp_lazy.importlib.util, "spec_from_file_location", spec)
+    assert kas_mcp_lazy._new_job() == "job"
+    assert [Path(p) for p in loaded] == [Path(kas_mcp_lazy_windows_job.__file__)]
+
+
+def test_a_missing_job_file_leaves_the_server_without_a_job(monkeypatch) -> None:
+    monkeypatch.setattr(kas_mcp_lazy, "_JOB_FILE", "not_there.py")
+    assert kas_mcp_lazy._new_job() is None
 
 
 # -- the order of the calls ----------------------------------------------------
@@ -64,14 +97,16 @@ def windows(monkeypatch: pytest.MonkeyPatch):
             calls.append("start")
             starts.append({"argv": argv, **kwargs})
             return SimpleNamespace(
-                pid=1,
+                pid=UNALLOCATABLE_PID,
                 _handle=5,
                 stdin=None,
                 wait=lambda _t=None: 0,
                 kill=lambda: calls.append("kill"),
             )
 
-        patched.setattr(kas_mcp_lazy, "_windows_apis", lambda: (kernel, kernel))
+        job = kas_mcp_lazy_windows_job
+        patched.setattr(job, "_windows_apis", lambda: (kernel, kernel))
+        patched.setattr(kas_mcp_lazy, "_new_job", job._WindowsJob.make)
         patched.setattr(kas_mcp_lazy, "windows_child_resolution", lambda c, _e: (c, "given"))
         patched.setattr(
             kas_mcp_lazy,
@@ -98,7 +133,7 @@ def test_rf_row_27_the_server_is_put_in_its_job_before_it_runs(windows) -> None:
     assert starts[0]["creationflags"] == 0x200 | 0x4
     assert calls == [
         ("CreateJobObjectW",),
-        ("SetInformationJobObject", 77, 9, ctypes.sizeof(kas_mcp_lazy._job_limits())),
+        ("SetInformationJobObject", 77, 9, ctypes.sizeof(kas_mcp_lazy_windows_job._job_limits())),
         "start",
         ("AssignProcessToJobObject", 77, 5),
         ("NtResumeProcess", 5),
@@ -113,7 +148,7 @@ def test_rf_row_27_the_server_is_put_in_its_job_before_it_runs(windows) -> None:
 def test_rf_row_27_a_stop_that_waits_ends_the_job_not_one_pid(windows) -> None:
     calls, _starts = windows()
     backend = kas_mcp_lazy._Backend(["srv.exe"], taskkill="tk")
-    backend.proc.pid = 4321
+    backend.proc.pid = UNALLOCATABLE_PID
     waits = iter([True, False])
 
     def wait(_timeout: float | None = None) -> int:
@@ -133,9 +168,9 @@ def test_with_no_job_the_server_still_starts_and_taskkill_ends_it(windows, answe
     backend = kas_mcp_lazy._Backend(["srv.exe"], taskkill="tk")
     assert backend.job is None
     assert starts[0]["creationflags"] == 0x200, "never left suspended"
-    backend.proc.pid = 4321
+    backend.proc.pid = UNALLOCATABLE_PID
     backend._signal_group(kill=True)
-    assert calls[-1] == ["tk", "/T", "/F", "/PID", "4321"]
+    assert calls[-1] == ["tk", "/T", "/F", "/PID", str(UNALLOCATABLE_PID)]
 
 
 def test_a_server_the_job_refuses_runs_outside_it(windows) -> None:
@@ -155,6 +190,65 @@ def test_a_server_that_cannot_be_resumed_is_ended_and_gives_back_its_turn(
     assert "kill" in calls and calls[-1] == ("CloseHandle", 77)
     with pytest.raises(OSError):
         os.fstat(turn)
+
+
+# -- the signatures the real calls go through ----------------------------------
+class _ForeignCall:
+    """One DLL export, converting as ctypes does: an undeclared type is a C ``int``."""
+
+    argtypes: list[Any] | None = None
+    restype: Any = ctypes.c_int
+
+    def __init__(self, name: str, answer: int, calls: list[Any]) -> None:
+        self.name, self.answer, self.calls = name, answer, calls
+
+    def __call__(self, *args: Any) -> int:
+        kinds = self.argtypes or [ctypes.c_int] * len(args)
+        assert len(kinds) == len(args), self.name
+        plain = [k(a).value for k, a in zip(kinds, args) if isinstance(a, int)]
+        self.calls.append((self.name, *plain))
+        return self.restype(self.answer).value
+
+
+def _foreign_dlls(monkeypatch: pytest.MonkeyPatch, **answers: int) -> list[Any]:
+    calls: list[Any] = []
+
+    class _Dll:
+        def __init__(self, library: str, **_kwargs: Any) -> None:
+            self.library = library
+
+        def __getattr__(self, name: str) -> Any:
+            found = _ForeignCall(f"{self.library}.{name}", answers.get(name, 1), calls)
+            setattr(self, name, found)
+            return found
+
+    monkeypatch.setattr(ctypes, "WinDLL", _Dll, raising=False)
+    return calls
+
+
+def test_a_handle_wider_than_an_int_reaches_every_call_whole(monkeypatch) -> None:
+    job_handle, process = (1 << 40) + 8, (1 << 41) + 4
+    calls = _foreign_dlls(monkeypatch, CreateJobObjectW=job_handle, NtResumeProcess=0)
+    job = kas_mcp_lazy_windows_job._WindowsJob.make()
+    assert job is not None and job.hold(process)
+    job.end()
+    size = ctypes.sizeof(kas_mcp_lazy_windows_job._job_limits())
+    assert calls == [
+        ("kernel32.CreateJobObjectW",),
+        ("kernel32.SetInformationJobObject", job_handle, 9, size),
+        ("kernel32.AssignProcessToJobObject", job_handle, process),
+        ("ntdll.NtResumeProcess", process),
+        ("kernel32.TerminateJobObject", job_handle, 1),
+        ("kernel32.CloseHandle", job_handle),
+    ]
+
+
+def test_a_host_whose_libraries_do_not_load_makes_no_job(monkeypatch) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("not found")
+
+    monkeypatch.setattr(ctypes, "WinDLL", refuse, raising=False)
+    assert kas_mcp_lazy_windows_job._WindowsJob.make() is None
 
 
 # -- start turns without fcntl -------------------------------------------------

@@ -16,6 +16,7 @@ always had.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from collections.abc import Hashable
@@ -96,8 +97,12 @@ async def _apply_background_model(handle: Any, agent: str, config: Any) -> None:
 
     pin = ""
     try:
-        pin = config.acp_effective_model(
-            agent, None, namespace=capabilities_for(ACP_BACKEND_KAS).model_id_namespace
+        # Off the loop: an "auto" pin reads the installed agent spec from disk.
+        pin = await asyncio.to_thread(
+            config.acp_effective_model,
+            agent,
+            None,
+            namespace=capabilities_for(ACP_BACKEND_KAS).model_id_namespace,
         )
         await apply_configured_model(handle, pin, backend=ACP_BACKEND_KAS)
     except Exception:

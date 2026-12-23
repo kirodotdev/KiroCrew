@@ -8,8 +8,8 @@ next burst whose compatibility key matches joins them at once instead of startin
 every engine again. It is killed after
 :data:`SPARE_IDLE_SECS` with nobody on it, so cold idle still reaches no agent
 process, at gateway shutdown (:func:`kill_spares`), and as soon as the host's free memory
-is at or below main's danger line (:func:`_look_at_memory`), below which no engine becomes a
-spare either: a spare is memory nobody uses. A process closed to joins,
+is at or below main's danger line (:func:`_look_at_memory`, which looks as the first spare is
+kept and then every :data:`PRESSURE_CHECK_SECS`): a spare is memory nobody uses. A process closed to joins,
 dead, not placed by sharing, or not KAS is never kept, nor on Windows one whose key
 names its folder (:func:`_holds_folder`).
 """
@@ -76,8 +76,8 @@ def keep(table: RuntimeOwnership, entry: _Entry) -> bool:
         or not _is_kas(entry.runtime)  # harness-ok: KAS keeps a spare; every other host none
         or _holds_folder(entry)
         or not table._alive(entry)
+        or table._drained_for_age(entry)  # past its age no chat is placed on it
         or len(_spares(table)) >= _spare_limit()
-        or _memory_short()
     ):
         return False
     try:
@@ -90,32 +90,38 @@ def keep(table: RuntimeOwnership, entry: _Entry) -> bool:
         getattr(entry.runtime, "pid", None),
         int(SPARE_IDLE_SECS),
     )
-    if table.spare_watch is None:
-        table.spare_watch = loop.call_later(PRESSURE_CHECK_SECS, _look_at_memory, table)
+    watch = table.spare_watch
+    if watch is None or watch.done() or watch.get_loop() is not loop:
+        table.spare_watch = loop.create_task(_look_at_memory(table))
     return True
 
 
 def _memory_short() -> bool:
     """Whether the host is at or below main's danger line now, by the budget's own reading
-    (``resource_status.resolve_memory_lines``; never on macOS, which takes none). A few
-    ``/proc`` files, read on the loop as the budget reads them."""
+    (``resource_status.resolve_memory_lines``; never on macOS, which takes none). Blocking:
+    it walks the mount table and the cgroup levels, so never on the loop."""
     from kiro_crew.agent_budget import AGENT_BUDGET
 
-    return AGENT_BUDGET.capacity.below_line(fresh=True)
+    return AGENT_BUDGET.capacity.below_line()
 
 
-def _look_at_memory(table: RuntimeOwnership) -> None:
-    """End every spare when the host is short of memory; else look again while one is kept."""
-    table.spare_watch = None
-    spares = _spares(table)
-    if not spares:
-        return
-    if not _memory_short():
-        loop = asyncio.get_running_loop()
-        table.spare_watch = loop.call_later(PRESSURE_CHECK_SECS, _look_at_memory, table)
-        return
-    for entry in spares:
-        _end(table, entry, "host memory short")
+async def _look_at_memory(table: RuntimeOwnership) -> None:
+    """While a spare is kept, read the host on a thread now and every
+    :data:`PRESSURE_CHECK_SECS`; once it is short of memory, end every spare."""
+    from kiro_crew.executors import system_metrics_executor
+
+    loop = asyncio.get_running_loop()
+    while _spares(table):
+        try:
+            short = await loop.run_in_executor(system_metrics_executor(), _memory_short)
+        except Exception:  # noqa: BLE001 - a failed look ends nothing; the next one reads again
+            logger.debug("warm spare: a look at the host's memory failed", exc_info=True)
+            short = False
+        if short:
+            for entry in _spares(table):
+                _end(table, entry, "host memory short")
+            return
+        await asyncio.sleep(PRESSURE_CHECK_SECS)
 
 
 def spares_on_pid(table: RuntimeOwnership, pid: object) -> int:
@@ -163,9 +169,14 @@ async def _kill(runtime: Any, reason: str) -> None:
 
 
 async def kill_spares(table: RuntimeOwnership) -> None:
-    """Kill the spare now, and keep none after (gateway shutdown)."""
+    """Kill the spare now, and keep none after (gateway shutdown).
+
+    All at once, so a shutdown's own bound is spent on one kill's time. Returns once the
+    kill of a spare whose timer already fired has ended too.
+    """
     _state["closing"] = True
-    for entry in list(_spares(table)):
-        runtime = _take(table, entry)
-        if runtime is not None:
-            await _kill(runtime, "graceful shutdown")
+    if table.spare_watch is not None:
+        table.spare_watch.cancel()
+    runtimes = [_take(table, entry) for entry in list(_spares(table))]
+    kills = [_kill(runtime, "graceful shutdown") for runtime in runtimes if runtime is not None]
+    await asyncio.gather(*kills, *table._spare_kills, return_exceptions=True)

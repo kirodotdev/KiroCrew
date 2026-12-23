@@ -436,14 +436,6 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         ]
         owner._bg_runtime = None
         owner._draining_bg_runtimes = []
-    if runtime_fabric_on():
-        from kiro_crew import runtime_spare  # noqa: PLC0415 -- on only
-        from kiro_crew.runtime_ownership import table  # noqa: PLC0415
-
-        try:
-            await runtime_spare.kill_spares(table())  # type: ignore[arg-type]  # on: the fabric's table
-        except Exception:
-            logger.debug("close_all: warm spare kill failed", exc_info=True)
     for bg_runtime in bg_doomed:
         try:
             await bg_runtime.kill(expected=True, reason="graceful shutdown")
@@ -559,6 +551,13 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         await record_sessions_ended(sessions, end_reason=END_REASON_SHUTDOWN)
 
     if runtime_fabric_on():  # after the records above, which a caller's deadline must not cut
+        from kiro_crew import runtime_spare  # noqa: PLC0415 -- on only
+        from kiro_crew.runtime_ownership import table  # noqa: PLC0415
+
+        try:
+            await runtime_spare.kill_spares(table())  # type: ignore[arg-type]  # on: the fabric's table
+        except Exception:
+            logger.debug("close_all: warm spare kill failed", exc_info=True)
         from kiro_crew.sandbox_slice_fabric import give_back_at_stop  # noqa: PLC0415
 
         await give_back_at_stop()

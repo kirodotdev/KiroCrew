@@ -349,11 +349,10 @@ start, never cached on the worker; a save that changes it reloads the Bot's
 workers so each reads it again soon (an idle one at once, a busy one at its turn
 end). On, each worker the Bot's own thread opens may conduct: it gets the
 thread's session-control mount, the conductor's ledger grants and rules, and its
-own `session_create` opens the Bot's worker. While it
-is on, the Bot's `agents.<name>.max_workers` always applies: 0 (no limit) reads
-as `BOT_MAX_WORKERS_CONDUCTING` (4, `config/sections_session.py`), read at each
-create, revive and fork; a limit the owner set is used as is, and with the
-switch off 0 still sets no limit. Owned by
+own `session_create` opens the Bot's worker. The switch sets no limit of its
+own: the Bot's `agents.<name>.max_workers` applies as it does with the switch
+off, so 0 sets no limit and a limit the owner set is used as is
+([decision](../../decisions/2026-12-22-conducting-bot-no-fixed-worker-cap.md)). Owned by
 [crew-mode](crew-mode.md#conductor-and-worker) ("A Bot's worker conducts only
 when its owner says so") and
 [rfc-bot-workers-conduct](../../request-for-change/rfc-bot-workers-conduct.md).
@@ -4235,7 +4234,11 @@ gateway daemon, a stub, an engine) inherits the gateway's answer instead of read
 the config. A command no gateway started and that was not given the variable (a
 `kirocrew` command from a person's terminal) reads the stored switch once at start,
 from the raw `config.json` and `config.local.json`, silently, and sets the variable
-only when it reads on (`cli.main`); any failure leaves it unset, which reads off. A
+only when it reads on (`cli.main`, and
+`edition_locks.adopt_stored_runtime_fabric` for an MCP server an outside client starts,
+which `mcp_entry` serves without `cli.main`; one a gateway launched, which its port,
+session key or session token in the environment shows, reads that gateway's off
+instead); any failure leaves it unset, which reads off. A
 config load that runs before any freeze passes its raw document to
 `runtime_fabric_on(document)` (the stub base, the sharing-cap clamp, the in-memory
 adoption of `mcp_gateway.enabled`), so one process gives one answer. Between a

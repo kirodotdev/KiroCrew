@@ -114,6 +114,22 @@ async def test_a_failing_retry_ends_no_other_turns_claim():
     assert _claims() == 0
 
 
+@pytest.mark.asyncio
+async def test_a_failed_claim_leaves_a_lifetime_holders_give_back_to_its_release():
+    """An idle holder gave its claim back and owes one release. A report's claim on the
+    key that fails meanwhile ends its own count, so nothing stays held."""
+    AGENT_BUDGET.take_now(BUDGET_KEY)
+    AGENT_BUDGET.give_back(BUDGET_KEY)
+    with pytest.raises(RuntimeError):
+        async with claims_fabric._budget_claim(KEY, StartPriority.FOREGROUND):
+            raise RuntimeError("the permit never came free")
+    assert _claims() == 0
+    AGENT_BUDGET.take_now(BUDGET_KEY)  # the holder's next task, given back again
+    AGENT_BUDGET.give_back(BUDGET_KEY)
+    AGENT_BUDGET.release(BUDGET_KEY)  # its one release, at the end of its life
+    assert _claims() == 0 and BUDGET_KEY not in AGENT_BUDGET._given_back
+
+
 # -- a reset through the real retire_turn_permit: a count belongs to the task that took it
 
 

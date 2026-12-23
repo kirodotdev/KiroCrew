@@ -397,10 +397,27 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         if runtime_fabric_on():
             from kiro_crew.dashboard_tools_fabric import CREATE_TIMEOUT_SECS  # noqa: PLC0415
 
-            # A create past the window waits for it rather than failing.
-            created = _post_once(
-                ctx, "/api/session-control/create", payload, timeout=CREATE_TIMEOUT_SECS
-            )
+            # A create past the window waits for it rather than failing. That one wait
+            # fills the MCP call, so a lost reply is reported at once, not posted again.
+            try:
+                created = _post_once(
+                    ctx,
+                    "/api/session-control/create",
+                    payload,
+                    timeout=CREATE_TIMEOUT_SECS,
+                    attempts=1,
+                )
+            except DashboardError as gone:
+                if not gone.body.get("transport_error"):
+                    raise
+                lost = lost_reply_error(
+                    "create",
+                    "session may still have been opened",
+                    "look for it with session_status",
+                    gone,
+                    tries=1,
+                )
+                return _Created(None, "", made_note, redact(lost + made_note), gone)
         else:
             created = _post_once(ctx, "/api/session-control/create", payload)
     except DashboardError as refused:
@@ -653,6 +670,9 @@ def _run_session_stop(args: dict[str, Any], ctx: ToolContext) -> str:
         # "nothing to stop" would read as an idle target. Worded as
         # ``session_run_queued`` words the same decline.
         return f"\u2139\ufe0f `{target}` is compacting its context, so nothing was stopped."
+    # ``worker_recovery.RETRY_DROPPED``, which this process does not import.
+    if runtime_fabric_on() and info == "held retry dropped":
+        return f"\U0001f6d1 `{target}` was between turns: its held automatic retry was dropped."
     if info:
         # Two different facts share this reply and must not read alike. A
         # target that was never running has nothing to stop; one whose

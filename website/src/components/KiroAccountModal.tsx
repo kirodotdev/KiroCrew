@@ -23,7 +23,7 @@ import { useTeammatePrincipal, useViewerIsNotOwner } from '../hooks/sharedCrew/u
 import AccountUserIdCopy from './AccountUserIdCopy'
 import Clickable from './Clickable'
 import ErrorNotice from './ErrorNotice'
-import { UsageWindowBars } from './KiroUsageWindows'
+import { fmtAmount, UsageWindowBars } from './KiroUsageWindows'
 import Modal from './Modal'
 import { Btn } from './ui'
 
@@ -249,7 +249,7 @@ function formatCredits(value: number): string {
   return fmtNumber(value, { maximumFractionDigits: 2 })
 }
 
-function BonusCredits({ grants }: { grants: KiroBonusCreditGrant[] }) {
+function BonusCredits({ grants, currency }: { grants: KiroBonusCreditGrant[]; currency?: string }) {
   if (grants.length === 0) return null
 
   return (
@@ -261,21 +261,27 @@ function BonusCredits({ grants }: { grants: KiroBonusCreditGrant[] }) {
       <div className="divide-y divide-border px-3">
         {grants.map((grant, index) => {
           const remaining = Math.max(grant.total - grant.used, 0)
+          // Money when the service sends it; never converted from credits here.
+          const money = currency && grant.usedAmount !== undefined && grant.limitAmount !== undefined
+            ? { used: fmtAmount(grant.usedAmount, currency), total: fmtAmount(grant.limitAmount, currency) }
+            : undefined
           return (
             <div key={`${grant.name}-${index}`} className="py-2.5">
               <div className="flex items-baseline justify-between gap-4">
                 <span className="min-w-0 truncate text-[12px] font-medium text-text" title={grant.name}>
                   {grant.name}
                 </span>
-                <span className="shrink-0 text-[12px] font-semibold text-text">
-                  {i18nT('components.kiroAccountModal.remaining_credit_balance', {
-                    count: formatCredits(remaining),
-                  })}
-                </span>
+                {!money && (
+                  <span className="shrink-0 text-[12px] font-semibold text-text">
+                    {i18nT('components.kiroAccountModal.remaining_credit_balance', {
+                      count: formatCredits(remaining),
+                    })}
+                  </span>
+                )}
               </div>
               <div className="mt-1 flex items-center justify-between gap-4 text-[11px] text-muted">
                 <span>
-                  {i18nT('components.kiroAccountModal.used_credits', {
+                  {i18nT('components.kiroAccountModal.used_credits', money ?? {
                     used: formatCredits(grant.used),
                     total: formatCredits(grant.total),
                   })}
@@ -867,7 +873,8 @@ export function CreditUsage({
   return (
     <div className="flex flex-col gap-3">
       {usage.plan && <DetailRow label={i18nT('app.plan')} value={usage.plan} />}
-      {usage.windows && <UsageWindowBars windows={usage.windows} pack={usage.pack} />}
+      {usage.windows && <UsageWindowBars windows={usage.windows} />}
+      {usage.windows && !creditsShown && <BonusCredits grants={usage.bonusCredits} currency={usage.currency} />}
       {usage.noLimit && (<>
         <div data-testid="kiro-credits-shared-pool">
           <div className="mb-2 flex items-baseline gap-2">
@@ -879,7 +886,7 @@ export function CreditUsage({
             {usage.resets && <span>{i18nT('app.resets')} {formatResetDate(usage.resets)}</span>}
           </div>
         </div>
-        {usage.bonusCredits.length > 0 && <BonusCredits grants={usage.bonusCredits} />}
+        {usage.bonusCredits.length > 0 && <BonusCredits grants={usage.bonusCredits} currency={usage.currency} />}
       </>)}
       {creditsShown && (<>
         <div>
@@ -930,16 +937,21 @@ export function CreditUsage({
             />
           )}
         </div>
-        {usage.bonusCredits && <BonusCredits grants={usage.bonusCredits} />}
+        {usage.bonusCredits && <BonusCredits grants={usage.bonusCredits} currency={usage.currency} />}
       </>)}
       {addOn && (
         <div className="rounded-lg border border-border px-3" data-testid="kiro-credits-add-on">
           <DetailRow
             label={i18nT('components.kiroAccountModal.additional_credits')}
-            value={i18nT('components.kiroAccountModal.additional_credits_value', {
-              left: fmtNumber(addOn.left),
-              total: fmtNumber(addOn.total),
-            })}
+            value={addOn.usedAmount !== undefined && addOn.limitAmount !== undefined && usage.currency
+              ? i18nT('components.kiroAccountModal.used_credits', {
+                  used: fmtAmount(addOn.usedAmount, usage.currency),
+                  total: fmtAmount(addOn.limitAmount, usage.currency),
+                })
+              : i18nT('components.kiroAccountModal.additional_credits_value', {
+                  left: fmtNumber(addOn.left),
+                  total: fmtNumber(addOn.total),
+                })}
           />
         </div>
       )}

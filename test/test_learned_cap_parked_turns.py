@@ -137,6 +137,23 @@ async def test_a_returning_turn_counts_again_at_once_even_over_the_cap():
 
 
 @pytest.mark.asyncio
+async def test_a_status_read_counts_a_due_park_and_parks_nothing():
+    """A status read runs on worker threads too, and only the loop may park a turn: a read
+    that raced the call's end would mark a turn parked that is running again."""
+    clock = _Clock()
+    budget = _budget(clock)
+    await _hold(budget, 3)
+    budget.note_in_tool("w-0", True)
+    clock.now += PARK_SECS
+    state = budget.learned_cap_state()
+    assert (state["agent_in_flight"], state["parked"]) == (2, 1)
+    assert "w-0" in budget._in_tool and not budget._held["w-0"].parked
+    assert (budget.agent_in_flight, budget.parked) == (2, 1)  # the loop's read parks it
+    state = budget.learned_cap_state()
+    assert (state["agent_in_flight"], state["parked"]) == (2, 1)
+
+
+@pytest.mark.asyncio
 async def test_a_dispatch_restarts_the_wait():
     clock = _Clock()
     budget = _budget(clock)
@@ -383,3 +400,44 @@ def test_the_park_window_is_the_learned_caps_clean_window():
     from kiro_crew.adaptive.policy import DEFAULT_INCREASE_CLEAN_SECS
 
     assert PARK_SECS == DEFAULT_INCREASE_CLEAN_SECS
+
+
+@pytest.mark.parametrize("priority", [PRIORITY_PERSON, PRIORITY_CONDUCTOR])
+def test_a_turn_that_joins_a_pre_warms_slot_is_not_agent_work(priority) -> None:
+    """A chat's pre-warm holds its slot when the person's message comes: the turn is theirs,
+    so the cap does not count it and the place it leaves goes to waiting agent work."""
+
+    async def run() -> None:
+        clock = _Clock()
+        budget = _budget(clock)
+        await finished(budget.acquire("chat", priority=PRIORITY_BACKGROUND), "the pre-warm")
+        assert budget.agent_in_flight == 1
+        await finished(budget.acquire("chat", priority=PRIORITY_BACKGROUND), "a second claim")
+        assert budget.agent_in_flight == 1
+        await finished(budget.acquire("chat", priority=priority), "the turn")
+        _check(budget)
+        assert budget.agent_in_flight == 0
+        for _ in range(3):
+            budget.release("chat")
+        _check(budget)
+        assert budget.in_use == 0
+
+    asyncio.run(run())
+
+
+def test_the_place_a_persons_turn_leaves_goes_to_waiting_agent_work() -> None:
+    async def run() -> None:
+        clock = _Clock()
+        budget = _budget(clock)
+        cap = await _capped_at(budget, clock, 8)
+        waiting = asyncio.ensure_future(budget.acquire("late", priority=PRIORITY_BACKGROUND))
+        await async_wait_until(lambda: bool(budget._waiters))
+        # Down to the last count that still holds the line.
+        for i in range(8 - max(1, cap - 1)):
+            budget.release(f"w-{7 - i}")
+        assert not waiting.done() and budget._waiters
+        await finished(budget.acquire("w-0", priority=PRIORITY_PERSON), "the person's turn")
+        await finished(waiting, "the agent work that waited")
+        _check(budget)
+
+    asyncio.run(run())

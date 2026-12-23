@@ -89,7 +89,7 @@ def test_a_stop_on_an_idle_chat_stats_the_binding_off_the_loop(
 ) -> None:
     threads = _recording_binding(monkeypatch, tmp_path, kind)
     told: list[tuple[str, str]] = []
-    tasks: list[asyncio.Task[Any]] = []
+    tasks: list[asyncio.Task[Any]] = []  # held until each ends
     monkeypatch.setattr(wr, "_track", lambda _state, task: tasks.append(task))
     monkeypatch.setattr(wr, "_session_key", lambda slot: slot.session_key)
 
@@ -100,9 +100,9 @@ def test_a_stop_on_an_idle_chat_stats_the_binding_off_the_loop(
     slot = SimpleNamespace(key="s", session_key="chat-1-1", _turns_started=1, messages=[])
 
     async def main() -> Any:
-        answer = wr.recovery(SimpleNamespace()).stop_waits(slot, False)
-        await asyncio.gather(*tasks)
-        return answer
+        answer = wr.recovery(SimpleNamespace(_slots={"s": slot})).stop_waits(slot, False)
+        assert answer is not None
+        return await answer
 
     assert asyncio.run(main()) is None
     assert told == ([("s", "stopped")] if kind == "bound" else [])

@@ -3,14 +3,17 @@
 After the branch merges main, the main the tree holds (``main_in_tree``) is newer than
 ``MAIN_BASE``, and ``pin`` refuses until the two agree. ``repin`` does the whole step:
 
-1. sets ``MAIN_BASE`` in ``test/runtime_fabric_guard_data.py`` to that main;
+1. takes that main as ``MAIN_BASE``, and writes it to
+   ``test/runtime_fabric_guard_data.py`` only once step 5 ran and needs no person, so
+   until then every ``repin`` starts from the old one with the same test files due;
 2. re-pins every Guard 4 row against it (``pin``), adds an ``ungated`` row for each main
    function the tree now edits without a switch read and drops the ``ungated`` rows of
    those it no longer edits. ``pin`` puts ``TODO_REASON`` back on a shaped or ungated
    row whose main function changed, so ``G4-no-reason`` asks a person to read it again;
 3. prints only what a person reads: a new or dropped row, a kind or ``delta`` (our
-   ordered ``-``/``+`` lines against main's function) that changed, and a reason set
-   back to ``TODO``. A row whose digest moved only with main's edit merged is counted;
+   ordered ``-``/``+`` lines against main's function) that changed, a reason set
+   back to ``TODO``, and one that still reads ``TODO`` from an earlier run. A row whose
+   digest moved only with main's edit merged is counted;
 4. lists the twin rows whose main function main changed (``rf_switch_guards_twins``):
    a person carries main's change into each twin, then runs ``pin-twins``;
 5. runs Guard 3 on the test files both this branch and main changed since the old
@@ -67,8 +70,11 @@ def row_changes(old: dict, new: dict, todo: str) -> tuple[list[str], int, int]:
             lines.append(f"delta  {name} ({now.kind}): {was.delta or '-'} -> {now.delta or '-'}")
         if now.reason == todo and was.reason != todo:
             lines.append(f"reason {name} ({now.kind}): main's function changed; was: {was.reason}")
+        todo_left = now.reason.startswith("TODO")
+        if todo_left and len(lines) == said:
+            lines.append(f"todo   {name} ({now.kind}): its reason is not written yet")
         if len(lines) > said:
-            needs += now.reason.startswith("TODO")
+            needs += todo_left
         elif was.digest != now.digest:
             quiet += 1
     return lines, needs, quiet
@@ -159,10 +165,9 @@ def repin(
         print(f"repin: the main this tree holds is not named here: {why} ({gm.SPEC})")
         return 2
     old = data.MAIN_BASE
-    if held != gm._commit(root, old):
-        bump_main_base(data_path, held)
+    moved = held != gm._commit(root, old)
+    if moved:
         data.MAIN_BASE = held[:12]
-        print(f"MAIN_BASE {old} -> {held[:12]} ({why})")
     before = g.read_rows(rows_path)
     after, log = _guard4(g, gu, data, root, held, before)
     g.write_rows(after, rows_path)
@@ -177,11 +182,18 @@ def repin(
             "guard3 to run: python3 scripts/rf_switch_guards.py main-tests --paths "
             + " ".join(files)
         )
-        needs += 1
+        due = 1
     elif files:
-        more, n = _guard3(g, data, files, held, guard3_workers)
+        more, due = _guard3(g, data, files, held, guard3_workers)
         lines += more
-        needs += n
+    else:
+        due = 0
+    needs += due
+    if moved and due:  # the diff since the old value is what names the tests still due
+        print(f"MAIN_BASE stays {old} until repin runs Guard 3 with nothing for a person")
+    elif moved:
+        bump_main_base(data_path, held)
+        print(f"MAIN_BASE {old} -> {held[:12]} ({why})")
     for line in lines:
         print(line)
     print(

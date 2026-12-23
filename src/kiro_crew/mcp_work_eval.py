@@ -17,11 +17,16 @@ close, so its size follows what needs the conductor, not the board.
 
 from __future__ import annotations
 
+import contextvars
+import functools
 import json
+import random
+import subprocess
 import time
 from typing import Any, Callable
 
-from kiro_crew import work_verify
+from kiro_crew import mcp_work_once, work_verify
+from kiro_crew.ledger_writes_fabric import report_identity
 from kiro_crew.mcp_shared_calls import DeferredTool
 
 #: Wall time one step spends evaluating before it yields (at least one item each).
@@ -33,6 +38,15 @@ STEP_SLICE_SECS = 5.0
 #: settle of 1000 done items that ran past it answered "fetch failed" four times
 #: while the server went on settling.
 CALL_BUDGET_SECS = 120.0
+
+#: How long a check runs before its result is settled in a step of its own
+#: (:meth:`LedgerEval.step`). A file check is far under it; a ``gh`` one is not.
+CANCEL_CHECK_SECS = 0.5
+
+#: When, from the call's start, the checks of its last item are ended. With the writes that
+#: follow (:data:`ROUTE_TIMEOUT_SECS`) the call still answers inside that ~300 s wait, so
+#: no verdict is written for a caller that has stopped listening.
+CHECKS_END_SECS = 240.0
 
 #: How many of the items a call did not reach it names; ``left`` counts them all.
 NOT_EVALUATED_NAMED = 50
@@ -67,6 +81,7 @@ class LedgerEval(DeferredTool):
         render: Callable[[dict[str, Any]], str] | None = None,
         reported_since_fail: Callable[[str], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        shuffle: Callable[[list[Any]], None] = random.shuffle,
     ) -> None:
         self._board = board
         self._clock = clock
@@ -81,13 +96,18 @@ class LedgerEval(DeferredTool):
         # refusal waiting will not change, or an error such as a check that timed out)
         # go last: first every call, their checks would hold the budget each time and
         # starve the items behind them. A recorded pass the close did not follow stays
-        # in ledger order, as does an item with no verdict yet.
-        entries = sorted(
-            entries,
-            key=lambda e: isinstance(e, dict)
-            and self._rows.get(str(e.get("id", "")), {}).get("verdict")
-            in ("pending", "fail", "refused", "error"),
-        )
+        # in ledger order, as does an item with no verdict yet. The judged ones go in a
+        # new order each call: one that stays pending leaves its row as it was, so in
+        # ledger order a repeated call would spend its budget on the same few each time
+        # and never reach a later one that has turned green.
+        fresh: list[Any] = []
+        judged: list[Any] = []
+        for e in entries:
+            row = self._rows.get(str(e.get("id", "")), {}) if isinstance(e, dict) else {}
+            again = row.get("verdict") in ("pending", "fail", "refused", "error")
+            (judged if again else fresh).append(e)
+        shuffle(judged)
+        entries = [*fresh, *judged]
         # Each entry beside its screened form: the evaluator judges the screened one, and
         # settle names the bar as stored, which the screen may have rewritten.
         self._queue: list[tuple[Any, dict[str, str] | None, Any]] = [
@@ -101,8 +121,11 @@ class LedgerEval(DeferredTool):
         self._record = record
         self._render = render
         self._reported_since_fail = reported_since_fail
+        #: A check's result to settle at the start of the next step.
+        self._measured: tuple[dict[str, Any], Any] | None = None
         self._outcomes: dict[str, int] = {}
         self._write_failures: list[dict[str, str]] = []
+        self._writes_unknown: list[dict[str, str]] = []
         self._workers_open: list[dict[str, str]] = []
 
     def due_at(self) -> float:
@@ -110,12 +133,28 @@ class LedgerEval(DeferredTool):
 
     def step(self) -> str | None:
         slice_end = self._clock() + STEP_SLICE_SECS
+        if self._measured is not None:
+            measured, self._measured = self._measured, None
+            self._settle_one(*measured)
+            if self._clock() - self._started >= CALL_BUDGET_SECS:
+                return self._answer()
         while self._queue:
             item, refused, stored = self._queue.pop(0)
             # A held item costs a read too, so it meets the same slice and budget.
             if not (self._settle and refused is None and self._held(item)):
-                result = refused if refused is not None else self._evaluate_one(item)
+                began = self._clock()
+                result = refused if refused is not None else self._measure(item)
+                if result is None:
+                    # Cut short by the time earlier items took: no verdict on it, and it is
+                    # the first of its kind the next call takes.
+                    self._queue.insert(0, (item, refused, stored))
+                    return self._answer()
                 self._results.append(result)
+                if self._settle and self._clock() - began >= CANCEL_CHECK_SECS:
+                    # A cancel that came during the check is acted on between steps, so
+                    # what it found is written in the next one, or never.
+                    self._measured = (result, stored)
+                    return None
                 if self._settle:
                     self._settle_one(result, stored)
             if self._clock() >= slice_end:
@@ -125,6 +164,24 @@ class LedgerEval(DeferredTool):
         if self._queue and self._clock() - self._started < CALL_BUDGET_SECS:
             return None
         return self._answer()
+
+    def _measure(self, item: Any) -> dict[str, Any] | None:
+        """*item*'s answer, or ``None`` when :data:`CHECKS_END_SECS` ended its check and it
+        did not have the call to itself. One that had is an ``error``: another call would
+        end the same way, and the recorded verdict puts it behind the items not judged."""
+        alone = not self._results
+        limit = _CheckLimit(self._started + CHECKS_END_SECS - self._clock())
+        token = _CHECK_LIMIT.set(limit)
+        try:
+            result = self._evaluate_one(item)
+        finally:
+            _CHECK_LIMIT.reset(token)
+        if not limit.cut:
+            return result
+        if not alone:
+            return None
+        why = f"its check did not end in the {CHECKS_END_SECS:.0f}s one call has"
+        return {"id": str(item.get("id", "")), "verdict": "error", "evidence": why}
 
     # -- settle ---------------------------------------------------------------
 
@@ -150,7 +207,9 @@ class LedgerEval(DeferredTool):
         assert self._record is not None
         resp = self._record(body)
         if resp.get("error"):
-            self._write_failures.append(
+            # A lost reply says nothing about the write: the item may be closed by now.
+            lost = bool(resp.get("transport_error"))
+            (self._writes_unknown if lost else self._write_failures).append(
                 {
                     "id": item_id,
                     "action": str(body.get("action")),
@@ -175,10 +234,14 @@ class LedgerEval(DeferredTool):
         item_id = str(result.get("id") or "")
         verdict = str(result.get("verdict") or "error")
         row = self._rows.get(item_id, {})
-        # Both writes name the bar that was evaluated, as stored: the ledger refuses them
-        # once the item holds another, so a result never lands on a bar it did not measure.
+        # Both writes name the bar that was evaluated, as stored, and the ``done`` report
+        # it was evaluated for: the ledger refuses them once the item holds another of
+        # either, so a result never lands on a bar it did not measure or closes an item
+        # whose worker has since said it is not done.
         bar = item.get("accept") if isinstance(item, dict) else None
-        fence = {"acceptance": bar} if isinstance(bar, dict) else {}
+        fence: dict[str, Any] = {"acceptance": bar} if isinstance(bar, dict) else {}
+        if row.get("last_report_at"):
+            fence[JUDGED_REPORT_FIELD] = report_identity(row)
         body: dict[str, Any] = {"action": "verdict", "item_id": item_id, "verdict": verdict}
         body.update(fence)
         if verdict == "fail":
@@ -190,6 +253,8 @@ class LedgerEval(DeferredTool):
             return
         if not self._write(item_id, body):
             return
+        if verdict == "fail":
+            row["fails"] = body["fails"]  # the reply names the count now on the ledger
         if verdict == "pass":
             close: dict[str, Any] = {
                 "action": "close",
@@ -248,6 +313,12 @@ class LedgerEval(DeferredTool):
             document["skipped"] = [{"id": s.get("id"), "why": s.get("why")} for s in self._skipped]
         if self._write_failures:
             document["write_failed"] = self._write_failures
+        if self._writes_unknown:
+            document["write_unknown"] = self._writes_unknown
+            document["write_unknown_why"] = (
+                "the gateway's reply was lost, so the write may have landed (the item may be "
+                "closed): read each with work_ledger_read item_id=<id> before you write it"
+            )
         if self._workers_open:
             document["worker_open"] = self._workers_open
             document["worker_open_why"] = "closed accepted, chat left open; session_close it"
@@ -256,7 +327,7 @@ class LedgerEval(DeferredTool):
             document["not_evaluated"] = left[:NOT_EVALUATED_NAMED]
             document["not_evaluated_why"] = (
                 f"the call reached its time budget with {len(left)} left; call accept_eval "
-                "settle=true again"
+                "settle=true again, or with item_id=<id> for one of these now"
             )
         assert self._render is not None
         return self._render(document)
@@ -270,12 +341,23 @@ def fit_settle(document: dict[str, Any], render: Callable[[Any], str], budget: i
     if len(text) <= budget:
         return text
     document["truncated"] = True
-    for key in ("skipped", "not_settled", "worker_open", "write_failed"):
+    lists = ("skipped", "not_settled", "worker_open", "write_failed", "write_unknown")
+    return _trim_until_fits(document, lists, render, budget)
+
+
+def _trim_until_fits(
+    document: dict[str, Any], keys: tuple[str, ...], render: Callable[[Any], str], budget: int
+) -> str:
+    """*document* with rows cut from each list of *keys* in turn until it fits, and from
+    ``omitted``, the ids of the answers cut, last: what is left out is then counted."""
+    text = ""
+    for key in (*keys, "omitted"):
         if document.get(key):
-            text = trim_list(document, key, render, budget, name_ids=key == "not_settled")
+            answers = key in ("results", "not_settled")
+            text = trim_list(document, key, render, budget, name_ids=answers)
             if len(text) <= budget:
                 break
-    return text
+    return text or render(document)
 
 
 def trim_list(
@@ -313,6 +395,48 @@ def trim_list(
     return _keep(kept)
 
 
+class _CheckLimit:
+    """The time one item's checks have together, and whether it ended one of them."""
+
+    def __init__(self, secs: float) -> None:
+        self.ends = time.monotonic() + secs
+        self.cut = False
+
+
+_CHECK_LIMIT: contextvars.ContextVar[_CheckLimit | None] = contextvars.ContextVar(
+    "accept_eval_check_limit", default=None
+)
+
+
+def _bounded_runner(run: Callable[..., Any]) -> Callable[..., Any]:
+    """The evaluator's subprocess runner, held to the :data:`_CHECK_LIMIT` in force."""
+
+    @functools.wraps(run)
+    def _run(args: Any, **kwargs: Any) -> Any:
+        limit = _CHECK_LIMIT.get()
+        left = limit.ends - time.monotonic() if limit is not None else kwargs["timeout"]
+        if limit is None or left >= kwargs["timeout"]:
+            return run(args, **kwargs)
+        if left > 0:
+            try:
+                return run(args, **{**kwargs, "timeout": left})
+            except subprocess.TimeoutExpired:
+                pass
+        limit.cut = True
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    _run._bounded = True  # type: ignore[attr-defined]
+    return _run
+
+
+def bounded(script: Any) -> Any:
+    """*script* with its one subprocess seam wrapped, once for the process. Outside a
+    :class:`LedgerEval` no limit is in force and it runs as shipped."""
+    if not getattr(script._run_bounded, "_bounded", False):
+        script._run_bounded = _bounded_runner(script._run_bounded)
+    return script
+
+
 def evaluate_with(script: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """One entry through *script*'s ``evaluate_document`` (the one-call evaluator)."""
 
@@ -331,11 +455,17 @@ def evaluate_with(script: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
 
 # ── mcp_work's runtime-fabric half: what its seams call with the switch on ──
 
-#: How long one write may take with the runtime fabric on (:func:`write_deadline`, and
-#: a settle's record post). The call runs on the step pool (``offload_calls``), whose
+#: How long one write may take with the runtime fabric on (:func:`write_deadline`; a
+#: settled pass's verdict and close share one). The call runs on the step pool (``offload_calls``), whose
 #: stuck-step bound (``DEFERRED_STEP_STUCK_SECS``, 60 s) answers a longer step retry
 #: while its write may still land. A read waits main's ``mcp_work._LEDGER_READ_TIMEOUT_S``.
 ROUTE_TIMEOUT_SECS = 55.0
+
+#: The record body's field naming the ``done`` report a settle write was evaluated for:
+#: that report's ``last_report_at``, as the ledger read gave it. Off the
+#: ``work_ledger_record`` schema (the route takes it off the body first), so no model
+#: sets it.
+JUDGED_REPORT_FIELD = "judged_report"
 
 #: ``work_ledger_read``'s filters the fabric adds to main's five.
 READ_FIELDS_ON: tuple[str, ...] = ("summary", "limit", "after")
@@ -365,14 +495,32 @@ def refuse_relative_path(item: Any, field: str, path: str) -> dict[str, str] | N
     return None
 
 
-def trim_skipped(
-    document: dict[str, Any], text: str, render: Callable[[Any], str], budget: int
-) -> str:
-    """``_fit_answers``' fourth step: past a lifted item cap, skip reasons outgrow the
-    budget too, so the last go, counted under ``skipped_omitted``."""
-    if len(text) <= budget or not document.get("skipped"):
-        return text
-    return trim_list(document, "skipped", render, budget)
+def refuse_pr_without_repo(item: Any, accept: dict[str, Any]) -> dict[str, str] | None:
+    """A ``pr_checks`` bar with no ``repo``, refused before any probe, or ``None``.
+
+    ``gh`` would take the repository from this process's folder, the shared one
+    :func:`refuse_relative_path` names: a green PR of that number in whatever checkout
+    is there would pass the item. ``pr_merged`` needs no such check: the evaluator
+    itself requires its ``repo``.
+    """
+    if accept.get("kind") != "pr_checks" or accept.get("repo"):
+        return None
+    return {
+        "id": str(item.get("id", "")),
+        "verdict": "refused",
+        "evidence": "a pull request with no repo is not checked: gh would look in the tool "
+        'server\'s own folder, not yours; record the bar again with "repo": "owner/name" '
+        "(work_ledger_record action=accept)",
+    }
+
+
+def fit_lists(document: dict[str, Any], render: Callable[[Any], str], budget: int) -> str:
+    """``_fit_answers``' last step: past a lifted item cap every list grows with the board,
+    the ones that name what was left out included. The ids whose stored bar was left out go
+    first, then skip reasons, then results (their ids under ``omitted``)."""
+    return _trim_until_fits(
+        document, ("elided_acceptance_for", "skipped", "results"), render, budget
+    )
 
 
 def read_for_eval(args: dict[str, Any], caller_key: str, from_ledger: bool) -> dict[str, Any]:
@@ -465,17 +613,31 @@ def ledger_eval(
                 reported = True
         return reported
 
+    deadline = 0.0
+
+    def _record(body: dict[str, Any]) -> dict[str, Any]:
+        # A close follows its own verdict, and the pair shares one deadline, as
+        # ``work_ledger_record``'s does.
+        nonlocal deadline
+        if body.get("action") != "close":
+            deadline = write_deadline()
+        return mcp_work_once.post_once(
+            lambda sent, wait: mcp_work._post(
+                mcp_work._RECORD_PATH, sent, session_key=caller_key, timeout=wait
+            ),
+            body,
+            deadline,
+        ).resp
+
     return LedgerEval(
         board,
         args.get("item_id"),
         screen=mcp_work._screen_file_item,
-        evaluate_one=evaluate_with(mcp_work._skill_script("accept_eval")),
+        evaluate_one=evaluate_with(bounded(mcp_work._skill_script("accept_eval"))),
         finish=_finish,
         settle=bool(args.get("settle")),
         close_workers=bool(args.get("close_workers")),
-        record=lambda body: mcp_work._post(
-            mcp_work._RECORD_PATH, body, session_key=caller_key, timeout=ROUTE_TIMEOUT_SECS
-        ),
+        record=_record,
         render=lambda document: fit_settle(document, mcp_work._render, limit),
         reported_since_fail=_reported_since_fail,
     )

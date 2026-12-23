@@ -122,7 +122,7 @@ def no_host_tmux_socket_dir() -> Iterator[None]:
     The live plan host and ``sandbox_exec_argv`` make ``/tmp/kirocrew-<uid>`` on every
     namespace and Seatbelt spawn, so a test or a collection probe that builds a launcher
     or a Seatbelt argv would make it on the real host. It starts and ends with the
-    process not yet warned about the directory.
+    process not yet warned about the directory and with no spare directory picked.
     """
     try:
         import kiro_crew.sandbox_tmux as sandbox_tmux
@@ -132,11 +132,13 @@ def no_host_tmux_socket_dir() -> Iterator[None]:
     real = sandbox_tmux._tmux_socket_dir
     sandbox_tmux._tmux_socket_dir = lambda uid, base="/tmp": ""
     sandbox_tmux._tmux_socket_dir_warned = False
+    sandbox_tmux._tmux_spare_dir = ""
     try:
         yield
     finally:
         sandbox_tmux._tmux_socket_dir = real
         sandbox_tmux._tmux_socket_dir_warned = False
+        sandbox_tmux._tmux_spare_dir = ""
 
 
 @per_test_guard
@@ -151,15 +153,16 @@ def _hide_host_session_bus_from_plans():
     test of any of them calls the function it imported directly.
     """
     import kiro_crew.gh_keyring_handoff as gh_keyring_handoff
-    import kiro_crew.sandbox_argv as sandbox_argv
+    import kiro_crew.sandbox as sandbox
 
-    real_endpoints = sandbox_argv._session_service_endpoints
+    real_endpoints = sandbox._session_service_endpoints
     real_keyring = gh_keyring_handoff._keyring_token
-    sandbox_argv._session_service_endpoints = lambda uid, environ: ((), ())
+    # Through the facade: the plan in ``sandbox_argv`` reads its own binding of the name.
+    sandbox._session_service_endpoints = lambda uid, environ: ((), ())
     gh_keyring_handoff._keyring_token = lambda host, environ: ""
     try:
         with no_host_tmux_socket_dir():
             yield
     finally:
-        sandbox_argv._session_service_endpoints = real_endpoints
+        sandbox._session_service_endpoints = real_endpoints
         gh_keyring_handoff._keyring_token = real_keyring

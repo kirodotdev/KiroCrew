@@ -3,6 +3,8 @@
 - On, a pong from another daemon re-grants with the manager's socket and that pid;
   a failed re-grant is logged and left for the next pong. Off, nothing is asked.
 - Off, a replay whose claims fail is logged, never raised (main's replay).
+- On, a session whose claim a call may read is granted again right behind that claim,
+  however many claims of other sessions are still to go; no claim is sent twice.
 - On, a failure of the first claims ends the claims-then-bindings lane (no
   binding is sent) while the re-grant lane still runs, and each lane's failure is
   logged, never raised.
@@ -101,11 +103,11 @@ def test_on_failed_first_claims_end_their_lane_and_the_re_grant_still_runs(
     async def bindings(path):
         bound.append(path)
 
-    async def fake_regrant(path, pid):
+    async def fake_regrant(path, pid, **_kwargs):
         regranted.append(path)
         raise RuntimeError("no grant")
 
-    monkeypatch.setattr(_claim, "_SENT_CLAIMS", {})
+    monkeypatch.setattr(_claim, "_SENT_CLAIMS", {"ta": {}})
     monkeypatch.setattr(_claim, "replay_claims", claims_fail)
     monkeypatch.setattr(_claim, "replay_agent_bindings", bindings)
     monkeypatch.setattr(http_session, "regrant_after_restart", fake_regrant)
@@ -177,7 +179,7 @@ def _claims_staged(monkeypatch, sent: dict, waiting: set[str]) -> list[tuple[str
     async def replay_bindings(path):
         events.append(("bindings", None))
 
-    async def fake_regrant(path, pid):
+    async def fake_regrant(path, pid, before):
         events.append(("regrant", None))
 
     monkeypatch.setattr(_claim, "_SENT_CLAIMS", sent)
@@ -190,7 +192,7 @@ def _claims_staged(monkeypatch, sent: dict, waiting: set[str]) -> list[tuple[str
     return events
 
 
-def test_on_the_claims_a_call_may_wait_on_go_first_and_whole_the_rest_after(
+def test_on_the_claims_a_call_may_wait_on_go_first_and_the_rest_after(
     runtime_fabric_on, monkeypatch
 ) -> None:
     # tw: a call may wait on it. tc: it may too, but it is confined, so it goes with
@@ -199,25 +201,98 @@ def test_on_the_claims_a_call_may_wait_on_go_first_and_whole_the_rest_after(
     events = _claims_staged(monkeypatch, sent, waiting={"tw", "tc"})
 
     claims = [e for e in events if e[0] == "claims"]
-    assert claims[0] == ("claims", frozenset({"tc", "tr"})), "the first lane is the non-waiting"
-    assert claims[1] == ("claims", frozenset({"tw"})), "the waiting claim is replayed whole, second"
-    assert len(claims) == 2, "a claim was replayed twice or an empty set was sent"
+    assert [tokens for _, tokens in claims] == [{"tc"}, {"tr"}, {"tw"}]
     replayed = [t for _, tokens in claims for t in tokens]
     assert sorted(replayed) == sorted(sent), "a claim was dropped or sent twice"
-    assert events.index(claims[1]) < events.index(
+    assert events.index(claims[-1]) < events.index(
         ("bindings", None)
     ), "bindings before waiting claims"
     assert ("regrant", None) in events
 
 
-def test_on_with_nothing_to_wait_on_all_claims_go_in_the_first_lane_only(
-    runtime_fabric_on, monkeypatch
-) -> None:
+def test_on_with_nothing_to_wait_on_each_claim_goes_once(runtime_fabric_on, monkeypatch) -> None:
     sent = {"ta": {}, "tb": {"confined": True}}
     events = _claims_staged(monkeypatch, sent, waiting=set())
 
-    assert [e for e in events if e[0] == "claims"] == [("claims", frozenset({"ta", "tb"}))]
+    assert [e for e in events if e[0] == "claims"] == [
+        ("claims", {"ta"}),
+        ("claims", {"tb"}),
+    ]
     assert ("bindings", None) in events
+
+
+def test_on_a_re_grant_waits_for_its_own_claim_and_no_other(runtime_fabric_on, monkeypatch) -> None:
+    events: list[str] = []
+    others = [f"t{n}" for n in range(50)]
+    may_wait = {"lean"}
+
+    async def replay_claims(path, tokens=None):
+        await asyncio.sleep(0)
+        events.extend(f"claim {token}" for token in tokens)
+
+    async def fake_regrant(path, pid, before):
+        for token in ("lean", "own"):
+            await before(token)
+            events.append(f"grant {token}")
+
+    async def bindings(path):
+        events.append("bindings")
+
+    monkeypatch.setattr(_claim, "_SENT_CLAIMS", {t: {} for t in [*others, "own", "lean"]})
+    monkeypatch.setattr(_claim, "replay_claims", replay_claims)
+    monkeypatch.setattr(_claim, "replay_agent_bindings", bindings)
+    monkeypatch.setattr(http_session, "claim_may_wait", lambda token: token in may_wait)
+    monkeypatch.setattr(http_session, "regrant_after_restart", fake_regrant)
+    monkeypatch.setattr(http_listener, "serving_daemon", lambda path: None)
+    asyncio.run(regrant.replay_bindings_when_ready(_manager()))
+    assert events[0] == "grant lean", "a session whose claim may wait waited for a claim"
+    assert events.index("claim own") < events.index("grant own") < events.index("claim t49")
+    assert len(events) == len(set(events)), "a claim was sent twice"
+    assert events[-1] == "bindings"
+
+
+def test_on_a_daemon_that_answers_no_claim_is_asked_one_and_gets_the_bindings(
+    runtime_fabric_on, monkeypatch
+) -> None:
+    events: list[str] = []
+
+    async def mute(path, tokens=None):
+        events.extend(tokens)
+
+    async def bindings(path):
+        events.append("bindings")
+
+    async def fake_regrant(path, pid, before):
+        pass
+
+    monkeypatch.setattr(_claim, "_CLAIM_TIMEOUT_SECS", 0.0)  # each claim took its whole bound
+    monkeypatch.setattr(_claim, "_SENT_CLAIMS", {"ta": {}, "tb": {}})
+    monkeypatch.setattr(_claim, "replay_claims", mute)
+    monkeypatch.setattr(_claim, "replay_agent_bindings", bindings)
+    monkeypatch.setattr(http_session, "regrant_after_restart", fake_regrant)
+    monkeypatch.setattr(http_listener, "serving_daemon", lambda path: None)
+    asyncio.run(regrant.replay_bindings_when_ready(_manager()))
+    assert events == ["ta", "bindings"]
+
+
+def test_on_a_claim_slow_but_answered_ends_no_lane(runtime_fabric_on, monkeypatch) -> None:
+    sent: list[str] = []
+
+    async def answered(path, tokens=None):
+        sent.extend(tokens)
+        return 1
+
+    async def nothing(path, *_a, **_k):
+        return 0
+
+    monkeypatch.setattr(_claim, "_CLAIM_TIMEOUT_SECS", 0.0)  # each claim took its whole bound
+    monkeypatch.setattr(_claim, "_SENT_CLAIMS", {"ta": {}, "tb": {}})
+    monkeypatch.setattr(_claim, "replay_claims", answered)
+    monkeypatch.setattr(_claim, "replay_agent_bindings", nothing)
+    monkeypatch.setattr(http_session, "regrant_after_restart", nothing)
+    monkeypatch.setattr(http_listener, "serving_daemon", lambda path: None)
+    asyncio.run(regrant.replay_bindings_when_ready(_manager()))
+    assert sent == ["ta", "tb"]
 
 
 def test_on_a_switch_that_flipped_off_since_the_caller_read_it_replays_nothing(

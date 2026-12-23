@@ -107,7 +107,7 @@ def _default_slice_memory_high_mb() -> int:
         mb = int(total_bytes * _SLICE_MEMORY_HIGH_FRACTION) // (1024 * 1024)
         from kiro_crew.edition_locks import runtime_fabric_on
 
-        if runtime_fabric_on():
+        if runtime_fabric_on() and not os.environ.get("KIROCREW_POD"):
             # Below the slice's memory.max where a small host lowers that line
             # (:func:`_with_host_room`), at the same 0.75 : 0.80 proportion to it.
             share = int(total_bytes * _CGROUP_TOTAL_MEMORY_FRACTION) // (1024 * 1024)
@@ -128,11 +128,12 @@ def _desired_slice_memory_high() -> str:
     agent scope together once their sum passes it: 50 chats on a 32 GB host reached
     23.1 GB, the kernel throttled every KAS engine, and their ``initialize`` timed
     out at 90 s. The hard ``MemoryMax`` stays, so the slice is still OOM-killed
-    before the host and the gateway outside it are.
+    before the host and the gateway outside it are. A pod writes the line it writes with
+    the fabric off: the slice is the host gateway's, and its own ceiling is on a child.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    if runtime_fabric_on():
+    if runtime_fabric_on() and not os.environ.get("KIROCREW_POD"):
         from kiro_crew import limits_off  # noqa: PLC0415 -- on only
 
         if limits_off.lifted(limits_off.HOST_MEMORY):
@@ -1020,7 +1021,7 @@ def _fill_unset_parent_limits(systemctl: str, total_mem_mb: int, total_tasks: in
     )
 
 
-def ensure_agents_slice_limits(*, tasks: bool = True) -> bool:
+def ensure_agents_slice_limits() -> bool:
     """Apply the aggregate cgroup ceiling to the agents slice. Idempotent.
 
     Runs ``systemctl --user set-property --runtime`` on the slice
@@ -1048,7 +1049,6 @@ def ensure_agents_slice_limits(*, tasks: bool = True) -> bool:
     Blocking (shells out): call off-loop (``asyncio.to_thread``).
 
     Returns True when the ceiling is in place (now or from an earlier call).
-    With *tasks* False (the pressure sampler's restore) ``TasksMax`` is not written.
     """
     global _SLICE_LIMITS_APPLIED, _SLICE_LIMITS_EPOCH
     if _SLICE_LIMITS_APPLIED:
@@ -1081,7 +1081,7 @@ def ensure_agents_slice_limits(*, tasks: bool = True) -> bool:
         unit,
         f"MemoryMax={total_mem_mb}M",
         "MemorySwapMax=0",
-        *([f"TasksMax={total_tasks}"] if tasks else []),
+        f"TasksMax={total_tasks}",
     ]
     parent = _agents_slice_cgroup_dir()
     target = None if parent is None else _slice_limits_dir(parent)
@@ -1114,15 +1114,14 @@ def ensure_agents_slice_limits(*, tasks: bool = True) -> bool:
     # A write below the ceiling the slice already had is the one that starves
     # running agents (EAGAIN on fork once the slice fills), so default log
     # levels must keep it.
-    lowered = (prev_mem or 0) > total_mem_mb * 1024 * 1024
-    lowered = lowered or (tasks and (prev_tasks or 0) > total_tasks)
+    lowered = (prev_tasks or 0) > total_tasks or (prev_mem or 0) > total_mem_mb * 1024 * 1024
     logger.log(
         logging.WARNING if lowered else logging.INFO,
-        "aggregate cgroup ceiling on %s: MemoryMax=%dM MemorySwapMax=0%s, "
+        "aggregate cgroup ceiling on %s: MemoryMax=%dM MemorySwapMax=0 TasksMax=%d, "
         "was pids.max=%s memory.max=%s (per-scope ceilings unchanged)",
         unit,
         total_mem_mb,
-        f" TasksMax={total_tasks}" if tasks else "",
+        total_tasks,
         prev_tasks or "max",
         prev_mem or "max",
     )

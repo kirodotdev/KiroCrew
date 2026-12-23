@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO = Path(__file__).resolve().parents[1]
@@ -681,12 +682,60 @@ def test_guard3s_private_tree_holds_the_working_tree_and_writes_nothing_back(
         assert (tree / "test" / "test_a.py").read_text() == "A = 2\n"
         assert (tree / "staged.txt").is_file() and (tree / "new.txt").is_file()
         assert not (tree / "ignored.log").exists()
+        # A second link would make the fenced readers refuse the checkout's own specs.
+        assert (repo / "test" / "test_a.py").stat().st_nlink == 1
         assert _git(tree, "status", "--porcelain") == _git(repo, "status", "--porcelain")
         (tree / "test" / "test_a__on_main.py").write_text("B = 1\n")
         assert not (repo / "test" / "test_a__on_main.py").exists()
     assert not tree.exists()
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     assert (repo / "test" / "test_a.py").read_text() == "A = 2\n"
+
+
+def test_guard3s_cleanup_keeps_another_worktrees_entry(tmp_path: Path) -> None:
+    """A worktree whose folder is out of reach now (an unmounted volume) keeps its git
+    entry when the private checkout is removed."""
+    repo = _small_checkout(tmp_path / "repo")
+    other = tmp_path / "volume" / "other"
+    _git(repo, "worktree", "add", "-q", "--detach", str(other), "HEAD")
+    rename_with_retry(other.parent, tmp_path / "unmounted")
+    with g._g3.private_tree(repo) as tree:
+        pass
+    rename_with_retry(tmp_path / "unmounted", other.parent)
+    assert _git(other, "status", "--porcelain") == ""
+    assert not tree.exists()
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 2
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["real_temp", "linked_temp"])
+def test_guard3s_checkout_is_removed_when_git_times_out(
+    tmp_path: Path, monkeypatch, linked: bool
+) -> None:
+    """``git worktree remove`` that hangs once leaves no files and no entry behind, also
+    where the temp dir is a link (``/tmp`` on macOS): git knows the entry by its real path."""
+    repo = _small_checkout(tmp_path / "repo")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    if linked:
+        temp = tmp_path / "link"
+        try:
+            temp.symlink_to(tmp_path / "temp", target_is_directory=True)
+        except OSError:
+            pytest.skip("this host cannot create a symlink")
+    monkeypatch.setattr(g._g3.tempfile, "tempdir", str(temp))
+    subprocess = g._g3.subprocess
+    real, hung = subprocess.run, []
+
+    def run(cmd, *args, **kwargs):
+        if "remove" in cmd and not hung:
+            hung.append(cmd)
+            raise subprocess.TimeoutExpired(cmd, 300)
+        return real(cmd, *args, **kwargs)
+
+    with g._g3.private_tree(repo) as tree:
+        monkeypatch.setattr(subprocess, "run", run)
+    assert hung and not tree.parent.exists()
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
 
 
 def test_guard3_runs_mains_copies_outside_the_checkout(tmp_path: Path, monkeypatch) -> None:

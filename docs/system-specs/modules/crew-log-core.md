@@ -226,7 +226,7 @@ its types render.
 | `session/released` | `{previous_parent?}` — the session was released from its parent, retracting the edge | yes |
 | `session/class` | `{memory, app?, channel?, workspace?}` — the session's class changed after its log was opened; written only when it differs from the last one recorded | yes |
 | `session/unrestored` | `{listed, restored, kept}` — the session's tab was listed as open at startup and did not come back | yes |
-| `session/spawned` | `{child {slot}}` — written on the CREATOR's log by `session_create` or `session_fork` BEFORE the child's birth record, so no transcript names a creator the tree cannot confirm and the edge is durable before the child's first turn opens its own log | yes |
+| `session/spawned` | `{child {slot}, withdrawn?}` — written on the CREATOR's log by `session_create` or `session_fork` BEFORE the child's birth record, so no transcript names a creator the tree cannot confirm and the edge is durable before the child's first turn opens its own log; with the runtime fabric on, a create or fork that fails after that writes a second one with `withdrawn: true` | yes |
 | `turn/started` | `{turn, actor, depth, message_seq?, attempt?}` | yes |
 | `turn/refused` | `{turn, actor, reason, depth}` | yes |
 | `turn/completed` | `{turn, depth, stop_reason, duration_ms, credits, model, provider, tokens{input,output,cache_read,cache_write}, context?{used, window}}`; `error?` and no `credits`/`tokens` on a turn that ended without its terminal event | yes |

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.runtime_ownership import table
@@ -36,12 +37,36 @@ def place_sem() -> PrioritySemaphore:
     return _SEM
 
 
+def _harness_of(slot: Any) -> str | None:
+    """The harness *slot*'s session starts on: its own pick, else its Bot's or the
+    gateway's as the watcher last read it, never a disk read on the loop; None when it
+    cannot be told, which rules no engine out."""
+    from kiro_crew.config import live
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.worker_mcp_selection import runs_on
+
+    if slot is None:
+        return None
+    try:
+        picked = (
+            cast(Any, chat_runner)._slot_backend_allocation_kwargs(slot).get("backend_override")
+        )
+        if picked is not None:
+            return picked
+        cfg = live.snapshot()
+        return runs_on(cfg, effective_session_key(slot)) if cfg is not None else None
+    except Exception:  # noqa: BLE001 - an unknown harness only skips the prediction's check
+        return None
+
+
 @contextlib.asynccontextmanager
 async def start_place(
-    priority: StartPriority, focus_resume: bool, slot: Any = None
+    priority: StartPriority, focus_resume: bool, slot: Any = None, sessions: Any = None
 ) -> AsyncIterator[bool]:
-    """Wait for the place of *slot*'s pre-warm; yields True when it joins a shared process,
-    and gives back the permit it took otherwise."""
+    """Wait for the place of *slot*'s pre-warm in its own folder and on its own
+    harness; yields True when it joins a shared process, and gives back the permit it took otherwise.
+    """
     from kiro_crew import cpu_lane
     from kiro_crew.dashboard.chat_utils import effective_session_key
 
@@ -53,7 +78,12 @@ async def start_place(
     # A focus waits ahead of queued BACKGROUND pre-warms (main skips those at the cap),
     # and gives its permit back at the class it took it at.
     place = StartPriority.FOREGROUND if focus_resume else priority
-    joins_shared = await _start_place(place)
+    folder = getattr(slot, "project", "") or getattr(sessions, "_pool_cwd", "") or ""
+    known = {
+        "work_dir": str(Path(str(folder))) if folder else None,
+        "acp_backend": _harness_of(slot),
+    }
+    joins_shared = await _start_place(place, **known)
     try:
         yield joins_shared
     finally:
@@ -61,8 +91,20 @@ async def start_place(
             place_sem().release(place)
 
 
-async def _start_place(priority: StartPriority) -> bool:
-    """Wait until this pre-warm may start; True when it joins a shared process.
+async def join(sessions: Any, allowance: int) -> bool:
+    """Admit a pre-warm that joins a shared process: it takes no place of *allowance*,
+    but the critical band's zero still ends every idle pre-warm. Always True."""
+    if allowance <= 0:
+        from kiro_crew.dashboard import chat_runner
+
+        # The runner binds the name at run time, over its own registry.
+        await cast(Any, chat_runner)._evict_prefetches_beyond(sessions, 0)
+    return True
+
+
+async def _start_place(priority: StartPriority, **known: str | None) -> bool:
+    """Wait until this pre-warm may start; True when it joins a shared process. *known* is
+    what :meth:`FabricRuntimeOwnership.join_place_free` takes.
 
     A start that joins a shared process already running or launching takes no
     permit: with a shared runtime there is no start limit. One that would found a
@@ -74,7 +116,7 @@ async def _start_place(priority: StartPriority) -> bool:
     """
     ownership = cast("FabricRuntimeOwnership", table())
     sem = place_sem()
-    if ownership.join_place_free():
+    if ownership.join_place_free(**known):
         return True
     acquire = asyncio.create_task(sem.acquire(priority))
     try:
@@ -84,7 +126,7 @@ async def _start_place(priority: StartPriority) -> bool:
                 await asyncio.wait({acquire, change}, return_when=asyncio.FIRST_COMPLETED)
             finally:
                 change.cancel()
-            if not acquire.done() and ownership.join_place_free():
+            if not acquire.done() and ownership.join_place_free(**known):
                 acquire.cancel()
                 try:
                     await acquire

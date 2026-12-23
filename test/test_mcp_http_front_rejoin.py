@@ -87,18 +87,18 @@ class _Daemon:
         held: list[asyncio.Task[None]] = []
         self.conns.append(conn)
         self.changed.set()
-        await reader.readline()
-        if self.gate is not None:
-            await self.gate.wait()
-        if self.refuse:
-            writer.write(b'{"type":"refused","reason":"no"}\n')
-            await writer.drain()
-            return
-        writer.write(b'{"type":"registered"}\n')
-        await reader.readline()
-        writer.write(b'{"type":"ready"}\n')
-        await writer.drain()
         try:
+            await reader.readline()
+            if self.gate is not None:
+                await self.gate.wait()
+            if self.refuse:
+                writer.write(b'{"type":"refused","reason":"no"}\n')
+                await writer.drain()
+                return
+            writer.write(b'{"type":"registered"}\n')
+            await reader.readline()
+            writer.write(b'{"type":"ready"}\n')
+            await writer.drain()
             while line := await reader.readline():
                 msg = json.loads(line)
                 conn["msgs"].append(msg)
@@ -402,7 +402,7 @@ async def test_get_rebuilds_and_streams_the_sessions_server_request(daemon):
                 assert stream.status == 200
                 assert (await _post(port, _headers()))[0] == 200
                 event = await finished(_data_line(stream), "the server request on GET")
-        assert event == {"jsonrpc": "2.0", "id": "s1", "method": "elicitation/create"}
+        assert event["method"] == "elicitation/create" and event["id"].endswith('-"s1"')
         assert len(_mine(daemon)) == 1
     finally:
         await http_front.stop()
@@ -770,7 +770,7 @@ async def test_a_per_chat_rebuild_never_takes_another_grants_entry_in_the_copy(m
         await mine.copy.broadcast({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
         assert mine.events.qsize() == 1
         ask = {"jsonrpc": "2.0", "id": "s1", "method": "elicitation/create"}
-        assert mine.copy._owner_for(ask, None) is mine
+        assert mine.copy._owner_for(ask) is mine
     finally:
         http_front._GRANTS.clear()
         for copy in list(http_per_chat._COPIES.values()):

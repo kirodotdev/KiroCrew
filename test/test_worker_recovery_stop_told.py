@@ -87,14 +87,18 @@ def _world(tmp_path, monkeypatch, *, dead: bool = True):
 
 
 def _first_item_read_before_the_stop(monkeypatch) -> None:
-    """The dead turn's item read (the only one that is not strict) answers what the item
-    said before the Stop: it was in flight when the Stop landed, and the tell wrote after."""
-    real, before = wr.open_item, [wr.open_item(WORKER)]
+    """The dead turn's item read answers what the item said before the Stop: it was in
+    flight when the Stop landed, and the tell wrote after."""
+    real, before, dead = wr.open_item, wr.open_item(WORKER), wr._Recovery.on_dead_turn
 
-    def read(key, strict=False):
-        return before.pop() if before and not strict else real(key, strict=strict)
+    async def died(self, *args):
+        monkeypatch.setattr(wr, "open_item", lambda key, strict=False: before)
+        try:
+            await dead(self, *args)
+        finally:
+            monkeypatch.setattr(wr, "open_item", real)
 
-    monkeypatch.setattr(wr, "open_item", read)
+    monkeypatch.setattr(wr._Recovery, "on_dead_turn", died)
 
 
 async def _settled(rec) -> None:
@@ -269,3 +273,57 @@ def test_a_stop_while_a_signed_out_death_after_a_give_up_is_read_starts_nothing(
     got = wl.read_work_item(CONDUCTOR, w.item)
     assert w.dispatched == dispatched
     assert (got.status, got.reason) == ("blocked", "needs_human")
+
+
+@pytest.mark.parametrize("landed", [True, False], ids=["saved", "not saved"])
+def test_a_stop_before_the_resume_is_scheduled_answers_once_it_is_saved(
+    tmp_path, monkeypatch, landed
+) -> None:
+    """The gateway may crash right after the answer: a Stop said to hold is on disk."""
+    from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+
+    w = _world(tmp_path, monkeypatch)
+    saves: list[str] = []
+
+    async def save(_state, slot) -> bool:
+        saves.append(slot.key)
+        return landed
+
+    monkeypatch.setattr(wr, "save_now", save)
+    w.worker.append("error", "gone", meta={"kind": "x"})
+
+    async def main() -> dict:
+        answer = await stop_slot_turn(w.state, w.worker)
+        assert saves == [w.worker.key], "answered before the save returned"
+        await _settled(wr.recovery(w.state))
+        return answer
+
+    answer = asyncio.run(main())
+    assert answer["ok"] is landed and answer.get("code") == (None if landed else "stop_not_saved")
+
+
+def test_a_stop_saved_before_a_crash_reaches_the_item_at_the_next_start(
+    tmp_path, monkeypatch
+) -> None:
+    """The mark is on disk and the item's report is not: the start files it, sends nothing."""
+    w = _world(tmp_path, monkeypatch)
+    w.worker.append("error", "gone", meta={"kind": "x"})
+    row = wr._dead_rows(w.worker)[0]
+    row["meta"]["recovery_stop_told"] = ["stopped", w.item, None]
+
+    async def saved(_state, _slot) -> bool:
+        return True
+
+    monkeypatch.setattr(wr, "save_now", saved)
+    asyncio.run(_resume_now(wr.recovery(w.state), w.worker.key, "restart"))
+    got = wl.read_work_item(CONDUCTOR, w.item)
+    assert (got.status, got.reason) == ("blocked", "needs_human")
+    assert w.dispatched == [] and len(w.filed) == 1 and w.rung == []
+
+
+def test_a_mark_of_another_item_tells_nothing(tmp_path, monkeypatch) -> None:
+    w = _world(tmp_path, monkeypatch)
+    w.worker.append("error", "gone", meta={"kind": "x"})
+    wr._dead_rows(w.worker)[0]["meta"]["recovery_stop_told"] = ["stopped", "it_00000bad", None]
+    asyncio.run(_resume_now(wr.recovery(w.state), w.worker.key, "restart"))
+    assert w.dispatched == [] and w.filed == [] and w.rung == []

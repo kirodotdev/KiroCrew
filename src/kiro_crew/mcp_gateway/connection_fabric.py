@@ -9,6 +9,7 @@ so the caller hands in the daemon's running facade.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from kiro_crew.mcp_gateway import hazards
@@ -76,6 +77,50 @@ def virtual_conn(
     conn.register = {k: v for k, v in register.items() if k != "stub_uuid"}
     facade._conn_index_add(conn)
     return conn
+
+
+#: Server requests one backend may have on record (:func:`note_ask`), the oldest first out.
+_ASKS_KEPT = 1024
+
+
+def note_ask(backend: Any, request_id: Any, stub_uuid: str) -> None:
+    """Keep which stub *backend*'s own request *request_id* was handed to."""
+    asks = getattr(backend, "_asked_stubs", None)
+    if asks is None:
+        asks = backend._asked_stubs = {}
+    asks.pop(key := json.dumps(request_id, sort_keys=True), None)
+    asks[key] = stub_uuid
+    while len(asks) > _ASKS_KEPT:
+        del asks[next(iter(asks))]
+
+
+def asked_stub(backend: Any, msg: dict[str, Any]) -> Any:
+    """The stub a server's cancel of its own request belongs to, else ``None``.
+
+    The server names its own id there, which no table of forwarded calls holds; the stub
+    itself knows whether that request is still open.
+    """
+    params = msg.get("params")
+    if msg.get("method") != "notifications/cancelled" or not isinstance(params, dict):
+        return None
+    asks = getattr(backend, "_asked_stubs", None) or {}
+    return asks.pop(json.dumps(params.get("requestId"), sort_keys=True), None)
+
+
+async def name_caller(backend: Any, stub_uuid: str, caller: Any) -> None:
+    """Tell *backend* which local chat *stub_uuid* speaks for, before it attaches.
+
+    The daemon otherwise learns it from the stub's first frame. A session opened ahead
+    (``http_front_probes._open_ahead``) attaches about 0.5 s before the engine sends one,
+    and in that time the stub counts as a chat that may be another person's
+    (``backend_caller_scope.union_allowed``). A server that asks for its roots then is
+    refused on the backend another chat already uses, and is kept per chat from there on.
+    A caller with no session, or one that is not local, is left to its first frame.
+    """
+    from kiro_crew.mcp_gateway import backend_caller_scope
+
+    if caller is not None and backend_caller_scope.local_session(caller.session_key):
+        await backend_caller_scope.note_caller(backend, stub_uuid, caller)
 
 
 def sender_of(conn: Any, msg: dict[str, Any]) -> Any:

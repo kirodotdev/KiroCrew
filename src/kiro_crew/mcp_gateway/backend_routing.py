@@ -838,6 +838,12 @@ async def _route_backend_message(
         if (progress_frame := _progress_frame(self._pending_requests, msg)) is not None:
             await self._deliver_to_stub(*progress_frame)
         elif (owner := self._notification_owner(msg)) is not None:
+            from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+            if runtime_fabric_on():
+                from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415
+
+                msg = per_chat_copy.names_the_copys_call(self, msg)
             await self._deliver_to_stub(owner, msg)
         elif (listen_frame := _listen_stream_frame(self._pending_requests, msg)) is not None:
             await self._deliver_to_stub(*listen_frame)
@@ -846,6 +852,14 @@ async def _route_backend_message(
             # e.g. tools/list_changed) — safe to fan out to all stubs.
             await self._broadcast(msg)
         else:
+            from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+            if runtime_fabric_on():
+                from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415
+
+                if (asker := connection_fabric.asked_stub(self, msg)) is not None:
+                    await self._deliver_to_stub(asker, msg)
+                    return
             # Unattributable request-scoped notification (progress/logging
             # without a unique routing token, or a token that collided
             # across tenants). Broadcasting it would disclose one tenant's
@@ -909,6 +923,12 @@ async def _route_backend_message(
         # (``daemon/connection.py``). (Well-behaved servers set
         # relatedRequestId -> Priority 1.)
         if target_stub is not None:
+            from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+            if runtime_fabric_on():
+                from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415
+
+                connection_fabric.note_ask(self, msg_id, target_stub)
             await self._deliver_to_stub(target_stub, msg)
         else:
             async with self._inbox_lock:

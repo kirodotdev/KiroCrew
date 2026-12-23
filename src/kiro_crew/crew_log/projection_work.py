@@ -827,7 +827,14 @@ def _work_add_event(item: dict[str, Any], event: dict[str, Any]) -> None:
         if at + 1 < len(events) and _work_is_progress(events[at + 1]):
             del events[at]
     if len(events) > WORK_EVENT_LIMIT:
-        del events[: len(events) - WORK_EVENT_LIMIT]
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.ledger_writes_fabric import newest_events  # noqa: PLC0415
+
+            events[:] = newest_events(events, WORK_EVENT_LIMIT)
+        else:
+            del events[: len(events) - WORK_EVENT_LIMIT]
 
 
 def _work_is_progress(event: Mapping[str, Any]) -> bool:

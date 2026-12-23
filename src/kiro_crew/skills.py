@@ -756,6 +756,19 @@ class SkillsLoader:
         """
         return _read_credit.resolve_tool_read_keys(self, tool_name, raw_params, command)
 
+    def resolve_tool_read_openings(
+        self,
+        tool_name: str = "",
+        raw_params: dict | None = None,
+        command: str | None = None,
+    ) -> dict[str, str]:
+        """``resolve_tool_read_keys``, each key mapped to its file's opening text.
+
+        Filesystem-bound: callers keep it off the event loop. Contract and rationale:
+        ``skill_runtime.read_credit.resolve_tool_read_openings``.
+        """
+        return _read_credit.resolve_tool_read_openings(self, tool_name, raw_params, command)
+
     def credit_skill_reads(self, keys: list[str]) -> None:
         """Record a delivery for each key in *keys*. Best-effort, never raises.
 

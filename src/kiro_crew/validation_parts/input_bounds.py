@@ -63,8 +63,7 @@ MAX_LONG_STRING = 50_000  # task specs, inline content
 # cap itself (``limits_off.SESSIONS_PER_CREATOR``), so a creator can then hold more
 # sessions than one broadcast reaches, as with the raised setting above. The
 # argument schema is built at import, before the switch is frozen, so it carries
-# the fabric's number; off, ``fabric_fields.narrowed`` bounds it at this one, as on
-# main. Every verb that handles the call refuses past :func:`max_broadcast_targets`,
+# this number; on, ``fabric_fields_on`` serves the fabric's. Every verb that handles the call refuses past :func:`max_broadcast_targets`,
 # the bound in force, before it delivers to anyone.
 MAX_BROADCAST_TARGETS = 50
 FABRIC_MAX_BROADCAST_TARGETS = 256

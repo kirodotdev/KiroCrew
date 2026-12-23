@@ -105,6 +105,13 @@ async def _open(http: aiohttp.ClientSession, d: _Daemon) -> dict[str, str]:
         return {**auth, "Mcp-Session-Id": resp.headers["Mcp-Session-Id"]}
 
 
+async def _data_line(stream: Any) -> dict[str, Any]:
+    while line := await stream.content.readline():
+        if line.startswith(b"data: "):
+            return json.loads(line[6:])
+    raise AssertionError("the stream ended")
+
+
 def _cancel(request_id: Any) -> dict[str, Any]:
     params = {"requestId": request_id, "reason": "the user stopped it"}
     return {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}
@@ -137,7 +144,7 @@ async def test_a_forwarded_cancel_settles_the_cancelled_calls_post(daemon):
 
 
 @pytest.mark.asyncio
-async def test_a_server_request_a_dead_get_could_not_write_is_refused_to_its_server(daemon):
+async def test_a_server_request_a_dead_get_could_not_write_reaches_the_next_get(daemon):
     async with aiohttp.ClientSession() as http:
         headers = await _open(http, daemon)
     server = http_front._STATE["runner"].server
@@ -151,8 +158,14 @@ async def test_a_server_request_a_dead_get_could_not_write_is_refused_to_its_ser
         lambda: server.connections and all(h.transport is None for h in server.connections)
     )
     daemon.elicit.set()  # its handler, outliving its client, takes the request
-    refused = await async_wait_until(lambda: [m for m in daemon.got if m.get("id") == "srv-1"])
-    assert len(refused) == 1 and refused[0]["error"]["code"] == -32603
+    (grant,) = http_front._GRANTS.values()
+    (session,) = grant.sessions.values()
+    await async_wait_until(lambda: len(session.asked) == 1 and session.events.qsize() == 1)
+    async with aiohttp.ClientSession() as back:
+        async with back.get(daemon.url, headers=headers) as resp:
+            line = await finished(_data_line(resp), "the question on the next stream")
+    assert line["method"] == "elicitation/create" and line["id"].endswith('-"srv-1"')
+    assert not [m for m in daemon.got if m.get("id") == "srv-1"]  # nothing refused
 
 
 # -- a per-chat session's cancel ----------------------------------------------
@@ -161,7 +174,7 @@ async def test_a_per_chat_cancel_settles_the_call_through_the_copys_own_id(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
-    virtual = http_front._VirtualSession(SimpleNamespace(sessions={}), "browser")  # type: ignore[arg-type]
+    virtual = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "browser")  # type: ignore[arg-type]
     sent: list[dict[str, Any]] = []
 
     async def _write(frame: dict[str, Any]) -> None:

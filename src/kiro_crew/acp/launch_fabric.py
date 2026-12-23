@@ -8,6 +8,7 @@ Fabric-only: imported only from the switch-on branches of ``acp.launch`` and
 
 from __future__ import annotations
 
+import functools
 from typing import Any, Callable, Mapping
 
 from kiro_crew import cpu_lane
@@ -85,7 +86,10 @@ async def session_scratch(host: Any, backend: str, env: Any) -> None:
         return
     key = getattr(host, "_founder_session_key", "") or getattr(host, "_session_key", "")
     window = host._shared_scratch or host._scratch_dir
-    folder = await host._to_thread_guarding_sandbox(open_folder, key or "", window, backend)
+    recorded = host._shared_scratch is not None
+    folder = await host._to_thread_guarding_sandbox(
+        functools.partial(open_folder, key or "", window, backend, recorded=recorded)
+    )
     if folder is not None:
         env[SCRATCH_ENV] = str(folder)
 

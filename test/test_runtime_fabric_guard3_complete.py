@@ -14,6 +14,7 @@ import os
 import signal
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -92,13 +93,14 @@ def planted(tmp_path: Path, monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(g, "REPO", repo)
     monkeypatch.setattr(g._g3, "REPO", repo)
     monkeypatch.setattr(g._gm, "main_in_tree", lambda root, base: (main, WHY))
-    state = SimpleNamespace(argv=[], junit=None, code=0, main=main, repo=repo)
+    state = SimpleNamespace(argv=[], envs=[], junit=None, code=0, main=main, repo=repo)
     real_run = subprocess.run
 
     def run(cmd, *args, **kwargs):
         if list(cmd[1:3]) != ["-m", "pytest"]:
             return real_run(cmd, *args, **kwargs)
         state.argv.append(list(cmd))
+        state.envs.append(dict(kwargs["env"]))
         tree = Path(kwargs["cwd"])  # the private checkout the copies run in
         assert tree != repo
         for name in (g.main_copy_name(rel) for rel in FILES):
@@ -234,6 +236,24 @@ def test_a_run_given_pytest_arguments_is_never_green(planted, capsys) -> None:
     (evidence,) = (planted.repo / "build" / "rf-guard3").iterdir()
     record = json.loads((evidence / "run.json").read_text(encoding="utf-8"))
     assert record["pytest_args"] == ["-k", "not test_b and not x"] and record["red"] is True
+
+
+def test_an_inherited_pytest_selection_does_not_narrow_the_run(
+    planted, capsys, monkeypatch
+) -> None:
+    """``PYTEST_ADDOPTS`` can deselect tests and junit holds no trace of it."""
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k test_a")
+    code, _out = planted.cli(_all_pass(), 0, capsys)
+    (env,) = planted.envs
+    assert "PYTEST_ADDOPTS" not in env and code == 0
+
+
+def test_two_runs_in_one_second_keep_their_own_evidence(tmp_path: Path) -> None:
+    at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    outs = [g._g3.artifact_dir(tmp_path, "a" * 40, at) for _ in range(3)]
+    base = "20260102T030405Z-" + "a" * 12
+    assert [o.name for o in outs] == [base, f"{base}-2", f"{base}-3"]
+    assert all(o.is_dir() for o in outs)
 
 
 def test_every_argument_after_the_first_double_dash_reaches_pytest(planted, capsys) -> None:

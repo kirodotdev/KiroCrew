@@ -16,14 +16,18 @@ from app_backend_helpers import _make_app_with_backend
 from kiro_crew import limits_off, platform_compat, sandbox
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.apps.manager import install_app
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
 @pytest.fixture
 def scoped_host(monkeypatch):
     """A KAS gateway whose chats share, on a host where every scope can be made."""
+    monkeypatch.setattr(limits_off, "HOST_MEMORY_LIFTS", True)  # as on Linux, on any host
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: backend == ACP_BACKEND_KAS)
     monkeypatch.setattr(sandbox, "_probe_cgroup_scope", lambda: (True, "ok"))
+    # The real one reads this uid's slice, and Windows has no uid.
+    monkeypatch.setattr(sandbox, "_cpu_controller_delegated", lambda: False)
     monkeypatch.setattr(sandbox, "_reconcile_slice_memory_high_off_thread", lambda: None)
     monkeypatch.setattr(sandbox, "_read_resource_limits", lambda: None)
     monkeypatch.setattr(
@@ -47,7 +51,7 @@ def test_rf_row_36_an_app_backend_scope_keeps_mains_memory_high(
     def popen(argv, *_a, **_k):
         spawned.append(list(argv))
         return SimpleNamespace(
-            pid=4242, returncode=None, stdout=None, stderr=None, poll=lambda: None
+            pid=UNALLOCATABLE_PID, returncode=None, stdout=None, stderr=None, poll=lambda: None
         )
 
     monkeypatch.setattr(bmod, "wrap_argv", lambda argv, **_k: (list(argv), None))

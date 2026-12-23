@@ -84,6 +84,11 @@ class _Daemon:
                 writer.close()
 
 
+def _servers_id(given: str) -> Any:
+    """The server's id in the one the client was given for it (``OpenAsks``)."""
+    return json.loads(given.split("-", 4)[4]) if given.startswith("kirocrew-ask-") else given
+
+
 class _Recording(http_front_events.EventQueue):
     def __init__(self) -> None:
         super().__init__()
@@ -91,7 +96,7 @@ class _Recording(http_front_events.EventQueue):
 
     def put_nowait(self, item: Any) -> None:
         if "method" in item and "id" in item:
-            self.ids.append(item["id"])
+            self.ids.append(_servers_id(item["id"]))
         super().put_nowait(item)
 
 
@@ -103,6 +108,7 @@ async def _opened(daemon: _Daemon) -> http_front._VirtualSession:
         pid_start_id=None,
         registers={"srv": {"type": "register"}},
         sessions={},
+        opening=set(),
         rule=http_rule.NOT_IN_FORCE,
     )
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
@@ -198,7 +204,7 @@ async def test_a_refusal_at_close_reaches_the_serve_task_which_ends_on_eof() -> 
     daemon = _Daemon()
     session = await _opened(daemon)
     serve = session.tasks[0]
-    session.events.put_nowait(_REQ)
+    session._queue(session._as_asked(_REQ))
     session.events.put_nowait(_note(1))
     session.close()
     await _settled(session)
@@ -217,7 +223,7 @@ async def test_a_serve_task_that_does_not_end_is_cancelled_at_the_bound(
     daemon = _Daemon(ignore_eof=True)
     session = await _opened(daemon)
     serve = session.tasks[0]
-    session.events.put_nowait(_REQ)
+    session._queue(session._as_asked(_REQ))
     session.close()
     await async_wait_until(lambda: _answers(daemon) == ["srv-1"])  # serve read the refusal
     assert not serve.done()  # and ignores the EOF behind it: only the bound ends it
@@ -252,7 +258,7 @@ async def test_an_idle_session_closed_from_outside_reads_to_the_daemons_eof(
     daemon = _Daemon(gate=gate)  # serve reads nothing until the test lets it
     session = await _opened(daemon)
     await asyncio.sleep(0)  # a yield: the pump reaches its readline
-    session.events.put_nowait(_REQ)
+    session._queue(session._as_asked(_REQ))
     session.close()
     reading = session.tasks[-1]
     await asyncio.sleep(0)  # a yield: the read to EOF takes its first steps
@@ -280,6 +286,7 @@ async def test_a_close_while_open_waits_for_ready_ends_the_open(
         pid_start_id=None,
         registers={"srv": {"type": "register"}},
         sessions={},
+        opening=set(),
         rule=http_rule.NOT_IN_FORCE,
     )
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
@@ -367,6 +374,7 @@ async def test_a_register_refused_closes_with_no_pump(monkeypatch: pytest.Monkey
         pid_start_id=None,
         registers={"srv": {"type": "register"}},
         sessions={},
+        opening=set(),
         rule=http_rule.NOT_IN_FORCE,
     )
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
@@ -435,7 +443,7 @@ async def test_a_write_after_the_close_fails_at_once_behind_a_parked_drain(
 async def test_a_second_close_is_a_no_op() -> None:
     daemon = _Daemon()
     session = await _opened(daemon)
-    session.events.put_nowait(_REQ)
+    session._queue(session._as_asked(_REQ))
     session.close()
     session.close()
     await _settled(session)
@@ -463,13 +471,10 @@ async def test_each_queued_server_request_is_answered_exactly_once(seed: int) ->
 
         holder = asyncio.ensure_future(hold())
     daemon.writer.write(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
-    taken: list[Any] = []
     for _ in range(rng.randrange(0, 40)):
         await asyncio.sleep(0)  # a yield, not a wait: picks where the close lands
         if rng.random() < 0.1 and not session.events.empty():
-            frame = session.events.get_nowait()  # a GET stream took it
-            if "method" in frame and "id" in frame:
-                taken.append(frame["id"])
+            session.events.get_nowait()  # a GET stream took it: open, so owed an answer too
     session.close()
     if rng.random() < 0.5:
         session.close()
@@ -480,14 +485,14 @@ async def test_each_queued_server_request_is_answered_exactly_once(seed: int) ->
     queued = session.events.ids  # type: ignore[attr-defined]
     answers = _answers(daemon)
     assert len(answers) == len(set(answers))
-    assert sorted(answers) == sorted(i for i in queued if i not in taken)
+    assert sorted(answers) == sorted(queued)
 
 
 def test_a_close_with_no_running_loop_raises_nothing() -> None:
-    session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv")  # type: ignore[arg-type]
     written: list[bytes] = []
     session.writer = SimpleNamespace(write=written.append, close=lambda: None)  # type: ignore[assignment]
-    session.events.put_nowait(_REQ)
+    session._queue(session._as_asked(_REQ))
     session.close()
     session.close()
     assert session.closed
@@ -520,6 +525,7 @@ async def test_a_per_chat_refusal_then_the_copys_close_reaches_serve(
     virtual = await _opened(daemon)
     copy = http_per_chat.copy_for("k-serve", "browser", "rk", lambda: (virtual, None))
     copy.virtual = virtual
+    virtual.per_chat = ()  # its frames are the copy's to name
     chat = http_per_chat.PerChatSession(copy, lambda sid: None)
     chat.push(copy._ask(chat, _REQ))
     chat.close()
@@ -611,6 +617,7 @@ def _relayed(virtual: http_front._VirtualSession, key: str) -> Any:
 
     copy = http_per_chat.copy_for(key, "browser", "rk", lambda: (virtual, None))
     copy.virtual = virtual
+    virtual.per_chat = ()  # its frames are the copy's to name
     copy._pump = asyncio.ensure_future(copy._relay(virtual))
     return copy, http_per_chat.PerChatSession(copy, lambda sid: None)
 
@@ -695,6 +702,7 @@ async def test_a_copy_close_ends_each_refusal_parked_on_a_serve_that_stopped_rea
     virtual = await _opened(daemon)
     copy = http_per_chat.copy_for("k-park", "browser", "rk", lambda: (virtual, None))
     copy.virtual = virtual
+    virtual.per_chat = ()  # its frames are the copy's to name
     chat = http_per_chat.PerChatSession(copy, lambda sid: None)
     transport = virtual.writer.transport  # type: ignore[union-attr]
     # Bytes serve will never read: on the wire they all wait in the writer's buffer.

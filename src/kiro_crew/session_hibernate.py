@@ -24,10 +24,19 @@ back first (a returning session is live again and on its own clock).
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import asyncio
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:  # pragma: no cover
     from kiro_crew.session_cleanup import SessionCleanup
+
+
+class Hibernated(NamedTuple):
+    """What a hibernated session's expiry is judged by: ``session_idle_clock.idle_limit``
+    reads the mark, so each sweep applies the idle timeout in force then."""
+
+    last_activity: float
+    last_turn_automated: bool
 
 
 def workspace_hold(session_key: str) -> bool:
@@ -107,13 +116,13 @@ def holds_tool_state(session: Any) -> bool:
 
 
 def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
-    """Whether something about *session* rules out an early hibernation.
+    """Whether something in memory about *session* rules out an early hibernation.
 
-    An MCP server that may keep state (:func:`holds_tool_state`), or work or a workspace
-    its end would lose (:func:`_holds_work`). Such a session keeps the ordinary idle
-    timeout and the hold, exactly as without hibernation. A turn, and so an open approval,
-    holds the semaphore and is skipped before this is asked. An unreadable answer keeps
-    the session resident.
+    An MCP server that may keep state (:func:`holds_tool_state`), or work its end would
+    lose (:func:`_holds_work`). The holds that read the disk are :func:`held_on_disk`'s.
+    Such a session keeps the ordinary idle timeout and the hold, exactly as without
+    hibernation. A turn, and so an open approval, holds the semaphore and is skipped
+    before this is asked. An unreadable answer keeps the session resident.
     """
     try:
         if holds_tool_state(session):
@@ -125,14 +134,11 @@ def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
 
 
 def _holds_work(cleanup: SessionCleanup, key: str, session: Any) -> bool:
-    """Whether ending *session* now would lose work or a workspace nothing brings back.
+    """Whether ending *session* now would lose work nothing brings back.
 
-    All read synchronously: background work its harness launched (a backgrounded
-    command or Workflow, at any age: the hold window only bounds the ordinary
-    expiry), an armed monitor loop bound to its slot, and the session verdict
-    (``fabric_session_verdict.may_hibernate_early``) over :func:`resumable` and
-    :func:`workspace_hold`, asked last: the only one that reads the disk. An
-    unreadable answer counts as holding some.
+    Read from memory: background work its harness launched (a backgrounded command or
+    Workflow, at any age: the hold window only bounds the ordinary expiry) and an armed
+    monitor loop bound to its slot. An unreadable answer counts as holding some.
     """
     try:
         if cleanup._harness_background_launch(session) is not None:
@@ -142,18 +148,38 @@ def _holds_work(cleanup: SessionCleanup, key: str, session: Any) -> bool:
         binding = autonudge.binding_key_for(key)
         if binding is not None:
             service = autonudge.get_instance()
-            if service is not None and service.get_by_slot(binding) is not None:
+            loop = None if service is None else service.get_by_slot(binding)
+            # A finished one stays listed; one that does not say counts as armed.
+            if loop is not None and getattr(loop, "active", True):
                 return True
-        from kiro_crew.fabric_session_verdict import SessionFacts, may_hibernate_early
-
-        facts = SessionFacts(
-            resumable=resumable(cleanup._owner, key, getattr(session, "provider", None)),
-            remote_workspace=workspace_hold(key),
-        )
-        return not may_hibernate_early(facts)
+        return False
     except Exception:
         cleanup._deps.logger.debug("Hibernation hold probe failed for %s", key, exc_info=True)
         return True
+
+
+def held_on_disk(cleanup: SessionCleanup, sessions: dict[str, Any]) -> frozenset[str]:
+    """The keys of *sessions* whose stored facts rule out an early hibernation.
+
+    The session verdict (``fabric_session_verdict.may_hibernate_early``) over
+    :func:`resumable` and :func:`workspace_hold`. Both can read a file: call it off the
+    event loop, holding no lock. An unreadable answer holds the session.
+    """
+    from kiro_crew.fabric_session_verdict import SessionFacts, may_hibernate_early
+
+    held = set()
+    for key, session in sessions.items():
+        try:
+            facts = SessionFacts(
+                resumable=resumable(cleanup._owner, key, getattr(session, "provider", None)),
+                remote_workspace=workspace_hold(key),
+            )
+            if may_hibernate_early(facts):
+                continue
+        except Exception:
+            cleanup._deps.logger.debug("Hibernation hold probe failed for %s", key, exc_info=True)
+        held.add(key)
+    return frozenset(held)
 
 
 async def holds_live_work(sessions: Any, key: str) -> bool:
@@ -161,11 +187,12 @@ async def holds_live_work(sessions: Any, key: str) -> bool:
 
     *sessions* is the gateway's session manager. The idle sweep's questions, asked for a
     session that leaves a shared engine inside its turn (``acp.engine_native_leave``):
-    its attached sub-agents first, the only one that awaits, then :func:`_holds_work` and
-    an injection on its way. Not :func:`holds_tool_state`: that turn's re-injection
-    starts the session's MCP servers again on either engine. A caller that acts on False
-    with no await in between acts on the present. A session the manager does not hold
-    cannot be judged, so it counts as busy.
+    its attached sub-agents and the facts on disk (:func:`held_on_disk`, on a thread)
+    first, the ones that await, then :func:`_holds_work` and an injection on its way. Not
+    :func:`holds_tool_state`: that turn's re-injection starts the session's MCP servers
+    again on either engine. A caller that acts on False with no await in between acts on
+    the present. A session the manager does not hold
+    cannot be judged, so it counts as busy, and so does one replaced during an await.
     """
     cleanup = sessions._cleanup_boundary()
     if await cleanup._has_attached_subagents(key):
@@ -173,14 +200,25 @@ async def holds_live_work(sessions: Any, key: str) -> bool:
     session = sessions._sessions.get(key)
     if session is None:
         return True
+    if await asyncio.to_thread(held_on_disk, cleanup, {key: session}):
+        return True
+    if sessions._sessions.get(key) is not session:
+        return True
     return _holds_work(cleanup, key, session) or cleanup._injection_pending(key)
 
 
 def limit_for(
-    cleanup: SessionCleanup, key: str, session: Any, full_limit: int, now: float | None = None
+    cleanup: SessionCleanup,
+    key: str,
+    session: Any,
+    full_limit: int,
+    now: float | None = None,
+    *,
+    held: bool = False,
 ) -> int:
     """The idle seconds after which the sweep ends *session*'s resident copy.
 
+    *held*: :func:`held_on_disk` named it, so it keeps *full_limit*. Reads memory only.
     With *now* (the sweep's scan), the holds are asked only of a session idle past
     the shorter limit at *now*. One that is not is not idle past *full_limit*
     either (its activity under the longer limit is no earlier), so either answer
@@ -191,6 +229,8 @@ def limit_for(
     limit = hibernate_limit(session, full_limit, key=key)
     if limit >= full_limit:
         return limit
+    if held:
+        return full_limit
     if now is not None and now - last_activity(session, limit) <= limit:
         return limit
     if keeps_resident(cleanup, key, session):
@@ -204,11 +244,13 @@ def defer_expiry(
     """Whether this sweep's reset of *key* is a hibernation, recording its expiry.
 
     A hibernation is a reset before *full_limit* (the ordinary idle timeout) has
-    passed. Its expiry is due at ``last_activity + full_limit``.
+    passed. Its expiry is due once the idle timeout has (:func:`expire_hibernated`).
     """
     if full_limit <= 0 or cleanup._deps.monotonic() - last_activity > full_limit:
         return False
-    cleanup.state.hibernated[key] = last_activity + full_limit
+    cleanup.state.hibernated[key] = Hibernated(
+        last_activity, getattr(session, "last_turn_automated", False) is True
+    )
     cleanup._deps.logger.info("Idle sweep: hibernating %s (its conversation stays on disk)", key)
     return True
 
@@ -252,23 +294,30 @@ def return_note(session_key: str | None, *, has_history: bool) -> str:
     return _RETURN_NOTE if has_history else ""
 
 
-async def expire_hibernated(cleanup: SessionCleanup, now: float) -> None:
+async def expire_hibernated(
+    cleanup: SessionCleanup, now: float, timeout_secs: int, automated_timeout_secs: int
+) -> None:
     """Fire the expiry of every hibernated session whose idle timeout has passed.
 
+    The timeout is the one this sweep runs with, as for a resident session.
     A key that is live again came back before its timeout and is dropped: its
-    own idle clock decides from here. Never raises.
+    own idle clock decides from here. One a turn was admitted onto is on its way back, so
+    it waits for a later sweep. Never raises.
     """
     hibernated = cleanup.state.hibernated
     if not hibernated:
         return
     from kiro_crew.messaging.link import canonical_key
+    from kiro_crew.session_idle_clock import idle_limit, turn_waiting
 
     live = cleanup._owner._sessions
-    for key, due in list(hibernated.items()):
+    for key, left in list(hibernated.items()):
         if key in live:
             hibernated.pop(key, None)
             continue
-        if now < due:
+        if now - left.last_activity < idle_limit(left, timeout_secs, automated_timeout_secs):
+            continue
+        if turn_waiting(cleanup._owner, key):
             continue
         hibernated.pop(key, None)
         # Past the ordinary timeout its tools would have ended with the fabric off too.
@@ -304,6 +353,13 @@ def on_shared_process(session: Any) -> bool:
     return is_shared_chat_runtime(getattr(session, "provider", None))
 
 
+def runtime_of(session: Any) -> object | None:
+    """The runtime *session* holds its lease on, or None when it names none."""
+    provider = getattr(session, "provider", None)
+    client = getattr(provider, "_client", None)
+    return getattr(provider if client is None else client, "_runtime", None)
+
+
 def recheck_activity(session: Any, limit: int, stamp: float | None, cotenant_ended: bool) -> float:
     """The idle clock the sweep re-reads for *session* before it acts.
 
@@ -311,9 +367,9 @@ def recheck_activity(session: Any, limit: int, stamp: float | None, cotenant_end
     tenants beside it, which stamp them as active; read live, every co-tenant the
     scan found expired was then left running, one hibernation per sweep (a test
     host: "4 checked, 4 expired", one hibernated). So once this sweep has
-    ended a tenant of a shared process (*cotenant_ended*), a tenant of a shared
-    process is re-read with the frame stamp its scan saw. A turn still counts: it
-    moves ``last_used`` and takes the semaphore, both read live.
+    ended a tenant of its shared process (*cotenant_ended*), *session* is re-read
+    with the frame stamp its scan saw; frames on any other process are its own. A
+    turn still counts: it moves ``last_used`` and takes the semaphore, both read live.
     """
     from kiro_crew.session_idle_clock import last_activity
 

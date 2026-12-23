@@ -86,6 +86,7 @@ class _ChatSlot:
         "_crew_log_opened_sid",
         "_crew_log_fresh",
         "_crew_log_fresh_answered",
+        "_recovery_notes",
         "_crew_log_pending_channel",
         "mode",
         "_memory_assignment_from_history",
@@ -404,6 +405,7 @@ class _ChatSlot:
         "_others_wrote",
         "_wake_foreign_wrote",
         "_wake_mark_restored",
+        "_wake_foreign_writes",
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
@@ -514,6 +516,7 @@ class _ChatSlot:
     _crew_log_opened_sid: str
     _crew_log_fresh: bool
     _crew_log_fresh_answered: bool
+    _recovery_notes: Any
     _crew_log_pending_channel: bool
     served_model: str
     _engine_promoted_model: str
@@ -838,6 +841,7 @@ class _ChatSlot:
     _others_wrote: bool
     _wake_foreign_wrote: bool
     _wake_mark_restored: bool
+    _wake_foreign_writes: int
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool

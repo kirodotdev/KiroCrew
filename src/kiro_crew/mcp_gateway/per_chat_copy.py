@@ -311,6 +311,8 @@ COPY_SCOPE_UNIT_PREFIX = "kirocrew-pc-"
 
 def scope_unit_of(argv: list[str]) -> str | None:
     """The copy scope unit *argv* names (:func:`wrap_argv_for_copy`), or ``None``."""
+    if not argv or argv[0].replace("\\", "/").rpartition("/")[2] != "systemd-run":
+        return None  # no scope was added: what follows is the server's own launch
     end = argv.index("--") if "--" in argv else len(argv)
     for flag, value in zip(argv[:end], argv[1:end]):
         if flag == "--unit" and value.startswith(COPY_SCOPE_UNIT_PREFIX):
@@ -429,7 +431,7 @@ async def spawn_copy(
 
     from kiro_crew import platform_compat, sandbox
     from kiro_crew.mcp_gateway import backend as backend_mod
-    from kiro_crew.sandbox import create_subprocess_limited
+    from kiro_crew.sandbox import create_subprocess_limited, shielded_prepare_off_loop
 
     launch_command = command
     if platform_compat.IS_WINDOWS and os.path.isabs(command) and not managed_control_plane:
@@ -442,13 +444,15 @@ async def spawn_copy(
         launch_command = await asyncio.to_thread(
             lambda: saved_command_casing(windows_child_command(command, env) or command)
         )
-    argv, cleanup = await asyncio.to_thread(
-        wrap_argv_for_copy,
-        launch,
-        launch_command,
-        args,
-        cgroup_scope_argv=sandbox.cgroup_scope_argv,
-    )
+
+    def prepare() -> tuple[list[str], dict[str, str], str | None]:
+        argv, cleanup = wrap_argv_for_copy(
+            launch, launch_command, args, cgroup_scope_argv=sandbox.cgroup_scope_argv
+        )
+        return argv, env, cleanup
+
+    # A start cancelled meanwhile waits for the wrap and removes its launcher or profile.
+    argv, _env, cleanup = await shielded_prepare_off_loop(prepare)
     unit = scope_unit_of(argv)
     try:
         if unit:
@@ -601,6 +605,14 @@ def named_by_copy(backend: Any, msg: dict[str, Any], copy_id: Any) -> dict[str, 
         return msg
     meta = {**msg["params"]["_meta"], "relatedRequestId": copy_id}
     return {**msg, "params": {**msg["params"], "_meta": meta}}
+
+
+def names_the_copys_call(backend: Any, msg: dict[str, Any]) -> dict[str, Any]:
+    """:func:`named_by_copy` for a notification, whose call is looked up here."""
+    meta = (msg.get("params") or {}).get("_meta")
+    related = meta.get("relatedRequestId") if isinstance(meta, dict) else None
+    pending = backend._pending_requests.get(str(related)) if related is not None else None
+    return msg if pending is None else named_by_copy(backend, msg, pending.original_id)
 
 
 def declares_a_secret(server_name: str, stub_argv: list[str]) -> bool:

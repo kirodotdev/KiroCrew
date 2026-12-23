@@ -440,3 +440,13 @@ class TestTheRealAppendPath:
         value = crew_log.read_projection(self.UNIT, OTEL_SESSION_TREE_FOLD_NAME).value
         assert value["children"] == 3
         assert "chat-child-1" not in repr(value)
+
+
+def test_a_withdrawal_names_no_further_child(runtime_fabric_on):
+    state = _otel_session_tree_start()
+    _otel_session_tree_step(state, _entry(1, _opened(depth=0)))
+    spawned = {"child": {"slot": "chat-9"}}
+    _otel_session_tree_step(state, _entry(2, spawned, SESSION_SPAWNED_TYPE))
+    withdrawn = {**spawned, "withdrawn": True}
+    _otel_session_tree_step(state, _entry(3, withdrawn, SESSION_SPAWNED_TYPE))
+    assert _otel_session_tree_render(state)["children"] == 1

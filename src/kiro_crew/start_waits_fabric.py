@@ -9,8 +9,8 @@ lasts (:meth:`StartWaits.note`), and two readers use the note:
   parent's, in the fields main's own queued sub-agents use.
 * **the bound.** Main ends a sub-agent's start that waited for memory longer than
   ``agent.subagent_queue_max_wait_secs``, and never one that waits for a slot. A start in
-  the budget's line keeps both answers (:func:`bounded`): only the time it waits for memory,
-  or for a rate limit while there is room for it, counts, and the failure names that cause.
+  the budget's line keeps both answers (:func:`bounded`): only the time it waits for memory
+  counts, and once a rate limit lets it go it has the whole bound again.
 
 One instance per budget (``AgentBudget.waits``), so one per gateway.
 """
@@ -44,11 +44,6 @@ MEMORY = "memory"
 RATE_LIMIT = "rate_limit"
 ENGINE = "engine"
 SEAT = "seat"
-
-#: The failure of a start a rate limit kept past the bound while there was room for it.
-RATE_LIMIT_WAIT_EXPIRED_TEXT = (
-    "never started: the model's rate limit did not clear in time; retry later"
-)
 
 _SUBAGENT = "subagent:"
 _DASHBOARD = "dashboard:"
@@ -151,7 +146,8 @@ class StartWaits:
 @contextlib.asynccontextmanager
 async def bounded(waits: StartWaits, key: str, bound: float) -> AsyncIterator[None]:
     """Around *key*'s wait in the budget's line: raise main's failure once it has waited
-    *bound* seconds (0: never) for something other than a slot.
+    *bound* seconds (0: never) for memory. A wait for a slot does not count, and one for its
+    account's rate limit gives it the whole bound again.
 
     The wait is looked at every :data:`LIMIT_TTL_SECS`, the age of a budget reading, and the
     whole gap counts as what it waits for then."""
@@ -159,19 +155,20 @@ async def bounded(waits: StartWaits, key: str, bound: float) -> AsyncIterator[No
         yield
         return
     loop = asyncio.get_running_loop()
-    left, gap, failure = float(bound), min(float(bound), LIMIT_TTL_SECS), ""
+    left, gap, expired = float(bound), min(float(bound), LIMIT_TTL_SECS), False
     timer: asyncio.TimerHandle | None = None
     try:
         async with asyncio.timeout(None) as scope:
 
             def look() -> None:
-                nonlocal left, gap, failure, timer
+                nonlocal left, gap, expired, timer
                 kind = waits.on(key)
-                if kind != SLOT:
+                if kind == RATE_LIMIT:
+                    left = float(bound)
+                elif kind != SLOT:
                     left -= gap
                 if left <= 0:
-                    limited = kind == RATE_LIMIT
-                    failure = RATE_LIMIT_WAIT_EXPIRED_TEXT if limited else QUEUED_WAIT_EXPIRED_TEXT
+                    expired = True
                     scope.reschedule(loop.time())
                     return
                 gap = min(left, LIMIT_TTL_SECS)
@@ -183,6 +180,6 @@ async def bounded(waits: StartWaits, key: str, bound: float) -> AsyncIterator[No
             finally:
                 timer.cancel()
     except TimeoutError:
-        if not failure:
+        if not expired:
             raise
-        raise RuntimeError(failure) from None
+        raise RuntimeError(QUEUED_WAIT_EXPIRED_TEXT) from None

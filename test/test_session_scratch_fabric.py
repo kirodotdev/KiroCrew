@@ -9,6 +9,7 @@ on ``session/new`` and ``session/load`` (``_meta.kiro.shellEnvironment``).
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -173,12 +174,29 @@ class TestOn:
         outside = tmp_path / "outside"
         outside.mkdir()
         scratch._folder(engine.window, CHAT_A).symlink_to(outside)
-        assert "shellEnvironment" not in await _kiro_meta(engine, CHAT_A)
+        meta = await _kiro_meta(engine, CHAT_A)
+        assert _shell_scratch(meta, engine.cwd) == engine.window
 
     async def test_a_window_that_is_gone_is_not_built_back(self, engine) -> None:
         gone = engine.window.with_name("0badc0de")
         assert scratch.open_folder(CHAT_A, gone, ACP_BACKEND_KAS) is None
         assert not gone.exists()
+
+    async def test_a_recorded_chat_finds_its_folder_where_the_host_says_denied(
+        self, engine, monkeypatch
+    ) -> None:
+        """Windows answers EACCES, not EEXIST, to an exclusive create over a folder."""
+        folder = scratch.open_folder(CHAT_A, engine.window, ACP_BACKEND_KAS)
+
+        def denied(path, *_args, **_kwargs):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(os, "open", denied)
+            again = scratch.open_folder(CHAT_A, engine.window, ACP_BACKEND_KAS, recorded=True)
+            other = scratch.open_folder(CHAT_B, engine.window, ACP_BACKEND_KAS, recorded=True)
+        assert folder is not None and again == folder
+        assert other is None
 
     async def test_a_child_of_a_chat_with_no_folder_stays_where_the_chat_works(
         self, engine
@@ -209,6 +227,35 @@ class TestOn:
         env = {"KIROCREW_SCRATCH": str(engine.window)}
         await launch_fabric.session_scratch(host(CHAT_B), ACP_BACKEND_CODEX, env)
         assert env == {"KIROCREW_SCRATCH": str(engine.window)}
+
+    async def test_a_chat_recorded_with_the_fabric_off_keeps_its_directory(self, engine) -> None:
+        """Its files are in the directory itself; a chat that joins later gets a folder."""
+
+        async def run(fn, *args):
+            return fn(*args)
+
+        async def launch(key, *, recorded) -> str:
+            host = SimpleNamespace(
+                _session_key=key,
+                _scratch_dir=engine.window,
+                _shared_scratch=engine.window if recorded else None,
+                _to_thread_guarding_sandbox=run,
+            )
+            env = {"KIROCREW_SCRATCH": str(engine.window)}
+            await launch_fabric.session_scratch(host, ACP_BACKEND_KAS, env)
+            return env["KIROCREW_SCRATCH"]
+
+        for _start in range(2):  # and again after a gateway restart
+            assert await launch(CHAT_A, recorded=True) == str(engine.window)
+            # Named to the engine: its own environment may hold another chat's folder.
+            meta = await _kiro_meta(engine, CHAT_A, load=True)
+            assert _shell_scratch(meta, engine.cwd) == engine.window
+            assert _binding(engine, CHAT_A) == str(engine.window)
+            other = _shell_scratch(await _kiro_meta(engine, CHAT_B), engine.cwd)
+            assert other.parent == engine.window
+            scratch._FOLDERS.clear()
+        # A chat with a folder on its recorded directory comes back to the folder.
+        assert await launch(CHAT_B, recorded=True) == str(other)
 
     async def test_a_shell_call_is_judged_with_the_chats_own_folder(self, engine) -> None:
         folder = scratch.open_folder(CHAT_A, engine.window, ACP_BACKEND_KAS)

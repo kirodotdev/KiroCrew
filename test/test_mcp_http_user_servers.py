@@ -18,6 +18,7 @@ import json
 import os
 import socket
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -554,6 +555,20 @@ async def test_a_refusing_stub_stays_a_stub(front):
 
 
 @pytest.mark.asyncio
+async def test_a_refusing_stub_the_rewriter_writes_stays_a_stub(front):
+    """Its ``--refuse`` is inside the one flag envelope the rewriter emits."""
+    from kiro_crew.mcp_gateway import rewriter_spec
+
+    written = rewriter_spec._refusing_stub_entry(
+        server_name="secret-server", agent_name="kirocrew", work_dir=Path("/w")
+    )
+    assert "--refuse" not in written["args"]
+    entries = [_stub("memory"), {"name": "secret-server", **written, "env": []}]
+    out = await http_session.serve_over_http("/sock", ME, "dashboard:a", "stub-a", entries)
+    assert out[0]["type"] == "http" and out[1] == entries[1]
+
+
+@pytest.mark.asyncio
 async def test_a_daemon_that_names_no_served_list_converts_only_the_control_plane(monkeypatch):
     port = hold("/sock", 9999).getsockname()[1]
 
@@ -691,7 +706,7 @@ async def test_a_server_to_client_request_reaches_the_chat_and_its_reply_reaches
                 resp = await finished(call, "the call's response")
                 async with resp:
                     body = await resp.json()
-        assert body["result"]["reply"] == reply
+        assert body["result"]["reply"] == dict(reply, id="srv-1")  # under its own id
     finally:
         await http_front.stop()
 

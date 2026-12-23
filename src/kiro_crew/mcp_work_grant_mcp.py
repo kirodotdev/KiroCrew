@@ -36,12 +36,20 @@ def run_work_grant_mcp(args: dict[str, Any], ctx: ToolContext) -> str:
     added = [n for n in resp.get("servers_added") or [] if isinstance(n, str)]
     held = [n for n in resp.get("already_granted") or [] if isinstance(n, str)]
     item = resp.get("item_id") or args.get("item_id")
+    told_again = not added and bool(resp.get("delivery"))
+    if told_again:  # granted before and not delivered then: this call delivered it again
+        added = held
     if not added:
         return (
             f"Item `{item}`: the worker already has {', '.join(held) or 'them'}; nothing changed. "
             "If its question is still open, answer it with your own decide."
         )
     when = _WHEN.get(str(resp.get("delivery") or ""), "its delivery is unknown")
+    if told_again and resp.get("delivery") != "not_delivered" and not resp.get("note"):
+        return (
+            f"The worker of item `{item}` already had {', '.join(added)} on its record; "
+            f"delivered again: {when}, and it is told."
+        )
     if resp.get("note"):
         return f"Granted {', '.join(added)} to the worker of item `{item}`: {resp['note']}."
     if resp.get("delivery") == "not_delivered":

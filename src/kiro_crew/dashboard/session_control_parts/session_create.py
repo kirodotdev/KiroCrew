@@ -90,6 +90,7 @@ from kiro_crew.dashboard.state import (
     count_restored_workers,
     creator_slot_cap_refusal,
     note_new_worker,
+    worker_cap_refusal,
 )
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
@@ -105,7 +106,7 @@ from kiro_crew.execution_context import (
     revouch_at_verified_admission,
 )
 from kiro_crew.history import metadata_now_iso
-from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal, holds_conducting_kit
+from kiro_crew.mate_worker_conducts import holds_conducting_kit
 from kiro_crew.memory_stores import named_store_or_empty
 from kiro_crew.security import redact
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
@@ -1184,11 +1185,11 @@ async def create_session(
     # Ahead of the rate guard: a conductor mode crew the person paused starts no new
     # member until Resume all, from its root or from any member of its crew.
     _refuse_if_crew_paused(caller_key, live_caller)
-    if runtime_fabric_on():  # spent or waited out above; a preview is admitted
+    if runtime_fabric_on():  # spent or waited out above; a preview was only asked
         from kiro_crew import fabric_session_create as fab
 
         fab.keep_spent_place()  # main spends here, so a later refusal keeps it spent
-        admitted = rate_spent or dry_run
+        admitted = rate_spent
     else:
         admitted = (
             has_create_budget(SESSION_CREATE, caller_key)
@@ -1239,9 +1240,9 @@ async def create_session(
         # everyone's 500.
         if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
             raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
-    # Then the Bot's own limit (`max_workers`, owner-set; 4 while its workers conduct
-    # and none is set): asked of the child's own record, so a worker is held to it too.
-    worker_reason = effective_worker_cap_refusal(state, child_execution, caller_conducts)
+    # Then the Bot's own limit (`max_workers`, owner-set; 0 sets none): asked of the
+    # child's own record, so a worker is held to it too.
+    worker_reason = worker_cap_refusal(state, child_execution)
     if worker_reason is not None:
         raise SessionControlError(worker_reason, code="bot_worker_cap_reached", status=409)
     # The dry run ends HERE, after the last refusal and before the first write.
@@ -1640,7 +1641,7 @@ async def create_session(
                     and state._slots.get(slot.key) is slot
                 ):
                     state._slots.pop(slot.key, None)
-                    if runtime_fabric_on():  # no record withdraws an edge that landed
+                    if runtime_fabric_on():  # the creating edge was written first
                         from kiro_crew import fabric_session_create as fab
 
                         fab.withdrawn(slot)

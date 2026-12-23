@@ -415,6 +415,10 @@ constant, and in every other case it is `bot_worker_cap.worker_cap_refusal`
 itself, so nothing in `bot_worker_cap.py` changes (§4) and a Bot with the
 switch off, once its workers have restarted, runs exactly today's check.
 
+*Superseded 2026-12-22 (see "Amendment 2026-12-22" below): the bound of 4 and
+`effective_worker_cap_refusal` are gone; 0 sets no limit with the switch on too,
+and the three verbs ask `bot_worker_cap.worker_cap_refusal` again.*
+
 **Memory.** Every level runs on the Bot's one V2 store, as the thread and its
 workers already do: no new store, no new writer kind, only more concurrent
 sessions, bounded by `Workers at once`. Each session's startup envelope is
@@ -827,3 +831,41 @@ needs the owner's press. `worker_conducts` keeps the shape this RFC gave it (a
 strict bool on `KiroCrewAgentConfig`, refused as a non-bool by
 `PUT /api/agents/{name}`, a row on the Profile card); the references above to
 `dynamic_capabilities` as its model describe the code as it was.
+
+## Amendment 2026-12-22: no fixed bound of 4 while workers conduct
+
+Owner decision 2026-12-22 (Joe Guo, maintainer, @iamwhatever), in the owner's
+words: "我觉得靠这个value 4是没有意义的。。。。资源管理不该是这么控制" (the fixed 4
+is meaningless; resource management should not be controlled this way), and
+"去掉这个奇怪的逻辑，回退到不设限制" (remove this odd logic, go back to no limit).
+The record is
+[`2026-12-22-conducting-bot-no-fixed-worker-cap.md`](../decisions/2026-12-22-conducting-bot-no-fixed-worker-cap.md).
+
+`Workers at once` 0 now sets no limit of the Bot's own whether or not the switch
+is on; a limit the owner set is used as is. `BOT_MAX_WORKERS_CONDUCTING` and
+`mate_worker_conducts.effective_worker_cap_refusal` are removed, and
+`session_create`, `session_revive` and `session_fork` ask
+`bot_worker_cap.worker_cap_refusal` as they did before Phase 1. The Profile
+card's Workers at once row shows its plain "No limit" for 0 again, and the
+switch's hint no longer names a number. Every "4 when none is set" and "bound
+of 4" above (§1, §2, §3, §5.1, §5.2, §5.5, §6, §10, §11, §13) describes the
+code as it was.
+
+What bounds a conducting Bot's sessions with no owner limit, as the code stands
+on this date:
+
+| Bound | Reaches a conducting worker's `session_create` children |
+|---|---|
+| `session.max_per_creator` (default 50) | yes, per direct creator |
+| `MAX_LIVE_SLOTS` (500) | yes, gateway-wide |
+| create rate limit (20 per 5 min) | yes, per direct caller |
+| lineage (thread, conducting worker, plain worker) | yes, two levels |
+| `work_ledger.max_depth` (default 2) | ledger items only |
+| `MAX_ITEMS_PER_CONDUCTOR` (32 open items) | through `work_dispatch` only |
+| host-memory CRITICAL refusal (`resource_status.admission_check`) | through `work_dispatch` only |
+| adaptive execution cap, `agent.spawn_min_memory_gb` | no, sub-agent runs only |
+| MCP spawn gate, `SessionStartGate` | starts in flight only |
+
+So a direct `session_create` from a conducting worker is bounded today by count
+caps, not by host memory. Gating `session_create` on the host-memory check is
+separate follow-up work; this amendment adds no new fixed number.

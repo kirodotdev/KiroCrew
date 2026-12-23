@@ -92,11 +92,12 @@ def start():
         async def spawn():
             return _Runtime(next(offsets))
 
-        token = cpu_lane.PERSON_PLACEMENT.set(person)
+        previous = cpu_lane.PERSON_PLACEMENT.get()
+        cpu_lane.PERSON_PLACEMENT.set(person)
         try:
             got = await finished(ro.table().acquire("k", key, spawn, cap=64), "the start placed")
         finally:
-            cpu_lane.PERSON_PLACEMENT.reset(token)
+            cpu_lane.PERSON_PLACEMENT.set(previous)
         if up:
             ro.table().mark_started(got.lease)
         return got
@@ -110,11 +111,12 @@ def _chat(i: int | str) -> str:
 
 def _free(table) -> bool:
     """What a pre-warm of a person's chat is told (``chat_eager_spawn_fabric``)."""
-    token = cpu_lane.PERSON_PLACEMENT.set(True)
+    previous = cpu_lane.PERSON_PLACEMENT.get()
+    cpu_lane.PERSON_PLACEMENT.set(True)
     try:
         return table.join_place_free()
     finally:
-        cpu_lane.PERSON_PLACEMENT.reset(token)
+        cpu_lane.PERSON_PLACEMENT.set(previous)
 
 
 @pytest.mark.asyncio

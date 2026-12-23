@@ -63,6 +63,13 @@ def test_a_key_main_has_shows_mains_help_and_the_fabric_table_names_the_preview(
         assert text != _HELP[key], key
 
 
+def test_the_previews_help_names_each_preview_that_is_on_when_absent():
+    from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_DEFAULT_ON
+
+    text = _fabric_help()["dashboard.feature_previews"]
+    assert FEATURE_PREVIEW_DEFAULT_ON and all(name in text for name in FEATURE_PREVIEW_DEFAULT_ON)
+
+
 def _names_read(source: str) -> set[str]:
     """Attribute names *source* reads: ``x.<name>`` or ``getattr(x, "<name>", ...)``.
     Comments, docstrings and other strings do not count."""

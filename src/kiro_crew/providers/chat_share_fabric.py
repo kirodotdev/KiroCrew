@@ -244,6 +244,8 @@ class ChatSharePlacement(main.ChatSharePlacement):
         runtime = await self._place(spawn)
         turn_timing.lap("place", "_place")
         try:
+            await self._open_mounted_scratch(recorded_scratch, runtime)
+            turn_timing.lap("place", "_open_mounted_scratch")
             return await self._keep_unmounted_scratch(recorded_scratch, runtime, spawn)
         except BaseException:
             # The lease is already held (``_accept``) and the caller's release
@@ -286,6 +288,10 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 # release guard.
                 native = not self._keys_spec and await self._spec_needs_own_process_now()
                 turn_timing.lap("place", "_spec_needs_own_process_now")
+                seal, code_intelligence = await asyncio.to_thread(
+                    _folder_inputs, self._work_dir, self._provider._client.backend
+                )
+                turn_timing.lap("place", "_folder_inputs")
                 facts = await _read_facts(
                     self._provider,
                     self.session_key,
@@ -327,9 +333,13 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 facts.masks is Tri.YES
             )
             _keep_facts(self._provider, facts)
+            folder_holds = (
+                seal == self._project_seal and code_intelligence == self._kas_code_intelligence
+            )
             if (
                 generation_holds
                 and masks_hold
+                and folder_holds
                 and era_holds
                 and tier == self._sandbox_tier
                 and forward == self._forward_ssh
@@ -356,7 +366,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 return self._accept(placed)
             logger.info(
                 "chat runtime sharing: a keyed input moved during placement "
-                "(spec=%s era=%s tier=%s forward=%s telemetry=%s masks=%s); "
+                "(spec=%s era=%s tier=%s forward=%s telemetry=%s masks=%s folder=%s); "
                 "retrying on the fresh key",
                 not generation_holds,
                 not era_holds,
@@ -364,6 +374,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 forward != self._forward_ssh,
                 telemetry != self._kas_telemetry,
                 not masks_hold,
+                not folder_holds,
             )
             await main._kill_stranded(
                 await _settle_release(placed.lease),
@@ -376,6 +387,8 @@ class ChatSharePlacement(main.ChatSharePlacement):
             self._sandbox_tier = tier
             self._forward_ssh = forward
             self._kas_telemetry = telemetry
+            self._project_seal = seal
+            self._kas_code_intelligence = code_intelligence
             self.key = self._build_key()
         return await self._place_alone(
             spawn, f"keyed inputs kept moving across {_PLACEMENT_ATTEMPTS} placements"
@@ -432,6 +445,8 @@ class ChatSharePlacement(main.ChatSharePlacement):
         placed = await cast(FabricRuntimeOwnership, runtime_ownership.table()).acquire(
             self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
         )
+        runtime = placed.runtime  # closed, so it is never kept as a spare nobody can join
+        runtime_ownership.table().close_runtimes_to_joins(lambda other: other is runtime)
         return self._accept(placed)
 
     def _accept(self, placed: Acquisition) -> AcpRuntime:
@@ -518,6 +533,16 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 await _settle_release(placed.lease), "chat runtime sharing: join cancelled"
             )
             raise
+
+    async def _open_mounted_scratch(self, recorded: Path | None, runtime: AcpRuntime) -> None:
+        """A joiner whose recorded directory is the process's own: with no folder of its
+        own there, its files are in it, so it stays on it."""
+        live = getattr(runtime, "work_scratch_dir", None)
+        if self.joined and isinstance(recorded, Path) and recorded == live:
+            from kiro_crew.session_scratch_fabric import open_folder
+
+            backend = self._provider._client.backend
+            await asyncio.to_thread(open_folder, self.session_key, live, backend, recorded=True)
 
     async def _keep_unmounted_scratch(
         self,
@@ -728,6 +753,20 @@ async def _read_facts(
     )
 
 
+def _folder_inputs(work_dir: str | Path, backend: str) -> tuple[tuple[str, ...], bool]:
+    """What *work_dir* decides for *backend*'s process though the key holds no folder.
+
+    The project MCP files its spawn seals, and KAS's ``codeIntelligence``. Read before
+    the acquisition and again after it. Blocking.
+    """
+    from kiro_crew.acp.kas_cli_settings import kiro_cli_code_intelligence_enabled
+
+    return (
+        project_seal_of(work_dir) if "work_dir" in per_session_fields(backend) else (),
+        kiro_cli_code_intelligence_enabled(work_dir) if backend == ACP_BACKEND_KAS else True,
+    )
+
+
 def _keep_facts(provider: AcpProvider, facts: SessionFacts | None) -> None:
     """Keep *facts* on *provider* for this placement; the next one reads them again."""
     setattr(provider, "_session_facts", facts)
@@ -872,7 +911,6 @@ async def resolve_chat_share(
         _refuse(provider, refusal, backend, session_key)
         return None
     from kiro_crew.acp.agent_env import agent_env_overlay
-    from kiro_crew.acp.kas_cli_settings import kiro_cli_code_intelligence_enabled
     from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
     per_session = per_session_fields(backend)
@@ -897,8 +935,7 @@ async def resolve_chat_share(
             telemetry,
             pinned,
             main._self_signed_era(backend, extra_env),
-            project_seal_of(work_dir) if "work_dir" in per_session else (),
-            kiro_cli_code_intelligence_enabled(work_dir) if backend == ACP_BACKEND_KAS else True,
+            *_folder_inputs(work_dir, backend),
         )
 
     (

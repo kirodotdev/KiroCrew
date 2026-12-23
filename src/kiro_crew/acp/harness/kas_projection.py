@@ -183,7 +183,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         spec, prompt_dir = snapshot.spec, agents_dir
     elif bound is not None:
         spec, prompt_dir = bound, agents_dir
-        if runtime_fabric_on():
+        if runtime_fabric_on() and required is None:  # its spec check refuses the loader
             from kiro_crew.acp.kas_app_loader import with_app_tool_search_loader  # noqa: PLC0415
 
             spec = with_app_tool_search_loader(agent, spec, bound=True)
@@ -203,6 +203,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
                 spec_notices,
                 project_hooks=session_projects_folder_hooks(session_key),
                 read_from=read_from,
+                app_loader=required is None,
             )
         except kas_agents_mod.KasAgentSpecAbsent as exc:
             # Nothing defines the agent, so name what removed it (an app

@@ -130,7 +130,13 @@ def _drop(digest: str, why: str = "") -> None:
     for session in list(grant.sessions.values()):
         session.close()
     grant.sessions.clear()
-    front._discard_ahead(grant)
+    # One still opening hangs up, as a stub that hangs up mid-acquire does: it may wait at
+    # the spawn gate holding the server's spawn lock, and a stub of another chat for that
+    # server would wait behind it with no frame until the gate admits it.
+    opening, grant.opening = grant.opening or set(), None
+    for session in list(opening):
+        session.close()
+    grant.ahead.clear()
     if grant.per_chat:
         # Revoked, or its engine is gone (``sweep_gone``): the chat's copy ends
         # with the last grant that may use it.
@@ -221,6 +227,7 @@ async def _follow() -> None:
 
     from kiro_crew.mcp_gateway import http_front as front
     from kiro_crew.mcp_gateway.http_front_events import questions_open
+    from kiro_crew.mcp_gateway.http_listener import BACKLOG
 
     again = True
     while again:
@@ -234,7 +241,7 @@ async def _follow() -> None:
                     await site.stop()
         elif not runner.sites and sock is not None:
             try:
-                await web.SockSite(runner, sock.dup()).start()
+                await web.SockSite(runner, sock.dup(), backlog=BACKLOG).start()
             except (OSError, RuntimeError):
                 logger.warning("http MCP front: an open question's answer has no way in")
         again = front._STATE.get("follow_again", False)

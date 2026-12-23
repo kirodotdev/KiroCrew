@@ -583,13 +583,14 @@ loop's interval doubled per failure past the bound, at most an hour
 (`next_due_ts`) to the deferred wake, persisted and announced with an `updated`
 frame, so the dashboard shows the countdown and keeps Fire now live. One wake per failure count is deferred
 (`_ledger_backoff_paid`); the next tick fires a cycle, which the gate never answers
-idle while the streak is above zero. The first deferral of a streak emits
+idle while the streak is above zero. The streak is read again after the board, so a turn
+that lands meanwhile ends the back-off. The first deferral of a streak emits
 `backing_off`, and the gateway sends one bell note on the monitor channel
 (i18n id `patrol_backing_off`) saying the patrol keeps trying and when. While the
 entry exists, a worker's pull-forward (`fire_now(defer_if_firing=True)`, the crew-log
 wake) is refused with 409 and logged at DEBUG by its caller, so reports wait for the
 back-off's own tick, which reads all of them; a person's Fire now still runs a cycle
-at once. So with the Runtime Fabric preview on, during a back-off after failed cycles a
+at once, defers nothing and sends no notice (the streak's next deferral sends it). So with the Runtime Fabric preview on, during a back-off after failed cycles a
 worker's pushed report (its `blocked`, `question` or `done` included) does not fire the
 loop early, as the prompt wake on a worker report does otherwise: the first try after
 the back-off delivers every report made meanwhile, because a report's wake is noted

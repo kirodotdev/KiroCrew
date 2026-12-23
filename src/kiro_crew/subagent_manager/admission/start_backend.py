@@ -91,7 +91,7 @@ def run_held(
 
     async def throttle() -> Any:
         return await child_throttle(
-            manager._sessions, session_key, parent_key, backend, shares=info._start_priced_shared
+            manager._sessions, session_key, parent_key, backend, shares=info._admitted_shared
         )
 
     rank = PRIORITY_RUNNING_CHILD if parent_key else PRIORITY_CHILD

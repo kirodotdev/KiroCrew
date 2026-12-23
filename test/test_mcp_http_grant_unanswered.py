@@ -16,6 +16,7 @@ gateway still waits for.
 from __future__ import annotations
 
 import asyncio
+import json
 import secrets
 import sys
 from types import SimpleNamespace
@@ -37,6 +38,9 @@ from kiro_crew.testing.wait import finished
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 _ARGS = ["-m", http_session.STUB_MODULE, "--server", "kirocrew-core", "--agent", "kirocrew"]
+
+#: Before ``start_grants`` puts a granting daemon in its place.
+_real_grant = http_session._grant
 
 
 def _stub_entry() -> dict[str, Any]:
@@ -344,3 +348,51 @@ async def test_a_daemon_that_stops_reading_holds_no_caller_past_its_bound(short_
         for writer in writers:
             writer.transport.abort()
         server.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="gatewayd's socket is unix-only here")
+async def test_an_answer_longer_than_a_control_frame_is_read_whole(short_sock_dir):
+    # Every engine's handshake comes back in one line at a planned restart.
+    params = {"capabilities": {"x": "y" * (200 * 1024)}}
+
+    async def answers(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readline()
+        writer.write(json.dumps({"handshakes": [{"init_params": params}]}).encode() + b"\n")
+        await writer.drain()
+        writer.close()
+
+    path = str(short_sock_dir / "long.sock")
+    server = await asyncio.start_unix_server(answers, path)
+    try:
+        asked = http_session._ask(path, {"type": "http_grant", "handshakes": True})
+        answer = await finished(asked, "the long answer")
+    finally:
+        server.close()
+    assert answer["handshakes"][0]["init_params"] == params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [{"type": "http-refused", "reason": "no listener"}, {}])
+async def test_a_regrant_a_front_not_serving_yet_refuses_keeps_the_record(
+    start_grants, monkeypatch, first  # noqa: F811 -- the fixture imported above
+):
+    record = http_session._Granted(_SOCK, {"pid": ME, "servers": {}}, 4242, 1)
+    monkeypatch.setitem(http_session._GRANTED, "stub-r", record)
+    monkeypatch.setattr(http_session, "_PASS_TOLD", {})
+    answers: list[dict[str, Any]] = [
+        first,  # refused as not serving, or closed unanswered
+        {"type": "http-granted", "port": 4242, "daemon_pid": 77},
+        {"type": "http-regrant-done"},
+        {"type": "http-handshakes", "handshakes": []},
+    ]
+
+    async def _ask(socket_path: str, frame: dict[str, Any]) -> dict[str, Any]:
+        return answers.pop(0)
+
+    monkeypatch.setattr(http_session, "_ask", _ask)
+    monkeypatch.setattr(http_session, "_grant", _real_grant)
+    assert await http_session.regrant_after_restart(_SOCK, 77) == 0
+    assert http_session._GRANTED["stub-r"] is record and record.daemon_pid == 1
+    assert await http_session.regrant_after_restart(_SOCK, 77) == 1
+    assert record.daemon_pid == 77 and not answers

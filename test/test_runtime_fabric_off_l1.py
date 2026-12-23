@@ -185,6 +185,8 @@ async def _stop(*a, **k):
     raise SystemExit(0)
 
 cli_server.run_gateway = _stop
+# The gateway command installs Node on a host without one.
+cli._ensure_node = lambda *a, **k: True
 try:
     cli.main()
 except SystemExit:
@@ -277,10 +279,10 @@ def test_off_the_settings_schema_serves_mains_keys_and_none_of_the_fabrics(monke
     paths = [e.path for e in schema.served_entries(schema.SCHEMA_REGISTRY)]
     # The switch's own preview row is served off: it is how the fabric is turned on.
     mains = [p for p in paths if p != "dashboard.feature_previews.runtime_fabric"]
-    # MAIN_BASE value: sha256(json.dumps([e.path for e in SCHEMA_REGISTRY])), 1049
+    # MAIN_BASE value: sha256(json.dumps([e.path for e in SCHEMA_REGISTRY])), 1047
     # paths
     digest = hashlib.sha256(json.dumps(mains).encode()).hexdigest()
-    pin = "1049 1cf125182b13ebd28475cb55bbc758bc8f00d12e0d7ecd2f2d94b9f6540019a7"
+    pin = "1047 49462a128cea818335983052676ad76aaebb944db10b2589a8bb40e8734a0928"
     ours = f"{len(mains)} {digest}"
     assert ours == main_value(
         tmp_path, _MAINS_SETTINGS_SCRIPT, pin, ours=ours, what="settings schema paths"

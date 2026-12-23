@@ -102,12 +102,29 @@ def _pull_trailing_fd_prefix(seg: "list[str]") -> str:
 
 
 def _can_fire(command: str) -> bool:
-    if platform_compat.IS_WINDOWS and _WINDOWS_CAN_FIRE_RE.search(command):
-        return True
-    if _CAN_FIRE_RE.search(command):
-        return True
-    # A shell folds ``\`` + newline first, so ``r\`` + newline + ``m -rf ~`` runs rm.
-    return "\\\n" in command and bool(_CAN_FIRE_RE.search(_shell._fold_line_continuations(command)))
+    # on Windows also with cmd's and PowerShell's escapes applied: ``r^d`` runs ``rd``
+    for text in dict.fromkeys((command, _windows_escapes_applied(command))):
+        if platform_compat.IS_WINDOWS and _WINDOWS_CAN_FIRE_RE.search(text):
+            return True
+        if _CAN_FIRE_RE.search(text):
+            return True
+        # A shell folds ``\`` + newline first, so ``r\`` + newline + ``m -rf ~`` runs rm.
+        if "\\\n" in text and _CAN_FIRE_RE.search(_shell._fold_line_continuations(text)):
+            return True
+    return False
+
+
+def _windows_escapes_applied(command: str) -> str:
+    """*command* with cmd's ``^`` and PowerShell's backtick escapes applied, on Windows
+    only: each mark is dropped and the character after it kept (``r^d`` runs ``rd``), and
+    a ``^`` before a newline joins the two lines (one at the end is dropped). A backtick
+    before a newline stays for the continuation reading (:data:`_PS_CONTINUATION_RE`),
+    and a backtick before a backtick, ``$`` or a double quotation mark is read as a plain ``_``:
+    PowerShell reads that pair as the literal mark (``"`$HOME"`` names a folder called
+    ``$HOME``). Elsewhere *command* itself."""
+    if not platform_compat.IS_WINDOWS:
+        return command
+    return _WINDOWS_ESCAPE_RE.sub(lambda m: "_" if m[1] else m[2] or "", command)
 
 
 #: The scratch roots whose direct entries an ``rm`` may remove without the rm rows asking.
@@ -170,6 +187,10 @@ _PROFILE_BACKSLASH_RE = re.compile(
 #: Windows only. PowerShell's line continuation: a backtick right before a newline (LF or
 #: CRLF), which joins the two lines into one command.
 _PS_CONTINUATION_RE = re.compile(r"`\r?\n")
+#: Windows only. An escape the floor applies (:func:`_windows_escapes_applied`): a ``^``
+#: before a newline or at the end, or a ``^`` or backtick before any other character
+#: (group 2); a backtick before a backtick, ``$`` or a double quotation mark is a literal (group 1).
+_WINDOWS_ESCAPE_RE = re.compile(r"(`[`$\"])|\^(?:\r?\n|\Z)|[\^`]([^\r\n])")
 #: Windows only. Where a PowerShell comment (``#`` or ``<#``) may start: right after one of
 #: these. Glued to the word before it, ``<#`` is part of that word (``-Recurse<##>-Force``);
 #: one more reading also starts one right after a ``,`` or a parameter's ``:``.
@@ -575,16 +596,18 @@ def _rm_wipe_targets(command: str) -> "set[str]":
     kinds: set[str] = set()
     # read with and without ``${…}`` tracking: the untracked reading is the
     # base one, so tracking can only add refusals
-    # each segment with whether the rm reading reads it too (the Windows reader reads all)
+    # each segment with whether the rm reading reads it too (the Windows reader reads all;
+    # ``None``: only for a Windows spelling of rm, see below)
     # Bash drops a redirection anywhere in a command before it runs the program, so
     # ``sudo 2>/dev/null rm -rf /`` runs the same ``rm`` as ``sudo rm -rf /``: each
     # command with one is also rendered without the live redirections the reader
     # found, so a quoted ``'>'`` stays a word. The reading as written still stands.
-    segments = [
+    segments: "list[tuple[str, bool | None]]" = [
         (s, True)
         for track in (True, False)
         for s in _render_segments(command, track, quoted_tilde=False, also_dropped=True)
     ]
+    escaped_segments: "list[tuple[str, bool | None]]" = []  # read after the others, see below
     if platform_compat.IS_WINDOWS:
         # PowerShell joins a line that ends in a backtick to the next one, so
         # ``Remove-Item -Recurse -Force `` + backtick-newline + ``~`` is one command; the
@@ -600,38 +623,51 @@ def _rm_wipe_targets(command: str) -> "set[str]":
             if "<#" in t
             for glued in (False, True)
         ]
-        for text in dict.fromkeys((command, joined, *uncommented)):
+        # cmd drops a ``^`` and PowerShell a backtick and keeps the next character, so each
+        # text above is read once more that way, by their delete readings and, for a Windows
+        # spelling of rm (``rm.exe``), the rm reading: a bare ``rm`` is Git Bash's, which
+        # keeps a ``^`` and runs a backtick span as a command (``rm -rf `find ~ -name x` ``)
+        texts: "dict[str, bool | None]" = dict.fromkeys((command, joined, *uncommented), True)
+        for text in [_windows_escapes_applied(t) for t in texts]:
+            texts.setdefault(text, None)
+        for text, rm_reads in texts.items():
+            into = segments if rm_reads else escaped_segments  # list ``+=`` extends in place
             try:
                 if text is not command:
-                    segments += [(s, True) for s in _segments(text)]
+                    into += [(s, rm_reads) for s in _segments(text)]
                 # PowerShell and cmd read that ``\`` as a separator: ``C:\ -Recurse``, ``~\*``;
                 # the view after a profile variable is one more view, so it only adds targets
                 views = (rx.sub(r"\1/", text) for rx in (_ROOT_BACKSLASH_RE, _PROFILE_BACKSLASH_RE))
                 for n, view in enumerate(dict.fromkeys(views)):
                     try:
-                        segments += [(s, True) for s in _segments(view)] if view != text else []
+                        into += [(s, rm_reads) for s in _segments(view)] if view != text else []
                         if "~" in text:  # PowerShell resolves a quoted ``~``; rm does not
-                            segments += [
+                            into += [
                                 (s, False) for s in _render_segments(view, True, quoted_tilde=True)
                             ]
                     except Exception:  # incl. RecursionError
                         if n == 0:  # an error in the profile view leaves the first view's targets
                             raise
             except Exception:  # incl. RecursionError
-                # A comment reading only adds: text it cannot read past the comment (the
-                # depth cap stops at that ``#``) leaves the other readings' targets standing.
+                # A comment or escape reading only adds: text it cannot read (the depth
+                # cap stops at that ``#``) leaves the other readings' targets standing.
                 if text in (command, joined):
                     raise
-    for segment, rm_reads in segments:
-        # ``sudo ${x}rm -rf ~`` runs ``rm`` too: the program word is cleared past each
-        # launcher, and one it exposes (``env ${x}env rm``) is walked; each pass shortens
-        words = _program_words(_shell._shell_tokens(segment))
-        while (launched := _program_words(_past_wrappers(words))) != words:
-            words = launched
-        name = _shell._program_basename(words[0]) if words else ""
-        if platform_compat.IS_WINDOWS:
-            kinds |= _windows_wipe_targets(name.lower(), words[1:])
-        if not rm_reads:
+    for i, (segment, rm_reads) in enumerate([*segments, *escaped_segments]):
+        try:
+            # ``sudo ${x}rm -rf ~`` runs ``rm`` too: the program word is cleared past each
+            # launcher, and one it exposes (``env ${x}env rm``) is walked; each pass shortens
+            words = _program_words(_shell._shell_tokens(segment))
+            while (launched := _program_words(_past_wrappers(words))) != words:
+                words = launched
+            name = _shell._program_basename(words[0]) if words else ""
+            if platform_compat.IS_WINDOWS:
+                kinds |= _windows_wipe_targets(name.lower(), words[1:])
+        except Exception:  # incl. RecursionError
+            if i < len(segments):
+                raise
+            continue  # an escaped text's segment only adds targets too
+        if not (rm_reads or (rm_reads is None and name.lower() in _RM_WORDS - {"rm"})):
             continue
         if name not in _RM_WORDS and name.lower() not in _RM_WORDS - {"rm"}:  # Windows: any case
             continue

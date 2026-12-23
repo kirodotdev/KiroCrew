@@ -297,6 +297,36 @@ async def test_a_session_on_the_runtime_restarts_its_empty_clock(
     await mgr.close_all()
 
 
+@pytest.mark.asyncio
+async def test_a_session_between_two_sweeps_restarts_the_empty_clock(
+    cfg, monkeypatch, runtime_fabric_on
+):
+    """No sweep sees a short session, so choosing the runtime for it starts the time over."""
+    import kiro_crew.session_background as bg
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    clock = ManualClock(monotonic_start=1000.0)
+    clock.install(monkeypatch, bg)
+    mgr = SessionManager(cfg, provider_factory=_provider_factory())
+    monkeypatch.setattr(mgr, "_bg_backend_supports_runtime", lambda: True)
+    monkeypatch.setattr(mgr, "_configured_bg_backend_raw", lambda: ACP_BACKEND_KAS)
+    monkeypatch.setattr(bg, "sandbox_tier_tightened", lambda *_a: False)
+    rt = _runtime(busy=False, stale=None)
+    rt.acp_backend = ACP_BACKEND_KAS
+    rt.create_session = AsyncMock(return_value=object())
+    mgr._bg_runtime = rt
+
+    assert await mgr._reap_idle_stale_bg_runtime() is False
+    clock.advance(bg.BG_EMPTY_RETIRE_SECS - 1)
+    await mgr.get_bg_session()
+    rt.create_session.assert_awaited_once()
+    clock.advance(2)
+    assert await mgr._reap_idle_stale_bg_runtime() is False
+    clock.advance(bg.BG_EMPTY_RETIRE_SECS)
+    assert await mgr._reap_idle_stale_bg_runtime() is True
+    await mgr.close_all()
+
+
 # ── The RSS ceiling the real runtime is built with ───────────────────────────
 #
 # The tests above stub ``_is_stale``. These build the runtime through

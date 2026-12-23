@@ -599,6 +599,15 @@ TYPES: tuple[EntryType, ...] = (
                     "header states."
                 ),
             ),
+            Field(
+                "withdrawn",
+                JSON_BOOL,
+                note=(
+                    "True on a second entry for a child whose create or fork failed after "
+                    "its first one was written: that child never became a session. Absent "
+                    "otherwise."
+                ),
+            ),
         ),
         note=(
             "Recorded on the CREATOR's log at the moment of creation, because the "

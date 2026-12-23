@@ -1369,7 +1369,7 @@ ceiling, against 4 live slots. The sweep asks the question off the reuse path,
 under `_bg_runtime_lock`, and retires only a runtime with NO active or
 initializing session. A KAS runtime is also retired once it has held no session
 for `BG_EMPTY_RETIRE_SECS` (120), counted from the first sweep that found it
-empty (`_empty_long_enough`): an empty engine still holds about 224 MB, and one
+empty (`_empty_long_enough`) since `get_bg_session` last chose it: an empty engine still holds about 224 MB, and one
 that served many sessions keeps the heap they grew.
 
 It PARKS rather than kills, through `_detach_bg_runtime_locked(..., park_only=True)`,
@@ -2771,7 +2771,7 @@ against sweep completeness, and are torn down at `close_all`.
   at 0 a session whose engine still works after the turn would be closed mid-work.
   A session that holds live work never hibernates (`session_hibernate.limit_for`,
   `keeps_resident`): one whose harness launched background work (any age; the
-  hold bounds only the ordinary expiry) or whose slot has an armed monitor loop
+  hold bounds only the ordinary expiry) or whose slot has an active monitor loop
   keeps the ordinary timeout and hold, and a probe that cannot answer keeps it
   too. So does one that carries an MCP server other than Kiro Crew's own
   (`session_hibernate.holds_tool_state`, read from the session's own MCP report, in
@@ -2785,8 +2785,10 @@ against sweep completeness, and are torn down at `close_all`.
   profile (`session_runs_remotely`); it keeps the ordinary timeout, as every chat
   does with the fabric off. The choice is read only for a session whose bound
   marker remains (`SessionEnvironmentChoices.may_be_bound`, one stat; every row
-  is written after its marker), so the sweep, synchronous on the loop, reads no
-  choices store for a chat never bound. A session whose marker remains counts as
+  is written after its marker), so the sweep reads no choices store for a chat never
+  bound. The two facts that can read a file, `resumable` and `workspace_hold`, are asked
+  off the event loop after the scan let the registry lock go
+  (`session_hibernate.held_on_disk`), only of the candidates hibernation alone would end. A session whose marker remains counts as
   bound when the store cannot be read; a never-bound session is local either way.
   The scan asks these holds only of a session idle past its hibernation limit
   (`limit_for` with the scan's `now`): one that is not is not idle past the
@@ -2801,11 +2803,12 @@ against sweep completeness, and are torn down at `close_all`.
   processes were stopped and started again (`session_hibernate.return_note`), unless the
   ordinary timeout passed first or the key starts a new conversation. One sweep ends every expired tenant of a shared process:
   ending one makes the engine send frames to its co-tenants, so once the sweep
-  has ended a tenant of a shared chat process, a co-tenant is re-read with the
-  frame stamp its scan saw (`session_hibernate.recheck_activity`); a turn, read
-  live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
-  records it due at the ordinary limit, and `expire_hibernated` fires
-  `on_session_expire` at a later sweep once that limit has passed, unless the
+  has ended a tenant of a shared chat process, a co-tenant on that same runtime
+  is re-read with the frame stamp its scan saw (`session_hibernate.recheck_activity`);
+  a turn, read live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
+  records its last activity, and `expire_hibernated` fires
+  `on_session_expire` at a later sweep once the ordinary limit in force at that sweep
+  has passed (one a turn was already admitted onto waits for a later sweep), unless the
   session came back first. Incognito and temporary sessions, and every other
   harness, keep the ordinary limit. There is no setting: with the runtime fabric off
   (`edition_locks.runtime_fabric_on`) `session_hibernate` is not loaded, `_expire_idle`
@@ -7637,7 +7640,7 @@ not disposal, is therefore what had to change.
 what keeps an ordinary Python process off a kill path: `argv[0]`'s basename is a CPython
 spelling, the launcher's interpreter flags occupy the next positions exactly and in order,
 that token's basename carries both the prefix and the suffix `sandbox_argv.py` generates its
-launcher tempfile with, its DIRECTORY is `sandbox.namespace_launcher_script_dir()`, and at
+launcher tempfile with (named in `sandbox_run_dir.py`), its DIRECTORY is `sandbox.namespace_launcher_script_dir()`, and at
 least one token follows. A plain `python foo.py kiro-cli` fails three of the five. The
 suffix is carried because the `.sb` seatbelt profile is written beside the launcher under
 the same prefix. The `<interpreter>` is `supervised_tree.running_interpreter_path()`: on
@@ -8209,10 +8212,12 @@ and capped at 16. On a backend whose chats share processes
 (`limits_off.shares_processes`, positive identity) `auto` leaves `_start_sem` a
 barrier only (`limits_off.UNLIMITED` permits, still drained by the identity
 sweep); Kiro CLI, Claude and every process-per-session backend keep main's width,
-and so does a cold start on such a backend on a sharing gateway: it also holds a
+and so does a cold start on such a backend on a sharing gateway, and any start once
+sharing is turned off live (the gate never shrinks): it also holds a
 permit of a second semaphore at main's width (`cold_start_sizing.unshared_permit`,
 keyed on the provider's own backend, sized at its first such start and widened wherever
-`widen_cold_start_queues` widens `_start_sem`).
+`widen_cold_start_queues` widens `_start_sem`). It takes that permit first, so a start
+still queued on it holds nothing the identity sweep's `drain` waits for.
 On the sharing backend every start
 held it from before its spawn until its MCP servers reported, a join to a running
 shared process included, so a burst of joins queued 8 at a time (64 chats: 31 s of
@@ -8242,23 +8247,30 @@ must not wait for a slot. A lifecycle lease
 (`mark_lifecycle_lease`) gives its own claim back (`give_back`), and its one later
 release does nothing: an idle listening life is not active work, and another turn's
 claim on the key keeps its count. A key owes at most one such release however often
-it gives back, since a channel member re-claims and gives back after each clear or
+it gives back, and only that holder's release uses it up (a failed claim of another task
+ends its own count, `end_claim`), since a channel member re-claims and gives back after each clear or
 reset but releases once. A lifecycle holder's active turns (`set_lifecycle_turn_active`) take no claim
 either, so the budget does not count them: a channel agent's turns can run past
 the memory the limit read. A won-race retry the same task makes inside one claim (`_BUDGET_CLAIM`)
 counts nothing. The limit is not a setting: the slots held now plus the slots
 free memory buys (`subagent._available_memory_gb`, cgroup-clamped, less
 `RESERVE_MB`, over `SESSION_COST_MB`, the measured cost of one more active session
-on KAS), fixed when read and re-read every 30 s. Free memory already excludes
+on KAS), fixed when read and re-read every 30 s. The gateway's budget never reads the host
+on its event loop: a reading past its age has the next one taken on a thread, one at a time,
+while the line goes on from the last (`AgentBudget._refresh`), and only a claim that finds
+none, or one older than 60 s (`STALE_SECS`: the first claim, or the first after an idle
+time), waits for it, at most 2 s (`READING_WAIT_SECS`; then the last reading serves, or the
+floor with none). Free memory already excludes
 what running sessions use, so their slots are added back rather than counted
 twice. At or below main's danger line (`resource_status.resolve_memory_lines`'s critical
-figure, asked through `fabric_engine_capacity.EngineCapacity.below_line`) agent work has
+figure, read with the free memory by `fabric_engine_capacity.EngineCapacity.below_line`) agent work has
 no floor: a claim that is neither a person's nor a conductor's own is not granted past
 the slots held at the reading, until it has waited `LOW_HOLD_SECS` (1,200 s, the lease
 table's own bound), after which it meets the ordinary limit. Above the line, and for a
 person or a conductor always, it never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
 rises past `machine_slots`, what the whole machine buys at the same price
-(physical memory, or the container's cgroup limit when lower, less `RESERVE_MB`),
+(physical memory, or the lowest cgroup limit agents run under when lower, never a cap on
+the gateway alone, less `RESERVE_MB`),
 so a slot held whose session has not yet taken its memory, and so is read again as
 free, cannot admit more turns than the machine holds (256 GB: 2032 slots; 16 GB:
 112). A held slot WEIGHS one session, except a lean one: a claim whose session's
@@ -8439,9 +8451,12 @@ half the limit, at least `MIN_SLOTS` (on an 8 GB host 3 engines of their own at 
 registry mode and 5 every-server claims where chats share, against 6 and 13 before this
 line, model), so heavy claims still run beside other work. A heavy waiter held only by its line
 (it fits the limit) never holds back a waiter of one slot or less behind it that fits, as a
-throttled or capped waiter does not (`AgentBudget._wake`, one walk that asks each waiter's
+throttled or capped waiter does not, and a waiter the walk leaves in line never ends it:
+a child behind it whose parent has a slot to lend still starts (`AgentBudget._wake`, one walk that asks each waiter's
 price once a wake, plus once more for a fairest pick that is not the head, which is judged by its own throttle and limit); claims heavier than a slot keep their order among themselves, and
-waiters full at the limit keep theirs. So it
+waiters full at the limit keep theirs. A claim heavier than the limit itself (a 3 GB
+process on a 4 GB host) runs alone: it is granted once nothing else is held
+(`AgentBudget._fits`), and holds nobody back until then. So it
 waits while lighter claims hold `in_use` above its line less its weight, with no bound:
 lighter claims that keep arriving keep passing it. On the 32 GB host in registry mode
 (`memory.high` 23,667 MiB, about 380 MB an engine) this holds 41 engines at once instead
@@ -8529,7 +8544,7 @@ the gateway's CPU (`kiro_crew/cpu_lane.py`): the turn-build admission
 (`executors._CountingSemaphore`, `_EMBED_ADMISSION_WIDTH` wide: 6, or fewer on a host whose embed pool is smaller) and the session-start projection lane
 (`cpu_lane.to_thread`, 4 wide) serve a waiter whose work a person waits on first,
 and a person's start projection does not wait in the start lane at all: the lane
-only bounds how many background projections share the interpreter with it. While a person waits on a turn's claim and prompt build (a dashboard turn at FOREGROUND, counted from `_turn_admit` to the `prompt_built` mark in `_run_chat`, or a channel message a person sent, `cpu_lane.person_turn`, until `cpu_lane.end_person_window` right after `build_message` in `messaging/dispatch.py`), no new background build on either of those paths, or on the memory and recall admissions, starts, nor does a new `work_dispatch` batch start (`BACKGROUND_WIDTH_UNDER_PERSON` is 0, `cpu_lane.background_place`). The window ends before the stream, so a person's own sub-agents and workflow steps, which start mid-stream, are not held. A second window, from the same admission of a FOREGROUND dashboard turn to its stream's first event (`cpu_lane.person_frame_open` / `person_frame_close`), holds only the sliced slot-list pass, at most `THREAD_HOLD_MAX_SECS` per list sent ([learn-cron-dashboard](learn-cron-dashboard.md), `state_parts/slots_push.py`). Beside 300 starting workers a person's new-chat claim took 0.59-1.47 s and its prompt build 0.27-0.54 s at width 2, and 0.20-0.47 s and 0.05-0.09 s at width 0 (alone 0.15 s and 0.05 s); a 64-step workflow and 64 sub-agents started beside a person sending a turn every 5 s finished within 1% of width 2, and 300 workers within 2%: every runnable thread takes an equal share of the interpreter lock, the event loop's included, so every background build beside the person's slows it. A background build takes its place BEFORE anything a person's build also takes: `executors._run_admitted` and `acquire_embed_admission` wait at the gate first and take the memory, recall or background admission slot after, and a task holding a reserved slot is not held at either gate until it hands the slot to its build (`cpu_lane.hold_unheld`). Taking the slot first made six worker builds hold all six memory slots while waiting for the person, whose build waited 60 s for a slot and failed `memory_unavailable` (1 conductor and 300 workers). The wait at this gate ends at `THREAD_HOLD_MAX_SECS` (2 s), as a held thread call's does. Builds already running finish; with the runtime fabric off there is no CPU lane. The loop's default executor applies the same width (`cpu_lane.ThreadGate`, `executors.configure_default_executor`): while that window is open for a person's or a conductor's turn (a conductor's opens once its claim raises it to FOREGROUND, `_turn_admit`, so it covers its prompt build), a call submitted from a task marked background (`cpu_lane.set_priority`: a background turn, a session open, a batch start) waits until the window ends or a place frees, in order, holding no pool thread, and never past `THREAD_HOLD_MAX_SECS` (2 s). A task nobody marked (an HTTP request from the person's own browser) is never held. Neither gate holds the start of a chat its owner just opened or cleared (`cpu_lane.PERSON_PLACEMENT`), nor a background start a person's message has joined (`_wait_for_joined_start` calls `cpu_lane.person_waits_on`): the turn that would hold it is the one waiting for it, and a start makes about thirty such calls in a row, so a message sent 2 s into its chat's own pre-warm waited 64 s against 3.4 s on main. Such a start keeps its BACKGROUND place in every queue. An engine's reader carries no class at all ([acp-client](acp-client.md), `cpu_lane.outliving_task`). Neither gate holds a call made while its task holds a lock a person's claim also takes (`cpu_lane.ClaimPathLock`, the session registry lock `SessionRegistryState.lock`): a background start registers its session under that lock and awaits thread calls inside it (the scratch-tree record, the start crumb), so a held call there made the person's claim wait on the lock for up to the hold bound (300 workers: claims of 3.9-4.1 s against 0.15 s alone). Beside 300 dispatched workers (no model) the pool threads held 58% of the gateway's lock; with the gate a person's turn on an open chat took 0.38 s against 1.02 s.
+only bounds how many background projections share the interpreter with it. While a person waits on a turn's claim and prompt build (a dashboard turn at FOREGROUND, counted from `_turn_admit` to the `prompt_built` mark in `_run_chat`, or a channel message a person sent, `cpu_lane.person_turn`, from its admission by the Shared Crew gate (`channel_fair_admission.run_admitted`; the wait there is not counted) until `cpu_lane.end_person_window` right after `build_message` in `messaging/dispatch.py`), no new background build on either of those paths, or on the memory and recall admissions, starts, nor does a new `work_dispatch` batch start (`BACKGROUND_WIDTH_UNDER_PERSON` is 0, `cpu_lane.background_place`). The window ends before the stream, so a person's own sub-agents and workflow steps, which start mid-stream, are not held. A second window, from the same admission of a FOREGROUND dashboard turn to its stream's first event (`cpu_lane.person_frame_open` / `person_frame_close`), holds only the sliced slot-list pass, at most `THREAD_HOLD_MAX_SECS` per list sent ([learn-cron-dashboard](learn-cron-dashboard.md), `state_parts/slots_push.py`). Beside 300 starting workers a person's new-chat claim took 0.59-1.47 s and its prompt build 0.27-0.54 s at width 2, and 0.20-0.47 s and 0.05-0.09 s at width 0 (alone 0.15 s and 0.05 s); a 64-step workflow and 64 sub-agents started beside a person sending a turn every 5 s finished within 1% of width 2, and 300 workers within 2%: every runnable thread takes an equal share of the interpreter lock, the event loop's included, so every background build beside the person's slows it. A background build takes its place BEFORE anything a person's build also takes: `executors._run_admitted` and `acquire_embed_admission` wait at the gate first and take the memory, recall or background admission slot after, and a task holding a reserved slot is not held at either gate until it hands the slot to its build (`cpu_lane.hold_unheld`). Taking the slot first made six worker builds hold all six memory slots while waiting for the person, whose build waited 60 s for a slot and failed `memory_unavailable` (1 conductor and 300 workers). The wait at this gate ends at `THREAD_HOLD_MAX_SECS` (2 s), as a held thread call's does. Builds already running finish; with the runtime fabric off there is no CPU lane. The loop's default executor applies the same width (`cpu_lane.ThreadGate`, `executors.configure_default_executor`): while that window is open for a person's or a conductor's turn (a conductor's opens once its claim raises it to FOREGROUND, `_turn_admit`, so it covers its prompt build), a call submitted from a task marked background (`cpu_lane.set_priority`: a background turn, a session open, a batch start) waits until the window ends or a place frees, in order, holding no pool thread, and never past `THREAD_HOLD_MAX_SECS` (2 s). A task nobody marked (an HTTP request from the person's own browser) is never held. Neither gate holds the start of a chat its owner just opened or cleared (`cpu_lane.PERSON_PLACEMENT`), nor a background start a person's message has joined (`_wait_for_joined_start` calls `cpu_lane.person_waits_on`): the turn that would hold it is the one waiting for it, and a start makes about thirty such calls in a row, so a message sent 2 s into its chat's own pre-warm waited 64 s against 3.4 s on main. Such a start keeps its BACKGROUND place in every queue. An engine's reader carries no class at all ([acp-client](acp-client.md), `cpu_lane.outliving_task`). Neither gate holds a call made while its task holds a lock a person's claim also takes (`cpu_lane.ClaimPathLock`, the session registry lock `SessionRegistryState.lock`): a background start registers its session under that lock and awaits thread calls inside it (the scratch-tree record, the start crumb), so a held call there made the person's claim wait on the lock for up to the hold bound (300 workers: claims of 3.9-4.1 s against 0.15 s alone). Beside 300 dispatched workers (no model) the pool threads held 58% of the gateway's lock; with the gate a person's turn on an open chat took 0.38 s against 1.02 s.
 
 **The start projection.** A KAS session start's projection lives in `acp/harness/kas_projection.project`, a function of a `ProjectionRequest` and the data home. `KasHarness.session_extras` runs it in a worker thread through the start lane (`cpu_lane.to_thread`, above), inside one `build_reuse.in_one_build`.
 Whose work it is travels in `cpu_lane.PRIORITY`, set by the turn from its

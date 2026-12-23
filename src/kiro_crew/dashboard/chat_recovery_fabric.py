@@ -67,7 +67,10 @@ def shared_dependency_delay(
     if throttled:
         report_throttle(exc, signal, slot_key=slot_key, account=account)
     if throttled and AGENT_BUDGET.is_person(slot_key):
-        return min(max(0.0, float(local_delay)), PERSON_THROTTLE_DELAY_SECS)
+        # Not the cooldown agents share, but the provider's own word: sent earlier, each
+        # retry of the person's ladder is refused again.
+        own = 0.0 if signal.retry_at is None else float(signal.retry_at) - time.time()
+        return max(0.0, min(float(local_delay), PERSON_THROTTLE_DELAY_SECS), own)
     delay = float(local_delay)
     if signal.retry_at is not None:
         delay = max(delay, float(signal.retry_at) - time.time())

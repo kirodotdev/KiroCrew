@@ -19,7 +19,7 @@ import pytest
 import pytest_asyncio
 from mcp_http_front_helpers import needs_listener_handoff, release, start_front
 
-from kiro_crew.mcp_gateway import http_front
+from kiro_crew.mcp_gateway import http_front, http_front_events, http_front_stop, http_listener
 from kiro_crew.testing.wait import async_wait_until, finished
 
 TOKEN = "d" * 64
@@ -190,3 +190,45 @@ async def test_no_new_work_is_taken_while_the_front_listens_for_an_answer(engine
     with pytest.raises(aiohttp.ClientConnectionError):
         await finished(engine.http.get(engine.url, headers=engine.headers), "a new stream")
     assert len(engine.server.seen) == before
+
+
+async def test_the_front_listens_at_the_depth_the_gateway_reserved(engine, monkeypatch):
+    # Starting a site calls listen() again, on the socket the gateway holds too.
+    depths: list[int] = []
+    real = asyncio.get_running_loop().create_server
+
+    async def create_server(*args: Any, backlog: int, **kwargs: Any) -> Any:
+        depths.append(backlog)
+        return await real(*args, backlog=backlog, **kwargs)
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "create_server", create_server)
+    await engine.begin()
+    await engine.question()
+    await finished(http_front.begin_stop(), "begin_stop")
+    for site in list(http_front._STATE["runner"].sites):
+        await site.stop()
+    http_front_stop.follow_questions()
+    await async_wait_until(_listening)
+    assert depths == [http_listener.BACKLOG]
+
+
+async def test_with_more_questions_than_are_kept_a_stopping_front_still_takes_each_answer(
+    engine, monkeypatch
+):
+    """None is dropped for the bound, and the front listens until the session closes."""
+    monkeypatch.setattr(http_front_events, "MAX_OPEN_ASKS", 1)
+    await engine.begin()
+    (grant,) = http_front._GRANTS.values()
+    (session,) = grant.sessions.values()
+    asked = await engine.question()  # kept by name
+    past, _void = session.asked.opened("past the bound")
+    await finished(http_front.begin_stop(), "begin_stop")
+    await finished(engine.post({"id": asked["id"], "result": {}}), "the kept one's answer")
+    # The kept question is answered; the other may still be, so its way in stays open.
+    assert not session.asked._open and session.asked.untracked
+    await finished(http_front._STATE["follow"], "the listener's check")
+    assert _listening()
+    assert (await finished(engine.post({"id": past, "result": {}}), "its answer"))[0] == 202
+    session.close()
+    assert not session.asked.untracked and len(session.asked) == 0
+    await async_wait_until(lambda: not _listening())

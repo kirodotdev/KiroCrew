@@ -271,12 +271,16 @@ async def test_a_child_that_moved_then_blocked_is_seen_within_55_s(clock, proc):
 
 
 @pytest.mark.asyncio
-async def test_a_tracked_child_that_exits_reads_dead_at_most_55_s_later(clock, proc):
+@pytest.mark.parametrize("zombie", [False, True], ids=["gone", "zombie"])
+async def test_a_tracked_child_that_exits_is_seen_on_the_next_wake(clock, proc, zombie):
     _add_child(proc)
     paced = _FIRST + _POLL + _CHECK
 
     def exit_child() -> None:
         proc.remove_pid(_CHILD)
+        if zombie:
+            _add_child(proc, state="Z")
+            return
         proc.add_pid(_RUNTIME, cmdline="kiro-cli acp", children=[])
 
     turn = _Turn(clock, proc, events=[(lambda t: t == paced + 1.0 * _POLL, exit_child)])
@@ -284,11 +288,9 @@ async def test_a_tracked_child_that_exits_reads_dead_at_most_55_s_later(clock, p
     events = await turn.run(600.0)
 
     assert events[-1].stop_reason == STOP_REASON_TOOL_STALL
-    # Gone seen at the next paced consult (190 s); the grace then runs on
-    # every wake, so DEAD is read 20 s later.
-    assert turn.cancelled_at == paced + _CHECK + 20.0
-    every_wake = paced + _POLL + 20.0
-    assert turn.cancelled_at - every_wake <= _CHECK - _POLL
+    # Gone seen on the wake it happened at, not at the next paced consult; the grace
+    # then runs on every wake, so DEAD is read 20 s later, as with no pace.
+    assert turn.cancelled_at == paced + _POLL + 20.0
 
 
 @pytest.mark.asyncio

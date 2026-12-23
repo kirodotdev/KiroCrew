@@ -43,6 +43,7 @@ _CONTAINERS = (
     ("kiro_crew.acp.kas_mcp_list_ask", "_IN_FLIGHT"),
     ("kiro_crew.acp.kas_mcp_session_scope", "_OWNER_GENERATIONS"),
     ("kiro_crew.acp.kas_mcp_session_scope", "_PARENT_SCOPES"),
+    ("kiro_crew.acp.session_provider_new_conversation", "_ENDING"),
     ("kiro_crew.acp.fabric_liveness_proc", "_last_scans"),
     ("kiro_crew.acp.fabric_liveness_proc", "_running_scans"),
     ("kiro_crew.acp.fabric_liveness_proc", "_running_walks"),
@@ -52,9 +53,11 @@ _CONTAINERS = (
     ("kiro_crew.agent_parts.spec_lookup", "_SCANNED_NAMES"),
     ("kiro_crew.context_turn_fabric", "_PROBE_HELD"),
     ("kiro_crew.dashboard.create_rate_limit_fabric", "_waiters"),
+    ("kiro_crew.dashboard.setup_failure_report", "_IN_FLIGHT"),
     ("kiro_crew.dashboard.work_dispatch_batch", "_TASKS"),
+    ("kiro_crew.execution_context_fabric", "_LOST_LOGGED"),
     ("kiro_crew.fabric_session_create", "_LEDGER_EXEMPT_USED"),
-    ("kiro_crew.fabric_session_create", "_EDGE_LANDED"),
+    ("kiro_crew.fabric_session_create", "_EDGE_WRITTEN"),
     ("kiro_crew.mcp_gateway.backend_record", "_TARGET"),
     ("kiro_crew.mcp_gateway.backend_record", "_WRITER"),
     ("kiro_crew.mcp_gateway.backend_record", "_ASKS"),
@@ -62,9 +65,12 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.folder_scope_fabric", "_RUNTIMES"),
     ("kiro_crew.mcp_gateway.http_front", "_GRANTS"),
     ("kiro_crew.mcp_gateway.http_front", "_REVOKED_STUBS"),
+    ("kiro_crew.mcp_gateway.http_front_carry", "_ENDED"),
+    ("kiro_crew.mcp_gateway.http_front_carry", "_ENDED_FILE"),
     ("kiro_crew.mcp_gateway.http_per_chat", "_COPIES"),
     ("kiro_crew.mcp_gateway.http_per_chat", "_HOLDERS"),
     ("kiro_crew.mcp_gateway.http_session", "_GRANTED"),
+    ("kiro_crew.mcp_gateway.http_session", "_HEARD"),
     ("kiro_crew.mcp_gateway.http_session", "_PASS_TOLD"),
     ("kiro_crew.mcp_gateway.http_session", "_UNREVOKED"),
     ("kiro_crew.mcp_gateway.per_chat_copy", "_LIVE_SCOPES"),
@@ -96,6 +102,9 @@ _ZERO_AT_IMPORT = (
     ("kiro_crew.agent_scratch_trees_fabric", "_LIVE_AT_LAST_SWEEP"),
 )
 
+#: ``(module, name, attribute)``: a count on an instance other modules hold, set to ``0``.
+_COUNTS_TO_ZERO = (("kiro_crew.cpu_lane", "THREAD_GATE", "people"),)
+
 #: ``(module, name)``: a dict put back to the keys and values it holds at import, so a
 #: key a test added is gone and a value it changed is as it was.
 _DICTS_AT_IMPORT = (
@@ -124,6 +133,11 @@ def _to_import_state() -> None:
         module = sys.modules.get(module_name)
         if module is not None:
             setattr(module, name, 0)
+    for module_name, name, attribute in _COUNTS_TO_ZERO:
+        # From the namespace: a stand-in module that records each read has no such name.
+        holder = getattr(sys.modules.get(module_name), "__dict__", {}).get(name)
+        if holder is not None:
+            setattr(holder, attribute, 0)
     for module_name, name, at_import in _DICTS_AT_IMPORT:
         module = sys.modules.get(module_name)
         if module is not None:
@@ -143,8 +157,8 @@ def _to_import_state() -> None:
 @per_test_guard
 def _fresh_fabric_caches():
     """Put the caches in :data:`_CONTAINERS`, :data:`_NONE_AT_IMPORT`,
-    :data:`_KEYS_TO_NONE`, :data:`_ZERO_AT_IMPORT`, :data:`_DICTS_AT_IMPORT` and
-    :data:`_FRESH_INSTANCES` back as import left them.
+    :data:`_KEYS_TO_NONE`, :data:`_ZERO_AT_IMPORT`, :data:`_COUNTS_TO_ZERO`,
+    :data:`_DICTS_AT_IMPORT` and :data:`_FRESH_INSTANCES` back as import left them.
 
     Each is keyed on a session key, a grant token, a path, a pid or a prompt that tests
     reuse, or holds an asyncio object bound to the loop of the test that made it, so a

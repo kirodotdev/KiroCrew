@@ -149,6 +149,7 @@ def test_the_spawn_route_answers_the_scopes_refusal_and_spawns_nothing(monkeypat
 
 def test_the_continue_route_answers_the_grants_refusal_and_continues_nothing(monkeypatch):
     from aiohttp import web
+    from test_continue_mcp_route import _mgr
 
     from kiro_crew.dashboard import continue_mcp_grant
 

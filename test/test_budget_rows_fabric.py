@@ -156,38 +156,32 @@ class _Waits(waits_fabric.StartWaits):
         return self.kind
 
 
+@pytest.mark.parametrize("kind", [waits_fabric.SLOT, waits_fabric.RATE_LIMIT])
 @pytest.mark.asyncio
-async def test_rf_row_17_waiting_for_a_slot_never_expires(monkeypatch):
+async def test_rf_row_17_waiting_for_a_slot_or_a_rate_limit_never_expires(monkeypatch, kind):
     monkeypatch.setattr(waits_fabric, "LIMIT_TTL_SECS", TICK)  # flake-ok: a pace, waits on looks
-    waits = _Waits(waits_fabric.SLOT)
+    waits = _Waits(kind)
 
     async def wait() -> None:
         # Three looks are three times the bound: a wait that counted would have ended.
         async with waits_fabric.bounded(waits, "subagent:a", TICK):
             await waits.third.wait()
 
-    await finished(wait(), "a wait for a slot")
+    await finished(wait(), f"a wait for a {kind}")
     assert waits.looks >= 3
 
 
-@pytest.mark.parametrize(
-    ("kind", "text"),
-    [
-        (waits_fabric.MEMORY, QUEUED_WAIT_EXPIRED_TEXT),
-        (waits_fabric.RATE_LIMIT, waits_fabric.RATE_LIMIT_WAIT_EXPIRED_TEXT),
-    ],
-)
 @pytest.mark.asyncio
-async def test_rf_row_17_an_expired_wait_names_its_own_cause(monkeypatch, kind, text):
+async def test_rf_row_17_a_wait_for_memory_expires_with_mains_text(monkeypatch):
     monkeypatch.setattr(waits_fabric, "LIMIT_TTL_SECS", TICK)  # flake-ok: a pace, waits on looks
 
     async def wait() -> None:
-        async with waits_fabric.bounded(_Waits(kind), "subagent:a", 2 * TICK):
+        async with waits_fabric.bounded(_Waits(waits_fabric.MEMORY), "subagent:a", 2 * TICK):
             await asyncio.Event().wait()
 
     with pytest.raises(RuntimeError) as exc:
         await finished(wait(), "a bounded wait")
-    assert str(exc.value) == text
+    assert str(exc.value) == QUEUED_WAIT_EXPIRED_TEXT
 
 
 @pytest.mark.asyncio

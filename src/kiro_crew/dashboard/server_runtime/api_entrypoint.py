@@ -107,6 +107,7 @@ async def start_api_server(
     conversation_log: Any = None,
     schedule_memory_preparation: "Callable[[], asyncio.Task[None] | None] | None" = None,
     context_builder: ContextBuilder | None = None,
+    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
 ) -> tuple[web.AppRunner, DashboardState]:
     """Start a minimal API-only server for MCP tool transport (no UI).
 
@@ -138,6 +139,8 @@ async def start_api_server(
         conversation_log=conversation_log,
         context_builder=context_builder,
     )
+    # Before the runner serves a request: a workflow start the model asks for reads it.
+    state.gateway_approval_mode = gateway_approval_mode
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
     from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
@@ -443,7 +446,14 @@ async def start_api_server(
     # widened bind.
     _api_sock = await _reserve_dashboard_port(bind_addr, port)
     try:
-        site = web.SockSite(runner, _api_sock)
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if runtime_fabric_on():  # start() listens again, at the site's own depth
+            from kiro_crew.dashboard import agent_ipc  # noqa: PLC0415
+
+            site = web.SockSite(runner, _api_sock, **agent_ipc.fabric_backlog())
+        else:
+            site = web.SockSite(runner, _api_sock)
         await site.start()
     except BaseException:
         _api_sock.close()

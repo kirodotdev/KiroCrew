@@ -344,8 +344,10 @@ async def test_of_two_running_holders_the_oldest_turn_gets_the_link(runtime_fabr
 
     No dashboard chat shows either session, so the turn the engine was sent first
     gets it, whatever order the sessions registered in, and the same state picks the
-    same session every time. Two flows (two folders' connections of the server) both
-    go there, each marked to replace the card shown before it."""
+    same session every time. A second flow (another folder's connection of the server)
+    goes to the next one, so both links stay in view; with every one of them shown a
+    link, the oldest is given the next, marked to replace its card. A link that names no
+    flow may be a re-send of the first and is not moved."""
     _shared_crew(monkeypatch, False)
     runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]), ("s3", ["remote"]))
     key = _key()
@@ -363,12 +365,17 @@ async def test_of_two_running_holders_the_oldest_turn_gets_the_link(runtime_fabr
 
     await runtime._answer_open_external_url(5, _lazy("flow-1"))
     await runtime._answer_open_external_url(6, _lazy("flow-2"))
+    assert len(_frames(runtime, "s2")) == 1 and len(_frames(runtime, "s1")) == 1
+    await runtime._answer_open_external_url(7, _lazy("flow-3"))
+    await runtime._answer_open_external_url(8, _lazy("flow-4"))
+    no_flow = {k: v for k, v in _lazy().items() if k != "oauthFlowId"}
+    await runtime._answer_open_external_url(9, no_flow)
 
-    assert replies == [("result", 5, {"success": True}), ("result", 6, {"success": True})]
+    assert replies == [("result", n, {"success": True}) for n in range(5, 10)]
     shown = _frames(runtime, "s2")
-    assert [f.params["sessionId"] for f in shown] == ["s2", "s2"]
-    assert [f.params.get("replacesLink") for f in shown] == [True, True]
-    assert _frames(runtime, "s1") == [] and _frames(runtime, "s3") == []
+    assert [f.params["sessionId"] for f in shown] == ["s2"] * len(shown)
+    assert all(f.params.get("replacesLink") for f in shown)
+    assert len(_frames(runtime, "s1")) <= 1 and len(_frames(runtime, "s3")) == 1
 
 
 @pytest.mark.asyncio

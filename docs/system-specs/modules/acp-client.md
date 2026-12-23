@@ -3728,8 +3728,9 @@ deadlines (the idle stop, the next list recheck) the launcher sleeps, and with n
 sleeps until the session or the server does something (`LazyServer.next_deadline`,
 `test_kas_mcp_lazy_deadlines.py`). A list
 request (`tools/list`, `prompts/list`, `resources/list`,
-`resources/templates/list`) is then answered from the server's own last answer
-until it sends the matching `list_changed`; `ping` and `logging/setLevel` are
+`resources/templates/list`) is then answered from the server's own last answer. When the
+server sends the matching `list_changed`, that answer is dropped and the server is asked
+again at once, so the file that declares the next session holds the new list; `ping` and `logging/setLevel` are
 answered locally; an open `subscriptions/listen` is re-sent to a restarted process
 and does not keep one alive. Any other request starts the server again with the
 recorded handshake replayed. A server stays from its first such request
@@ -3737,8 +3738,27 @@ recorded handshake replayed. A server stays from its first such request
 long as before; `session` is the launcher's one mode, and a `--mode shared` an engine
 started before the upgrade still declares runs as `session`. A server that exits on its own ends the
 launcher with its status, so KAS sees the same failure; only a stop the launcher
-chose is hidden. On Windows each run of the server lives in a job object of its own
-(`kas_mcp_lazy._WindowsJob`, kill on close, its struct a pinned copy of
+chose is hidden.
+A launcher that ends in the middle of a stop (the engine's SIGTERM after it closed stdin,
+stdin closing during an idle stop) first ends that server's group, with SIGTERM and after
+`_END_GRACE_SECS` SIGKILL (`LazyServer.end_running`).
+A server that ends on its own has what it left in its group or job ended first, and its
+status is passed on as one the OS takes (a Windows crash's unsigned DWORD as signed).
+The client's requests and notifications are taken in order on a thread of their own, and
+its replies on the stdin reader, so a server that asks something while its handshake is
+replayed gets its answer (`LazyServer._relay_lines`). The lines held meanwhile share the
+write queue's 8 MiB bound, and a request past it is answered with an error; a client's
+reply is taken whatever is queued, since the server waits for it.
+A request either side cancels is owed no answer, so it does not keep the server running.
+A `subscriptions/listen` no server takes is answered with an error and not kept, and one
+the client cancels is not sent to the next server.
+Its own request that the server is never sent, or a list it asked again that stays
+unanswered for one recheck window, does not keep the server running. It keeps at most
+`MAX_LISTS` (32) list answers, 1 MiB each and 2 MiB together, in memory and in its file
+(the bounds of `mcp_gateway.per_chat_record`); an answer past them, a later page of a long
+catalog say, is relayed and not kept (`test_kas_mcp_lazy_owed_and_bounds.py`).
+On Windows each run of the server lives in a job object of its own
+(`kas_mcp_lazy_windows_job._WindowsJob`, kill on close, its struct a pinned copy of
 `platform_compat_native`'s): the server is created suspended, put in the job and then
 resumed, so nothing it starts is outside. A stop ends the job, a grandchild whose own
 parent has gone included, and the kernel ends it when the launcher ends, however that
@@ -3793,7 +3813,8 @@ path (at `mcp-lazy` and at `<key>.json`) and opens a FIFO without blocking. The 
 above are followed, so a `<data home>/cache` replaced by a link lets the read reach a
 regular file of the same shape, `mcp-lazy/<key>.json`, elsewhere, and only its 16-hex
 hash reaches the declaration. Only a regular file with one link and at most
-`RECORD_READ_MAX_BYTES` (256 KiB; a real record is about 5 KB) is read, and anything
+`RECORD_READ_MAX_BYTES` (3 MiB: the 2 MiB of lists a launcher keeps and room for the
+handshake; a real record is about 5 KB) is read, and anything
 else, `MemoryError` and `RecursionError` included, gives generation `"0"`. The list
 ask lists `live/` through the same pin, at most `LIVE_SCAN_MAX` (65,536) entries or
 none, `lstat`s only the first `2 * _TRIES` names with the key's prefix and asks the
@@ -3824,7 +3845,9 @@ made current at each KAS session start (`kas_mcp_list_ask.scoped_current`, calle
 `create_session` and `load_session`): a launcher whose server runs listens on
 `cache/mcp-lazy/live/<key16>.<pid>` (POSIX `AF_UNIX`, bound only while its server
 runs), and the start connects to up to 3 of them, newest first, each of which asks its
-server every list again and answers once the answers are in the file. Starts that
+server every list again and answers once the answers are in the file. A socket nobody
+listens on (its launcher was killed) is removed and does not count: the start looks again
+while it finds one. Starts that
 arrive while an ask is in flight share it, the whole wait is bounded at
 `ASK_WAIT_SECS` (2 s), the shared ask's connect and read to each launcher are each
 bounded by the launcher's own wait for its server plus one second
@@ -3839,7 +3862,8 @@ generation its scope owner was last declared with
 (`kas_mcp_session_scope.owner_generations`, recorded by the owner's own start), so it
 joins its parent's copy even when the parent's launcher recorded the lists after the
 parent declared `--gen 0`, and it stays with that copy when the lists change later,
-until the owner itself is declared again. A key its owner never declared, or a child
+until the owner itself is declared again (a reload composed and then not sent, because the
+session already runs that set, declares nothing). A key its owner never declared, or a child
 whose owner has not declared since a restart, gets the current generation. Starts are taken in turns: at most `START_CAP` (4) servers of
 one engine process are between start and handshake answer, counted with `flock`
 files under `cache/mcp-lazy/starts/<engine pid>.<n>` (a byte locked with
@@ -5488,7 +5512,7 @@ For a shell call, and for a call no class covers, the watchdogs are **verdict-dr
 
 Once a turn is idle past `watchdog.check_after_secs` (60s), the per-session `LivenessOracle` (`acp/liveness.py`) returns a verdict with evidence: **WORKING** (a live cmdline-matched shell child, a kirocrew-core `wait` call inside its declared duration (at most `WAIT_TOOL_MAX_SECS`, the tool's own 1800s maximum) + slack, selected by the provenance-verified adapter identity (`ToolCallState.is_trusted_wait`) and never by the model-authored title, moving CPU/IO counters, backend socket bytes flowing) is never acted on at any elapsed time, with these exceptions: an opaque MCP tool's `mcp subtree active` reading (CPU/IO movement in the tool's own MCP server subtree when that server can be found, else anywhere in the runtime's tree, which the engine itself and a warm sibling MCP server also move, so it cannot tell a live call from one whose result frame was lost) is bounded by `watchdog.tool_stall_hard_cap_secs` on the session's own frame clock and then gets the same session-scoped tool-stall cancel as an UNKNOWN past the cap, and a model wait's `backend activity` reading (CPU or IO movement under the runtime, which a busy MCP server also makes) is bounded by the same cap on the stale clock and then gets the stale probe; both metric points carry `window=working_cap` (the Windows shell-tool reading below is capped the same way); the kirocrew-core `spawn_sub_agents` and `mcp_server_wait`, which ping `/api/session-keepalive` for their whole run (matched by `ToolCallState.is_trusted_keepalive_tool` on the adapter identity; `mcp_server_wait` ends itself after `MCP_SERVER_WAIT_SECS`), keep the unbounded deferral (logged at most once per 10 min — at INFO below the escalation mark, which is the lower of 30 min and a quarter of this turn's deadline, and at WARNING past it so a deferral able to hold the turn to its ceiling is visible at the default `agent.log_level`); **DEAD** (tracked shell child exited without a result frame past a 15s grace; model-wait with flat counters and NO established backend socket — the done-but-lost-frame wedge signature; a tree that holds sockets but finds none established reads `/proc/<pid>/net/tcp{,6}` again, up to `liveness_proc._NET_TCP_PASSES` passes, because one pass can skip a live row) acts immediately (after the turn's first own frame), so recovery lands seconds after actual death instead of at a blanket window; **STUCK_INPUT** (matched subtree flat across samples with a process blocked reading a tty/stdin pipe) acts immediately with a cause the recovery nudge names; **UNKNOWN** is the only timeout-governed class — stale probe at `watchdog.stale_window_secs` (600s; extended to `watchdog.model_silent_probe_secs` = 1800s when the evidence is `established_flat`, i.e. probably a non-streamed server-side think), tool cancel at `watchdog.tool_stall_suspect_secs` (5400s / 90 min — clears every shipped budget a single tool call can legitimately spend silent, such as the task runner's 90-minute test command), hard-capped at `watchdog.tool_stall_hard_cap_secs` (7200s / 2h, UNKNOWN and the tree-wide WORKING readings; also bounds the per-agent overrides). The shell child is matched by the call's command: a shell call whose first frame names no command (opencode's `{"cwd": ...}`, claude-agent-acp's `{}`) takes it once from its first update that does (`ToolCallState.refine_shell_input`), as liveness evidence only, so that refinement grants no cleanup authority.
 
-**How often a tool is asked.** The shared-runtime dispatch loop (`acp/session_handle_dispatch.py`) wakes every `QUEUE_POLL_SECS` (5 s) on an empty queue, and past `watchdog.check_after_secs` of tool silence a wake consults the oracle. A *steady* reading is one that proves the tool exists without comparing against an earlier movement sample: a WORKING from a `/proc` shell child the oracle tracks (`_tracked_child` set, no darwin backend) whose subtree the same consult found with no process blocked reading a tty or its stdin pipe (`LivenessOracle._input_reader`, the reader half of the STUCK_INPUT check: wchan, blocked fd, fd target and the live-pipe-writer exception, with every wchan file present and read; it sets `_input_reader_free`), or from a trusted `wait` inside its duration. A tracked child with such a reader is not steady: its WORKING rests on movement since the previous sample, so it keeps the per-wake cadence. A wchan file that is missing (a kernel without `CONFIG_KALLSYMS`, or a process that exited between the walk and the read) makes the reading not steady. A wchan the kernel will not show for lack of ptrace access reads `0`, which counts as read with no reader, so that child is paced; the STUCK_INPUT check cannot see a reader there either, on any cadence (read from the code; the kernel behaviour is not checked on a machine). An UNKNOWN tagged `EVIDENCE_SHELL_CHILD_UNMATCHED` (`no matching shell child`: the command matches no process the oracle can see, read from an existence scan with no movement sample) is steady too, as a run of its own, so a change between the two kinds starts a new run. After two steady readings in a row, the second on the next wake, the next consult waits until `check_after_secs` after the last one returned (`working_recheck_at`); the run restarts when the idle gate sees an own frame or keepalive. The second reading on the next wake keeps STUCK_INPUT on time for a command blocked on input from its start: the match primes the movement sample and the next wake compares against it. Every other reading keeps the per-wake cadence: every other UNKNOWN (a consult still in flight, the exit grace, `shell_child_absent`, `established_flat`, `platform_limited`), DEAD, a voided consult, and every movement-based WORKING (`mcp subtree active`, the Windows and macOS shell readings), because the oracle judges movement against its own previous sample and a wider gap would read movement a 5 s sample does not. The pace changes no verdict a consult takes and no window; it changes which instants are sampled, so a change after a steady reading is seen later. A tracked child that exits, an unmatched one that exits or gets matched, a window crossed (600 s, 5400 s, the hard cap, each still judged at every consult), or a wait past its duration is acted on at most 11 skipped wakes later, `check_after_secs - QUEUE_POLL_SECS` (55 s) plus the loop's own time per wake, for a check that reads the tree itself; an unmatched one that exits is seen up to one more pace (60 s) later by a check that takes another session's reading (the shared shell scan, below). A paced child that starts reading a tty or its stdin pipe is seen at the next paced consult, so STUCK_INPUT is at most the same 55 s later; from then on it is asked on every wake. **Stated limit:** that holds only when the subtree is still flat at that next paced consult. A tty or stdin-pipe reader that first appears between two paced consults, with the subtree flat for less than the rest of that gap and then moving at every wake until the turn ends, may never be read as STUCK_INPUT, where every-wake consults read it in the flat stretch: sampled once per `check_after_secs`, a flat stretch shorter than the gap is not seen. It is kept as a limit because the other option, no pace for tracked shell children, gives up most of the saving. `test_stated_limit_a_reader_appearing_in_the_pace_then_a_busy_subtree` pins it (a reader at 135 s flat 10 s: never; at 170 s flat 40 s: 190 s), and a change that closes it turns that test red. A parked shell call, its child tracked or unmatched, therefore costs one consult a minute, not twelve. The model-wait branch keeps the per-wake cadence. With the runtime fabric off (`edition_locks.runtime_fabric_on`) there is no pace: every wake past `check_after_secs` consults, as before it (`test_runtime_fabric_off_engines.py::test_a_tracked_shell_child_is_consulted_on_every_wake`). Pinned by `test/test_acp_tool_working_consult_pace.py`.
+**How often a tool is asked.** The shared-runtime dispatch loop (`acp/session_handle_dispatch.py`) wakes every `QUEUE_POLL_SECS` (5 s) on an empty queue, and past `watchdog.check_after_secs` of tool silence a wake consults the oracle. A *steady* reading is one that proves the tool exists without comparing against an earlier movement sample: a WORKING from a `/proc` shell child the oracle tracks (`_tracked_child` set, no darwin backend) whose subtree the same consult found with no process blocked reading a tty or its stdin pipe (`LivenessOracle._input_reader`, the reader half of the STUCK_INPUT check: wchan, blocked fd, fd target and the live-pipe-writer exception, with every wchan file present and read; it sets `_input_reader_free`), or from a trusted `wait` inside its duration. A tracked child with such a reader is not steady: its WORKING rests on movement since the previous sample, so it keeps the per-wake cadence. A wchan file that is missing (a kernel without `CONFIG_KALLSYMS`, or a process that exited between the walk and the read) makes the reading not steady. A wchan the kernel will not show for lack of ptrace access reads `0`, which counts as read with no reader, so that child is paced; the STUCK_INPUT check cannot see a reader there either, on any cadence (read from the code; the kernel behaviour is not checked on a machine). An UNKNOWN tagged `EVIDENCE_SHELL_CHILD_UNMATCHED` (`no matching shell child`: the command matches no process the oracle can see, read from an existence scan with no movement sample) is steady too, as a run of its own, so a change between the two kinds starts a new run. After two steady readings in a row, the second on the next wake, the next consult waits until `check_after_secs` after the last one returned (`working_recheck_at`); the run restarts when the idle gate sees an own frame or keepalive. The second reading on the next wake keeps STUCK_INPUT on time for a command blocked on input from its start: the match primes the movement sample and the next wake compares against it. Every other reading keeps the per-wake cadence: every other UNKNOWN (a consult still in flight, the exit grace, `shell_child_absent`, `established_flat`, `platform_limited`), DEAD, a voided consult, and every movement-based WORKING (`mcp subtree active`, the Windows and macOS shell readings), because the oracle judges movement against its own previous sample and a wider gap would read movement a 5 s sample does not. The pace changes no verdict a consult takes and no window; it changes which instants are sampled, so a change after a steady reading is seen later. A tracked child that exits is the exception: each skipped wake reads its `/proc/<pid>/stat` (`_tracked_child_gone`), so its end starts the exit grace on the next wake. An unmatched one that exits or gets matched, a window crossed (600 s, 5400 s, the hard cap, each still judged at every consult), or a wait past its duration is acted on at most 11 skipped wakes later, `check_after_secs - QUEUE_POLL_SECS` (55 s) plus the loop's own time per wake, for a check that reads the tree itself; an unmatched one that exits is seen up to one more pace (60 s) later by a check that takes another session's reading (the shared shell scan, below). A paced child that starts reading a tty or its stdin pipe is seen at the next paced consult, so STUCK_INPUT is at most the same 55 s later; from then on it is asked on every wake. **Stated limit:** that holds only when the subtree is still flat at that next paced consult. A tty or stdin-pipe reader that first appears between two paced consults, with the subtree flat for less than the rest of that gap and then moving at every wake until the turn ends, may never be read as STUCK_INPUT, where every-wake consults read it in the flat stretch: sampled once per `check_after_secs`, a flat stretch shorter than the gap is not seen. It is kept as a limit because the other option, no pace for tracked shell children, gives up most of the saving. `test_stated_limit_a_reader_appearing_in_the_pace_then_a_busy_subtree` pins it (a reader at 135 s flat 10 s: never; at 170 s flat 40 s: 190 s), and a change that closes it turns that test red. A parked shell call, its child tracked or unmatched, therefore costs one consult a minute, not twelve. The model-wait branch keeps the per-wake cadence. With the runtime fabric off (`edition_locks.runtime_fabric_on`) there is no pace: every wake past `check_after_secs` consults, as before it (`test_runtime_fabric_off_engines.py::test_a_tracked_shell_child_is_consulted_on_every_wake`). Pinned by `test/test_acp_tool_working_consult_pace.py`.
 
 **Whose shell child.** Sessions on one shared runtime can run the same command text at once, so a cmdline match alone cannot tell their children apart: one session's child exiting would otherwise read the other session's running call DEAD. `AcpSessionHandle` hands its oracle its ACP session id (`session_id=`), and the shell tool of kiro-cli and KAS writes `KIRO_SESSION_ID` into each command's environment. KAS writes the root conversation id, which for a Kiro Crew session is its own ACP id: Kiro Crew never passes an internal root on `session/new`, so a Kiro Crew sub-agent carries its own id, not its parent's. A KAS-native sub-agent carries its parent's, but its calls never reach the parent's oracle. For each fresh row whose cmdline already matched, the scan reads that one variable from the kernel's exec-time environment (`/proc/<pid>/environ`, `KERN_PROCARGS2` on macOS; `acp/fabric_liveness_owner.py`) and sorts the row: **own** (the session's id), **another's** (a different id) or **unknown** (unset, or unreadable: `env -i`, a vanished process, an Apple platform binary). Another's row is never tracked; a live one still vetoes the absence claim. When an own row exists, only own rows enter the topmost / first-match choice; with none, the unknown rows are chosen as a scan that reads no id chooses. Cleanup authority is still judged over the whole matched set under the unchanged complete-command rule, so excluding a row never grants it. Nothing else from the environment is kept or logged; the reads cost about 6 ms per 256 lookalikes on a scan of about 22 ms. Known limit: where no id is readable the scan keeps first-match, and so the cross-session misread: a harness other than kiro-cli and KAS, an oracle given no session id (`AcpClient`'s dedicated process and the sub-agent stall sweep, one session per process), Windows (which never matches argv and never reads DEAD), and a command run with a cleared environment. Main's `_scan_for_child` (the `matched_rows[0]` fallback) has the same first-match. A `cd X && cmd` call, whose shell execs `cmd` under its own argv, is still not matched (UNKNOWN, as on main): a match on the last command or the program name alone ties a process to the session but not to one call, so it is not used.
 
@@ -5895,7 +5919,11 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   `run_complete`, `AcpRuntime._note_workflow_step_end`, while a paused step and a
   run `run_complete` reports `paused` keep theirs), so the step's
   frames take the owned-child route below, with its governance: routed while the
-  parent's turn is active. Between its turns, on a backend in
+  parent's turn is active. All of that is for a runtime whose workflow sink took no
+  router: with one bound (`acp/workflow_sink.py`), the sink takes the workflow frames
+  first and its router owns the step's requests and activity, on and off
+  ([kas-workflows](kas-workflows.md)), so no step is recorded and each request has one
+  answerer. Between its turns, on a backend in
   `ACP_BACKENDS_REQUEST_STARTED_TURNS` (KAS) with the runtime fabric on
   (`edition_locks.runtime_fabric_on`; off, the session gets main's queue, a plain
   `SessionFrameQueue`, so the request is refused fail-closed and no turn opens, as on
@@ -5927,7 +5955,9 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   one seam; `fabric_session_handle_reshow`, installed at each turn's start, `_run_turn`)
   shows the queue to that hand-off again: a request still queued, that no cancelled
   turn left (`oldest()`), opens the next turn, after the old turn has unwound (an early set
-  waits for its last `_rearm_agent_turn`). An
+  waits for its last `_rearm_agent_turn`). A request queued behind the answer to a command
+  is held back while that answer is awaited, so the end of the last response wait shows
+  the queue too (`_rearm_agent_turn`, `show_queued_request`). An
   observed turn (`observe_turn`, whose drain carries `observe_idle`) shares the
   agent-started request id but never ends on that poll: it ends on its `turn_end`, or
   on the idle window with a synthetic completion, as on main. A
@@ -5947,15 +5977,15 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   answers a child step's request fail-closed at once, so here that answer comes
   later, and with no later turn it never comes. A turn that ends any other way
   records nothing.
-  Known limit, on every ending: a request of a turn that already ended, which
-  reaches the queue after that turn's terminal, is not recorded. It opens its own
-  turn and the approval mode decides it (YOLO and trust allow it, Normal shows the
-  card), where main rejects it. That holds after a tool stall (once the engine
-  answered the cancel or the grace ran out), a Stop the engine answered, an acked
-  stale probe, a turn timeout, and a Stop or a stall of a turn the agent started.
-  It also holds for a request left unread when a cancel went unanswered past its
-  grace, after a person's Stop or the stale probe: the turn ends before reading
-  it, and a later turn starts at it.
+  A request on the chat's own session opens a turn only behind that session's own
+  `turn_start` with no `turn_end` since (`_requested_start`). KAS sends that frame first
+  in every turn it starts by itself, with no `userMessageTag`; a prompt's carries one and
+  does not count (`starts_wake_turn`). So a request of a turn that already ended opens
+  none in any mode, whatever ended it (a Stop the engine answered or not, a stale probe,
+  a tool stall, a turn timeout), also behind its own late `tool_call`: it waits in the
+  queue and the next drain rejects it, as on main. A later turn starts behind it. A
+  request of an engine-started turn whose `turn_start` an earlier turn already read is
+  rejected the same way.
 - **A child announced ON a session routes to that session.** The runtime learns
   announced children only for a harness whose `client_capabilities` declares
   `subagents`: codex, from its `subagent_spawned` / `subagent_state_update`

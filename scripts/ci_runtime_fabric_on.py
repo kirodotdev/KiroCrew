@@ -25,7 +25,8 @@ overrides that floor on purpose, so it skips them.
 
 With ``--rf-on-report-dir DIR`` every process writes ``probe-<worker>.json``: how many
 tests read the switch on, and off, at setup. The controller also writes
-``outcomes.tsv``, each node id and its outcome. A module that fails to import, or skips
+``outcomes.tsv``, each node id and its outcome: ``error`` is a failed setup and
+``teardown`` a failed teardown, whatever the test did before it. A module that fails to import, or skips
 as a whole, runs no test, so its file's own id holds that outcome (``error``,
 ``skipped``). Under xdist a collection error exits 1, the exit of an ordinary red, so this
 line is what names it. ``scripts/ci_runtime_fabric_on_lane.py compare`` reads both.
@@ -103,7 +104,7 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
         return
     nid = node_id(report.nodeid)
     if report.failed:
-        _OUTCOMES[nid] = "failed" if report.when == "call" else "error"
+        _OUTCOMES[nid] = {"call": "failed", "setup": "error"}.get(report.when, "teardown")
     elif nid not in _OUTCOMES and (report.when == "call" or report.skipped):
         _OUTCOMES[nid] = "skipped" if report.skipped else "passed"
 

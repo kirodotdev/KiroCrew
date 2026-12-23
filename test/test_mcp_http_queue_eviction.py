@@ -17,6 +17,7 @@ from typing import Any, Iterator
 import pytest
 
 from kiro_crew.mcp_gateway import http_front, http_front_events, http_per_chat, per_chat_record
+from kiro_crew.testing.wait import finished
 
 _CAP = http_front_events.MAX_QUEUED_EVENTS
 _ELICIT = {"jsonrpc": "2.0", "id": "srv-1", "method": "elicitation/create", "params": {}}
@@ -50,7 +51,7 @@ class _Writer:
 
 async def _pumped(frames: list[dict[str, Any]], writer: _Writer) -> http_front._VirtualSession:
     """Run ``_pump`` over *frames* with no GET stream draining the queue."""
-    session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv")  # type: ignore[arg-type]
     session.writer = writer  # type: ignore[assignment]
     reader = asyncio.StreamReader()
     reader.feed_data(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
@@ -88,7 +89,9 @@ async def test_front_a_queue_full_of_requests_refuses_each_one_it_drops_in_order
     requests = [dict(_ELICIT, id=f"srv-{i}") for i in range(_CAP + 3)]
     await _pumped(requests, writer)
     # Evicted first, oldest first; the rest when the pump's end closes the session.
-    assert _errors(writer.frames) == [r["id"] for r in requests]
+    answered = _errors(writer.frames)
+    assert answered[:3] == ["srv-0", "srv-1", "srv-2"]
+    assert sorted(answered) == sorted(r["id"] for r in requests)
     why = [f["error"]["message"] for f in writer.frames]
     assert why[:3] == ["not delivered: the client's event queue was full"] * 3
     assert set(why[3:]) == {"not delivered: the MCP session closed"}
@@ -105,6 +108,50 @@ async def test_front_a_failed_refusal_write_does_not_stop_the_pump() -> None:
     assert why == ["not delivered: the client's event queue was full"] * 3
     # Each waited for room after its write, and the failed wait did not stop the pump.
     assert writer.drains == 3
+
+
+@pytest.mark.asyncio
+async def test_front_a_close_while_the_pump_waits_for_room_leaves_no_request_unanswered(
+    monkeypatch,
+) -> None:
+    """One frame past the byte bound drops a batch; the close cancels the wait behind it."""
+    parked = asyncio.Event()
+
+    class _Parked(_Writer):
+        async def drain(self) -> None:
+            parked.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(http_front_events, "MAX_QUEUED_BYTES", 2000)
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv")  # type: ignore[arg-type]
+    writer = _Parked()
+    session.writer = writer  # type: ignore[assignment]
+    small = [dict(_ELICIT, id=f"srv-{i}") for i in range(5)]
+    big = dict(_ELICIT, id="big", params={"message": "x" * 1900})
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"".join(json.dumps(f).encode() + b"\n" for f in [*small, big]))
+    pump = asyncio.ensure_future(session._pump(reader))
+    session.tasks.append(pump)
+    await finished(parked.wait(), "the pump waiting for room")
+    session.close()
+    await asyncio.wait([pump])
+    await asyncio.sleep(0)  # the close answers what is left one loop turn later
+    assert _errors(writer.frames) == [f"srv-{i}" for i in range(5)] + ["big"]
+
+
+@pytest.mark.asyncio
+async def test_front_a_stream_cancelled_as_it_takes_a_request_refuses_it() -> None:
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv")  # type: ignore[arg-type]
+    writer = session.writer = _Writer()  # type: ignore[assignment]
+    stream = asyncio.ensure_future(http_front._next_event(session))
+    await asyncio.sleep(0)  # it waits on the empty queue
+    session.events.put_nowait(dict(_ELICIT))
+    await asyncio.sleep(0)  # the queue hands it over
+    stream.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stream
+    left = [session.events.get_nowait()["id"] for _ in range(session.events.qsize())]
+    assert left + _errors(writer.frames) == ["srv-1"], "still queued, or refused"
 
 
 class _RunningVirtual:
@@ -184,10 +231,10 @@ async def test_front_close_answers_each_queued_server_request_over_the_socket() 
     mine, theirs = socket.socketpair()
     daemon_reader, daemon_writer = await asyncio.open_connection(sock=theirs)
     _, writer = await asyncio.open_connection(sock=mine)
-    session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv")  # type: ignore[arg-type]
     session.writer = writer
     for frame in (_ELICIT, _note(0), _REPLY, dict(_ELICIT, id=0)):
-        session.events.put_nowait(frame)
+        session._queue(session._as_asked(frame))
     session.close()
     got = [json.loads(line) async for line in daemon_reader]
     daemon_writer.close()
@@ -197,16 +244,17 @@ async def test_front_close_answers_each_queued_server_request_over_the_socket() 
 
 
 @pytest.mark.asyncio
-async def test_front_close_answers_nothing_the_client_already_read() -> None:
+async def test_front_close_answers_each_question_still_open_read_or_not() -> None:
     writer = _Writer()
-    session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv")  # type: ignore[arg-type]
     session.writer = writer  # type: ignore[assignment]
-    session.events.put_nowait(_ELICIT)
-    session.events.put_nowait(dict(_ELICIT, id="srv-2"))
-    session.events.get_nowait()  # a GET stream took srv-1: the client answers it
+    for name in ("srv-1", "srv-2", "srv-3"):
+        session._queue(session._as_asked(dict(_ELICIT, id=name)))
+    read = [session.events.get_nowait()["id"] for _ in range(2)]  # a GET stream took two
+    await session.send({"jsonrpc": "2.0", "id": read[0], "result": {}})  # one is answered
     session.close()
     await asyncio.sleep(0)
-    assert _errors(writer.frames) == ["srv-2"]
+    assert sorted(_errors(writer.frames)) == ["srv-2", "srv-3"]
 
 
 @pytest.mark.asyncio
@@ -279,7 +327,7 @@ async def test_per_chat_close_with_the_copy_stopped_still_forgets_the_owner(
 async def test_front_a_reply_read_after_a_failed_refusal_write_reaches_its_caller() -> None:
     """The pump that failed to write a refusal keeps reading: a reply behind it is delivered."""
     writer = _Writer(fail=True)
-    session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv")  # type: ignore[arg-type]
     session.writer = writer  # type: ignore[assignment]
     waiter: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
     session.waiters[http_front._id_key("call-1")] = waiter

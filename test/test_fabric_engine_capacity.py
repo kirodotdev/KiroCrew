@@ -118,7 +118,7 @@ def test_a_mac_takes_no_reading_and_keeps_its_floor(monkeypatch) -> None:
         raise AssertionError("a Mac's available reading is not trusted here")
 
     capacity = EngineCapacity(read_available_mb=_never, read_critical_mb=_never)
-    assert not capacity.below_line(fresh=True)
+    assert not capacity.below_line()
 
 
 class _Host:
@@ -507,15 +507,15 @@ async def test_the_line_moves_when_each_accounts_hold_ends(monkeypatch) -> None:
         timers.append((delay, call))
         return SimpleNamespace(cancel=lambda: None)
 
-    monkeypatch.setattr(loop, "call_later", _later)
-    budget.note_throttle(account=A.account)
-    clock[0] += 10
-    budget.note_throttle(account=B.account)
-    assert timers[-1][0] == THROTTLE_HOLD_SECS - 10  # A's end, the first
-    clock[0] += timers[-1][0]
-    timers[-1][1]()  # type: ignore[operator]
-    assert timers[-1][0] == 10  # then B's
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(loop, "call_later", _later)
+        budget.note_throttle(account=A.account)
+        clock[0] += 10
+        budget.note_throttle(account=B.account)
+        assert timers[-1][0] == THROTTLE_HOLD_SECS - 10  # A's end, the first
+        clock[0] += timers[-1][0]
+        timers[-1][1]()  # type: ignore[operator]
+        assert timers[-1][0] == 10  # then B's
 
 
 @pytest.mark.parametrize(
@@ -612,7 +612,8 @@ def _child_hold(sessions: _Sessions, key: str, parent: str, *, shares: bool = Fa
     info = SimpleNamespace(
         person_child=False,
         start_backend=lambda _backend: ACP_BACKEND_KAS,
-        _start_priced_shared=shares,
+        _admitted_shared=shares,
+        _start_priced_shared=False,  # as with the spawn memory floor turned off
     )
     return start_backend.run_held(manager, info, key, parent)
 
@@ -648,6 +649,19 @@ async def test_a_child_of_an_ended_turn_waits_for_its_own_account_only(
             return throttled._held["subagent:b"].throttle
 
     assert await finished(_run(), "B's child") == B
+
+
+@pytest.mark.asyncio
+async def test_a_child_on_its_parents_process_is_not_held_by_a_new_sign_in(throttled) -> None:
+    """The parent still runs on A after a switch to a throttled B, and so does its child."""
+    await _running(throttled, B, "b1")
+    throttled.note_throttle(key="b1", account=B.account)
+
+    async def _run() -> ThrottleKey:
+        async with _child_hold(_Sessions(chat=_chat(A.account)), "subagent:a", "chat", shares=True):
+            return throttled._held["subagent:a"].throttle
+
+    assert await finished(_run(), "A's child") == A
 
 
 @pytest.mark.asyncio

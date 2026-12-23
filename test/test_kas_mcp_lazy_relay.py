@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -22,7 +23,7 @@ from typing import Any, Callable
 import pytest
 
 from kiro_crew import kas_mcp_lazy
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _INIT = {
     "jsonrpc": "2.0",
@@ -435,7 +436,7 @@ def test_a_server_request_is_answered_only_with_the_id_it_asked(relay: _Relay) -
     assert relay.lazy.asked == set()
 
 
-def test_a_list_changed_note_drops_the_recorded_list(relay: _Relay) -> None:
+def test_a_list_changed_note_asks_only_the_lists_it_names_again(relay: _Relay) -> None:
     relay.open()
     relay.send(_request(2, "resources/list"))
     relay.send(_request(3, "resources/templates/list"))
@@ -444,12 +445,16 @@ def test_a_list_changed_note_drops_the_recorded_list(relay: _Relay) -> None:
     assert len(relay.lazy.lists) == 3
     relay.server().reply({"jsonrpc": "2.0", "method": "notifications/resources/list_changed"})
     wait_until(lambda: relay.out.notes("notifications/resources/list_changed"))
-    assert [k.split("\0")[0] for k in relay.lazy.lists] == ["tools/list"]
+    server = relay.server()
+    wait_until(lambda: server.methods().count("resources/templates/list") == 2)
+    wait_until(lambda: not relay.lazy.owed, describe=lambda: relay.lazy.owed)
+    assert server.methods().count("resources/list") == 2
+    assert server.methods().count("tools/list") == 1
 
     relay.idle_stop()
     relay.send(_request(5, "resources/list"))
     assert relay.answer(5)["result"] == {"answered": "resources/list"}
-    assert len(relay.servers) == 2
+    assert len(relay.servers) == 1  # from memory: the answer is the one after the change
 
 
 def test_an_unknown_tool_answer_asks_the_lists_again(relay: _Relay) -> None:
@@ -489,6 +494,7 @@ def test_a_server_that_exits_on_its_own_ends_the_launcher_with_its_status(
     assert relay.lazy.done.is_set()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="no exit code names a signal on Windows")
 def test_a_server_killed_by_a_signal_ends_the_launcher_with_128_plus_the_signal(
     relay: _Relay,
 ) -> None:
@@ -703,3 +709,168 @@ def test_the_same_handshake_answer_is_not_written_twice(relay: _Relay, tmp_path:
     path.write_text("{}")
     relay.lazy._record("tools/list\0null", {"tools": []})
     assert path.read_text() == "{}"
+
+
+class _OpenStdin:
+    """The engine's end of stdin: lines as they are sent, end of file at :meth:`close`."""
+
+    def __init__(self) -> None:
+        self.lines: queue.Queue[bytes] = queue.Queue()
+
+    def send(self, obj: Any) -> None:
+        self.lines.put(_line(obj) + b"\n")
+
+    def close(self) -> None:
+        self.lines.put(b"")
+
+    def readline(self) -> bytes:
+        return self.lines.get(timeout=FALLBACK_TIMEOUT_SECS)
+
+
+def test_a_server_that_pings_during_a_replayed_handshake_gets_its_answer(relay: _Relay) -> None:
+    """The call that restarted the server waits for that handshake, and what follows it
+    keeps its place; only the reply goes ahead."""
+    relay.open()
+    relay.idle_stop()
+    relay.silent = {"initialize"}
+    stdin = _OpenStdin()
+    running = threading.Thread(target=relay.lazy.run, args=(stdin,), daemon=True)
+    running.start()
+    stdin.send(_call(5, "count"))
+    wait_until(lambda: len(relay.servers) == 2 and "initialize" in relay.server().methods())
+    server = relay.server()
+    stdin.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 5}})
+    server.reply(_request("s1", "ping"))
+    wait_until(
+        lambda: any(m.get("method") == "ping" for m in relay.out.messages()),
+        describe=relay.out.messages,
+    )
+    pong = {"jsonrpc": "2.0", "id": "s1", "result": {}}
+    stdin.send(pong)
+    wait_until(lambda: pong in server.received, describe=lambda: server.received)
+    assert "tools/call" not in server.methods()
+
+    replay = next(m for m in server.received if m.get("method") == "initialize")
+    server.reply({"jsonrpc": "2.0", "id": replay["id"], "result": {}})
+    assert "result" in relay.answer(5)
+    wait_until(lambda: "notifications/cancelled" in server.methods())
+    order = [m for m in server.methods() if m in ("tools/call", "notifications/cancelled")]
+    assert order == ["tools/call", "notifications/cancelled"]
+    stdin.close()
+    running.join(FALLBACK_TIMEOUT_SECS)
+    assert not running.is_alive()
+
+
+def test_a_line_read_after_the_launcher_ends_starts_no_server(relay: _Relay) -> None:
+    relay.open()
+    relay.lazy.finish(0)
+    relay.send(_call(5, "a"))
+    assert len(relay.servers) == 1
+
+
+def test_an_error_on_the_relay_thread_ends_the_launcher(relay: _Relay, monkeypatch) -> None:
+    def _broken(_line: bytes) -> None:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(relay.lazy, "from_client", _broken)
+    monkeypatch.setattr(kas_mcp_lazy.sys, "excepthook", lambda *_a: None)
+    lines = kas_mcp_lazy._Lines()
+    lines.put(b"{}")
+    with pytest.raises(SystemExit):
+        relay.lazy._relay_lines(lines)
+    assert relay.exits == [1]
+
+
+@pytest.mark.parametrize("restart", ["list", "call"])
+def test_a_client_with_no_handshake_gets_a_changed_list_after_a_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, restart: str
+) -> None:
+    """The restarted server is asked the list with the request's own envelope."""
+    made = _Relay(monkeypatch, tmp_path, recheck=0.0)
+    meta = {"clientInfo": {"name": "k"}}
+    try:
+        made.send(_request(1, "tools/list", {"_meta": meta}))
+        made.answer(1)
+        made.idle_stop()
+        made.tools = ["count", "late"]
+        if restart == "list":
+            made.send(_request(2, "tools/list", {"_meta": meta}))
+        else:
+            made.send(_request(2, "tools/call", {"name": "count", "_meta": meta}))
+        made.answer(2)
+        wait_until(lambda: made.out.notes("notifications/tools/list_changed"))
+        asked = [m for m in made.server().received if m.get("method") == "tools/list"]
+        assert [m["params"] for m in asked] == [{"_meta": meta}]
+        made.send(_request(3, "tools/list", {"_meta": meta}))
+        assert [t["name"] for t in made.answer(3)["result"]["tools"]] == ["count", "late"]
+    finally:
+        made.close()
+
+
+def test_a_request_the_server_cancels_does_not_keep_it_running(relay: _Relay) -> None:
+    relay.open()
+    server = relay.server()
+    server.reply(_request("s1", "roots/list"))
+    wait_until(lambda: relay.lazy.asked == {'"s1"'}, describe=lambda: relay.lazy.asked)
+    server.reply(
+        {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "s1"}}
+    )
+    wait_until(lambda: not relay.lazy.asked, describe=lambda: relay.lazy.asked)
+    relay.idle_stop()
+
+
+def test_a_request_the_client_cancels_does_not_keep_the_server_running(relay: _Relay) -> None:
+    relay.silent = {"resources/list"}
+    relay.open()
+    relay.send(_request(2, "resources/list"))
+    assert relay.lazy.owed
+    relay.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}})
+    assert not relay.lazy.owed
+    relay.idle_stop()
+
+
+def test_a_cancel_that_names_the_handshake_leaves_it_owed(relay: _Relay) -> None:
+    relay.silent = {"initialize"}
+    relay.send(_INIT)
+    for params in ({"requestId": 1}, {"requestId": "other"}, None):
+        relay.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params})
+    assert list(relay.lazy.owed.values()) == ["\0init"]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_listen_the_client_cancelled_is_not_sent_to_the_next_server(
+    relay: _Relay, stopped: bool
+) -> None:
+    relay.open()
+    relay.send(_request("l:0", "subscriptions/listen"))
+    cancel = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "l:0"}}
+    if not stopped:
+        relay.send(cancel)
+        wait_until(lambda: "notifications/cancelled" in relay.server().methods())
+    relay.idle_stop()
+    if stopped:
+        relay.send(cancel)
+    relay.send(_call(2, "count"))
+    relay.answer(2)
+    assert "subscriptions/listen" not in relay.server().methods()
+
+
+def test_a_list_the_server_says_changed_is_asked_again_for_the_file(
+    relay: _Relay, tmp_path: Path
+) -> None:
+    """The client may not ask for it again, and the next session is declared by the file."""
+    relay.open()
+    relay.send(_request(2, "tools/list"))
+    relay.answer(2)
+    server = relay.server()
+    server.tools = ["late"]
+    server.reply({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+
+    def _recorded() -> list[str]:
+        lists = json.loads((tmp_path / "k1.json").read_text())["lists"]
+        return [t["name"] for t in lists["tools/list\0null"]["tools"]]
+
+    wait_until(lambda: _recorded() == ["late"], describe=_recorded)
+    wait_until(lambda: not relay.lazy.owed, describe=lambda: relay.lazy.owed)
+    # The client was told once, by the server's own notification.
+    assert len(relay.out.notes("notifications/tools/list_changed")) == 1

@@ -101,6 +101,9 @@ async def _sliced_slots_pass(self: DashboardState) -> None:
                     self._do_slots_broadcast()  # takes the flags, reaches nobody, builds nothing
                 else:
                     rows, busy = await _sliced_rows(self)
+                    if self._slots_push_suspend:  # its exit sends the list, once it is whole
+                        self._slots_push_pending = True
+                        return
                     if self._slots_pass_superseded:  # an inline pass sent newer rows: build again
                         self._slots_pass_owed = True
                     else:

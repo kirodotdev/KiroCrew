@@ -14,6 +14,7 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -120,6 +121,22 @@ def _as_class(person: bool, work) -> asyncio.Task:
     context = contextvars.copy_context()
     context.run(cpu_lane.PERSON_PLACEMENT.set, person)
     return asyncio.get_running_loop().create_task(work, context=context)
+
+
+@pytest.fixture
+def place(table):
+    """Place one background start and bring it up."""
+    offsets = itertools.count(1000)
+
+    async def place(key: str, session_key: str):
+        async def spawn():
+            return _Runtime(next(offsets))
+
+        got = await _as_class(False, table.acquire(key, session_key, spawn, cap=64))
+        table.mark_started(got.lease)
+        return got
+
+    return place
 
 
 @pytest.fixture
@@ -365,6 +382,22 @@ async def test_rf_row_52_with_no_reading_the_ceiling_counts_every_key(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unread", [True, False])
+@pytest.mark.parametrize("step", ["subagent:", "wf:"])
+async def test_rf_row_52_at_the_ceiling_a_step_joins_its_keys_engine(
+    table, place, budget, monkeypatch, step, unread
+):
+    """Two steps an engine is where the next would found one. Parked instead, it could wait
+    for good: the two on that engine may be the parents that wait for it."""
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 4 if unread else 1)
+    budget.unread_host = unread
+    for i in range(3):
+        await place(f"k{i}", f"cron:{i}")
+    placed = [await place("w", f"{step}{i}") for i in range(5)]
+    assert len({id(got.runtime) for got in placed}) == 1
+
+
+@pytest.mark.asyncio
 async def test_rf_row_52_with_a_reading_the_ceiling_is_a_keys_own(table, start, monkeypatch):
     monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
     for i in range(6):
@@ -378,7 +411,7 @@ def test_rf_row_52_the_budget_says_when_its_host_is_unread(monkeypatch):
 
     budget = agent_budget.AgentBudget(read_free=lambda: 50, read_machine=lambda: 100)
     monkeypatch.setattr(platform_compat, "IS_MACOS", False)
-    monkeypatch.setattr(budget.capacity, "below_line", lambda *, fresh=False: False)
+    monkeypatch.setattr(budget.capacity, "below_line", lambda: False)
     assert budget.unread_host is False, "no reading was due yet"
     budget.limit()
     assert budget.unread_host is False
@@ -503,29 +536,59 @@ async def test_rf_row_52_a_start_held_past_the_bound_founds_a_few_a_reading(
 async def test_rf_row_60_a_host_short_of_memory_ends_every_spare(table, start, monkeypatch):
     monkeypatch.setattr(runtime_spare, "PRESSURE_CHECK_SECS", 0.0)
     monkeypatch.setattr(rof, "spread_processes", lambda: 4)
-    looks: list[bool] = []
-    short = False
+    loop, on_loop = asyncio.get_running_loop(), threading.get_ident()
+    looked: asyncio.Queue[None] = asyncio.Queue()
+    short = threading.Event()
 
     def memory_short() -> bool:
-        looks.append(short)
-        return short
+        assert threading.get_ident() != on_loop, "the host was read on the loop"
+        loop.call_soon_threadsafe(looked.put_nowait, None)
+        return short.is_set()
 
     monkeypatch.setattr(runtime_spare, "_memory_short", memory_short)
     spares = [await start(i, key=f"k{i}") for i in range(2)]
     busy = await start("busy", key="k9")
     for spare in spares:
         assert await table.release(spare.lease, keep_spare=True) is None
-    while len(looks) < 5:  # two for the keeps, then the watch's own
-        await asyncio.sleep(0)
+    for _ in range(3):
+        await finished(looked.get(), "a look at the host")
     assert [s.runtime.killed for s in spares] == [[], []], "above the line they stay"
-    short = True
+    short.set()
     for spare in spares:
         await finished(spare.runtime.ended.wait(), "the spare ended")
         assert spare.runtime.killed == ["host memory short"]
     assert busy.runtime.is_alive(), "only an engine nobody is on goes"
-    assert table.spare_watch is None
-    # Nor is a new one kept.
-    assert await table.release(busy.lease, keep_spare=True) is busy.runtime
+    await finished(table.spare_watch, "the watch, with no spare left")
+    # A new one is looked at as it is kept, not a whole pace later.
+    monkeypatch.setattr(runtime_spare, "PRESSURE_CHECK_SECS", 1e6)
+    assert await table.release(busy.lease, keep_spare=True) is None
+    await finished(busy.runtime.ended.wait(), "the new spare ended")
+
+
+@pytest.mark.asyncio
+async def test_rf_row_60_a_shutdown_ends_the_watch_and_a_failed_look_does_not(
+    table, start, monkeypatch
+):
+    monkeypatch.setattr(runtime_spare, "PRESSURE_CHECK_SECS", 0.0)
+    monkeypatch.setitem(runtime_spare._state, "closing", False)
+    loop = asyncio.get_running_loop()
+    looked: asyncio.Queue[None] = asyncio.Queue()
+
+    def unread() -> bool:
+        loop.call_soon_threadsafe(looked.put_nowait, None)
+        raise OSError("no reading")
+
+    monkeypatch.setattr(runtime_spare, "_memory_short", unread)
+    spare = await start("a")
+    assert await table.release(spare.lease, keep_spare=True) is None
+    for _ in range(3):
+        await finished(looked.get(), "a look at the host")
+    assert spare.runtime.is_alive()
+    watch = table.spare_watch
+    await finished(runtime_spare.kill_spares(table), "the shutdown")
+    assert spare.runtime.killed == ["graceful shutdown"]
+    await finished(asyncio.wait({watch}), "the watch")
+    assert watch.done()
 
 
 @fabric

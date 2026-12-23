@@ -264,6 +264,22 @@ def test_spawn_sub_agents_forwards_the_list_and_keeps_the_note_once(posted):
     assert step.mcp_notes == ["MCP servers not given"]
 
 
+def test_a_finished_wave_says_once_what_its_children_were_not_given(posted, monkeypatch):
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools.spawn_parts import wave
+
+    monkeypatch.setattr(mcp_core, "_get", lambda *_a, **_k: {"done": True, "result": "ok"})
+    step = wave.spawn_sub_agents("spawn_sub_agents", {"agents": [{"prompt": "a"}, {"prompt": "b"}]})
+    step._submit_one()
+    step._submit_one()
+    step.mcp_notes.append(step.mcp_notes[0])  # a note cut to its cap is kept per child
+
+    reply = step._collect()
+
+    assert reply.count('"status": "completed"') == 2
+    assert reply.count("MCP servers not given") == 1 and '"status": "mcp_servers"' in reply
+
+
 # ── the run is told ────────────────────────────────────────────────────
 
 

@@ -8479,7 +8479,7 @@ calls the function owning the rule:
 | `listing` | `list_skills` rows, the `owned` hint and delivery counts, the byte-identical duplicate filter, and the reader-side frontmatter helper (`_readable_frontmatter`) every per-turn reader degrades through |
 | `delivery` | `get_context` (bounded directory, required bodies, legacy reader, project bodies) and its ranking, `split_triggered` and `trigger_hint` |
 | `search` | `search_skills_report` (the matches plus that call's `incomplete` flag, as `SkillSearchReport`) and its body matching, exact reads while a first walk runs, and `$skillname` resolution |
-| `read_credit` | Direct-read attribution (`resolve_tool_read_keys`, `credit_skill_reads`), ledger alias folding and `_record_use` |
+| `read_credit` | Direct-read attribution (`resolve_tool_read_keys`, `resolve_tool_read_openings`, `credit_skill_reads`), ledger alias folding and `_record_use` |
 | `authoring` | `create_skill`, `update_skill`, `set_pinned` and `set_inject_on_trigger` |
 | `auto_skills` | Generated-skill create, refine and similarity, the lifecycle (archive, restore, eviction), the slug allocator and staging, and queue dismissal and pruning |
 | `versions` | Live auto-skill versions, `.versions/` snapshots and their pruning, and the frontmatter rewrite an update approval writes |
@@ -9239,7 +9239,9 @@ the spec's own `permissions` allow by literal name in a plain
 trees anyway, and a deny would override the author's allow (a managed agent whose
 file lists absolute `skill://` paths and allows a `~/.kiro/skills` skill by name
 keeps that skill). A pattern entry, or a rule with any other key, names no
-particular skill and adds nothing. It never re-resolves the agent
+particular skill and adds nothing. When the default trees hold more skill files
+than one read covers (`kas_skill_scope._MAX_SKILL_FILES`), only the named skills
+found before that bound stay in scope, and a warning says so. It never re-resolves the agent
 by name (a checkout spec shadowing a user-level name would set the scope of the
 user-level agent KAS runs) and never reads the session key's skill-scope pin
 (`skill_scope_pin.py`), which the gateway sets per turn after the session is
@@ -9406,14 +9408,78 @@ not recorded for older turns.
 **`skill_search` MCP tool (`kirocrew-core`):** supports `search`, `list` and `read`.
 A signed session resolves its active template and project at the gateway. An
 unreadable or missing custom template fails scope resolution rather than widening
-to the global catalog. A custom template with no mapping has an empty scope; only
-the default `kirocrew` template without mappings gets the global catalog. Every
+to the global catalog. A custom template with no mapping has an empty scope, except
+that on kiro-cli one that may inherit takes the inherited skill trees
+(`inherited_skill_globs`), and on every harness the scope of one that
+`default_crew_servers.is_custom_agent` accepts also holds the skills its own
+`permissions` name (below). Only the default `kirocrew` template without
+mappings gets the global catalog. Every
 spec Kiro Crew generates for itself counts as a custom template under that rule, so
 each generated agent whose prompt names a skill carries a `skill://` entry for it,
 written by `agent_materialization/skill_resources.py` from `skills_dir()` at
 install time and merged into whatever `resources` already hold. Without it those
 agents would search an empty scope and could not find the operating procedure their own
-prompt tells them to read. An
+prompt tells them to read. A custom agent, as `default_crew_servers.is_custom_agent`
+decides, also reaches each skill of `~/.kiro/skills` or a trusted workspace's
+`.kiro/skills` that its own `permissions` allow by literal name
+(`agent_sdk.named_skill_allows.with_named_skill_allows`). That check leaves out
+every spec Kiro Crew writes, a Bot's conductor and worker, an app's agent, an agent with
+saved or pending capability choices and one whose capability state Crew cannot read
+(`agent_state.get_capabilities` raises). The KAS skill scope above keeps each such skill for the
+KAS skill tool. This step adds only the ones that pass the checks below, and no
+skill of Kiro cloud's replica, whose skills only KAS loads (`kiro_cloud_skills`).
+The named allows add nothing to the startup directory, which
+lists such a skill only when the agent inherits its tree. A skill the spec
+also denies or asks for is left out, and so is one whose skill name, or folder name
+in any case, the scope already holds, so a `$` token of a folder name keeps one
+match. The scope holds what the catalog serves for the agent's entries
+(`skill_runtime.catalog._scoped_entries`). The step reads that catalog through the
+gateway's own loader (`_get_skills(state)`), which the `skill_search` route and `$`
+tokens also read. The callers of `session_skill_globs` and `child_skill_globs` pass
+that loader in. The catalog serves each
+row of a catalog root, such as Crew's own skills folder, a `skills.extra_paths` root
+or a trusted workspace's `.kiro/skills`, that an entry matches with `fnmatch`, and,
+for an entry whose literal prefix lies outside those roots, each file that the
+catalog's walk of the mapping lists below that prefix. A `*` in an entry also matches
+a path separator, and the walk does not descend a folder whose name starts with `.`,
+or a `node_modules`, `__pycache__` or `site-packages` folder
+(`skills_discovery._skippable_skill_dir`). An entry's folder name is the last segment
+of its key, which a `$` token matches. Its skill name is the frontmatter `name` as
+`kas_skill_scope._skill_name` reads it. The catalog's reader
+(`SkillsLoader._read_enumerated_skill_bytes`) reads a row of the trusted workspace's
+tree, confined to the workspace. A mapped file is read confined to the root the
+catalog admitted it under, through the descriptor-confined read that reader makes
+(`hooks.safe_read_file_bytes_nolink`). That read keeps the first
+`kas_skill_scope._FRONTMATTER_BYTES` of the file, the bytes KAS reads a name from. A
+skill with a companion joins the scope with it or not at all. Both checks also apply
+to the companion, unless the scope already holds that same file. A skill or
+companion whose file resolves outside its tree, and outside the roots
+`skills_discovery._trusted_skill_roots` trusts (the installed `kiro_crew` package
+and the data home's `apps` folder), is left out, as the catalog's walk of that tree
+leaves out such a link. The trusted workspace's skills are the catalog's rows of its
+`.kiro/skills`, which the confined walk (`skills_discovery._iter_skill_files` with
+`confine_to`) lists without any linked folder or file. Only that tree's
+`<folder>/SKILL.md` rows count, as KAS reads the tree, and each of their names is read
+through the catalog's reader. In either tree, a skill is left out unless each
+companion has a name, or `os.lstat` reports no entry at the companion's path and the
+companion's folder is not a link. A broken link and a companion file or folder that
+the process may not read therefore keep the skill out. In the workspace tree these
+rules leave out every skill whose companion folder or file is a link, because the
+confined walk lists neither. On Windows the step reads `~/.kiro/skills` and a
+candidate's companions through `kas_skill_scope._matches`, which checks each link
+with the UNC gate and `hooks._screen_windows_links` before it lists or stats
+anything through it. A link that the check refuses, such as one to a network share,
+is left out with everything below it. While the catalog says the scope is still building
+(`catalog_status`), or when it serves more entries for the scope than one read covers
+(`kas_skill_scope._MAX_SKILL_FILES`), no named skill is added and no entry's name is
+read. One warning names the agent. When `~/.kiro/skills` or the workspace's tree holds
+more skills than one read covers, the step keeps only the first of them, a skill past
+that bound is not added, and one warning names the agent. The step and the search
+read one cache, whose rows can be as old as `skills_discovery._ITER_CACHE_TTL_SECS`.
+The step keeps no loader of its own, so the catalog is walked once for both. Until
+the gateway's boot adopts the screened `skills.extra_paths` roots, neither the step
+nor the search sees a skill of those roots. The loader records a trusted workspace's
+use of its trust once for both reads. An
 unsigned caller searches the global installed catalog, without borrowing a session.
 Search combines metadata and body term matches: query coverage first, then inverse
 term frequency, metadata coverage, usage and stable full key. This prevents common
@@ -9612,7 +9678,7 @@ find still: a self-reinforcing bias, not a flat undercount.
 Crediting is two-phase, because the ledger's hits mean *a body reached the
 model*. `SkillsLoader.resolve_tool_read_keys(tool_name, raw_params, command)`
 resolves which served skills a tool call would deliver, recording nothing;
-`credit_skill_reads(keys)` records once the read is known to have happened.
+`credit_skill_reads(keys)` records once the read is known to have delivered.
 
 **Only content-delivering reads qualify.** A tool call that merely *names* a
 skill path earns nothing — `rm`, `mv`, `cp`, `wc`, `chmod`, `stat`, and `grep`
@@ -9674,9 +9740,12 @@ recording nothing.
 
 The read-intent allowlists (`_CONTENT_READ_TOOLS`, `_SHELL_READ_VERBS`) encode
 the provider's current tool spellings, so a rename would silently undercount
-those reads. A call whose arguments clearly name a `SKILL.md` yet
-yields no candidate is therefore logged at debug — the one signal that separates
-tool-name drift from a legitimately non-reading call.
+those reads. A call whose arguments clearly name a `SKILL.md` yet credits no
+served skill (it yields no candidate, or its candidates resolve to no served
+file, such as a relative path the gateway's own working directory resolves
+elsewhere) is therefore logged at info with the tool and the count of its
+candidate paths, never its arguments: the one signal that separates tool-name
+drift or a missed credit from a legitimately non-reading call.
 
 `SkillReadTracker.note` resolves at the tool call and **offloads to a thread** —
 resolution resolves every served skill, which on the event loop would stall every
@@ -9685,9 +9754,27 @@ snapshot serves the list and expiry only schedules a re-walk), but the resolutio
 itself is still per-skill filesystem work and stays off the loop. Both the
 initial `tool_call` and its `tool_call_update` refinement are observed, since
 which one carries `rawInput` is provider-specific, deduped by `tool_call_id`.
-`SkillReadTracker.credit` then records only on a `status == "completed"` result
-(`tool_final`), so a read that was denied, errored, or never ran leaves no
-delivery; that call is in-memory and safe inline. A cheap `SKILL.md` substring
+Resolution also reads the opening of each resolved file (`read_credit.resolve_tool_read_openings`,
+the first `_READ_PROOF_CHARS` characters, read through the skill-body reader's
+validated reader (`safe_read_file_bytes_nolink`, with the same hardlink admission:
+a hardlinked file reads only when it is the installed package's own file), and read
+only when the loader's unconfined-read admission
+(`_vet_unconfined_path`) admits the opened file's own path; an opening that is empty,
+as a refused or unreadable file's is, or only whitespace proves nothing). `SkillReadTracker.credit` then
+records every noted read on a `status == "completed"` result (`tool_final`), and
+on a `failed` result only the skills whose opening its output holds, line breaks
+compared as one newline: `cat x/SKILL.md; false` exits non-zero after printing
+the body, while a read that was denied or never ran prints none (KAS reports a
+rejected call `failed` with its refusal text as output), so it leaves no
+delivery. The reads a failed result does not prove stay noted for a later
+`completed` frame under the same id, and so do skills whose openings match, or
+whose opening sits inside another printed one noted in the turn, since one
+printed opening cannot tell them apart. Each tracker holds one
+opening per served skill it noted since its turn began. A backend whose failed frame does not carry
+the command's output in the result text (codex and pi send shell output in
+`_meta`, antigravity a JSON-encoded envelope) is credited only on completion, as
+is a slice that skips the opening (`tail`), an opening past the result's
+8000-character head, or one the output's redaction rewrites. The check is in-memory and safe inline. A cheap `SKILL.md` substring
 gate runs before the offload, so a tool call touching no skill costs a substring
 scan; observer failures in either phase are logged and swallowed.
 
@@ -10587,7 +10674,7 @@ repeats within one session; the opt-out also saves the first send, for a skill
 whose author declares it an offer rather than a mandate. The two are orthogonal,
 and confined project skills take neither (they always get the full body).
 
-**What `_record_use` counts.** Actual body delivery — the call sits in the body-delivery loop of `append_triggered_skills` (`context_assembly/turn_message_skills.py`, called from `ContextBuilder.build_message`), after `load_skill` confirms the content and the body is appended to the prompt. Only skills whose body is actually injected earn a hit; pointer-only skills (`inject_on_trigger: false`) and undelivered false positives contribute nothing to the ranking. Three recorders feed it: trigger body delivery (inactive in stock config, where `max_triggered` defaults to 0), `$skillname` resolution in `resolve_dollar_skills` (an intentional user action), and a completed direct read of a skill's `SKILL.md` through a tool (`skill_runtime/read_credit.credit_skill_reads`, credited only after the read completes, so a denied or failed call leaves no delivery). This ensures the lazy-load hotness ledger ranks by actual utility to the agent, not by how often the word-overlap matcher fires on common words.
+**What `_record_use` counts.** Actual body delivery — the call sits in the body-delivery loop of `append_triggered_skills` (`context_assembly/turn_message_skills.py`, called from `ContextBuilder.build_message`), after `load_skill` confirms the content and the body is appended to the prompt. Only skills whose body is actually injected earn a hit; pointer-only skills (`inject_on_trigger: false`) and undelivered false positives contribute nothing to the ranking. Three recorders feed it: trigger body delivery (inactive in stock config, where `max_triggered` defaults to 0), `$skillname` resolution in `resolve_dollar_skills` (an intentional user action), and a direct read of a skill's `SKILL.md` through a tool (`skill_runtime/read_credit.credit_skill_reads`, credited only once the read is known to have delivered: a completed call, or a failed one whose output holds the file's opening, so a denied call or one that never ran leaves no delivery). This ensures the lazy-load hotness ledger ranks by actual utility to the agent, not by how often the word-overlap matcher fires on common words.
 
 **Context Budget endpoint.** `GET /api/skills/-/budget` returns the 30-day
 per-skill injection cost with alias folding across renamed/aliased ledger keys.
@@ -10816,9 +10903,13 @@ deduplicates through provenance instead of overwriting the destination. A packag
 gain automatic prompt activation.
 
 OpenClaw scans only documented workspace provenance: explicit
-`OPENCLAW_WORKSPACE_DIR`, `agents.entries.<agentId>.workspace`,
-`agents.defaults.workspace/<agentId>`, the profile workspace under
-`~/.openclaw/workspace-<profile>`, and documented state/agent defaults. From
+`OPENCLAW_WORKSPACE_DIR`, `agents.entries.<agentId>.workspace`, each
+`agents.list` entry's `workspace` (else, for an agent named only there,
+`workspace-<id>` under the state root, read only when its real path stays
+inside that root),
+`agents.defaults.workspace/<agentId>`, the profile workspace
+`.openclaw/workspace-<profile>` under `$OPENCLAW_HOME`, else `~`, and
+documented state/agent defaults. From
 those roots only `MEMORY.md`, `USER.md`, `memory/*.md`, and `skills` are eligible;
 instruction, identity, and persona files remain excluded. Hermes subtracts
 bundled names from `.bundled_manifest` and hub-installed names/install paths

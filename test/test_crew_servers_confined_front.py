@@ -19,6 +19,7 @@ from kiro_crew.acp import child_spawn_record, fabric_runtime_session_setup, runt
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.config.integration_sections import MANAGED_STUB_LEADER
 from kiro_crew.mcp_gateway import crew_placement, http_session
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -149,3 +150,35 @@ async def test_an_engine_wrapped_above_standard_grants_no_user_server_so_gets_no
         rt, [_stub("puppeteer"), _stub(MANAGED_STUB_LEADER)], f"dashboard:{tier}", "/w"
     )
     assert [sorted(f["servers"]) for f in granted] == [[MANAGED_STUB_LEADER]]
+
+
+@pytest.mark.asyncio
+async def test_the_front_s_tier_question_is_asked_off_the_gateway_loop(monkeypatch):
+    """It can list and read the governance profiles."""
+    import threading
+
+    from kiro_crew.acp import fabric_runtime_session_setup as setup
+
+    asked_on: list[int] = []
+    served: list[bool] = []
+
+    def confined(_runtime):
+        asked_on.append(threading.get_ident())
+        return True
+
+    async def serve(*args, confined, **_kw):
+        served.append(confined)
+        return args[4]
+
+    monkeypatch.setattr(setup, "session_confined", confined)
+    monkeypatch.setattr(setup, "serve_over_http", serve)
+    monkeypatch.setattr(setup.http_listener, "SUPPORTED", True)
+    rt = SimpleNamespace(
+        acp_backend=ACP_BACKEND_KAS,
+        _mcp_gateway_socket="/run/gw.sock",
+        pid=UNALLOCATABLE_PID,
+    )
+    monkeypatch.setattr(setup, "_per_chat_launch", lambda *_a: None)
+    entries = [{"name": "kirocrew-core"}]
+    assert await setup.served_over_http(rt, "dashboard:c", "t", entries, "/w") == entries
+    assert served == [True] and asked_on != [threading.get_ident()]

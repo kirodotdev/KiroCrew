@@ -20,8 +20,8 @@ sessions use, so the slots they hold are added back, not counted twice. Measured
 Runtime Fabric box (KAS 0.66.117, gateway on): 64 workflow steps at once on shared engines held
 about 127 MB each, so :data:`SESSION_COST_MB` is 128. The limit never falls below
 :data:`MIN_SLOTS` and never rises past the slots the whole machine buys
-(:func:`machine_slots`: physical memory, or the container's cgroup limit when that
-is lower, less :data:`RESERVE_MB`, over the same cost). That ceiling is what keeps
+(:func:`machine_slots`: physical memory, or the lowest cgroup limit agents run under
+when that is lower, less :data:`RESERVE_MB`, over the same cost). That ceiling is what keeps
 a slot that is held but whose session has not yet taken its memory from being
 counted again as free at the next read: whatever the readings say, the line never
 admits more turns than the machine holds. On macOS the available reading is not
@@ -152,6 +152,8 @@ from kiro_crew.fabric_engine_capacity import (
     PRIORITY_PERSON,
     PRIORITY_PERSON_CHILD,
     PRIORITY_RUNNING_CHILD,
+    READING_WAIT_SECS,
+    STALE_SECS,
     EngineCapacity,
     ThrottleKey,
     ThrottleLine,
@@ -257,13 +259,16 @@ def machine_slots(total_mb: int) -> int:
 
 
 def _read_machine() -> int:
-    """:func:`machine_slots` of physical memory, or of the container's limit when lower."""
+    """:func:`machine_slots` of physical memory, or of the lowest cgroup limit that bounds
+    agents when lower: the levels the free reading reads, never a cap on the gateway alone."""
     from kiro_crew import platform_compat
-    from kiro_crew.subagent import _container_cgroup_reading
+    from kiro_crew.subagent import CGROUP_SCOPE_AGENTS, _container_cgroup_reading
 
     try:
         total_mb = int(platform_compat.host_total_mib())
-        limit_bytes = _container_cgroup_reading()[0] if platform_compat.IS_LINUX else None
+        limit_bytes = None
+        if platform_compat.IS_LINUX:
+            limit_bytes = _container_cgroup_reading(scope=CGROUP_SCOPE_AGENTS)[0]
         if limit_bytes is not None and limit_bytes > 0:
             limit_mb = limit_bytes // (1024 * 1024)
             total_mb = min(total_mb, limit_mb) if total_mb > 0 else limit_mb
@@ -292,9 +297,13 @@ class AgentBudget(ThrottleLine):
         memory_lifted: Callable[[], bool] = _memory_lifted,
         engine_shares: Callable[[], bool] | None = None,
         capacity: EngineCapacity | None = None,
+        read_off_loop: bool = False,
     ) -> None:
         #: The background floor and the throttles; one with no danger line when not given.
         self.capacity = capacity or EngineCapacity(read_critical_mb=lambda: 0.0)
+        #: Whether the readers walk host files, so a loop never runs them (:meth:`limit`).
+        self._read_off_loop = read_off_loop
+        self._refreshing: asyncio.Task[None] | None = None
         self._read_free = read_free
         self._read_machine = read_machine
         #: Whether a lean claim's engine shares chats now
@@ -547,39 +556,109 @@ class AgentBudget(ThrottleLine):
     def limit(self) -> float:
         """The slot count, re-read at most every :data:`LIMIT_TTL_SECS`.
 
-        Read on the loop: a few ``/proc`` and cgroup files, which a thread hop
-        would cost more than, and an admission that fits must not yield.
+        On an event loop the gateway's budget answers from the last reading and has
+        the next one taken on a thread (:meth:`_refresh`); with none yet it sets no
+        limit, and a claim waits for the first (:meth:`fresh_reading`).
         """
         now = time.monotonic()
         if self._limit is None or now - self._limit_at > LIMIT_TTL_SECS:
-            from kiro_crew import limits_off, platform_compat
+            if self._read_off_loop and self._refresh() is not None:
+                from kiro_crew import limits_off
 
-            lifted = self._memory_lifted()
-            machine = self._machine = self._read_machine()
-            # A Mac's reading is never taken (module doc).
-            free = NOT_READ if platform_compat.IS_MACOS else self._read_free()
-            if free >= 0:
-                free = self._less_warm(free, now)
-            self._free_read = free
-            width: float
-            if free < 0 and (lifted or platform_compat.IS_MACOS):
-                # Nothing measured says memory is short: the machine's size, or no
-                # width limit when that is unknown too.
-                width = machine if machine > 0 else limits_off.UNLIMITED
-                self._lean_priced = False
-            else:
-                self._lean_priced = free >= 0
-                width = self.in_use + max(0, free)
-                lean_line = width - PERSON_BURST_SLOTS
-                if machine > 0:
-                    width = min(machine, width)
-                    lean_line = min(machine, lean_line)
-                self._lean_limit = lean_line
-            low = free >= 0 and self.capacity.below_line(fresh=True)
-            self._low_line = self.in_use if low else None
-            self._limit = max(self._floor, width)
-            self._limit_at = now
+                return limits_off.UNLIMITED if self._limit is None else self._limit
+            self._apply(self._measure())
+        assert self._limit is not None
         return self._limit
+
+    def _refresh(self) -> "asyncio.Task[None] | None":
+        """The one reading being taken on a thread, started when none is; ``None`` off a loop."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        task = self._refreshing
+        if task is None or task.done() or task.get_loop() is not loop:
+            task = self._refreshing = loop.create_task(self._read_and_apply(loop))
+        return task
+
+    async def _read_and_apply(self, loop: asyncio.AbstractEventLoop) -> None:
+        from kiro_crew.executors import system_metrics_executor
+
+        try:
+            self._apply(await loop.run_in_executor(system_metrics_executor(), self._measure))
+        except Exception:  # noqa: BLE001 - the last reading stands; the next ask takes another
+            logger.warning("agent budget: a host reading failed", exc_info=True)
+            return
+        self._wake()
+
+    def _reading_is_old(self) -> bool:
+        return self._limit is None or time.monotonic() - self._limit_at > STALE_SECS
+
+    async def fresh_reading(self) -> None:
+        """Wait for a reading young enough to grant on, taken on a thread. While work
+        comes in, each reading is asked for as the last one ages, so only the first claim,
+        or the first after an idle time, waits; claims that wait together go on in the
+        order they came. At most :data:`READING_WAIT_SECS`: past it the last reading
+        serves, or with none the floor, until the one being taken lands."""
+        if not self._reading_is_old():
+            return
+        task = self._refresh() if self._read_off_loop else None
+        if task is not None:
+            await asyncio.wait({task}, timeout=READING_WAIT_SECS)
+            if self._limit is None:
+                self._apply((0, 0, False))
+                self._limit_at -= STALE_SECS + 1  # no reading: the next ask waits for one
+
+    def _measure(self) -> tuple[int, int, bool]:
+        """(The machine's slots, the free slots, whether the host is below main's danger
+        line), read from the host: blocking, any thread, writes nothing here."""
+        from kiro_crew import platform_compat
+
+        machine = self._read_machine()
+        # A Mac's reading is never taken (module doc).
+        free = NOT_READ if platform_compat.IS_MACOS else self._read_free()
+        return machine, free, free >= 0 and self.capacity.below_line()
+
+    def _apply(self, reading: tuple[int, int, bool]) -> None:
+        """Set the limit and the lines from *reading* and what is held now."""
+        from kiro_crew import limits_off, platform_compat
+
+        now = time.monotonic()
+        machine, free, low = reading
+        self._machine = machine
+        if free >= 0:
+            free = self._less_warm(free, now)
+        self._free_read = free
+        width: float
+        if free < 0 and (self._memory_lifted() or platform_compat.IS_MACOS):
+            # Nothing measured says memory is short: the machine's size, or no
+            # width limit when that is unknown too.
+            width = machine if machine > 0 else limits_off.UNLIMITED
+            self._lean_priced = False
+        else:
+            self._lean_priced = free >= 0
+            width = self.in_use + max(0, free)
+            lean_line = width - PERSON_BURST_SLOTS
+            if machine > 0:
+                width = min(machine, width)
+                lean_line = min(machine, lean_line)
+            self._lean_limit = lean_line
+        self._low_line = self.in_use if low else None
+        self._limit = max(self._floor, width)
+        self._limit_at = now
+
+    def below_danger_line(self) -> bool:
+        """:attr:`floor_lost` for the spawn gate, which lifts main's memory floor on it.
+        An unknown host never lifts it: on a loop a missing or old reading answers True, so
+        main's gate takes its own path, which stops there for a reading on a thread, and
+        the re-entry has a new one here too (:meth:`fresh_reading`). Off a loop it is read
+        here."""
+        if self._reading_is_old():
+            if self._read_off_loop and asyncio._get_running_loop() is not None:
+                return True
+            self._apply(self._measure())
+        self.limit()
+        return self.floor_lost
 
     def _limit_for(self, priority: int, since: float | None = None) -> float:
         """:meth:`limit` for a claim of *priority* in line since *since*: while the host is
@@ -684,13 +763,18 @@ class AgentBudget(ThrottleLine):
         key = canonical_key(key)
         if not self.enabled or not key:
             return
+        if key not in self._held:  # another claim on a held key asks for no room
+            await self.fresh_reading()
         # Lean prices one slot: a person's claim and a reserve of more weigh whole slots.
         lean = LEAN_WEIGHT if lean is True else float(lean)
         lean = lean if priority != PRIORITY_PERSON and slots == 1 else 0.0
         own_engine = own_engine if slots == 1 else False
         if priority == PRIORITY_PERSON:  # also on a key background work holds
             self._person_keys.add(key)
-        if self._claim_again(key):
+        counted = key in self._held and self._held[key].counts
+        if self._claim_again(key, priority):
+            if counted and not self._held[key].counts:
+                self._wake()  # one agent turn fewer under the learned cap
             return
         if priority == PRIORITY_PERSON_CHILD:
             self._person_children.add(key)
@@ -755,14 +839,19 @@ class AgentBudget(ThrottleLine):
                 with self.waits.note(key, lambda: budget_wait(self, waiter), parent):
                     await future
         except BaseException:
-            if waiter in self._waiters:
+            if future.done() and not future.cancelled():
+                self.end_claim(key)  # granted just as it was cancelled: give it back
+                raise
+            if waiter in self._waiters:  # else a pass of the line dropped it first
                 self._waiters.remove(waiter)
-                if key not in self._held:
-                    self._person_keys.discard(key)
-                    self._person_children.discard(key)
-                    self._share_of.pop(key, None)
-            elif future.done() and not future.cancelled():
-                self.release(key)  # granted just as it was cancelled: give it back
+                if self._waiters and self._recheck_handle is not None:
+                    # It may have held others back: one pass for all cancelled together.
+                    self._recheck_handle.cancel()
+                    self._recheck_handle = loop.call_later(0, self._recheck, loop)
+            if key not in self._held and all(w.key != key for w in self._waiters):
+                self._person_keys.discard(key)
+                self._person_children.discard(key)
+                self._share_of.pop(key, None)
             raise
 
     def take_now(self, key: str, own_engine: "OwnEngine" = False) -> None:
@@ -780,6 +869,12 @@ class AgentBudget(ThrottleLine):
             # This holder's claim was already given back (:meth:`give_back`).
             self._given_back.discard(key)
             return
+        self.end_claim(key)
+
+    def end_claim(self, key: str) -> None:
+        """End one claim on *key* that nobody gave back: a failed claim ends its own, and
+        leaves another holder's :meth:`give_back` for that holder's release."""
+        key = canonical_key(key)
         held = self._held.get(key)
         if held is None:
             return
@@ -810,11 +905,11 @@ class AgentBudget(ThrottleLine):
         room = f"{key}{_WHOLE_ROOM}"
         running = self._parent_of(key) in self._held
         rank = PRIORITY_RUNNING_CHILD if running else PRIORITY_CHILD
+        # What the claim does not hold yet: a borrower's slot is its lender's.
+        rest = _MainPrice(whole - held.weight if held.slots else whole)
         paused(True)
         try:
-            claim = self.reserve(
-                room, 1, priority=rank, own_engine=own_engine, throttle=held.throttle
-            )
+            claim = self.reserve(room, 1, priority=rank, own_engine=rest, throttle=held.throttle)
             await asyncio.wait_for(claim, bound)
         except asyncio.TimeoutError:
             pass  # bounded: the whole slot is then taken over the limit
@@ -822,6 +917,7 @@ class AgentBudget(ThrottleLine):
             paused(False)
         if (placeholder := self._pop_held(room, into=key)) is not None:
             self._in_use -= placeholder.slots * placeholder.weight
+            self._lean_held -= int(placeholder.weight < 1.0)
             self._count(placeholder, -1)
         if self._held.get(key) is held and held.slots and held.weight < whole:
             self._in_use += held.slots * (whole - held.weight)
@@ -883,7 +979,11 @@ class AgentBudget(ThrottleLine):
         return max(lean, float(getattr(own_engine, "floor", 1.0)))
 
     def _fits(self, weight: float, limit: float) -> bool:
-        """Whether one more slot of *weight* fits *limit*, or :meth:`_line` for a heavy one."""
+        """Whether one more slot of *weight* fits *limit*, or :meth:`_line` for a heavy one.
+        A heavy one *limit* can never hold runs alone, once nothing else is held; a claim
+        main's danger line holds back (:meth:`_limit_for`) does not."""
+        if weight > max(1.0, limit) and (self._low_line is None or limit > self._low_line):
+            return self.in_use < LEAN_WEIGHT / 2  # a sum of weights, so not exactly 0
         return self.in_use + weight <= self._line(weight, limit)
 
     def _line(self, weight: float, limit: float) -> float:
@@ -892,12 +992,16 @@ class AgentBudget(ThrottleLine):
             return limit
         return min(limit, max(self._lean_limit, limit // 2, MIN_SLOTS, weight))
 
-    def _claim_again(self, key: str) -> bool:
-        # Another claim on a held key: its slot keeps the weight it was granted.
+    def _claim_again(self, key: str, priority: int = PRIORITY_BACKGROUND) -> bool:
+        # Another claim on a held key: its slot keeps the weight it was granted. A
+        # person's or a conductor's makes the turn theirs, which no throttle counts.
         held = self._held.get(key)
         if held is None:
             return False
         held.claims += 1
+        if held.agent and not _is_agent(priority):
+            self._count(held, -1)
+            held.agent = False
         return True
 
     @staticmethod
@@ -1068,7 +1172,7 @@ class AgentBudget(ThrottleLine):
                 continue
             if waiter.key in self._held:
                 self._waiters.pop(index)
-                self._held[waiter.key].claims += 1
+                self._claim_again(waiter.key, waiter.priority)
                 waiter.future.set_result(None)
                 continue
             parent = waiter.parent
@@ -1112,7 +1216,8 @@ class AgentBudget(ThrottleLine):
                 index += 1
                 continue
             if ahead and self.in_use + ahead > limit:
-                return
+                index += 1  # held behind the head; a later lent child still passes
+                continue
             chosen = self._fairest(index)
             if chosen != index:
                 # The fairest share's claim weighs more than the room left; the one
@@ -1148,6 +1253,7 @@ class AgentBudget(ThrottleLine):
             if not waiter.future.done():
                 waiter.future.cancel()
         self._limit = None
+        self._refreshing = None
         self._low_line = None
         self._limit_at = 0.0
         self._free_read = NOT_READ
@@ -1166,7 +1272,7 @@ class AgentBudget(ThrottleLine):
 
 
 #: The gateway's one budget.
-AGENT_BUDGET = AgentBudget(capacity=EngineCapacity())
+AGENT_BUDGET = AgentBudget(capacity=EngineCapacity(), read_off_loop=True)
 
 
 @contextlib.asynccontextmanager
@@ -1183,8 +1289,9 @@ async def hold(
     """Hold *key*'s slot for the block, as *parent*'s child when one is named; *lean*
     and *throttle* may be async callables, awaited only while the budget runs. Disabled: yields at
     once and calls nothing. Fabric-only: main's path reads the switch first. *bound*: main's
-    wait for memory (0 none), past which the start fails to its parent with the cause; time
-    spent waiting for a slot is no part of it (:func:`~kiro_crew.start_waits_fabric.bounded`)."""
+    wait for memory (0 none), past which the start fails to its parent with main's text; time
+    spent waiting for a slot or for its account's throttle is no part of it
+    (:func:`~kiro_crew.start_waits_fabric.bounded`)."""
     if not AGENT_BUDGET.enabled:
         yield
         return

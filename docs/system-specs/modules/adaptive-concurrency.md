@@ -627,7 +627,7 @@ of the same line, never a refusal: nothing is dropped or failed by it.
 | Rule | Detail |
 |---|---|
 | Off until needed | the cap is `None` until the first per-account throttle; admission is unchanged |
-| Who it holds | agent turns only (`_held_back`: priority above `PRIORITY_CONDUCTOR`). A person's turns and a conductor's own are not counted and never wait; a child its parent lends a slot to still starts on the loan |
+| Who it holds | agent turns only (`_held_back`: priority above `PRIORITY_CONDUCTOR`). A person's turns and a conductor's own are not counted and never wait, also one that joins the slot a pre-warm of its chat holds (`_claim_again`); a child its parent lends a slot to still starts on the loan |
 | Free place | agent work runs one below the cap (`max(1, cap - 1)`), so a person's turn always finds a place on the account |
 | Level | the cap an agent-side throttle set. A person's throttle cuts the cap to one below the agent turns running, at once, and leaves the level |
 | What moves it | a throttle `throttle_teaches_cap` accepts: `KIND_RATE_LIMITED`, `AcpError.user_rate_limit`, no retry-after |

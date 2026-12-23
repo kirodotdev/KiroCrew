@@ -64,7 +64,12 @@ def _virtual(
     *per_chat* is the launch a per-chat copy's connection carries; ``None`` for a shared
     or private session's."""
     grant = SimpleNamespace(
-        caller=None, pid=UNALLOCATABLE_PID, stub_session_token="t", pid_start_id=None, sessions={}
+        caller=None,
+        pid=UNALLOCATABLE_PID,
+        stub_session_token="t",
+        pid_start_id=None,
+        sessions={},
+        opening=set(),
     )
     session = http_front._VirtualSession(grant, "srv", per_chat)  # type: ignore[arg-type]
     wire = _Wire()
@@ -126,7 +131,8 @@ async def test_a_late_answer_never_reaches_the_sessions_own_stream(stopped_by: s
             await call
     assert session.waiters == {}
 
-    _feed(reader, _late(7), _NOTE)
+    # The daemon's own keepalive on the same connection is no MCP message either.
+    _feed(reader, {"type": "keepalive"}, _late(7), _NOTE)
 
     assert await finished(session.events.get(), "the session's next event") == _NOTE
     assert session.events.empty() and not session.closed
