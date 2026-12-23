@@ -112,15 +112,15 @@ def open_folder(
                 os.close(os.open(folder, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
             else:
                 os.mkdir(folder, 0o700)
-        except FileExistsError:
-            pass
-        except OSError:
-            logger.warning(
-                "agent-scratch: no folder of its own for session %s; it uses the process's",
-                session_key,
-                exc_info=True,
-            )
-            return None
+        except OSError as exc:
+            # Windows answers "permission denied" to an exclusive create over a folder.
+            if not isinstance(exc, FileExistsError) and not os.path.lexists(folder):
+                logger.warning(
+                    "agent-scratch: no folder of its own for session %s; it uses the process's",
+                    session_key,
+                    exc_info=True,
+                )
+                return None
     if not agent_scratch._is_plain_dir(folder):
         return None
     _keep(_FOLDERS, session_key, folder)
