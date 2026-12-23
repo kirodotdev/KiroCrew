@@ -35,7 +35,12 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import agent_scratch_trees
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
-from kiro_crew.chat_sandbox_floor import floor_for, restore_saved_floor, session_tier
+from kiro_crew.chat_sandbox_floor import (
+    floor_for,
+    restore_saved_floor,
+    runtime_needs_restart,
+    session_tier,
+)
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.platform.governance import _ORDINAL_SCALES
 from kiro_crew.sandbox_tiers import _SANDBOX_MODE_ALIASES, _SANDBOX_MODE_FALLBACK
@@ -248,13 +253,13 @@ async def get_subagent_runtime(
                     kwargs["sandbox_mode"],
                 ):
                     kwargs["extra_env"] = {**(kwargs.get("extra_env") or {}), PER_CHAT_ENV: "1"}
-            # A live runtime spawned looser than a fresh one would be is replaced,
-            # its runs stopped first so each reads its death as that stop.
+            # A looser request is replaced unless the live process already meets
+            # the tier; its runs are stopped first so each reads its death as that stop.
             alive = existing is not None and existing.is_alive()
             looser = (
                 alive
                 and existing is not None
-                and sandbox_tier_tightened(existing.sandbox_mode, kwargs.get("sandbox_mode"))
+                and runtime_needs_restart(existing, kwargs.get("sandbox_mode"))
             )
             if alive and not looser:
                 return existing
@@ -362,9 +367,8 @@ async def get_subagent_runtime(
                     self._starting_pids.discard(starting_pid)
             # The configured tier can rise while spawn or identity stamping waits.
             # Re-enter the existing replacement path under the per-parent lock.
-            if sandbox_tier_tightened(
-                getattr(runtime, "sandbox_mode", None),
-                session_tier(self._owner._cfg.agent.sandbox, parent_session_key),
+            if runtime_needs_restart(
+                runtime, session_tier(self._owner._cfg.agent.sandbox, parent_session_key)
             ):
                 continue
             return runtime

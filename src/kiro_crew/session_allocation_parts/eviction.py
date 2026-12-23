@@ -22,14 +22,17 @@ import asyncio
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.chat_sandbox_floor import session_tier, tier_name
+from kiro_crew.chat_sandbox_floor import (
+    applied_tier_meets,
+    runtime_needs_restart,
+    session_tier,
+)
 from kiro_crew.metrics.sessions import (
     END_REASON_EVICTED,
     END_REASON_RETIRED,
     record_session_ended,
 )
 from kiro_crew.runtime_ownership import is_shared_chat_runtime, release_session_lease
-from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
 
 if TYPE_CHECKING:
     from kiro_crew.session_allocation import LLMProvider, SessionAllocationService
@@ -38,18 +41,15 @@ if TYPE_CHECKING:
 def _sandbox_tightened(
     self: SessionAllocationService, provider: Any, key: str | None = None
 ) -> bool:
-    """Whether ``agent.sandbox``, or *key*'s chat floor, is now stricter than *provider*'s tier."""
+    """Whether the configured/chat tier requires a restart of this provider's process."""
     current = session_tier(self._owner._cfg.agent.sandbox, key)
-    return sandbox_tier_tightened(provider.sandbox_mode, current)
+    return runtime_needs_restart(provider, current)
 
 
 def _runtime_meets_tier(runtime: Any, required: str) -> bool:
-    """Only a live process reporting a known sufficient tier can keep its runs."""
+    """Only a live process with a known sufficient applied tier may survive a recycle."""
     try:
-        spawned = tier_name(runtime.sandbox_mode)
-        return bool(
-            spawned and runtime.is_alive() and not sandbox_tier_tightened(spawned, required)
-        )
+        return bool(runtime.is_alive() and applied_tier_meets(runtime, required))
     except Exception:
         return False
 

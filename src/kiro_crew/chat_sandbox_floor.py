@@ -289,12 +289,43 @@ def session_tier(mode: str, session_key: str | None) -> str:
     return str(_clamp_sandbox_mode_to_floor(mode, floor))
 
 
-def below_floor(runtime: Any, session_key: str | None) -> bool:
-    """Whether *runtime*'s process was spawned looser than the session's floor."""
+def applied_tier(runtime: Any) -> str:
+    """The live process's recorded tier, or empty when unknown or unreadable.
+
+    The launch already clamped this record to every applicable floor. Reading
+    policy again here would do IO on the loop and rejudge an existing process.
+    """
+    try:
+        return tier_name(getattr(runtime, "sandbox_level", ""))
+    except Exception:
+        return ""
+
+
+def applied_tier_meets(runtime: Any, required: str | None) -> bool:
+    """Whether the recorded applied tier is known and sufficient."""
     from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
 
+    applied = applied_tier(runtime)
+    return bool(applied) and not sandbox_tier_tightened(applied, required)
+
+
+def runtime_needs_restart(runtime: Any, required: str | None) -> bool:
+    """A looser request needs replacement unless the live process already meets the tier.
+
+    With no sufficient applied record, keep the requested-mode decision. An
+    operator allowing an unwrapped spawn must not acquire a new refusal here.
+    """
+    from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
+
+    return sandbox_tier_tightened(
+        getattr(runtime, "sandbox_mode", None), required
+    ) and not applied_tier_meets(runtime, required)
+
+
+def below_floor(runtime: Any, session_key: str | None) -> bool:
+    """Whether the chat's floor requires a restart of this process."""
     floor = floor_for(session_key)
-    return bool(floor) and sandbox_tier_tightened(runtime.sandbox_mode, floor)
+    return bool(floor) and runtime_needs_restart(runtime, floor)
 
 
 def slot_floor(slot: Any) -> str:

@@ -6459,13 +6459,20 @@ Decision + lifecycle:
   runtime or the parent's new one. After stale-session replacement and the bounded MCP
   wait, every returned process is checked against the parent's current sandbox floor.
   Inheritance is live and memory-only through the parent chain, including later root
-  raises for nested runs. A shared session below the floor is shut down and created
+  raises for nested runs. The floor check reads `applied_tier`, the process's own
+  normalized `sandbox_level`, without rereading governance. A looser requested
+  mode requires a restart only without a known sufficient applied tier. Unknown
+  applied records keep the requested-mode decision, so an operator's allowed
+  unwrapped spawn with a sufficient request acquires no new refusal.
+  A shared session needing a restart is shut down and created
   again through the initial start's recovery: an unavailable runtime falls back to
   a dedicated process, a request timeout waits for its late session, and a scope
   admission timeout ends with `start_timeout:`. An adopted late session passes the
   floor check too. Before a dedicated fallback waits for pricing or admission,
-  it clears the shared PID, advances its RSS generation, clears RSS samples and
-  starts fresh execution and queue-wait clocks. A dedicated start, including a
+  `forget_run_process`, shared with cancel recovery, advances its RSS generation
+  before clearing the shared PID, RSS sample count and last reading; the peak
+  remains a high-water mark. The fallback starts fresh execution and queue-wait
+  clocks. A dedicated start, including a
   shared-start fallback, releases
   and reclaims its session so the allocator replaces the looser process. Before
   releasing a new session it re-arms the fresh or resumed first-turn state, so the recycle drops

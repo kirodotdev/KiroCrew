@@ -146,3 +146,35 @@ async def test_repeated_shared_start_recovers_and_rechecks_the_floor(
             else:
                 assert ready == initial_ready + [late]
     first.shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_shared_start_keeps_a_governance_clamped_process(monkeypatch):
+    import kiro_crew.subagent as facade
+
+    parent, child = "dashboard:applied-floor", "subagent:applied-floor"
+    chat_sandbox_floor.note_floor(parent, "strict")
+    runtime = SimpleNamespace(sandbox_mode="auto", sandbox_level="strict", is_alive=lambda: True)
+    client = SimpleNamespace(_runtime=runtime, shutdown=AsyncMock())
+    manager = MagicMock()
+    manager._agents = {}
+    manager._get_parent_runtime.return_value = runtime
+    manager._sessions.is_retiring.return_value = False
+    manager._sessions.get_or_create = AsyncMock(side_effect=AssertionError("no dedicated start"))
+    manager._create_shared_session = AsyncMock(
+        side_effect=[client, AssertionError("the sufficient process was replaced")]
+    )
+    manager._ensure_dedicated_start_priced = AsyncMock()
+    coordinator = SimpleNamespace(_manager=manager)
+    info = SubagentInfo(id="applied-floor", task="t", parent_session_key=parent)
+    monkeypatch.setattr(subagent_backend_guards, "check_start", AsyncMock())
+    monkeypatch.setattr(subagent_backend_guards, "planned_host_backend", lambda *args: "")
+    monkeypatch.setattr(subagent_backend_guards, "planned_dedicated_backend", AsyncMock())
+    monkeypatch.setattr(facade, "replace_stale_shared_session", AsyncMock(return_value=client))
+    monkeypatch.setattr(turn_session, "wait_for_declared_mcp", AsyncMock())
+    result = await turn_session.acquire_session(
+        coordinator, info, child, "", parent_policy="", extra_kwargs={}, use_session_sharing=True
+    )
+    assert result[0] is client and result[-1] is True
+    manager._create_shared_session.assert_awaited_once()
+    client.shutdown.assert_not_awaited()

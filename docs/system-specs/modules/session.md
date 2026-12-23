@@ -3485,21 +3485,21 @@ applier — a raised turn budget is in force on the next prompt.
 
 ### A stricter `agent.sandbox` recycles a session at its next turn
 
-A process keeps the `agent.sandbox` tier it was spawned under, so rebuilding the
-factory alone would leave every running session at the old tier. A tightening
-(`off`, then `auto`, then `strict`, ordered by the governance `sandbox` scale with
-`auto` read as `standard`) therefore recycles each holder of a looser process at
-its next turn boundary. A looser value changes nothing for a running session. The
-check compares configured values, so a tightening that changes nothing where
-Crew's own sandbox does not confine the spawn (Windows, a macOS spawn delegated to
-kiro-cli's sandbox) still costs one restart. Each provider reports the tier its
-process was spawned under (`LLMProvider.sandbox_mode`, harness-parity H14):
-`AcpClient` its own, `AcpSessionProvider` its runtime's, owned or shared, and the
-ABC default `None` (never recycled for its tier), so the check reads the provider
-and never the harness.
+A process keeps the tier its launch applied. The session and chat-floor paths use
+`chat_sandbox_floor.applied_tier` to read its normalized `sandbox_level`, without
+rereading governance policy. A looser requested `sandbox_mode` requires a restart
+only when the applied record is not known to meet the required configured/chat
+tier (`runtime_needs_restart`). A governance-clamped process already running at
+that tier therefore stays live. With an empty, unreadable or insufficient applied
+record, the requested-mode decision is unchanged; a sufficient requested mode
+still permits the operator's unwrapped-exec opt-in. `auto` is read as `standard`
+on the governance `sandbox` scale. A looser required value changes nothing.
+Both provider capabilities are declared on `LLMProvider` (H14): `sandbox_mode`
+defaults to `None` (no requested-tier recycle), and `sandbox_level` defaults to
+`""` (unmeasured). ACP providers report the record of the process they use.
 
-- **A claim.** `_reacquire_and_validate` counts a session whose spawn tier is
-  looser than `_cfg.agent.sandbox` as not valid. It decides after it holds the
+- **A claim.** `_reacquire_and_validate` rejects a session only when
+  `runtime_needs_restart` requires it. It decides after it holds the
   session's permit, so a turn already running finishes on the old process.
   `_evict_stale_session` then pops it, parks its queued follow-ups for the
   successor as `reset` does, and records `end_reason=retired`. As a hard Stop's
@@ -3516,8 +3516,12 @@ and never the harness.
   kill: its own shutdown evicts it and kills the process, through
   `AcpRuntime.kill` and its cleanup, only when it held the last lease, as a failed
   start's `_end_started_provider` does. Under the pop's lock, each shared run
-  is kept only if its own hosting process is alive and reports a known tier at
-  least as strict as the recycled chat requires. A companion meeting that test
+  is kept only if its own hosting process is alive and reports a known applied
+  tier at least as strict as the recycled chat requires (`_runtime_meets_tier`).
+  A sufficient request alone cannot keep it: empty, unreadable, dead or lower
+  applied records stop the run. A parent whose applied tier already suffices
+  is not recycled, so its own-process runs are not spared ahead of a parent kill.
+  A companion meeting the keep test
   stays registered. After the parent's shutdown, the registered companion is
   judged again and its runs stopped if its tier is insufficient or unknown;
   each release names the exact object judged, so a sufficient successor survives.
@@ -3585,18 +3589,17 @@ and never the harness.
   (`park_only=True`, `mark_identity_parked`); its in-flight sessions finish first
   and the slot respawns at the configured tier. A tightening that lands while the
   runtime is spawning is met at the next reuse.
-- **A shared chat.** A chat on a runtime it shares (the `chat_runtime_sharing`
-  preview) is recycled by its claim like any other; the release leaves the runtime
-  to the chats still leasing it. Its successor's placement keys on the raw spawn
-  tier as well as the effective one (`ChatRuntimeKey.spawn_sandbox_mode`), so it
-  founds a process of its own instead of rejoining the looser one, even where a
-  governance floor or the LTS floor makes both tiers effectively equal. Each chat
-  on the old runtime moves with one restart, and the next to recycle joins the
-  successor.
-- **A shared runtime.** `get_subagent_runtime` does not reuse a live companion
-  runtime spawned looser than a fresh one would be, and
-  `_get_or_bootstrap_run_runtime` does not reuse a run runtime looser than
-  `agent.sandbox`; each is killed and replaced. A companion follows a configured
+- **A shared chat.** A chat whose process needs a restart is recycled by its
+  claim like any other; a sufficient applied tier keeps the parent and its
+  own-process runs alive. The release leaves the runtime to its other leases.
+  A required replacement's placement keys on the raw requested tier as well as
+  the effective one (`ChatRuntimeKey.spawn_sandbox_mode`), so it cannot repeatedly
+  rejoin the process the claim rejected when governance makes effective tiers equal.
+- **A shared runtime.** `get_subagent_runtime` uses `runtime_needs_restart` for
+  companion reuse and its post-spawn recheck. A sufficient applied record keeps
+  it despite a looser request. `_get_or_bootstrap_run_runtime` keeps its separate
+  configured-mode rule for run runtimes; chat floors do not reach that comparison.
+  A companion follows a configured
   tier stricter than its parent's launch tier, or the default when there is no
   parent tier to mirror. The mirror reads launch settings from the client's
   runtime when it wraps one: work directory, crew identity, member-context flag,

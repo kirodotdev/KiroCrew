@@ -41,7 +41,10 @@ goose's own session store. Persistent sessions keep their records.
 The ordinary host sandbox and backend capability checks apply independently.
 `sandbox_mode` remains the requested spawn tier. The read-only `sandbox_level` on the
 ACP client, runtime and providers reports the live launch's recorded tier, or `""`
-when absent, ended or unmeasured. A shared session reads its runtime's record.
+when absent, ended or unmeasured. `LLMProvider` declares the capability with the
+safe empty default (H14). A shared session reads its runtime's record. Live
+chat-floor comparisons normalize it through `chat_sandbox_floor.applied_tier`;
+requested mode remains the restart fallback when the applied record is unknown.
 Member memory requires no extra OS filesystem view, HMAC capability or platform
 isolation admission. See [the memory contract](memory-skills-hooks.md).
 

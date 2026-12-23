@@ -15221,9 +15221,14 @@ inherit the parent floor live through a memory-only key chain, including later r
 raises for nested runs. A parent
 process below its chat's floor hosts no new shared session. After session creation,
 stale-session replacement and the bounded MCP wait, each sub-agent start checks the
-returned process against the parent's current floor. A shared session below it is
-closed and created again. A dedicated start releases its claim and reclaims through
-the allocator, which replaces the looser process.
+returned process against the parent's current floor. `applied_tier` reads the
+process's normalized `sandbox_level`, which already includes the launch-time
+governance clamp. A restart requires a looser requested mode and no known
+sufficient applied tier; absent or unreadable records preserve the requested-mode
+decision, including the operator's unwrapped-exec opt-in. A shared session that
+needs a restart is closed and created again. A dedicated start releases its claim
+and reclaims through the allocator using the same rule. Surviving a parent's
+recycle is stricter: a live host must report a known sufficient applied tier.
 Each replacement repeats the MCP wait and floor check. Teardown removes unowned
 sub-agent entries and links; surviving children keep the removed parent's floor and
 follow its parent so later root raises still reach them.
@@ -15241,8 +15246,9 @@ Other failed opens retire only records they created that no live slot, session o
 other open holds, never an older record. Status reads the warmed or refreshed cache
 without IO.
 
-The provider factory applies `session_tier` after the harness floor. A looser live
-session is recycled at its next claim, and a key with a floor bypasses the warm pool.
+The provider factory applies `session_tier` after the harness floor. A live
+session needing a restart under the rule above is recycled at its next claim,
+and a key with a floor bypasses the warm pool.
 `try_acquire` refuses a below-floor process without taking its permit or evicting it;
 a cancelled final-handoff recycle drains the entire eviction before returning the
 claimant's cancellation.
