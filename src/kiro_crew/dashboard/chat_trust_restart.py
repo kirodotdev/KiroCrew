@@ -67,7 +67,6 @@ from typing import Any, Callable
 
 from kiro_crew import kept_grants
 from kiro_crew.config.loader import config_dir
-from kiro_crew.dashboard.state_parts.slot_list_hold import _SLOT_LIST_PARTIAL_DEADLINE_S
 from kiro_crew.dashboard.system_notices import TRUST_KEPT_NOTICE_KIND, TRUST_RESET_NOTICE_KIND
 
 logger = logging.getLogger(__name__)
@@ -510,6 +509,8 @@ def restore_running(state: Any) -> bool:
     False too once the restore failed or was stopped, and after the time the session
     list may read as loading: a restore that hangs must not lock All chats for good.
     """
+    from kiro_crew.dashboard.state import _SLOT_LIST_PARTIAL_DEADLINE_S
+
     return (
         getattr(state, _EXPECTED_ATTR, False) is True
         and not getattr(state, _RESTORED_ATTR, False)
@@ -853,6 +854,8 @@ async def overridden_record_removed(state: Any) -> None:
     read = getattr(state, _READ_ATTR, None)
     waits = _read_pending(state) and bool(getattr(state, _PICKS_ATTR, None))
     if waits and isinstance(read, concurrent.futures.Future):
+        from kiro_crew.dashboard.state import _SLOT_LIST_PARTIAL_DEADLINE_S
+
         done = asyncio.wrap_future(read)
         await asyncio.wait({done}, timeout=_SLOT_LIST_PARTIAL_DEADLINE_S)
         if getattr(state, _WRITER_ATTR, None) is not None:

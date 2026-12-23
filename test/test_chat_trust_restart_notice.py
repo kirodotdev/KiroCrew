@@ -985,7 +985,7 @@ class TestARemovalThatIsSlowOrFails:
         state.begin_slot_list_rebuild()
         chat_trust_restart.expect_record(state)
         if ends == "never comes":
-            monkeypatch.setattr(chat_trust_restart, "_SLOT_LIST_PARTIAL_DEADLINE_S", 0)
+            monkeypatch.setattr("kiro_crew.dashboard.state._SLOT_LIST_PARTIAL_DEADLINE_S", 0)
         chat_trust_restart.note_mode_pick(state, state.get_or_create_slot("chat-9"))
         answer = asyncio.create_task(chat_trust_restart.overridden_record_removed(state))
         if ends == "fails":
