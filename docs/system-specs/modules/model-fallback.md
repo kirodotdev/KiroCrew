@@ -194,8 +194,14 @@ and each error surface must receive the same safe text.
 - The channel turns retry a refused model, not a throttle. `llm_helpers.retry_refused_model`
   wraps the stream of `messaging/driver.TurnDriver` and of native Slack. When the account
   cannot use the session's model (a reopened KAS session is sent its saved pin unjudged), it
-  moves the session to `reactive_model_candidate` and sends the message once more, only before
-  any text, thinking or tool call. The notice goes out when the replacement answers. No
+  moves the session to `reactive_model_candidate` and sends the message once more. When that is
+  `auto` and the account's known list leaves `auto` out, the first listed model that was not
+  refused is used. No second send follows an event of `acp.types.PROMPT_ANSWER_EVENTS` (the set
+  that makes the session forget the row a rewind needs), one that showed or asked the chat
+  something, or a steer. The steer stamp is read before the switch and before the rewind; a
+  message that was rewound is sent again unless the person pressed Stop or the caller's gate
+  refuses (shutdown). A replacement refused as well raises the first error. The second prompt's
+  `[ACTIVE MODEL]` line names the replacement, and the notice goes out when it answers. No
   `TURN_FALLBACK_ATTR` marker is written: the pick is kept, and a later reopen tries it again.
 
 `annotate_model_fallback` redacts model values before rendering and leaves the

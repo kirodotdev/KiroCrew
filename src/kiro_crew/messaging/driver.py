@@ -750,8 +750,7 @@ class TurnDriver:
         # and `run()` owns that line. Raising from it aborts the turn before any
         # prompt is registered. A driver built without one keeps the old ungated
         # behaviour, so a stand-in predating the parameter still works.
-        self.closing_gate = closing_gate
-        self.prompt_gate = prompt_gate
+        self.closing_gate, self.prompt_gate = closing_gate, prompt_gate
         self.stopped = stopped  # a user Stop since the claim, read by ``retry_refused_model``
 
     async def run(self, message: str) -> str:
@@ -1164,8 +1163,9 @@ class TurnDriver:
             return stream if opened == 1 else drop_echo(stream)
 
         async for event in retry_refused_model(
-            lambda: continue_timed_out_calls(open_prompt, message),
+            lambda prompt: continue_timed_out_calls(open_prompt, prompt),
             self.provider,
+            message,
             session_key=self.audit_session_key,
             notify=lambda notice: self.renderer.dispatch(
                 OutputEvent(kind=TEXT_CHUNK, text=f"{notice}\n\n", control_notice=True)

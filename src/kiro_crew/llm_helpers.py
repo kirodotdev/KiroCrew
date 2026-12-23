@@ -171,6 +171,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         provider_model_pin_refused,
         provider_raw_model,
         reactive_model_candidate,
+        refused_model_notice,
         resolve_substitute_set_model,
         route_baseline_latch,
         slot_switch_session_lock,
@@ -281,8 +282,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         resolve_billing_stats,
     )
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401
+        EVENT_ELICITATION_REQUEST,
         EVENT_SUBAGENT_ACTIVITY,
         EVENT_THINKING_CHUNK,
+        EVENT_TODO_UPDATE,
+        EVENT_TOOL_CALL_FACTS,
+        EVENT_TOOL_CALL_UPDATE,
+        PROMPT_ANSWER_EVENTS,
         STOP_REASON_CANCELLED,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,

@@ -13,6 +13,7 @@ import pytest
 from telegram_helpers import _drop_live_config_snapshot  # noqa: F401
 
 from kiro_crew.acp.client import AcpError, _raise_acp_error
+from kiro_crew.llm_helpers_parts.model_fallback import ActiveModelLine
 from kiro_crew.messaging import turn_ceiling
 from kiro_crew.providers.base import LLMEvent
 
@@ -21,8 +22,8 @@ NOTICE = f"⚠️ Your account cannot use model '{REFUSED}' — running on 'auto
 ANSWER = "The answer is 42"
 
 
-def _refusal() -> AcpError:
-    text = f"The model '{REFUSED}' is not available. Please select a different model and try again."
+def _refusal(model: str = REFUSED) -> AcpError:
+    text = f"The model '{model}' is not available. Please select a different model and try again."
     frame = {"code": -32000, "message": text, "data": {"errorType": "InvalidModelError"}}
     with pytest.raises(AcpError) as caught:
         _raise_acp_error(frame, [], backend="kas")
@@ -40,6 +41,7 @@ class _Model:
         self.prompts: list[str] = []
         self.swaps: list[str] = []
         self.discards = 0
+        self.kas_auto_judged_ids: list[str] = []
 
     async def set_model(self, model: str) -> None:
         self.swaps.append(model)
@@ -54,19 +56,21 @@ class _Model:
         for event in self.before:
             yield event
         if self.refuse_all or self.served_model == REFUSED:
-            raise _refusal()
+            raise _refusal(self.served_model)
         yield LLMEvent(kind="text_chunk", text=ANSWER)
         yield LLMEvent(kind="complete", stop_reason="end_turn")
 
 
-async def _collect(model: _Model, notices: list[str], **kw: Any) -> list[LLMEvent]:
+async def _collect(
+    model: _Model, notices: list[str], message: str = "hello", **kw: Any
+) -> list[LLMEvent]:
     from kiro_crew.llm_helpers import retry_refused_model
 
     async def _notify(text: str) -> None:
         notices.append(text)
 
     kw.setdefault("notify", _notify)
-    turn = retry_refused_model(lambda: model.stream("hello"), model, session_key="k", **kw)
+    turn = retry_refused_model(model.stream, model, message, session_key="k", **kw)
     return [event async for event in turn]
 
 
@@ -83,13 +87,14 @@ async def test_a_refused_message_is_sent_once_more_on_the_replacement() -> None:
 @pytest.mark.asyncio
 async def test_a_replacement_refused_as_well_raises_and_never_loops() -> None:
     model, notices = _Model(refuse_all=True), []
-    with pytest.raises(AcpError):
+    with pytest.raises(AcpError) as caught:
         await _collect(model, notices)
+    assert caught.value.rejected_model == REFUSED, "the error names the model the person set"
     assert len(model.prompts) == 2 and model.swaps == ["auto"] and notices == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["text_chunk", "thinking_chunk", "tool_call"])
+@pytest.mark.parametrize("kind", ["text_chunk", "thinking_chunk", "tool_call", "subagent_list"])
 async def test_nothing_is_sent_again_after_the_turn_did_something(kind: str) -> None:
     model, notices = _Model(before=(LLMEvent(kind=kind, text="x"),)), []
     with pytest.raises(AcpError):
@@ -98,11 +103,13 @@ async def test_nothing_is_sent_again_after_the_turn_did_something(kind: str) -> 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["other error", "steered", "did not move"])
+@pytest.mark.parametrize("case", ["other error", "steered", "steered in swap", "did not move"])
 async def test_the_first_error_stands_when_a_second_send_would_be_wrong(case: str) -> None:
     class _Case(_Model):
         async def set_model(self, model: str) -> None:
             self.swaps.append(model)
+            if case == "steered in swap":
+                self.served_model, self.last_steer_monotonic = model, 5.0
 
         async def stream(self, message: str, *_a: Any, **_k: Any) -> Any:
             self.prompts.append(message)
@@ -114,6 +121,74 @@ async def test_the_first_error_stands_when_a_second_send_would_be_wrong(case: st
     with pytest.raises(AcpError):
         await _collect(model, notices)
     assert len(model.prompts) == 1 and notices == []
+    assert model.discards == 0, "a message that is not sent again stays in the history"
+    assert bool(model.swaps) is (case in ("steered in swap", "did not move"))
+
+
+@pytest.mark.asyncio
+async def test_a_message_taken_out_of_the_history_is_always_sent_again() -> None:
+    class _SteeredInRewind(_Model):
+        async def discard_unanswered_prompt(self) -> bool:
+            self.last_steer_monotonic = 5.0
+            return await super().discard_unanswered_prompt()
+
+    model = _SteeredInRewind()
+    await _collect(model, [])
+    assert model.discards == 1 and model.prompts == ["hello", "hello"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "listed, moved_to",
+    [
+        ([REFUSED, "model-live"], ["model-live"]),
+        ([REFUSED, "auto", "model-live"], ["auto"]),
+        ([REFUSED], []),
+    ],
+)
+async def test_the_replacement_is_one_the_account_lists(listed: list, moved_to: list) -> None:
+    model = _Model()
+    model.kas_auto_judged_ids = listed
+    if moved_to:
+        assert (await _collect(model, []))[0].text == ANSWER
+    else:
+        with pytest.raises(AcpError):
+            await _collect(model, [])
+    assert model.swaps == moved_to
+
+
+@pytest.mark.asyncio
+async def test_the_second_prompt_names_the_model_that_answers_it() -> None:
+    from kiro_crew.context_assembly.sections import active_model_block
+
+    model = _Model()
+    model.kas_auto_judged_ids = [REFUSED, "model-live"]
+    await _collect(model, [], active_model_block(REFUSED) + "hello")
+    assert model.prompts == [active_model_block(m) + "hello" for m in (REFUSED, "model-live")]
+
+
+def test_every_event_is_sorted_into_acted_or_state_only() -> None:
+    """A new event kind has to be sorted here before a turn that carried it can be replayed."""
+    from kiro_crew.acp import types
+    from kiro_crew.llm_helpers_parts.turn_stream import _TURN_ACTED_KINDS
+
+    state_only = {
+        "agent_switched",
+        "clear_status",
+        "compaction_status",
+        "harness_notice",
+        "mcp_oauth_request",
+        "mcp_server_init_failure",
+        "mcp_server_initialized",
+        "model_fallback",
+        "steer_cleared",
+        "steer_dropped",
+        "steer_queued",
+        "structured_status",
+    }
+    every = {v for k, v in vars(types).items() if k.startswith("EVENT_") and isinstance(v, str)}
+    assert types.PROMPT_ANSWER_EVENTS <= _TURN_ACTED_KINDS
+    assert every - _TURN_ACTED_KINDS == state_only
 
 
 @pytest.mark.asyncio
@@ -138,7 +213,7 @@ async def test_the_gate_is_asked_again_and_a_lost_notice_costs_nothing() -> None
     model = _Model()
     with pytest.raises(RuntimeError, match="shutting down"):
         await _collect(model, [], gate=_closing)
-    assert len(model.prompts) == 1
+    assert len(model.prompts) == 1 and model.discards == 0
 
 
 async def _slack(model: _Model, _tmp: Any) -> list[str]:
@@ -213,10 +288,15 @@ async def test_each_channel_answers_or_shows_its_error(
 ) -> None:
     counted: list[str] = []
     monkeypatch.setattr(turn_ceiling._SHARED, "check", counted.append)
+    monkeypatch.setattr(ActiveModelLine, "current", lambda self: f"[restated] {self._built}")
     model = _Model(refuse_all=refuse_all)
     shown = "\n".join(await channel(model, tmp_path)).replace("\\'", "'")
-    assert len(model.prompts) == 2 and model.prompts[0] == model.prompts[1]
+    assert len(model.prompts) == 2, "the refused message is sent once more"
+    first, second = model.prompts
+    assert second == f"[restated] {first}", "the second prompt names the model that answers it"
     assert len(counted) == 1, "one message is one turn against the ceiling"
-    failed = "not available on your account" in shown or "try again" in shown
+    # Discord names no model in an error; the others name the one the person set.
+    error = "Error — please try again" if channel is _discord else f"'{REFUSED}'"
+    failed = error in shown and NOTICE not in shown
     answered = not refuse_all
     assert (ANSWER in shown, NOTICE in shown, failed) == (answered, answered, refuse_all)

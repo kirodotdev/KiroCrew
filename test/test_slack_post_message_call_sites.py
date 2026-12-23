@@ -150,7 +150,7 @@ BASELINE: dict[str, tuple[int, str]] = {
         5,
         "stream continuations, Thinking placeholders, delivery-debt notice",
     ),
-    "slack/handler_runtime/turn.py": (2, "replay and turn-ceiling notices"),
+    "slack/handler_runtime/turn.py": (3, "replay, turn-ceiling and refused-model notices, all our own text"),
     "slack/interactions.py": (
         4,
         "session thread header, DM resume header, replayed history lines, and the"

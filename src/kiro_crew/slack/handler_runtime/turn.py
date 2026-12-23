@@ -1120,10 +1120,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         _notice_text = ""
         _model_text = False
         async for event in retry_refused_model(
-            lambda: continue_timed_out_calls(
-                lambda prompt: drop_echo(client.stream(prompt)), full_message
+            lambda message: continue_timed_out_calls(
+                lambda prompt: drop_echo(client.stream(prompt)), message
             ),
             client,
+            full_message,
             session_key=session_key,
             notify=lambda notice: slack.post_message(channel, notice, reply_ts),
             stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry

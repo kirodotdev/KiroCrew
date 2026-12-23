@@ -765,6 +765,10 @@ async def swap_refused_model(provider: Any, exc: Any, session_key: str) -> str |
     rejected = exc.rejected_model
     refused = model_is_unusable(rejected, exc.advertised) or exc.unentitled is True
     candidate = reactive_model_candidate(exc, rejected) if refused else None
+    # The ids a KAS session judges ``auto`` by, empty when its account's list is not known.
+    listed = getattr(provider, "kas_auto_judged_ids", None)
+    if candidate == "auto" and isinstance(listed, list) and listed and "auto" not in listed:
+        candidate = first_advertised_fallback(listed, rejected)
     set_model = resolve_substitute_set_model(provider)
     if candidate is None or set_model is None:
         return None
@@ -781,6 +785,12 @@ async def swap_refused_model(provider: Any, exc: Any, session_key: str) -> str |
         return None
     logger.warning("model access retry: %r -> %r for %s", rejected, candidate, session_key)
     return candidate
+
+
+def refused_model_notice(rejected: str, candidate: str) -> str:
+    """The line a chat shows when *candidate* answered for the *rejected* model."""
+    notice = f"⚠️ Your account cannot use model '{rejected}' — running on '{candidate}' instead."
+    return redact_credentials(redact_exfiltration_urls(notice)[0])[0]
 
 
 def provider_advertised_ids(provider: Any) -> list[str]:
