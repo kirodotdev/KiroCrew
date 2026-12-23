@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import functools
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -17,7 +18,7 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from typing import Any, Callable, Optional, Protocol, Sequence
+from typing import Any, Awaitable, Callable, Optional, Protocol, Sequence
 
 from kiro_crew import platform_compat
 from kiro_crew.remote_session import wire
@@ -260,6 +261,11 @@ _RUNTIME_END_POLL_SECONDS = 2.0
 #: A relay close still running after this goes on in the background; it covers
 #: a worker stop's own wait (``_STOP_WAIT_SECONDS``) with a margin.
 _RELAY_CLOSE_WAIT_SECONDS = 60.0
+#: After a link's lease ran out, the machine is asked again on this backoff (first,
+#: then doubled up to the cap), for at most the watch's length.
+_LOST_RECHECK_FIRST_SECONDS = 30.0
+_LOST_RECHECK_MAX_SECONDS = 300.0
+_LOST_WATCH_SECONDS = 1800.0
 #: Strong references: asyncio keeps only weak ones to tasks.
 _RELAY_TASKS: set[asyncio.Future[Any]] = set()
 #: binding -> guest workers whose relay closed or whose stop failed, not yet confirmed
@@ -397,6 +403,80 @@ class RemoteWorkerLaunch:
         #: The marker write for a proxy that exited before it spoke (kept so it
         #: is not garbage-collected mid-write).
         self._git_proxy_failure: "asyncio.Future[None] | None" = None
+        #: Set by a provider whose guest can vanish for good (a deleted VM, a pod
+        #: that ended): True once no reconnect can ever reach it. None: never asked.
+        self.guest_gone: Optional[Callable[[], Awaitable[bool]]] = None
+        self._gone_callbacks: list[Callable[[], Any]] = []
+        self._gone_probe: "asyncio.Future[None] | None" = None
+        self._gone_reported = False
+        self._lost_watch: "asyncio.Future[None] | None" = None
+
+    def on_guest_gone(self, callback: Callable[[], Any]) -> None:
+        """Call ``callback`` once, when a connection failure finds the guest gone;
+        at once when it was already found gone."""
+        self._gone_callbacks.append(callback)
+        if self._gone_reported:
+            _keep(asyncio.ensure_future(self._run_gone_callback(callback)))
+
+    def report_trouble(self) -> None:
+        """A connection to the guest failed or is redialling: ask whether the guest
+        still exists. At most one question at a time, and the answer "gone" is acted
+        on once."""
+        if self.guest_gone is None or self._gone_reported:
+            return
+        if self._gone_probe is not None and not self._gone_probe.done():
+            return
+        self._gone_probe = _keep(asyncio.ensure_future(self._probe_gone()))
+
+    def report_lost(self) -> None:
+        """A link to the guest ran out of its lease and stopped redialling: keep
+        asking whether the guest is gone, with backoff, while the relay that lost it
+        is still this launch's, for at most :data:`_LOST_WATCH_SECONDS`."""
+        if self.guest_gone is None or self._gone_reported or self.relay is None:
+            return
+        if self._lost_watch is not None and not self._lost_watch.done():
+            return
+        self._lost_watch = _keep(asyncio.ensure_future(self._watch_lost(self.relay)))
+
+    async def _watch_lost(self, relay: Any) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _LOST_WATCH_SECONDS
+        delay = _LOST_RECHECK_FIRST_SECONDS
+        while not self._gone_reported and self.relay is relay and loop.time() < deadline:
+            self.report_trouble()
+            probe = self._gone_probe
+            if probe is not None:
+                await asyncio.wait({probe})
+            if self._gone_reported:
+                return
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _LOST_RECHECK_MAX_SECONDS)
+
+    async def _probe_gone(self) -> None:
+        assert self.guest_gone is not None
+        try:
+            gone = await self.guest_gone()
+        except Exception as exc:  # noqa: BLE001 -- unknown is not gone; the link keeps trying
+            logger.info(
+                "remote workspace %s: could not check its machine (%s)", self.binding_id, exc
+            )
+            return
+        if not gone or self._gone_reported or self.relay is None:
+            # A relay closed while the question ran: no session waits on its answer.
+            return
+        self._gone_reported = True
+        logger.warning("remote workspace %s: its machine is gone", self.binding_id)
+        for callback in list(self._gone_callbacks):
+            await self._run_gone_callback(callback)
+
+    @staticmethod
+    async def _run_gone_callback(callback: Callable[[], Any]) -> None:
+        try:
+            result = callback()
+            if inspect.isawaitable(result):
+                await result
+        except Exception:  # noqa: BLE001 -- every callback still runs
+            logger.warning("remote workspace guest-gone callback failed", exc_info=True)
 
     async def install(self) -> None:
         await install_worker(self.shell)
@@ -495,6 +575,18 @@ class RemoteWorkerLaunch:
             logger.warning("remote workspace relay %s is still closing", relay.name)
         except Exception:  # noqa: BLE001 -- a failed close only leaves the idle reaper
             logger.info("Could not close remote workspace relay %s", relay.name, exc_info=True)
+
+    async def abandon_relay(self, relay: Any = None) -> None:
+        """End ``relay``'s (default: current) live connections at once and close it:
+        its guest machine is gone, so nothing can reconnect them."""
+        relay = self.relay if relay is None else relay
+        if relay is None:
+            return
+        abandon = getattr(relay, "abandon", None)
+        if callable(abandon):
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(abandon(), _RELAY_CLOSE_WAIT_SECONDS)
+        await self.close_relay(relay)
 
     def close_relay_when_ended(
         self, is_alive: Callable[[], bool], on_end: Optional[Callable[[], None]] = None

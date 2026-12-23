@@ -72,6 +72,7 @@ class RemoteLink:
         max_unacked_bytes: int = wire.DEFAULT_MAX_UNACKED_BYTES,
         clock: Callable[[], float] = time.monotonic,
         on_state: Optional[Callable[[str], None]] = None,
+        on_redial: Optional[Callable[[], None]] = None,
     ) -> None:
         wire.validate_session_id(session_id)
         if len(secret) < wire.SECRET_MIN_BYTES:
@@ -89,6 +90,9 @@ class RemoteLink:
         self.backoff_max = backoff_max
         self._clock = clock
         self._on_state = on_state
+        #: Called on each further failed dial while reconnecting (``on_state``
+        #: reports only the first).
+        self._on_redial = on_redial
         self.ep = wire.Endpoint(wire.GATEWAY, max_unacked_bytes=max_unacked_bytes)
         self.stdout = asyncio.StreamReader(limit=wire.MAX_LINE_BYTES * 64)
         # While stdout's flow control holds this gate shut nothing is read or
@@ -215,6 +219,8 @@ class RemoteLink:
             if self.state in _TERMINAL:
                 return
             if self.state != RETIRING:
+                if self.state == RECONNECTING and self._on_redial is not None:
+                    self._on_redial()
                 self._set_state(RECONNECTING)
             await asyncio.sleep(backoff * random.uniform(0.5, 1.0))
             backoff = min(backoff * 2, self.backoff_max)

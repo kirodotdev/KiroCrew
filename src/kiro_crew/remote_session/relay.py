@@ -102,6 +102,11 @@ class WorkspaceRelay(_Relay):
         self.spare_max_age = spare_max_age
         #: Guest workers serving a live connection, stopped when the relay closes.
         self._workers: set[str] = set()
+        #: The links of live connections, ended at once by :meth:`abandon`.
+        self._links: set[Any] = set()
+        #: Set once a close starts: a relay on its way out reports no trouble, so
+        #: it never retires the session a replacement now serves.
+        self._closing = False
 
     async def start(self) -> int:
         port = await super().start()
@@ -129,6 +134,7 @@ class WorkspaceRelay(_Relay):
         # race a replacement's edits, so its guest worker is stopped first, and
         # close returns only once each has exited; that also ends the connection
         # the listener's close waits for.
+        self._closing = True
         live = sorted(self._workers)
         workers = list(live)
         spare = self._spare
@@ -156,6 +162,16 @@ class WorkspaceRelay(_Relay):
         await super().close()
         if spare is not None:
             await self._discard(spare)
+
+    async def abandon(self) -> None:
+        """The guest machine is gone for good: end every live connection now, then
+        close. A link would otherwise redial the dead machine until its lease ran
+        out, and :meth:`close` waits for the connections it serves."""
+        self._closing = True
+        for link in list(self._links):
+            with contextlib.suppress(Exception):
+                await link.aclose()
+        await self.close()
 
     def _refill(self) -> None:
         if not self.prestart or self._server is None or self._spare is not None:
@@ -217,9 +233,11 @@ class WorkspaceRelay(_Relay):
                 return
             link, worker_id = await self._open_link()
             self._workers.add(worker_id)
+            self._links.add(link)
             await self._pump(reader, writer, link)
         except Exception as exc:  # the bridge sees the stream end; record why
             logger.warning("remote workspace %s: connection failed: %s", self.name, exc)
+            self._report_trouble()
         finally:
             if worker_id:
                 # Recorded before anything is awaited, so a reset during this cleanup
@@ -229,6 +247,7 @@ class WorkspaceRelay(_Relay):
                     mark([worker_id])
             writer.close()
             if link is not None:
+                self._links.discard(link)
                 with contextlib.suppress(Exception):
                     await link.aclose()
             if worker_id:
@@ -249,10 +268,33 @@ class WorkspaceRelay(_Relay):
             if callable(own_dial)
             else command_dial(self.launch.dial_argv(port), self.launch.dial_env())
         )
+        kwargs = dict(self.launch.link_kwargs())
+        if self._link_factory is None:
+            kwargs["on_state"] = self._link_state
+            kwargs["on_redial"] = self._report_trouble
         factory = self._link_factory or RemoteLink
-        link = factory(worker_id, secret, dial, **self.launch.link_kwargs())
+        link = factory(worker_id, secret, dial, **kwargs)
         link.start()
         return link, worker_id
+
+    def _link_state(self, state: str) -> None:
+        from kiro_crew.remote_session.link import LOST, RECONNECTING
+
+        if state in (RECONNECTING, LOST):
+            self._report_trouble()
+        if state == LOST and not self._closing:
+            report_lost = getattr(self.launch, "report_lost", None)
+            if callable(report_lost):
+                report_lost()
+
+    def _report_trouble(self) -> None:
+        """Tell the launch a connection to its guest failed, so a provider whose
+        guest can vanish for good checks whether it has (``report_trouble``)."""
+        if self._closing:
+            return
+        report = getattr(self.launch, "report_trouble", None)
+        if callable(report):
+            report()
 
     async def _pump(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, link: Any

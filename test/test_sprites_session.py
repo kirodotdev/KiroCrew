@@ -421,6 +421,34 @@ async def test_a_sprite_answering_under_its_name_with_another_id_is_refused(tmp_
 
 
 @sync
+async def test_a_deleted_or_replaced_sprite_reads_as_gone_and_a_live_one_does_not(tmp_path):
+    async with fake_api(tmp_path) as (fake, url):
+        envs, _ = _envs(tmp_path, url, fake)
+        prepared = await envs.prepare("dashboard:chat-30", "fly-dev")
+        probe = prepared.launch.guest_gone
+        assert probe is not None and await probe() is False
+        fake.sprites[prepared.workspace]["id"] = "sprite-someone-else"
+        assert await probe() is True
+        del fake.sprites[prepared.workspace]
+        assert await probe() is True
+
+
+@sync
+async def test_a_sprite_missing_under_another_token_is_not_read_as_gone(tmp_path, monkeypatch):
+    async with fake_api(tmp_path) as (fake, url):
+        envs, _ = _envs(tmp_path, url, fake)
+        prepared = await envs.prepare("dashboard:chat-31", "fly-dev")
+        del fake.sprites[prepared.workspace]
+        envs._token_reader = lambda _name: "other-org/tok-2/another"
+        # A lookup that fails proves nothing: it raises, never answers "gone".
+        with pytest.raises(SpritesError):
+            await prepared.launch.guest_gone()
+        # Another account, which cannot see the sprite, misses it: not "gone" either.
+        monkeypatch.setattr(fake, "_authed", lambda request: True)
+        assert await prepared.launch.guest_gone() is False
+
+
+@sync
 async def test_the_files_panel_and_terminal_reach_the_sprite_without_creating_it(
     tmp_path, monkeypatch
 ):

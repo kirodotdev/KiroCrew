@@ -1328,6 +1328,32 @@ Settings card stores a Sprites token through a masked field straight into the
 vault (`POST /api/secrets`) and never deletes vault entries; a failed vault
 listing renders `ErrorNotice` with a Retry that preserves drafts.
 
+A sprite or boxd machine can vanish while its session runs. When a
+workspace connection fails or starts redialling, and again on each further
+failed redial (`RemoteLink`'s `on_redial`), the relay reports it
+(`RemoteWorkerLaunch.report_trouble`); a relay that has started closing reports
+nothing. A link whose lease ran out without a "gone" answer starts a watch
+(`report_lost`) that asks again on a backoff (30 s, doubling to 300 s) while
+that relay is still the launch's, for at most 30 minutes, so a gateway that was
+offline or a machine whose deletion shows late is still found gone. The launch
+asks its provider, one
+question at a time, whether the machine is gone for good
+(`PersistentVmEnvironments.guest_gone`: no row, a miss under the credential
+that created it, or another machine under the name). A
+lookup that fails, or a miss under another account, is not "gone", and an
+answer that arrives after the launch's relay closed is dropped. Gone, it
+acts once: `session_environment.retire_session_on_lost_workspace` ends the
+relay's live links and closes it (`RemoteWorkerLaunch.abandon_relay`), so the
+turn in flight fails its tool calls at once instead of after the link's lease,
+then resets the session through the gateway's
+`SessionManager.reset_after_turns` (registered at boot), a busy one when its
+turn ends; a session still starting, which that reset cannot find yet, is asked
+again every second for up to 120 s while the runtime that lost the machine runs,
+so a newer session under the key is never reset. Its next message starts a fresh runtime. A deleted machine is
+replaced there (`created`), and the conversation resumes and says the workspace
+is new; another machine under the name is refused there, as at any start
+(`check_identity`), and never touched.
+
 ### Dashboard views
 
 Views that read the gateway's project switch on `useSlotRemoteEnvironment`:

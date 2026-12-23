@@ -25,6 +25,7 @@ name with a different provider id is refused, never adopted.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -397,6 +398,14 @@ class PersistentVmEnvironments:
         return str(value) if isinstance(value, (str, int)) and str(value) else ""
 
     @staticmethod
+    def record_finished(record: Optional[dict[str, Any]]) -> bool:
+        """Whether the live record is a VM that ended and can never run again.
+
+        Sprites and boxd VMs only idle, so none of theirs is finished.
+        """
+        return False
+
+    @staticmethod
     def record_running(record: Optional[dict[str, Any]]) -> bool:
         """Whether the live record says the VM is on compute now.
 
@@ -429,6 +438,23 @@ class PersistentVmEnvironments:
         if record is not None:
             row = await self._bind_live(row, record, used)
         return row, record
+
+    async def guest_gone(self, session_key: str, name: str) -> bool:
+        """Whether the session's VM ``name`` is gone for good: deleted, replaced by
+        another under the same name, or ended (:meth:`record_finished`).
+
+        Read-only. A miss under another account's credential is not "gone", and a
+        lookup that fails raises: neither proves the VM will not answer again.
+        """
+        row = await asyncio.to_thread(self.registry.get, session_key)
+        if row is None or row.name != name:
+            return True
+        record, used = await self.remote_get(self.cleanup_profile(row), name)
+        if record is None:
+            return not (row.credential_id and used and used != row.credential_id)
+        if row.resource_id and self.record_id(record) != row.resource_id:
+            return True
+        return self.record_finished(record)
 
     # -- prepare ----------------------------------------------------------------------
     async def prepare(
@@ -483,8 +509,12 @@ class PersistentVmEnvironments:
             raise SessionEnvironmentUnavailable(
                 f"the {self.label} machine did not answer: {exc}"
             ) from exc
+        launch = self.launch(self.binding_id(row), shell)
+        # Asked when a connection fails mid-session: a VM deleted then ends the
+        # runtime, and the next start replaces it.
+        launch.guest_gone = functools.partial(self.guest_gone, session_key, row.name)
         return PreparedRemoteSession(
-            self.launch(self.binding_id(row), shell),
+            launch,
             workdir,
             row.name,
             str(profile["id"]),
