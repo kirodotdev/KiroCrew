@@ -89,14 +89,14 @@ def test_a_proof_does_not_survive_an_edited_frame() -> None:
 
 
 def test_an_abort_frames_session_token_is_inside_its_proof() -> None:
-    # The token narrows the abort to one session of a shared process, so the proof must
+    # The token narrows the abort to the named sessions of a shared process, so the proof must
     # cover it: swapping it or removing it from a signed frame breaks the proof.
-    frame = abort_mod.build_abort_frame([RUNTIME_PID], "stop", "tok-a")
-    assert frame["stub_session_token"] == "tok-a"
+    frame = abort_mod.build_abort_frame([RUNTIME_PID], "stop", ("tok-a",))
+    assert frame["stub_session_tokens"] == ["tok-a"]
     assert control_proof.verify(frame)
-    assert not control_proof.verify({**frame, "stub_session_token": "tok-b"})
+    assert not control_proof.verify({**frame, "stub_session_tokens": ["tok-b"]})
     removed = dict(frame)
-    del removed["stub_session_token"]
+    del removed["stub_session_tokens"]
     assert not control_proof.verify(removed)
 
 
@@ -193,3 +193,10 @@ async def test_send_abort_sends_a_signed_frame(monkeypatch) -> None:
     await abort_mod._send_abort_inner("s", [RUNTIME_PID], "stop")
     (frame,) = seen
     assert control_proof.verify(frame)
+
+
+def test_an_abort_frame_carries_the_session_token_and_stays_signed() -> None:
+    frame = abort_mod.build_abort_frame([RUNTIME_PID], "stop", ("tok-a", "tok-c"))
+    assert frame["stub_session_tokens"] == ["tok-a", "tok-c"]
+    assert control_proof.verify(frame)
+    assert "stub_session_tokens" not in abort_mod.build_abort_frame([RUNTIME_PID], "stop")

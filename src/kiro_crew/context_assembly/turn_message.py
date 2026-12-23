@@ -26,18 +26,16 @@ from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.context_assembly import agent_spec as _agent_spec
-from kiro_crew.context_assembly import aws_access as _aws_access
 from kiro_crew.context_assembly import delivery_records as _delivery_records
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
-from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
 from kiro_crew.context_assembly import store_admission as _store_admission
 from kiro_crew.context_assembly import tool_names as _tool_names
 from kiro_crew.context_assembly import turn as _turn
+from kiro_crew.context_assembly import turn_message_rails as _turn_message_rails
 from kiro_crew.context_assembly import turn_message_skills as _turn_message_skills
-from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 
 if TYPE_CHECKING:
     from kiro_crew.agent_sdk import ContextPromptProvider
@@ -1203,46 +1201,17 @@ def build_message(
             producer_is_user_facing=directive_user_origin or person_turn,
         )
     )
-    from kiro_crew.edition_locks import runtime_fabric_on
-
-    if runtime_fabric_on():
-        from kiro_crew.session_hibernate import return_note  # noqa: PLC0415 -- on only
-
-        if _note := return_note(session_key, has_history=resumed or not is_new_session):
-            parts.append(_note)
-    turn_timing.segment("rails.parts")
-    # The MCP servers this session cannot use yet, so the model waits for a server
-    # that is still starting instead of saying it does not exist.
-    if not minimal_context and (
-        _mcp_block := _mcp_servers.turn_block(
-            self, session_key, rebuilt=is_new_session or needs_reinjection
-        )
-    ):
-        parts.append(_mcp_block)
-    turn_timing.segment("rails.mcp")
-    # What works for AWS in this chat, once per context window, so the model does
-    # not reach for a profile flag after a failed lookup.
-    if not minimal_context and (
-        _aws_block := _aws_access.turn_block(
-            self, session_key, agent, rebuilt=is_new_session or needs_reinjection
-        )
-    ):
-        parts.append(_aws_block)
-    turn_timing.segment("rails.aws")
-    # A conductor's worker's MCP servers, so it dispatches instead of saying it
-    # lacks one. Once per window and again when the names change.
-    if not minimal_context and (
-        _worker_block := _worker_mcp.turn_block(
-            self,
-            session_key,
-            agent,
-            member,
-            rebuilt=is_new_session or needs_reinjection,
-            project=project,
-        )
-    ):
-        parts.append(_worker_block)
-    turn_timing.segment("rails.worker_mcp")
+    _turn_message_rails.append_rail_blocks(
+        self,
+        parts,
+        session_key=session_key,
+        agent=agent,
+        member=member,
+        project=project,
+        minimal_context=minimal_context,
+        rebuilt=is_new_session or needs_reinjection,
+        has_history=resumed or not is_new_session,
+    )
 
     # Reset the per-session skill-body record on any turn that owns the one-shot
     # window-rebuild flag (fresh session or first turn after a compaction), match

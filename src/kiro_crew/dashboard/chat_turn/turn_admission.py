@@ -40,6 +40,7 @@ from kiro_crew.platform import redact_log_via_context
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
 from kiro_crew.requested_start_agent import requested_start_agent
+from kiro_crew.session_compaction_methods import configured_rotation_method
 from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
 from kiro_crew.start_priority import StartPriority
 
@@ -123,6 +124,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.regenerate_swap import rows_before_regenerate_target
     from kiro_crew.dashboard.chat_turn.slash_commands import _refuse_blocked_slash
     from kiro_crew.dashboard.chat_turn.tool_approval import _persistable_session_policy
+    from kiro_crew.dashboard.chat_turn.turn_admission_rotation import _rotation_method_for_session
     from kiro_crew.dashboard.chat_turn.turn_context import (
         _dm_member_binding_changed,
         _message_rewritten_before_build,
@@ -594,7 +596,12 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         if slot.memory_store or isinstance(exc, UnknownMemoryStore):
             raise _MemoryUnavailable(f"memory_unavailable: {exc}") from exc
 
+    # Read once for the turn's mid-turn compaction notice, then narrow it after
+    # the session claim to the sessions the coordinator would rotate
+    # (``_rotation_method_for_session``).
+    turn._rotation_method = configured_rotation_method(loaded_cfg)
     turn_timing.fabric_mark("pre_claim_bindings")
+
     _require_current_binding(turn)
     if (
         bindings is not None
@@ -1175,6 +1182,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         turn.resumed = resumed
         turn._slim_resume_pending = bool(is_new and resumed)
         turn.client = client
+        # Inside the release guard: the claimed lease is let go if this read raises.
+        turn._rotation_method = _rotation_method_for_session(turn, turn._rotation_method)
     except BaseException:
         state.sessions.release(session_key)
         raise

@@ -79,6 +79,16 @@ def virtual_conn(
     return conn
 
 
+def granted_for(conn: Any, pid: int) -> bool:
+    """Whether *conn* is an HTTP session's whose grant named *pid* as its engine.
+
+    :func:`virtual_conn` indexes one under that process alone, a stub under its whole
+    parent chain. Such a session is a tenant of the engine from its grant on, before a
+    claim binds its token, so a co-tenant's abort leaves its calls running.
+    """
+    return list(conn.ancestor_pids) == [pid]
+
+
 #: Server requests one backend may have on record (:func:`note_ask`), the oldest first out.
 _ASKS_KEPT = 1024
 

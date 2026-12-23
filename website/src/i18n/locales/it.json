@@ -10716,6 +10716,7 @@
       },
       "compactionCard": {
         "after_turn": "Contesto al {{pct}}, oltre la soglia di compattazione automatica del {{limit}}: la chat verrà riassunta al termine di questo turno",
+        "after_turn_rotation": "Contesto al {{pct}}, oltre la soglia di compattazione automatica del {{limit}}: la chat verrà compattata al termine di questo turno",
         "no_summary": "Completato: nessun riepilogo da mostrare",
         "summary_hint": "Riepilogo ripiegato: espandi per leggerlo",
         "title": "Contesto compattato"
@@ -17868,6 +17869,12 @@
         "turn_time_limit": "Limite di tempo per turno (secondi)",
         "turn_time_limit_hint": "Durata massima di un turno: da 300 a 86.400 s, predefinito 14.400 s (4 h). Un turno fermato conserva il lavoro già salvato; riprendilo per continuare.",
         "failed_to_save_compaction_wait_budget": "Impossibile salvare il tempo di attesa della compattazione",
+        "compaction_method": "Metodo di compattazione",
+        "compaction_method_desc": "Prima che Soft riavvii la sessione, trattiene i nuovi messaggi e attende fino a 10 minuti i sub-agenti che condividono il processo della chat, poi ferma quelli ancora in esecuzione.",
+        "compaction_method_hint": "Cosa viene eseguito alla soglia di compattazione automatica. Soft non richiede alcun riepilogo e viene eseguito solo nelle chat della Dashboard; altrove viene eseguito Native. Con DeepSeek, Native riavvia la sessione senza riepilogo.",
+        "compaction_method_native": "Native (predefinito)",
+        "compaction_method_soft": "Soft — ruotare la sessione, tenere i turni recenti",
+        "failed_to_save_compaction_method": "Impossibile salvare il metodo di compattazione",
         "failed_to_save_turn_time_limit": "Impossibile salvare il limite di tempo per turno",
         "kiro_account_hidden_model_link": "Gestisci i modelli Kiro",
         "kiro_account_hidden_model_row": "Nascosto tramite le tue impostazioni di app.kiro.dev",

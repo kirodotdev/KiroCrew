@@ -19,8 +19,8 @@ from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.providers.base import LLMProvider
 
 PID = 424243
-#: The scoped abort is the runtime fabric's; off, the frame is main's
-#: (``test_runtime_fabric_abort_off.py``).
+#: The frame and its scope are main's; what the runtime fabric adds is a session whose
+#: grant already names the engine, and no process-wide abort on an engine chats share.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
@@ -36,9 +36,9 @@ async def test_a_session_s_abort_leaves_the_other_sessions_on_its_process_runnin
     backend.cancel_in_flight_for_stub = AsyncMock(return_value=["call"])
     pool = MagicMock()
     pool.all_backends.return_value = [backend]
-    conns = [_conn("stub-a", "tok-a"), _conn("stub-b", "tok-b"), _conn("stub-legacy", "")]
+    conns = [_conn("stub-a", "tok-a"), _conn("stub-b", "tok-b")]
     try:
-        frame = abort_mod.build_abort_frame([PID], "hard-stop", "tok-a")
+        frame = abort_mod.build_abort_frame([PID], "hard-stop", ("tok-a",))
         result = await gw._apply_abort(frame, pool)
         assert result["stubs"] == 1
         assert [c.args[0] for c in backend.cancel_in_flight_for_stub.await_args_list] == ["stub-a"]
@@ -55,21 +55,12 @@ async def test_a_process_of_one_session_still_cancels_its_tokenless_stubs():
     pool.all_backends.return_value = [backend]
     conns = [_conn("stub-a", "tok-a"), _conn("stub-legacy", "")]
     try:
-        await gw._apply_abort(abort_mod.build_abort_frame([PID], "hard-stop", "tok-a"), pool)
+        await gw._apply_abort(abort_mod.build_abort_frame([PID], "hard-stop", ("tok-a",)), pool)
         stubs = {c.args[0] for c in backend.cancel_in_flight_for_stub.await_args_list}
         assert stubs == {"stub-a", "stub-legacy"}
     finally:
         for conn in conns:
             gw._conn_index_discard(conn)
-
-
-def test_the_provider_s_abort_target_names_its_session_token():
-    provider = SimpleNamespace(
-        _client=SimpleNamespace(_pid=PID, _mcp_gateway_socket="/run/gw.sock"),
-        _handle=SimpleNamespace(stub_session_token="tok-a"),
-    )
-    target = LLMProvider.runtime_abort_target(provider)  # type: ignore[arg-type]
-    assert target is not None and target._stub_session_token == "tok-a"
 
 
 def test_a_real_providers_abort_target_names_its_shared_sessions_token(tmp_path):
@@ -95,7 +86,7 @@ def test_a_real_providers_abort_target_names_its_shared_sessions_token(tmp_path)
     )
     assert not hasattr(provider, "_handle")
     target = provider.runtime_abort_target()
-    assert target is not None and target._stub_session_token == "tok-a"
+    assert target is not None and target._session_tokens == ("tok-a",)
 
 
 def test_a_per_session_clients_abort_target_names_its_token():
@@ -107,10 +98,10 @@ def test_a_per_session_clients_abort_target_names_its_token():
     with patch("kiro_crew.providers.acp.AcpClient"):
         provider = AcpProvider(acp_backend=ACP_BACKEND_KIRO)
     provider._client = SimpleNamespace(  # type: ignore[assignment]
-        _pid=PID, _mcp_gateway_socket="/run/gw.sock", _stub_session_token="tok-c"
+        _pid=PID, _mcp_gateway_socket="/run/gw.sock", session_identity_token="tok-c"
     )
     target = provider.runtime_abort_target()
-    assert target is not None and target._stub_session_token == "tok-c"
+    assert target is not None and target._session_tokens == ("tok-c",)
 
 
 def test_a_shared_session_with_no_token_sends_no_abort(tmp_path):
@@ -137,4 +128,43 @@ def test_a_shared_session_with_no_token_sends_no_abort(tmp_path):
     assert provider.runtime_abort_target() is None
     provider._client._shared_runtime = False  # type: ignore[attr-defined]
     target = provider.runtime_abort_target()
-    assert target is not None and target._stub_session_token == "", "its own process"
+    assert target is not None and target._session_tokens == (), "its own process"
+
+
+def test_off_a_shared_session_with_no_token_still_sends_mains_abort(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    provider = SimpleNamespace(
+        _client=SimpleNamespace(
+            _pid=PID,
+            _mcp_gateway_socket="/run/gw.sock",
+            _shared_runtime=True,
+            session_identity_token="",
+        )
+    )
+    target = LLMProvider.runtime_abort_target(provider)  # type: ignore[arg-type]
+    assert target is not None and target._session_tokens == ()
+
+
+@pytest.mark.parametrize("fabric, named", [("1", ("tok-1",)), ("0", None)], ids=["on", "off"])
+def test_a_sub_agent_with_no_token_never_widens_the_abort_with_the_fabric_on(
+    monkeypatch, fabric, named
+):
+    """Its engine serves other people's chats, so the abort keeps to the ones it can name."""
+    from kiro_crew.session_lifecycle_parts import turn_stop
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+
+    def child(run_id: str, token: str) -> SimpleNamespace:
+        handle = SimpleNamespace(stub_session_token=token)
+        return SimpleNamespace(
+            id=run_id,
+            parent_session_key="dashboard:chat-a",
+            conversation_key="",
+            _shared_provider=SimpleNamespace(_handle=handle),
+        )
+
+    runs = SimpleNamespace(
+        running=[child("1", "tok-1"), child("2", "")], has_live_shared_session=lambda _key: True
+    )
+    service = SimpleNamespace(_child_teardown=runs)
+    assert turn_stop._shared_child_tokens(service, "dashboard:chat-a") == named  # type: ignore[arg-type]

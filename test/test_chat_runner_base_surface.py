@@ -283,7 +283,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_notice_compaction_after_turn",
             "async function",
-            "(state: 'DashboardState', slot: 'Any', client: 'Any', session_key: 'str') -> 'bool'",
+            "(state: 'DashboardState', slot: 'Any', client: 'Any', session_key: 'str', "
+            "*, rotation_method: 'str' = '') -> 'bool'",
         ),
         ("_COMPACTION_FAILED_RETRIES", "value", "int"),
         ("_COMPACT_FAIL_REASON_MAX_CHARS", "value", "int"),
@@ -773,7 +774,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
     ),
     "prompt_mentions": (
-        ("_strip_yaml_frontmatter", "function", "(content: 'str') -> 'str'"),
         (
             "_resolve_prompt_mention",
             "function",
@@ -794,6 +794,9 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "function",
             "(message: 'str', state: 'DashboardState', slot: '_ChatSlot') -> 'tuple[str, str]'",
         ),
+    ),
+    "prompt_assembly_frontmatter": (
+        ("_strip_yaml_frontmatter", "function", "(content: 'str') -> 'str'"),
     ),
     "segment_flush": (
         ("_DIRECTIVE_SHAPED_RE", "value", "Pattern"),

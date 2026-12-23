@@ -738,29 +738,29 @@ class LLMProvider(ABC):
         default only knows the ``_client`` shape, so an override is how a provider
         with a different one keeps its abort push.
 
-        Scope note carried from the wire: the frame names a PROCESS, so aborting
-        it cancels in-flight tool calls for every session on that process. At a
-        runtime cap of 1 the process has one tenant and the two scopes coincide.
-        With the Runtime Fabric on, the frame also names the session's stub token
-        (``providers.base_fabric.abort_token``).
-        """
+        Scope note carried from the wire: the frame names a PROCESS. The client's
+        ``session_identity_token`` rides with it, so on a process that serves
+        several sessions gatewayd skips the stubs of other sessions; a stub with
+        no token is still cancelled, as before. A hard Stop adds the tokens of the
+        session's shared sub-agents, or aborts the whole process when it cannot
+        name them all (``turn_stop._send_abort_for_session``)."""
         client = getattr(self, "_client", None)
         if client is None:
             return None
         from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-        token = ""
-        if runtime_fabric_on():
-            from kiro_crew.providers.base_fabric import abort_token  # noqa: PLC0415
-
-            found = abort_token(self, client)
-            if found is None:
-                return None
-            token = found
+        if (
+            getattr(client, "_shared_runtime", False) is True
+            and not getattr(client, "session_identity_token", "")
+            and runtime_fabric_on()
+        ):
+            # A frame naming no session cancels every call of the process, the other
+            # chats' too, and a session with no token has none of its own there.
+            return None
         return RuntimeAbortTarget.build(
             getattr(client, "_pid", None),
             getattr(client, "_mcp_gateway_socket", None),
-            token,
+            getattr(client, "session_identity_token", ""),
         )
 
     def billing_stats(self) -> object | None:

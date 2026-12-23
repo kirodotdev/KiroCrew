@@ -1032,7 +1032,7 @@ says. `token_auth_middleware(ssm_gate=...)` hands every such request to
 | Check | Refusal (403, `code: ssm_refused`) |
 |---|---|
 | `X-Internal-Secret` header, or a strict internal path | `internal_path` |
-| No valid invite cookie, or a revoked or wrong invite | `not_invited` |
+| No valid invite cookie (a malformed one included, whatever bytes it holds), or a revoked or wrong invite | `not_invited` |
 | A valid invite | none |
 
 A dashboard token, cookie or app token on this port means nothing. An admitted

@@ -12664,9 +12664,9 @@ importable from `kiro_crew.context`:
 | Owner | Responsibility; new work of this kind goes here |
 |---|---|
 | `markers.py` | marker and fence neutralization of untrusted text (`_neutralize_structural_markers` and `_member_marker_spans` stay on the facade) |
-| `budget.py` | character caps, model windows, the embedding deadline, whole-block background admission (`_resolve_caps` stays on the facade) |
+| `budget.py` | character caps, model windows, the embedding deadline, whole-block background admission, the startup-context ceiling a rotation compaction projects from (`_resolve_caps` stays on the facade) |
 | `sections.py` | stable conduct sections: runtime identity and refresh, the `[ACTIVE MODEL]` served-model line, user profile, reply-style preferences, workspace identity, the widget pointer |
-| `replay.py` | replay and recall projection of transcript rows: row quotas, delivery-identity merge, replay budget, thread-history fallback, turn restores |
+| `replay.py` | replay and recall projection of transcript rows: row quotas, delivery-identity merge, replay budget (`replay_budget_chars`, which a rotation compaction projects from), the rotation-notice skip, thread-history fallback, turn restores |
 | `cancelled_turn_rows.py` | the transcript rows a cancelled-turn restore reads: where the stopped turn starts, and the rows left out of it (`_newest_turn_rows` stays bound on the facade) |
 | `inclusion.py` | context-group scope, the folder-steering renderer, the skills loader call session start and re-injection share |
 | `member.py` | the member identity section and the V2 essentials envelope; delivery stays at the `member_turn_context` chokepoint |
@@ -12679,6 +12679,7 @@ importable from `kiro_crew.context`:
 | `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (what works for AWS there), the one line a sub-agent's first message carries, and the bounded per-session record that counts a session as told only when its turn landed |
 | `worker_mcp.py` | the `[WORKER MCP]` block a conductor or a Bot's own chat gets: its worker's MCP server names with one capped description each, Kiro Crew's own left out, and the bounded per-session record (a fixed-size digest) of the rows told, counted as told only when its turn landed |
 | `turn_message.py` | `ContextBuilder.build_message`: what one turn sends and in which order, the request boundary |
+| `turn_message_rails.py` | A turn's one-off notes on its surroundings, called from `build_message` (`append_rail_blocks`): the return from hibernation, `[MCP SERVERS]`, `[AWS ACCESS]` and `[WORKER MCP]` |
 | `turn_message_skills.py` | The turn's trigger-matched skill bodies and pointer lines, their dedup and delivery audit (`append_triggered_skills`, called from `build_message`) |
 | `agent_spec.py` | the agent prompt (`_resolve_agent_prompt`, `_load_agent_prompt`, `_read_prompt_file`), its templates and the per-session readings they resolve to (`_session_reading`), and the agent-spec reads (`_read_include_crew_context`, `_read_include_cross_session_context`, `_load_steering_resources`, `steering_target_admissible`) |
 | `delivery_records.py` | per-session records of what a session was already sent: the shown-lesson record's upkeep and the sent skill bodies with their per-turn undo (`rollback_skill_bodies`, `commit_skill_bodies`), and the read of the dashboard-tab sub-agent notices a channel turn's build carries, whose settle call goes to the list that turn owns (`_read_tab_notices`); and the per-session, per-sender record of the `[SLACK SENDER]` block a Slack-driven turn was sent (`slack_sender_due`), settled by the same two calls |

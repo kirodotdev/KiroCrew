@@ -536,10 +536,33 @@ async def _apply_claim(
     return {"type": "claimed", "updated": updated, "connections": len(conns), "skipped": skipped}
 
 
+def _claimed_for(token: str, pid: int) -> bool:
+    """Whether a claim bound *token* to *pid*: its session is a tenant of that runtime."""
+    entry = _identity._TOKEN_BINDINGS.get(token)
+    return entry is not None and entry[1] == pid
+
+
+def _granted_for(conn: Any, pid: int) -> bool:
+    """With the runtime fabric on, whether *conn*'s grant names *pid* as its engine."""
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew.mcp_gateway.connection_fabric import granted_for  # noqa: PLC0415 -- on only
+
+    return granted_for(conn, pid)
+
+
 async def _apply_abort(frame: dict[str, Any], pool: "BackendPool") -> dict[str, Any]:
     """Apply an ``abort`` frame: cancel in-flight requests for the stubs under
     the named PIDs, only the named session's when the frame carries its
     ``stub_session_token`` (a process serves every session that shares it).
+
+    ``stub_session_tokens`` on the frame narrow the abort to those sessions (the
+    stopped one and its sub-agents), as a token narrows a claim: a connection
+    is skipped only when its token is not in the list AND a claim bound that
+    token to the same pid, so it names a co-tenant session of this runtime. Any
+    other token-carrying connection (a nested run whose own runtime sits under
+    this process tree) is cancelled, as before. A tokenless connection, or a frame with no token, keeps
+    the PID-wide behavior.
 
     This is the gateway-authoritative abort path:
     on session hard-stop, the gateway sends abort for the killed runtime's
@@ -555,30 +578,33 @@ async def _apply_abort(frame: dict[str, Any], pool: "BackendPool") -> dict[str, 
         facade._audit_abort_applied([], "no valid pids", "denied")
         return {"type": "abort-rejected", "reason": "no valid pids"}
     reason = str(frame.get("reason", "session hard-stop"))
-    token = frame.get("stub_session_token") if runtime_fabric_on() else None
-    token = token if isinstance(token, str) else ""
+    raw_tokens = frame.get("stub_session_tokens")
+    session_tokens = (
+        {t for t in raw_tokens if isinstance(t, str) and t}
+        if isinstance(raw_tokens, list)
+        else set()
+    )
 
     total_cancelled = 0
     affected_stubs = set()
     for pid in pids:
-        conns = list(_CONN_INDEX.get(pid, set()))
-        if token:
-            # One session of a process several share: its own connections only. A
-            # connection with no token counts only when no other session's is there.
-            shared = any(c.stub_session_token not in ("", token) for c in conns)
-            conns = [
-                c
-                for c in conns
-                if c.stub_session_token == token or (not c.stub_session_token and not shared)
-            ]
-        for conn in conns:
+        conns = _CONN_INDEX.get(pid, set())
+        for conn in list(conns):
+            if (
+                session_tokens
+                and conn.stub_session_token
+                and conn.stub_session_token not in session_tokens
+                and (_claimed_for(conn.stub_session_token, pid) or _granted_for(conn, pid))
+            ):
+                continue  # another session on this runtime: its calls are not ours to stop
             affected_stubs.add(conn.stub_uuid)
-    if runtime_fabric_on() and token:
+    if runtime_fabric_on() and session_tokens:
         # A chat's per-chat copy serves several sessions over one connection.
         from kiro_crew.mcp_gateway import http_front, http_per_chat  # noqa: PLC0415 -- on only
 
-        total_cancelled += http_front.withdraw_arriving(token)
-        total_cancelled += await http_per_chat.abort_session_calls(token, affected_stubs)
+        for token in sorted(session_tokens):
+            total_cancelled += http_front.withdraw_arriving(token)
+            total_cancelled += await http_per_chat.abort_session_calls(token, affected_stubs)
     # Find backends attached to the affected stubs and cancel their in-flight work
     for backend in pool.all_backends():
         for stub_uuid in affected_stubs:

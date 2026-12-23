@@ -415,41 +415,6 @@ async def test_a_reap_stops_no_row_that_is_not_a_copy_scope_name(
 
 
 @pytest.mark.asyncio
-async def test_an_abort_with_a_session_token_cancels_every_stub_under_the_pid(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import types
-
-    from kiro_crew.mcp_gateway import gatewayd
-    from kiro_crew.mcp_gateway.daemon import control
-
-    class _Conn:
-        def __init__(self, stub_uuid: str, stub_session_token: str) -> None:
-            self.stub_uuid, self.stub_session_token = stub_uuid, stub_session_token
-
-    conn = _Conn
-
-    cancelled: list[str] = []
-
-    async def _cancel(stub_uuid: str) -> list[str]:
-        cancelled.append(stub_uuid)
-        return [stub_uuid]
-
-    pool = types.SimpleNamespace(
-        all_backends=lambda: [types.SimpleNamespace(cancel_in_flight_for_stub=_cancel)]
-    )
-    monkeypatch.setattr(control, "_CONN_INDEX", {4242: {conn("a", "tok-a"), conn("b", "tok-b")}})
-    monkeypatch.setattr(gatewayd, "_audit_abort_applied", lambda *a: None)
-    frame = {"type": "abort", "pids": [4242], "stub_session_token": "tok-a"}
-    assert await control._apply_abort(frame, pool) == {
-        "type": "aborted",
-        "cancelled": 2,
-        "stubs": 2,
-    }
-    assert sorted(cancelled) == ["a", "b"]
-
-
-@pytest.mark.asyncio
 async def test_an_owner_sent_register_names_no_origin(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import MagicMock
 

@@ -594,6 +594,37 @@ async def _stop_shared_children(
         await asyncio.wait({task}, timeout=min(remaining, _SHARED_CHILD_POLL_SECS))
 
 
+def _shared_child_tokens(service: SessionLifecycleService, key: str) -> "tuple[str, ...] | None":
+    """The stub tokens of *key*'s running sub-agents that share a process, or ``None``.
+
+    ``None`` when the runs cannot be listed or one has no token to name: the
+    abort then covers the whole process, so no child's call is left running. With the
+    runtime fabric on it never does: the process serves other people's chats too."""
+    runs: Any = service._child_teardown
+    if runs is None or not key:
+        return ()
+    try:
+        children = [
+            info
+            for info in runs.running
+            if info.parent_session_key == key
+            and runs.has_live_shared_session(info.conversation_key or f"subagent:{info.id}")
+        ]
+    except Exception:
+        service._deps.logger.debug("Listing the shared sub-agents of %s failed", key, exc_info=True)
+        return () if runtime_fabric_on() else None
+    tokens: list[str] = []
+    for info in children:
+        handle = getattr(getattr(info, "_shared_provider", None), "_handle", None)
+        token = getattr(handle, "stub_session_token", "")
+        if not isinstance(token, str) or not token:
+            if runtime_fabric_on():
+                continue  # its engine serves many chats: a process-wide abort stops theirs
+            return None
+        tokens.append(token)
+    return tuple(tokens)
+
+
 async def _send_abort_for_session(self: SessionLifecycleService, key: str, session: Any) -> None:
     """Best-effort gateway abort for the runtime serving ``key``.
 
@@ -623,9 +654,14 @@ async def _send_abort_for_session(self: SessionLifecycleService, key: str, sessi
                 )
             except Exception:  # pragma: no cover - audit cannot block kill
                 logger.debug("SEL audit for abort initiation failed", exc_info=True)
+            # Its sub-agents that share a process die with it, and their stubs
+            # carry their own tokens: the abort names those too, and covers the
+            # whole process when they cannot all be named (``None``). The target
+            # itself is handed on unopened.
             self._deps.schedule_runtime_abort(
                 target,
                 reason=f"hard-stop session={key}",
+                sessions=_shared_child_tokens(self, key),
             )
         else:
             logger.warning(

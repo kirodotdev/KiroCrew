@@ -69,12 +69,14 @@ class RuntimeAbortTarget:
 
     _wire_pid: int
     _socket_path: str
-    #: The session's stub token, so a shared process's other sessions keep their calls.
-    _stub_session_token: str = ""
+    #: The stub tokens of the sessions this abort stops (empty: every stub on the
+    #: process). On a runtime that serves several sessions it narrows the abort
+    #: to those sessions' stubs.
+    _session_tokens: tuple[str, ...] = ()
 
     @classmethod
     def build(
-        cls, pid: object, socket_path: object, stub_session_token: object = ""
+        cls, pid: object, socket_path: object, session_token: object = ""
     ) -> "RuntimeAbortTarget | None":
         """A target for ``pid`` on ``socket_path``, or ``None`` when unroutable.
 
@@ -88,8 +90,21 @@ class RuntimeAbortTarget:
             return None
         if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
             return None
-        token = stub_session_token if isinstance(stub_session_token, str) else ""
-        return cls(pid, socket_path, token)
+        token = session_token if isinstance(session_token, str) else ""
+        return cls(pid, socket_path, (token,) if token else ())
+
+    def process_wide(self) -> "RuntimeAbortTarget":
+        """This target with no session token: the abort covers every stub on the process."""
+        return RuntimeAbortTarget(self._wire_pid, self._socket_path)
+
+    def with_sessions(self, tokens: "tuple[str, ...]") -> "RuntimeAbortTarget":
+        """This target also covering the sessions *tokens* name (its sub-agents).
+
+        A target with no token already covers every stub, so it is kept as is."""
+        if not self._session_tokens:
+            return self
+        added = tuple(t for t in tokens if t and t not in self._session_tokens)
+        return RuntimeAbortTarget(self._wire_pid, self._socket_path, self._session_tokens + added)
 
     @property
     def audit_label(self) -> str:
@@ -100,6 +115,7 @@ class RuntimeAbortTarget:
 def schedule_abort_for(
     target: Optional[RuntimeAbortTarget],
     reason: str = "session hard-stop",
+    sessions: "tuple[str, ...] | None" = (),
 ) -> None:
     """Fire-and-forget abort push at a runtime named by an opaque target.
 
@@ -111,38 +127,40 @@ def schedule_abort_for(
     No address predicate here: holding a non-``None`` target already means
     :meth:`RuntimeAbortTarget.build` judged the pid and socket routable, so this
     schedules the push without re-deciding.
+
+    *sessions* are more stub tokens the abort covers (the stopped session's
+    sub-agents that share its process); ``None`` means they cannot all be named,
+    so the abort covers the whole process.
     """
     if target is None:
         return
+    target = target.process_wide() if sessions is None else target.with_sessions(sessions)
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
     task = loop.create_task(
-        send_abort(
-            target._socket_path,
-            [target._wire_pid],
-            reason,
-            stub_session_token=target._stub_session_token,
-        )
+        send_abort(target._socket_path, [target._wire_pid], reason, target._session_tokens)
     )
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)
 
 
-def build_abort_frame(pids: list[int], reason: str, stub_session_token: str = "") -> dict:
+def build_abort_frame(pids: list[int], reason: str, session_tokens: tuple[str, ...] = ()) -> dict:
     """Assemble the one-shot abort frame sent to gatewayd, with its sender proof.
 
-    *stub_session_token* names the one session to abort on a process that serves
-    several; without it gatewayd cancels every call under the pids. Reads the
-    token-signing key on the first call in a process, so call it off the event loop.
+    *session_tokens* ride as ``stub_session_tokens``, so on a shared runtime
+    gatewayd skips the stubs of every other session.
+
+    Reads the token-signing key on the first call in a process, so call it off the
+    event loop.
     """
     # Imported here, not at module top, to keep it off the MCP tool-listing path.
     from kiro_crew.mcp_gateway import control_proof
 
     frame: dict = {"type": "abort", "pids": pids, "reason": reason}
-    if stub_session_token:
-        frame["stub_session_token"] = stub_session_token
+    if session_tokens:
+        frame["stub_session_tokens"] = list(session_tokens)
     return control_proof.sign(frame)
 
 
@@ -150,10 +168,10 @@ async def _send_abort_inner(
     socket_path: str,
     pids: list[int],
     reason: str,
-    stub_session_token: str = "",
+    session_tokens: tuple[str, ...] = (),
 ) -> dict:
     """Unbounded socket round-trip; ``send_abort`` enforces the time budget."""
-    frame = await asyncio.to_thread(build_abort_frame, pids, reason, stub_session_token)
+    frame = await asyncio.to_thread(build_abort_frame, pids, reason, session_tokens)
     reader, writer = await transport.connect(socket_path)
     try:
         writer.write(json.dumps(frame).encode("utf-8") + b"\n")
@@ -186,8 +204,7 @@ async def send_abort(
     socket_path: str,
     pids: list[int],
     reason: str = "session hard-stop",
-    *,
-    stub_session_token: str = "",
+    session_tokens: tuple[str, ...] = (),
 ) -> dict:
     """Send one abort frame to gatewayd. Returns the ack dict.
 
@@ -199,7 +216,7 @@ async def send_abort(
     """
     try:
         return await asyncio.wait_for(
-            _send_abort_inner(socket_path, pids, reason, stub_session_token),
+            _send_abort_inner(socket_path, pids, reason, session_tokens),
             timeout=_ABORT_TIMEOUT_SECS,
         )
     except (OSError, asyncio.TimeoutError, ValueError) as exc:
