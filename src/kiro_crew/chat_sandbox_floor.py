@@ -47,15 +47,15 @@ class SandboxFloorRefused(ValueError):
 
 
 class ChatBelowSandboxFloor(UnknownMemoryStore):
-    """The chat's process is below its floor, or its floor cannot be read.
+    """The message cannot use this chat's existing process.
 
     An ``UnknownMemoryStore``: the start refusal the chat channels show as worded and
     never count as a runtime failure."""
 
     code = "chat_below_sandbox_floor"
 
-    def __init__(self, reason: str) -> None:
-        super().__init__(f"Open a new chat to send this. {reason}.")
+    def __init__(self, floor: str) -> None:
+        super().__init__(f"Open a new chat to send this. This one needs the {floor} sandbox.")
 
 
 def _scale() -> tuple[str, ...]:
@@ -256,7 +256,11 @@ def open_lock(session_key: str) -> asyncio.Lock:
 
 
 async def restore_saved_floor(session_key: str) -> None:
-    """Read the chat's record for a start, which an unreadable one refuses."""
+    """Read the chat's record for a start, which an unreadable one refuses.
+
+    Not as :class:`ChatBelowSandboxFloor`: the next read may succeed, so the refusal is the
+    plain one, whose row keeps the unsent message for Resume.
+    """
     if not session_key or session_key.startswith("subagent:"):
         return
 
@@ -272,7 +276,7 @@ async def restore_saved_floor(session_key: str) -> None:
             else:
                 _FLOORS.pop(_key(session_key), None)
     except OSError as exc:
-        raise ChatBelowSandboxFloor(str(exc)) from exc
+        raise UnknownMemoryStore(f"{exc}; the session was not started") from exc
 
 
 def inherit_floor(child_key: str, parent_key: str | None) -> None:
@@ -313,7 +317,7 @@ def refuse_below_floor(runtime: Any, session_key: str | None) -> None:
     applied = applied_tier(runtime)
     if floor and sandbox_tier_tightened(getattr(runtime, "sandbox_mode", None), floor):
         if not applied or sandbox_tier_tightened(applied, floor):
-            raise ChatBelowSandboxFloor(f"This one needs the {floor} sandbox")
+            raise ChatBelowSandboxFloor(floor)
 
 
 def forget_floor(session_key: str, *, live_keys: Iterable[str]) -> None:

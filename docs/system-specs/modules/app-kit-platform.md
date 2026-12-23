@@ -15362,8 +15362,9 @@ return gates release the turn permit and leave the process registered; a refused
 shared child closes only its own newly returned session. Such a process exists only
 when it was already starting while `open` created the chat, or hosts sub-agents from
 before; it never got a message of the chat, so no steer, compaction or model switch
-needs a check of its own. A start whose record cannot be read is refused with the same
-exception, its text naming the record, so no turn is there to steer either.
+needs a check of its own. A start whose record cannot be read is refused too, so no turn
+is there to steer either. That refusal is a plain `UnknownMemoryStore` naming the record: the
+next read may succeed, so its row keeps the unsent message for Resume.
 
 The dashboard appends the typed diagnostic without recording a runtime failure or
 triggering recovery. The row keeps that sentence and its code; its notice is the existing

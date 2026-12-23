@@ -899,9 +899,8 @@ class ChatSlotSDK:
         chat runner's own consumption callbacks, passed through. A slot restored as
         a sidebar row must come through :meth:`open` or :meth:`restore` first, which
         read its rows in off the event loop; one that has not raises
-        ``RuntimeError``. A process below the chat's fixed sandbox floor gets no message,
-        and one whose saved floor cannot be read is not started: the turn ends with an
-        error row whose ``code`` is ``chat_below_sandbox_floor``.
+        ``RuntimeError``. A process below the chat's fixed sandbox floor gets no message:
+        the turn ends with an error row whose ``code`` is ``chat_below_sandbox_floor``.
 
         A ``sendId`` in *meta* is checked by the dashboard's own rule
         (``chat_delivery.normalize_send_id``, seam level 21): an id outside its

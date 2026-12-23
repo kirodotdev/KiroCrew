@@ -18,6 +18,7 @@ from conftest import requires_symlinks
 from kiro_crew import chat_sandbox_floor
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
+from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 world = _world
@@ -120,7 +121,7 @@ async def test_a_restart_restores_a_floored_chat_without_an_edited_link(
 async def _starts_at_its_floor(key, damaged):
     """No turn starts under a damaged record, so there is none to steer either."""
     if damaged:
-        with pytest.raises(chat_sandbox_floor.ChatBelowSandboxFloor, match="Open a new chat"):
+        with pytest.raises(UnknownMemoryStore, match="the session was not started"):
             await started_tier(key)
     else:
         assert await started_tier(key) == "strict"

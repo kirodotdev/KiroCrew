@@ -18,6 +18,7 @@ from kiro_crew import chat_sandbox_floor, sandbox
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
 from kiro_crew.config.paths import data_home
 from kiro_crew.history_files import transcript_stem
+from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.testing.wait import await_until, until_parked
 
 APP = "slot-probe"
@@ -117,11 +118,13 @@ async def test_bad_floor_record_refuses_start_and_open(tmp_path, monkeypatch, da
     monkeypatch.setattr(manager, "_provider_factory", factory)
     try:
         with pytest.raises(
-            chat_sandbox_floor.ChatBelowSandboxFloor,
-            match=r"^Open a new chat to send this\. "
-            r"(Cannot read the sandbox floor|Invalid sandbox floor record) for .*\.$",
-        ):
+            UnknownMemoryStore,
+            match=r"^(Cannot read the sandbox floor|Invalid sandbox floor record).*"
+            r"; the session was not started$",
+        ) as refused:
             await manager.get_or_create(SESSION)
+        # The plain refusal: its row keeps the unsent message for Resume.
+        assert not isinstance(refused.value, chat_sandbox_floor.ChatBelowSandboxFloor)
         factory.assert_not_called()
         with pytest.raises(OSError, match="sandbox floor"):
             await ChatSlotSDK(APP).open(state, KEY, sandbox="standard")

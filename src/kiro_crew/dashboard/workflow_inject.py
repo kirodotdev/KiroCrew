@@ -573,9 +573,9 @@ async def inject_bound_workflow_result(
         # lookup below reads the slot again after this await.
         origin = snapshot.get("session_key", "")
         # Off the loop, before every lookup below. A chat has its floor from its birth on.
-        takes_no_link = isinstance(origin, str) and await asyncio.to_thread(
-            _origin_takes_no_link, run_id, origin.strip()
-        )
+        takes_no_link = False
+        if isinstance(origin, str) and origin:
+            takes_no_link = await asyncio.to_thread(_origin_takes_no_link, run_id, origin.strip())
         getter = getattr(state, "get_slot", None)
         if isinstance(origin, str) and origin and callable(getter):
             live = getter(_slot_key_from_session(origin))

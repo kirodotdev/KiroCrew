@@ -3500,7 +3500,7 @@ The single refusal function compares the floor with the process's requested
 `sandbox_level` is refused. A sufficient launch-time governance clamp passes,
 and a sufficient request keeps the operator's unsandboxed opt-in even when the
 applied record is empty or `off`. The diagnostic says to open a new
-chat and names the required level, or the record that cannot be read.
+chat and names the required level.
 
 The dashboard's terminal error handler writes a `chat_below_sandbox_floor` row,
 shown as the translated `session_stuck` notice, without recording a runtime
