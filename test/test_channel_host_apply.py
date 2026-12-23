@@ -596,6 +596,30 @@ class TestApplyConfig:
         assert await boot._reload_chat(SimpleNamespace(dashboard_state=None), "x") is False
 
     @pytest.mark.asyncio
+    async def test_issue_56763_a_shim_that_is_cancelled_does_not_cut_a_reload_under_way(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started, may_end = asyncio.Event(), asyncio.Event()
+        ran: list[str] = []
+
+        async def reload_owed(state: Any, slot: Any) -> str:
+            started.set()
+            await may_end.wait()
+            ran.append(slot)
+            return "reloaded"
+
+        monkeypatch.setattr("kiro_crew.dashboard.crewmate_worker_reload.reload_owed", reload_owed)
+        orch = SimpleNamespace(dashboard_state=SimpleNamespace(get_slot=lambda key: "slot"))
+        asking = asyncio.ensure_future(boot._reload_pending(orch, "dashboard:chat-Momo"))
+        await started.wait()
+        # The server's replacement ends its shims; the chat's reload goes on.
+        asking.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asking
+        may_end.set()
+        await async_wait_until(lambda: ran == ["slot"])
+
+    @pytest.mark.asyncio
     async def test_issue_56763_a_server_that_comes_back_by_itself_reloads_its_bot_s_chat(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

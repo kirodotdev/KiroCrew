@@ -188,13 +188,16 @@ async def _reload_pending(orch: Any, session_key: str) -> bool:
     in between would start the next turn on the agent process that reload replaces,
     so the reload is run here first. Still owed means the chat is busy: the
     message waits for its turn end. A reload that failed holds nothing.
+
+    The caller is a shim, which a server's replacement may cancel: a reload
+    under way is not cut with it.
     """
     from kiro_crew.dashboard.crewmate_worker_reload import BUSY, reload_owed
     from kiro_crew.dashboard.resource_wakes import slot_key_for
 
     state = orch.dashboard_state
     slot = state.get_slot(slot_key_for(session_key)) if state is not None else None
-    return slot is not None and await reload_owed(state, slot) == BUSY
+    return slot is not None and await asyncio.shield(reload_owed(state, slot)) == BUSY
 
 
 def config_shared() -> dict[str, dict[str, Any]]:
