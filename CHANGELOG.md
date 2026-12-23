@@ -4,12 +4,16 @@ All notable changes to KiroCrew are documented in this file.
 
 ## [0.17.0] - 2026-12-17
 
-In Kiro Crew 0.17.0, a new approval card shows the whole command and lets you trust it for a set time, and built-in denied-command rules ship off. On a Mac, Ask Kiro Crew does a request in your apps from a global shortcut, and Linux gets a built-in Computer Use driver. Each chat also browses in its own browser window, and people you share Slack with get roles.
+In Kiro Crew 0.17.0, Kiro Agent runs only on Kiro Crew's own engine, and a new approval card shows the whole command. On a Mac, Ask Kiro Crew acts in your apps from a shortcut, the menu bar or your voice. Linux gets a built-in Computer Use driver, each chat browses in its own window, and file changes show whole at any size.
+
+### Kiro Agent on its own engine
+
+Kiro Crew no longer installs or uses kiro-cli, and every Kiro Agent chat runs on the engine that Kiro Crew ships. You sign in under Settings > Kiro account, or from a terminal with `kirocrew kas login`. On the same page, Use a Kiro API key saves a key, and Use this key instead of my sign-in puts that key first.
 
 ### Approvals and trust
 
 - **New approval card**: a pending tool approval is a card above the composer with the whole command, Reject, Trust and Allow once, and Trust sets how long a grant lasts.
-- **Start chats in Trust**: Settings > Chat > Approval Mode for New Chats has a Trust choice, and the YOLO card on Settings > Security has Turn on and Turn off.
+- **Approval modes**: the composer's picker sets Normal, Reads, Approve for me or Trust for this chat, Settings > Chat > Sessions > Default Approval Mode sets it for new chats, and YOLO is on Settings > Security.
 - **Irreversible cloud commands**: in a chat you attend in Normal or Trust, a cloud CLI command that cannot be undone, such as a bucket delete, waits for you. Scheduled and other unattended runs keep their own approval policy and log the command. Settings > Security > Irreversible cloud commands lists what you always allow.
 
 ### Denied commands ship off
@@ -18,13 +22,13 @@ Built-in denied-command rules now ship off, and you turn each one on under Setti
 
 ### Ask Kiro Crew on a Mac
 
-In the macOS desktop app, the Ask Kiro Crew card under Settings > Computer Use sets a global shortcut that opens a small panel over any app. Type or speak a request there, and Kiro Crew does it in your Mac's apps, with Stop and Pause, in one desktop chat that shows in History. It needs Computer Use on, and it sends no screenshots unless you turn on the card's screenshots switch.
+On a Mac, the shortcut on the Ask Kiro Crew card under Settings > Computer Use, or the menu bar, opens a panel over any app. Type a request or talk hands-free, and Kiro Crew does it in your Mac's apps, with Stop and Pause, in one desktop chat in History. It needs Computer Use on, and it sends no screenshots unless you turn on the card's screenshots switch.
 
 ### Computer use
 
 - **Built-in Linux driver**: on Linux, Computer Use runs Kiro Crew's own driver on X11 and Wayland with no download, and `"driver": "upstream"` in `computer_use.json` still selects the open-source driver.
 - **Headless Linux**: a Linux gateway with no desktop session can start a private desktop from the Computer Use setup on Settings > Computer Use.
-- **Watch and stay awake**: Settings > Computer Use has Live view of the agent's window and Keep the screen awake while Computer Use runs, both off by default.
+- **Watch and stay awake**: under Settings > Computer Use, Live view of the agent's window shows that window in a chat card, and Keep the screen awake while Computer Use runs keeps the screen on, both off by default.
 
 ### The agent's browser
 
@@ -36,6 +40,12 @@ In the macOS desktop app, the Ask Kiro Crew card under Settings > Computer Use s
 - **Mark a reply unread**: an agent reply's menu has Mark unread from here, and when you come back to the chat it opens at that reply.
 - **Where you left off**: with Session summaries on under Settings > Chat > Sessions, a chat you return to after 30 minutes or more ends with a Where you left off line taken from its session summary.
 - **Search**: Search this chat marks its matches in the transcript and gives each result Show in chat, and a right-click on selected message text offers Search with Google.
+
+### Media and file changes
+
+- **Play sent media**: a video or audio file you send in a chat plays in the message.
+- **Whole file diffs**: the file viewer shows a file's changes whole at any size, and it compares notebooks, CSV, spreadsheets, PDF, Office files and archives.
+- **Hide the tasks bar**: Hide the background tasks bar hides the bar above the composer until a new task starts or a task needs you.
 
 ### Sessions and sidebar
 
@@ -49,15 +59,25 @@ In the macOS desktop app, the Ask Kiro Crew card under Settings > Computer Use s
 - **Office files in the browser**: the file panel draws .xlsx and .docx files, and .pptx and .ppt slides, in the browser, with no LibreOffice on the host.
 - **Larger HTML artifacts**: HTML artifacts up to 25 MiB open in the viewer.
 
+### Terminal, editor and battery
+
+- **Run in terminal results**: Run in terminal, from a shell block, a run-it-yourself card or a `!` command, sends the command's exit code and last output lines to the chat.
+- **Open in Kiro IDE**: in the desktop app, a file path's menu and the side panel's file menu offer Open in Kiro IDE.
+- **Host battery**: the desktop metrics card shows a BAT row, and `power.low_battery_pct` (off by default) sends a note when the host runs on battery at or below that level.
+
+### Automations (Preview)
+
+Turn on Automations tab under Settings > Developer > Feature previews, and Customize gets an Automations tab. It lists, read-only, everything that starts work on its own, such as schedules, Bot check-ins, loops, monitors and webhooks, with a link to the page that controls each one.
+
 ### Background tasks
 
-A chat's background tasks show in a Background tasks list in the composer dock and the side panel, with Stop on each task and Stop all tasks. With KAS background jobs on under Settings > Developer > Feature previews, a long tool call in a personal Kiro Agent chat moves to a background job, and the chat replies when the job ends. Bot chats keep their tool calls in the foreground.
+A chat's background tasks show in a Background tasks list in the composer dock and the side panel, with Stop on each task and Stop all tasks. A long tool call in a personal Kiro Agent chat moves to a background job and the chat replies when the job ends, while Bot chats keep their tool calls in the foreground. The Auto background switch is under Settings > Chat > Advanced.
 
 ### Usage
 
 - **What each model delivered**: `kirocrew usage models` prints each model's sub-agent runs, the runs that ended clean, the credits per clean run and the median run time, and `--by-effort`, `--by-kind` and `--by-tier` split the rows.
 - **Defaults per kind of work**: the `subagent_coding`, `subagent_research`, `subagent_writing` and `subagent_review` roles in `agent.role_models` and `agent.role_efforts` set the model and effort for each kind of sub-agent. All are empty by default.
-- **Usage limits (Preview)**: under Settings > Developer > Feature previews, Usage limit windows shows your usage windows in the credit pill. Pause agent work until your usage limit resets holds background work until the reset.
+- **Usage limits**: when your Kiro plan has usage windows, the credit pill shows each window, and agent work that reaches a spent window waits until that window resets.
 
 ### Slack
 
@@ -69,7 +89,36 @@ A chat's background tasks show in a Background tasks list in the composer dock a
 
 - **Starred Bots first**: starred Bots stay at the top of the Bots roster, and you can drag them or move them with Alt+Arrow Up and Alt+Arrow Down.
 - **Keep the roster open**: Settings > Display > Sidebar has Keep the roster open on the Bots page, off by default.
+- **Out-of-date Dashboard fields**: a Bot's Dashboard tab marks the fields that are out of date, and Kiro Crew wakes the Bot to write them again. `kirocrew cron pause` on the wake job stops the wakes.
 - **A Bot's own Slack app (Preview)**: with Give each bot its own Slack app and full Slack tools on under Settings > Developer > Feature previews, a Bot's profile card connects it to Slack.
+
+### Bot messaging (Preview)
+
+Turn on Bot messaging under Settings > Developer > Feature previews, then restart Kiro Crew. The Bot list then has a Channels section, where you make channels and DMs for you and your Bots. A Bot with its own Slack app picks its Slack channels in the Channels group on its Profile tab.
+
+### Sub-agents
+
+- **Credit budget**: a sub-agent run has no turn or time limit by default, and `agent.subagent_max_credits` (5000) stops a run that spends too much.
+- **Health notices**: the parent chat gets a notice when a sub-agent stalls or runs longer than one hour.
+- **Tool calls on the card**: a sub-agent card's Tool calls row names each call and opens to show its input, result and duration.
+
+### Schedules
+
+- **Approval mode per job**: a job's Approval field on the Schedule page offers Normal, Reads and Trust, and `kirocrew cron add` takes `--approval-mode`.
+- **Goals without a card**: with `goal` or `key_results` in `agents.<name>.self_apply`, a Bot changes its own goals or key results without a card.
+- **More jobs at once**: `cron.max_workers` sets how many script and command jobs run at the same time, 4 by default.
+
+### Memory
+
+- **Pinned memory on**: Pinned memory under Settings > Memory is on by default, so the agent can pin a memory for the whole chat.
+- **Graphs**: the memory graph opens full screen over the page, and the knowledge library's entity graph is drawn the same way.
+- **Knowledge for one Bot**: when you add a knowledge source, Available to sets it for every Bot or for one Bot only.
+
+### Settings and devices
+
+- **Update overnight off**: Update overnight under Settings > About is off by default, so an update waits until you restart Kiro Crew.
+- **Atkinson Hyperlegible**: Settings > Display > Font Family has Atkinson Hyperlegible.
+- **Ctrl on a touch screen**: the touch terminal's key bar has a ctrl key that sends the next character as a control code.
 
 ### Harnesses
 
@@ -80,12 +129,18 @@ A chat's background tasks show in a Background tasks list in the composer dock a
 ### Connections and MCP servers
 
 - **Connect from the chat**: when a task needs a service, the chat offers a Connect card, or a Set up card for a service such as GitHub that needs your own OAuth app.
+- **Reconnect**: when a service sign-in stops working during a call, the chat shows the Connect card with Reconnect.
 - **OAuth client secret**: a remote MCP server whose oauth block names a `clientId` has a Client secret field on its MCP Servers row, kept in Kiro Crew's encrypted sign-in vault instead of `mcp.json`.
 
 ### Channels
 
 - **Telegram as a Bot**: send /bots in a Telegram DM or forum topic to run it as one of your Bots.
 - **Discord owner**: `discord.owner_id` names the Discord owner, and only that person approves tool calls and gets grants.
+
+### Artifacts and the browser card
+
+- **Unpublish**: the artifact Publish panel shows where you published the artifact and has Unpublish.
+- **Page address**: a finished browser card has Copy URL and Open in new tab.
 
 ### Canvas
 
@@ -119,6 +174,18 @@ The dashboard is available in Turkish under Settings > General, and Turkish is a
 - **Pull requests from apps**: `ctx.source` reads a pull request and its checks, and an app can open and advance its own pull requests through `gh`.
 - **Manifest and servers**: an `app.json` cron entry takes `alert_after_failures`, and an app's MCP servers get `KIROCREW_APP_NAME` and `KIROCREW_APP_DATA_DIR`.
 
+### For organizations
+
+- **Bot export and import**: `capabilities.bot_share` lets an organization turn off Bot export and import.
+- **Lowest deny-rule stop**: `deny_rule_min_stop` in a security policy sets the lowest stop for a deny rule, and Settings > Security shows a lock line.
+- **Plugins with hooks**: Kiro Crew refuses an agent plugin that declares hooks.
+
+### Packages for app builders
+
+- **React**: `@aws/kiro-crew-ui` gives React hooks and five components for apps on the Crew API.
+- **Rust**: the `kiro-crew` crate is a Rust client for the Crew API.
+- **Unattended tools**: an installed app can run the tools you approved for it when nobody watches.
+
 ### Notable fixes
 
 **Chat.** The text you read holds still when older messages load, and a phone's pending reads are sent again after it reconnects. A link that fills in a prompt now asks you before it sends the prompt, and the popup that offered closed chats while you typed in a new chat is gone. Hebrew text renders correctly, and an iOS chat stays still while the keyboard opens and closes.
@@ -141,7 +208,17 @@ The dashboard is available in Turkish under Settings > General, and Turkish is a
 
 **Saved state.** Saved settings, a dashboard logout, and revoked approvals, app grants and consents stay in effect after a power loss. The memory guard now catches a tool process whose memory grows fast, before the host stalls.
 
-**Desktop app.** A maximized main window reopens maximized, the system folder picker starts in the current folder, and the pet stays on screen at any dashboard zoom.
+**Sending.** A message that did not send keeps its bubble after a refresh or a chat switch. An unsent draft stays when a chat opens in split view. Two streamed replies no longer freeze or show a directive marker.
+
+**Updates.** An update command that ends with no error no longer waits for a process it left running. The macOS desktop app shows each update stage and tries again when an install did not land.
+
+**Slack.** Slack v2 no longer floods reconnects and backfills, and a backfill gets past a read that times out. The Slack reconnect no longer locks up on the config file.
+
+**Credentials.** Kiro Crew masks credentials set as PowerShell environment variables. It also masks cookies and command line credentials written in full-width characters.
+
+**Usage.** A user on a shared credit pool sees their own credits, the organization pool and their add-on packs. Kiro Crew now records the usage of reply-thread and side chat turns.
+
+**Desktop app.** A maximized main window reopens maximized, the system folder picker starts in the current folder, and the pet stays on screen at any dashboard zoom. The macOS app no longer installs a second Ask Kiro Crew app. The app starts a stopped gateway again at once and keeps a slow gateway that is still working.
 
 ## [0.16.0] - 2026-12-10
 
