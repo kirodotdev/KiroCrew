@@ -146,6 +146,9 @@ async def hold_read_receipts(
     text, or nothing shows it was not: the receipt is dropped, so the caller queues the
     steer, and the chunk goes on without it.
 
+    A steer sent as a prompt of its own has an answer of its own, which can come before the
+    turn's end: a receipt *runs* judged goes out or is dropped by that answer.
+
     Claude's output is an event :func:`_is_claudes_own` names, or a tool call *runs* counts as
     Claude's own. Any other event lets the text out and leaves the receipt held.
     """
@@ -178,7 +181,8 @@ async def hold_read_receipts(
                     continue
                 released, held, text_out = held, [], False
                 for earlier in released:
-                    yield earlier
+                    if runs.verdict(earlier) is not False:
+                        yield earlier
                 if receipt:
                     held.append(event)
                     seen = runs.own_output
@@ -186,8 +190,9 @@ async def hold_read_receipts(
                 yield event
         except Exception:
             for earlier in held:
-                if earlier.kind != EVENT_STEER_CONSUMED:
+                if earlier.kind != EVENT_STEER_CONSUMED or runs.verdict(earlier):
                     yield earlier
             raise
     for earlier in held:
-        yield earlier
+        if runs.verdict(earlier) is not False:
+            yield earlier

@@ -131,9 +131,8 @@ class _ConcurrentSteerTurn:
 
     A claude turn goes on past its own answer while a steer it queued is
     unanswered (``acp.claude_queued_steer``): ``handed_off`` says it did,
-    ``reported`` is the ids already reported consumed, ``next_unreported`` says
-    a hand-off came and no cycle output has been read since, and ``end_reason``
-    is the stop reason of the last clean answer read.
+    ``reported`` holds the receipt of each steer already reported consumed, and
+    ``next_unreported`` says a hand-off came and no cycle output has been read since.
     """
 
     steers: dict[int, str] = field(default_factory=dict)
@@ -141,9 +140,8 @@ class _ConcurrentSteerTurn:
     accepted: set[int] = field(default_factory=set)
     closed: bool = False
     handed_off: bool = False
-    reported: set[int] = field(default_factory=set)
+    reported: dict[int, AcpEvent] = field(default_factory=dict)
     next_unreported: bool = False
-    end_reason: str = ""
 
 
 # Named by the path callers import it from, as it was before the split.

@@ -1,6 +1,6 @@
 """Readers for the steer requests: ``_session/steering`` (whether it is advertised, and
-its answer), claude-agent-acp's prompt queue and the claude model-cycle frames a
-steer is read against, and the goose frames its own steer request depends on.
+its answer), claude-agent-acp's prompt queue, and the goose frames its own steer
+request depends on.
 
 ``acp/types.py`` re-exports them, which is the import path callers use.
 """
@@ -62,24 +62,6 @@ def prompt_queueing_advertised(init_resp: object) -> bool:
     meta = caps.get("_meta") if isinstance(caps, dict) else None
     claude = meta.get("claudeCode") if isinstance(meta, dict) else None
     return isinstance(claude, dict) and claude.get("promptQueueing") is True
-
-
-def claude_cycle_update(params: object, session_id: str) -> dict[str, Any] | None:
-    """The update of a ``session/update`` *params* from *session_id*'s own model cycle.
-
-    None for a frame naming another session, or stamped with an Agent call (a
-    native sub-agent's, ``parent_tool_use``): a child's frame says nothing about
-    the parent's cycle.
-    """
-    if not isinstance(params, dict):
-        return None
-    update = params.get("update")
-    if not isinstance(update, dict):
-        return None
-    frame_sid = params.get("sessionId")
-    if (frame_sid and frame_sid != session_id) or parent_tool_use(update):
-        return None
-    return update
 
 
 def goose_announced_run(params: object) -> tuple[bool, str | None]:
@@ -170,12 +152,25 @@ class ClaudeSteerRuns:
         #: How many frames of output Claude's own cycle has sent, as :meth:`observe`
         #: judges them: a sub-agent's or a Workflow agent's tool call does not count.
         self.own_output = 0
+        #: Whether the steer a held receipt reports was read, once its own prompt's
+        #: answer said so (:meth:`judge`), by the receipt's identity.
+        self._verdicts: list[tuple[object, bool]] = []
 
     def start_turn(self, workflows: TurnWorkflows) -> None:
         """Start a turn with nothing noted; *workflows* is what its tool calls are
         judged by (:meth:`observe`)."""
         self.reset()
+        self._verdicts.clear()
         self._workflows = workflows
+
+    def judge(self, receipt: object, read: bool) -> None:
+        """Note whether the steer *receipt* reports was read, for a receipt that can
+        still be held (``failure_text_hold.hold_read_receipts``)."""
+        self._verdicts.append((receipt, read))
+
+    def verdict(self, receipt: object) -> bool | None:
+        """What :meth:`judge` noted for *receipt*, or None for one not judged."""
+        return next((read for judged, read in self._verdicts if judged is receipt), None)
 
     def landed(self, wrapped: str) -> None:
         """Note an ``injected`` answer for *wrapped*, read at this point of the turn."""
@@ -209,22 +204,6 @@ class ClaudeSteerRuns:
         ):
             self.landed(wrapped)
 
-    def _own_output(self, update: dict[str, Any]) -> bool:
-        """Whether *update*, already known to name no child, is output of Claude's own
-        cycle, by the rules :meth:`observe` states."""
-        kind = update.get("sessionUpdate")
-        if kind == "tool_call":
-            return self._workflows is None or not self._workflows.ran
-        if kind == "agent_message_chunk":
-            return not _is_compaction_notice(update.get("content"))
-        return kind in _CLAUDE_CYCLE_OUTPUT
-
-    def proves_cycle(self, params: object, session_id: str) -> bool:
-        """Whether a ``session/update`` *params* shows a model cycle of *session_id*
-        running, as :meth:`observe` judges it. Reads only, and advances no steer."""
-        update = claude_cycle_update(params, session_id)
-        return update is not None and self._own_output(update)
-
     def observe(self, params: object, session_id: str) -> None:
         """Advance the noted steers past a ``session/update`` *params* of *session_id*.
 
@@ -238,17 +217,26 @@ class ClaudeSteerRuns:
         ahead of the Agent call that started it, so the cycle that made that one runs.
         An adapter's compaction notice comes as text no model wrote, so it proves nothing.
         """
-        update = claude_cycle_update(params, session_id)
-        if update is None:
+        if not isinstance(params, dict):
+            return
+        update = params.get("update")
+        if not isinstance(update, dict):
+            return
+        frame_sid = params.get("sessionId")
+        if (frame_sid and frame_sid != session_id) or parent_tool_use(update):
             return
         kind = update.get("sessionUpdate")
         if kind == "usage_update" and "cost" in update:
             self._closed.extend(self._landed)
             self._landed.clear()
             return
-        if not self._own_output(update):
+        if kind not in _CLAUDE_CYCLE_OUTPUT:
+            return
+        if kind == "tool_call" and self._workflows is not None and self._workflows.ran:
             return
         is_text = kind == "agent_message_chunk"
+        if is_text and _is_compaction_notice(update.get("content")):
+            return
         self.own_output += 1
         if self._closed:
             self._ran.extend(self._closed)

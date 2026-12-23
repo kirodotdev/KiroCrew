@@ -29,10 +29,14 @@ A steer is reported consumed as soon as the turn has read it:
   echo of a later steer, so Claude Code had it either way); or
 * it is the oldest steer still outstanding after a hand-off, and the session's own
   model then sends cycle output (text, a thought or a tool call, as
-  ``ClaudeSteerRuns.proves_cycle`` judges it: a Workflow agent's call and a
+  ``ClaudeSteerRuns.observe`` judges it: a Workflow agent's call and a
   compaction notice prove nothing). Claude Code took
   it in at the hand-off or started its turn on it, and ``session/cancel`` keeps it
   in the conversation, so a Stop after this point does not queue it to run twice.
+  The adapter also sends the text of a failed model request as a reply, right
+  before the error, so a receipt that rests on text names it, and
+  ``failure_text_hold.hold_read_receipts`` keeps it back until more output or the
+  steer's own answer shows which it was.
 
 A steer answered otherwise is not reported, and the caller's pending entry for
 it is queued by the turn's teardown, as for every concurrent-prompt steer.
@@ -47,11 +51,15 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp.steering_wire import claude_steer_runs, prompt_queueing_advertised
+from kiro_crew.acp._dispatch_parts.session_update_parser import parse_message_id
+from kiro_crew.acp.steering_wire import (
+    INVALID_TEXT_ID,
+    claude_steer_runs,
+    prompt_queueing_advertised,
+)
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
     EVENT_STEER_CONSUMED,
-    METHOD_SESSION_UPDATE,
     STOP_REASON_END_TURN,
     AcpEvent,
     JsonRpcMessage,
@@ -91,11 +99,13 @@ def _result(msg: JsonRpcMessage) -> dict[str, Any]:
     return msg.result if isinstance(msg.result, dict) else {}
 
 
-def _report(turn: _ConcurrentSteerTurn, rid: int) -> tuple[AcpEvent, ...]:
+def _report(turn: _ConcurrentSteerTurn, rid: int, text_id: str = "") -> tuple[AcpEvent, ...]:
+    """The receipt of steer *rid*, once; *text_id* names the text it rests on, if any."""
     if rid in turn.reported or rid not in turn.steers:
         return _NO_EVENTS
-    turn.reported.add(rid)
-    return (AcpEvent(kind=EVENT_STEER_CONSUMED, text=turn.steers[rid]),)
+    receipt = AcpEvent(kind=EVENT_STEER_CONSUMED, text=turn.steers[rid], message_id=text_id)
+    turn.reported[rid] = receipt
+    return (receipt,)
 
 
 def read(
@@ -109,31 +119,38 @@ def read(
     * The turn's own ``end_turn`` answer while an accepted steer is outstanding is
       a hand-off: its usage is counted here and the action becomes ``skip``.
     * A steer's answer after the hand-off reports the steer when it is
-      ``end_turn``; the last one outstanding becomes the turn's ``complete``,
-      carrying its own result, or the last clean stop reason when it failed.
-    * A frame of the session's own model cycle after a hand-off reports the
-      oldest outstanding steer.
+      ``end_turn``; the last one outstanding ends the turn as the turn's own
+      answer would, ``complete`` with its result or ``error`` with its error.
     """
     turn = getattr(client, "_steer_turn", None) if client.backend == ACP_BACKEND_CLAUDE else None
     if turn is None:
         return action, msg, _NO_EVENTS
     if action == "complete":
         return _own_answer(client, turn, action, msg, req_id)
-    if not turn.handed_off:
-        return action, msg, _NO_EVENTS
-    if action == "steer_answer":
+    if turn.handed_off and action == "steer_answer":
         return _steer_answer(client, turn, action, msg, req_id)
-    if (
-        action == "update"
-        and turn.next_unreported
-        and msg.is_method(METHOD_SESSION_UPDATE)
-        and claude_steer_runs(client).proves_cycle(msg.params, client._session_id or "")
-    ):
-        turn.next_unreported = False
-        waiting = [rid for rid in _outstanding(turn) if rid not in turn.reported]
-        if waiting:
-            return action, msg, _report(turn, waiting[0])
     return action, msg, _NO_EVENTS
+
+
+def read_output(client: AcpClient, msg: JsonRpcMessage) -> tuple[AcpEvent, ...]:
+    """The receipt owed ahead of *msg*, a frame of the session's own model cycle.
+
+    The first such frame after a hand-off reports the oldest outstanding steer.
+    """
+    turn = getattr(client, "_steer_turn", None) if client.backend == ACP_BACKEND_CLAUDE else None
+    if turn is None or not turn.next_unreported:
+        return _NO_EVENTS
+    turn.next_unreported = False
+    waiting = [rid for rid in _outstanding(turn) if rid not in turn.reported]
+    if not waiting:
+        return _NO_EVENTS
+    params = msg.params if isinstance(msg.params, dict) else {}
+    update = params.get("update")
+    text_id = ""
+    if isinstance(update, dict) and update.get("sessionUpdate") == "agent_message_chunk":
+        # A text without an id is held as well, under a name no other receipt has.
+        text_id = parse_message_id(update) or f"{INVALID_TEXT_ID}{waiting[0]}"
+    return _report(turn, waiting[0], text_id)
 
 
 def _own_answer(
@@ -150,7 +167,6 @@ def _own_answer(
     client._track_prompt_usage(result)
     turn.handed_off = True
     turn.next_unreported = True
-    turn.end_reason = STOP_REASON_END_TURN
     logger.info("claude turn %s goes on as %d queued steer(s)", req_id, len(_outstanding(turn)))
     return "skip", msg, _NO_EVENTS
 
@@ -168,17 +184,18 @@ def _steer_answer(
     turn.answers[rid] = (msg, False)
     result = _result(msg)
     reason = result.get("stopReason") if msg.error is None else None
+    if rid in turn.reported:
+        claude_steer_runs(client).judge(turn.reported[rid], msg.error is None)
     events = _report(turn, rid) if reason == STOP_REASON_END_TURN else _NO_EVENTS
     if _outstanding(turn):
         if isinstance(reason, str) and reason:
             # Not the terminal: its usage is counted here, the terminal's below.
             client._track_prompt_usage(result)
-            turn.end_reason = reason
             if reason == STOP_REASON_END_TURN:
                 # A later steer now owns the adapter's turn.
                 turn.next_unreported = True
         return "skip", msg, events
-    if isinstance(reason, str) and reason:
-        return "complete", JsonRpcMessage(id=req_id, result=result), events
-    # The last steer failed: the turn ends as its last clean answer said.
-    return "complete", JsonRpcMessage(id=req_id, result={"stopReason": turn.end_reason}), events
+    if msg.error is not None:
+        # The turn's work failed: its caller needs the error, a sign-in failure included.
+        return "error", JsonRpcMessage(id=req_id, error=msg.error), events
+    return "complete", JsonRpcMessage(id=req_id, result=result), events

@@ -1405,7 +1405,11 @@ async def _dispatch_events(
             # moves the accepted steers on; a child's frame does not (``ClaudeSteerRuns``).
             # A steer this frame proves read is reported ahead of the frame's own events.
             _steer_runs = claude_steer_runs(self)
+            _own_output = _steer_runs.own_output
             _steer_runs.observe(msg.params, self._session_id or "")
+            if _steer_runs.own_output != _own_output:
+                for _queued_steer_event in claude_queued_steer.read_output(self, msg):
+                    yield _queued_steer_event
             for _read_steer in await _steer_runs.read(self._steers_accepted):
                 yield AcpEvent(
                     kind=EVENT_STEER_CONSUMED,

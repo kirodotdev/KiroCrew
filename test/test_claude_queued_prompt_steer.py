@@ -21,7 +21,7 @@ import pytest
 
 from kiro_crew.acp import claude_queued_steer
 from kiro_crew.acp import client as acp_client
-from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.client import AcpClient, AcpError
 from kiro_crew.acp.steering_wire import claude_steer_runs, prompt_queueing_advertised
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
@@ -172,10 +172,14 @@ def _close_tool(tool_call_id: str) -> JsonRpcMessage:
     )
 
 
-def _text(text: str) -> JsonRpcMessage:
-    return _update(
-        {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
-    )
+def _text(text: str, message_id: str | None = None) -> JsonRpcMessage:
+    update: dict[str, Any] = {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": text},
+    }
+    if message_id is not None:
+        update["messageId"] = message_id
+    return _update(update)
 
 
 def _child_tool_call() -> JsonRpcMessage:
@@ -224,14 +228,19 @@ async def test_a_steer_behind_a_call_that_never_closes_reaches_the_turn():
         await _read_all(wire)
         assert not turn.task.done()
         assert client.has_active_turn()
-        wire.put(_text("Changing course."))
+        wire.put(_text("Changing"), _text(" course."))
         await async_wait_until(lambda: turn.consumed())
         wire.answer(steer_id)
         await turn.done()
 
         assert list(client._active_tool_calls) == ["stuck"]
         assert turn.consumed() == [_wrapped("please change course")]
-        assert turn.kinds()[-3:] == [EVENT_STEER_CONSUMED, EVENT_TEXT_CHUNK, EVENT_COMPLETE]
+        assert turn.kinds()[-4:] == [
+            EVENT_STEER_CONSUMED,
+            EVENT_TEXT_CHUNK,
+            EVENT_TEXT_CHUNK,
+            EVENT_COMPLETE,
+        ]
         assert turn.events[-1].stop_reason == "end_turn"
 
 
@@ -282,7 +291,7 @@ async def test_a_stop_after_the_model_started_on_the_steer_keeps_it_out_of_the_q
         turn = await _start(client, spawned)
         steer_id = await _steer(client, wire, "use the staging config")
         wire.answer(PROMPT_ID)
-        wire.put(_text("Switching to staging."))
+        wire.put(_text("Switching"), _text(" to staging."))
         await async_wait_until(lambda: turn.consumed())
         client._cancelled = True
         wire.answer(steer_id, "cancelled")
@@ -326,17 +335,57 @@ async def test_a_childs_frame_after_the_hand_off_does_not_report_the_steer():
 
 
 @pytest.mark.asyncio
-async def test_a_failed_steer_ends_the_turn_on_the_last_clean_answer():
+@pytest.mark.parametrize("message_id", ["msg-err", None])
+async def test_a_failed_last_steer_fails_the_turn_and_is_not_reported(message_id: str | None):
+    """The adapter sends a failed request's text as a reply, then the error: the
+    caller gets the error, and the steer no request acted on stays its to queue."""
     async with _Tasks() as spawned:
         client = _client()
         wire = _Wire(client)
         turn = await _start(client, spawned)
         steer_id = await _steer(client, wire, "refused")
         wire.answer(PROMPT_ID)
+        wire.put(_text("API Error: boom", message_id))
         wire.put(JsonRpcMessage(id=steer_id, error={"code": -32603, "message": "boom"}))
+        with pytest.raises(AcpError, match="boom"):
+            await turn.done()
+        assert turn.kinds() == [EVENT_TEXT_CHUNK]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_steer_is_not_reported_when_a_later_one_goes_on():
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        first = await _steer(client, wire, "first change")
+        second = await _steer(client, wire, "second change")
+        wire.answer(PROMPT_ID)
+        wire.put(_text("API Error: boom", "msg-err"))
+        wire.put(JsonRpcMessage(id=first, error={"code": -32603, "message": "boom"}))
+        wire.answer(second)
         await turn.done()
-        assert turn.kinds() == [EVENT_COMPLETE]
+        assert turn.consumed() == [_wrapped("second change")]
         assert turn.events[-1].stop_reason == "end_turn"
+
+
+@pytest.mark.asyncio
+async def test_a_steer_answered_cleanly_stays_reported_when_the_next_one_fails():
+    """Its text was the last output before the later steer's error, and its own answer
+    says that text was a reply, so the caller must not run it a second time."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        first = await _steer(client, wire, "first change")
+        second = await _steer(client, wire, "second change")
+        wire.answer(PROMPT_ID)
+        wire.put(_text("Done.", "msg-1"))
+        wire.answer(first)
+        wire.put(JsonRpcMessage(id=second, error={"code": -32603, "message": "boom"}))
+        with pytest.raises(AcpError, match="boom"):
+            await turn.done()
+        assert turn.consumed() == [_wrapped("first change")]
 
 
 @pytest.mark.asyncio
@@ -348,7 +397,7 @@ async def test_two_steers_are_each_reported_where_the_turn_moves_on_to_them():
         first = await _steer(client, wire, "first change")
         second = await _steer(client, wire, "second change")
         wire.answer(PROMPT_ID)
-        wire.put(_text("On the first."))
+        wire.put(_text("On the"), _text(" first."))
         await async_wait_until(lambda: turn.consumed())
         assert turn.consumed() == [_wrapped("first change")]
         # Output of the cycle still on the first steer reports nothing more.
@@ -356,7 +405,7 @@ async def test_two_steers_are_each_reported_where_the_turn_moves_on_to_them():
         await _read_all(wire)
         assert turn.consumed() == [_wrapped("first change")]
         wire.answer(first)
-        wire.put(_text("On the second."))
+        wire.put(_text("On the"), _text(" second."))
         await async_wait_until(lambda: len(turn.consumed()) == 2)
         wire.answer(second)
         await turn.done()
@@ -458,7 +507,7 @@ async def test_what_claude_did_not_write_after_the_hand_off_does_not_report_the_
         await _read_all(wire)
         assert turn.consumed() == []
 
-        wire.put(_text("On it."))
+        wire.put(_text("On"), _text(" it."))
         await async_wait_until(lambda: turn.consumed() == [_wrapped("please change course")])
         wire.answer(steer_id)
         await turn.done()
