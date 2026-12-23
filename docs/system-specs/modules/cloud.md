@@ -1524,8 +1524,11 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   resolver: the shared boundary is account-wide and kept, the uploaded source is removed
   on the way out), on its own stack lookup (`find_stack`) failing for any reason before
   anything is asked of CloudFormation (`deploy` runs only for a launch's first provision; a
-  later one resumes), and on its first deploy attempt refused at
-  `ec2.CREATE_REFUSED_ACTIONS` (`CreateChangeSet`, `CreateStack`). A `DescribeStacks`
+  later one resumes), and on a create AWS refused: for a fresh tag's `create-stack`, an
+  answer in `ec2.CREATE_REJECTED_CODES` (the stack quota, a denial, an ended sign-in, an
+  invalid request; not throttling or a failure of AWS's own, which the CLI sends again),
+  and for the CLI's deploy a first attempt refused at `ec2.CREATE_REFUSED_ACTIONS`
+  (`CreateChangeSet`, `CreateStack`). A `DescribeStacks`
   refusal from inside `cloudformation deploy` is no proof (the CLI also reads the stack
   after the change set ran), and neither is a refusal of any later call or any failure
   after the create was accepted. Such a record still runs the provision rollback delete

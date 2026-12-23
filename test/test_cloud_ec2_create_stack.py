@@ -139,17 +139,47 @@ def test_a_lost_answer_keeps_no_id_and_deletes_or_reads_nothing_by_name(
     assert reported == [] and fake.deleted == 0 and fake.deployed == ["subnet-0c"]
 
 
-def test_a_refused_create_call_created_nothing(fake: _FakeAws) -> None:
-    fake.create_answer = (
-        254,
-        "",
-        "An error occurred (AccessDenied) when calling the CreateStack operation: User: "
-        "arn:aws:iam::123456789012:user/u is not authorized to perform: "
-        "cloudformation:CreateStack on resource: x",
-    )
+def _refusal(code: str) -> tuple[int, str, str]:
+    return 254, "", f"An error occurred ({code}) when calling the CreateStack operation: no"
+
+
+@pytest.mark.parametrize(
+    ("code", "proof"),
+    [
+        ("AccessDenied", True),
+        ("LimitExceededException", True),  # the account's stack quota is full
+        ("ExpiredToken", True),
+        ("ValidationError", True),
+        # The CLI sent these more than once: an earlier send may have been accepted.
+        ("Throttling", False),
+        ("InternalFailure", False),
+    ],
+)
+def test_only_a_definite_refusal_of_the_create_call_created_nothing(
+    fake: _FakeAws, code: str, proof: bool
+) -> None:
+    fake.create_answer = _refusal(code)
     with pytest.raises(aws.AWSError) as raised:
         _create(fake, [])
-    assert raised.value.created_nothing is True
+    assert (getattr(raised.value, "created_nothing", False) is True) is proof
+    assert fake.cleaned == 1, "the uploaded source goes"
+
+
+def test_a_quota_refusal_in_the_next_zone_created_nothing_either(fake: _FakeAws) -> None:
+    fake.zones = ["us-east-1c"]
+    fake.on_wait = lambda: setattr(fake, "create_answer", _refusal("LimitExceededException"))
+    reported: list[str] = []
+    with pytest.raises(aws.AWSError) as raised:
+        _create(fake, reported)
+    assert fake.deleted == 1 and fake.deployed == ["subnet-0c", "subnet-0a"]
+    assert reported == [fake.stack_id(1), ""] and raised.value.created_nothing is True
+
+
+def test_an_error_of_the_wait_is_no_proof(fake: _FakeAws) -> None:
+    fake.wait_answer = (255, "", "An error occurred (ExpiredToken) when calling the DescribeStacks")
+    with pytest.raises(aws.AWSError) as raised:
+        _create(fake, [])
+    assert getattr(raised.value, "created_nothing", False) is False
 
 
 def test_a_cancel_can_end_the_wait_but_never_the_create_call(fake: _FakeAws) -> None:

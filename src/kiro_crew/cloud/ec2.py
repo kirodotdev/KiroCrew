@@ -1257,13 +1257,17 @@ def deploy(
             )
         if rc == 0 or "No changes to deploy" in (out + err):
             break
-        refused_create = first_attempt and aws.map_missing_action(err) in CREATE_REFUSED_ACTIONS
-        first_attempt = False
         # The `aws cloudformation deploy` error is generic ("Failed to
         # create/update the stack"); the real cause is in the stack's FAILED
         # events (which include the on-box bootstrap log tail).
         # With no id, the stack under the name may be another launch's: nothing is read.
         unread = create_only and not created_id
+        if create_only:
+            # On a retry too: the stack refused before it was confirmed deleted.
+            refused_create = unread and aws.service_error_code(err) in CREATE_REJECTED_CODES
+        else:
+            refused_create = first_attempt and aws.map_missing_action(err) in CREATE_REFUSED_ACTIONS
+        first_attempt = False
         failures = [] if unread else get_stack_failures(tag, profile, region, **by_id(created_id))
         zone = ec2_failure.capacity_zone(failures)
         repeat = zone in refused_zones
@@ -1372,6 +1376,25 @@ CREATE_REFUSED_ACTIONS = frozenset(
     {
         "cloudformation:CreateChangeSet",
         "cloudformation:CreateStack",
+    }
+)
+
+
+#: The answers of ``create-stack`` that prove it created nothing: the account's stack
+#: quota is full, the caller may not create, the sign-in ended, or the request is not
+#: valid. Throttling and AWS's own failures are left out: the CLI sends those again, and a
+#: send before the last may have been accepted with its answer lost.
+CREATE_REJECTED_CODES = frozenset(
+    {
+        "AccessDenied",
+        "AccessDeniedException",
+        "ExpiredToken",
+        "ExpiredTokenException",
+        "InsufficientCapabilitiesException",
+        "InvalidClientTokenId",
+        "LimitExceededException",
+        "UnrecognizedClientException",
+        "ValidationError",
     }
 )
 
