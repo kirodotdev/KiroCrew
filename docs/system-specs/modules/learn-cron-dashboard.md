@@ -3380,7 +3380,9 @@ The owners, lowest layer first:
   and still-owed tab first. A chat it shows asks for approval until the kept modes
   come back, all at once after the last chat (`chat_trust_restart.restore_or_report`).
   A mode picked before that wins, and is never raised by an older kept one. An All chats
-  press before that is refused (409 `chats_loading`), for ten minutes at most.
+  press before that is refused (409 `chats_loading`), for ten minutes at most; Settings
+  keeps its switch off with a note meanwhile. A chat whose mode somebody picked since the
+  boot, on it or on the creator it follows, gets no turned-off notice.
 - `state_parts/slots_diff.py` — the coalesced slot list as row deltas for
   `slot_diff.1` sockets: the per-view base (`DiffBase`), the delta and its full-frame
   fallbacks, the shared row texts every slots frame of a pass is built from, the

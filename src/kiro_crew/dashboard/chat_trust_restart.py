@@ -913,11 +913,8 @@ def note_mode_pick(state: Any, slot: Any, *, session: str = "") -> None:
             # until the report is done; a pick that reaches it now replaces it.
             writer = getattr(state, _WRITER_ATTR, None)
             if isinstance(writer, _Writer) and writer.pending:
-                chat = session or (None if slot is None else _session_of(slot))
                 with writer.commit:
-                    left = frozenset(
-                        p for p in writer.pending if chat is not None and p.session != chat
-                    )
+                    left = frozenset(p for p in writer.pending if not _picked_over(state, p))
                     if left != writer.pending:
                         writer.pending = left
                         writer.gen += 1
@@ -1092,9 +1089,36 @@ def _auto_approved(state: Any, slot: Any) -> bool:
         return False
 
 
-def _owed(state: Any, slot: Any, mode: str) -> bool:
-    """Whether restored *slot* asks for approval where its recorded *mode* did not."""
-    return not _covers(_held_mode(slot), mode) and not _auto_approved(state, slot)
+def _picked_over(state: Any, entry: HeldMode) -> bool:
+    """Whether a mode picked since the boot stands in place of *entry*'s.
+
+    Told by the session its live chat addresses: an inherited mode's entry names none
+    (:func:`_parse_chats`). A worker that follows its creator takes a pick made on that
+    creator too, unless the creator holds the mode, which the worker then still lacks.
+    """
+    if _picked_since_boot(state, entry.session):
+        return True
+    slot = state.get_slot(entry.key)
+    seen: set[str] = set()
+    while slot is not None and slot.key not in seen:
+        if _picked_since_boot(state, _session_of(slot)):
+            return not seen or not _covers(_held_mode(slot), entry.mode)
+        if not getattr(slot, "_posture_inherited", False):
+            return False
+        seen.add(slot.key)
+        slot = state.get_slot(slot._created_by)
+    return False
+
+
+def _owed(state: Any, slot: Any, entry: HeldMode) -> bool:
+    """Whether *entry*'s chat is still *slot*, asks where its recorded mode did not, and
+    nobody picked another mode for it since the boot."""
+    return (
+        state.get_slot(entry.key) is slot
+        and not _covers(_held_mode(slot), entry.mode)
+        and not _auto_approved(state, slot)
+        and not _picked_over(state, entry)
+    )
 
 
 def _profile_modes(slots: list[Any]) -> dict[str, str]:
@@ -1251,15 +1275,15 @@ def _restore_wake_mark(slot: Any, entry: HeldMode) -> None:
 async def _append_row(state: Any, slot: Any, entry: HeldMode) -> bool:
     """The turned-off row in *slot*, whose card carries the button that turns it back on.
 
-    Returns whether the row was written: not when the chat closed, or got the mode
-    back, while its window was read.
+    Returns whether the row was written: not when the chat closed, got the mode back
+    or was given another one while its window was read.
     """
     from kiro_crew.dashboard.state import load_window_off_loop
 
     # A restored chat's window may still be on disk; appending reads it, so the read
     # happens off the loop first.
     await load_window_off_loop(slot)
-    if state.get_slot(entry.key) is not slot or not _owed(state, slot, entry.mode):
+    if not _owed(state, slot, entry):
         return False
     meta = {"kind": ROW_KIND, "approval_mode": entry.mode}
     slot.append("system", row_text(entry.mode), "msg msg-info", meta=meta)
@@ -1400,10 +1424,7 @@ async def _restore(state: Any, held: tuple[HeldMode, ...]) -> list[tuple[HeldMod
             if kept:
                 # Only the key this restore put back: one a newer pick added stays.
                 _drop_approve_for_me(state, entry)
-        # A mode somebody picked over the kept one is not a loss to report.
-        if entry.mode in _QUIET_MODES or _picked_since_boot(state, entry.session):
-            continue
-        if _owed(state, slot, entry.mode):
+        if entry.mode not in _QUIET_MODES and _owed(state, slot, entry):
             lost.append((entry, slot))
     return lost
 
@@ -1448,7 +1469,7 @@ async def _write_reports(state: Any, lost: list[tuple[HeldMode, Any]]) -> None:
     owed: dict[str, list[tuple[HeldMode, Any]]] = {}
     for entry, slot in lost:
         try:
-            if state.get_slot(entry.key) is not slot or not _owed(state, slot, entry.mode):
+            if not _owed(state, slot, entry):
                 continue
             # The seed runs once per live slot, so only an unseeded chat gets it back.
             if not getattr(slot, "_member_approval_seeded", True) and _covers(
@@ -1477,11 +1498,7 @@ async def _write_reports(state: Any, lost: list[tuple[HeldMode, Any]]) -> None:
         try:
             # A chat whose row landed can get its mode back while a later window
             # loads, so the note counts and opens only the chats still owed.
-            landed = [
-                (entry, slot)
-                for entry, slot in landed
-                if state.get_slot(entry.key) is slot and _owed(state, slot, entry.mode)
-            ]
+            landed = [(entry, slot) for entry, slot in landed if _owed(state, slot, entry)]
             if not landed:
                 continue
             _notify_lost(state, mode, landed)

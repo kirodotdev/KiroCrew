@@ -811,6 +811,76 @@ class TestATurnedOffModeIsOnDiskBeforeItIsAnswered:
         assert state.push_slots_update.called
 
 
+class TestAPickedWorkerIsOwedNothing:
+    """A worker's inherited mode is recorded without its session, so only its live chat
+    can tell that somebody picked a mode for it, or for the creator it follows."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("picked", ["the worker", "its creator"])
+    @pytest.mark.parametrize("when", ["", "before", "after", "report", "row"])
+    async def test_a_mode_picked_since_the_boot_leaves_no_row_and_no_bell(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, when: str, picked: str
+    ) -> None:
+        """*when*: before or after the boot reads the record, while the report loads the
+        worker's window, or once its row is written. Unpicked, it is told as ever."""
+        from kiro_crew.dashboard import state as dashboard_state
+
+        _new_process()
+        state = _make_state(home / "sessions")
+        state.get_or_create_slot(KEY)
+        lead, worker = _lead_and_worker(state, monkeypatch)
+        other = state.get_or_create_slot("chat-3-other")
+        chats = [
+            {"key": s.key, "mode": "trust", "session": slot_history_key(s), "keep": False}
+            for s in (worker, other)
+        ]
+        kept_grants.write_record(kept_grants.CHATS_RECORD, "chats", {"chats": chats})
+        monkeypatch.setattr(kept_grants, "boot_verdict", lambda: kept_grants.VERDICT_KEPT)
+        chat_trust_restart.expect_record(state)
+        real_load = dashboard_state.load_window_off_loop
+
+        def _pick_now(moment: str) -> None:
+            if when == moment:
+                target = worker if picked == "the worker" else lead
+                chat_trust_restart.note_mode_pick(state, target)
+
+        async def _window(slot):
+            await real_load(slot)
+            _pick_now("report" if slot is worker else "row")
+
+        monkeypatch.setattr(dashboard_state, "load_window_off_loop", _window)
+        _pick_now("before")
+        held = await asyncio.to_thread(chat_trust_restart.arm, state)
+        assert [entry.session for entry in held] == ["", ""]
+        _pick_now("after")
+        await _restore_and_report(state, held)
+        try:
+            told = [
+                slot.key
+                for slot in (worker, other)
+                if any(m.get("meta", {}).get("kind") == "trust_reset_notice" for m in slot.messages)
+            ]
+            assert told == ([worker.key, other.key] if when in ("", "row") else [other.key])
+            [note] = _restart_notes(state)
+            many = {"id": "trust_turned_off_in_chats", "params": {"count": 2}}
+            assert (note["i18n"] == many) is (when == "")
+            assert when == "" or note["slot"] == other.key
+        finally:
+            await _settle(state)
+
+    @pytest.mark.asyncio
+    async def test_a_pick_during_the_report_ends_the_workers_entry_in_the_record(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state = await _boot(home)
+        _, worker = _lead_and_worker(state, monkeypatch)
+        ours, other = (chat_trust_restart.HeldMode(key, "trust") for key in (worker.key, KEY))
+        chat_trust_restart._set_pending(state, frozenset({ours, other}))
+        chat_trust_restart.note_mode_pick(state, worker)
+        assert getattr(state, chat_trust_restart._WRITER_ATTR).pending == {other}
+        await _settle(state)
+
+
 def _two_trusted() -> dict:
     """The record of two chats the owner had on Trust."""
     return {
