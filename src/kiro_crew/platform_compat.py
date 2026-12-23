@@ -508,6 +508,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _M_ARENA_MAX,
         _MACH_TASK_BASIC_INFO,
         _MACH_TASK_BASIC_INFO_COUNT,
+        _MACH_THREAD_BASIC_INFO,
+        _MACH_THREAD_BASIC_INFO_COUNT,
         _MEMORY_PRESSURE_NAMES,
         _MEMORY_PRESSURE_SYSCTL,
         _MIB_BYTES,
@@ -547,6 +549,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _MachTimeValue,
         _macos_available_mib,
         _macos_current_rss_bytes,
+        _macos_thread_cpu_seconds,
         _malloc_trim,
         _memory_status,
         _peak_rss_from_status,
@@ -584,6 +587,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         system_commit,
         system_cpu_percent,
         system_memory,
+        thread_cpu_seconds,
         trim_heap_if_needed,
     )
     from kiro_crew.platform_compat_native import (  # noqa: F401
