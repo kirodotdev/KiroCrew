@@ -59,7 +59,7 @@ _EXPLICIT_SURFACE: dict[str, tuple[bool, str]] = {
         "still_current: 'Callable[[], bool] | None' = None, "
         "may_write: 'Callable[[], bool] | None' = None, "
         "may_overwrite: 'Callable[[Mapping[str, Any]], bool] | None' = None) "
-        "-> 'tuple[bool, int]'",
+        "-> 'tuple[bool, int | None]'",
     ),
     "api_chat_slot_generate_title": (True, "(request: 'web.Request') -> 'web.Response'"),
     "apply_manual_title": (
