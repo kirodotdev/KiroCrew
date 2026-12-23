@@ -103,25 +103,18 @@ async def test_rf_row_61_re_grants_never_keep_it_open_past_its_total_bound(clock
         await http_front.stop()
 
 
+@pytest.mark.parametrize(
+    "frame, answer",
+    [({"regrant": False}, "http-granted"), ({"peer": ME + 1}, "http-refused")],
+    ids=["first-grant", "owner-check-refused"],
+)
 @pytest.mark.asyncio
-async def test_a_first_grant_does_not_move_it(clock):
+async def test_a_first_grant_or_a_refused_frame_does_not_move_it(clock, frame, answer):
     await start_front(_daemon, regrant_pending=True)
     try:
         start = clock.now
         clock.now = start + BOUND - 1
-        assert _take(1, regrant=False) == "http-granted"
-        assert not _open_at(clock, start + BOUND)
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
-async def test_a_frame_the_owner_check_refuses_does_not_move_it(clock):
-    await start_front(_daemon, regrant_pending=True)
-    try:
-        start = clock.now
-        clock.now = start + BOUND - 1
-        assert _take(1, peer=ME + 1) == "http-refused"
+        assert _take(1, **frame) == answer
         assert not _open_at(clock, start + BOUND)
     finally:
         await http_front.stop()

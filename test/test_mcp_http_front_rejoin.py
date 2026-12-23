@@ -333,34 +333,19 @@ async def test_the_session_cap_evicts_the_oldest_rebuilt_session(daemon, monkeyp
         await http_front.stop()
 
 
+@pytest.mark.parametrize("fails", ["error", "hang up", "refused register"])
 @pytest.mark.asyncio
-async def test_a_failed_handshake_answers_404_and_keeps_nothing(daemon):
+async def test_a_failed_handshake_answers_404_and_keeps_nothing(daemon, fails):
+    """And a later request under the same id is rebuilt once the daemon answers."""
     port = await _front(daemon, _frame())
-    daemon.init_reply = {"jsonrpc": "2.0", "error": {"code": -32603, "message": "no"}}
+    error = {"jsonrpc": "2.0", "error": {"code": -32603, "message": "no"}}
+    daemon.refuse = fails == "refused register"
+    daemon.init_reply = {"error": error, "hang up": "hang up"}.get(fails)
     try:
         assert (await _post(port, _headers()))[0] == 404
-        grant = http_front._GRANTS[http_front.token_digest(TOKEN)]
-        assert grant.sessions == {}
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
-async def test_a_daemon_that_hangs_up_in_the_handshake_answers_404(daemon):
-    port = await _front(daemon, _frame())
-    daemon.init_reply = "hang up"
-    try:
-        assert (await _post(port, _headers()))[0] == 404
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
-async def test_a_refused_register_answers_404(daemon):
-    port = await _front(daemon, _frame())
-    daemon.refuse = True
-    try:
-        assert (await _post(port, _headers()))[0] == 404
+        assert http_front._GRANTS[http_front.token_digest(TOKEN)].sessions == {}
+        daemon.refuse, daemon.init_reply = False, None
+        assert (await _post(port, _headers()))[0] == 200
     finally:
         await http_front.stop()
 
@@ -696,18 +681,6 @@ async def test_the_cap_evicting_an_id_in_its_handshake_answers_its_waiters(
         assert [(await finished(t, "other"))[0] for t in others] == [200, 200]
         grant = http_front._GRANTS[http_front.token_digest(TOKEN)]
         assert OLD not in grant.sessions
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
-async def test_an_id_whose_rebuild_failed_is_rebuilt_by_a_later_request(daemon):
-    port = await _front(daemon, _frame())
-    daemon.init_reply = {"jsonrpc": "2.0", "error": {"code": -32603, "message": "no"}}
-    try:
-        assert (await _post(port, _headers()))[0] == 404
-        daemon.init_reply = None
-        assert (await _post(port, _headers()))[0] == 200
     finally:
         await http_front.stop()
 

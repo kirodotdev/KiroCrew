@@ -362,9 +362,18 @@ def _fork_worker(state, caller, worker, verb: str) -> str:
 
 
 @pytest.mark.parametrize("verb", ["fork_session", "chat_fork"])
-@pytest.mark.parametrize("pin, refused", [(ACP_BACKEND_KAS, False), *((b, True) for b in NON_KAS)])
+@pytest.mark.parametrize(
+    "pin, pick, refused",
+    [
+        (ACP_BACKEND_KAS, None, False),
+        *((b, None, True) for b in NON_KAS),
+        # A worker with a pick of its own forks on that pick, not on the Bot's pin.
+        (ACP_BACKEND_KAS, ACP_BACKEND_CODEX, True),
+        (ACP_BACKEND_CODEX, ACP_BACKEND_KAS, False),
+    ],
+)
 def test_a_fork_of_a_pinned_bot_worker_meets_mains_live_slot_cap(
-    pinned_worker, monkeypatch, verb, pin, refused
+    pinned_worker, monkeypatch, verb, pin, pick, refused
 ):
     """Slots past main's ceiling (lowered to 3: minting 500 costs seconds): a fork of a
     claude- or codex-pinned Bot's own worker runs on that pin and is refused as on main;
@@ -376,35 +385,9 @@ def test_a_fork_of_a_pinned_bot_worker_meets_mains_live_slot_cap(
 
     state, caller, worker, set_pin = pinned_worker
     set_pin(pin)
-    _held_run_on(monkeypatch, pin)
-    for i in range(4):
-        _slot(state, f"live-{i}")
-    monkeypatch.setattr(sc, "MAX_LIVE_SLOTS", 3)
-    monkeypatch.setattr(chat_fork, "MAX_LIVE_SLOTS", 3)
-    code = _fork_worker(state, caller, worker, verb)
-    assert (code == "slot_cap_reached") is refused, code
-
-
-@pytest.mark.parametrize("verb", ["fork_session", "chat_fork"])
-@pytest.mark.parametrize(
-    "pin, pick, refused",
-    [(ACP_BACKEND_KAS, ACP_BACKEND_CODEX, True), (ACP_BACKEND_CODEX, ACP_BACKEND_KAS, False)],
-)
-def test_a_fork_is_judged_on_the_parents_pick_over_the_bots_pin(
-    pinned_worker, monkeypatch, verb, pin, pick, refused
-):
-    """A Bot's own worker with a pick of its own forks a child on that pick, not the
-    Bot's pin, so the live-slot cap reads the pick: codex is refused as on main, KAS
-    keeps the gateway's lift."""
-    from session_control_helpers import _slot
-
-    from kiro_crew.dashboard import chat_fork
-    from kiro_crew.dashboard import session_control as sc
-
-    state, caller, worker, set_pin = pinned_worker
-    set_pin(pin)
-    worker.backend = pick
-    _held_run_on(monkeypatch, ACP_BACKEND_CODEX)
+    if pick is not None:
+        worker.backend = pick
+    _held_run_on(monkeypatch, ACP_BACKEND_CODEX if pick is not None else pin)
     for i in range(4):
         _slot(state, f"live-{i}")
     monkeypatch.setattr(sc, "MAX_LIVE_SLOTS", 3)

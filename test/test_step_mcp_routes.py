@@ -94,15 +94,18 @@ def _task_runner(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("source", "names", "scoped"),
+    ("fabric", "source", "names", "scoped"),
     [
-        ("mcp", None, True),
-        ("cron", None, False),
-        ("cron", ["slack"], True),
-        ("chat", None, False),
-        ("dashboard", None, False),
-        ("", None, False),
-        ("dashboard", ["slack"], True),
+        ("1", "mcp", None, True),
+        ("1", "cron", None, False),
+        ("1", "cron", ["slack"], True),
+        ("1", "chat", None, False),
+        ("1", "dashboard", None, False),
+        ("1", "", None, False),
+        ("1", "dashboard", ["slack"], True),
+        # Off, ``start_background(mcp_servers=)`` builds main's execution: no step scope.
+        ("0", "task_run", None, False),
+        ("0", "dashboard", ["slack"], False),
     ],
     ids=[
         "task_run-tool",
@@ -112,13 +115,16 @@ def _task_runner(tmp_path):
         "tasks-page",
         "unnamed",
         "named",
+        "off-tool",
+        "off-named",
     ],
 )
 async def test_only_a_run_an_agent_starts_or_that_names_servers_takes_the_step_default(
-    tmp_path, monkeypatch, source, names, scoped, runtime_fabric_on
+    tmp_path, monkeypatch, fabric, source, names, scoped
 ):
     from kiro_crew import automated_mcp_scope
 
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
     calls: list[object] = []
 
     def step_execution(execution, mcp_servers, **_kw):
@@ -203,38 +209,6 @@ async def test_a_task_runs_reply_reads_the_same_folder(tmp_path, monkeypatch, ru
         object(), ["slack"], cwd=lambda: scope.run_dir(runner, "", "/specs/plan.md")
     )
     assert dirs == [str(tmp_path / "plan")]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "source,names", [("task_run", None), ("dashboard", ["slack"])], ids=["tool", "named"]
-)
-async def test_with_the_fabric_off_no_run_takes_the_step_default(
-    tmp_path, monkeypatch, source, names
-):
-    """Off, ``start_background(mcp_servers=)`` builds main's execution: no step scope."""
-    from kiro_crew import automated_mcp_scope
-
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    calls: list[object] = []
-
-    def step_execution(execution, mcp_servers, **_kw):
-        calls.append(mcp_servers)
-        return execution
-
-    monkeypatch.setattr(automated_mcp_scope, "step_execution", step_execution)
-    runner = _task_runner(tmp_path)
-
-    async def fake_run(_spec_path, *, task_id, **_kwargs):
-        return None
-
-    monkeypatch.setattr(runner, "run", fake_run)
-    spec = tmp_path / "spec.md"
-    spec.write_text("# Step 1\nsearch the code", encoding="utf-8")
-
-    await runner.start_background(spec, source=source, mcp_servers=names)
-
-    assert calls == []
 
 
 @pytest.mark.asyncio

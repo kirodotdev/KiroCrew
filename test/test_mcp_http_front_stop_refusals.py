@@ -241,28 +241,16 @@ async def _revoked_while_reading(
         writer.close()
 
 
+@pytest.mark.parametrize("known", [{}, {"session_id": "x"}], ids=["no-id", "unknown-id"])
 @pytest.mark.asyncio
-async def test_a_live_daemon_answers_401_for_a_grant_revoked_while_the_body_came(judged, stopping):
-    port = await start_front(echo_daemon)
-    try:
-        _grant()
-        _mark(stopping)
-        assert await _revoked_while_reading(port, judged) == _expected(stopping, 401)
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
-async def test_a_live_daemon_answers_401_for_an_unknown_id_whose_grant_was_revoked(
-    judged, stopping
+async def test_a_live_daemon_answers_401_for_a_grant_revoked_while_the_body_came(
+    judged, stopping, known
 ):
     port = await start_front(echo_daemon)
     try:
         _grant()
         _mark(stopping)
-        assert await _revoked_while_reading(port, judged, session_id="x") == _expected(
-            stopping, 401
-        )
+        assert await _revoked_while_reading(port, judged, **known) == _expected(stopping, 401)
     finally:
         await http_front.stop()
 
