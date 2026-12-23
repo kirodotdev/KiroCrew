@@ -359,6 +359,10 @@ export type Capabilities = {
          */
         file_uploads?: boolean;
         fork?: boolean;
+        /**
+         * Proposed amendment, 2026-12-23: whether GET /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.
+         */
+        gateway_settings?: boolean;
         instance_events?: boolean;
         mcp_tools?: boolean;
         mid_turn_question?: boolean;
@@ -2120,6 +2124,40 @@ export type OwnerKeyResultsWrite = {
         text: string;
     }>;
     member: string;
+};
+
+/**
+ * One gateway-wide setting.
+ */
+export type OwnerSetting = {
+    /**
+     * True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.
+     */
+    restart_pending: boolean;
+    /**
+     * What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text.
+     */
+    saved: unknown;
+    /**
+     * Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does.
+     */
+    source: 'default' | 'config' | 'local_override';
+    /**
+     * The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override.
+     */
+    value: string | number | null;
+};
+
+/**
+ * The gateway-wide settings the Owner API serves.
+ */
+export type OwnerSettings = {
+    /**
+     * One entry per setting on the list, by its key, such as agent.model.
+     */
+    settings: {
+        [key: string]: OwnerSetting;
+    };
 };
 
 /**
@@ -7547,6 +7585,53 @@ export type ResumeOwnerGrantResponses = {
 };
 
 export type ResumeOwnerGrantResponse = ResumeOwnerGrantResponses[keyof ResumeOwnerGrantResponses];
+
+export type GetOwnerSettingsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/owner/settings';
+};
+
+export type GetOwnerSettingsErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * owner_only: the caller is not the host owner; lts_gate_closed: an LTS build is locked until its owner signs in to Kiro
+     */
+    403: Error;
+    /**
+     * config_unreadable: config.json could not be read as settings; internal_error: the gateway could not answer
+     */
+    500: Error;
+    /**
+     * audit_unavailable: the security event log cannot start; instance_unavailable: the crew is offline
+     */
+    503: Error;
+};
+
+export type GetOwnerSettingsError = GetOwnerSettingsErrors[keyof GetOwnerSettingsErrors];
+
+export type GetOwnerSettingsResponses = {
+    /**
+     * Every setting on the list
+     */
+    200: OwnerSettings;
+};
+
+export type GetOwnerSettingsResponse = GetOwnerSettingsResponses[keyof GetOwnerSettingsResponses];
 
 export type ListSchedulesData = {
     body?: never;

@@ -1721,6 +1721,25 @@ The whole set of key results (PUT /api/members/{slug}/goals/key-results).
 | `items` | array of object | yes |  |
 | `expected` | array of object | no |  |
 
+## OwnerSetting
+
+One gateway-wide setting.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `value` | string or integer or null | yes | The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override. |
+| `saved` | any | yes | What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text. |
+| `source` | `default`, `config`, `local_override` | yes | Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. |
+| `restart_pending` | boolean | yes | True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart. |
+
+## OwnerSettings
+
+The gateway-wide settings the Owner API serves.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `settings` | object | yes | One entry per setting on the list, by its key, such as agent.model. |
+
 ## Quota
 
 This grant's quota and usage.

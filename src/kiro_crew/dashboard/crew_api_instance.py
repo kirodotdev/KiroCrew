@@ -64,14 +64,23 @@ FEATURES: Final = (
     "file_uploads",
     "tool_call_details",
     "chat_create",
+    "gateway_settings",
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
 SERVED_FEATURES: Final[frozenset[str]] = frozenset(
-    {"background", "chat_create", "file_uploads", "tool_call_details"}
+    {
+        "background",
+        "chat_create",
+        "file_uploads",
+        "gateway_settings",
+        "tool_call_details",
+    }
 )
 #: The served features only the machine owner's routes give: ``false`` to an app.
-OWNER_FEATURES: Final[frozenset[str]] = frozenset({"chat_create", "tool_call_details"})
+OWNER_FEATURES: Final[frozenset[str]] = frozenset(
+    {"chat_create", "gateway_settings", "tool_call_details"}
+)
 
 
 def _agent() -> dict[str, Any]:

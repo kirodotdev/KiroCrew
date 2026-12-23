@@ -427,6 +427,33 @@
         }
       }
     },
+    "/v1/crew/owner/settings": {
+      "get": {
+        "operationId": "get_v1_crew_owner_settings",
+        "summary": "The gateway-wide settings on a fixed list",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"}
+        ],
+        "responses": {
+          "200": {
+            "description": "The settings",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerSettings"}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/crew/owner/artifacts": {
       "get": {
         "operationId": "get_v1_crew_owner_artifacts",
@@ -1340,6 +1367,28 @@
             "enum": ["pending", "applying", "applied", "partial", "failed", "cancelled", "expired", "undone"]
           },
           "plan": {"type": "object", "required": ["apply"]}
+        }
+      },
+      "OwnerSettings": {
+        "type": "object",
+        "required": ["settings"],
+        "additionalProperties": false,
+        "properties": {
+          "settings": {
+            "type": "object",
+            "additionalProperties": {"$ref": "#/components/schemas/OwnerSetting"}
+          }
+        }
+      },
+      "OwnerSetting": {
+        "type": "object",
+        "required": ["value", "saved", "source", "restart_pending"],
+        "additionalProperties": false,
+        "properties": {
+          "value": {"type": ["string", "integer", "null"]},
+          "saved": {"description": "What config.json stores, in the version the gateway accepted; null when it stores nothing"},
+          "source": {"enum": ["default", "config", "local_override"]},
+          "restart_pending": {"type": "boolean"}
         }
       },
       "OwnerCardDecision": {

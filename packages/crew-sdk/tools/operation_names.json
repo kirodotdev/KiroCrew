@@ -63,6 +63,7 @@
   "post_v1_crew_schedules_schedule_id_run": "runSchedule",
   "get_v1_crew_grant": "getGrant",
   "post_v1_crew_token": "createEntryToken",
+  "get_v1_crew_owner_settings": "getOwnerSettings",
   "get_v1_crew_owner_bots": "listOwnerBots",
   "get_v1_crew_owner_grants": "listOwnerGrants",
   "post_v1_crew_owner_grants": "createOwnerEntryGrant",

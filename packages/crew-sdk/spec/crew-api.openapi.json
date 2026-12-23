@@ -2380,6 +2380,10 @@
               "fork": {
                 "type": "boolean"
               },
+              "gateway_settings": {
+                "description": "Proposed amendment, 2026-12-23: whether GET /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.",
+                "type": "boolean"
+              },
               "instance_events": {
                 "type": "boolean"
               },
@@ -6818,6 +6822,57 @@
         ],
         "type": "object"
       },
+      "OwnerSetting": {
+        "description": "One gateway-wide setting.",
+        "properties": {
+          "restart_pending": {
+            "description": "True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.",
+            "type": "boolean"
+          },
+          "saved": {
+            "description": "What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text."
+          },
+          "source": {
+            "description": "Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does.",
+            "enum": [
+              "default",
+              "config",
+              "local_override"
+            ]
+          },
+          "value": {
+            "description": "The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override.",
+            "type": [
+              "string",
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "value",
+          "saved",
+          "source",
+          "restart_pending"
+        ],
+        "type": "object"
+      },
+      "OwnerSettings": {
+        "description": "The gateway-wide settings the Owner API serves.",
+        "properties": {
+          "settings": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/OwnerSetting"
+            },
+            "description": "One entry per setting on the list, by its key, such as agent.model.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "settings"
+        ],
+        "type": "object"
+      },
       "Quota": {
         "description": "This grant's quota and usage.",
         "properties": {
@@ -7711,7 +7766,7 @@
     }
   },
   "info": {
-    "description": "The 93 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 94 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -16221,6 +16276,191 @@
         "x-crew-phase": "2",
         "x-crew-scope": "grants:manage",
         "x-crew-spec-operation-id": "post_v1_crew_owner_grants_grant_id_resume",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner"
+      }
+    },
+    "/v1/crew/owner/settings": {
+      "get": {
+        "description": "Proposed amendment, 2026-12-23. An owner whose gateway has no dashboard reads these settings and no others: agent.model, agent.fallback_model, agent.acp_backend, agent.max_subagents, cron.max_workers, agent.log_level and timezone. Each has the value the gateway loads (value), what config.json stores (saved), which file sets it (source) and whether a restart is needed before the value is in use (restart_pending). No other setting is named or returned. An unreadable config.json is 500 config_unreadable. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "getOwnerSettings",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerSettings"
+                }
+              }
+            },
+            "description": "Every setting on the list",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "lts_gate_closed": {
+                    "summary": "An LTS build is locked until its owner signs in to Kiro.",
+                    "value": {
+                      "error": {
+                        "code": "lts_gate_closed",
+                        "message": "Kiro Crew is locked until you sign in to Kiro.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "owner_only": {
+                    "summary": "This endpoint is only for the owner's own clients.",
+                    "value": {
+                      "error": {
+                        "code": "owner_only",
+                        "message": "This endpoint is only for the owner's own clients.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "owner_only: the caller is not the host owner; lts_gate_closed: an LTS build is locked until its owner signs in to Kiro",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "config_unreadable": {
+                    "summary": "config.json could not be read.",
+                    "value": {
+                      "error": {
+                        "code": "config_unreadable",
+                        "message": "config.json could not be read as settings",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "server_error"
+                      }
+                    }
+                  },
+                  "internal_error": {
+                    "summary": "Gateway internal error.",
+                    "value": {
+                      "error": {
+                        "code": "internal_error",
+                        "message": "the gateway could not answer",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "server_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "config_unreadable: config.json could not be read as settings; internal_error: the gateway could not answer",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "audit_unavailable": {
+                    "summary": "The security event log cannot be written.",
+                    "value": {
+                      "error": {
+                        "code": "audit_unavailable",
+                        "message": "the audit log is not available",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "server_error"
+                      }
+                    }
+                  },
+                  "instance_unavailable": {
+                    "summary": "The crew is offline; usually answered before the request reaches the gateway.",
+                    "value": {
+                      "error": {
+                        "code": "instance_unavailable",
+                        "message": "The crew is offline; usually answered before the request reaches the gateway.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "server_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "audit_unavailable: the security event log cannot start; instance_unavailable: the crew is offline",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Read the gateway-wide settings on a fixed list",
+        "tags": [
+          "settings"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "instance:manage",
+        "x-crew-spec-operation-id": "get_v1_crew_owner_settings",
+        "x-crew-stability": "experimental",
         "x-crew-status": "available",
         "x-crew-tier": "owner"
       }

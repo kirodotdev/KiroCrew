@@ -6340,3 +6340,35 @@ the test's reviewed list; an editable key whose help says a plain config write
 must not set it fails outright; and an editable top-level key that
 `KiroCrewConfig.to_dict` does not save at the top level (an alias of another
 section's key) fails too.
+
+### Owner settings over the Crew API
+
+`GET /v1/crew/owner/settings` (`dashboard/crew_api_owner_settings.py`) lets the machine
+owner read the keys in `SETTINGS`, and no others, on a gateway with no dashboard. The list
+is closed. Do not add a key that concerns sign-in, credentials, listeners, sandboxing,
+approval, deny rules, policy, MCP servers or commands.
+
+- **What `value` says.** It is the value `KiroCrewConfig.load()` gives, so a value the
+  loader does not take as written differs from `saved`. A harness this machine's policy
+  denies is one: `value` is the harness new sessions use, installed or not. A policy that denies every
+  harness leaves KAS selectable as a placeholder that starts no session
+  (`policy_denied_placeholder`), and `value` is then null. The policy narrows the harnesses
+  at start and rules on no other listed setting.
+- **One read, no write.** Each file is read once, and `value`, `saved` and `source` all come
+  from those bytes, so a save during the read cannot mix two states. The route calls neither
+  `KiroCrewConfig.load()`, which saves an old-format file in the new format, nor
+  `read_config_document()`, which gives no stored value and can take over an endorsed copy or
+  file a security event. It gives the sections it lists to the loader's own merge, validation
+  and `build_config`, and `test_the_value_is_the_one_the_loader_gives` compares the answer
+  with `KiroCrewConfig.load()`.
+- **Which version of the files.** The one the loader parses: where the sandbox seals the
+  files it is the endorsed copy, so a hand edit that waits for the owner's review is in no
+  field, since it is not in use. A `config.json` that is no settings file is
+  `500 config_unreadable`; such a `config.local.json` is left out, as the loader does.
+- **What a restart changes.** `cron.max_workers` is read at start
+  (`executors.cron_pool_size`). While the files give another number, the read answers
+  `restart_pending: true`. A test holds it to be the one listed key with `requires_restart`.
+  `agent.max_subagents` is not one: its cap moves at once, and only the MCP gateway's spawn
+  ceiling follows at a restart.
+- **A replaced section.** A section of `config.local.json` that is not an object replaces the
+  whole one of `config.json`, so each setting in it answers `source: local_override`.

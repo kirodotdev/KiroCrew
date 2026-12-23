@@ -1254,6 +1254,10 @@ components:
               description: Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared
                 Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose
                 create is 403 owner_only (amendment, 2026-12-23, proposed).
+            gateway_settings:
+              type: boolean
+              description: 'Proposed amendment, 2026-12-23: whether GET /v1/crew/owner/settings is served.
+                False to an app credential: only the machine owner can call it.'
         agents:
           type: object
           additionalProperties:
