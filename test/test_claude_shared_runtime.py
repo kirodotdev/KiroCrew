@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from claude_settings_tier_helpers import empty_claude_settings_tiers
 
 from kiro_crew.acp.claude_shared_session import ClaudeSharedSession
 from kiro_crew.acp.harness import claude as claude_mod
@@ -35,6 +36,11 @@ from kiro_crew.security.redaction_structured.checks import base62_crc32
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 _ARGV = ["/opt/bin/claude-agent-acp"]
+
+
+@pytest.fixture(autouse=True)
+def _claude_settings_tiers(tmp_path, _floor_monkeypatch):
+    empty_claude_settings_tiers(tmp_path, _floor_monkeypatch)
 
 
 @pytest.fixture
@@ -972,11 +978,9 @@ def test_a_refused_substitute_falls_to_the_users_own_list(harness, tmp_path, mon
     from kiro_crew.acp.session_provider import AcpSessionProvider
     from kiro_crew.providers.acp import AcpProvider
 
-    config = tmp_path / "claude-user"
-    config.mkdir()
     listed = ["sonnet", *(f"claude-sonnet-4-{n}" for n in range(9))]
-    (config / "settings.json").write_text(json.dumps({"availableModels": listed}))
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    user = tmp_path / "claude-empty-tiers" / "settings.json"
+    user.write_text(json.dumps({"availableModels": listed}))
     plane = _SubstitutingPlane(
         {"sessionId": "s-30", "modes": {"currentModeId": "default"}}, max_refusals=refusals
     )

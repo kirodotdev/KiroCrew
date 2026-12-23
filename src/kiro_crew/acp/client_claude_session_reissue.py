@@ -53,8 +53,6 @@ _LISTED_MODEL_TRIES = 5
 class ListedModels:
     """One start's walk through the user's enforced model list, from its first refusal."""
 
-    __module__ = "kiro_crew.acp.client"
-
     #: The model the chat asked for; ``""`` when it named none.
     asked: str
     #: Models this start already named, which are not named again.
@@ -76,10 +74,17 @@ class ListedModels:
 
     def refusal(self) -> str:
         """The error once no listed model started."""
+        models = f"from `availableModels` in `{self.shown_source()}`"
+        if self.left:
+            return f"Claude was slow, so not every model {models} was tried. Start the chat again."
         return (
-            f"Claude refused every model tried from `availableModels` in `{self.shown_source()}`. "
+            f"Claude refused every model tried {models}. "
             "Add a model your account can use to that list, then start the chat again."
         )
+
+
+# Set after the decorator, which looks the class's module up before the facade is loaded.
+ListedModels.__module__ = "kiro_crew.acp.client"
 
 
 async def _retry_after_model_substitution(
@@ -107,9 +112,10 @@ async def _retry_after_model_substitution(
     still treats as a failure when it carries no sessionId.
     """
     model = self._substitution_retry_model(substitute)
-    walk = self._listed_models = ListedModels(self._model or "", {model})
+    adopted = getattr(self, "_adopted_substitute_model", None)
+    walk = self._listed_models = ListedModels(self._model or "", {model, adopted or model})
     resp = session_resp
-    if model != getattr(self, "_adopted_substitute_model", None):
+    if model != adopted:
         resp = await self._reissue_naming_model(new_params, model)
         fallback = self._last_substitution_model
         if not resp.get("sessionId") and model != substitute and fallback and fallback != model:

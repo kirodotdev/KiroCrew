@@ -597,13 +597,12 @@ class TestSubstitutionFollow:
         assert response == {}
         assert seeded == [None, self._OTHER]
 
-    async def _start_with_list(self, tmp_path, monkeypatch, user, starts_on, project=None):
+    async def _start_with_list(self, tmp_path, monkeypatch, user, starts_on, project=None, seed=""):
         """One start with *user* as the user's settings; only *starts_on* is served."""
         client = self._warm_pinned_client(tmp_path, monkeypatch, [])
-        config = tmp_path / "claude-user"
-        config.mkdir()
-        (config / "settings.json").write_text(json.dumps(user), encoding="utf-8")
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+        if seed:
+            client._model = client._adopted_substitute_model = seed
+        (tmp_path / "claude-empty-tiers" / "settings.json").write_text(json.dumps(user))
         (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project or {}))
         settings = tmp_path / ".claude" / "settings.local.json"
         seeded = []
@@ -648,16 +647,23 @@ class TestSubstitutionFollow:
         assert (seeded[-1], notice) == (self._PIN, "")
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("budget, tries", [(60.0, 5), (-1.0, 0)], ids=["cap", "deadline"])
+    @pytest.mark.parametrize(
+        "budget, seed, named, says",
+        [
+            (60.0, "", range(5), "Claude refused every model tried"),
+            (60.0, "claude-opus-4-0", range(1, 6), "Claude refused every model tried"),
+            (-1.0, "", (), "not every model"),
+        ],
+        ids=["cap", "restart-skips-its-refused-seed", "deadline"],
+    )
     async def test_a_list_with_nothing_served_is_named_in_the_error(
-        self, tmp_path, monkeypatch, budget, tries
+        self, tmp_path, monkeypatch, budget, seed, named, says
     ):
         monkeypatch.setattr("kiro_crew.acp.client._INIT_TIMEOUT", budget)
-        listed = [f"claude-opus-4-{n}" for n in range(9)]
-        user = {"availableModels": listed}
-        seeded, error = await self._start_with_list(tmp_path, monkeypatch, user, "none")
-        assert seeded == [None, "claude-opus-5-5", *listed[:tries]]
-        assert "`availableModels`" in error and "claude-user/settings.json" in error
+        user = {"availableModels": [f"claude-opus-4-{n}" for n in range(9)]}
+        seeded, error = await self._start_with_list(tmp_path, monkeypatch, user, "none", seed=seed)
+        assert seeded[1:] == ["claude-opus-5-5", *(f"claude-opus-4-{n}" for n in named)]
+        assert says in error and "claude-empty-tiers/settings.json" in error
 
     @pytest.mark.asyncio
     async def test_a_projects_list_is_never_used(self, tmp_path, monkeypatch):
