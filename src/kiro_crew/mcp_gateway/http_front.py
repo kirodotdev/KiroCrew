@@ -1285,7 +1285,7 @@ async def _handle_message(
         if not http_front_handshakes.begin(grant, session, request):
             return _refuse(request, 401)
         if isinstance(msg.get("params"), dict):
-            grant.init_params = _kept_init(msg["params"])
+            grant.init_params = http_front_carry.kept_init(msg["params"])
             http_front_carry.changed(grant)
     elif session.server != server:
         return _refuse(request, 404, grant)
@@ -1305,16 +1305,6 @@ async def _handle_message(
         return await _answer_call(request, grant, session, msg)
     finally:
         _STATE["calls"] = calls_in_flight() - 1
-
-
-def _kept_init(params: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """*params*, or ``None`` when longer than the record keeps (``per_chat_record``).
-
-    Every grant holds its engine's, and one answer carries them all at a restart.
-    """
-    from kiro_crew.mcp_gateway.per_chat_record import MAX_HANDSHAKE_KEY_BYTES
-
-    return params if len(json.dumps(params)) <= MAX_HANDSHAKE_KEY_BYTES else None
 
 
 async def _open_virtual(

@@ -15,7 +15,7 @@ from typing import Any, Iterator
 
 import pytest
 
-from kiro_crew.mcp_gateway import http_front
+from kiro_crew.mcp_gateway import http_front_carry
 from kiro_crew.mcp_gateway import http_front_events as events
 from kiro_crew.mcp_gateway import http_per_chat, http_rule, per_chat_record
 from kiro_crew.testing.wait import async_wait_until
@@ -173,6 +173,6 @@ def test_an_engines_rule_frames_are_bounded(monkeypatch):
 
 def test_an_oversized_handshake_is_not_kept_on_its_grant():
     small = {"capabilities": {}}
-    assert http_front._kept_init(small) is small
+    assert http_front_carry.kept_init(small) is small
     big = {"capabilities": {"x": "y" * per_chat_record.MAX_HANDSHAKE_KEY_BYTES}}
-    assert http_front._kept_init(big) is None
+    assert http_front_carry.kept_init(big) is None

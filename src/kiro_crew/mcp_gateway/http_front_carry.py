@@ -285,3 +285,13 @@ def same_handshake(grant: Any, session: Any, reply: dict[str, Any]) -> bool:
         return False
     note_handshake(grant, session, reply)
     return True
+
+
+def kept_init(params: dict[str, Any]) -> dict[str, Any] | None:
+    """*params*, or ``None`` when longer than the record keeps (``per_chat_record``).
+
+    Every grant holds its engine's, and one answer carries them all at a restart.
+    """
+    from kiro_crew.mcp_gateway.per_chat_record import MAX_HANDSHAKE_KEY_BYTES
+
+    return params if len(json.dumps(params)) <= MAX_HANDSHAKE_KEY_BYTES else None
