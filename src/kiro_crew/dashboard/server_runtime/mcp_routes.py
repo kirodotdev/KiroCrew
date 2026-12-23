@@ -791,10 +791,6 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_get(
         "/api/app-tools/list", _deferred("app_agent_tools", "api_app_agent_tool_list")
     )
-    # A held tool's status for the calling session, read and never run.
-    app.router.add_get(
-        "/api/app-tools/held", _deferred("app_agent_tools", "api_app_agent_tool_held")
-    )
     # The parked ``browser`` tool's hand-back poll while the person holds the browser.
     app.router.add_post("/api/browser/handback", handlers.api_browser_handback)
     # The parked ``ask`` op's poll: an outcome word, never what the person typed.

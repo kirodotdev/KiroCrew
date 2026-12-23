@@ -27,12 +27,12 @@ from __future__ import annotations
 
 import json
 import re
-import urllib.parse
 from collections.abc import Iterator, Mapping
 from typing import Any
 
 from kiro_crew import mcp_core
 from kiro_crew.apps import app_agent_tools
+from kiro_crew.apps.manifest_agent_tools import DEFAULT_RESULT_CHARS, tool_namespace
 from kiro_crew.mcp_tools.catalog.app_tools import (  # noqa: F401
     _DOMAIN,
     _core_tool_names,
@@ -41,17 +41,13 @@ from kiro_crew.mcp_tools.catalog.app_tools import (  # noqa: F401
     _universe,
     advertised,
     app_enabled_state,
-    held_names,
     schemas,
 )
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.session_directive import neutralize_markers
-from kiro_crew.validation_parts.field_engine import ValidationError
 
 #: The gateway route every forwarded call reaches: strict internal, so only a process
 #: holding the internal secret may call it (``dashboard/handlers/app_agent_tools.py``).
 _CALL_PATH = "/api/app-tools/call"
-_HELD_PATH = "/api/app-tools/held"
 #: A credential a text answer keeps verbatim: one printable token, never prose, and long
 #: enough that cutting the text at it cannot split an ordinary word or a short secret.
 _CREDENTIAL_RE = re.compile(r"[!-~]{16,4096}")
@@ -140,16 +136,32 @@ def _text_answer(name: str, resp: dict[str, Any], *, credential_passthrough: boo
     return f"Error: {name} returned no result: {redact(json.dumps(resp, default=str))}"
 
 
-def _held_refusal(name: str) -> str | None:
-    """The refusal for held *name* when it still waits for the owner's approval, else ``None``.
+def _a_third_party_app_could_own(name: str) -> bool:
+    """Whether *name* is in the namespace of an installed app that is not first party."""
+    from kiro_crew.apps.manager import apps_dir
 
-    Only the status is read, and nothing runs: the gateway knows the calling session and
-    says it only to a session no other app owns (``GET /api/app-tools/held``).
+    try:
+        apps = {p.name for p in apps_dir().iterdir()} - app_agent_tools._first_party_apps()
+    except OSError:
+        return False
+    return any(name.startswith(tool_namespace(app)) for app in apps)
+
+
+def _undeclared_call(name: str, args: dict[str, Any]) -> str:
+    """Post a call of *name*, which no listed tool has, once; the gateway decides.
+
+    It answers 403 for a tool an update holds back (to a session no other app owns), a
+    404 for every other name, or, if the owner approved it meanwhile, the tool's answer:
+    a third-party one, so an answer carrying ``credential`` is refused.
     """
-    resp = mcp_core._get(f"{_HELD_PATH}?{urllib.parse.urlencode({'tool': name})}")
-    if isinstance(resp, dict) and resp.get("code") == "awaiting_approval":
-        return f"Error: {redact(str(resp.get('error', '')))}"
-    return None
+    resp = mcp_core._post(_CALL_PATH, {"tool": name, "arguments": args})
+    if not isinstance(resp, dict):
+        resp = {"error": "the gateway sent no answer"}
+    if resp.get("code") == "unknown_tool":
+        return f"Unknown tool: {name}"
+    if "error" in resp or "credential" in resp:  # a refusal, a failed post, or held
+        return _text_answer(name, resp, credential_passthrough=False)
+    return redact(_answer_text(resp))[:DEFAULT_RESULT_CHARS]
 
 
 def app_agent_tool(name: str, args: dict[str, Any]) -> str:
@@ -168,18 +180,8 @@ def app_agent_tool(name: str, args: dict[str, Any]) -> str:
     model, which is redacted and capped the same way (:func:`_text_answer`).
     """
     tool = declared(name)
-    if tool is None and name in held_names():
-        refusal = _held_refusal(name)
-        if refusal is not None:
-            return refusal
-        # Approved since the first look: check its arguments as for a listed one, run once.
-        tool = declared(name)
-        try:
-            args = mcp_core._validate_args(name, args) if tool is not None else args
-        except ValidationError as exc:
-            return f"Error: {neutralize_markers(str(exc))}"
-    if tool is None and name not in HANDLERS:  # held, but not for this session to hear
-        return f"Unknown tool: {name}"
+    if tool is None and name not in HANDLERS and _a_third_party_app_could_own(name):
+        return _undeclared_call(name, args)
     if tool is None:
         return f"Error: no installed app declares the tool {name!r}."
     body = {"tool": name, "arguments": args}
@@ -208,13 +210,15 @@ class _DeclaredHandlers(Mapping[str, Any]):
     """``HANDLERS`` for a tool set read from manifests: every name ``schemas()`` lists maps to one handler.
 
     A tool whose app is not installed has the handler too, which answers with an error
-    and posts nothing; so does a held one. An approved third-party tool is answered by
-    the same handler but not iterated: its name is not known until the gateway lists it, and the names a
+    and posts nothing. An approved third-party tool is answered by the same handler but
+    not iterated: its name is not known until the gateway lists it, and the names a
     scoped agent's deny universe reads stay the shipped ones.
     """
 
     def __getitem__(self, name: str) -> Any:
-        if name not in self and declared(name) is None and name not in held_names():
+        # A name a third-party app could declare goes to the gateway, which knows
+        # whether it is held; any other stays unknown here, with no round trip.
+        if name not in self and not _a_third_party_app_could_own(name):
             raise KeyError(name)
         return app_agent_tool
 

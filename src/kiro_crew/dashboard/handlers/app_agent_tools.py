@@ -42,12 +42,11 @@ Body: ``{"tool": str, "arguments": object}``. Refusals: 403 ``loopback_only``,
 approved: told only to a session no other app owns), 404 ``unknown_tool``, 400
 ``invalid_json`` and ``invalid_arguments``.
 
-``GET /api/app-tools/list`` answers the approved third-party tools and the names of the
-held ones (``{"tools": [row], "held": [name]}``, ``app_agent_tools.tool_row``), and
-``GET /api/app-tools/held?tool=<name>`` 403 ``awaiting_approval`` for a held tool
-this caller may hear about, else 404, running nothing, so the ``kirocrew-core`` server needs no read of the owner's
-approvals, which the session sandbox masks. Same trust class: strict internal, and
-each handler re-asserts ``internal_auth``.
+``GET /api/app-tools/list`` answers the approved third-party tools (``{"tools": [row]}``,
+``app_agent_tools.tool_row``), so the ``kirocrew-core`` server can list them without
+reading the owner's approvals, which the session sandbox masks. A name it does not find
+there is posted here, and this handler alone says whether it is held. Same trust class:
+strict internal, and the handler re-asserts ``internal_auth``.
 """
 
 from __future__ import annotations
@@ -123,14 +122,6 @@ def _third_party_rows() -> list[dict[str, Any]]:
     return [app_agent_tools.tool_row(t) for t in app_agent_tools.third_party_tools()]
 
 
-def _listing() -> dict[str, Any]:
-    """The listing route's answer: the approved tools, and the names of the held ones."""
-    return {
-        "tools": _third_party_rows(),
-        "held": sorted({t.name for t in app_agent_tools.held_tools()}),
-    }
-
-
 def _held(name: str) -> tuple[str, str, bool] | None:
     """``(app, label, enabled)`` of the app whose tool *name* waits for approval, read off the loop."""
     from kiro_crew.dashboard.app_scope_refusal import app_label
@@ -147,7 +138,7 @@ async def api_app_agent_tool_list(request: web.Request) -> web.StreamResponse:
     """GET /api/app-tools/list -- the approved third-party tools; see the module docstring."""
     if request.get("internal_auth") is not True:
         return _refuse(403, "loopback_only", "internal-secret authentication required", "")
-    return web.json_response(await asyncio.to_thread(_listing))
+    return web.json_response({"tools": await asyncio.to_thread(_third_party_rows)})
 
 
 async def _unknown_or_held(request: web.Request, name: str) -> web.Response:
@@ -178,13 +169,6 @@ async def _unknown_or_held(request: web.Request, name: str) -> web.Response:
         held_tool_refusal(app, label, name, enabled=enabled),
         f"{app}:{name}",
     )
-
-
-async def api_app_agent_tool_held(request: web.Request) -> web.StreamResponse:
-    """GET /api/app-tools/held?tool=<name> -- a held tool's status, read; see the module docstring."""
-    if request.get("internal_auth") is not True:
-        return _refuse(403, "loopback_only", "internal-secret authentication required", "")
-    return await _unknown_or_held(request, request.query.get("tool", ""))
 
 
 async def api_app_agent_tool_call(request: web.Request) -> web.StreamResponse:

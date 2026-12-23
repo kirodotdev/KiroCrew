@@ -42,13 +42,13 @@ def _tools() -> list[app_agent_tools.DeclaredTool]:
     return [t for t in app_agent_tools.declared_tools() if t.name not in core]
 
 
-def _listing(*, held: bool = False) -> dict[str, Any]:
-    """The gateway's ``{"tools": [row], "held": [name]}``, or ``{}`` when it cannot answer.
+def _third_party_tools() -> list[app_agent_tools.DeclaredTool]:
+    """The approved third-party tools, as the gateway answers them, minus core names.
 
     The owner's approvals live in a store the session sandbox masks, which is where this
-    server usually runs, so the gateway runs the gated reader and this server reads
-    what it answers. Inside the gateway, use that reader without an HTTP round trip,
-    and read the held tools only when *held* asks for them.
+    server usually runs, so the gateway runs the gated reader and this server lists
+    what it answers. Inside the gateway, use that reader without an HTTP round trip.
+    Any failure lists nothing; the gateway checks each call again.
     """
     from kiro_crew.mcp_caller import current_caller
 
@@ -57,25 +57,15 @@ def _listing(*, held: bool = False) -> dict[str, Any]:
         # In-process callers have no wire payload; pooled stdio callers carry ``raw``
         # even though their gateway-injected identity also sets ``from_gateway``.
         if caller is not None and caller.from_gateway and not caller.raw:
-            return {
-                "tools": [app_agent_tools.tool_row(t) for t in app_agent_tools.third_party_tools()],
-                "held": [t.name for t in app_agent_tools.held_tools()] if held else [],
-            }
-        # Import only the client, not the handlers, before the server's first list.
-        from kiro_crew.mcp_core_parts import gateway  # noqa: PLC0415
+            rows: Any = [app_agent_tools.tool_row(t) for t in app_agent_tools.third_party_tools()]
+        else:
+            # Import only the client, not the handlers, before the server's first list.
+            from kiro_crew.mcp_core_parts import gateway  # noqa: PLC0415
 
-        resp = gateway._get(_LIST_PATH)
+            resp = gateway._get(_LIST_PATH)
+            rows = resp.get("tools") if isinstance(resp, dict) else None
     except Exception:  # noqa: BLE001 - an unavailable reader lists no third-party tool
-        return {}
-    return resp if isinstance(resp, dict) else {}
-
-
-def _third_party_tools() -> list[app_agent_tools.DeclaredTool]:
-    """The approved third-party tools, as the gateway answers them, minus core names.
-
-    Any failure lists nothing; the gateway checks each call again.
-    """
-    rows = _listing().get("tools")
+        return []
     core = _core_tool_names()
     first_party = {t.name for t in _tools()}
     found: list[app_agent_tools.DeclaredTool] = []
@@ -84,18 +74,6 @@ def _third_party_tools() -> list[app_agent_tools.DeclaredTool]:
         if tool is not None and tool.name not in core and tool.name not in first_party:
             found.append(tool)
     return found
-
-
-def held_names() -> frozenset[str]:
-    """The names of third-party tools that wait for the owner's approval, minus core names.
-
-    Only names: the gateway words a held tool's status for the calling session
-    (``GET /api/app-tools/held``). Any failure holds none.
-    """
-    names = _listing(held=True).get("held")
-    if not isinstance(names, list):
-        return frozenset()
-    return frozenset(n for n in names if isinstance(n, str) and n not in _core_tool_names())
 
 
 def _universe() -> list[app_agent_tools.DeclaredTool]:

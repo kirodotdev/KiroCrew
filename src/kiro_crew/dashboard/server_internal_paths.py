@@ -53,8 +53,6 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # Its listing twin: the ``kirocrew-core`` server reads the third-party tools
         # the owner approved, which the session sandbox cannot read itself.
         "/api/app-tools/list",
-        # And a held tool's status for the calling session, read without running it.
-        "/api/app-tools/held",
         # External terminal grant redemption. Its only caller is the desktop
         # shell's main process, loopback + internal-secret; the browser holds
         # the grant but must never redeem it, so
