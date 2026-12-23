@@ -76,7 +76,7 @@ begin on its own line; the assembly newline-terminates the caller's
 | 9 | `[USER PROFILE]` | onboarding answers in config | non-empty, `lessons` group |
 | 10 | `[WORKSPACE IDENTITY]` | `workspace_dir_for` | `kirocrew` agent only |
 | 11 | `[DOCUMENTATION]` | `_build_docs_section`, the packaged docs dir | `kirocrew` agent, `project` group |
-| 12 | `[Steering resources]` | `_load_steering_resources` → `file://*.md` in `~/.kiro/agents/kirocrew.json`, each anchored as kiro-cli anchors it (relative at the session's project, else `$HOME`; `~/` at `$HOME`; absolute at its own prefix), plus kiro-cli's inherited defaults (global steering; the project's steering and `AGENTS.md` when one is bound, except on Codex, OpenCode and Pi, which read `AGENTS.md` from their working directory, and on Claude Code when its session loads the project's memory files and the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to or directly imports `AGENTS.md`, `agent_spec.harness_reads_agents_md`), less each file a Claude Code session loads whole from the user's own `CLAUDE.md` and `rules/` (`agent_spec.claude_loaded_user_files`), front matter stripped; a `manual`/`auto`/`fileMatch` document withheld (`folder_steering.every_session_body`); gated by `context_assembly/inclusion.py` → `steering_resources_part` | **Claude Code, Codex, OpenCode and Pi backends** (`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`), `kirocrew` agent, `project` group, not a member chat; re-sent after a compaction (§2, item 8) |
+| 12 | `[Steering resources]` | `_load_steering_resources` → `file://*.md` in `~/.kiro/agents/kirocrew.json`, each anchored as kiro-cli anchors it (relative at the session's project, else `$HOME`; `~/` at `$HOME`; absolute at its own prefix), plus kiro-cli's inherited defaults (global steering; the project's steering and `AGENTS.md` when one is bound, except on Codex, OpenCode and Pi, which read `AGENTS.md` from their working directory, and on Claude Code when its session loads the project's memory files and the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to or directly imports `AGENTS.md`, `agent_spec.harness_reads_agents_md`), less each file that is also directly in `~/.claude/rules` and that a Claude Code session loads whole from there (`agent_spec.claude_loaded_user_files`), front matter stripped; a `manual`/`auto`/`fileMatch` document withheld (`folder_steering.every_session_body`); gated by `context_assembly/inclusion.py` → `steering_resources_part` | **Claude Code, Codex, OpenCode and Pi backends** (`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`), `kirocrew` agent, `project` group, not a member chat; re-sent after a compaction (§2, item 8) |
 | 13 | `[THREAD CONVERSATION HISTORY]` | `build_session_replay` (lossless, newest first, only rows after the newest typed `/clear` row, `clear_command.is_clear_command_row`), else `_recall_rows` truncation | new, non-resumed session |
 | 14 | `[PREVIOUS TURN WAS CANCELLED …]` | `_build_stop_event_notes` | recent user stop |
 | 15 | `[Memory …]` + `[Memory activity index]` + `[Memory activity]` + `[Memory tools]` | `memory.py` → `get_context`, `activity_index`, `get_activity_context` | not temporary, `memory` group; the activity block also needs `memory.inject_activity` |
@@ -112,8 +112,8 @@ V1 / non-member order.
 project and folder steering file reaches it: `briefing` for a member chat (the
 envelope decides), `harness` where KAS (`native_steering`) or kiro-cli (while the
 workspace inherits default resources, or for a document the agent's own
-`resources` name) loads it, or where a live Claude Code session loads it whole from the
-user's own config directory (row 12; a member chat included), and `no` on a harness with
+`resources` name) loads it, or where a live Claude Code session loads it whole from
+`~/.claude/rules` (row 12; a member chat included), and `no` on a harness with
 no path (`_project_steering_delivered`).
 Where Crew writes the text it reads the writer itself, not a copy of its rules: on
 Claude Code, Codex, OpenCode and Pi (the `kirocrew` template the turn resolves) the rows come from
@@ -162,7 +162,7 @@ resolves outside its tree, and every file of a tree whose root is itself a link
 (only the home or project anchor is resolved), and a tree file a Claude Code
 memory file (`CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`) links to or
 imports with `@path`, read `none`, because Claude Code loads `CLAUDE.md`
-itself and removing Crew's copy would not hold. A tree file a user rule links to reads
+itself and removing Crew's copy would not hold. A tree file that is also directly in `~/.claude/rules` reads
 `none` too before the chat's session starts, and `unavailable` once the live session
 loads it. Folder steering takes no
 switch-off on any harness, because a harness may load a folder file itself (Codex

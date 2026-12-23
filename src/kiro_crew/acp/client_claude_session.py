@@ -1599,7 +1599,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     self._claude_shipped_hold = shipped_hold
     # The SDK loads the project's CLAUDE.md files only with the ``project`` source.
     self._claude_project_memory_loaded = "project" in options.get("settingSources", ("project",))
-    # And the user's own CLAUDE.md and rules only with the ``user`` source, in a process
+    # And the user's own rules only with the ``user`` source, in a process
     # whose environment does not turn them off.
     if "user" in options.get("settingSources", ("user",)) and getattr(
         self, "_claude_process_loads_user_memory", False

@@ -43,13 +43,14 @@ OpenCode and Pi read the project's `AGENTS.md` themselves from their working
 directory, so there the gateway leaves that file out. On Claude Code it leaves it
 out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
 directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
-which a project that owns its `.claude/settings.local.json` turns off. A steering
-file that Claude Code already loads whole from your own Claude folder (`~/.claude`,
-or `CLAUDE_CONFIG_DIR`) is left out too, so a rule linked in both `~/.kiro/steering`
-and `~/.claude/rules` reaches a Claude Code chat once. The gateway goes by the file
-the links lead to: a hard link, or a second file with the same text, still arrives
-twice, and so does a file Claude Code may not load whole, such as a rule with `paths:`
-or one that `claudeMdExcludes` could match. A rule you link or edit while a chat runs
+which a project that owns its `.claude/settings.local.json` turns off. A rule
+file that is directly in both `~/.kiro/steering` and `~/.claude/rules`, as the file
+itself or as one link to it, reaches a Claude Code chat once: Claude Code loads it, and
+the gateway leaves its copy out. When the gateway cannot be certain, the rule arrives
+twice. That is so for a rule in a subfolder, one reached through a linked folder
+(including `~/.claude/rules` as a link itself) or through two links, one that only your
+`CLAUDE.md` links to or imports, a hard link or a second file with the same text, a rule
+with `paths:`, settings with `claudeMdExcludes`, and while `CLAUDE_CONFIG_DIR` is set. A rule you link or edit while a chat runs
 can arrive twice until that chat's next session. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
@@ -145,8 +146,8 @@ receives it:
 - **Included in this chat**: Kiro Crew sends it.
 - **Loaded by the agent harness**: kiro-cli or KAS loads the file itself and
   applies its own `inclusion` rules, so the list does not claim either way. On
-  Claude Code, a file your own `~/.claude` rules or `CLAUDE.md` already bring to the
-  running chat reads the same.
+  Claude Code, a rule file that `~/.claude/rules` already brings to the running
+  chat reads the same.
 - **Not included**, with the reason, for example: the harness loads no global
   or project steering; it only loads files that always apply (Claude Code,
   Codex, OpenCode and Pi withhold `manual`, `auto` and `fileMatch` documents);

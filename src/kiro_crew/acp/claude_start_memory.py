@@ -1,7 +1,7 @@
-"""Which of the user's own memory files a Claude Code session starts with.
+"""Which of the user's steering files a Claude Code session loads itself at its start.
 
-Claude Code reads ``CLAUDE.md`` and ``rules/`` of its config directory when a session
-starts and after a compaction, not when a file changes. So the files are read here just
+Claude Code reads ``~/.claude/rules`` when a session starts and after a compaction, not
+when a file changes. So the files are read here just
 before the session starts, and Crew leaves out its own copy only of one that has not
 changed since (:func:`kiro_crew.steering_plan.claude_user_memory_stamps`).
 """

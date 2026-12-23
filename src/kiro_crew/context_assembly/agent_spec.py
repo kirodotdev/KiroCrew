@@ -185,8 +185,8 @@ def harness_reads_agents_md(
 def claude_loaded_user_files(
     provider_type: str | None, project: str | None, *, user_memory_loaded: frozenset[str]
 ) -> frozenset[Path]:
-    """Resolved files the session's Claude Code loads whole from the user's own config
-    directory, so Crew sends none of them again.
+    """Resolved steering files the session's Claude Code loads whole from
+    ``~/.claude/rules``, so Crew sends none of them again.
 
     Empty on every other harness. *user_memory_loaded* is the live provider's record of
     the files this session loaded when it started (``LLMProvider.user_memory_loaded``).

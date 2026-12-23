@@ -1443,9 +1443,9 @@ context assembly, which then leaves out an `AGENTS.md` the project's `CLAUDE.md`
 links to or directly imports, from the steering load and from a member's essential
 snapshot alike
 ([memory-skills-hooks](memory-skills-hooks.md), the steering-resources paragraph).
-`_claude_user_memory_loaded` records which files of the user's own `CLAUDE.md` and
-`rules/` this session loads whole: the ones `claude_start_memory.user_memory_at_start` read just before
-the start, when the envelope leaves the `user` source in, which every envelope does today.
+`_claude_user_memory_loaded` records which files of `~/.claude/rules` that are also in
+`~/.kiro/steering` this session loads whole: the ones
+`claude_start_memory.user_memory_at_start` read just before the start, when the envelope leaves the `user` source in, which every envelope does today.
 `user_memory_loaded` passes them on, and context assembly leaves out each steering file
 that is one of them and has not changed since.
 

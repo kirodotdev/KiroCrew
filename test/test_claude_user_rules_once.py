@@ -12,8 +12,6 @@ not read it. Driven through the real builder and a real Claude Code provider.
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import itertools
 import json
 import os
 import plistlib
@@ -204,6 +202,52 @@ def _subfolder(home, monkeypatch):
     _link(home / ".claude/rules/a/b/team.md", _write(home / ".kiro/steering/team.md", BODY))
 
 
+def _rules_folder_link(home, monkeypatch):
+    _link(home / "dotfiles/rules/team.md", _write(home / ".kiro/steering/team.md", BODY))
+    _link(home / ".claude/rules", home / "dotfiles/rules")
+
+
+def _claude_folder_link(home, monkeypatch):
+    _link(home / "dotfiles/claude/rules/team.md", _write(home / ".kiro/steering/team.md", BODY))
+    _link(home / ".claude", home / "dotfiles/claude")
+
+
+def _steering_folder_link(home, monkeypatch):
+    _link(home / ".claude/rules/team.md", _write(home / "dotfiles/steering/team.md", BODY))
+    _link(home / ".kiro/steering", home / "dotfiles/steering")
+
+
+def _steering_subfolder(home, monkeypatch):
+    _link(home / ".claude/rules/team.md", _write(home / ".kiro/steering/a/team.md", BODY))
+
+
+def _through_a_linked_folder(home, monkeypatch):
+    target = _write(home / "dotfiles/team.md", BODY)
+    _link(home / "shared", home / "dotfiles")
+    _link(home / ".kiro/steering/team.md", target)
+    _link(home / ".claude/rules/team.md", home / "shared/team.md")
+
+
+def _through_two_links(home, monkeypatch):
+    target = _write(home / "dotfiles/team.md", BODY)
+    _link(home / "dotfiles/again.md", target)
+    _link(home / ".kiro/steering/team.md", target)
+    _link(home / ".claude/rules/team.md", home / "dotfiles/again.md")
+
+
+def _relative_links(home, monkeypatch):
+    _write(home / "dotfiles/team.md", BODY)
+    for folder in (home / ".kiro/steering", home / ".claude/rules"):
+        _link(folder / "team.md", Path("../../dotfiles/team.md"))
+
+
+def _a_step_up_inside_the_link(home, monkeypatch):
+    target = _write(home / "dotfiles/team.md", BODY)
+    (home / ".docker").mkdir()
+    _link(home / ".kiro/steering/team.md", target)
+    _link(home / ".claude/rules/team.md", Path(f"{home}/.docker/../dotfiles/team.md"))
+
+
 def _config_dir(home, monkeypatch):
     _link(home / "cc/rules/team.md", _write(home / ".kiro/steering/team.md", BODY))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / "cc"))
@@ -255,9 +299,15 @@ def _through_a_masked_folder(home, monkeypatch):
     _link(home / ".claude/rules/team.md", home / ".docker/team.md")
 
 
-def _config_in_a_masked_folder(home, monkeypatch):
-    _link(home / ".docker/cc/rules/team.md", _write(home / ".kiro/steering/team.md", BODY))
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".docker/cc"))
+def _through_a_folder_link_in_a_masked_folder(side: str):
+    def build(home, monkeypatch):
+        target = _write(home / "guides/team.md", BODY)
+        _link(home / ".docker/guides", home / "guides")
+        for folder in (".kiro/steering", ".claude/rules"):
+            hidden = home / ".docker/guides/team.md"
+            _link(home / folder / "team.md", hidden if folder == side else target)
+
+    return build
 
 
 def _settings(payload: str):
@@ -274,17 +324,25 @@ _MANAGED_ONLY = {
     }
 }
 
-#: Layout -> how many copies Crew sends. 0 only where Claude Code itself loads the file
-#: whole; each was checked against the Claude Code CLI's own request.
+#: Layout -> how many copies Crew sends. 0 only for a file directly in both folders, or
+#: one link away; Claude Code loads some of the others too, so those arrive twice.
 _LAYOUTS = {
     "two-links": (_two_links, 0),
     "claude-links-to-steering": (lambda home, mp: _linked_rule(home), 0),
     "steering-links-to-claude": (_steering_links_to_claude, 0),
-    "linked-folder": (_linked_folder, 0),
-    "subfolder": (_subfolder, 0),
-    "config-dir": (_config_dir, 0),
-    "claude-md-import": (_claude_md_import, 0),
-    "claude-md-link": (_claude_md_link, 0),
+    "linked-folder": (_linked_folder, 1),
+    "subfolder": (_subfolder, 1),
+    "rules-folder-is-a-link": (_rules_folder_link, 1),
+    "claude-folder-is-a-link": (_claude_folder_link, 1),
+    "steering-folder-is-a-link": (_steering_folder_link, 1),
+    "steering-subfolder": (_steering_subfolder, 1),
+    "through-a-linked-folder": (_through_a_linked_folder, 1),
+    "through-two-links": (_through_two_links, 1),
+    "relative-links": (_relative_links, 0),
+    "a-step-up-inside-the-link": (_a_step_up_inside_the_link, 1),
+    "config-dir": (_config_dir, 1),
+    "claude-md-import": (_claude_md_import, 1),
+    "claude-md-link": (_claude_md_link, 1),
     "other-config-dir": (_other_config_dir, 1),
     "hard-link": (_hard_link, 1),
     "same-text": (_same_text, 1),
@@ -302,7 +360,14 @@ _LAYOUTS = {
     # Crew's sandbox can hide both folders from the Claude Code process.
     "in-a-masked-folder": (_kept_in(".docker"), 1),
     "through-a-masked-folder": (_through_a_masked_folder, 1),
-    "config-in-a-masked-folder": (_config_in_a_masked_folder, 1),
+    "folder-link-in-a-masked-folder": (
+        _through_a_folder_link_in_a_masked_folder(".claude/rules"),
+        1,
+    ),
+    "steering-through-that-folder-link": (
+        _through_a_folder_link_in_a_masked_folder(".kiro/steering"),
+        1,
+    ),
     "in-crews-data-home": (_kept_in(".kiro/crew/scratch/x"), 1),
     "managed-only": (_settings(json.dumps(_MANAGED_ONLY)), 1),
     "unreadable-settings": (_settings("{not json"), 1),
@@ -370,6 +435,13 @@ def _link_after(home: Path) -> None:
     _linked_rule(home)
 
 
+def _swap_the_link(home: Path) -> None:
+    """Claude Code holds the text of the file the link named at the start."""
+    for link in (home / ".kiro/steering/team.md", home / ".claude/rules/team.md"):
+        link.unlink()
+        _link(link, _write(home / "dotfiles/new.md", BODY))
+
+
 def _edit_after(home: Path) -> None:
     _write(home / ".claude/rules/team.md", f"{BODY}\nOne line more.\n")
 
@@ -390,6 +462,12 @@ def _put_the_folder_back(home: Path) -> None:
     rules = home / ".claude/rules"
     rules.rename(home / ".claude/off")
     (home / ".claude/off").rename(rules)
+
+
+def _put_the_files_folder_back(home: Path) -> None:
+    steering = home / ".kiro/steering"
+    steering.rename(home / ".kiro/off")
+    (home / ".kiro/off").rename(steering)
 
 
 def _write_the_settings_again(home: Path) -> None:
@@ -418,6 +496,7 @@ def _let_the_file_clock_move(tmp_path: Path) -> None:
         _edit_and_restore_the_time,
         _put_the_link_back,
         _put_the_folder_back,
+        _put_the_files_folder_back,
         _write_the_settings_again,
         _write_the_linked_settings_again,
     ],
@@ -437,13 +516,15 @@ def test_a_rule_taken_out_and_put_back_keeps_crews_copy(home, tmp_path, change):
     assert _turn(tmp_path, provider, fresh=False).count(RULE) == 1
 
 
-@pytest.mark.parametrize("change", [_link_after, _edit_after])
-def test_a_rule_changed_after_the_start_keeps_crews_copy(home, tmp_path, change):
+@pytest.mark.parametrize("change", [_link_after, _edit_after, _swap_the_link])
+def test_a_rule_changed_after_the_start_keeps_crews_copy(home, tmp_path, monkeypatch, change):
     """Claude Code reads its rules at a session's start, so it has not seen the change."""
     if change is _edit_after:
         _linked_rule(home)
+    elif change is _swap_the_link:
+        _two_links(home, monkeypatch)
     else:
-        _write(home / ".claude/rules/other.md", "# Other\n")
+        _link(home / ".claude/rules/other.md", _write(home / ".kiro/steering/other.md", "# O\n"))
     provider = _provider(tmp_path / "project")
     assert provider.user_memory_loaded
     change(home)
@@ -524,8 +605,9 @@ def test_a_members_resume_brings_the_project_memory_nothing_loads_now(env):
     """The essentials do not hold the project's ``CLAUDE.md``, only the session start did."""
     home = Path.home()
     rule = _write(home / "notes/team.md", BODY)
-    _link(home / ".claude/rules/team.md", rule)
-    _link(env.project / "CLAUDE.md", rule)
+    links = [home / ".kiro/steering/team.md", home / ".claude/rules/team.md"]
+    for link in (*links, env.project / "CLAUDE.md"):
+        _link(link, rule)
 
     def session():
         provider = _provider(env.project, "excluded")
@@ -538,7 +620,8 @@ def test_a_members_resume_brings_the_project_memory_nothing_loads_now(env):
     _deliver(provider, started)
     assert RULE not in _member_turn(env, session(), fresh=True, resumed=True)
 
-    _unlink_the_rule(home)
+    for link in links:
+        link.unlink()
     provider = session()
     message = _member_turn(env, provider, fresh=True, resumed=True)
     assert message.count(RULE) == 1
@@ -638,26 +721,23 @@ def test_a_reused_process_answers_for_the_environment_it_was_launched_with(
     assert _turn(tmp_path, provider, fresh=fresh).count(RULE) == copies
 
 
-@pytest.mark.parametrize("variable", ["CLAUDE_CONFIG_DIR", "HOME"])
-def test_a_relative_config_directory_keeps_crews_copy(home, tmp_path, monkeypatch, variable):
+def test_a_relative_home_keeps_crews_copy(home, tmp_path, monkeypatch):
     """Claude Code resolves it from its own working directory, not the gateway's."""
     _linked_rule(home)
     monkeypatch.chdir(tmp_path)
-    if variable == "HOME":
-        monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("home")))
-    else:
-        monkeypatch.setenv(variable, "home/.claude")
-    assert not _provider(tmp_path / "project").user_memory_loaded
-
-
-def test_a_relative_home_keeps_crews_copy_of_an_import(home, tmp_path, monkeypatch):
-    """``~/`` in an import is that home, whatever the config directory says."""
-    _claude_md_import(home, monkeypatch)
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
-    monkeypatch.chdir(tmp_path)
-    assert _provider(tmp_path / "project").user_memory_loaded
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("home")))
     assert not _provider(tmp_path / "project").user_memory_loaded
+
+
+def test_a_home_folder_that_is_a_link_counts(home, tmp_path, monkeypatch):
+    """The one folder link that does: a home often is one, and both sides go through it."""
+    _two_links(home, monkeypatch)
+    linked = tmp_path / "linked-home"
+    _link(linked, home)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: linked))
+    _link(linked / ".claude/rules/b.md", _write(linked / ".kiro/steering/b.md", "# B\n"))
+    names = {path.name for path in plan.claude_user_memory_files(None)}
+    assert names == {"team.md", "b.md"}
 
 
 @pytest.mark.parametrize("entry, loaded", [("local-agent", False), ("cli", True)])
@@ -831,53 +911,6 @@ def test_a_windows_policy_that_can_exclude_a_rule_keeps_crews_copy(
     assert claude_settings_sources._device_policy_withholds_user_memory() is withheld
 
 
-@pytest.mark.parametrize(
-    ("memory", "loaded"),
-    [
-        ("@~/.kiro/steering/team.md\n", True),
-        ("# Mine\n\n@~/.kiro/steering/other.md\n@~/.kiro/steering/team.md\n\nText.\n", True),
-        ("Write `@~/.kiro/steering/team.md`.\n", False),
-        ("```\n@~/.kiro/steering/team.md\n```\n", False),
-        ("```\ncode\n\n@~/.kiro/steering/team.md\n\n```\n", False),
-        ("    @~/.kiro/steering/team.md\n", False),
-        ("An example:\n\n    @~/.kiro/steering/team.md\n", False),
-        ("<!--\n\n@~/.kiro/steering/team.md\n\n-->\n", False),
-        ("[a]: /b\n@~/.kiro/steering/team.md\n", False),
-        ("---\nname: x\n\n@~/.kiro/steering/team.md\n\n---\n", False),
-        ("See @~/.kiro/steering/team.md for the rules.\n", False),
-    ],
-)
-def test_only_an_import_alone_on_its_line_counts(home, memory, loaded):
-    """Claude Code expands no import in code, a comment, a link title or front matter;
-    one inside other text may be any of those, so it does not count."""
-    steering = _write(home / ".kiro/steering/team.md", BODY)
-    _write(home / ".claude/CLAUDE.md", memory)
-    assert (steering.resolve() in plan.claude_user_memory_files(None)) is loaded
-
-
-def test_a_relative_import_counts_only_where_its_folder_is_certain(home):
-    """Beside a real file it is that folder; a linked file could mean either folder."""
-    team = _write(home / ".claude/team.md", BODY)
-    _write(home / ".claude/CLAUDE.md", "@team.md\n")
-    assert team.resolve() in plan.claude_user_memory_files(None)
-    (home / ".claude/CLAUDE.md").unlink()
-    _link(home / ".claude/CLAUDE.md", _write(home / "dotfiles/CLAUDE.md", "@team.md\n"))
-    beside = _write(home / "dotfiles/team.md", BODY)
-    assert not {team.resolve(), beside.resolve()} & plan.claude_user_memory_files(None)
-
-
-@pytest.mark.parametrize("name", ["../team.md", "shared/../team.md", "~/x/../team.md"])
-def test_an_import_with_a_parent_step_keeps_crews_copy(home, name):
-    """Claude Code takes ``..`` off the path as written, so past a link it may reach
-    another file than the disk does."""
-    for folder in (home, home / ".claude"):
-        _write(folder / "team.md", BODY)
-    for folder in (home / "x", home / ".claude/shared"):
-        folder.mkdir()
-    memory = _write(home / ".claude/CLAUDE.md", f"@{name}\n")
-    assert plan.claude_user_memory_files(None) == {memory.resolve()}
-
-
 def test_a_rule_past_a_bound_keeps_crews_copy(home, monkeypatch):
     steering = _linked_rule(home).resolve()
     assert steering in plan.claude_user_memory_files(None)
@@ -885,24 +918,44 @@ def test_a_rule_past_a_bound_keeps_crews_copy(home, monkeypatch):
     assert steering not in plan.claude_user_memory_files(None)
 
 
-def test_the_rules_walk_is_bounded_and_ends_on_a_link_loop(home, monkeypatch):
+@pytest.mark.parametrize("ring", [("x.md",), ("a.md", "b.md")])
+def test_a_link_that_leads_nowhere_leaves_the_other_rules_alone(home, ring):
+    kept = _linked_rule(home).resolve()
     rules = home / ".claude/rules"
-    for number in range(8):
-        _write(rules / f"{number}.md", f"rule {number}\n")
-    _link(rules / "loop", rules)
-    monkeypatch.setattr(plan, "_CLAUDE_IMPORT_TARGETS", 4)
-    # ``CLAUDE.md`` takes one of the four places.
-    assert len(plan.claude_user_memory_files(None)) == 3
-
-
-@pytest.mark.parametrize("ring", [("x.md",), ("a.md", "b.md"), ("x",), ("a", "b")])
-def test_links_that_go_in_a_circle_end_the_walk(home, ring):
-    rules = home / ".claude/rules"
-    kept = _write(rules / "own.md", "rule\n")
     for name, target in zip(ring, ring[1:] + ring[:1]):
         _link(rules / name, rules / target)
-    assert plan._local_canonical(rules / ring[0], ()) is None
-    assert plan.claude_user_memory_files(None) == {kept.resolve()}
+    _link(rules / "gone.md", home / "gone.md")
+    _link(home / ".kiro/steering/gone.md", home / "gone.md")
+    assert plan.claude_user_memory_files(None) == {kept}
+
+
+def test_a_rule_only_claude_code_has_is_not_counted(home, tmp_path):
+    """So taking it out before a resume sends no steering again."""
+    _write(home / ".claude/rules/own.md", "# Own\n")
+    _write(home / ".kiro/steering/team.md", BODY)
+    provider = _native_session(tmp_path / "project")
+    _deliver(provider, _turn(tmp_path, provider))
+    assert provider.user_memory_loaded == frozenset()
+    (home / ".claude/rules/own.md").unlink()
+    assert RULE not in _resumed(tmp_path, _native_session(tmp_path / "project"))
+
+
+@pytest.mark.parametrize("moment", ["read", "link"])
+def test_a_rule_that_changes_while_it_is_read_keeps_crews_copy(home, monkeypatch, moment):
+    steering = _linked_rule(home)
+    whole = plan._claude_loads_whole
+
+    def change(path):
+        answer = whole(path)
+        if moment == "read":
+            _write(steering, f"{BODY}\nOne line more.\n")
+        else:
+            (home / ".claude/rules/team.md").unlink()
+            _link(home / ".claude/rules/team.md", _write(home / "other.md", BODY))
+        return answer
+
+    monkeypatch.setattr(plan, "_claude_loads_whole", change)
+    assert plan.claude_user_memory_files(None) == frozenset()
 
 
 @pytest.mark.parametrize("fresh", [True, False])
@@ -918,43 +971,16 @@ def test_a_named_agents_project_memory_leaves_out_a_loaded_rule(home, tmp_path, 
     assert _turn(tmp_path, provider, fresh=fresh, agent="reviewer").count(RULE) == 1
 
 
-def test_a_link_to_a_folder_above_ends_the_walk(home):
-    kept = _write(home / ".claude/rules/a/own.md", "rule\n")
-    _link(home / ".claude/rules/a/up", home / ".claude/rules")
-    assert plan.claude_user_memory_files(None) == {kept.resolve()}
-
-
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
 def test_a_named_pipe_is_never_waited_on(home):
-    """As a rule, as an import and as the settings file: no writer ever opens them."""
-    kept = _write(home / ".claude/rules/own.md", f"@{home}/pipe\n")
-    os.mkfifo(home / ".claude/rules/rule.md")
-    os.mkfifo(home / "pipe")
-    assert plan.claude_user_memory_files(None) == {kept.resolve()}
+    """As a rule and as the settings file: no writer ever opens them."""
+    kept = _linked_rule(home).resolve()
+    os.mkfifo(home / ".kiro/steering/rule.md")
+    _link(home / ".claude/rules/rule.md", home / ".kiro/steering/rule.md")
+    assert plan.claude_user_memory_files(None) == {kept}
     os.mkfifo(home / ".claude/settings.json")
     assert plan.claude_user_memory_files(None) == frozenset()
-    assert not plan._late_reads
-
-
-def test_a_large_folder_is_not_read_whole(home, monkeypatch):
-    """Names that are no rule count too."""
-    rules = home / ".claude/rules"
-    for number in range(8):
-        _write(rules / f"{number}.txt", "not a rule\n")
-    looked, scandir = [], os.scandir
-
-    @contextlib.contextmanager
-    def counted(path):
-        with scandir(path) as entries:
-            yield (looked.append(entry.name) or entry for entry in entries)
-
-    def scan(path="."):
-        return counted(path) if str(path) == str(rules.resolve()) else scandir(path)
-
-    monkeypatch.setattr(plan.os, "scandir", scan)
-    monkeypatch.setattr(plan, "_CLAUDE_RULES_ENTRIES", 3)
-    assert plan.claude_user_memory_files(None) == frozenset()
-    assert len(looked) == 4
+    assert not plan._user_memory_late.is_set()
 
 
 def test_a_disk_that_does_not_answer_holds_one_read_and_keeps_crews_copy(
@@ -962,27 +988,41 @@ def test_a_disk_that_does_not_answer_holds_one_read_and_keeps_crews_copy(
 ):
     _linked_rule(home)
     provider = _provider(tmp_path / "project")
-    answers, whole_text = threading.Event(), plan._claude_whole_text
+    answers, whole, reads = threading.Event(), plan._claude_loads_whole, []
 
-    def wait(path, masks):
+    def wait(path):
+        reads.append(path)
         assert answers.wait(FALLBACK_TIMEOUT_SECS)
-        return whole_text(path, masks)
+        return whole(path)
 
     try:
         with monkeypatch.context() as patched:
-            patched.setattr(plan, "_claude_whole_text", wait)
+            patched.setattr(plan, "_claude_loads_whole", wait)
             # The read waits on an event set below, so it is late at any limit.
             patched.setattr(plan, "_USER_MEMORY_READ_S", 0.01)  # flake-ok: an event decides
             assert _turn(tmp_path, provider).count(RULE) == 1
-            [late] = plan._late_reads
+            assert plan._user_memory_late.is_set()
             assert _turn(tmp_path, provider).count(RULE) == 1
             assert not asyncio.run(user_memory_at_start(tmp_path / "project"))
-            assert plan._late_reads == [late]
+            assert len(reads) <= 1
     finally:
         answers.set()
-        for reader in list(plan._late_reads):
-            reader.join(FALLBACK_TIMEOUT_SECS)
+    # The lock is free once that read has ended.
+    assert plan._user_memory_reading.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+    plan._user_memory_reading.release()
     assert RULE not in _turn(tmp_path, provider)
+
+
+def test_two_chats_that_start_at_once_both_leave_the_rule_out(home, tmp_path):
+    """The second read waits for the first; it does not give up."""
+    _linked_rule(home)
+    project = tmp_path / "project"
+
+    async def both():
+        return await asyncio.gather(user_memory_at_start(project), user_memory_at_start(project))
+
+    first, second = asyncio.run(both())
+    assert first and first == second
 
 
 def test_no_thread_for_the_read_keeps_crews_copy(home, tmp_path, monkeypatch):
@@ -999,41 +1039,16 @@ def test_no_thread_for_the_read_keeps_crews_copy(home, tmp_path, monkeypatch):
     assert RULE not in _turn(tmp_path, provider)
 
 
-def test_the_scan_takes_no_more_names_or_imports_than_its_bound(home, monkeypatch):
-    """Both sources never end here, so a scan that collected one first would not return."""
-    team = _write(home / ".kiro/steering/team.md", BODY)
-    rule = _write(home / ".claude/rules/a.md", "# A\n")
-    monkeypatch.setattr(plan, "_CLAUDE_IMPORT_TARGETS", 4)
-    monkeypatch.setattr(plan, "_claude_user_rules", lambda *_: itertools.repeat((rule, 0)))
+def test_a_link_to_a_network_path_is_never_looked_up(home, monkeypatch):
+    """On Windows a look at one contacts the server it names."""
+    kept = _linked_rule(home).resolve()
+    _link(home / ".claude/rules/share.md", Path("//server/share/team.md"))
+    gate, asked = plan.validate_file_path, []
     monkeypatch.setattr(
-        plan, "_standalone_claude_imports", lambda _holder, _text: itertools.repeat(team)
+        plan, "validate_file_path", lambda raw, **kw: asked.append(raw) or gate(raw, **kw)
     )
-    assert plan.claude_user_memory_files(None) == {rule.resolve(), team.resolve()}
-
-
-@pytest.mark.parametrize("network", [False, True], ids=["refused", "network-path"])
-def test_a_folder_link_the_path_gate_refuses_is_never_opened(home, tmp_path, monkeypatch, network):
-    share = tmp_path / "share"
-    _write(share / "team.md", BODY)
-    _link(home / ".claude/rules/share", share)
-    own = _write(home / ".claude/rules/own.md", "# Own\n").resolve()
-    gate, scandir, opened = plan.validate_file_path, os.scandir, []
-
-    def screen(raw, **kw):
-        answer = gate(raw, **kw)
-        if answer is None or not Path(answer).is_relative_to(share.resolve()):
-            return answer
-        return "//server/share" if network else None
-
-    def scan(path="."):
-        opened.append(str(path))
-        return scandir(path)
-
-    monkeypatch.setattr(plan, "validate_file_path", screen)
-    monkeypatch.setattr(plan.os, "scandir", scan)
-    assert plan.claude_user_memory_files(None) == {own}
-    inside = [path for path in opened if Path(path).is_relative_to(tmp_path.resolve())]
-    assert [Path(path).name for path in inside if "managed" not in Path(path).name] == ["rules"]
+    assert plan.claude_user_memory_files(None) == {kept}
+    assert asked and not [raw for raw in asked if "server" in raw]
 
 
 def test_a_failed_read_keeps_crews_copy(home, tmp_path, monkeypatch):
@@ -1042,7 +1057,7 @@ def test_a_failed_read_keeps_crews_copy(home, tmp_path, monkeypatch):
     def fail(*_):
         raise RuntimeError("unexpected")
 
-    monkeypatch.setattr(plan, "_claude_whole_text", fail)
+    monkeypatch.setattr(plan, "_claude_loads_whole", fail)
     assert plan.claude_user_memory_files(None) == frozenset()
     assert _turn(tmp_path, _provider(tmp_path / "project")).count(RULE) == 1
 
@@ -1084,19 +1099,15 @@ def test_the_panel_offers_no_empty_switch_before_the_session_starts(home, tmp_pa
     }
 
 
-def test_the_panel_keeps_the_row_of_a_declared_guide_claude_code_loads(home, tmp_path):
-    """A guide outside both steering trees has no row but the one its load gives it."""
+def test_a_declared_guide_outside_the_steering_folder_is_still_sent(home, tmp_path):
+    """Only a file of ``~/.kiro/steering`` counts, so this one arrives twice."""
     guide = _write(home / "guides/style.md", BODY)
     spec = {"name": "kirocrew", "resources": [f"file://{guide}"]}
     _write(home / ".kiro/agents/kirocrew.json", json.dumps(spec))
     _link(home / ".claude/rules/style.md", guide)
     provider = _provider(tmp_path / "project")
-    assert _turn(tmp_path, provider).count(RULE) == 0
-    assert _rows(tmp_path, _ChatSlot("main"), provider)["style.md"] == (
-        plan.REACHES_HARNESS,
-        plan.REASON_HARNESS_NATIVE,
-        plan.SWITCH_UNAVAILABLE,
-    )
+    assert _turn(tmp_path, provider).count(RULE) == 1
+    assert _rows(tmp_path, _ChatSlot("main"), provider)["style.md"][0] == plan.REACHES_YES
 
 
 def test_the_panel_of_a_named_agent_says_claude_code_loads_the_file(home, tmp_path):
@@ -1134,17 +1145,16 @@ def _member_turn(env, provider, *, fresh: bool, resumed: bool = False) -> str:
 
 @pytest.mark.parametrize("fresh", [True, False], ids=["session-start", "warm"])
 def test_a_member_gets_the_guide_once_and_keeps_every_core_document(env, fresh):
-    """Two guides the user's Claude rules link to are left out, a steering file and a
-    declared one; the persona stays, and so does ``SOUL.md``, linked there too."""
+    """A steering file the user's Claude rules link to is left out; the persona stays, and
+    so does ``SOUL.md``, linked in both folders too."""
     home = Path.home()
     _linked_rule(home)
     _write(home / ".kiro/steering/other.md", "OTHER-RULE-0d2e")
-    for name in ("SOUL.md", "declared-guide.md"):
-        _link(home / ".claude/rules" / name.lower(), env.project / name)
+    for folder in (".kiro/steering", ".claude/rules"):
+        _link(home / folder / "soul.md", env.project / "SOUL.md")
     message = _member_turn(env, _provider(env.project), fresh=fresh)
     assert "[V2 ESSENTIAL CONTEXT" in message
     assert RULE not in message
-    assert "Declared guide: examples must be reproducible." not in message
     for kept in (
         "OTHER-RULE-0d2e",
         "Bound Soul: preserve the user's voice.",
@@ -1156,7 +1166,7 @@ def test_a_member_gets_the_guide_once_and_keeps_every_core_document(env, fresh):
 def test_a_member_keeps_a_guide_linked_while_its_session_runs(env):
     """The essentials are built every turn, and Claude Code loads the link only at a start."""
     home = Path.home()
-    _write(home / ".claude/rules/other.md", "# Other\n")
+    _link(home / ".claude/rules/other.md", _write(home / ".kiro/steering/other.md", "# Other\n"))
     provider = _provider(env.project)
     assert provider.user_memory_loaded
     _linked_rule(home)

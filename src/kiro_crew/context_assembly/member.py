@@ -894,7 +894,7 @@ def build_v2_essentials(
                 )
             sources[source] = body
         documents = list(sources.items())
-    # A guide Claude Code loads itself from the user's config directory would reach
+    # A guide Claude Code loads itself from ``~/.claude/rules`` would reach
     # the member twice. A validation pass keeps it, as it keeps inheritance.
     if profile_overrides is None and include_project:
         from kiro_crew.platform_compat_links import strip_extended_length_prefix
