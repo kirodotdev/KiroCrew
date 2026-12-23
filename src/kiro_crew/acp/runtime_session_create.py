@@ -1412,8 +1412,7 @@ async def _finish_create_session(
     (``SessionExtras.mcp_prereg_clients``) go to the engine before the session
     is claimed (``kas_client_secret.deliver_prereg_clients``). *phases* takes the
     ``session_new.mode`` and ``.mcp_ready`` steps (:func:`create_session`); an
-    adoption passes none. *kas_workflows_on* is the direct path's ``session/new``
-    stating workflows on; an adoption passes none, so a late start takes no pick.
+    adoption passes none, nor *kas_workflows_on* (``session/new`` set workflows on), so no pick.
     """
     # Register the session's queue, and its MCP report with it: no await in
     # between, so a frame that reaches the queue has reached the report.
@@ -1776,12 +1775,9 @@ async def _finish_create_session(
         # reach this session's report, and before the claim below, so a failure or a
         # cancellation in the wait still tears the session down.
         await kas_client_secret.deliver_prereg_clients(self, session_id, prereg_clients)
-    # A dashboard chat's new session started with workflows on takes the person's
-    # "Use workflows" pick here, while still unclaimed, so its first prompt waits
-    # for it (kas_workflows.launch_setting).
+    # A new dashboard chat takes the "Use workflows" pick here, unclaimed: its first prompt waits.
     if kas_workflows_on:
-        # Imported only here, so a runtime on another harness loads no workflow module.
-        from kiro_crew.kas_workflows import launch_setting
+        from kiro_crew.kas_workflows import launch_setting  # only here: other harnesses load none
 
         await launch_setting.apply_pick(handle, session_key)
 
