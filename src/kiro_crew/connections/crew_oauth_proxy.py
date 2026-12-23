@@ -606,6 +606,14 @@ def _refresh_refusal(code: str) -> Any:
     """A failed refresh, worded by what can fix it. *code* is coarse and value-free."""
     from kiro_crew.connections.crew_oauth import is_transient, safe_error_code
 
+    if code == "gateway_restarting":
+        # No request was sent: renewals are closed while the gateway stops.
+        return _refuse(
+            502,
+            "could not refresh the sign-in (Kiro Crew is stopping or restarting); "
+            "try again in a moment",
+            "refresh_unavailable",
+        )
     if is_transient(code):
         # The stored sign-in may be fine: the provider gave no verdict on it.
         return _refuse(

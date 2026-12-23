@@ -428,3 +428,33 @@ async def test_only_an_absent_or_refused_grant_asks_an_app_for_a_sign_in(monkeyp
     assert (err.value.status, err.value.code) == told
     assert (calls.SIGN_IN_HINT in err.value.message) is (code == "needs_auth")
     assert ("connect again" in err.value.message) is (code == "grant_unreadable")
+
+
+# --- the refused mark cannot be written --------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("doc", "broken", "ends_with"),
+    [
+        ({"error": "invalid_grant"}, "mark_dead_grant", "needs_auth"),
+        (RENEWED, "settle_dead_grant", "a2"),
+    ],
+)
+async def test_a_mark_that_fails_does_not_change_how_the_renewal_ends(
+    store, endpoint, monkeypatch, caplog, doc, broken, ends_with
+):
+    async def _fail(*_args: Any) -> None:
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(connect_card_raise, broken, _fail)
+    endpoint.doc = dict(doc)
+    endpoint.answer.set()
+    with caplog.at_level("WARNING", logger=crew_oauth.logger.name):
+        try:
+            ended = (await crew_oauth.access_grant(SLUG))[0]
+        except CrewOAuthError as refused:
+            ended = refused.code
+    assert ended == ends_with
+    assert not crew_oauth._refresh_locks[SLUG].locked()
+    assert [r for r in caplog.records if "refused" in r.getMessage() and SLUG in r.getMessage()]

@@ -202,6 +202,47 @@ def _install(tmp_path: Path, tools: list[str]) -> None:
     _write_installed(APP, meta)
 
 
+@pytest.mark.usefixtures("home", "held")
+def test_a_refused_connection_stores_no_agent_tool_approved_beside_it(tmp_path: Path) -> None:
+    """One Approve can name both families: it stores both or neither."""
+    from kiro_crew.apps.manager_records import _effective_approved_grants, grant_source
+
+    source = _source(tmp_path, [TOOL])
+    manifest = json.loads((source / APP_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    manifest["backend"] = {"entryPoint": "server.py", "port": "auto"}
+    manifest["agentTools"] = {
+        "route": "agent-tools",
+        "tools": [
+            {
+                "name": "jira_board_note",
+                "title": "Post a note",
+                "description": "Post one note.",
+                "inputSchema": {"type": "object", "properties": {}},
+                "maxResultChars": 50,
+            }
+        ],
+    }
+    (source / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+    (source / "server.py").write_text("", encoding="utf-8")
+    assert install_app(source).ok
+    consent = {
+        "agentTools": grant_source(manifest)["agentTools"],
+        "connectionCalls": [f"{SLUG}/{TOOL}"],
+    }
+    assert consent["agentTools"]
+
+    def _stored() -> dict[str, list[str]]:
+        approved = _effective_approved_grants(APP, _read_installed(APP))
+        assert approved is not None
+        return {family: approved[family] for family in consent}
+
+    refused = enable_app(APP, grants_consent=consent, connection_call_grants={SLUG: GRANT_B})
+    assert not refused.ok
+    assert _stored() == {"agentTools": [], "connectionCalls": []}
+    assert enable_app(APP, grants_consent=consent, connection_call_grants={SLUG: GRANT_A}).ok
+    assert _stored() == consent
+
+
 def test_connection_calls_is_an_explicit_only_staged_family() -> None:
     assert grants.GRANT_FAMILY in point_grant_families()
     assert grants.GRANT_FAMILY in explicit_only_grant_families()

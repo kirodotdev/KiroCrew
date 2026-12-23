@@ -706,7 +706,8 @@ what is running (`drain_renewals`), at most 9 seconds from the start of the shut
 restart waits at most as long, once, just before it replaces the process
 (`pre_exec_stops.drain_queued_writes`). Both close admission before they look at what is
 running: a renewal or a Disconnect that comes later is refused before it asks the provider
-(`gateway_restarting`: an app reads `connection_unreachable`, chat reads try again), and
+(`gateway_restarting`: an app reads `connection_unreachable`, chat reads that Kiro Crew
+is stopping or restarting), and
 `pre_exec_stops.restart_called_off` opens admission again when the restart does not happen,
 unless an exit closed it too. `needs_auth` means the grant is absent or refused, or the client
 registration it was issued to is gone, nothing else: `grant_unreadable` is a vault or an entry

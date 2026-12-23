@@ -365,6 +365,15 @@ def test_the_refresh_refusal_text_never_carries_vendor_control_text():
     assert "\n" not in message and "\x1b" not in message
 
 
+def test_a_refresh_refused_by_a_stopping_gateway_names_the_restart_not_the_provider():
+    resp = crew_oauth_proxy._refresh_refusal("gateway_restarting")
+    message = json.loads(resp.text)["error"]
+    assert resp.status == 502
+    assert resp.headers[crew_oauth_proxy.REFUSAL_HEADER] == "refresh_unavailable"
+    assert "Kiro Crew is stopping or restarting" in message
+    assert "provider" not in message
+
+
 # --- sign-in listener -------------------------------------------------------
 
 

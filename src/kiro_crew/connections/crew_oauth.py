@@ -1370,17 +1370,31 @@ async def _renew(slug: str, store: TokenStore, seen: str, force: bool) -> tuple[
             # Marked here too: the caller that would mark it may have left.
             from kiro_crew.dashboard.connect_card_raise import mark_dead_grant
 
-            await mark_dead_grant(slug, current[1])
+            try:
+                await mark_dead_grant(slug, current[1])
+            except Exception as failed:  # noqa: BLE001 -- the caller is owed the refusal
+                logger.warning(
+                    "marking the %s sign-in refused failed (%s)", slug, type(failed).__name__
+                )
         raise exc from None
     await _settle_dead_grant(slug)
     return renewed
 
 
 async def _settle_dead_grant(slug: str) -> None:
-    """Clear a refused mark that names a replaced or removed grant (``connect_card_raise``)."""
+    """Clear a refused mark that names a replaced or removed grant (``connect_card_raise``).
+
+    Never raises: the grant is already stored or gone, and a mark left behind names
+    a revision no grant has.
+    """
     from kiro_crew.dashboard.connect_card_raise import settle_dead_grant
 
-    await settle_dead_grant(slug)
+    try:
+        await settle_dead_grant(slug)
+    except Exception as failed:  # noqa: BLE001
+        logger.warning(
+            "clearing the %s sign-in's refused mark failed (%s)", slug, type(failed).__name__
+        )
 
 
 async def _identified(slug: str, store: TokenStore) -> tuple[Tokens, str]:
