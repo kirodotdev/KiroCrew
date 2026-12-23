@@ -21,6 +21,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ApiError } from '../api/apiError'
+import { sseSlotsPartial, sseSlotsRestoring, sseStatus } from '../store/dashboardSlice'
 
 vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => true }))
 
@@ -296,15 +297,39 @@ describe('DefaultApprovalModeSetting', () => {
     expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
   })
 
-  it('says so while chats are still loading, and the switch goes back off', async () => {
+  const WAITS = 'Available when your chats have loaded.'
+  const note = () => screen.getByTestId('default-approval-mode-changed').querySelector('[role="status"].text-muted')
+
+  it('waits while chats are still loading, without an error, and comes back by itself', async () => {
+    server.mode = 'trust'
+    const { store } = renderSetting()
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    expect(applySwitch()).not.toHaveAttribute('aria-disabled', 'true')
+    expect(note()).toHaveTextContent(/^$/)
+    act(() => { store.dispatch(sseSlotsPartial(true)); store.dispatch(sseSlotsRestoring([1, 4])) })
+    expect(applySwitch()).toHaveAttribute('aria-disabled', 'true')
+    expect(note()).toHaveTextContent(WAITS)
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(applySwitch())
+    expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
+    act(() => { store.dispatch(sseSlotsRestoring(null)) })
+    expect(applySwitch()).not.toHaveAttribute('aria-disabled', 'true')
+    expect(note()).toHaveTextContent(/^$/)
+  })
+
+  it('waits the same way when the press beat the list label, until the next frame', async () => {
     mocks.chatAllChatsMode.mockRejectedValueOnce(new ApiError(409, 'loading', '{"code":"chats_loading"}'))
     server.mode = 'trust'
-    renderSetting()
+    const { store } = renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
     await act(async () => { fireEvent.click(applySwitch()) })
-    expect(await screen.findByText('Chats are still loading. Try again when the list is full.')).toBeInTheDocument()
+    await waitFor(() => expect(note()).toHaveTextContent(WAITS))
+    expect(screen.queryByRole('alert')).toBeNull()
     expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
-    expect((await select()).value).toBe('trust')
+    expect(applySwitch()).toHaveAttribute('aria-disabled', 'true')
+    act(() => { store.dispatch(sseStatus({ disabled_approval_modes: [], yolo_scope: 'off' } as never)) })
+    expect(applySwitch()).not.toHaveAttribute('aria-disabled', 'true')
+    expect(note()).toHaveTextContent(/^$/)
   })
 
   it('says so when another window changed the default since this page read it', async () => {

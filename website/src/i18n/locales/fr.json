@@ -22368,7 +22368,7 @@
         "applied_not_saved_many": "Appliqué à {{count}} conversations ouvertes, mais {{productName}} n’a pas pu enregistrer le mode par défaut.",
         "applied_not_saved_other": "Appliqué à {{count}} conversations ouvertes, mais {{productName}} n’a pas pu enregistrer le mode par défaut.",
         "apply_changed": "Une autre fenêtre a changé le mode par défaut. Cette page l’affiche maintenant.",
-        "apply_loading": "Les conversations sont encore en cours de chargement. Réessaie quand la liste sera complète.",
+        "apply_loading": "Disponible une fois tes conversations chargées.",
         "policy_fallback": "La politique de ton organisation bloque {{mode}}, donc les nouvelles conversations démarrent en Normal.",
         "gateway_yolo": "YOLO est activé pour toute la passerelle, donc les conversations ouvertes y restent."
       }

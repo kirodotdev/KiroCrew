@@ -21334,7 +21334,7 @@
         "apply_failed": "열린 채팅을 바꾸지 못했습니다. 다시 시도해 주세요.",
         "applied_not_saved_other": "열린 채팅 {{count}}개에 적용했지만 {{productName}}이(가) 기본값을 저장하지 못했습니다.",
         "apply_changed": "다른 창에서 기본값을 바꿨습니다. 이 페이지에 현재 값이 표시됩니다.",
-        "apply_loading": "채팅을 아직 불러오는 중입니다. 목록이 모두 표시되면 다시 시도하세요.",
+        "apply_loading": "채팅을 모두 불러오면 사용할 수 있습니다.",
         "policy_fallback": "조직 정책이 {{mode}}을(를) 막고 있어 새 채팅은 표준으로 시작합니다.",
         "gateway_yolo": "게이트웨이 전체에 YOLO가 켜져 있어 열린 채팅은 YOLO로 유지됩니다."
       }
