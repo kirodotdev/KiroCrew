@@ -832,10 +832,75 @@ def test_the_gateway_reads_the_closed_marker_the_close_commits(tmp_path):
     from kiro_crew.session_closed_marker import persisted_session_closed
 
     log = ConversationLog(base_dir=tmp_path)
-    assert persisted_session_closed(None, SLOT) is None
-    assert persisted_session_closed(log, SLOT) is None  # no transcript yet
+    assert persisted_session_closed(None, SLOT, {}) is None
+    assert persisted_session_closed(log, SLOT, {}) is None  # no transcript yet
     log.append("dashboard:" + SLOT, "user", "hi")
     log.update_metadata("dashboard:" + SLOT, {"closed": True})
-    assert persisted_session_closed(log, SLOT) is True
+    assert persisted_session_closed(log, SLOT, {}) is True
     log.update_metadata("dashboard:" + SLOT, {"closed": False})
-    assert persisted_session_closed(log, SLOT) is False
+    assert persisted_session_closed(log, SLOT, {}) is False
+
+
+# Every kind of slot that can hold a watch, by (slot name, the transcript its close
+# writes, the open-tab snapshot's entry for it while open). The marker is read the
+# way the restore reads the tab, so each one's own transcript answers.
+_SLOT_KINDS = {
+    "dashboard": ("chat-7-123", "dashboard:chat-7-123", None),
+    "cron": ("cron-0123abcd", "cron:0123abcd", None),
+    "cron_run": ("cron-0123abcd-r1", "cron:0123abcd:r1", None),
+    "channel_origin": ("slack_1785370133.085469", "slack_1785370133.085469", None),
+    "slack_linked": ("chat-9-456", "slack:1785370133.000001", "slack:1785370133.000001"),
+    "bot_chat": ("member-bob", "dashboard:member-bob", None),
+    "worker": ("member-ab12-0f0f0f0f", "dashboard:member-ab12-0f0f0f0f", None),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(_SLOT_KINDS))
+@pytest.mark.parametrize("state", ["open", "closed", "unreadable"])
+async def test_every_slot_kind_reads_the_closed_marker_its_close_writes(
+    svc, monkeypatch, tmp_path, kind, state
+):
+    from kiro_crew.history import ConversationLog
+    from kiro_crew.session_closed_marker import persisted_session_closed
+
+    slot, transcript, recorded = _SLOT_KINDS[kind]
+    _mode(monkeypatch, "on")
+    await svc.start()
+    await svc.add_monitor(
+        slot_key=slot,
+        kind="github_pull_request",
+        target=PR_A,
+        objective="review_ready",
+        cadence_secs=60,
+        budgets=MonitorBudgets(),
+        replace_existing=False,
+        replace_stopped=True,
+    )
+    sibling = await svc.add(
+        slot_key=slot, message="check", idle_secs=1800, max_cycles=48, replace_existing=False
+    )
+    svc.stop()
+    log = ConversationLog(base_dir=tmp_path / "history")
+    log.append(transcript, "user", "hi")
+    log.update_metadata(transcript, {"closed": state == "closed"})
+    # A close drops the tab from the open-tab snapshot; an open tab is in it.
+    transcripts = {slot: recorded} if recorded and state != "closed" else {}
+    if state == "unreadable":
+        monkeypatch.setattr(log, "get_metadata_status", lambda key: ({}, False))
+    reopened = await _restart_on(
+        monkeypatch, tmp_path, lambda key: persisted_session_closed(log, key, transcripts)
+    )
+    try:
+        row = reopened.get_by_id(sibling.id)
+        held = [r["id"] for r in reopened._store.held_watches]
+        if state == "open":
+            assert row is not None and row.active is True
+        elif state == "closed" and recorded is None:
+            assert row is None and held == []
+        else:
+            # Unreadable, or a linked tab whose transcript the snapshot no longer
+            # names: never armed, never deleted.
+            assert row is None and held == [sibling.id]
+    finally:
+        reopened.stop()
