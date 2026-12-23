@@ -835,7 +835,7 @@ The downstream `_is_restricted_session` check can still reject the call with HTT
 | `cron_service/service/stall_breaker.py` | the loop-stall breaker |
 | `cron_service/service/store_sync.py` | the service's copy of the store: `_file_lock`, the fingerprint, `_load` / `_sync` / `_save`, the job snapshots callers read |
 
-`CronService` (in `cron.py`) keeps the service's live state (the job list, the store fingerprint and unreadable latch, the timer, the active session keys) in `__init__`, the `_claims` view, the loop-safety guard `_guard_off_event_loop` (it rebinds the module global `_loop_safety_warned`), the static bindings `_build_job`, `_compute_jitter` and `_is_due`, and seven store-lock cores whose log lines carry code-scanning alerts keyed by `cron.py`'s path, which a move would raise again as new: `_update_job_locked`, `_enable_job_locked`, `_delete_history_of`, `_audit_requested_removal`, `audit_one_shot_removal`, `_remove_job_locked` and its sibling `_remove_job_if_locked`. Every other member is a module-level function in `cron_service/service/` whose first parameter is `self` (`cls` for `create`; the three static members `_handles_of`, `_apply_held_run_record` and `_snapshot` take neither), and the class binds it by name (`cancel = _run_teardown.cancel`), so a member is one object on the class, an instance and its owner, a patch of it on the class or an instance reaches every caller, and the state stays on the instance. New service behaviour goes in the `service/` owner of its responsibility, never back into the class body. A bound member's `__qualname__` is its bare name and its `__module__` is its owner, which only diagnostics show (such as `stall_enrichment`'s callback line); nothing keys on either. `cron.py` keeps every module-level statement: the one session-key parser `cron_job_id_from_session_key` (`test_remove_slot_for_history_key.py`), kept beside `cron_owner_matches`, the release paths' matcher built on it, the doctor's two store readers `unhealthy_jobs_from_disk` and `job_pause_state_from_disk` (`test_cli_doctor_refactor_facade.py` pins the module that defines them), with the doctor's third store reader, the quarantine lister `cron_store_quarantine_copies`, kept beside them, the reaper constants, `stop_cron_before_restart` and its `_RESTART_STOP_SECS`, `_sleep_out_jitter`, the loop-safety state and the cancelled-park wording. Every function, class and constant `cron.py` defined before the owners moved out still resolves there as the owner's own object, and so does every public name it imported from the rest of the package. The names tests patch on `kiro_crew.cron` that a `cron_service/*.py` owner reads -- `datetime`, `get_local_tz`, `published_config_timezone`, `cron_expr_matches`, `config_dir`, `_record_is_enabled`, `sel`, `_JOB_TIMEOUT_SECS` -- it reads through `kiro_crew.cron` on every call, and a `service/` owner reads that way every name the test trees patch there and every name `cron.py` defines (`from kiro_crew import cron as seams`, then `seams.<name>`), so a patch there still reaches it; every other name an owner reads is its own global, which a patch on `kiro_crew.cron` does not reach, and `cron.py` stays a plain module (no `__getattr__`, no `__class__` swap). Every owner logs on the `kiro_crew.cron` logger, and the loop-stall classifier (`stall_attribution`) counts a frame in `cron_service/` as the cron surface, as it counts one in `cron.py`: that is why the members live under `cron_service/` and not in top-level `cron_*.py` modules, and they sit in their own subpackage because the contract pins the seams the flat `cron_service/*.py` owners read. `test/test_cron_refactor_contract.py` pins the surface, the seams, the `crons.json` bytes and the schedule math; `test/test_cron_service_bindings.py` pins each member's kind, signature and owner, the bindings, and the `service/` owners' patch reach.
+`CronService` (in `cron.py`) keeps the service's live state (the job list, the store fingerprint and unreadable latch, the timer, the active session keys) in `__init__`, the `_claims` view, the loop-safety guard `_guard_off_event_loop` (it rebinds the module global `_loop_safety_warned`), the static bindings `_build_job`, `_compute_jitter` and `_is_due`, and seven store-lock cores whose log lines carry code-scanning alerts keyed by `cron.py`'s path, which a move would raise again as new: `_update_job_locked`, `_enable_job_locked`, `_delete_history_of`, `_audit_requested_removal`, `audit_one_shot_removal`, `_remove_job_locked` and its sibling `_remove_job_if_locked`. Every other member is a module-level function in `cron_service/service/` whose first parameter is `self` (`cls` for `create`; the three static members `_handles_of`, `_apply_held_run_record` and `_snapshot` take neither), and the class binds it by name (`cancel = _run_teardown.cancel`), so a member is one object on the class, an instance and its owner, a patch of it on the class or an instance reaches every caller, and the state stays on the instance. New service behaviour goes in the `service/` owner of its responsibility, never back into the class body. A bound member's `__qualname__` is its bare name and its `__module__` is its owner, which only diagnostics show (such as `stall_enrichment`'s callback line); nothing keys on either. `cron.py` keeps every module-level statement: the one session-key parser `cron_job_id_from_session_key` (`test_remove_slot_for_history_key.py`), kept beside `cron_owner_matches`, the release paths' matcher built on it, the doctor's two store readers `unhealthy_jobs_from_disk` and `job_pause_state_from_disk` (`test_cli_doctor_refactor_facade.py` pins the module that defines them), with the doctor's third store reader, the quarantine lister `cron_store_quarantine_copies`, kept beside them, the reaper constants, `stop_cron_before_restart` and its `_RESTART_STOP_SECS`, the fields a pause or resume saves with its edits (`_PAUSE_RESUME_EDIT_FIELDS`) and its refusal of a job that is missing or another caller's (`CronOwnershipError`, a `PermissionError`), `_sleep_out_jitter`, the loop-safety state and the cancelled-park wording. Every function, class and constant `cron.py` defined before the owners moved out still resolves there as the owner's own object, and so does every public name it imported from the rest of the package. The names tests patch on `kiro_crew.cron` that a `cron_service/*.py` owner reads -- `datetime`, `get_local_tz`, `published_config_timezone`, `cron_expr_matches`, `config_dir`, `_record_is_enabled`, `sel`, `_JOB_TIMEOUT_SECS` -- it reads through `kiro_crew.cron` on every call, and a `service/` owner reads that way every name the test trees patch there and every name `cron.py` defines (`from kiro_crew import cron as seams`, then `seams.<name>`), so a patch there still reaches it; every other name an owner reads is its own global, which a patch on `kiro_crew.cron` does not reach, and `cron.py` stays a plain module (no `__getattr__`, no `__class__` swap). Every owner logs on the `kiro_crew.cron` logger, and the loop-stall classifier (`stall_attribution`) counts a frame in `cron_service/` as the cron surface, as it counts one in `cron.py`: that is why the members live under `cron_service/` and not in top-level `cron_*.py` modules, and they sit in their own subpackage because the contract pins the seams the flat `cron_service/*.py` owners read. `test/test_cron_refactor_contract.py` pins the surface, the seams, the `crons.json` bytes and the schedule math; `test/test_cron_service_bindings.py` pins each member's kind, signature and owner, the bindings, and the `service/` owners' patch reach.
 
 **A run's active session key.** A cron agent run registers its key (`register_active_session_key`) before it claims the session, so a reap can end a hung spawn. Its `finally` (`_cron_run_single`, and each step's in `_cron_run_sequence`) retires the key after the reset once the claim succeeded. When the claim failed, or a retry arm released it, the `finally` retires the key only when no session holds it (`sessions.has_session`), so a session retained under the key (pending sub-agent work, an agent-mismatch deferral) keeps its registration. The single-agent ACP-death and transient retries re-enter the cron callback on the run's own key: the arm sets `job._cron_retry_session_key` for the retry, and `_cron_capture` takes it in place of the fresh key a stateless job would otherwise mint, so the retry's `finally` resets the run's own session and retires its key. A transient backoff, the single-agent arm's or a sequence step's, releases a claimed session without a reset, so it also records it on `job._cron_released_session` (key, `is_new`, `resumed`; `_cron_note_released_session` in `cron_dispatch.py`). The re-run's claim of that key takes the record (`_cron_reclaimed_first_turn`), and when the released claim was a new session the re-run builds its prompt as the session's first (`is_new`), with the session-start context, though the claim reads the session as started. A run that ends with the record unclaimed (the deadline landed in the backoff, the re-run's claim failed, or the re-run stopped before it claimed) resets that session and retires its key as a finished run does (`_cron_end_run_session`, which both arms call): `_cron_run_single`'s `finally` for its own key, and `_cron_run_sequence`'s run-wide `finally` for a step's. A sequence step whose claim fails before a backoff keeps its key registered through the backoff, as the single-agent transient retry does, so a Stop there ends the step's own key rather than the job's `cron:<job id>`; a deadline that lands in the backoff retires it once no session holds it.
 
@@ -1428,8 +1428,8 @@ state the alert exists to prevent.
 - **A spent usage limit that names its reset holds an agent job, uncharged.**
   `_cron_single_failure` hands such a
   run to `usage_limit_cron_hold.hold_for_usage_limit` before any alert or
-  charge: no `record_failure`, `limit_hold_until` set to the reset (persisted,
-  cleared by a success) and honoured through `failure_backoff_until`, one tab row,
+  charge: no `record_failure`, `limit_hold_until` set to the reset, or `usage_hold_until`
+  when it was read off the account's usage (persisted, cleared by a success) and honoured through `failure_backoff_until`, one tab row,
   and one bell per window rather than per job (`error-handling.md`, "Usage limit
   mid-turn"). The run's history row is `held` rather than `failure`, and the board
   row's `usage_limit_held_until` makes the Schedule list show the wait, not Failed.
@@ -1842,7 +1842,10 @@ the first of `approval_mode`, `persistent_session`, `on_tab_close`, `hide_in_cha
 `GET /api/crons` row carries `crew_api_schedule: true`, and the Schedule page's job form
 (`JobForm.tsx`) then shows none of those settings and its save sends none of them. The
 Crew API refuses a cron expression that matches no calendar date (`0 0 31 2 *`) with `400
-invalid_request`, `param` `schedule.cron`. Two fields belong
+invalid_request`, `param` `schedule.cron`. A `PATCH /v1/crew/schedules/{schedule_id}` that
+sends `status` saves its other fields in the same store write as the pause or resume
+(`enable_job_async(..., edits=...)`), so a refused or failed save leaves the schedule as it
+was. Two fields belong
 to these jobs alone. `crew_api_conversation` is the `conv_` id each run continues (`""`: a new
 conversation each run); only the create sets it. `crew_api_response` is the `resp_` id of the
 last run that was kept; only the run path writes it, and `apply_run_record` copies it with
@@ -2891,6 +2894,76 @@ detail panel.
   `DELETE /api/crons/<id>`; the menu hands focus to the dialog and back to its
   trigger (`useMenuOpensDialog`).
 
+### Automations tab (Feature Preview `automations`)
+
+With the `automations` Feature Preview on (Settings > Developer, "Automations
+tab", default off), Customize shows an **Automations** tab in its Automation
+group, after Workflows (`website/src/pages/overview/AutomationsTab.tsx`,
+`/capabilities?tab=automations`). It has no rail row of its own: like the other
+Customize tabs it is a `pinnable` surface (`CAPABILITY_SUB_ITEM_NAV`, carrying
+`previewFlag`), so it reaches the command palette and can be pinned only while the
+preview is on. Off, Customize is unchanged: `CapabilitiesPage.automationsPreview.test.tsx`
+pins the off rail to main's tabs and the on markup to the off markup plus the one
+tab button, and neither calls the route below. The Schedule page is the same
+either way (`SchedulePage.automationsPreview.test.tsx`).
+
+The tab reads `GET /api/automations` (`dashboard/handlers/automations.py`,
+owner-only through `require_owner_dashboard_request`, so an app token is refused
+even with a grant for the path; 404 `preview_off` while the preview is off), which answers
+`automations_inventory.collect`: one read of each trigger store, off the event
+loop, with no lock and no write, so no store's bytes or mtime change. Each store
+reports `ok`, `missing` or `unreadable` (with the error; a store whose location
+cannot be resolved, such as a cron directory the gateway may not search, is
+`unreadable` alone), and `total`, shown at
+the top of the tab, is the sum of the stores' rows. Rows are grouped by trigger:
+
+| Group | Section | Store (`source`) | Open |
+|---|---|---|---|
+| Time | Schedules | `crons.json` (`cron`), every job but a check-in; its state follows `CronJob.health()` (auto-paused, a disabled one-shot whose run failed reads failing, a person's pause reads paused) and a run held for its usage limit reads `held (usage limit)` (`held_for_usage_limit`), not failing; a job's owner is who made it (`created_by`, else the Bot that called `cron_add`, `owner_member_id`, else the session holding it, `session_key`), never the member chosen to run it; the stale-wake job is listed here, `managed`; a schedule shows no target, since where a job delivers is decided at fire time from several fields (`cron_delivery`: a target chat unless hidden, a channel and thread, a pin, a Crew API conversation) and the tab does not re-derive it; its Open link shows the job; with the cron scheduler not running in this gateway (`--no-crons`; the cron service's own `status()["running"]`) every cron row reads `not running (The cron scheduler is not running)` with no next fire | the job on the Schedule page (`/schedule?job=<id>`); the stale-wake job none |
+| Time | Check-ins | `crons.json` (`cron`), kind `check-in`, `managed`: a goal check-in, which `GET /api/crons` leaves out; its target is its Bot, whose thread it wakes | the Bot (`/members?member=<name>`, the check-in's slug resolved to its roster name; none when no Bot holds the slug) |
+| Time | HEARTBEAT.md tasks | `HEARTBEAT.md` (`heartbeat`), `managed`, decoded as the heartbeat reads it (`utf-8-sig`, stripped), each task's id a hash of its text and delivery target (an occurrence number only for identical pairs), so a cycle that removes a task above it does not move the page's open details onto another; until the gateway starts its heartbeat service (after memory preparation; handed to the dashboard as `state.heartbeat_svc`, read through `HeartbeatService.running`) each task reads `not running (The heartbeat is not running)` | none |
+| Watches | Loops, Monitors, Patrols | `autonudge.json` (`autonudge`), split by `kind`; a next fire only for a loop whose state is `on` (a stopped loop, or one held for an approval or a person, keeps its deadline but starts no turn); an unanswered approval holds a prompt loop but not a structured monitor, whose tick keeps firing (as `/api/autonudge` reads `paused_for_approval`); with no AutoNudge service in this gateway, or one whose store load was refused (`AutoNudgeService.load_refused`, an unreadable sidecar: it arms and fires nothing until a restart), each saved row reads `not running (AutoNudge is not running)`; with the service running, a loop's state and deadline come from the loop it holds (`AutoNudgeService.list_all`, read on the event loop), and a saved row it did not load (a row its load could not parse is kept in the file but armed with no timer) reads `not running (AutoNudge did not load this loop)` | the chat (`/chat?slot=<slot>`); none for a loop bound to a messaging session (`is_channel_key`) |
+| Events | Webhook sources | the webhook token store (`webhook_source`), with no last fire (its `last_used_at` records authentication, not a run), plus the config-held `hooks.webhook_token`, listed with or without a store but not while the store is unreadable (intake refuses every source then); decoded and validated by the store's own `webhooks.token_rows` and `webhooks.stored_switch` from one read, so a BOM-marked store reads and a row without a hash makes the store unreadable, as at intake; a source the `webhooks` governance scope refuses reads `off (<reason>)`, as intake reads it | `/webhooks` |
+| Events | Webhook callbacks | `hooks.json` (`register_hook`); no last fire, since registering is not running | `/webhooks` |
+| Events | Resource subscriptions | the resource subscription store (`resource_subscription`): each held and each paused URI in the state the subscription list shows (`resource_subscriptions.rows_for`: a pause or the daily wake limit, with its reason), keyed by the subscription id; with no subscription service holding them in this gateway (not started, or its startup store read failed) each reads `not running (Resource subscriptions is not running)` (the running service, not the configured switch, since a switch change takes effect at restart) | a dashboard chat (`/chat?sid=<slot>`, the stored `dashboard:` prefix removed); none for another channel |
+
+The groups are underline sub-tabs, laid out as the Memory page lays out its
+categories: Time, Watches and Events, each with its row count, Time open by
+default and the last one opened kept in this browser (`kc-automations-tab`,
+synced like `kc-cron-folders-collapsed`). In a tab each section is a list, not a
+table, so nothing scrolls sideways at a narrow width: a row shows its name, a
+state chip (the state's one word, translated: Active, Paused, Held, Off, Not
+running, Failing for `on, last error` ...; the full state and its reason stay
+in the row's details, where they wrap) and one meta line (kind, translated; owner; next and last run as relative time),
+and opens in place (`aria-expanded`) to its fields and an Open link named for
+the page it goes to (`openLabel`: Open in Schedule, Open Bot, Open chat, Open in
+Webhooks; Open for any other page). A row
+carries its kind, owner, target, next and last fire, state and Open path, and a
+**Managed** badge when `managed`; never a cron message, script or summary (a
+HEARTBEAT.md task's line is its name, shown to the owner who wrote it). Names,
+owners and targets are credential-redacted and capped at 160 characters, and so
+is a state that carries stored text (a loop's stop reason, a job's last status,
+a refusal); a row's id is the stored id when that is short and redaction leaves
+it whole, else a digest of the full stored id (`_row_id`), so two stored ids
+never share one row's open details; a
+stored time that is not a positive finite number (`1e999` decodes to infinity)
+is dropped, so one bad value cannot make the response invalid JSON. MCP
+events subscriptions have no store (the channel host computes them at boot) and
+are not listed. An unreadable store's section names the file to fix (`store_fix`, the store
+path's file name), or asks to let Kiro Crew read it when the read was refused
+(`access_denied`; a refused lookup names the path it could not reach), and shows
+the store's own error on the line under it, the notice's message, so it is
+visible and the agent hand-off carries it; an Open link whose decoded
+text redaction would change is dropped for every row (`_egress_row`, the one
+place rows leave through, which also redacts every text field and the id), since it is
+built from the stored identifier the row shows redacted; a failed
+read of the route shows one `ErrorNotice`; both offer **Ask the agent**. An
+unreadable store also marks its sub-tab and the page total incomplete, so a
+failed read never reads as an empty tab before the tab is opened. The tab
+reads the route again on every visit (`refetchOnMount: 'always'`) and every 30 s
+while open, so a change made on a control page, or by the scheduler itself (a
+one-shot job removing itself), shows without a reload.
+
 ### Schedule Page Templates (Featured Row + Gallery)
 
 Schedule templates live in `SCHEDULE_PRESETS` (`website/src/utils/schedulePresets.tsx`). Each `SchedulePreset` carries an id, icon (lucide), title, description, human-readable cadence, a `category` (`hygiene | quality | security | ops | comms | knowledge` — section order and labels exported as `PRESET_CATEGORIES`), an optional `featured` flag, and a `CronPrefill` payload (name, message, and schedule mode + values). Preset prompts follow two authoring rules: a **silence-on-no-signal** clause ("if none, end silently") so polling-style jobs don't spam notifications — paired with `CronPrefill.silent = true`, without which the saved job still auto-delivers an empty-reply placeholder every quiet run (`cron_verdict._GateTally.empty_reply_placeholder`: `_Silent run completed -- delivery attempted via send_message (N tool calls ran)._` when an approved `send_message` ran, `_Completed with no reply text -- N tool calls ran._` when other tools ran, and `_No response._` only when no tool call was approved), so those prompts deliver positive findings via `send_message`, and **stateless trigger anchors** (a fixed time window like "failed within the last 30 minutes", a state predicate like "has no reply from this agent yet", or search-before-acting dedup) rather than "since the last run", because cross-run session memory is best-effort and prompt text is copied into the user's saved job at save time. Guardrail sentences in prompts (never push to the default branch, never merge, never echo secret values) are advisory instructions to the agent, not an enforced security boundary.
@@ -3395,7 +3468,10 @@ specified compatibility change.
   - `session_relaunch` — reload (`reload_slot_session`), workspace and project;
   - `slot_approval` — the approval-mode change (`api_chat_mode` and its core
     `apply_approval_mode`, which re-decides held Kiro Workflows step approvals
-    after a successful change), the approve route, and the caller gates both run;
+    after a successful change), and the caller gates and card readers it shares
+    with the approve route;
+  - `slot_approve`: the approve route (`api_chat_slot_approve`) and the target,
+    override and timed-grant checks only it runs;
   - `followup_card` — the follow-up card route;
   - `project_lists` — the recent and favourite project lists;
   - `pending_context` — the pending-context route, with the validators and the
@@ -3459,8 +3535,8 @@ specified compatibility change.
   Every other guarded construct lives in the owner its guard reads -- the turn
   dispatch and the app-actor kwargs in `chat_send`, the queue-clear and the stop
   path's permission-resolution site in `turn_stop`, the fence opt-out in
-  `handover_drain`, the approval-mode writers in `slot_approval` -- and the
-  contract test maps each one to the file that holds it.
+  `handover_drain`, the approval-mode writers in `slot_approval` and
+  `slot_approve` -- and the contract test maps each one to the file that holds it.
 
   **Where new code goes**: new work for a family an owner holds goes in that owner;
   new work for a family that stays goes in `chat_handlers.py`, beside it. Every name

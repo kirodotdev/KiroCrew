@@ -15,9 +15,12 @@ import errno
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import shutil
+import stat
+import threading
 from pathlib import Path
 
 from aiohttp import web
@@ -32,6 +35,7 @@ from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
 from kiro_crew.security import redact, redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel as _sel
 from kiro_crew.skill_providers.base import (
+    INSTALL_RECORD,
     ProviderRegistry,
     SkillProvider,
     SkillProviderError,
@@ -301,9 +305,16 @@ async def api_skills_discover(request: web.Request) -> web.Response:
         # (e.g. "my-team/docker" matching a remote "docker" skill).
         # Same derivation the install path uses, or the badge would point at a
         # different key than installing would create.
-        slug = _install_slug(registry.get(provider_id), r.id, r.id or r.name)
+        provider = registry.get(provider_id)
+        slug = _install_slug(provider, r.id, r.id or r.name)
         expected_key = f"{provider_id}/{slug}" if slug and provider_id else ""
-        installed = bool(r.installed or (expected_key and expected_key in local_keys))
+        legacy = _legacy_slug(provider, r.id)
+        own = bool(r.installed or (expected_key and expected_key in local_keys))
+        # Installed only under its earlier key: Reinstall writes a new copy beside it.
+        earlier_key = f"{provider_id}/{legacy}" if legacy and not own else ""
+        if earlier_key not in local_keys:
+            earlier_key = ""
+        installed = own or bool(earlier_key)
         # All provider-sourced fields are attacker-controllable -- redact
         # before surfacing. Benign ids (owner/repo/slug) pass unchanged;
         # an id that trips the credential/exfiltration scanners would only
@@ -328,6 +339,7 @@ async def api_skills_discover(request: web.Request) -> web.Response:
                     if isinstance(t, str)
                 ],
                 "installs": r.installs,
+                **({"earlier_key": _redact_external(earlier_key)} if earlier_key else {}),
             }
         )
 
@@ -380,6 +392,16 @@ class _InstallRefused(Exception):
     """A governance refusal raised from inside the bundle write, before the publish."""
 
 
+class _OverwriteRefused(Exception):
+    """The folder at the key holds another skill when the publish comes to replace it."""
+
+
+# Held by every bundle install's publish, from asking which skill the folder at the key holds
+# to the publish itself, so an install that published there during another install's
+# fetch is seen before the folder is moved aside.
+_PUBLISH_LOCK = threading.Lock()
+
+
 def _skill_name(raw: bytes, catalog_key: str) -> str:
     """One skill's name as the loader reads it: frontmatter ``name``, else its
     catalog key (``<provider>/<slug>[/<folder>...]``, ``listing.py``)."""
@@ -409,6 +431,31 @@ def _staged_skill_names(stage: Path, key: str) -> list[str]:
         except OSError:
             names.append("")  # unreadable: skill_package_denied refuses it
     return names
+
+
+def _install_exists(
+    request: web.Request, provider_name: str, conflict_key: str, refused: str
+) -> web.Response:
+    """The 409 for an install that would replace *conflict_key*, with the audit row."""
+    # Permission decision: refuse to clobber an existing install without explicit
+    # user consent, or one not recorded as this skill -- audit the denial.
+    _sel().log_tool_invocation(
+        session_key=request.get("session_key", "dashboard"),
+        tool_name="install_skill_from_provider",
+        tool_kind="skill_provider_install",
+        outcome="denied",
+        downstream_service=provider_name,
+        resources=f"key={conflict_key}",
+        error=refused,
+    )
+    return web.json_response(
+        {
+            "error": f"Skill '{conflict_key}' is already installed",
+            "code": "exists",
+            "key": conflict_key,
+        },
+        status=409,
+    )
 
 
 def _install_blocked(request: web.Request, provider_name: str, reason: str) -> web.Response:
@@ -557,32 +604,30 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
     key = f"{provider_name}/{slug}"
     state = request.app["state"]
     skills = _get_skills(state)
-    existing_dir = _skills_dir() / key
 
-    def _check_exists() -> bool:
-        return existing_dir.exists() or skills.load_skill(key) is not None
+    def _exists(candidate: str) -> bool:
+        return (_skills_dir() / candidate).exists() or skills.load_skill(candidate) is not None
 
-    already_exists = await asyncio.to_thread(_check_exists)
-    if already_exists and not overwrite:
-        # Permission decision: refuse to clobber an existing install
-        # without explicit user consent -- audit the denial.
-        _sel().log_tool_invocation(
-            session_key=request.get("session_key", "dashboard"),
-            tool_name="install_skill_from_provider",
-            tool_kind="skill_provider_install",
-            outcome="denied",
-            downstream_service=provider_name,
-            resources=f"key={key}",
-            error="already_installed_no_overwrite",
-        )
-        return web.json_response(
-            {
-                "error": f"Skill '{key}' is already installed",
-                "code": "exists",
-                "key": key,
-            },
-            status=409,
-        )
+    already_exists = await asyncio.to_thread(_exists, key)
+    conflict_key = key if already_exists else ""
+    # A skill installed under the key skills.sh used before it named its own keys
+    # still counts for this conflict check. That earlier key records no source id
+    # and can belong to a different skill, so Reinstall never targets it: an
+    # overwrite always writes this skill's own key.
+    legacy = "" if custom_name else _legacy_slug(provider, skill_id)
+    earlier_key = f"{provider_name}/{legacy}" if legacy and legacy != slug else ""
+    if not conflict_key and not overwrite and earlier_key:
+        if await asyncio.to_thread(_exists, earlier_key):
+            conflict_key = earlier_key
+    refused = ""
+    if conflict_key and not overwrite:
+        refused = "already_installed_no_overwrite"
+    elif already_exists and await asyncio.to_thread(
+        _holds_another_skill, provider, _skills_dir() / key, skill_id
+    ):
+        refused = "overwrite_of_another_skill"
+    if refused:
+        return _install_exists(request, provider_name, conflict_key, refused)
 
     # Fetch full bundle from the provider (with timeout).
     # Bundle = all files (SKILL.md + rules/ + scripts/ etc.); falls back to single-file.
@@ -595,7 +640,10 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
     try:
         if hasattr(provider, "fetch_skill_bundle"):
             bundle = await asyncio.wait_for(provider.fetch_skill_bundle(skill_id), timeout=15.0)
-        if bundle is None:
+        # A provider that judges installs by their record installs only through its
+        # bundle: the single-file path writes no record, so Reinstall would refuse
+        # that folder for good.
+        if bundle is None and not callable(getattr(provider, "is_install_of", None)):
             content = await asyncio.wait_for(provider.fetch_skill_content(skill_id), timeout=15.0)
     except asyncio.TimeoutError:
         logger.warning("Timeout fetching skill %r from %s", _safe_skill_id, provider_name)
@@ -800,6 +848,17 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
                 # text even if another case landed on it (macOS, Windows). Not counted again.
                 if shown is not None:
                     (stage / "SKILL.md").write_text(shown, encoding="utf-8", newline="")
+                # Written after the bundle's files. A bundle file already on this name,
+                # in any spelling the filesystem folds onto it, is a file the preview
+                # showed, so the install stops instead of replacing it.
+                if isinstance(provider, SkillsShProvider):
+                    record_path = stage / INSTALL_RECORD
+                    if record_path.exists():
+                        raise FileExistsError(
+                            errno.EEXIST, "the bundle has a file of this name", INSTALL_RECORD
+                        )
+                    record = json.dumps(provider.install_record(skill_id), indent=2, sort_keys=True)
+                    record_path.write_text(record + "\n", encoding="utf-8", newline="")
                 # Ensure SKILL.md exists (loader requires it for discovery).
                 # If only AGENTS.md was provided, copy it as SKILL.md.
                 if not (stage / "SKILL.md").exists() and (stage / "AGENTS.md").exists():
@@ -816,27 +875,37 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
                 if not (stage / "SKILL.md").is_file():
                     raise FileNotFoundError(errno.ENOENT, "bundle has no SKILL.md", "SKILL.md")
                 old = stage.with_name(stage.name + ".old")
-                aside_is_link = platform_compat.is_link_or_junction(skill_dir)
-                if aside_is_link:
-                    # Moved aside, never followed: the rename moves the link
-                    # itself, so a failed publish below puts it back unchanged.
-                    logger.warning("Replacing linked skill dir: %s", skill_dir)
-                    rename_with_retry(skill_dir, old)
-                    aside = old
-                # No-replace publish: without consent an existing install (even empty) stays.
-                elif overwrite and skill_dir.exists():
-                    rename_with_retry(skill_dir, old)
-                    aside = old
-                platform_compat.publish_dir_noreplace(stage, skill_dir)
+                with _PUBLISH_LOCK:
+                    try:
+                        # Asked again here: another install may have published at this
+                        # key while this one fetched.
+                        if overwrite and _holds_another_skill(provider, skill_dir, skill_id):
+                            raise _OverwriteRefused()
+                        aside_is_link = platform_compat.is_link_or_junction(skill_dir)
+                        if aside_is_link:
+                            # Moved aside, never followed: the rename moves the link
+                            # itself, so a failed publish below puts it back unchanged.
+                            logger.warning("Replacing linked skill dir: %s", skill_dir)
+                            rename_with_retry(skill_dir, old)
+                            aside = old
+                        # No-replace publish: without consent an existing install
+                        # (even empty) stays.
+                        elif overwrite and skill_dir.exists():
+                            rename_with_retry(skill_dir, old)
+                            aside = old
+                        platform_compat.publish_dir_noreplace(stage, skill_dir)
+                    except BaseException:
+                        # Put the old install back before the lock is released, so no
+                        # other install can publish at the key first. A failed restore
+                        # must not mask the error.
+                        try:
+                            if aside is not None and not skill_dir.exists():
+                                rename_with_retry(aside, skill_dir)
+                        except OSError:
+                            logger.warning("Could not restore previous install of %s", key)
+                        raise
             except BaseException:
-                # Put the old install back first; a failed restore must not mask the error.
-                try:
-                    if aside is not None and not skill_dir.exists():
-                        rename_with_retry(aside, skill_dir)
-                except OSError:
-                    logger.warning("Could not restore previous install of %s", key)
-                finally:
-                    shutil.rmtree(stage, ignore_errors=True)
+                shutil.rmtree(stage, ignore_errors=True)
                 raise
             if aside is not None:
                 if aside_is_link:
@@ -853,6 +922,8 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
             file_count = await asyncio.to_thread(_write_bundle)
         except _InstallRefused as refused:
             return _install_blocked(request, provider_name, str(refused))
+        except _OverwriteRefused:
+            return _install_exists(request, provider_name, key, "overwrite_of_another_skill")
         except OSError as exc:
             from kiro_crew.platform import redact_log_via_context  # deferred, as above
 
@@ -897,6 +968,17 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
         kind = "created"
         file_count = 1
 
+    # An overwrite that created this skill's own folder left the earlier one in
+    # place; the response names it so the dialog can say so. The skill is
+    # installed by now, so a look that fails only leaves the name out.
+    kept = False
+    if earlier_key and overwrite and kind == "created":
+        try:
+            kept = await asyncio.to_thread(_exists, earlier_key)
+        except (OSError, ValueError):
+            kept = False
+    if not kept:
+        earlier_key = ""
     _sel().log_tool_invocation(
         session_key=request.get("session_key", "dashboard"),
         tool_name="install_skill_from_provider",
@@ -914,6 +996,7 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
             "provider": provider_name,
             "kind": kind,
             "file_count": file_count,
+            **({"earlier_key": earlier_key} if earlier_key else {}),
         }
     )
 
@@ -960,6 +1043,50 @@ def _install_slug(provider: SkillProvider | None, skill_id: str, fallback: str) 
             exc_info=True,
         )
     return _slugify(supplied or fallback)
+
+
+def _holds_another_skill(provider: SkillProvider, folder: Path, skill_id: str) -> bool:
+    """Whether *folder* is not recorded as an install of *skill_id*.
+
+    Asked only of a provider with ``is_install_of`` and of a real directory: an
+    overwrite detaches a link without deleting through it. A missing, linked,
+    unreadable or non-object record names no skill, so it counts as another skill's
+    folder, and so does a raising check.
+    """
+    if platform_compat.is_link_or_junction(folder) or not folder.is_dir():
+        return False
+    try:
+        # The getattr is inside the try for the reason ``_install_slug`` gives: a
+        # raising descriptor is provider code, which must not take install down.
+        is_install_of = getattr(provider, "is_install_of", None)
+        if not callable(is_install_of):
+            return False
+        # A link at the record's name is refused in the open, never followed.
+        fd = platform_compat.open_file_no_reparse(
+            folder / INSTALL_RECORD, nonblocking=True, links_only=True
+        )
+        try:
+            # A directory or FIFO at the name is no record; only a regular file is read.
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return True
+            with open(fd, encoding="utf-8", closefd=False) as fh:
+                record = json.loads(fh.read())
+        finally:
+            os.close(fd)
+        return not (isinstance(record, dict) and is_install_of(record, skill_id))
+    except (OSError, ValueError):
+        return True
+    except Exception:
+        logger.warning("Provider is_install_of failed; refusing the overwrite", exc_info=True)
+        return True
+
+
+def _legacy_slug(provider: SkillProvider | None, skill_id: str) -> str:
+    """The key a skills.sh install had before the provider named its own keys, or ""."""
+    if not isinstance(provider, SkillsShProvider):
+        return ""
+    slug = _slugify(skill_id)
+    return slug if _SAFE_SLUG_RE.fullmatch(slug) else ""
 
 
 def _display_name(registry: ProviderRegistry, provider_name: str) -> str:

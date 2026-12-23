@@ -2,7 +2,7 @@ import { lazy, Suspense, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { Navigate, useLocation } from 'react-router-dom'
-import { BookOpen, Users, MessageSquareText, Webhook, Compass, Workflow, Library, FileCode2, Puzzle, Server } from 'lucide-react'
+import { BookOpen, Users, MessageSquareText, Webhook, Compass, Workflow, Library, FileCode2, Puzzle, Server, Zap } from 'lucide-react'
 import { api } from '../api/client'
 import SidePanelLayout from '../components/SidePanelLayout'
 import ErrorBoundary from '../components/ErrorBoundary'
@@ -18,6 +18,8 @@ import KiroPowersTab from './overview/KiroPowersTab'
 import { useMcpShareRefusedCount } from './overview/mcpShareRefusedQuery'
 import { CLIENT_SECRET_SERVER_PARAM } from './overview/mcpClientSecretLink'
 import { ContentSkeleton } from '../components/ui'
+import { usePreviewFlag } from '../hooks/usePreviewFlag'
+import { PREVIEW_AUTOMATIONS } from '../utils/previewFlags'
 
 // The custom-agent editor is a drill-in most sessions never open; its chunk is
 // fetched on the first visit rather than riding in the dashboard shell.
@@ -33,6 +35,10 @@ const KnowledgePage = lazy(() => import('./KnowledgePage'))
 // MCP Servers: the server list, the sharing hero and its gateway queries are
 // their own chunk, fetched on the first visit to the tab.
 const McpPage = lazy(() => import('./McpPage'))
+
+// Automations (Feature Preview `automations`): its own chunk, fetched only when
+// the preview is on and the tab is opened.
+const AutomationsTab = lazy(() => import('./overview/AutomationsTab'))
 
 
 export default function CapabilitiesPage() {
@@ -57,6 +63,7 @@ export default function CapabilitiesPage() {
   // Shared servers waiting for an approval; the Customize rail row carries the
   // same count (shell/nav/railBadges.ts).
   const mcpWaitingCount = useMcpShareRefusedCount()
+  const automationsPreview = usePreviewFlag(PREVIEW_AUTOMATIONS)
   // A failed read leaves the count at 0, which would read as "nothing is
   // waiting". The rail footer says the check failed instead, from every tab.
   const pendingSkillsNotice = pendingSkillsError ? (
@@ -106,11 +113,13 @@ export default function CapabilitiesPage() {
       { key: 'steering', label: t('pages.capabilitiesPage.steering_label'), icon: <Compass size={16} />, description: t('pages.capabilitiesPage.steering_description'), group: groupKnowledge },
       { key: 'hooks', label: t('pages.capabilitiesPage.hooks_label'), icon: <Webhook size={16} />, description: t('pages.capabilitiesPage.hooks_description'), group: groupAutomation },
       { key: 'workflows', label: t('pages.capabilitiesPage.workflows_label'), icon: <Workflow className="lucide-inline" />, description: t('pages.capabilitiesPage.workflows_description'), group: groupAutomation },
+      // Everything that starts work on its own, read-only; only while its preview is on.
+      ...(automationsPreview ? [{ key: 'automations', label: t('pages.capabilitiesPage.automations_label'), icon: <Zap size={16} />, group: groupAutomation }] : []),
     ]
     // `t` is a real dependency, not decoration: it subscribes to the language, so
     // a memo keyed only on `provider` would keep whichever language's labels it
     // first computed and the rail would stay in the old language after a switch.
-  }, [provider, t, pendingSkillCount, mcpWaitingCount])
+  }, [provider, t, pendingSkillCount, mcpWaitingCount, automationsPreview])
 
   // Before the layout mounts: it would otherwise remember a tab that is gone.
   if (legacyTarget) return <Navigate to={legacyTarget} replace />
@@ -138,6 +147,7 @@ export default function CapabilitiesPage() {
         {tab === 'hooks' && <HooksPage embedded />}
         {tab === 'prompts' && <PromptsTab />}
         {tab === 'workflows' && <WorkflowLibraryTab />}
+        {tab === 'automations' && <ErrorBoundary><Suspense fallback={<ContentSkeleton rows={6} />}><AutomationsTab /></Suspense></ErrorBoundary>}
       </>}
     </SidePanelLayout>
   )
