@@ -3175,8 +3175,9 @@ stub token it was asked to revoke (at most 65536, the oldest dropped first;
 mints its own stub token and a re-grant names only a live session's, so no live grant
 is refused; a restarted gatewayd starts with an empty note, as with an empty table. The
 gateway sends a revoke without waiting for it, and keeps each one until a gatewayd
-answers it (`http_session._UNREVOKED`, by stub token, at most 65536, the oldest dropped
-first): a revoke that met a full accept queue, timed out or found no daemon is sent
+answers `http-revoked` (`http_session._UNREVOKED`, by stub token, at most 65536, the oldest
+dropped first): a revoke that met a full accept queue, timed out, was refused (the kernel
+did not name the gateway as the peer) or found no daemon is sent
 again, oldest first, at the start of the next re-grant pass, before any grant, so on that
 daemon's next liveness pong or to the next daemon; the first not delivered stops that
 resend until the next pass, and the re-grants go on. The pass reads each record again
