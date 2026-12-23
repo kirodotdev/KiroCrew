@@ -642,7 +642,7 @@ async def _create(request: web.Request) -> web.Response:
         if runtime_fabric_on():
             from kiro_crew.dashboard import dispatch_handover_fabric
 
-            await dispatch_handover_fabric.watch(
+            unkept = await dispatch_handover_fabric.watch(
                 state,
                 _read_session_key(request),
                 body,
@@ -652,6 +652,8 @@ async def _create(request: web.Request) -> web.Response:
                 outside_text=outside,
                 backend=backend,
             )
+            if unkept:
+                result = {**result, "dispatch_note": unkept}
         result = {**result, "patrol": patrol, "patrol_reason": reason}
         note = conductor_patrol.patrol_note(state, caller, reason, has_ledger=ledger)
         if note:

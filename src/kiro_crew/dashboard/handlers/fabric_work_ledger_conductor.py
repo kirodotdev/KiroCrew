@@ -95,11 +95,13 @@ def _serves(key: str, item_id: str, worker: str) -> bool:
 
 async def close_unused(state: DashboardState, key: str, worker: str) -> None:
     """Close *worker*, the session a start opened and did not bind, while it serves no
-    item: one the conductor bound meanwhile is that item's. Raises as ``close_target``."""
+    item: one the conductor bound meanwhile is that item's. Raises as ``close_target``,
+    and when its binding cannot be read."""
     from kiro_crew.dashboard import session_control as sc
 
     async with worker_act(worker):
-        if await asyncio.to_thread(serves_none, worker):
+        lk = session_ledger.ledger_key
+        if await asyncio.to_thread(work_ledger.read_binding, lk(worker), strict=True) is None:
             await sc.close_target(state, caller_session_key=key, target=worker)
 
 

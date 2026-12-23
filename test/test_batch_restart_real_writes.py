@@ -691,3 +691,18 @@ def test_the_seeds_are_on_disk_before_the_first_item_is(monkeypatch) -> None:
     _dispatch(gateway, 1)
     board = wl.conductor_dir(CONDUCTOR).name
     assert steps[:4] == [("plan", True), batch.BATCH_DIR, board, "create"]
+
+
+def test_a_session_whose_binding_cannot_be_read_is_named_not_forgotten(monkeypatch) -> None:
+    gateway = _Gateway(monkeypatch)
+    real = wl.read_binding
+
+    def unreadable(key: str, *, strict: bool = False):
+        if strict and key != CONDUCTOR:
+            raise OSError(5, "Input/output error")
+        return real(key)
+
+    monkeypatch.setattr(wl, "read_binding", unreadable)
+    with pytest.raises(OSError):
+        asyncio.run(batch_fabric.close_unused(gateway.state, CONDUCTOR, "chat-101-w"))
+    assert gateway.closed == []

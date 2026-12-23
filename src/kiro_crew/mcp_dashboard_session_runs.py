@@ -435,6 +435,8 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         return _Created(None, "", made_note, f"Error: {_refused(refused, made_note)}", refused)
     if created.resent_unprotected:
         made_note += f" Warning: {possible_double('a second session may have been opened')}; check session_status."
+    if runtime_fabric_on() and created.resp.get("dispatch_note"):
+        made_note += f" Warning: {created.resp['dispatch_note']}"
     if fld_id and str(created.resp.get("folder_id") or "") != fld_id:
         # The route filed it elsewhere (a Bot's home) or nowhere: name no folder.
         folder_label = ""

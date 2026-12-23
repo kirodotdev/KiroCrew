@@ -769,3 +769,14 @@ def test_a_retry_names_the_stored_plan_it_could_not_read(monkeypatch) -> None:
         )
     )
     assert got == (1, 0) and unreadable == ["b_torn"]
+
+
+@pytest.mark.parametrize("text", ["null", "[]", '{"items": [1]}', '{"items": {"i": 1}}'])
+def test_a_plan_of_the_wrong_shape_hides_no_other(text) -> None:
+    (item,) = _items(1)
+    _stored_batch([item])
+    board = wl.conductor_dir(CONDUCTOR)
+    (board / batch.BATCH_DIR / "a_bad.json").write_text(text, "utf-8")
+    unreadable: list[str] = []
+    assert set(batch.stored_specs(board, unreadable=unreadable)) == {item}
+    assert unreadable == ["a_bad"]

@@ -53,11 +53,10 @@ def open_tails(
 
 def _handed_back(item: work_ledger.WorkItem, tail: list[work_ledger.WorkEvent]) -> bool:
     """Whether *item*'s last report is answered, so its worker holds the next move. The
-    order of *tail* settles a decision and a report stamped in the same second."""
-    if not item.status or not work_ledger._worker_owns_next_move(item):
-        return False
+    Board's rule: a person's steer answers it too, and the order of *tail* settles two
+    events of one second."""
     if item.status not in work_ledger.WAITING_STATUSES:
-        return True
+        return bool(item.status) and work_ledger._worker_owns_next_move(item)
     from kiro_crew.dashboard.handlers.work_ledger_board import answered_since_report
 
     return answered_since_report(item, [event.to_dict() for event in tail])

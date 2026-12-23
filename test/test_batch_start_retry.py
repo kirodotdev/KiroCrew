@@ -462,6 +462,27 @@ def test_the_tool_text_masks_a_credential_in_a_reason() -> None:
     assert "- it_001: bind refused: api_key=" in text and value not in text
 
 
+def _needs(item: str) -> list[str]:
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_read as read
+
+    items, record = [wl.read_work_item(CONDUCTOR, item)], wl.read_conductor(CONDUCTOR)
+    state = SimpleNamespace(_slots={}, sessions=None)
+    tails = read.open_tails(CONDUCTOR, items)
+    page = read.summary_page(
+        state, CONDUCTOR, record, items, items, [items[0].to_dict()], tails, {}
+    )
+    return page["needs_you"][0]["needs"] if page["needs_you"] else []
+
+
+def test_a_question_a_person_answered_in_the_worker_is_not_asked_again() -> None:
+    (item,) = _items(1)
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item, worker_session_key="chat-7-w")
+    wl.apply_worker_report(CONDUCTOR, item, status="question", summary="which?")
+    assert "question" in _needs(item)
+    wl.apply_person_steer(CONDUCTOR, item, "that one")
+    assert "question" not in _needs(item) and "steer" in _needs(item)
+
+
 @pytest.mark.parametrize("answered", [False, True])
 def test_a_decision_filed_before_a_question_in_one_second_does_not_hide_it(answered) -> None:
     from kiro_crew.dashboard.handlers import fabric_work_ledger_read as read

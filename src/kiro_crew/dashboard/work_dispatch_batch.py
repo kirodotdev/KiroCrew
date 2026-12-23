@@ -466,21 +466,23 @@ def stored_specs(
     for path in sorted(directory.glob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
+            session, items = payload.get("session") or {}, payload.get("items") or {}
+            if not all(isinstance(v, dict) for v in (session, items, *items.values())):
+                raise ValueError("not a stored batch")
         except FileNotFoundError:  # another pass removed a finished batch
             continue
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):
             logger.warning("batch dispatch: unreadable batch file %s", path)
             if unreadable is not None:
                 unreadable.append(path.stem)
             continue
-        session = payload.get("session") or {}
-        if set(payload.get("items") or {}) <= closed:
+        if set(items) <= closed:
             try:
                 path.unlink(missing_ok=True)  # another pass may have removed it
             except OSError:
                 logger.warning("batch dispatch: could not remove finished batch %s", path)
             continue
-        for item_id, spec in (payload.get("items") or {}).items():
+        for item_id, spec in items.items():
             found[str(item_id)] = (session, spec)
     return found
 

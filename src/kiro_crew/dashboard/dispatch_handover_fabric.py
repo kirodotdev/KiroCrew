@@ -40,8 +40,9 @@ async def watch(
     attested: str,
     outside_text: bool | None = None,
     backend: str | None = None,
-) -> None:
-    """Look after the dispatch *body* opened a session for, when it is one.
+) -> str:
+    """Look after the dispatch *body* opened a session for, when it is one. What its
+    caller must hear about a restart, ``""`` for nothing.
 
     *outside_text* is the dispatching turn's own answer (:func:`outside_of`), *backend*
     the harness the create judged for it. The item counts as queued until the look ends,
@@ -50,20 +51,26 @@ async def watch(
     item_id, seed = str(body.get("ledger_item_id") or ""), body.get("dispatch_seed")
     worker = str(result.get("target") or "")
     if not (item_id and worker and isinstance(seed, str) and seed):
-        return
+        return ""
     from kiro_crew.dashboard import work_dispatch_batch as batch
 
     key = session_ledger.ledger_key(caller)
+    note = ""
     batch.STARTS.add(key, [item_id])  # before the stored plan a retry finds it by
     try:
         picks = {batch.OUTSIDE_FIELD: outside_text, "backend": backend}
         await asyncio.to_thread(_keep, caller, item_id, worker, seed, body, picks)
     except Exception:  # noqa: BLE001 - only a gateway death inside the window needs it
+        note = (
+            f"The seed of item {item_id} could not be saved. If the gateway restarts before "
+            f"{worker} has it, bind that session to the item and send it the seed yourself."
+        )
         logger.warning("work_dispatch: item %r was not kept for a restart", item_id, exc_info=True)
     except BaseException:
         batch.STARTS.done(key, item_id)
         raise
     batch.spawn(_look(state, caller, item_id, worker, seed, fence, attested, outside_text))
+    return note
 
 
 def outside_of(state: Any, caller: str, body: dict[str, Any]) -> bool | None:
