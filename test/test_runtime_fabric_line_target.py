@@ -75,6 +75,14 @@ def _changed_code_files(rev: str) -> dict[str, int]:
     return out
 
 
+def _in_tree(rev: str, path: str) -> bool:
+    return bool(_git("ls-tree", "--name-only", rev, "--", path, check=False).stdout.strip())
+
+
+def _held(rev: str, path: str) -> bool:
+    return _git("cat-file", "-e", f"{rev}:{path}", check=False).returncode == 0
+
+
 def _main_lines(rev: str, paths: list[str]) -> dict[str, int]:
     """Each path's line count at *rev*; a path main lacks counts 0."""
     out: dict[str, int] = {}
@@ -99,6 +107,11 @@ def test_this_branch_takes_no_code_file_past_the_working_target() -> None:
     if held is None:
         pytest.skip(f"the main this tree holds is not named here: {why}")
     here = {p: n for p, n in _changed_code_files(held).items() if n > cap.TARGET}
+    # A shallow or blobless checkout names main's files without holding their text; the
+    # full checkout of the test shards judges them.
+    absent = [p for p in sorted(here) if _in_tree(held, p) and not _held(held, p)]
+    if absent:
+        pytest.skip(f"this checkout does not hold main's text of {len(absent)} file(s)")
     assert past_target(here, _main_lines(held, sorted(here))) == [], (
         "split each file by responsibility or move this branch's lines into its fabric"
         " twin: docs/system-specs/common/code-style.md#splitting-a-file"

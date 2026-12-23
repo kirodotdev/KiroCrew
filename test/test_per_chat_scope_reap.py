@@ -72,6 +72,24 @@ async def test_a_dead_gatewayd_s_copy_scopes_are_stopped_even_when_their_pids_ar
 
 
 @pytest.mark.asyncio
+async def test_a_kept_scope_survives_a_clock_that_did_not_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows' clock steps every 16 ms: the kept record must not take the detached one's name."""
+    monkeypatch.setattr(backend_record.time, "time_ns", lambda: 7)
+    record = backend_record.record_path(tmp_path / "gw.sock")
+    record.write_text(f"999999999 s1 {UNIT_A}\n", encoding="utf-8")
+
+    async def _stop(_unit: str) -> bool:
+        return False
+
+    monkeypatch.setattr(per_chat_copy, "stop_scope", _stop)
+    await backend_record.reap_all(backend_record.detach(record), reason="test")
+    (kept,) = backend_record.detach(record)
+    assert UNIT_A in kept.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
 async def test_a_scope_that_did_not_stop_is_tried_again_at_the_next_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

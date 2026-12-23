@@ -350,7 +350,11 @@ def _keep_units(path: Path, units: list[str]) -> bool:
     from kiro_crew.atomic_write import atomic_write  # noqa: PLC0415 -- a failed stop only
 
     base = path.name.partition(".reaping.")[0]
-    kept = path.with_name(f"{base}.reaping.{os.getpid()}.{time.time_ns()}")
+    stamp = time.time_ns()
+    # Never *path* itself, which :func:`reap` removes next: on Windows the clock stands
+    # still for up to 16 ms, so the stamp can be the one the detached record has.
+    while (kept := path.with_name(f"{base}.reaping.{os.getpid()}.{stamp}")).exists():
+        stamp += 1
     try:
         atomic_write(kept, render_units(units))
     except OSError:

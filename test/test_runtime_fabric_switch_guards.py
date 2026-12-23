@@ -1206,6 +1206,11 @@ def test_every_main_row_is_mains_function_at_main_base() -> None:
     assert not [f for f in found if f.rule == "G4-not-main"], _red(found)
 
 
+#: Two git blobs read and parsed per row give the same answer everywhere, and process
+#: starts make it outlast the test timeout on a Windows runner.
+_ONE_PLATFORM = pytest.mark.skipif(os.name == "nt", reason="judged on the Linux shards")
+
+
 def _main_rows(rev: str, ours_too: bool) -> Iterator[tuple[Any, Any, Any, str | None]]:
     """Each row that stores a ``main_digest`` or ``delta``, with main's off projection at
     *rev* (None when main there has no such function) and, with *ours_too*, the tree's."""
@@ -1229,6 +1234,7 @@ def _main_rows(rev: str, ours_too: bool) -> Iterator[tuple[Any, Any, Any, str | 
         yield row, main_text, our_text, f"{module}:{qual}"
 
 
+@_ONE_PLATFORM
 @_DRAFT
 def test_every_row_keeps_the_main_digest_pin_writes() -> None:
     """The column no digest check reads: a row that stores it holds main's function at
@@ -1246,6 +1252,7 @@ def test_every_row_keeps_the_main_digest_pin_writes() -> None:
     assert not bad, _red(bad)
 
 
+@_ONE_PLATFORM
 @_DRAFT
 def test_every_row_keeps_its_delta_against_the_main_the_tree_holds() -> None:
     """Our ordered ``-``/``+`` lines against main's function (``delta``), which Guard 4's
