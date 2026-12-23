@@ -85,11 +85,54 @@ def grant_host_exec(name: str) -> bool:
     try:
         path = _grant_path(name)
         path.parent.mkdir(parents=True, exist_ok=True)
+        existed = path.exists()
         path.write_text("", encoding="utf-8")
     except OSError:
         logger.warning("could not record host-exec grant for %r", name, exc_info=True)
         return False
+    if not existed:
+        _restart_gateway_started_backend(name)
     return True
+
+
+def _restart_gateway_started_backend(name: str) -> None:
+    """Restart the backend this gateway started, now that *name* holds its marker.
+
+    A backend spawned while the app held no marker has no gateway origin, so its audit
+    route and gateway calls stay dormant, and its signing key stays readable, until it
+    restarts; the new spawn gets the origin. Every writer of the marker (an enable, a
+    registration, the owner's yes on a grant card) comes through here.
+
+    Only a record with a process of this gateway's own is stopped, and the stop is bound to
+    that record, so a listener the gateway only adopted, or a record a concurrent start put
+    in its place, is never signalled. A spawn still in flight (``starting``) is not touched
+    here. A new backend starts
+    only after a confirmed stop: a refused stop keeps the record tracked, and nothing else
+    is started beside it. With no gateway origin to give (a gateway bound to a specific
+    interface, or no bound port) the marker is written and nothing restarts: the new spawn
+    would have no origin either. A failure is logged: the grant stands. Blocking: the callers run
+    on a worker thread.
+    """
+    try:
+        from kiro_crew.apps.backend import start_app_backend, stop_app_backend
+        from kiro_crew.apps.backend_runtime.tracking import get_app_process
+        from kiro_crew.apps.gateway_origin import loopback_gateway_origin
+        from kiro_crew.apps.manager import get_app_manifest
+
+        if not loopback_gateway_origin():
+            return  # no origin to give: a restart would only interrupt the backend
+        record = get_app_process(name)
+        if record is None or record.proc is None:
+            return  # none, adopted, or still starting: a spawn re-reads the marker itself
+        manifest = get_app_manifest(name)
+        health_path = manifest.backend.healthCheck if manifest else "/health"
+        # ``_retry_if_serving`` makes a refused stop keep the record tracked.
+        if not stop_app_backend(name, _expected=record, _retry_if_serving=health_path):
+            logger.warning("backend of %r did not stop after its grant; left as it is", name)
+            return
+        start_app_backend(name)
+    except Exception:  # noqa: BLE001 - the marker is written; the backend restarts later
+        logger.warning("could not restart the backend of %r after its grant", name, exc_info=True)
 
 
 def revoke_host_exec(name: str) -> bool:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import threading
 import weakref
 from types import SimpleNamespace
 from unittest import mock
@@ -576,4 +577,20 @@ async def test_a_deleted_slot_frees_its_lease_for_the_next_acquire(_env):
     lease = await acquire_worker_slot(state, "demo", "demo-2", project="/w", timeout=0.05)
     assert lost.released
     assert ("deactivate", worker_trust_scope("demo", "demo-1")) in _env.override.calls
+    await lease.release()
+
+
+@pytest.mark.asyncio
+async def test_the_pattern_grant_row_is_written_off_the_event_loop(_env):
+    """A spawned backend's audit client refuses a critical write on a running loop."""
+    loop_thread = threading.get_ident()
+    seen: list[int] = []
+    _env.sel.log_api_access.side_effect = lambda **_kw: seen.append(threading.get_ident())
+
+    lease = await acquire_worker_slot(
+        _State(), "demo", "demo-1", project="/w", trusted_patterns=["npm test"]
+    )
+
+    assert seen and seen[0] != loop_thread
+    assert lease._granted_patterns == frozenset({"npm test"})
     await lease.release()

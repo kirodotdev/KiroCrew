@@ -285,7 +285,7 @@ def _reclaim_lost_leases() -> None:
             lease._drop("slot removed")
 
 
-def _grant_trust(
+async def _grant_trust(
     lease: WorkerSlotLease, slot: Any, trust: bool, patterns: frozenset[str], ttl: float
 ) -> None:
     app, key = lease.app, lease.key
@@ -320,7 +320,18 @@ def _grant_trust(
         for p in patterns - existing
         if p not in timed or timed[p].ended(wall=deadline.wall, mono=deadline.mono)
     )
-    if added and _audit_patterns_fail_closed(app, key, len(added), ttl):
+    # The pattern grant's row is a critical write, which a spawned backend's audit client
+    # refuses on an event loop: it is written on a worker thread. The patterns the thread
+    # recorded are installed after it, the ones still unheld at that point.
+    audited = bool(added) and await asyncio.to_thread(
+        _audit_patterns_fail_closed, app, key, len(added), ttl
+    )
+    if audited:
+        added = frozenset(
+            p
+            for p in added - existing
+            if p not in timed or timed[p].ended(wall=deadline.wall, mono=deadline.mono)
+        )
         for pattern in added:
             if pattern in timed:
                 lease._prior_deadlines[pattern] = timed[pattern]
@@ -403,6 +414,7 @@ async def acquire_worker_slot(
     await _reserve(app, key, timeout)
     cond = _registry.condition()
     lease: WorkerSlotLease | None = None
+    reserved = ""
     try:
         slot = state.get_or_create_slot(name=key, agent=agent, app=app, model=model)
         owner = str(getattr(slot, "_app", "") or "")
@@ -421,15 +433,21 @@ async def acquire_worker_slot(
             canonical in _registry.leases or _registry.pending.get(canonical, app) != app
         ):
             raise ValueError(f"slot {canonical!r} is already leased")
+        if canonical != key:
+            # Held while the grant's row is written off the loop, so no other acquire
+            # takes the folded name in the meantime.
+            _registry.pending[canonical] = app
+            reserved = canonical
         slot._app = app
         slot.project = project
         lease = WorkerSlotLease(
             app=app, key=canonical, slot=slot, _state=state, _audit=AuditSDK(app)
         )
         if trust or patterns:
-            _grant_trust(lease, slot, trust, patterns, ttl)
+            await _grant_trust(lease, slot, trust, patterns, ttl)
         async with cond:
             _registry.pending.pop(key, None)
+            _registry.pending.pop(reserved, None)
             _registry.leases[canonical] = lease
         push = getattr(state, "push_slots_update", None)
         if callable(push):
@@ -440,5 +458,7 @@ async def acquire_worker_slot(
             lease._withdraw_trust("acquire failed")
         async with cond:
             _registry.pending.pop(key, None)
+            if reserved:
+                _registry.pending.pop(reserved, None)
             cond.notify_all()
         raise
