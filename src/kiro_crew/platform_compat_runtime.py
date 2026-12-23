@@ -18,6 +18,7 @@ import logging
 import ntpath
 import os
 import platform
+import re
 import shutil
 import signal
 import site
@@ -557,6 +558,46 @@ def is_bundled_interpreter() -> bool:
     at runtime; never re-inline the sentinel at a call site.
     """
     return BUNDLED_BACKEND_DIST_DIRNAME in Path(sys.executable).resolve().parts
+
+
+#: A runtime directory of the desktop app, a child of ``backend-dist``: the plain
+#: name in a single-arch app, one per arch in the universal macOS app.
+#: ``packaging/build-desktop.sh`` owns the names.
+_BUNDLED_PAYLOAD_RE = re.compile(r"kirocrew-backend(?:-(?:arm64|x64))?")
+
+
+def current_bundle_command(command: str) -> str:
+    """*command*, or the same file in the runtime this gateway runs from.
+
+    A universal macOS app updates onto its host's single-arch build, which renames
+    ``backend-dist/kirocrew-backend-arm64`` to ``backend-dist/kirocrew-backend``. An
+    MCP server saved with the app's own ``python3.12`` then names a removed file.
+
+    Followed only when *command* is missing, sits in a runtime directory of THIS
+    app's ``backend-dist``, and the running runtime holds an executable at the same
+    relative path. Anything else comes back unchanged, so a missing command is still
+    reported under the path that was saved. Reads the filesystem; never writes.
+    """
+    if not command or not os.path.isabs(command) or os.path.exists(command):
+        return command
+    running = Path(sys.executable).resolve().parts
+    if BUNDLED_BACKEND_DIST_DIRNAME not in running:
+        return command
+    at = running.index(BUNDLED_BACKEND_DIST_DIRNAME) + 1
+    dist = Path(*running[:at])
+    saved = Path(command)
+    for parent in saved.parents:
+        if parent.name == BUNDLED_BACKEND_DIST_DIRNAME:
+            break
+    else:
+        return command
+    payload, *inner = saved.relative_to(parent).parts
+    if not inner or ".." in inner or not _BUNDLED_PAYLOAD_RE.fullmatch(payload):
+        return command
+    if parent.resolve() != dist:
+        return command
+    moved = dist.joinpath(running[at], *inner)
+    return str(moved) if moved.is_file() and os.access(moved, os.X_OK) else command
 
 
 _PYTHON_OPTIONS_WITH_VALUES: frozenset[str] = frozenset({"-W", "-X", "--check-hash-based-pycs"})

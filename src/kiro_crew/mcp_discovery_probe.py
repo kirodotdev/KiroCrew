@@ -614,7 +614,10 @@ async def probe_server(
         _declared_env = dict(
             zip(_env_keys, expand_spec_args([_spec_env[k] for k in _env_keys], server=server.name))
         )
-        _command = expand_spec_args([server.command], server=server.name)[0]
+        _command = await asyncio.to_thread(
+            platform_compat.current_bundle_command,
+            expand_spec_args([server.command], server=server.name)[0],
+        )
         _path_key = spec_path_key(_declared_env)
         _declared_path = _declared_env.get(_path_key, "") if _path_key else ""
         env["PATH"] = mcp_search_path(_declared_path if isinstance(_declared_path, str) else "")
@@ -669,7 +672,8 @@ async def probe_server(
             if platform_compat.IS_WINDOWS:
                 from kiro_crew.kas_env_shim import windows_child_command
 
-                started = await asyncio.to_thread(windows_child_command, _command, env) or _command
+                child = await asyncio.to_thread(windows_child_command, _command, env)
+                started = child or _command
             resolved = saved_command_casing(started)
         else:
             resolved = resolved_command_casing(shutil.which(_command, path=effective_path))

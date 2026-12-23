@@ -745,6 +745,8 @@ def rebuild_agent_config(
     sources_read = mcp_sources.sources_fingerprint()
     sources = mcp_sources.merge_mcp_sources(config)
 
+    from kiro_crew.platform_compat import current_bundle_command
+
     # Resolve MCP commands to absolute paths and validate.
     #
     # Resolution-aware fallback: a server can be defined in several sources
@@ -764,7 +766,8 @@ def rebuild_agent_config(
 
         Accepts an absolute path directly when the file exists and is
         executable — shutil.which can fail inside user-namespace sandboxes
-        even when the file is fine.
+        even when the file is fine. One an update of the desktop app moved is
+        followed first (``current_bundle_command``).
 
         Searches the server's own env.PATH first, then the contributed MCP
         directories, then the same augmented PATH the MCP probe uses — all via
@@ -783,6 +786,7 @@ def rebuild_agent_config(
         """
         if not cmd:
             return None, ""
+        cmd = current_bundle_command(cmd)
         if os.path.isabs(cmd) and os.path.isfile(cmd) and os.access(cmd, os.X_OK):
             return saved_command_casing(cmd), ""
         # Case-insensitive PATH key: a Windows-authored spec says "Path", and

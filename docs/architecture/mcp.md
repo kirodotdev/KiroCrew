@@ -1835,6 +1835,20 @@ in one sentence with a failed MCP sync, and leaves the names out when the list
 is empty. The route answers only once the background relaunch is done, so the
 button reads "Restarting…" until then.
 
+### A command inside the desktop app's runtime
+
+The universal macOS app keeps its runtime in `backend-dist/kirocrew-backend-arm64`
+(or `-x64`), and it updates onto its host's single-arch build, which keeps it in
+`backend-dist/kirocrew-backend`. A server saved with the app's own `python3.12` by
+absolute path then names a removed file. `platform_compat.current_bundle_command`
+answers the same file in the running runtime, only when the saved path is missing, it
+sits in a runtime directory of this app's `backend-dist`, and the running runtime
+holds an executable at the same relative path; every other command comes back
+unchanged. Four readers of a saved command apply it: the spec rebuild's resolver,
+the merge of a per-template addition, the MCP page's probe, and its comparison of
+`mcp.json` with the agent spec, so a followed command does not read as out of sync.
+The saved line (`mcp.json`, `additions.json`) is not rewritten.
+
 ### Per-template MCP additions
 
 A server the user approves for an agent template on a change card is recorded in
@@ -1863,7 +1877,10 @@ own spec. One record keyed by template name.
   when, and the card id. The caller builds the entry; the record only stores it.
   For a managed server (such as the Settings sets) the merge launches the current
   invocation instead of the stored one (`with_managed_launch`): the stored line names
-  the installed version's runtime, which an upgrade removes.
+  the installed version's runtime, which an upgrade removes. Any other server saved
+  with the desktop app's own runtime (its bundled `python3.12`, say) follows a
+  renamed runtime directory the same way: see
+  [A command inside the desktop app's runtime](#a-command-inside-the-desktop-apps-runtime).
 - **No trust.** `autoApprove`, `allowedTools` and every key outside `ENTRY_KEYS` are
   refused on write and skipped on read. A merge adds the server and its `@server`
   mount in `tools`, never a grant, so its tools prompt until the user grants them

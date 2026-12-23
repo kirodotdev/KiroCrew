@@ -973,7 +973,9 @@ in `mcpServers`, so it starts in the engine's first connect batch. Where it is m
 own entry, unless that entry declares only a restriction, `disabled` /
 `disabledTools`, which then narrows the approved entry), with its `@server` mount added to `tools` and nothing added to
 `allowedTools`; a managed server launches with its current invocation, not the stored one, which names an
-installed version's runtime (`with_managed_launch`):
+installed version's runtime (`with_managed_launch`), and any other command inside the
+desktop app's runtime follows a renamed runtime directory
+(`platform_compat.current_bundle_command`):
 
 | Template | Merged by | Reaches |
 |---|---|---|
