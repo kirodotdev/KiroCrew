@@ -147,16 +147,16 @@ def _place_all(
 
 
 @pytest.fixture(autouse=True)
-def _mains_cases_place_into_the_pool(monkeypatch):
+def _mains_cases_place_into_the_pool(_floor_monkeypatch):
     """The cases imported from main's file place into the gateway's one pool, whatever tree
     they name, on the fabric's lease table."""
 
     def in_the_pool(placement):
         return lambda key, _tree, **overrides: placement(key, POOL, **overrides)
 
-    monkeypatch.setattr(tree_cases, "_kas_placement", in_the_pool(_kas_placement))
-    monkeypatch.setattr(tree_cases, "_claude_placement", in_the_pool(_claude_placement))
-    monkeypatch.setattr(tree_cases, "_place_all", _place_all)
+    _floor_monkeypatch.setattr(tree_cases, "_kas_placement", in_the_pool(_kas_placement))
+    _floor_monkeypatch.setattr(tree_cases, "_claude_placement", in_the_pool(_claude_placement))
+    _floor_monkeypatch.setattr(tree_cases, "_place_all", _place_all)
 
 
 # -- one pool, one KAS process -----------------------------------------------------

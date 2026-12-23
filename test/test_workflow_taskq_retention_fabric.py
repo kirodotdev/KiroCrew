@@ -53,7 +53,7 @@ def _runner(monkeypatch, admission, mode, agent, run_id="retention", width=1):
 
 
 @pytest.fixture(autouse=True)
-def _mains_cases_read_the_runs_lane(monkeypatch):
+def _mains_cases_read_the_runs_lane(_floor_monkeypatch):
     """Main's cases watch ``admission.lane``: here that names the lane of the run they start."""
 
     def runner_on_its_own_lane(monkeypatch, admission, *args):
@@ -61,7 +61,7 @@ def _mains_cases_read_the_runs_lane(monkeypatch):
         admission.lane = runner.lane
         return runner
 
-    monkeypatch.setattr(shared_lane, "_runner", runner_on_its_own_lane)
+    _floor_monkeypatch.setattr(shared_lane, "_runner", runner_on_its_own_lane)
 
 
 @pytest.mark.asyncio
