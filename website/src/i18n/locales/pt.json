@@ -2518,12 +2518,6 @@
       "approve_for_me_not_owners": "Approve for me só é oferecido em um chat que você conduz daqui, não em um ligado a um canal, a um agendamento ou a um app.",
       "approve_for_me_label": "Aprovar por mim",
       "approve_for_me_desc": "Neste chat, o {{productName}} pode aprovar por você os comandos rotineiros e as edições de arquivos. Ele pergunta quando uma ação precisa do seu julgamento e interrompe as ações que as regras dele bloqueiam.",
-      "approve_for_me_detail_skip": "{{productName}} verifica primeiro cada ação que o Kiro Agent quer aprovar por você: comandos arriscados, arquivos sensíveis, suas regras de aprovação e hooks",
-      "approve_for_me_detail_direct": "Ações que suas próprias regras de sempre permitir ou um preset permitem continuam rodando sem que {{productName}} pergunte",
-      "approve_for_me_detail_kept": "Se uma verificação disser não, a ação é bloqueada ou você é consultado",
-      "approve_for_me_detail_blocked": "O Kiro Agent também pode bloquear uma ação por conta própria; a linha dela então mostra “Blocked by Kiro Agent”",
-      "approve_for_me_detail_off": "Fica desligado para mensagens de um canal, de um agendamento ou de qualquer pessoa além de você, e enquanto um perfil de administrador estiver aplicado",
-      "approve_for_me_detail_logged": "Cada ação que o Kiro Agent aprova ou bloqueia assim fica registrada no log de segurança",
       "nudge_body": "É aqui que você ajusta como o {{productName}} pede aprovação. Ao escolher \"Confiança\" aqui, ele pode trabalhar neste chat sem perguntar antes — você pode voltar atrás a qualquer momento.",
       "nudge_dismiss": "Entendi",
       "nudge_title": "Quer menos pedidos de aprovação?",
@@ -2549,30 +2543,22 @@
       "mode_disabled_by_policy": "Desativado pela política de segurança da sua organização",
       "trust_default_tip_body": "Os chats novos que você inicia no painel podem abrir em Confiança, assim você não precisa mudar cada um.",
       "trust_default_tip_check_failed": "Não foi possível verificar se uma dica para tornar Confiança o padrão deve ser mostrada.",
-      "trust_default_tip_open": "Abrir configuração",
+      "trust_default_tip_open": "Mudar o modo padrão",
       "trust_default_tip_title": "Tornar Confiança o padrão?",
-      "all_chats_pill": "Aplicar a todos",
-      "all_chats_reach_note": "“Aplicar a todos” coloca cada chat aberto nesse modo, inclusive os que você configurou à mão, e os chats novos começam nele. Ao desativar, os chats abertos mantêm o modo que têm.",
-      "all_chats_pill_on": "Todos os chats: ativo",
-      "all_chats_pill_aria": "Usar {{mode}} em todos os chats",
-      "all_chats_pill_current_aria": "{{mode}} está em todos os chats. Pressione para desativar “Todos os chats”",
-      "all_chats_turn_off": "Desativar “Todos os chats”",
-      "all_chats_failed": "Não foi possível definir o modo de todos os chats. Tente novamente.",
-      "all_chats_load_failed": "Não foi possível carregar o modo de todos os chats. Feche este menu e abra-o novamente.",
-      "all_chats_afm_unavailable": "Este chat usa Normal porque Aprovar por mim não está disponível aqui.",
-      "all_chats_not_saved": "Pressione Tentar novamente para salvar. Até lá, reiniciar o {{productName}} desfaz isso.",
-      "all_chats_retry": "Tentar novamente",
-      "all_chats_overlay_owned": "“Todos os chats” está definido em config.local.json. Altere lá.",
-      "all_chats_changed": "Outra janela alterou “Todos os chats”. Este menu agora mostra essa configuração.",
-      "all_chats_mode_not_saved": "A mudança em “Todos os chats” já vale, mas reiniciar o {{productName}} a desfaz.",
-      "all_chats_pill_turn_off": "Desativar",
       "gateway_yolo_locked": "O YOLO está ativado para todo o gateway. Desative-o nas Configurações para escolher um modo aqui.",
       "open_settings": "Abrir Configurações",
       "chat_yolo_failed": "Não foi possível ativar o YOLO neste chat. Tente novamente.",
       "mode_not_saved": "Não foi possível salvar o modo, então ele não mudou. Tente novamente.",
       "pick_superseded": "Uma escolha de modo mais recente neste chat substituiu esta.",
       "yolo_confirm_title": "Ativar o YOLO?",
-      "yolo_approves_everything": "O YOLO aprova sem cartão, incluindo a maioria das regras de bloqueio que você ativou."
+      "yolo_approves_everything": "O YOLO aprova sem cartão, incluindo a maioria das regras de bloqueio que você ativou.",
+      "normal_line": "Pergunta antes de fazer mudanças.",
+      "reads_line": "Também pesquisa na memória e em chats anteriores.",
+      "approve_for_me_line": "Aprova ações de rotina. Pergunta quando tem dúvida.",
+      "trust_line": "Só pergunta em ações arriscadas.",
+      "yolo_line": "Aprova tudo, exceto os limites fixos e as regras com parada YOLO.",
+      "how_approvals_work_link": "Ver detalhes dos modos",
+      "change_default_mode_link": "Mudar o modo padrão"
     },
     "appstore": {
       "appListRow": {
@@ -19425,7 +19411,20 @@
             "end_crew_hook": "Recusada por um hook PreToolUse.",
             "end_crew_runs": "Executa após as verificações do {{productName}}.",
             "end_card": "Cartão de aprovação. Uma pessoa decide."
-          }
+          },
+          "modes_title": "Modos de aprovação",
+          "flow_title": "Como uma chamada de ferramenta é verificada",
+          "mode_normal": "Por conta própria, o {{productName}} lê arquivos, pesquisa na web e executa comandos somente leitura. Ele pergunta a você antes da maioria das mudanças.",
+          "mode_reads": "Por conta própria, o {{productName}} também pesquisa na memória, em chats anteriores, nas skills e na biblioteca de conhecimento. Ele pergunta a você antes da maioria das mudanças. As sessões que este chat inicia também usam este modo.",
+          "mode_approve_for_me": "O Kiro Agent aprova por você comandos e edições de arquivos de rotina neste chat. Ele pergunta a você quando uma ação precisa do seu julgamento.",
+          "mode_approve_for_me_checks": "O {{productName}} verifica antes cada aprovação em busca de comandos arriscados, arquivos sensíveis, suas regras de aprovação e hooks.",
+          "mode_approve_for_me_fails": "Se uma verificação falhar, o {{productName}} bloqueia a ação ou pergunta a você.",
+          "mode_approve_for_me_blocks": "O Kiro Agent também pode bloquear uma ação. A linha dela então mostra “Blocked by Kiro Agent”.",
+          "mode_approve_for_me_allows": "Suas regras de sempre permitir e as permissões predefinidas continuam rodando sem perguntar.",
+          "mode_approve_for_me_off": "Fica desligado para mensagens de um canal, de um agendamento ou de qualquer pessoa que não seja você, e enquanto um perfil de administrador se aplica.",
+          "mode_approve_for_me_logged": "O registro de segurança guarda cada ação que o Kiro Agent aprova ou bloqueia.",
+          "mode_trust": "O {{productName}} executa comandos e edita arquivos sem perguntar. Ainda assim, pergunta a você sobre ações arriscadas, como exclusões na nuvem, e sobre regras de bloqueio configuradas para perguntar em Confiança. As sessões que este chat inicia também usam este modo.",
+          "mode_yolo": "O {{productName}} aprova tudo neste chat, inclusive regras de bloqueio que você ativou. Só duas coisas ainda o impedem: regras que você colocou na parada do YOLO e limites fixos, como apagar sua pasta pessoal."
         },
         "softConfirm": {
           "section_title": "Comandos de nuvem irreversíveis",
@@ -22357,6 +22356,18 @@
       "diffLayout": {
         "description": "Mostra o código antigo e o novo em duas colunas; desativado mostra uma única coluna unificada. Alterá-lo aqui ou em qualquer diff aplica em todos os lugares.",
         "label": "Diffs divididos (lado a lado)"
+      },
+      "defaultApprovalMode": {
+        "label": "Modo de aprovação padrão",
+        "description": "Os chats novos começam neste modo. Ative “Aplicar aos chats abertos” para mudar também seus chats abertos, até os que você ajustou à mão. Os chats que não podem usar Aprovar por mim estão em Normal.",
+        "apply_to_open_chats": "Aplicar aos chats abertos",
+        "apply_failed": "Não foi possível mudar os chats abertos. Tente de novo.",
+        "applied_not_saved_one": "Aplicado a {{count}} chat aberto, mas o {{productName}} não conseguiu salvar o padrão.",
+        "applied_not_saved_many": "Aplicado a {{count}} chats abertos, mas o {{productName}} não conseguiu salvar o padrão.",
+        "applied_not_saved_other": "Aplicado a {{count}} chats abertos, mas o {{productName}} não conseguiu salvar o padrão.",
+        "apply_changed": "Outra janela mudou o padrão. Esta página agora o mostra.",
+        "policy_fallback": "A política da sua organização bloqueia {{mode}}, então chats novos começam em Normal.",
+        "gateway_yolo": "O YOLO está ativado para todo o gateway, então os chats abertos continuam nele."
       }
     },
     "display": {
