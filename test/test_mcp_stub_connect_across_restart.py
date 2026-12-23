@@ -396,6 +396,18 @@ async def test_a_server_that_dies_with_no_stop_fails_its_connect(runtime_fabric_
     assert sorted(await _answers_when_the_server_dies()) == [1, 2, 3]
 
 
+def test_a_reconnecting_persons_stub_keeps_its_queue_priority(monkeypatch, tmp_path) -> None:
+    from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    monkeypatch.setenv(START_PRIORITY_ENV, StartPriority.FOREGROUND.value)
+    argv = ["--server", "echo-mcp", "--agent", "a", "--target-command", sys.executable]
+    args = stub._parse_args([*argv, "--work-dir", str(tmp_path)])
+    first, again = stub.build_register_payload(args), stub.build_register_payload(args)
+    assert first["start_priority"] == StartPriority.FOREGROUND.value
+    assert again["origin"] == "person"
+
+
 def test_a_reconnecting_conductors_stub_keeps_its_queue_priority(monkeypatch, tmp_path) -> None:
     """The Register frame is built again for the next gatewayd, from the same start."""
     from kiro_crew.call_origin import ORIGIN_ENV

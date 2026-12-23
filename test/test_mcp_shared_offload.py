@@ -499,3 +499,45 @@ def test_many_sessions_writing_at_once_lose_no_write_and_meet_no_busy(monkeypatc
     assert all(r[2] is None for r in harness.responses)
     assert all(_text(r[1]) == "ok" for r in harness.responses if r[0] != 0)
     assert len(writes) == 120 and all(v == [0, 1, 2, 3, 4] for v in writes.values())
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_a_call_waiting_for_a_pool_of_stuck_threads_is_aged(cancelled):
+    """Nothing frees a thread, so the wait is no progress; one free thread makes it one."""
+    import concurrent.futures
+    import time
+
+    from kiro_crew.mcp_shared_calls import DEFERRED_STEP_STUCK_SECS, _DeferredEntry
+    from kiro_crew.mcp_shared_dispatch_fabric import LoopFabric
+
+    now = time.monotonic()
+    table: dict[str, Any] = {}
+    for n in range(4):
+        ctx = CallerContext(session_key=f"dashboard:chat-{n}", from_gateway=True)
+        made = table[str(n)] = _DeferredEntry(n, "slow", ctx, "", OnStepPool(lambda: "done"))
+        if n < 2:  # each holds a thread of the two past the bound
+            made.stepping, made.cancelled = concurrent.futures.Future(), cancelled
+            made.step_started = now - DEFERRED_STEP_STUCK_SECS - 1
+    table["2"].stepping = concurrent.futures.Future()  # queued; the last is not submitted yet
+    table["2"].step_queued = now - DEFERRED_STEP_STUCK_SECS - 1
+    options: dict[str, Any] = {"pending_wait_max_secs": None, "offload_calls": True}
+    fabric = LoopFabric("kirocrew-core", step_workers=2, deferred=table, **options)
+
+    def service() -> list[Any]:
+        fabric.service_deferred(
+            deferred=table,
+            cancelled_ids=set(),
+            harvest=lambda key, entry: None,
+            run_step=lambda entry: None,
+            wake=lambda *_a: None,
+            abandon_or_refuse=lambda *_a: None,
+            refuse_pool_start=lambda *_a: None,
+        )
+        return fabric.progressing_ids(time.monotonic())
+
+    try:
+        assert 2 not in service()
+        table.pop("1")
+        assert 2 in service()
+    finally:
+        fabric.shutdown()

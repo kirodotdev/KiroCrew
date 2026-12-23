@@ -8963,7 +8963,8 @@ queue and grants nothing. With the Runtime Fabric on, a session that owns a work
 ledger is `conductor` too (`turn_class`), and a session resumed with `session/load`
 is stamped as a new one is (`call_origin.stamp_session_origin`). Off, as on main,
 only a new session's stubs carry its start priority, and a resumed one is not
-stamped. A stub keeps its origin for the Register frame it sends after a reconnect.
+stamped. A stub keeps its origin, a person's start included, for the Register frame it sends after
+a reconnect.
 
 **The in-flight report.** A backend whose long calls are all deferred can prove
 they are healthy. When the client's `initialize` declared
@@ -8988,9 +8989,9 @@ offloads with the fabric on, a whole call still waiting for a pool thread is the
 queue's wait, as a call queued behind main's worker is, and stays named
 (`LoopFabric.service_deferred`); a call holding its thread past the bound is dropped,
 so a call that never ends still recycles the backend, as on main. The gateway keeps no
-age for a call its client cancelled, so once such a call is stuck, its session's calls
-held back behind it are not named either and recycle the backend
-(`LoopFabric.progressing_ids`). A server that
+age for a call its client cancelled, so a call that waits for what a stuck one holds, its
+session's turn or (where every thread is stuck) a pool thread, is not named either and
+recycles the backend (`LoopFabric._stuck`). A server that
 did not opt in neither advertises the key nor sends the frame, even to a client
 that declared it. An opted-in loop advertises the key in its
 `initialize` result on every platform; the relayed one (`mcp_listing_gateway`) reads the same `StdioServer.reports_inflight`. The gateway asks for the report on every `initialize`

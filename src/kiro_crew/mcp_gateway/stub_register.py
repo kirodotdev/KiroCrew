@@ -466,8 +466,8 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     # a target this stub later execs itself never inherits it. Absent means
     # background, and the field is then omitted below.
     start_priority = priority_from_wire(os.environ.pop(START_PRIORITY_ENV, ""))
-    # A conductor's session (``call_origin.attach_origin``): its calls go ahead of
-    # workers' on a shared backend's queue. Read once and removed, as above, and
+    # A person's start, or a conductor's session (``call_origin.attach_origin``): its calls
+    # go ahead of workers' on a shared backend's queue. Read once and removed, as above, and
     # kept on *args*: a reconnect builds its Register frame from them again. Only
     # with the runtime fabric on: off, no start stamps it.
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
@@ -475,10 +475,12 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     origin = ""
     if runtime_fabric_on():
         from kiro_crew.call_origin import ORIGIN_ENV  # noqa: PLC0415 -- on only
-        from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR  # noqa: PLC0415
+        from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON  # noqa: PLC0415
 
         if os.environ.pop(ORIGIN_ENV, "") == ORIGIN_CONDUCTOR:
             args.start_origin = ORIGIN_CONDUCTOR
+        if start_priority is StartPriority.FOREGROUND:
+            args.start_origin = ORIGIN_PERSON
         origin = getattr(args, "start_origin", "")
 
     payload = {
