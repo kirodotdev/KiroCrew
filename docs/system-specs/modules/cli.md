@@ -3849,6 +3849,13 @@ pins the contract.
     an operator who wants core files sets `LimitCORE=infinity` in a drop-in
     (`systemctl [--user] edit kirocrew`). An installed unit keeps its text
     until `kirocrew service install` re-renders it.
+  - No journal level prefix: `SyslogLevelPrefix=no`. stdout and stderr go to
+    the journal, where a line that starts with `<N>` would set its own
+    priority. The gateway writes no such prefix itself, so one can only come
+    from a logged value that holds a line break. With the setting off every
+    line is filed at the stream's own priority, its text unchanged. An
+    installed unit keeps its text until `kirocrew service install` re-renders
+    it.
   - **A home another gateway already serves is not retried.** `kirocrew
     gateway` takes `<home>/gateway.lock` before it binds anything. One
     predicate decides whether a refusal is the kind a restart cannot heal:
