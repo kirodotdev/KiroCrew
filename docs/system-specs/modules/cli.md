@@ -2917,8 +2917,10 @@ that already identified the gateway (the desktop app's stuck-gateway restart).
 It skips the steps below: it opens a pidfd on `PID`, checks that `PID` is the
 sole listener on `PORT`, looks like a Kiro Crew gateway and is the live holder
 of this home's `gateway.lock`, re-checks the listener, then sends SIGTERM
-through the pidfd. Any failed check, and any host without both
-`os.pidfd_open` and `signal.pidfd_send_signal` (macOS, Windows), refuses with
+through the pidfd. A Python built without `os.pidfd_open` and
+`signal.pidfd_send_signal` makes the raw syscalls instead
+(`_process_group_supervisor`). Any failed check, any host but Linux, and a
+pidfd open or send the kernel refuses (the refusal names its error) refuse with
 no signal and exit 1.
 
 `kirocrew stop --port PORT --expect-pid PID --keeps-grants` is the desktop
@@ -2928,9 +2930,9 @@ gateway another running desktop app supervises (`_refuse_desktop_supervised`
 with an explicit port, exit 1) and a worktree removal or a cutover in progress
 (`_refuse_if_held_off`, exit 75). Where a pidfd opens and `PID` looks like a
 Kiro Crew gateway, the stop is the pinned stop above. Where no pidfd can be
-opened (no `os.pidfd_open` or `signal.pidfd_send_signal`, or `pidfd_open`
-fails) or the command line is not recognised, it does not refuse: after the
-same listener and lock checks it ends `PID` through the authenticated shutdown
+opened or signalled through (off Linux, or the call fails) or the command line is
+not recognised, it does not refuse: after the same listener and lock checks it
+ends `PID` through the authenticated shutdown
 (`POST /api/shutdown`), whose connection-bound peer check requires the
 connected peer to be `PID` as well as the gateway recorded for the port (pid
 and start token), audited `via=api reason=expect_pid_no_pidfd` or

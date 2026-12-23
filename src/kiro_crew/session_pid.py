@@ -26,7 +26,7 @@ from stat import S_ISREG  # noqa: F401
 from typing import TYPE_CHECKING
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat  # noqa: F401
 from kiro_crew.agent_sdk.backends import (  # noqa: F401
     agent_process_markers,
     node_adapter_entry_relpaths,

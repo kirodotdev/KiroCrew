@@ -64,7 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Callable, Iterator, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.dashboard.crash_dump_store import dump_replay_lines, newest_dump_with_stacks
 from kiro_crew.kiro_prerequisite import FAKE_ACP_TEST_MODE_ENV
 from kiro_crew.testing import fake_acp_backend
@@ -819,23 +819,24 @@ def _sigkill_if_identity_matches(pid: int, token: str) -> None:
 def _pidfd_sigkill_if_identity_matches(pid: int, token: str) -> bool:
     """Pinned half of :func:`_sigkill_if_identity_matches`; False if no pidfd.
 
-    False means this host cannot pin (no wrapper, an old kernel answering
+    False means this host cannot pin (not Linux, an old kernel answering
     ENOSYS, a sandbox answering EPERM) and the caller falls back. True means the
-    pid was handled here: signalled, spared on a mismatch, or already gone.
+    pid was handled here: signalled, spared on a mismatch, or already gone. Once
+    the pidfd opens, a refused send raises: a kill by number is not pinned.
     """
-    pidfd_open = getattr(os, "pidfd_open", None)
-    pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
-    if pidfd_open is None or pidfd_send_signal is None:
+    if not platform_compat.IS_LINUX:
         return False
     try:
-        fd = pidfd_open(pid)
+        fd = _process_group_supervisor._pidfd_open(pid)
     except ProcessLookupError:
         return True
     except OSError:
         return False
     try:
         if platform_compat.process_start_time(pid) == token:
-            pidfd_send_signal(fd, platform_compat.SIGKILL)
+            _process_group_supervisor._pidfd_send_signal(fd, platform_compat.SIGKILL)
+    except ProcessLookupError:
+        return True
     finally:
         os.close(fd)
     return True

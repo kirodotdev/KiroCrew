@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 from session_scope_reap_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _enter_us_for_age,
+    _fake_pidfd,
     _make_proc,
     _make_scope,
     _ModuleProxy,
@@ -985,9 +986,7 @@ def _reparenting_scope(tmp_path, monkeypatch, *, child_start: int):
     _make_proc(proc, 302, pgrp=300, marker=False, comm="chrome", ppid=301)
     scope = _make_scope(slice_dir, "run-u1.scope", [301, 302])
     signalled: list[tuple[int, int]] = []
-    monkeypatch.setattr(
-        r, "os", _ModuleProxy(r.os, pidfd_open=lambda pid: pid + 1000, close=lambda _fd: None)
-    )
+    monkeypatch.setattr(r, "os", _ModuleProxy(r.os, close=lambda _fd: None))
 
     def send(fd, sig):
         pid = fd - 1000
@@ -996,7 +995,7 @@ def _reparenting_scope(tmp_path, monkeypatch, *, child_start: int):
             (scope / "cgroup.procs").write_text("302\n")
             _make_proc(proc, 302, pgrp=300, marker=False, comm="chrome", start_ticks=child_start)
 
-    monkeypatch.setattr(r.signal, "pidfd_send_signal", send, raising=False)
+    _fake_pidfd(monkeypatch, lambda pid: pid + 1000, send)
     return slice_dir, proc, signalled
 
 
@@ -1241,14 +1240,9 @@ def test_fallback_signals_recheck_skips_recycled_pid(tmp_path, monkeypatch):
     # Override os on the module reference (a proxy) rather than mutating the real
     # os module: a global ``os.close`` no-op silently leaks every descriptor that
     # any code — tmp_path teardown included — closes during this test.
-    monkeypatch.setattr(
-        r, "os", _ModuleProxy(r.os, pidfd_open=lambda pid: pid + 1000, close=lambda _fd: None)
-    )
-    monkeypatch.setattr(
-        r.signal,
-        "pidfd_send_signal",
-        lambda fd, sig: signalled.append((fd - 1000, sig)),
-        raising=False,
+    monkeypatch.setattr(r, "os", _ModuleProxy(r.os, close=lambda _fd: None))
+    _fake_pidfd(
+        monkeypatch, lambda pid: pid + 1000, lambda fd, sig: signalled.append((fd - 1000, sig))
     )
 
     cleared = r._reclaim_scope(

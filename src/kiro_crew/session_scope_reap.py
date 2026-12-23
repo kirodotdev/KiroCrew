@@ -51,7 +51,6 @@ from __future__ import annotations
 import functools
 import logging
 import os
-import signal
 import subprocess
 import sys
 import time
@@ -60,7 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.constants import KIROCREW_SPAWNED_ENV
 from kiro_crew.runtime_ownership import (
     RUNTIME_TENANCY,
@@ -543,12 +542,11 @@ def _pidfd_signal_owned(
     member is held to fresh tree ownership. ``reason`` is non-empty when the
     host cannot safely perform this signal or the member cannot be attributed.
     """
-    pidfd_open = getattr(os, "pidfd_open", None)
-    pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
-    if pidfd_open is None or pidfd_send_signal is None:
+    if not platform_compat.IS_LINUX:
         return False, "pidfd signalling unavailable"
     try:
-        fd = pidfd_open(pid)
+        # Works on a Python built without the os and signal wrappers too.
+        fd = _process_group_supervisor._pidfd_open(pid)
     except ProcessLookupError:
         return False, ""
     except OSError as exc:
@@ -565,7 +563,7 @@ def _pidfd_signal_owned(
             if pid not in owned:
                 return False, "member not attributable to this install"
         try:
-            pidfd_send_signal(fd, sig)
+            _process_group_supervisor._pidfd_send_signal(fd, sig)
         except ProcessLookupError:
             return False, ""
         except OSError as exc:

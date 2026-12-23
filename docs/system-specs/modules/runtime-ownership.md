@@ -393,6 +393,14 @@ A convention site that drops its gate call is not caught: the primitive call it
 still makes stays counted, so `BYPASS_SITES` does not move and the suite stays
 green. Adding a site to `ATTRIBUTED_KILL_PATHS` is what promotes it.
 
+The scope reaper (`session_scope_reap._pidfd_signal_owned`) and the group-member
+signal (`session_pid_provider_kill._signal_pid_by_identity`) pin the process
+through `_process_group_supervisor`'s pidfd calls, which make the raw syscalls on
+a Python built without `os.pidfd_open` and `signal.pidfd_send_signal`. Where no
+pidfd opens, the scope reaper signals nothing. The group-member signal re-checks
+the start id and signals by number only off Linux or where the kernel answers
+ENOSYS or EPERM; any other refused open signals nothing.
+
 Releasing before the signal is shared rather than re-implemented:
 `process_identity.release_teardown_lease` releases the lease held by the teardown's
 OWN subject — matched by the handle's pid and start identity, from the manager's

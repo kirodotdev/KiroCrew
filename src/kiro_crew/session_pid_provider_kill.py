@@ -21,13 +21,12 @@ from __future__ import annotations
 import errno
 import logging
 import os
-import signal
 import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.runtime_ownership import (
     authorize_runtime_kill,
     commit_runtime_teardown,
@@ -575,18 +574,17 @@ def _signal_pid_by_identity(pid: int, sig: int, start: str) -> bool:
         os.kill(pid, sig)
         return True
 
-    opener = getattr(os, "pidfd_open", None)
-    sender = getattr(signal, "pidfd_send_signal", None)
-    if opener is None or sender is None:
+    if not platform_compat.IS_LINUX:
         return _by_number()
     try:
-        fd = opener(pid)
+        # Works on a Python built without the os and signal wrappers too.
+        fd = _process_group_supervisor._pidfd_open(pid)
     except ProcessLookupError:
         return False
     except OSError as exc:
         if exc.errno in _PIDFD_ABSENT_ERRNOS:
-            # The attribute exists on any Linux build, but the SYSCALL answers
-            # ENOSYS before 5.3 (and a seccomp filter can hide it with EPERM).
+            # The SYSCALL answers ENOSYS before 5.3 (and a seccomp filter can hide
+            # it with EPERM).
             # The capability is absent on this host, which is precisely the case
             # the numeric path is for.
             return _by_number()
@@ -610,7 +608,7 @@ def _signal_pid_by_identity(pid: int, sig: int, start: str) -> bool:
         if platform_compat.get_process_start_id(pid) != start:
             return False
         try:
-            sender(fd, sig)
+            _process_group_supervisor._pidfd_send_signal(fd, sig)
         except OSError as exc:
             # pidfd_send_signal landed in 5.1 and pidfd_open in 5.3, so the two
             # can disagree; the same split applies.

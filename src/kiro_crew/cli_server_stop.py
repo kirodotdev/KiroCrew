@@ -27,7 +27,7 @@ import urllib.error
 import urllib.request
 from typing import NoReturn
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.cli_server_peer import (
     _CLI_LOOPBACK,
     _GatewayPeerRefused,
@@ -374,12 +374,12 @@ def _stop_expected_pid(port: int, expect_pid: int, *, shutdown_unpinnable: bool 
     Windows) the stop refuses. Every refusal signals nothing and exits 1.
 
     *shutdown_unpinnable* (the desktop app's ``--expect-pid`` with
-    ``--keeps-grants``) does not refuse where no pidfd can be opened or the
-    command line is not recognised: after the same listener and lock checks it
-    ends ``expect_pid`` through the authenticated shutdown, whose peer check on
-    the connection that carries the secret also requires that pid. A shutdown
-    the gateway does not accept is a refusal. Nothing on this path falls back to
-    the port.
+    ``--keeps-grants``) does not refuse where no pidfd can be opened or
+    signalled through, or the command line is not recognised: after the same
+    listener and lock checks it ends ``expect_pid`` through the authenticated
+    shutdown, whose peer check on the connection that carries the secret also
+    requires that pid. A shutdown the gateway does not accept is a refusal.
+    Nothing on this path falls back to the port.
     """
 
     def refuse(reason: str, message: str) -> NoReturn:
@@ -429,9 +429,8 @@ def _stop_expected_pid(port: int, expect_pid: int, *, shutdown_unpinnable: bool 
                 break
         _stop_mcp_gateway_daemon()
 
-    pidfd_open = getattr(os, "pidfd_open", None)
-    pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
-    if platform_compat.IS_WINDOWS or pidfd_open is None or pidfd_send_signal is None:
+    # Its pidfd calls also work on a Python built without the os and signal wrappers.
+    if not platform_compat.IS_LINUX:
         if not shutdown_unpinnable:
             refuse(
                 "unpinnable_platform",
@@ -441,14 +440,13 @@ def _stop_expected_pid(port: int, expect_pid: int, *, shutdown_unpinnable: bool 
             refuse("invalid_pid", f"Pid {expect_pid} is not a process id.")
         shut_down("expect_pid_no_pidfd")
         return
-    if expect_pid <= 0:
+    # A number past a C int is no pid, and the raw syscall would cut it to another one.
+    if not 0 < expect_pid <= 0x7FFFFFFF:
         refuse("invalid_pid", f"Pid {expect_pid} is not a process id.")
     try:
-        pidfd = pidfd_open(expect_pid)
+        pidfd = _process_group_supervisor._pidfd_open(expect_pid)
     except ProcessLookupError:
         refuse("process_already_exited", f"Pid {expect_pid} has already exited.")
-    except OverflowError:
-        refuse("invalid_pid", f"Pid {expect_pid} is not a process id.")
     except OSError as exc:
         if not shutdown_unpinnable:
             refuse("identity_unavailable", f"Cannot pin pid {expect_pid} ({exc}).")
@@ -464,11 +462,17 @@ def _stop_expected_pid(port: int, expect_pid: int, *, shutdown_unpinnable: bool 
         check_lock_holder()
         check_listener()
         try:
-            pidfd_send_signal(pidfd, signal.SIGTERM)
+            _process_group_supervisor._pidfd_send_signal(pidfd, signal.SIGTERM)
         except ProcessLookupError:
             refuse("process_already_exited", f"Pid {expect_pid} has already exited.")
-        except PermissionError:
-            refuse("permission_denied", f"No permission to stop pid {expect_pid}.")
+        except OSError as exc:
+            # A syscall filter can allow pidfd_open and refuse the send.
+            if not shutdown_unpinnable:
+                if isinstance(exc, PermissionError):
+                    refuse("permission_denied", f"No permission to stop pid {expect_pid}.")
+                refuse("signal_unavailable", f"Cannot signal pid {expect_pid} ({exc}).")
+            shut_down("expect_pid_no_pidfd")
+            return
     finally:
         os.close(pidfd)
 
