@@ -50,9 +50,9 @@ from kiro_crew import agent_scratch
 from kiro_crew import agent_scratch_trees_fabric as trees_fabric
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-from kiro_crew.atomic_write import rename_with_retry
+from kiro_crew.atomic_write import atomic_write, rename_with_retry
 from kiro_crew.aws_vend.helper import CONFIG_DIR_NAME
-from kiro_crew.bounded_read import NotRegularFileError, bounded_read_regular_file
+from kiro_crew.bounded_read import bounded_read_regular_file
 
 if TYPE_CHECKING:
     from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
@@ -82,6 +82,8 @@ _LOCK = threading.Lock()
 _MOVE_LOCK = threading.Lock()
 #: Most names tried for one directory's files in a chat's folder.
 _MAX_EARLIER = 1000
+#: Most read of a file that names the other half of a git worktree: one path.
+_GIT_LINK_BYTES = 1 << 16
 #: Folders remembered per session: two starts of one chat can each be given one.
 _FOLDERS_PER_KEY = 4
 #: How long a directory with files a chat is still owed is kept from the scratch sweep.
@@ -206,7 +208,7 @@ def _bring_files(session_key: str, window: Path, folder: Path) -> None:
       and the sweep keeps it (here: only a finished directory's entry is taken back);
     - an entry moves by one rename that follows no link, into a directory made for it, so it
       replaces nothing (:func:`_move_entries`);
-    - an entry a move would break, or that is not the chat's, stays (:func:`_move_entries`).
+    - an entry that is not the chat's stays (:func:`_not_the_chats`).
 
     Blocking.
     """
@@ -309,31 +311,33 @@ def _not_the_chats(entry: Path) -> bool:
     return named and (_is_marker(entry) or stat.S_ISDIR(os.lstat(entry).st_mode))
 
 
-def _raise(error: OSError) -> None:
-    raise error
-
-
-def _linked_worktree(entry: Path) -> bool:
-    """Whether *entry* is or holds a linked git worktree, or a repository that has one. Each
-    names the other by absolute path, so a rename of either breaks the pair."""
-    if not agent_scratch._is_plain_dir(entry):
-        return False
-    for at, dirs, files in os.walk(entry, onerror=_raise):
-        if ".git" in files:  # a submodule has one too, with a relative path that moves along
-            with contextlib.suppress(NotRegularFileError):
-                if b"/worktrees/" in bounded_read_regular_file(os.path.join(at, ".git"), 4096):
-                    return True
-        if "HEAD" in files:
-            if "worktrees" in dirs:
-                return True
-            dirs[:] = [d for d in dirs if d != "objects"]
-    return False
+def _repoint_worktrees(source: Path, to: Path) -> None:
+    """In what moved from *source* to *to*, rename *source* in the absolute paths by which a
+    repository and a linked worktree of it name each other. A worktree of a repository
+    elsewhere needs nothing: it names that one, and git itself renews the way back. Looks for
+    a repository in *to*, its entries and theirs; writes through no link; only logs a failure."""
+    old, new = (os.fsencode(Path(os.path.realpath(p)).as_posix() + "/") for p in (source, to))
+    base = Path(os.fsdecode(new))
+    for up in ("", "*/", "*/*/"):
+        for link in list(base.glob(f"{up}.git/worktrees/*/gitdir")):
+            try:
+                there = bounded_read_regular_file(str(link), _GIT_LINK_BYTES)
+                if not there.startswith(old):
+                    continue
+                worktree = Path(os.fsdecode(there.replace(old, new, 1).rstrip(b"\r\n")))
+                for path in (worktree, link):
+                    if Path(os.path.realpath(path)) != path:
+                        raise OSError(errno.ELOOP, "reached through a link", str(path))
+                    text = bounded_read_regular_file(str(path), _GIT_LINK_BYTES)
+                    atomic_write(path, text.replace(old, new, 1))
+            except (OSError, ValueError):
+                logger.warning("agent-scratch: git worktree link %s not moved", link, exc_info=True)
 
 
 def _move_entries(source: Path, folder: Path, tree: str, *, loose: bool) -> None:
     """Move *source*'s entries, of a *loose* one only the chat's, into a directory made for
-    them. One that cannot move, or would break, does not stop the others; the first such
-    error is raised at the end."""
+    them. One that cannot move does not stop the others; the first such error is raised at
+    the end."""
     src = parent = dst = None
     failed: OSError | None = None
     try:
@@ -344,9 +348,6 @@ def _move_entries(source: Path, folder: Path, tree: str, *, loose: bool) -> None
             try:
                 if loose and _not_the_chats(entry):
                     continue
-                if _linked_worktree(entry):
-                    why = "git worktree links; move it by hand, then run `git worktree repair`"
-                    raise OSError(errno.EXDEV, why, str(entry))
                 names.append(name)
             except OSError as exc:
                 failed = failed or exc
@@ -362,6 +363,8 @@ def _move_entries(source: Path, folder: Path, tree: str, *, loose: bool) -> None
                     os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)  # rename-ok: POSIX only
             except OSError as exc:
                 failed = failed or exc
+        if names:
+            _repoint_worktrees(source, to)
         if failed is not None:
             if names:
                 with contextlib.suppress(OSError):

@@ -7001,11 +7001,12 @@ The mechanism is one extra window plus one env value, applied at three seams:
   of a move, with the move as owed; when that write fails nothing moves. The entry goes only
   once every file has moved, or when the host says the directory does not exist, so a move
   that was interrupted or refused (a file held open on Windows) is finished by the chat's next
-  start. Only names of directories in the scratch root are read from it. A linked git worktree
-  and a repository that has one name each other by absolute path, so an entry that is or holds
-  one stays in the old directory, owed, and the gateway log names it and `git worktree
-  repair`; the chat's other files come along. A sandboxed chat cannot open what stayed: a
-  person moves it, or the sweep quarantines the directory with it once the hold below is over.
+  start. Only names of directories in the scratch root are read from it. A repository and a
+  linked git worktree of it name each other by absolute path, so when both are in what moved,
+  the old directory's name in those two files is replaced (`_repoint_worktrees`; a repository
+  up to two folders deep). A worktree of a repository elsewhere needs nothing: it names that
+  one, and git renews the way back itself. A worktree outside the scratch folder of a
+  repository inside it needs `git worktree repair`.
   A directory a session of the chat, a
   second start of it or a sub-agent it started may be using now (`_in_use`: the live
   processes its owner marker names) is left as it is and recorded the same way; a

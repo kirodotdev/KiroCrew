@@ -14,6 +14,8 @@ import errno
 import json
 import logging
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,6 +28,7 @@ from kiro_crew import runtime_ownership_leases_fabric as leases_fabric
 from kiro_crew import session_scratch_fabric as scratch
 from kiro_crew.acp.types import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.session_allocation_parts import scratch_ownership
+from kiro_crew.testing.wait import default_timeout
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -462,29 +465,63 @@ def test_a_users_file_with_a_chat_folders_name_comes_along(windows) -> None:
     assert (old / "chat-ba9876543210").exists()
 
 
+def _git(cwd: Path, *args: str) -> str:
+    who = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+    done = subprocess.run(
+        ["git", *who, *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("repo_moves", [False, True], ids=["repo-elsewhere", "both-inside"])
 @pytest.mark.parametrize("loose", [False, True])
-def test_linked_git_worktrees_stay_where_git_knows_them(windows, caplog, loose) -> None:
-    """Each half names the other by absolute path. The rest of the files come along."""
+def test_a_git_worktree_works_after_the_move(windows, tmp_path, loose, repo_moves) -> None:
     old, new = windows
     source = old if loose else _open(CHAT_A, old)
-    (source / "wt").mkdir()
-    (source / "wt" / ".git").write_text("gitdir: /src/repo/.git/worktrees/wt\n")
-    (source / "repo" / ".git" / "worktrees" / "other").mkdir(parents=True)
-    (source / "repo" / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
-    (source / "clone" / ".git").mkdir(parents=True)
-    (source / "clone" / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
-    (source / "clone" / "sub").mkdir()
-    (source / "clone" / "sub" / ".git").write_text("gitdir: ../.git/modules/sub\n")
-    (source / "note.txt").write_text("mine")
+    repo = source / "repo" if repo_moves else tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / "a.txt").write_text("a")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-q", "-m", "one")
+    trees = [source / "wt"] + ([repo / ".worktrees" / "deep"] if repo_moves else [])
+    for tree in trees:
+        _git(repo, "worktree", "add", "-q", "--detach", str(tree))
+        (tree / "a.txt").write_text("not committed")
     if loose:
         scratch.note_earlier(CHAT_A, old, alone=True)
     folder = _open(CHAT_A, new)
-    assert sorted(p.name for p in folder.iterdir()) == ["clone", "note.txt"]
-    assert (source / "wt" / ".git").is_file() and (source / "repo" / ".git" / "HEAD").is_file()
-    assert "git worktree repair" in caplog.text and str(old) in caplog.text
-    assert trees_fabric.places_of(CHAT_A)[old.name].owed_since > 0
-    # Another start with nothing new to bring adds no empty folder.
-    assert sorted(p.name for p in _open(CHAT_A, new).iterdir()) == ["clone", "note.txt"]
+    for tree in trees:
+        moved = folder / tree.relative_to(source)
+        assert _git(moved, "status", "--porcelain").strip() == "M a.txt"
+        assert (moved / "a.txt").read_text() == "not committed"
+    if repo_moves:
+        assert "prunable" not in _git(folder / "repo", "worktree", "list", "--porcelain")
+    assert trees_fabric.places_of(CHAT_A).keys() == {new.name}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a symlink")
+def test_a_worktree_link_that_leads_outside_is_not_written(windows, tmp_path, caplog) -> None:
+    old, new = windows
+    source = _open(CHAT_A, old)
+    record = source / "repo" / ".git" / "worktrees" / "wt"
+    record.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    text = f"gitdir: {os.path.realpath(source)}/repo/.git/worktrees/wt\n"
+    (outside / ".git").write_text(text)
+    (source / "wt").symlink_to(outside)
+    (record / "gitdir").write_text(f"{os.path.realpath(source)}/wt/.git\n")
+    folder = _open(CHAT_A, new)
+    assert (folder / "repo").is_dir() and (outside / ".git").read_text() == text
+    assert "git worktree link" in caplog.text
 
 
 def test_off_nothing_is_noted(windows, monkeypatch: pytest.MonkeyPatch) -> None:
