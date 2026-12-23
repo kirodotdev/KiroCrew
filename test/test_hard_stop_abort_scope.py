@@ -4,11 +4,14 @@ The abort target carries the session's stub token so gatewayd spares the other
 chats on a shared runtime. The ``spawn_run`` sub-agents that share a
 process die with the stopped session, and their stubs carry tokens of their own,
 so the abort names those too. When a run cannot be named (no token, or the run
-list cannot be read), the abort covers the whole process, as before.
+list cannot be read), the abort covers the whole process, as before. The session
+layer hands the target on unopened, with the extra tokens beside it; the double
+below applies them the way ``abort.schedule_abort_for`` does.
 """
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -50,7 +53,11 @@ async def _sent(runs) -> list:
     deps = SimpleNamespace(
         logger=MagicMock(),
         get_audit_logger=MagicMock,
-        schedule_runtime_abort=lambda target, **_kw: sent.append(target),
+        schedule_runtime_abort=lambda target, **kw: sent.append(
+            target.process_wide()
+            if kw["sessions"] is None
+            else target.with_sessions(kw["sessions"])
+        ),
     )
     service = SimpleNamespace(_deps=deps, _child_teardown=runs)
     target = RuntimeAbortTarget.build(PID, SOCK, "tok-a")
@@ -76,3 +83,24 @@ async def test_shared_sub_agents_are_named_beside_the_session():
 @pytest.mark.parametrize("runs", [_Runs([_child("")]), _Runs([], broken=True)])
 async def test_a_sub_agent_that_cannot_be_named_aborts_the_whole_process(runs):
     assert await _sent(runs) == [RuntimeAbortTarget.build(PID, SOCK)]
+
+
+def test_schedule_abort_for_applies_the_extra_tokens(monkeypatch):
+    from kiro_crew.mcp_gateway import abort as abort_mod
+
+    sent: list = []
+
+    async def _send(socket_path, pids, reason, tokens):
+        sent.append(tokens)
+        return {}
+
+    monkeypatch.setattr(abort_mod, "send_abort", _send)
+    target = RuntimeAbortTarget.build(PID, SOCK, "tok-a")
+
+    async def _run():
+        abort_mod.schedule_abort_for(target, "stop", ("tok-c",))
+        abort_mod.schedule_abort_for(target, "stop", None)
+        await asyncio.gather(*list(abort_mod._PENDING))
+
+    asyncio.run(_run())
+    assert sent == [("tok-a", "tok-c"), ()]

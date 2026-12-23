@@ -115,6 +115,7 @@ class RuntimeAbortTarget:
 def schedule_abort_for(
     target: Optional[RuntimeAbortTarget],
     reason: str = "session hard-stop",
+    sessions: "tuple[str, ...] | None" = (),
 ) -> None:
     """Fire-and-forget abort push at a runtime named by an opaque target.
 
@@ -126,9 +127,14 @@ def schedule_abort_for(
     No address predicate here: holding a non-``None`` target already means
     :meth:`RuntimeAbortTarget.build` judged the pid and socket routable, so this
     schedules the push without re-deciding.
+
+    *sessions* are more stub tokens the abort covers (the stopped session's
+    sub-agents that share its process); ``None`` means they cannot all be named,
+    so the abort covers the whole process.
     """
     if target is None:
         return
+    target = target.process_wide() if sessions is None else target.with_sessions(sessions)
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:

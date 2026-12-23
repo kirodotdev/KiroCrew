@@ -581,12 +581,12 @@ async def _stop_shared_children(
         await asyncio.wait({task}, timeout=min(remaining, _SHARED_CHILD_POLL_SECS))
 
 
-def _shared_child_tokens(self: SessionLifecycleService, key: str) -> "tuple[str, ...] | None":
+def _shared_child_tokens(service: SessionLifecycleService, key: str) -> "tuple[str, ...] | None":
     """The stub tokens of *key*'s running sub-agents that share a process, or ``None``.
 
     ``None`` when the runs cannot be listed or one has no token to name: the
     abort then covers the whole process, so no child's call is left running."""
-    runs: Any = self._child_teardown
+    runs: Any = service._child_teardown
     if runs is None or not key:
         return ()
     try:
@@ -597,7 +597,7 @@ def _shared_child_tokens(self: SessionLifecycleService, key: str) -> "tuple[str,
             and runs.has_live_shared_session(info.conversation_key or f"subagent:{info.id}")
         ]
     except Exception:
-        self._deps.logger.debug("Listing the shared sub-agents of %s failed", key, exc_info=True)
+        service._deps.logger.debug("Listing the shared sub-agents of %s failed", key, exc_info=True)
         return None
     tokens: list[str] = []
     for info in children:
@@ -621,12 +621,6 @@ async def _send_abort_for_session(self: SessionLifecycleService, key: str, sessi
     logger = self._deps.logger
     try:
         target = session.provider.runtime_abort_target()
-        if target is not None:
-            # Its sub-agents that share a process die with it, and their stubs
-            # carry their own tokens: the abort names those too. When they cannot
-            # all be named, it covers the whole process, as before.
-            tokens = _shared_child_tokens(self, key)
-            target = target.process_wide() if tokens is None else target.with_sessions(tokens)
 
         if target is not None:
             # Audit at the decision point: downstream logging happens only
@@ -644,9 +638,14 @@ async def _send_abort_for_session(self: SessionLifecycleService, key: str, sessi
                 )
             except Exception:  # pragma: no cover - audit cannot block kill
                 logger.debug("SEL audit for abort initiation failed", exc_info=True)
+            # Its sub-agents that share a process die with it, and their stubs
+            # carry their own tokens: the abort names those too, and covers the
+            # whole process when they cannot all be named (``None``). The target
+            # itself is handed on unopened.
             self._deps.schedule_runtime_abort(
                 target,
                 reason=f"hard-stop session={key}",
+                sessions=_shared_child_tokens(self, key),
             )
         else:
             logger.warning(
