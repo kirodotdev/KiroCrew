@@ -875,21 +875,28 @@ async def test_scope_stops_in_flight_hold_no_shared_worker_thread(
 
     release = threading.Event()
     ended = asyncio.Event()
+    stopping: list[str] = []
 
     def _blocking_stop(unit: str) -> bool:
-        assert release.wait(30), "release was never set"
+        stopping.append(unit)
+        assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
         return True
 
     class _Proc:
-        async def wait(self) -> int:
-            await ended.wait()
-            return 0
+        returncode = None
 
-        def kill(self) -> None:
-            ended.set()
+        def __init__(self, unit: str) -> None:
+            self.unit = unit
+
+        async def communicate(self) -> tuple[bytes, None]:
+            stopping.append(self.unit)
+            await ended.wait()
+            self.returncode = 0
+            return b"", None
 
     async def _exec(*argv: str, **kwargs: Any) -> _Proc:
-        return _Proc()
+        assert argv[1:3] == ("--user", "stop")
+        return _Proc(argv[3])
 
     monkeypatch.setattr(session_scope_reap, "_systemctl_stop", _blocking_stop)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _exec)
@@ -899,22 +906,31 @@ async def test_scope_stops_in_flight_hold_no_shared_worker_thread(
     loop = asyncio.get_running_loop()
     pool = ThreadPoolExecutor(max_workers=2)
     loop.set_default_executor(pool)
+    units = [f"kirocrew-pc-{n:016x}.scope" for n in range(4)]
+    before = set(per_chat_copy._WRAP_REAPS)
+    reaps: set[Any] = set()
     try:
-        for _ in range(4):
+        for unit in units:
+            monkeypatch.setitem(per_chat_copy._LIVE_SCOPES, unit, (0, None))
             backend = MagicMock()
             backend.process.wait = AsyncMock(return_value=0)
-            per_chat_copy.discard_wrap_on_exit(backend, None, "kirocrew-pc-0123456789abcdef.scope")
-        await asyncio.sleep(0)
+            per_chat_copy.discard_wrap_on_exit(backend, None, unit)
+        reaps = set(per_chat_copy._WRAP_REAPS) - before
+        assert len(reaps) == 4
+        # Every stop is in flight: on a worker thread, two would hold the whole pool.
+        await async_wait_until(lambda: len(stopping) >= 2, describe=lambda: stopping)
         # Bounded: a stop that holds a worker makes this time out instead of hang.
         assert (
             await finished(asyncio.to_thread(lambda: 7), "a to_thread call during the stops") == 7
         )
+        await async_wait_until(lambda: len(stopping) == 4, describe=lambda: stopping)
+        assert sorted(stopping) == units and not any(task.done() for task in reaps)
     finally:
         release.set()
         ended.set()
-        for task in list(per_chat_copy._WRAP_REAPS):
-            await task
+        await finished(asyncio.gather(*reaps), "the scope stops")
         pool.shutdown(wait=True)
+    assert not set(units) & set(per_chat_copy._LIVE_SCOPES), "a stop was not taken as done"
 
 
 def test_an_unscoped_launch_on_a_scoping_host_gets_a_named_unit(
