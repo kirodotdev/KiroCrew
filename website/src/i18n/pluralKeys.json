@@ -197,6 +197,7 @@
   "pages.chatSidebar.skip_running_sessions",
   "pages.chatSidebar.sort_filter_sessions_hidden",
   "pages.chatSidebar.stale_collapse_row_hidden",
+  "pages.chatSidebar.stale_close_all_title",
   "pages.chatSidebar.stale_collapse_row_shown",
   "pages.chatSidebar.sub_agent_needs_approval",
   "pages.chatSidebar.switch_session",

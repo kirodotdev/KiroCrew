@@ -34,6 +34,24 @@ export function closeSessionForUndo(dispatch: AppDispatch, getState: () => RootS
   })
 }
 
+/**
+ * Close several sessions the user confirmed in one dialog (the sidebar's
+ * "Close all" on a sleeping-sessions row). Each is recorded for ⌘⇧T as a single
+ * close is, so repeated presses reopen them newest first. None gets the
+ * single-session Undo: the notice would offer to reopen one session out of the
+ * batch. An older close's Undo is withdrawn for the same reason, so the notice
+ * never offers a session other than the ones just closed.
+ */
+export function closeSessionsForReopen(dispatch: AppDispatch, getState: () => RootState, slotKeys: readonly string[]): void {
+  if (getState().chat.agentSwitchNotice?.undoClose) dispatch(setAgentSwitchNotice(null))
+  for (const slotKey of slotKeys) {
+    const ref = rememberClosedSession(getState().dashboard.slots.find(s => s.key === slotKey))
+    const close = dispatch(deleteSlot(slotKey))
+    trackClosedSessionClose(ref, close.then(action => deleteSlot.fulfilled.match(action)))
+    void close.then(action => { if (deleteSlot.rejected.match(action)) forgetClosedSessionRef(ref) })
+  }
+}
+
 /** Drop the shell notice when it still offers to undo `ref`; a newer notice stays. */
 function clearUndoNotice(dispatch: AppDispatch, getState: () => RootState, ref: ClosedSessionRef): void {
   if (getState().chat.agentSwitchNotice?.undoClose === ref) dispatch(setAgentSwitchNotice(null))

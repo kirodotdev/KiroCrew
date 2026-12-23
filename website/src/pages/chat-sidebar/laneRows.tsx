@@ -19,6 +19,7 @@ import { CrewGroupSection, LocalGroupHeader } from './CrewGroups'
 import { DisclosureChevron, FOLDER_BODY_CLS, FOLDER_BODY_OPEN_PADDING, SIDEBAR_TEXT_CONTROL_CLS } from './chrome'
 import { SessionRow } from './SessionRow'
 import { StaleExpander } from './StaleExpander'
+import { sleepingCloseTargets } from './CloseSleepingDialog'
 import type { SidebarScope } from './scope'
 import { KindSectionHeader, sectionHeaders, sectionRows } from './kindSections'
 import { isActiveIn, useRowStatusSelect, type RowStatus } from './rowStatus'
@@ -88,7 +89,7 @@ export function createLaneRows(shell: SidebarScope) {
     return (
       <Fragment key={`stale-${containerId}`}>
         <StaleExpander containerId={containerId} containerName={containerName} count={staleSlots.length}
-          open={open} collapseMs={staleCollapseMs} regionId={regionId}
+          open={open} collapseMs={staleCollapseMs} regionId={regionId} closable={sleepingCloseTargets(staleSlots)}
           onToggle={() => setStaleExpanded(prev => {
             const next = new Set(prev)
             if (next.has(containerId)) next.delete(containerId); else next.add(containerId)
