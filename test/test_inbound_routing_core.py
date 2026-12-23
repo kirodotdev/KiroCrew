@@ -537,7 +537,8 @@ def test_the_registration_read_says_whether_the_row_is_registered(monkeypatch, t
     from kiro_crew.dashboard.handlers import hooks_webhook_intake as intake
 
     path = tmp_path / "hooks.json"
-    monkeypatch.setattr(intake, "_hook_store_path", lambda: path)
+    # Through the facade: more than one owner binds the name.
+    monkeypatch.setattr(H, "_hook_store_path", lambda: path)
     assert intake._hook_registered("hook:a") is False
     path.write_text(json.dumps({"a": {"context_summary": "s"}, "c": "x"}), encoding="utf-8")
     assert intake._hook_registered("hook:a") is True

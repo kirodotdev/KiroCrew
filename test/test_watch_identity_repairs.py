@@ -533,6 +533,7 @@ def test_both_retire_passes_are_restored_each_once():
 async def test_a_paused_first_watch_does_not_hide_an_active_sibling(svc, monkeypatch):
     from types import SimpleNamespace
 
+    from kiro_crew.dashboard import chat_utils
     from kiro_crew.dashboard import chat_utils_completion as completion
     from kiro_crew.dashboard import stop_report_hold
 
@@ -544,7 +545,8 @@ async def test_a_paused_first_watch_does_not_hide_an_active_sibling(svc, monkeyp
     await _arm(svc, PR_A)
     await svc.update(first.id, active=False, stopped_reason="manual")
     monkeypatch.setattr(stop_report_hold, "holds", lambda slot: True)
-    monkeypatch.setattr(completion, "effective_session_key", lambda slot: SLOT)
+    # Through the facade: more than one owner binds the name.
+    monkeypatch.setattr(chat_utils, "effective_session_key", lambda slot: SLOT)
     slot = SimpleNamespace(key=SLOT, _pending_synthesis=False)
     state = SimpleNamespace(workflow_service=None)
     assert await completion.background_wake_pending(state, slot, "test") is True

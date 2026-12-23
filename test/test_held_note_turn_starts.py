@@ -78,6 +78,9 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ("slack/gateway_runtime/result_egress.py", "_deliver_result"): (
         f"a heartbeat result: {_AUTOMATIC}"
     ),
+    ("dashboard/session_deliver.py", "deliver_gateway_prompt"): (
+        f"a gateway prompt, the heartbeat result's delivery: {_AUTOMATIC}"
+    ),
     ("dashboard/session_deliver.py", "_deliver_peer"): (
         f"another session's message, delivered with user_origin=False: {_AUTOMATIC}"
     ),

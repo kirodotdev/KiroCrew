@@ -767,6 +767,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _monitor_context_refusal,
         _parsed_also_wake_on,
         _parsed_pull_request_target,
+        _preflight_watch_reading,
     )
     from kiro_crew.mcp_tools.control_parts.schemas import (  # noqa: F401
         _ARMING_STEER_STRUCTURED_BY_DEFAULT,
@@ -778,6 +779,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _also_wake_on_property,
         _ending_clause,
         _prefers_structured_arming,
+        _watch_id_property,
         schemas,
     )
 if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still served here

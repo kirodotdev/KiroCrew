@@ -298,6 +298,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("session_deliver.py", "deliver"),
                 # A peer's steer needs a running turn to cut into.
                 ("session_deliver.py", "_deliver_peer"),
+                # A gateway prompt queued on a slot with no reserved or running turn
+                # drains the queue itself, so it never waits for a turn that is not
+                # coming.
+                ("session_deliver.py", "deliver_gateway_prompt"),
                 ("session_control_parts/session_create.py", "create_session"),
                 # A ready worker is handed to a dispatch only while nothing has
                 # reserved it: a send that has begun makes it a used session.
