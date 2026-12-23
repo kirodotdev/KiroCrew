@@ -62,9 +62,9 @@ def rebuild_tab_id_index(proj: "TranscriptReadProjection") -> None:
             tab_id = cached[1]
         else:
             generation = log._tab_id_generation
-            log._meta_cache.pop(key, None)
             try:
-                metadata, readable = log._read_metadata_status(key)
+                # By stem, as main: the listing and this index share one read of the line.
+                metadata, readable = log._read_metadata_status(path.stem)
             except Exception:
                 # A read that raises skips the key, as one reporting unreadable does below.
                 continue

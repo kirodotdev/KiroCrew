@@ -192,9 +192,11 @@ def test_a_transcript_unreadable_at_the_rebuild_is_not_left_out(
     ConversationLog(tmp_path).append(first, "user", "older", tab_id="tab-t")
     log = ConversationLog(tmp_path)
     real = log._read_metadata_status
+    # The rebuild reads by file stem, the spelling the listing caches under.
+    stem = log._path(first).stem
 
     def held(key, *args, **kwargs):
-        if key != first:
+        if key not in (first, stem):
             return real(key, *args, **kwargs)
         if raises:
             raise OSError("held open by another program")
