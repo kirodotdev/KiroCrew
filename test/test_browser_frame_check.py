@@ -1,8 +1,8 @@
-"""Whether keyboard input may land where focus is (``browser_harness/frame_check.py``).
+"""Whether input may land where it would (``browser_harness/frame_check.py``).
 
 The decision of each branch, on fakes: what the page's walker, the browser's own frame
-inspector and the element counts answer. ``test_browser_frame_sites.py`` asks the same of
-real frames, where a Chromium is named.
+inspector and the element counts answer. ``test_browser_frame_sites.py`` and
+``test_browser_frame_landing.py`` ask the same of real frames, where a Chromium is named.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.asyncio
 APP = "https://app.example/"
 OTHER = "https://other.example/"
 DOWN = RuntimeError("the browser did not answer")
-FIELD = {"focused": True, "tag": "input", "url": APP}
+FIELD = {"focused": True, "tag": "input", "ref": "e7"}
 
 
 class _Frames:
@@ -39,6 +39,13 @@ class _Frames:
         self.asked.append("focused")
         return self.field if await url_allowed(self.at) else None
 
+    def frame_of(self, tag: int) -> str:
+        return "F1" if tag == 1 else ""
+
+    async def held(self, frame_id: str) -> bool:
+        self.asked.append(f"held {frame_id}")
+        return True
+
     async def coverage(self, _count: int, url_allowed: Callable[[str], Awaitable[bool]]) -> Any:
         if isinstance(self.why, Exception):
             raise self.why
@@ -53,8 +60,10 @@ def _ctx(
     seen: Any = 0,
     unreadable: Any = 0,
     active: Any = None,
+    landing: Callable[[dict[str, Any]], Any] | None = None,
 ) -> ops.OpContext:
-    """A tab on the app's site; *app* binds the session to that site only."""
+    """A tab on the app's site; *app* binds the session to that site only. *landing* is what
+    the browser says of where input lands."""
     answers = {"framesSeen": seen, "unreadableFrames": unreadable, "activeField": active}
 
     async def helper(name: str, **kw: Any) -> Any:
@@ -64,6 +73,8 @@ def _ctx(
             if isinstance(owners, Exception):
                 raise owners
             return owners
+        if name == "landing_url":
+            return landing(kw) if landing else [APP]
         assert name == "js_isolated", name
         method = kw["expression"].removeprefix(ops.WALKER_SOURCE).strip(".()")
         return answers[method]
@@ -149,10 +160,10 @@ async def test_focus_in_the_page_itself_is_answered_as_the_page_told_it() -> Non
 async def test_a_field_in_a_frame_is_marked_by_what_the_page_around_it_knows(
     top: dict[str, Any], marks: dict[str, Any]
 ) -> None:
-    field = {"focused": True, "tag": "input"}
+    field = {"focused": True, "tag": "input", "ref": "e2", "at": "F2"}
     ctx = _ctx(_Frames("F2", field))
     assert await frame_check.focused_field(ctx, top) == {**field, **marks}
-    assert field == {"focused": True, "tag": "input"}
+    assert field == {"focused": True, "tag": "input", "ref": "e2", "at": "F2"}
 
 
 @pytest.mark.parametrize(
@@ -161,13 +172,11 @@ async def test_a_field_in_a_frame_is_marked_by_what_the_page_around_it_knows(
         None,
         _Frames("F2", None),
         _Frames("F2", {"focused": True, "tag": "input"}, at=OTHER),
-        # The frame's own answer names a document at an address the app may not use.
-        _Frames("F2", {"focused": True, "tag": "input", "url": OTHER}),
     ],
-    ids=["no inspector", "unreadable", "another site", "another document"],
+    ids=["no inspector", "unreadable", "another site"],
 )
 async def test_focus_in_a_frame_that_may_not_be_used_is_unreadable(frames: _Frames | None) -> None:
-    top = {"tag": "iframe", "frame": True, "focused": False, "hasFocus": True}
+    top = {"tag": "iframe", "frame": True, "focused": False, "hasFocus": True, "ref": "e3"}
     assert await frame_check.focused_field(_ctx(frames), top) == {
         **top,
         "focused": True,
@@ -175,26 +184,36 @@ async def test_focus_in_a_frame_that_may_not_be_used_is_unreadable(frames: _Fram
     }
 
 
-async def test_a_frame_of_the_pages_own_site_is_judged_by_its_own_address() -> None:
-    top = {**FIELD, "url": OTHER}
-    assert await frame_check.focused_field(_ctx(), top) == {**top, "unreadable": True}
-    assert await frame_check.focused_field(_ctx(app=False), top) is top
-
-
 @pytest.mark.parametrize(
-    ("app", "found", "allowed"),
+    ("frames", "top", "asks"),
     [
-        (True, {"url": APP}, True),
-        (True, {"url": OTHER}, False),
-        (True, {}, True),
-        (True, {"url": ""}, True),
-        (False, {"url": OTHER}, True),
+        (None, FIELD, {"ref": "e7"}),
+        # A field in a frame of another site: by the ref and the frame that name it.
+        (
+            _Frames("F2", {"focused": True, "tag": "input", "ref": "e2", "at": "F2"}),
+            {"tag": "iframe", "frame": True, "focused": True, "ref": "e3"},
+            {"ref": "e2", "frame": "F2"},
+        ),
     ],
 )
-async def test_only_an_apps_session_judges_the_document_by_its_address(
-    app: bool, found: dict[str, Any], allowed: bool
+@pytest.mark.parametrize(
+    ("around", "read"), [([APP, APP], True), ([OTHER, APP], False), ([APP, OTHER], False)]
+)
+async def test_a_field_takes_text_only_where_every_page_around_it_may_be_used(
+    frames: _Frames | None, top: dict[str, Any], asks: dict[str, Any], around: list[str], read: bool
 ) -> None:
-    assert await frame_check._document_allowed(_ctx(app=app), found) is allowed
+    """Text that comes in moves them all, to show the caret."""
+    asked: list[dict[str, Any]] = []
+    ctx = _ctx(frames, landing=lambda kw: asked.append(kw) or around)
+    found = await frame_check.focused_field(ctx, top)
+    assert (not found.get("unreadable"), asked) == (read, [asks])
+    free = _ctx(frames, app=False, landing=lambda _kw: pytest.fail("nobody is to be asked"))
+    assert not (await frame_check.focused_field(free, top)).get("unreadable")
+
+
+async def test_a_field_that_no_ref_names_takes_nothing_in_an_apps_session() -> None:
+    top = {"focused": True, "tag": "input"}
+    assert (await frame_check.focused_field(_ctx(), top))["unreadable"] is True
 
 
 @pytest.mark.parametrize(
@@ -211,7 +230,8 @@ async def test_only_an_apps_session_judges_the_document_by_its_address(
 async def test_a_named_key_is_refused_only_where_its_page_may_not_take_it(
     key: str, url: str, refused: bool
 ) -> None:
-    out = await frame_check.refuse_named_key(_ctx(active={**FIELD, "url": url}), key)
+    ctx = _ctx(active=FIELD, landing=lambda _kw: [url])
+    out = await frame_check.refuse_named_key(ctx, key)
     assert (out or {}).get("code") == ("focus_in_frame" if refused else None)
 
 
@@ -253,3 +273,79 @@ async def test_frames_count_as_checked_only_on_proof(
     counts: dict[str, Any], frames: _Frames | None, unchecked: int | None, why: str
 ) -> None:
     assert await frame_check.frame_check(_ctx(frames, **counts)) == (unchecked, why)
+
+
+@pytest.mark.parametrize(
+    ("urls", "code"),
+    [
+        ([APP], None),
+        ([APP, APP, OTHER], "site_not_allowed"),
+        ([""], "site_not_allowed"),
+        (["about:blank"], None),
+        (None, "ref_stale"),
+    ],
+)
+async def test_input_lands_only_where_every_page_it_reaches_may_be_used(
+    urls: Any, code: str | None
+) -> None:
+    asked: list[dict[str, Any]] = []
+
+    def landing(kw: dict[str, Any]) -> Any:
+        asked.append(kw)
+        return urls
+
+    aimed = await frame_check.aim(_ctx(landing=landing), (3.9, 4.2), (5, 6))
+    by_ref = await frame_check.refuse_refs(_ctx(landing=landing), "e1")
+    if code is None:
+        # The whole pixels that were judged are the ones to send.
+        assert (aimed, by_ref) == ([(3, 4), (5, 6)], None)
+    else:
+        assert by_ref is not None and aimed["code"] == by_ref["code"] == code
+    assert asked == [{"points": [(3, 4), (5, 6)]}, {"ref": "e1"}]
+
+
+async def test_a_session_with_no_sites_of_its_own_asks_nothing_and_changes_no_point() -> None:
+    ctx = _ctx(app=False)  # it has no answer to where input lands: asking would fail
+    assert await frame_check.aim(ctx, (3.9, 4.2)) == ((3.9, 4.2),)
+    assert await frame_check.refuse_refs(ctx, "e1") is None
+
+
+@pytest.mark.parametrize(
+    ("ref", "frames", "asks"),
+    [
+        ("f1e3", _Frames(), {"ref": "e3", "frame": "F1"}),
+        # The op itself says that these are stale, or no refs.
+        ("f2e3", _Frames(), None),
+        ("f1e3", None, None),
+        ("nonsense", _Frames(), None),
+        (None, _Frames(), None),
+    ],
+)
+async def test_a_ref_is_looked_up_in_the_frame_that_gave_it(
+    ref: Any, frames: _Frames | None, asks: dict[str, Any] | None
+) -> None:
+    asked: list[dict[str, Any]] = []
+
+    def landing(kw: dict[str, Any]) -> Any:
+        asked.append(kw)
+        return [OTHER]
+
+    out = await frame_check.refuse_refs(_ctx(frames, landing=landing), ref)
+    assert (out is not None, asked) == (asks is not None, [asks] if asks else [])
+
+
+@pytest.mark.parametrize(("address", "refused"), [(APP, False), (OTHER, True), ("", True)])
+async def test_a_file_picker_is_judged_by_the_page_its_input_is_in(
+    address: str, refused: bool
+) -> None:
+    out = await frame_check.chooser_address_refusal(_ctx(), address)
+    assert (out or {}).get("code") == ("site_not_allowed" if refused else None)
+
+
+async def test_only_a_ref_of_a_frame_can_be_held_by_a_field_around_it() -> None:
+    frames = _Frames()
+    assert await frame_check.ref_held(_ctx(frames), "f1e3") is True
+    assert await frame_check.ref_held(_ctx(frames), "e3") is False
+    assert await frame_check.ref_held(_ctx(None), "f1e3") is True
+    assert await frame_check.ref_held(_ctx(None), "e3") is False
+    assert frames.asked == ["held F1"]

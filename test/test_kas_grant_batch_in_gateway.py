@@ -56,7 +56,16 @@ async def test_a_batch_built_without_the_grant_record_still_goes_out_held(
 
     def project_without_the_record(_request):
         return kas_projection.ProjectionResult(
-            [dict(entry) for entry in built_elsewhere], None, {}, {}, frozenset(), "", "", "", {}
+            [dict(entry) for entry in built_elsewhere],
+            None,
+            {},
+            {},
+            frozenset(),
+            "",
+            "",
+            False,
+            "",
+            {},
         )
 
     monkeypatch.setattr(kas_projection, "project", project_without_the_record)

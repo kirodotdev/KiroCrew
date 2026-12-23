@@ -166,6 +166,7 @@ def resolve_projected_spec(
     *,
     project_hooks: bool = True,
     read_from: list[Path] | None = None,
+    keys_dropped: list[str] | None = None,
     app_loader: bool = True,
 ) -> tuple[dict[str, Any], Path]:
     """:func:`_resolve_projected_spec`; with the runtime fabric on, an app's agent is
@@ -173,14 +174,26 @@ def resolve_projected_spec(
     with *app_loader* False: a required run (``required_harness``) keeps its file's tools."""
     if not runtime_fabric_on():
         return _resolve_projected_spec(
-            agents_dir, agent, work_dir, notices, project_hooks=project_hooks, read_from=read_from
+            agents_dir,
+            agent,
+            work_dir,
+            notices,
+            project_hooks=project_hooks,
+            read_from=read_from,
+            keys_dropped=keys_dropped,
         )
     from kiro_crew.acp.kas_app_loader import with_app_tool_search_loader  # noqa: PLC0415
 
     found: list[Path] = []
     try:
         spec, prompt_dir = _resolve_projected_spec(
-            agents_dir, agent, work_dir, notices, project_hooks=project_hooks, read_from=found
+            agents_dir,
+            agent,
+            work_dir,
+            notices,
+            project_hooks=project_hooks,
+            read_from=found,
+            keys_dropped=keys_dropped,
         )
     finally:
         if read_from is not None:
@@ -198,6 +211,7 @@ def _resolve_projected_spec(
     *,
     project_hooks: bool = True,
     read_from: list[Path] | None = None,
+    keys_dropped: list[str] | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """The spec KAS is handed for *agent*, and the directory its prompt anchors to.
 
@@ -243,6 +257,7 @@ def _resolve_projected_spec(
     *read_from* gets the path of the agent file a spec of the user level, the
     crewmate folder or the service folder was read from
     (:func:`~kiro_crew.acp.kas_agents.load_agent_spec`); a checkout's spec adds none.
+    *keys_dropped* gets the checkout spec's dropped keys that hold a value.
     """
     from kiro_crew.agent_files import is_mate_service_agent
 
@@ -386,6 +401,8 @@ def _resolve_projected_spec(
             agent,
             ", ".join(map(repr, dropped)),
         )
+        if keys_dropped is not None:
+            keys_dropped.extend(k for k in dropped if project[k])
         if notices is not None:
             # Key names only, never values: they come from a cloned folder.
             names = ", ".join(k for k in dropped if k.isidentifier()) or "some keys"

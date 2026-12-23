@@ -89,7 +89,7 @@ def test_register_resolve_forget():
     assert reg.resolve(os.getpid(), "kirocrew-guide") is None
     reg.forget("tok-a")
     assert reg.resolve(os.getpid(), "kirocrew-core") is None
-    assert reg.candidate_pids() == frozenset()
+    assert reg.candidate_pids() == {}
 
 
 def test_unmarked_or_tokenless_elements_are_not_recorded():

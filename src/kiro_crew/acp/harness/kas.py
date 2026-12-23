@@ -106,7 +106,10 @@ from kiro_crew.acp.kas_tool_limits import (
     with_switched_off_tools,
 )
 from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN, build_kas_bundle_argv
-from kiro_crew.acp.kas_withheld_notice import withheld_credentials_notice
+from kiro_crew.acp.kas_withheld_notice import (
+    names_withheld_server,
+    withheld_credentials_notice,
+)
 from kiro_crew.acp.node_compile_cache import apply_node_compile_cache, ensure_engine_bundle_cache
 from kiro_crew.acp.session_mcp import session_mcp_disabled_servers, session_mcp_disabled_tools
 from kiro_crew.acp.spec_read_remedy import spec_read_refusal
@@ -192,6 +195,7 @@ _PROJECTION_NAMES = (
     session_mcp_disabled_servers,
     session_mcp_disabled_tools,
     session_servers_mod,
+    names_withheld_server,
     shell_refused_notice,
     worker_shell_refused_notice,
     stamp_with_env_shadows,
@@ -779,6 +783,7 @@ class KasHarness(MembershipHarness):
                 withdrawn_stubs,
                 withheld_notice,
                 shell_refused_line,
+                names_refusal,
                 helper_parent,
                 prereg_clients,
                 held_servers,
@@ -794,6 +799,7 @@ class KasHarness(MembershipHarness):
                 withheld_servers=held_servers,
                 withheld_credentials_notice=withheld_notice,
                 shell_refused_notice=shell_refused_line,
+                notice_names_refusal=names_refusal,
                 shipped_helper_parent=helper_parent,
                 mcp_prereg_clients=await asyncio.to_thread(
                     kas_client_secret.declared_clients,

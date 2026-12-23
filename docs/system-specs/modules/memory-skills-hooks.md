@@ -472,7 +472,8 @@ reset that index under the mapping: the next read kills the process with SIGBUS.
 WAL file another connection still holds is never served through WAL: the move is
 retried until the store's busy window ends, then the open fails with the lock error
 and a warning, as a held lock on the switch into WAL does, and the next open tries
-again. An undecidable mount keeps WAL, as before: unlike `tasks.db` these stores
+again. An undecidable mount (on Linux, a filesystem type the detector does not list
+included) keeps WAL: unlike `tasks.db` these stores
 have no override key, so treating "unknown" as remote would leave a local disk with
 an unreadable mount table no way back. An existing member store reopens through the
 member branch of `_init_database` (`open_member_database`, `declared_store`), which

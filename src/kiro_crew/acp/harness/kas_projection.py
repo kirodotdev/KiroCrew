@@ -62,6 +62,8 @@ class ProjectionResult(NamedTuple):
     withdrawn: frozenset[str]
     notice: str
     shell_refused: str
+    #: Whether a line of *notice* names a tool that was refused or withheld.
+    names_refusal: bool
     helper_parent: str
     prereg_clients: dict[str, str]
     held: tuple[tuple[str, str], ...] = ()
@@ -127,6 +129,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     session_mcp_disabled_tools = _k.session_mcp_disabled_tools
     session_projects_folder_hooks = _k.session_projects_folder_hooks
     session_servers_mod = _k.session_servers_mod
+    names_withheld_server = _k.names_withheld_server
     shell_refused_notice = _k.shell_refused_notice
     worker_shell_refused_notice = _k.worker_shell_refused_notice
     stamp_with_env_shadows = _k.stamp_with_env_shadows
@@ -172,6 +175,8 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     spec_notices: list[str] = []
     # The lines among them that say the agent's own file refuses the shell.
     shell_refused: list[str] = []
+    # The keys a folder's own agent file set that this session does not take.
+    keys_dropped: list[str] = []
     # A session bound to an app's own agent projects that app's registered
     # file, read by its path, as it starts (an unattended task's as judged); a
     # bound file that is gone refuses the session instead of falling back to a
@@ -206,6 +211,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
                 spec_notices,
                 project_hooks=session_projects_folder_hooks(session_key),
                 read_from=read_from,
+                keys_dropped=keys_dropped,
                 app_loader=required is None,
             )
         except kas_agents_mod.KasAgentSpecAbsent as exc:
@@ -591,6 +597,13 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         )
         if n
     )
+    names_refusal = (
+        any(shell_refused)
+        or "mcpServers" in keys_dropped
+        or names_withheld_server(
+            withheld, own_registry=not req.marks_pointers, from_file=registry_files
+        )
+    )
     # Only the route the session head was measured on carries it.
     if live.session_head_sent:
         head = session_head.head_blocks(agent, spec, session_key, PROVIDER_LABEL_KAS)
@@ -638,6 +651,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         withdrawn,
         notice,
         "\n\n".join(n for n in shell_refused if n),
+        names_refusal,
         "".join(helper_for[-1:]),
         prereg_clients,
         held,

@@ -1026,6 +1026,9 @@ class AcpSessionHandle:
         # part of their env or headers, by key name only
         # (``kas_agents.withheld_credentials_notice``); "" otherwise.
         self.kas_withheld_credentials_notice: str = ""
+        # Whether a line of it says a tool or a tool server's setting was refused or
+        # withheld (``SessionExtras.notice_names_refusal``).
+        self.kas_notice_names_refusal: bool = False
         # The part of it saying the agent's own file refuses every shell command, for
         # a sub-agent's new session (``SessionExtras.shell_refused_notice``).
         self.shell_refused_notice: str = ""
