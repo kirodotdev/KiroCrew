@@ -32,7 +32,9 @@ puts in the background has the session's own value.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
+import functools
 import hashlib
 import logging
 import os
@@ -44,7 +46,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import agent_scratch, agent_scratch_trees
+from kiro_crew import agent_scratch
 from kiro_crew import agent_scratch_trees_fabric as trees_fabric
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.atomic_write import rename_with_retry
@@ -76,6 +78,10 @@ _KEPT_MAX = 8192
 _LOCK = threading.Lock()
 #: One chat's files move at a time; taken before :data:`_LOCK`.
 _MOVE_LOCK = threading.Lock()
+#: What the host says of a name that is taken.
+_TAKEN = frozenset({errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR})
+#: Most names tried for one directory's files in a chat's folder.
+_MAX_EARLIER = 1000
 #: Folders remembered per session: two starts of one chat can each be given one.
 _FOLDERS_PER_KEY = 4
 #: How long a directory with files a chat is still owed is kept from the scratch sweep.
@@ -130,22 +136,19 @@ def note_owners(tree: Path, owners: frozenset[str]) -> None:
     their folders in it.
     """
     with_folder = [k for k in owners if agent_scratch._is_plain_dir(_folder(tree, k))]
-
-    def add(files: dict[str, dict[str, trees_fabric.Place]]) -> None:
-        for key in with_folder:
-            files.setdefault(key, {}).setdefault(tree.name, trees_fabric.Place())
-
-    if with_folder and tree.parent == agent_scratch.scratch_root():
-        trees_fabric.update_file_places(add)
+    if not with_folder or tree.parent != agent_scratch.scratch_root():
+        return
+    trees_fabric.set_places({(key, tree.name): trees_fabric.Place() for key in with_folder})
 
 
-def _in_use(session_key: str, tree: Path, window: Path) -> bool:
+def _in_use(session_key: str, tree: Path, window: Path, loose: bool) -> bool:
     """Whether a session of this chat, or one working for it, may be using *tree* now.
 
     Judged by the live processes *tree*'s owner marker names, less those of *window*: one
     this gateway placed sessions on is in use while one of the chat's is there, and one it
     has no record of is a sub-agent's own process while the chat has a sub-agent. A second
-    start of the chat at this moment makes an unplaced process, or this one, its too.
+    start of the chat at this moment makes an unplaced process, or this one, its too. The top
+    of *tree* (*loose*) is also where every session of its process keeps temporary files.
     """
     from kiro_crew import runtime_ownership
 
@@ -172,7 +175,7 @@ def _in_use(session_key: str, tree: Path, window: Path) -> bool:
             continue
         placed = table.keys_of_pid(pid)
         keys = (placed or frozenset()) | runtime_ownership.RUNTIME_TENANCY.tenant_keys_on_pid(pid)
-        if any(top_of(_PARENTS, key) == session_key for key in keys):
+        if (loose and keys) or any(top_of(_PARENTS, key) == session_key for key in keys):
             return True
         if placed is None and not keys and unplaced_is_its:
             return True
@@ -189,7 +192,7 @@ def _bring_files(session_key: str, window: Path, folder: Path) -> None:
     before the first rename out of it and until the last one is done, so a move that was
     interrupted, failed, or was put off because a session still uses the directory
     (:func:`_in_use`) is finished by the chat's next start. Every move is a rename that
-    follows no link and replaces no file. Blocking.
+    follows no link, onto a name nothing has yet (:func:`_onto_free_name`). Blocking.
     """
     root = agent_scratch.scratch_root()
     if window.parent != root:
@@ -198,8 +201,9 @@ def _bring_files(session_key: str, window: Path, folder: Path) -> None:
         with _LOCK:
             opened = _FOLDERS.get(session_key, ())
             earlier = _EARLIER.pop(session_key, None)
-        places = trees_fabric.file_places().get(session_key, {})
-        recorded = dict(places)
+        if os.path.lexists(folder) and not agent_scratch._is_plain_dir(folder):
+            return  # it works in *window* itself, or a link was planted at the name
+        places = trees_fabric.places_of(session_key)
         for one in opened:
             places.setdefault(one.parent.name, trees_fabric.Place())
         if earlier is not None and earlier[0].parent == root:
@@ -207,9 +211,7 @@ def _bring_files(session_key: str, window: Path, folder: Path) -> None:
             known = places.get(tree.name, trees_fabric.Place())
             alone = alone and not agent_scratch._is_plain_dir(tree / folder.name)
             places[tree.name] = known._replace(loose=known.loose or alone)
-        here = {window.name: places.pop(window.name, trees_fabric.Place())}
-        if os.path.lexists(folder) and not agent_scratch._is_plain_dir(folder):
-            return  # it works in *window* itself, or a link was planted at the name
+        places.pop(window.name, None)
         left = {
             name: place
             for name, place in places.items()
@@ -217,20 +219,23 @@ def _bring_files(session_key: str, window: Path, folder: Path) -> None:
             and (place.loose or agent_scratch._is_plain_dir(root / name / folder.name))
         }
         if not left:
-            if recorded.keys() - here.keys():
-                _record(session_key, here)
             return
-        _record(session_key, {**left, **here})
-        for name, place in list(left.items()):
+        before = {(session_key, name): place for name, place in left.items()}
+        trees_fabric.set_places({**before, (session_key, window.name): trees_fabric.Place()})
+        after: dict[tuple[str, str], trees_fabric.Place | None] = {}
+        for name, place in left.items():
             try:
-                if _in_use(session_key, root / name, window):
-                    raise BlockingIOError(errno.EBUSY, "a session of this chat still uses it")
-                _move_own_folder(root / name, folder)
+                if _in_use(session_key, root / name, window, place.loose):
+                    raise BlockingIOError(errno.EBUSY, "a session still uses it")
+                own = root / name / folder.name
+                if agent_scratch._is_plain_dir(own):
+                    _onto_free_name(folder, name, functools.partial(_rename_whole, own))
                 if place.loose:
-                    _move_entries(root / name, folder, _loose_names)
-                del left[name]
+                    _move_loose(root / name, folder)
+                after[(session_key, name)] = None
             except OSError:
-                left[name] = place._replace(owed_since=place.owed_since or time.time())
+                owed = place.owed_since or time.time()
+                after[(session_key, name)] = place._replace(owed_since=owed)
                 logger.warning(
                     "agent-scratch: session %s could not bring all its files from %r; its "
                     "next start tries again",
@@ -238,105 +243,103 @@ def _bring_files(session_key: str, window: Path, folder: Path) -> None:
                     name,
                     exc_info=True,
                 )
-        _record(session_key, {**left, **here})
+        trees_fabric.set_places(after)
 
 
-def _record(session_key: str, places: dict[str, trees_fabric.Place]) -> None:
-    def put(files: dict[str, dict[str, trees_fabric.Place]]) -> None:
-        if files.get(session_key) != places:
-            files.pop(session_key, None)
-            files[session_key] = places
-
-    trees_fabric.update_file_places(put)
-
-
-def _loose_names(names: list[str]) -> list[str]:
-    return [n for n in names if n not in _PROCESS_ENTRIES and not _FOLDER_NAME.fullmatch(n)]
+def _held(path: Path | str, inside: int | None = None) -> int | None:
+    """A descriptor on directory *path*, never through a link; None on Windows, which has no
+    such form, and no sandbox."""
+    if os.rename not in os.supports_dir_fd:
+        return None
+    return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=inside)
 
 
-def _move_own_folder(tree: Path, folder: Path) -> None:
-    source = tree / folder.name
-    if not agent_scratch._is_plain_dir(source):
-        return
-    if not os.path.lexists(folder):
-        rename_with_retry(source, folder)
-        return
-    _move_entries(source, folder, list)
-    os.rmdir(source)
-
-
-def _move_entries(source: Path, folder: Path, pick: Callable[[list[str]], list[str]]) -> None:
-    """Rename what *pick* chooses of *source*'s entries into *folder*, which is made if absent.
-
-    Both are held by descriptor where the host can. An entry whose name is taken in
-    *folder* arrives as ``<name>.from-<tree>``. One that cannot move does not stop the
-    others; the first such error is raised at the end.
-    """
+def _onto_free_name(folder: Path, tree: str, make: Callable[[Path, int | None], None]) -> Path:
+    """*make*'s result on the first of *folder*, ``earlier-<tree>`` in it, ``-2``, ... it can
+    take. *make* gets the path, and the descriptor of *folder* its last part is under, and
+    fails where something is there: the host's own answer, so nothing is ever replaced."""
+    make_in: int | None = None
     try:
-        os.mkdir(folder, 0o700)
-    except FileExistsError:
-        pass
-    tag = source.name if source.name != folder.name else source.parent.name
-    src = dst = None  # Windows: no descriptor form, and no sandbox
+        for n in range(_MAX_EARLIER):
+            to = folder if n == 0 else folder / (f"earlier-{tree}" + (f"-{n}" if n > 1 else ""))
+            if n == 1:
+                make_in = _held(folder)
+            try:
+                make(to, make_in)
+                return to
+            except OSError as exc:
+                if exc.errno not in _TAKEN and not (os.name == "nt" and os.path.lexists(to)):
+                    raise
+        raise FileExistsError(errno.EEXIST, "no free name for a chat's earlier files", str(folder))
+    finally:
+        if make_in is not None:
+            os.close(make_in)
+
+
+def _rename_whole(own: Path, to: Path, inside: int | None) -> None:
+    """A folder replaces at most an empty one: the host refuses any other name in use."""
+    if inside is None:
+        rename_with_retry(own, to)
+    else:
+        os.rename(own, to.name, dst_dir_fd=inside)  # rename-ok: POSIX only
+
+
+def _make_dir(to: Path, inside: int | None) -> None:
+    os.mkdir(to if inside is None else to.name, 0o700, dir_fd=inside)
+
+
+def _move_loose(tree: Path, folder: Path) -> None:
+    """Move *tree*'s entries that are its chat's into a directory made for them, so none can
+    meet a name in use. One that cannot move does not stop the others; the first such error
+    is raised at the end."""
+    names = [
+        n for n in os.listdir(tree) if n not in _PROCESS_ENTRIES and not _FOLDER_NAME.fullmatch(n)
+    ]
+    if not names:
+        return
+    to = _onto_free_name(folder, tree.name, _make_dir)
+    parent = src = dst = None
+    failed: OSError | None = None
     try:
-        if os.rename in os.supports_dir_fd:
-            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-            src = os.open(source, flags)
-            dst = os.open(folder, flags)
-        names = pick(os.listdir(source if src is None else src))
-        taken = set(os.listdir(folder if dst is None else dst))
-        failed: OSError | None = None
+        parent = _held(to.parent)
+        dst = _held(to.name, parent)
+        src = _held(tree)
         for name in names:
-            to, n = name, 1
-            while to in taken:
-                to, n = f"{name}.from-{tag}" + (f"-{n}" if n > 1 else ""), n + 1
             try:
                 if dst is None:
-                    rename_with_retry(source / name, folder / to)
+                    rename_with_retry(tree / name, to / name)
                 else:
-                    os.rename(name, to, src_dir_fd=src, dst_dir_fd=dst)  # rename-ok: POSIX only
-                taken.add(to)
-            except FileNotFoundError:
-                continue
+                    os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)  # rename-ok: POSIX only
             except OSError as exc:
                 failed = failed or exc
         if failed is not None:
+            with contextlib.suppress(OSError):
+                os.rmdir(to)  # only when nothing moved
             raise failed
     finally:
-        for fd in (src, dst):
+        for fd in (parent, src, dst):
             if fd is not None:
                 os.close(fd)
 
 
-async def hold_from_sweep(sessions: Any) -> None:
-    """Mark in use, for the scratch sweep about to run, the directories chats come back to.
+async def sweep_scratch(sessions: Any) -> None:
+    """The hourly scratch sweep, after the directories chats come back to are marked in use.
 
     Those of the sessions the idle sweep hibernated, until the idle timeout has passed for
     them (``session_hibernate.expire_hibernated``), and those a move is still owed from,
     for :data:`_OWED_HOLD_SECS`. The process of either has ended, which is all the sweep
-    judges by. Never raises.
+    judges by. Raises, with nothing swept, when they cannot be told or marked.
     """
-    try:
-        state = getattr(sessions._cleanup_boundary(), "state", None) if sessions else None
-        keys = frozenset(getattr(state, "hibernated", ()))
-        await asyncio.to_thread(_mark_in_use, keys)
-    except Exception:
-        logger.warning("agent-scratch: could not hold chats' directories", exc_info=True)
+    state = None if sessions is None else sessions._cleanup_boundary().state
+    keys = frozenset(() if state is None else state.hibernated)
+    await asyncio.to_thread(_hold_then_sweep, keys)
 
 
-def _mark_in_use(keys: frozenset[str]) -> None:
-    root, now = agent_scratch.scratch_root(), time.time()
-    held: set[Path] = set()
-    for key, places in trees_fabric.file_places().items():
-        for name, place in places.items():
-            if key in keys or 0 < place.owed_since and now - place.owed_since < _OWED_HOLD_SECS:
-                held.add(root / name)
-    for key in keys:
-        tree = agent_scratch_trees.recorded_tree(key)
-        if tree is not None:
-            held.add(tree)
-    for tree in held:
-        agent_scratch.shared_scratch_window(tree)
+def _hold_then_sweep(keys: frozenset[str]) -> None:
+    for tree in trees_fabric.held_trees(keys, time.time() - _OWED_HOLD_SECS):
+        if agent_scratch.shared_scratch_window(tree) is None and os.path.lexists(tree):
+            raise OSError(f"could not mark {tree.name!r} in use")
+    agent_scratch.sweep_dead_scratch()
 
 
 def open_folder(
@@ -377,6 +380,10 @@ def open_folder(
                 )
                 return None
     if not agent_scratch._is_plain_dir(folder):
+        if recorded and owner == session_key and window.parent == agent_scratch.scratch_root():
+            # Said on disk before another chat can join the process: the binding alone would
+            # not say later whose the files at the top of *window* are.
+            trees_fabric.set_places({(owner, window.name): trees_fabric.Place(loose=True)})
         return None
     with _LOCK:
         earlier = tuple(f for f in _FOLDERS.get(session_key, ()) if f != folder)

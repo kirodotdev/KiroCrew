@@ -26,9 +26,9 @@ def serving_after_switch(started: frozenset[str], configured: frozenset[str]) ->
 
 
 def mark_open_chats(sessions: Any) -> None:
-    """gatewayd is gone for good. An open KAS chat may hold http elements on the port
-    its front served, which nothing answers now; re-sent at its next turn, its
-    projection gets no grant and keeps stubs."""
+    """gatewayd is gone for good, or serves fewer servers. An open KAS chat may hold http
+    elements its front served, which nothing answers now; re-sent at its next turn, its
+    projection carries what is served then."""
     if sessions is None:
         return
     from kiro_crew.mcp_hot_reload import mark_reinjecting_providers, provider_reinjects_mcp
@@ -41,10 +41,10 @@ def mark_open_chats(sessions: Any) -> None:
 
 
 async def leave_ended_stubs(sessions: Any) -> None:
-    """The servers gatewayd served are not stubbed any more, and it is gone for good.
+    """Servers gatewayd served are not stubbed any more.
 
-    A stub an open session still runs waits for a daemon that never comes, then fails each
-    call. :func:`mark_open_chats` moved the chats that re-send their servers. A session
+    A stub of one that an open session still runs waits for a daemon that never comes, or is
+    refused by one that does not know the server, then fails each call. :func:`mark_open_chats` moved the chats that re-send their servers. A session
     that relaunches its process for an MCP change is marked too, and any other is reset, a
     busy one when its turn ends. Asked after the provider factory was refreshed, so what
     starts next has no such stub."""

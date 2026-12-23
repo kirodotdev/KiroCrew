@@ -50,7 +50,7 @@ def _pin_broker_calls(monkeypatch, orch: GatewayOrchestrator) -> list[tuple[str,
     async def _init(stub_servers: frozenset[str] | None = None) -> None:
         calls.append(("init", frozenset(stub_servers or ())))
         orch._mcp_stub_servers_started = frozenset(stub_servers or ())
-        orch._mcp_gateway_manager = MagicMock(name="new-broker")
+        orch._mcp_gateway_manager = MagicMock(name="new-broker", ping=AsyncMock(return_value=True))
 
     async def _stop() -> None:
         calls.append(("stop", frozenset()))
@@ -581,15 +581,18 @@ async def test_a_sharing_apply_publishes_a_broker_that_failed_to_start_as_down(
 
 @pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.asyncio
+@pytest.mark.parametrize("beside", [[], ["alpha-mcp"]])
 @pytest.mark.parametrize("served", [True, False])
 async def test_sharing_off_that_ends_the_broker_moves_every_open_session_off_it(
-    monkeypatch, served
+    monkeypatch, served, beside
 ) -> None:
-    """A stub waits for a daemon that never comes, then fails each call. A chat that
+    """Whether or not another server is still served (*beside*). A stub waits for a daemon that never comes, then fails each call. A chat that
     re-sends its servers does so at its next turn; any other session starts again."""
-    orch = _orch([])
+    orch = _orch(beside)
     orch._mcp_gateway_manager = MagicMock()
-    orch._mcp_stub_servers_started = frozenset({MANAGED_STUB_LEADER} if served else ())
+    orch._mcp_stub_servers_started = frozenset(
+        {*beside, *([MANAGED_STUB_LEADER] if served else [])}
+    )
     _pin_broker_calls(monkeypatch, orch)
     kas = MagicMock(mcp_config_wire_reinject=True, mcp_config_relaunch_reload=False)
     kiro = MagicMock(mcp_config_wire_reinject=False, mcp_config_relaunch_reload=True)
@@ -604,7 +607,7 @@ async def test_sharing_off_that_ends_the_broker_moves_every_open_session_off_it(
     await orch._apply_mcp_gateway_enabled(False)
 
     assert order == (["refreshed", ["dashboard:other"]] if served else ["refreshed"])
-    kas.mark_mcp_config_changed.assert_called_once_with()
+    assert kas.mark_mcp_config_changed.call_count == int(served or not beside)
     assert kiro.mark_mcp_config_changed.call_count == int(served)
     other.mark_mcp_config_changed.assert_not_called()
 

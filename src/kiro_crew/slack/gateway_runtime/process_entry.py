@@ -505,12 +505,13 @@ async def run_gateway(
                     )
                 from kiro_crew.edition_locks import runtime_fabric_on
 
-                if runtime_fabric_on():
-                    from kiro_crew.session_scratch_fabric import hold_from_sweep
-
-                    await hold_from_sweep(getattr(orchestrator, "sessions", None))
                 try:
-                    await asyncio.to_thread(agent_scratch.sweep_dead_scratch)
+                    if runtime_fabric_on():
+                        from kiro_crew.session_scratch_fabric import sweep_scratch
+
+                        await sweep_scratch(getattr(orchestrator, "sessions", None))
+                    else:
+                        await asyncio.to_thread(agent_scratch.sweep_dead_scratch)
                 except Exception:
                     logging.getLogger(__name__).warning("agent-scratch sweep failed", exc_info=True)
                 # The cross-process work root rides the SAME hourly wake rather

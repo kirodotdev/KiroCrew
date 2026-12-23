@@ -31,6 +31,7 @@ from kiro_crew.acp.fabric_liveness_owner import read_shell_session_id
 logger = logging.getLogger(__name__)
 
 _PROC = "/proc"
+_LISTINGS = 5
 
 #: A process by pid and start id, so a pid used again is never taken for it.
 Identity = tuple[int, str]
@@ -74,12 +75,18 @@ def shell_calls(provider: Any) -> ShellCalls | None:
 
 
 def capture(calls: ShellCalls) -> list[Identity]:
-    """The process trees of *calls*, leaf first. Blocking: walks ``/proc``."""
+    """The process trees of *calls*, leaf first. OSError when a live engine's children cannot
+    be told. Blocking: walks ``/proc``."""
     if not os.path.isdir(_PROC):
         return []
-    engine = _engine_of(calls)
+    try:
+        children = _children(_engine_of(calls))
+    except OSError:
+        if liveness.read_pid_stat(_PROC, calls.runtime_pid) is None:
+            return []  # it ended, and its commands with it
+        raise
     found: dict[int, str] = {}
-    for pid in liveness.strict_direct_children(_PROC, engine) or [] if engine else []:
+    for pid in children:
         stat = liveness.read_pid_stat(_PROC, pid)
         started = liveness.process_start_boot_secs(stat[1]) if stat is not None else None
         if started is None or started < calls.since or _owner(pid) != calls.session_id:
@@ -95,17 +102,27 @@ def _owner(pid: int) -> str | None:
     return read_shell_session_id(pid, _PROC, None)
 
 
-def _engine_of(calls: ShellCalls) -> int | None:
-    """The engine under its launchers, or None when it cannot be told.
+def _children(pid: int) -> list[int]:
+    """*pid*'s direct children; OSError when they cannot be read. A thread of *pid* that ends
+    during a listing spoils only that one, so it is listed again."""
+    for _ in range(_LISTINGS):
+        found = liveness.strict_direct_children(_PROC, pid)
+        if found is not None:
+            return found
+    raise OSError(f"the children of process {pid} could not be read")
+
+
+def _engine_of(calls: ShellCalls) -> int:
+    """The engine under its launchers; OSError when it cannot be told.
 
     A process a command detached is adopted by the outermost launcher; it names a
     session, which the engine and the launchers never do.
     """
     pid = calls.runtime_pid
     for _ in range(calls.launchers):
-        below = [p for p in liveness.strict_direct_children(_PROC, pid) or [] if _owner(p) is None]
+        below = [p for p in _children(pid) if _owner(p) is None]
         if len(below) != 1:
-            return None
+            raise OSError(f"{len(below)} processes under launcher {pid} may be the engine")
         pid = below[0]
     return pid
 

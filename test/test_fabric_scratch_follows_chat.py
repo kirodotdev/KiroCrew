@@ -194,7 +194,7 @@ def test_files_left_with_a_running_sub_agent_come_at_a_later_start(windows, monk
     assert _open(CHAT_A, new) == folder
     # Neither file replaced the other.
     assert (folder / "run.log").read_text() == "second"
-    assert (folder / f"run.log.from-{old.name}").read_text() == "first"
+    assert (folder / f"earlier-{old.name}" / "run.log").read_text() == "first"
     assert not (old / folder.name).exists()
 
 
@@ -218,7 +218,7 @@ def test_a_second_start_leaves_the_first_ones_folder_where_it_is(windows, monkey
     # Both starts have ended: the next one finds what either of them held.
     (loser / "late.txt").write_text("l")
     table._entries.clear()
-    names = sorted(p.name for p in _open(CHAT_A, third).iterdir())
+    names = sorted(p.name for p in _open(CHAT_A, third).rglob("*.txt"))
     assert names == ["late.txt", "note.txt"]
 
 
@@ -241,7 +241,7 @@ def test_a_file_that_cannot_move_yet_comes_at_the_next_start(windows, monkeypatc
         folder = _open(CHAT_A, new)
         assert sorted(p.name for p in folder.iterdir()) == ["a.txt", "z.txt"]
     _restart()
-    assert sorted(p.name for p in _open(CHAT_A, new).iterdir()) == ["a.txt", "held.txt", "z.txt"]
+    assert (_open(CHAT_A, new) / f"earlier-{old.name}" / "held.txt").read_text() == "held.txt"
     assert not (old / "held.txt").exists()
 
 
@@ -260,7 +260,8 @@ def test_the_record_of_a_chats_files_outlives_every_other_index_write(windows) -
     scratch.note_owners(old, frozenset({CHAT_A, CHAT_B}))
     assert agent_scratch_trees.record_tree(CHAT_B, new)
     assert agent_scratch_trees.abandon_tree(CHAT_B)
-    assert set(trees_fabric.file_places()) == {CHAT_A}
+    assert set(trees_fabric.places_of(CHAT_A)) == {old.name}
+    assert trees_fabric.places_of(CHAT_B) == {}
     assert agent_scratch_trees.recorded_tree(CHAT_A) is None  # it binds nobody
 
 
@@ -276,14 +277,100 @@ async def test_the_sweep_keeps_the_directory_a_chat_comes_back_to(
     monkeypatch.setattr(agent_scratch.agent_scratch_users, "scratch_users", lambda *_a: {})
     now = scratch.time.time()
     if why == "owed":
-        scratch._record(CHAT_A, {old.name: trees_fabric.Place(owed_since=now)})
+        trees_fabric.set_places({(CHAT_A, old.name): trees_fabric.Place(owed_since=now)})
     for path in (*old.rglob("*"), old):
         os.utime(path, (now - 7200, now - 7200))
     state = SimpleNamespace(hibernated={CHAT_A: object()} if why == "hibernated" else {})
     sessions = SimpleNamespace(_cleanup_boundary=lambda: SimpleNamespace(state=state))
-    await scratch.hold_from_sweep(sessions)
-    agent_scratch.sweep_dead_scratch()
+    await scratch.sweep_scratch(sessions)
     assert old.exists() is (why != "neither")
+
+
+def _index() -> Path:
+    return agent_scratch.scratch_root() / agent_scratch_trees.TREE_INDEX_FILENAME
+
+
+def test_what_a_failed_write_wanted_is_added_to_the_index_not_put_in_its_place(windows) -> None:
+    """The index cannot be read for one write: the other chat's owed move stays on it."""
+    old, new = windows
+    owed = trees_fabric.Place(owed_since=5.0)
+    trees_fabric.set_places({(CHAT_B, old.name): owed})
+    kept = _index().read_bytes()
+    _index().write_bytes(b"{half")
+    trees_fabric.set_places({(CHAT_A, old.name): trees_fabric.Place()})
+    assert _index().read_bytes() == b"{half", "an index nobody could read was replaced"
+    assert set(trees_fabric.places_of(CHAT_A)) == {old.name}
+    _index().write_bytes(kept)
+    assert agent_scratch_trees.record_tree(CHAT_A, new)
+    trees_fabric._FILES_UNSAVED.clear()  # a restart: only what is on disk counts
+    assert trees_fabric.places_of(CHAT_B) == {old.name: owed}
+    assert set(trees_fabric.places_of(CHAT_A)) == {old.name}
+
+
+def test_no_record_of_an_owed_move_is_dropped_for_size(windows, monkeypatch) -> None:
+    old, _new = windows
+    owed = trees_fabric.Place(owed_since=5.0)
+    trees_fabric.set_places({(CHAT_A, old.name): owed})
+    monkeypatch.setattr(agent_scratch_trees, "_TREE_INDEX_MAX_BYTES", _index().stat().st_size + 20)
+    trees_fabric.set_places({(CHAT_B, old.name): owed})
+    assert trees_fabric.places_of(CHAT_B) == {old.name: owed}, "this process remembers it"
+    trees_fabric._FILES_UNSAVED.clear()
+    assert trees_fabric.places_of(CHAT_A) == {old.name: owed}
+
+
+@pytest.mark.asyncio
+async def test_no_sweep_runs_while_the_index_cannot_be_read(windows, monkeypatch) -> None:
+    swept: list[int] = []
+    monkeypatch.setattr(agent_scratch, "sweep_dead_scratch", lambda: swept.append(1))
+    _index().write_bytes(b"{half")
+    with pytest.raises(OSError):
+        await scratch.sweep_scratch(None)
+    assert swept == []
+    _index().unlink()
+    await scratch.sweep_scratch(None)
+    assert swept == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_on_its_old_directory_finds_its_files_after_sharing_it(
+    windows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From before the fabric: it stays on the directory, another chat joins, then a restart."""
+
+    async def two_trees(owners: frozenset[str]) -> tuple[set[str], bool]:
+        return set(owners), True
+
+    monkeypatch.setattr(scratch_ownership, "_owner_roots", two_trees)
+    monkeypatch.setattr(scratch_ownership, "_lineage_unavailable_reason", lambda: "")
+    old, new = windows
+    (old / "report.csv").write_text("mine")
+    assert scratch.open_folder(CHAT_A, old, ACP_BACKEND_KAS, recorded=True) is None
+    _open(CHAT_B, old)
+    for key in (CHAT_A, CHAT_B):
+        assert agent_scratch_trees.record_tree(key, old)
+    _restart()
+    log = logging.getLogger("test")
+    assert await scratch_ownership._recorded_tree_of_own_session_tree(CHAT_A, log) is None
+    assert (_open(CHAT_A, new) / "report.csv").read_text() == "mine"
+    assert scratch._folder(old, CHAT_B).is_dir()
+
+
+@pytest.mark.parametrize("name", ["report.csv", "r" * 250])
+def test_a_name_the_folder_already_has_is_never_replaced(windows, monkeypatch, name) -> None:
+    """Whatever the host counts as the same name, and however long the name is."""
+    old, new = windows
+    for window, text in ((old, "old"), (new, "new")):
+        scratch._folder(window, CHAT_A).mkdir()
+        (scratch._folder(window, CHAT_A) / name).write_text(text)
+    scratch.note_owners(old, frozenset({CHAT_A}))
+    folder = _open(CHAT_A, new)
+    assert (folder / name).read_text() == "new"
+    assert (folder / f"earlier-{old.name}" / name).read_text() == "old"
+    # Another round of the same directory takes the next free name.
+    scratch._folder(old, CHAT_A).mkdir()
+    (scratch._folder(old, CHAT_A) / name).write_text("later")
+    scratch.note_owners(old, frozenset({CHAT_A}))
+    assert (_open(CHAT_A, new) / f"earlier-{old.name}-2" / name).read_text() == "later"
 
 
 def test_off_nothing_is_noted(windows, monkeypatch: pytest.MonkeyPatch) -> None:

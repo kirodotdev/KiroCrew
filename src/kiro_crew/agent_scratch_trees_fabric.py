@@ -33,7 +33,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
-from collections.abc import Callable
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -149,37 +149,45 @@ class Place(NamedTuple):
 
 
 #: The index row naming, per session key, the directories that hold its files:
-#: ``{session key: {tree name: [loose, owed_since]}}``, oldest entry first.
+#: ``{session key: {tree name: [loose, owed_since]}}``. An entry goes when its files have
+#: moved or its directory is gone, and never for size: an index that would pass its cap is
+#: not written (:func:`set_places`).
 _FILES_ROW = "\x00files"
-#: Largest text of that row; the oldest entries go first.
-_FILES_MAX_BYTES = 256 * 1024
-#: The row as this process last wanted it when its write failed, else None.
-_FILES_UNSAVED: dict[str, dict[str, Place]] | None = None
+#: What this process wants of the row and has not written: ``{(session key, tree name):
+#: place, or None for no entry}``. Laid over what the index says, by every reader and every
+#: write of the index, so an index that cannot be read is never taken for an empty one.
+_FILES_UNSAVED: dict[tuple[str, str], Place | None] = {}
 
 
 def _parse_files(row: object) -> dict[str, dict[str, Place]]:
-    from kiro_crew import agent_scratch_trees as trees
-
-    out: dict[str, dict[str, Place]] = {}
-    for key, places in row.items() if isinstance(row, dict) else ():
-        kept = {
-            name: Place(value[0] is True, float(value[1]))
-            for name, value in (places.items() if isinstance(places, dict) else ())
-            if trees._is_tree_name(name)
-            and isinstance(value, list)
-            and len(value) == 2
-            and isinstance(value[1], (int, float))
+    """The row's entries; OSError for one this module did not write."""
+    try:
+        return {
+            str(key): {str(n): Place(bool(loose), float(owed)) for n, (loose, owed) in p.items()}
+            for key, p in ({} if row is None else row).items()  # type: ignore[attr-defined]
         }
-        if kept:
-            out[key] = kept
-    return out
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise OSError("the tree index holds a files row this module did not write") from exc
+
+
+def _laid_over(
+    files: dict[str, dict[str, Place]], wanted: Mapping[tuple[str, str], Place | None]
+) -> dict[str, dict[str, Place]]:
+    """*files* with *wanted*. What an entry already says of a directory stays said: only the
+    end of a move, None, takes it back."""
+    for (key, name), place in wanted.items():
+        places = files.setdefault(key, {})
+        known = places.pop(name, Place())
+        if place is not None:
+            owed = place.owed_since or known.owed_since
+            places[name] = Place(place.loose or known.loose, owed)
+    return {key: places for key, places in files.items() if places}
 
 
 def _files(root: Path) -> dict[str, dict[str, Place]]:
-    """Every key's places. Index lock held."""
-    if _FILES_UNSAVED is not None:
-        return {key: dict(places) for key, places in _FILES_UNSAVED.items()}
-    return _parse_files(read_index_document(root).get(_FILES_ROW))
+    """Every key's places; OSError when the index cannot be read. Index lock held."""
+    files = _parse_files(read_index_document(root, strict=True).get(_FILES_ROW))
+    return _laid_over(files, _FILES_UNSAVED)
 
 
 def with_files_row(root: Path, document: str) -> str:
@@ -193,56 +201,65 @@ def with_files_row(root: Path, document: str) -> str:
             live := {n: p for n, p in places.items() if trees.agent_scratch._is_plain_dir(root / n)}
         )
     }
-    while files and len(trees.json.dumps(files)) > _FILES_MAX_BYTES:
-        for key in list(files)[: max(1, len(files) // 8)]:
-            del files[key]
     if not files:
         return document
     return trees.json.dumps({**trees.json.loads(document), _FILES_ROW: files})
 
 
-def file_places() -> dict[str, dict[str, Place]]:
-    """Every session key's recorded places (:data:`_FILES_ROW`). Blocking."""
+def places_of(key: str) -> dict[str, Place]:
+    """The directories that hold files of *key*; those this process knows of when the index
+    cannot be read. Blocking."""
     from kiro_crew import agent_scratch_trees as trees
 
-    root = trees.agent_scratch.scratch_root()
     with trees._TREE_INDEX_LOCK:
         try:
-            return _files(root)
+            files = _files(trees.agent_scratch.scratch_root())
         except (OSError, trees.agent_scratch.ScratchBoundaryError):
-            return {}
+            logger.warning("agent-scratch: the tree index is unreadable", exc_info=True)
+            files = _laid_over({}, _FILES_UNSAVED)
+        return files.get(key, {})
 
 
-def update_file_places(change: Callable[[dict[str, dict[str, Place]]], None]) -> None:
-    """Apply *change* to the places and write them when it changed any. Blocking.
+def set_places(wanted: dict[tuple[str, str], Place | None]) -> None:
+    """Record *wanted* (as :data:`_FILES_UNSAVED` holds it) in the index. Blocking.
 
-    A write that fails keeps the result in this process, which every later write of the
-    index carries.
+    A write that fails leaves the index as it is and *wanted* in this process, which lays
+    it over the index until a write lands.
     """
-    global _FILES_UNSAVED
     from kiro_crew import agent_scratch_trees as trees
 
     root = trees.agent_scratch.scratch_root()
     with trees._TREE_INDEX_LOCK:
         try:
-            before = _files(root)
-        except (OSError, trees.agent_scratch.ScratchBoundaryError):
-            before = {}
-        after = {key: dict(places) for key, places in before.items()}
-        change(after)
-        if after == before and _FILES_UNSAVED is None:
-            return
-        _FILES_UNSAVED = {key: places for key, places in after.items() if places}
-        try:
+            if not _FILES_UNSAVED and _laid_over(_files(root), wanted) == _files(root):
+                return
+            _FILES_UNSAVED.update(wanted)
             trees.agent_scratch._refuse_linked(root, "managed scratch root")
             payload = trees._index_payload(root, trees._read_tree_index(root))
             if len(payload.encode("utf-8")) > trees._TREE_INDEX_MAX_BYTES:
                 raise OSError("the tree index is full")
             trees.atomic_write(root / trees.TREE_INDEX_FILENAME, payload)
-            _FILES_UNSAVED = None
+            _FILES_UNSAVED.clear()
         except (OSError, trees.agent_scratch.ScratchBoundaryError):
+            _FILES_UNSAVED.update(wanted)
             logger.warning(
                 "agent-scratch: could not record where a chat's scratch files are; this "
                 "process remembers it until it ends",
                 exc_info=True,
             )
+
+
+def held_trees(keys: frozenset[str], owed_after: float) -> set[Path]:
+    """The directories bound to or holding files of *keys*, and those a move is owed from
+    since *owed_after*. OSError when the index cannot be read. Blocking."""
+    from kiro_crew import agent_scratch_trees as trees
+
+    root = trees.agent_scratch.scratch_root()
+    with trees._TREE_INDEX_LOCK:
+        files = _files(root)
+        names = {name for key, name in trees._read_tree_index(root).items() if key in keys}
+    for key, places in files.items():
+        names |= {n for n, p in places.items() if key in keys or p.owed_since > owed_after}
+    with trees._TREE_INDEX_LIVE_LOCK:
+        live = {tree for key, tree in trees._TREE_INDEX_LIVE.items() if key in keys}
+    return {root / name for name in names} | live

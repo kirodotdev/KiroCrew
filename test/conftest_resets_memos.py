@@ -75,6 +75,8 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.http_front_probes", "_STARTS"),
     ("kiro_crew.mcp_gateway.http_session", "_GRANTED"),
     ("kiro_crew.mcp_gateway.http_session", "_HEARD"),
+    ("kiro_crew.acp.abandoned_load_fabric", "_CLOSING"),
+    ("kiro_crew.agent_scratch_trees_fabric", "_FILES_UNSAVED"),
     ("kiro_crew.mcp_gateway.http_session", "_KEPT_STUBS"),
     ("kiro_crew.mcp_gateway.http_session", "_PASS_TOLD"),
     ("kiro_crew.mcp_gateway.http_session", "_UNREVOKED"),
@@ -101,7 +103,6 @@ _KEYS_TO_NONE = (("kiro_crew.turn_timing_probe", "_state"),)
 
 #: ``(module, name)``: a memo that is ``None`` at import and filled on first use.
 _NONE_AT_IMPORT = (
-    ("kiro_crew.agent_scratch_trees_fabric", "_FILES_UNSAVED"),
     ("kiro_crew.agent_scratch_trees_fabric", "_INDEX_PARSED"),
     ("kiro_crew.dashboard.chat_eager_spawn_fabric", "_SEM"),
     ("kiro_crew.limits_off", "_DEFAULTS"),

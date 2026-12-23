@@ -27,6 +27,7 @@ from kiro_crew.acp import runtime_session_load
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD
+from kiro_crew.testing.wait import finished
 
 _SID = "sess-unchanged-1"
 
@@ -573,3 +574,60 @@ async def test_a_reload_that_sends_nothing_keeps_what_a_child_joins(monkeypatch,
             await _reinject(provider)
     assert composed == [{key: "new"}] and sent == []
     assert kas_mcp_session_scope.owner_generations("dashboard:abc") == {key: "0"}
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirms", [True, False])
+async def test_a_load_stopped_before_its_answer_leaves_no_session_behind(
+    monkeypatch, confirms
+) -> None:
+    """The engine outlives the chat's start, and refuses the chat's prompts anywhere else."""
+    from kiro_crew.acp import abandoned_load_fabric
+
+    provider, _sent, _batch = _session(monkeypatch)
+    runtime = provider._runtime
+    asked, answer = asyncio.Event(), asyncio.Event()
+    compose = runtime._send_and_await
+
+    async def send(method: str, params: dict, timeout: float | None = None) -> dict:
+        if method == METHOD_SESSION_LOAD and not asked.is_set():
+            asked.set()
+            await answer.wait()
+        return await compose(method, params, timeout)
+
+    evicted: list[str] = []
+
+    async def evict(session_id: str) -> bool:
+        evicted.append(session_id)
+        return confirms
+
+    returned: list[tuple[str, str]] = []
+    monkeypatch.setattr(runtime, "_send_and_await", send)
+    monkeypatch.setattr(runtime, "evict_session", evict)
+    monkeypatch.setattr(runtime, "terminate_session", pytest.fail)
+    monkeypatch.setattr(
+        abandoned_load_fabric,
+        "close_after_unconfirmed_close",
+        lambda _runtime, key, sid: returned.append((key, sid)),
+    )
+
+    def load() -> asyncio.Task:
+        return asyncio.create_task(
+            runtime.load_session(
+                "", "sid-9", cwd="/w", agent="kirocrew", session_key="dashboard:abc"
+            )
+        )
+
+    first = load()
+    await finished(asked.wait(), "the load was sent")
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    again = load()  # the next start waits until the first load's session is closed
+    await asyncio.sleep(0)
+    assert evicted == []
+    answer.set()
+    handle = await finished(again, "the second load")
+    assert evicted == ["sid-9"] and handle.session_id == "sid-9"
+    assert returned == ([] if confirms else [("dashboard:abc", "sid-9")])

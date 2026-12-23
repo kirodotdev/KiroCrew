@@ -181,10 +181,40 @@ async def test_rf_row_113_a_force_end_closes_a_shared_engine_before_it_reads(
         run_kill_fabric.tool_tree, "shell_calls", lambda _p: _calls(UNALLOCATABLE_PID, "sess-a")
     )
     monkeypatch.setattr(run_kill_fabric.tool_tree, "capture", capture)
-    found = await run_kill_fabric.read_commands([(SimpleNamespace(), None)], "cron:a")
+    found = await run_kill_fabric.read_commands(
+        [(SimpleNamespace(), SimpleNamespace(pid=UNALLOCATABLE_PID))], "cron:a"
+    )
     # An engine the run is alone on is killed whole by main's path: nothing to read.
     assert found == ({UNALLOCATABLE_PID: [(UNALLOCATABLE_PID + 1, "s")]} if shared else {})
     assert (table.closed, seen) == (([UNALLOCATABLE_PID], ["sess-a"]) if shared else ([], []))
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_no_command_in_flight_still_closes_its_shared_engine(monkeypatch) -> None:
+    """What it detached earlier is in no tree and ends only with the engine."""
+    table = _Table({"cron:a", "cron:b"})
+    monkeypatch.setattr(run_kill_fabric, "table", lambda: table)
+    monkeypatch.setattr(run_kill_fabric.tool_tree, "shell_calls", lambda _p: None)
+    pairs = [(SimpleNamespace(), SimpleNamespace(pid=UNALLOCATABLE_PID))]
+    assert await run_kill_fabric.read_commands(pairs, "cron:a") == {}  # type: ignore[arg-type]
+    assert table.closed == [UNALLOCATABLE_PID]
+
+
+@pytest.mark.parametrize("engine_lives", [True, False])
+def test_children_nobody_could_read_are_not_no_children(monkeypatch, engine_lives) -> None:
+    monkeypatch.setattr(tool_tree.os.path, "isdir", lambda _p: True)
+    monkeypatch.setattr(liveness, "strict_direct_children", lambda _proc, _pid: None)
+    stat = ("S", 1.0) if engine_lives else None
+    monkeypatch.setattr(liveness, "read_pid_stat", lambda _proc, _pid: stat)
+    if engine_lives:
+        with pytest.raises(OSError, match="could not be read"):
+            tool_tree.capture(_calls(UNALLOCATABLE_PID, "sess-a"))
+    else:
+        assert tool_tree.capture(_calls(UNALLOCATABLE_PID, "sess-a")) == []
+    # One spoiled listing is asked again.
+    listings = iter([None, []])
+    monkeypatch.setattr(liveness, "strict_direct_children", lambda _proc, _pid: next(listings))
+    assert tool_tree.capture(_calls(UNALLOCATABLE_PID, "sess-a")) == []
 
 
 @pytest.mark.asyncio
@@ -204,7 +234,10 @@ async def test_a_command_tree_that_could_not_be_read_is_a_kill_failure(monkeypat
         run_kill_fabric.tool_tree, "end", lambda engine, _tree: ended.append(engine) or []
     )
     pairs = [
-        (SimpleNamespace(provider=_calls(UNALLOCATABLE_PID + n, sid)), None)
+        (
+            SimpleNamespace(provider=_calls(UNALLOCATABLE_PID + n, sid)),
+            SimpleNamespace(pid=UNALLOCATABLE_PID + n),
+        )
         for n, sid in ((2, "sess-b"), (3, "sess-a"))
     ]
     found = await run_kill_fabric.read_commands(pairs, "cron:a")  # type: ignore[arg-type]
