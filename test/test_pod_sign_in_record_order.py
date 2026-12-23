@@ -69,9 +69,22 @@ def test_the_boot_writes_the_sign_in_only_after_its_last_refusal() -> None:
     )
     assert sorted(_calls(func, writers)) == sorted(callers["pod/runtime_boot.py"])
     first = min(_calls(func, writers))
+    # The exec itself can only come after the writes, so a failed exec is the one
+    # refusal that may follow them; its handler withdraws the record
+    # (``test_pod_boot_exec_failure``). Only the handlers of a ``try`` around
+    # ``execve`` are let through.
+    exec_handlers = {
+        n.lineno
+        for t in ast.walk(func)
+        if isinstance(t, ast.Try) and any(_calls(s, {"execve"}) for s in t.body)
+        for h in t.handlers
+        for n in ast.walk(h)
+        if hasattr(n, "lineno")
+    }
     later = [line for line in _calls(func, {"_refuse"}) if line > first]
     # A raised PodError is a refusal too: ``boot`` turns it into one.
     later += [n.lineno for n in ast.walk(func) if isinstance(n, ast.Raise) and n.lineno > first]
+    later = [line for line in later if line not in exec_handlers]
     assert not later, f"_boot_unguarded refuses at lines {later}, after a sign-in write"
 
 

@@ -796,6 +796,10 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # a restart may clear, so it still escapes for the service manager.
         if exc.errno not in (errno.ENOENT, errno.ENOEXEC, errno.EACCES):
             raise
+        # No gateway started, so the mode recorded above speaks for no pod: withdraw
+        # it, as a record that could not be written is, so the lend reads none.
+        with contextlib.suppress(OSError):
+            (home_dir / pod_sign_in.RECORD_NAME).unlink()
         return _refuse(
             cfg,
             name,

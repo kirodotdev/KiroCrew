@@ -31,6 +31,7 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
 
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import sign_in as pod_sign_in
 from kiro_crew.pod.config import TERMINAL_BOOT_EXIT_CODES, PodConfig
 
 _REAL_ACCESS = os.access
@@ -72,6 +73,8 @@ def _boot_refused(c: PodConfig, bin_path: Path) -> None:
     assert f"could not exec {bin_path}" in reason, reason
     notes = sorted(p.name for p in c.pods_dir.glob("*.refused"))
     assert notes == ["x.refused"], notes
+    # No gateway started, so no sign-in mode is left for the lend to read.
+    assert pod_sign_in.applied_mode(c.home_dir("x")) is None
 
 
 @requires_posix_pod_lifecycle
@@ -125,3 +128,4 @@ def test_a_working_venv_still_execs_once_with_no_note(
     # during the boot does not change the count.
     assert [path for path, _argv in seen if path == str(bin_path)] == [str(bin_path)]
     assert rt.refusal_reason(c, "x") is None
+    assert pod_sign_in.applied_mode(c.home_dir("x")) is not None
