@@ -16,7 +16,7 @@ import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { ChannelPane, InfoPanel, NewChannelDialog } from './BotMessagingView'
 import { BotMessagingColumn } from './BotMessagingColumn'
 import { RosterChannelRows } from './BotMessagingRosterChannels'
-import { botMessagingView, setBotMessagingDraft, setBotMessagingSendFailed, useOpenChannel } from './useBotMessaging'
+import { POLICY_REFUSED, botMessagingView, setBotMessagingDraft, setBotMessagingSendFailed, useOpenChannel } from './useBotMessaging'
 
 const TEAM: Conversation = {
   id: 'team', kind: 'channel', name: 'team', members: ['owner', 'momo'], unread: 0, listen: { momo: 'mentions' },
@@ -361,14 +361,127 @@ describe('Bot messaging channel pane', () => {
     expect(await screen.findByTestId('bot-messaging-create-error')).toHaveTextContent(text)
   })
 
-  it('Create before the user list loads sends no owner id, which the server adds', async () => {
+  it('Create stays off while the Bot list loads', async () => {
     vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(() => new Promise(() => {}))
-    const create = vi.spyOn(botMessagingApi, 'createChannel').mockResolvedValue({ ...TEAM, id: 'early', name: 'early' })
+    const create = vi.spyOn(botMessagingApi, 'createChannel')
     await act(async () => { renderIn(<NewChannelDialog bot="momo" />) })
     await act(async () => { botMessagingView.setNewOpen(true) })
     fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'early' } })
+    expect(screen.getByTestId('bot-messaging-new-bot-empty')).toHaveTextContent('Loading…')
+    expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
     await act(async () => { screen.getByTestId('bot-messaging-create').click() })
-    expect(create).toHaveBeenCalledWith({ name: 'early', members: ['momo'], private: false })
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('the pickers list the Bots and people once loaded', async () => {
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    const dialog = await screen.findByTestId('bot-messaging-new-dialog')
+    expect(await within(dialog).findByText('Momo Helper')).toBeInTheDocument()
+    expect(within(dialog).getByText('Owner')).toBeInTheDocument()
+    expect(within(dialog).queryByTestId('bot-messaging-new-bot-empty')).toBeNull()
+  })
+
+  it('a picker label is never bare: loading, then none, each says so', async () => {
+    // The resolver exists before render, whenever the owner check lets the read start.
+    let answer: (u: Awaited<ReturnType<typeof botMessagingApi.listUsers>>) => void = () => {}
+    const users = new Promise<Awaited<ReturnType<typeof botMessagingApi.listUsers>>>(r => { answer = r })
+    vi.spyOn(botMessagingApi, 'listUsers').mockReturnValue(users)
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    expect(await screen.findByTestId('bot-messaging-new-bot-empty')).toHaveTextContent('Loading…')
+    expect(screen.getByTestId('bot-messaging-new-person-empty')).toHaveTextContent('Loading…')
+    await act(async () => { answer({ me: 'owner', users: {} }) })
+    await waitFor(() => { expect(screen.getByTestId('bot-messaging-new-bot-empty')).toHaveTextContent('No bots yet.') })
+    expect(screen.getByTestId('bot-messaging-new-person-empty')).toHaveTextContent('Nobody else to add.')
+  })
+
+  it('with only the owner, the people picker shows the owner by name and says there is no one to add', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockResolvedValue({ me: 'owner', users: { owner: { name: '', kind: 'person' } } })
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    // Wait for the loaded line: the same row reads "Loading…" first.
+    expect(await screen.findByText('Nobody else to add.')).toHaveAttribute('data-testid', 'bot-messaging-new-person-empty')
+    // An empty name is the owner's on a machine-named host: its row still reads "You".
+    expect(screen.getByRole('checkbox', { name: 'You' })).toBeDisabled()
+  })
+
+  it('while the policy refuses the Bot list, Create stays off', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error(POLICY_REFUSED))
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    await screen.findByTestId('bot-messaging-new-users-error')
+    fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'ops' } })
+    expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
+  })
+
+  it('a failed refresh of a loaded Bot list keeps the pickers and what is picked', async () => {
+    const users = vi.spyOn(botMessagingApi, 'listUsers')
+    let poll: () => void = () => {}
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => { poll = cb; return () => {} })
+    await act(async () => { renderIn(<><NewChannelDialog bot={null} /><ul><RosterChannelRows /></ul></>) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    const momo = await screen.findByRole('checkbox', { name: 'Momo Helper' })
+    await act(async () => { fireEvent.click(momo) })
+    users.mockRejectedValue(new Error('offline'))
+    await act(async () => { poll(); await new Promise(r => { setTimeout(r, 0) }) })
+    expect(await screen.findByTestId('bot-messaging-new-users-error')).toHaveTextContent('offline')
+    expect(screen.getByRole('checkbox', { name: 'Momo Helper' })).toBeChecked()
+  })
+
+  it('a failed Bot list says why in place of the pickers', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error('bot messaging is starting'))
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    const notice = await screen.findByTestId('bot-messaging-new-users-error')
+    expect(notice).toHaveTextContent('Could not load the bots and people.')
+    expect(notice).toHaveTextContent('bot messaging is starting')
+    expect(screen.queryByText('Add bots')).toBeNull()
+  })
+
+  it('with no Bot list loaded after a failure, Create stays off', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error('bot messaging is starting'))
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    await screen.findByTestId('bot-messaging-new-users-error')
+    fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'ops' } })
+    expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
+  })
+
+  it('a channel list refused by the policy says so in New channel while the people list still loads', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(() => new Promise(() => {}))
+    vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error(POLICY_REFUSED))
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    const notice = await screen.findByTestId('bot-messaging-new-users-error')
+    expect(notice).toHaveTextContent('Bot messaging is turned off by your channels policy.')
+    // An alert: it turns off what this dialog is for. The roster keeps its amber status.
+    expect(notice).toHaveAttribute('role', 'alert')
+    expect(screen.queryByTestId('bot-messaging-new-bot-empty')).toBeNull()
+    fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'ops' } })
+    expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
+  })
+
+  it('a channels policy refusal of the Bot list says bot messaging is off', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error(POLICY_REFUSED))
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    const notice = await screen.findByTestId('bot-messaging-new-users-error')
+    expect(notice).toHaveTextContent('Bot messaging is turned off by your channels policy.')
+    expect(notice).toHaveTextContent('Ask whoever manages that policy, then restart Kiro Crew.')
+  })
+
+  it('a new message still shows while the people list hangs', async () => {
+    let poll: () => void = () => {}
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => { poll = cb; return () => {} })
+    vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(() => new Promise(() => {}))
+    const reply: Msg = { id: 8, by: 'momo', ts: 1600, text: 'a new reply from momo', reacts: {} }
+    const list = vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([msg({})])
+    renderPane()
+    expect(await screen.findByText('hi')).toBeInTheDocument()
+    list.mockResolvedValue([msg({}), reply])
+    await act(async () => { poll(); await new Promise(r => { setTimeout(r, 0) }) })
+    expect(await screen.findByText('a new reply from momo')).toBeInTheDocument()
   })
 
   it('a failed read says so', async () => {
