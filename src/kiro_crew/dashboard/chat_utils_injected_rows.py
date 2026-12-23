@@ -686,8 +686,8 @@ STEER_POSSIBLY_DELIVERED_META = "steer_possibly_delivered"
 #: drain pops it, so it never reaches a row.
 REQUEUED_STEER_ROW_MID_META = "requeued_steer_row_mid"
 STEER_POSSIBLY_DELIVERED_NOTE = (
-    "[The message below was sent into your previous turn, which then lost its "
-    "backend connection before confirming it. It may already have been "
+    "[The message below was sent into your previous turn, which then ended "
+    "before confirming it. It may already have been "
     "delivered: check what was already done, and do not act on it a second "
     "time.]\n\n"
 )

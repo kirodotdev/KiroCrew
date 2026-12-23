@@ -1639,9 +1639,10 @@ class AcpClient:
 
         A write in flight, a stalled write (``ambiguous_delivery``), an
         unanswered request, or ``injected`` after the turn ended may run
-        without being reported consumed. The dashboard's teardown reads this
-        so it requeues such a steer as possibly delivered. Reset when the next
-        turn starts.
+        without being reported consumed, and so may the oldest queued steer of a
+        turn that ran a Workflow (``claude_queued_steer.note_unread``). The
+        dashboard's teardown reads this so it requeues such a steer as possibly
+        delivered. Reset when the next turn starts.
         """
         return frozenset(getattr(self, "_held_steers_unanswered", ()))
 

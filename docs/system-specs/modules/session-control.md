@@ -491,10 +491,13 @@ of the same turn; the held attempt skips the key's refusal, marks the steer
 delivered before the injection (`slot._deferred_steer_delivered`), and the turn's
 teardown requeue skips a marked steer. A marked steer the Claude Code client only
 buffered behind an open tool call, then dropped unwritten or had refused, or sent as a
-queued prompt that a cancel took out of Claude Code's queue
+queued prompt that a cancel ended with no receipt
 (`held_steers_unsent`), loses its mark when the turn releases its client: the
 teardown queues it and its receipt reads `queued@<time>`, and a hard stop tells its
-sender it will not run. On the Claude Code and Codex paths it is
+sender it will not run. One exception: in a turn that ran a Workflow, the oldest such
+steer after the hand-off can have run a tool with no receipt, so it keeps its mark and
+its sender is told it may not have run; a person's is queued with a note that tells
+Claude to check first what was done. On the Claude Code and Codex paths it is
 therefore injected at most once and never queued back; on the Goose, request and
 concurrent-prompt (Pi, OpenCode) paths a steer the adapter took just as its turn
 ended is reported False and can run once more from the queue. A turn that ends

@@ -135,10 +135,9 @@ class _ConcurrentSteerTurn:
     ``next_unreported`` says a hand-off came and no cycle output has been read since.
     ``writing`` holds a future per ``steer()`` call still sending its frame, done once
     the steer is in ``accepted`` or will not be. ``ending`` says the turn's end was
-    decided, so it takes no more steers. ``raw`` holds each text as ``steer()`` got it,
-    and ``stopped`` says the turn's own prompt was answered ``cancelled``. A steer
-    answered while a later one keeps the turn open leaves the record, which frees its
-    place; ``unread`` says one that left was not reported.
+    decided, so it takes no more steers. ``raw`` holds each text as ``steer()`` got it.
+    A steer answered while a later one keeps the turn open leaves the record, which
+    frees its place; ``unread`` says one that left was not reported.
     """
 
     steers: dict[int, str] = field(default_factory=dict)
@@ -151,7 +150,6 @@ class _ConcurrentSteerTurn:
     writing: set[asyncio.Future[None]] = field(default_factory=set)
     ending: bool = False
     raw: dict[int, str] = field(default_factory=dict)
-    stopped: bool = False
     unread: bool = False
 
 

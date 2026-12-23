@@ -976,13 +976,13 @@ async def test_a_failed_turn_cancels_the_steers_behind_it_before_it_ends(failed:
         assert not getattr(client, "_orphan_steers", None)
         assert turn.consumed() == []
         assert EVENT_TEXT_CHUNK not in turn.kinds()
-        # Claude can have started on the first one, so only the second is known unread.
-        assert client.held_steers_unsent == {"second"}
+        assert client.held_steers_unsent == {"first", "second"}
+        assert client.held_steers_possibly_delivered == frozenset()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("handed_off", [False, True], ids=["own-prompt-runs", "first-steer-runs"])
-async def test_a_stop_names_the_steers_claude_code_never_took(handed_off: bool):
+async def test_a_stop_hands_back_every_steer_without_a_receipt(handed_off: bool):
     """A peer's steer is marked delivered when it is sent, and the caller queues a marked
     one only when the client names it as unsent."""
     async with _Tasks() as spawned:
@@ -1002,5 +1002,5 @@ async def test_a_stop_names_the_steers_claude_code_never_took(handed_off: bool):
 
         assert turn.consumed() == []
         assert turn.events[-1].stop_reason == "cancelled"
-        unsent = {"second <b>"} if handed_off else {"first <b>", "second <b>"}
-        assert client.held_steers_unsent == unsent
+        assert client.held_steers_unsent == {"first <b>", "second <b>"}
+        assert client.held_steers_possibly_delivered == frozenset()
