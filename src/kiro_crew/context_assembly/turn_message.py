@@ -579,9 +579,7 @@ def build_message(
         # record is gone (a gateway restart), once.
         if _held_resume and delivery is not None and ctx.is_claude_code(provider_type):
             delivery.name_conversation(session_key, getattr(context_provider, "session_id", ""))
-            _left_out = delivery.kept_left_out()
-            _now_loaded = stamped_paths(user_memory_loaded)
-            delivery.steering_owed = _left_out is None or not _left_out <= _now_loaded
+            delivery.resume_loading(stamped_paths(user_memory_loaded))
             _resend_steering = delivery.steering_owed and not minimal_context
         if slim_resume and session_key:
             # A resume runs on a backend spawned from the spec as it is now, and

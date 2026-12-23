@@ -177,6 +177,19 @@ class EssentialDelivery:
                 return None
             return frozenset(name for name in kept[LEFT_OUT_SLOT][0].split("\0") if name)
 
+    def resume_loading(self, files: frozenset[str]) -> None:
+        """Settle what a resume whose new process loads *files* owes this conversation.
+
+        A file its history went without, and that is not in *files*, is in neither place, so
+        the steering is owed. Otherwise *files* are kept as the ones the history went without:
+        no message carried one that was linked after the last send, so a later resume that
+        does not load it owes it too.
+        """
+        kept = self.kept_left_out()
+        self.steering_owed = kept is None or not kept <= files
+        if not self.steering_owed:
+            self._keep_left_out(files, self._epoch)
+
     def _keep_left_out(self, files: frozenset[str], epoch: int) -> None:
         with self._lock:
             if self._epoch == epoch:

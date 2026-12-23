@@ -670,6 +670,26 @@ def test_a_resume_that_still_loads_the_rule_sends_no_steering(home, tmp_path):
     assert RULE not in message and "Only Crew has this one." not in message
 
 
+@pytest.mark.parametrize("change", [_unlink_the_rule, _exclude_the_rule])
+def test_a_rule_first_loaded_by_a_resume_comes_back_when_the_next_does_not(home, tmp_path, change):
+    """No message carried it, so only the resumed process ever held it."""
+    first = _write(home / ".kiro/steering/first.md", "# First\n\nThe first rule.\n")
+    _link(home / ".claude/rules/first.md", first)
+    provider = _native_session(tmp_path / "project")
+    _deliver(provider, _turn(tmp_path, provider))
+
+    rule = _linked_rule(home).resolve()
+    for _ in range(2):
+        provider = _native_session(tmp_path / "project")
+        message = _resumed(tmp_path, provider)
+        assert RULE not in message and "the steering is re-sent" not in message
+        _deliver(provider, message)
+        assert provider.essential_delivery.kept_left_out() == {str(first.resolve()), str(rule)}
+
+    change(home)
+    assert _resumed(tmp_path, _native_session(tmp_path / "project")).count(RULE) == 1
+
+
 @pytest.mark.parametrize("over", [False, True])
 def test_a_list_of_left_out_files_past_its_bound_is_not_kept(home, tmp_path, monkeypatch, over):
     """An earlier list goes too, so the next resume sends the steering again."""
