@@ -868,6 +868,20 @@ class TestCrashRecordIsMasked:
         assert installed_literal not in text
         assert "ATEXIT: cannot reach the vault with [REDACTED]" in text
 
+    def test_factory_requiring_func_and_sinfo_masks_header(self, crash_log, installed_literal):
+        inner = logging.getLogRecordFactory()
+
+        def factory(name, level, fn, lno, msg, args, exc_info, func, sinfo, /):
+            return inner(name, level, fn, lno, msg, args, exc_info, func, sinfo)
+
+        logging.setLogRecordFactory(factory)
+        crash_guard._write_crash(f"ATEXIT: cannot reach the vault with {installed_literal}")
+
+        text = crash_log.read_text(encoding="utf-8")
+        assert installed_literal not in text
+        assert "(details withheld: masking failed)" not in text
+        assert "ATEXIT: cannot reach the vault with [REDACTED]" in text
+
     def test_owner_setting_off_is_followed_as_in_gateway_log(
         self, crash_log, installed_literal, monkeypatch
     ):

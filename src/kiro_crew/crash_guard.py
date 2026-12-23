@@ -76,7 +76,7 @@ def _mask(text: str) -> str | None:
         from kiro_crew.log_redaction import SecretRedactionFilter
 
         record = logging.getLogRecordFactory()(
-            __name__, logging.ERROR, __file__, 0, text, None, None
+            __name__, logging.ERROR, __file__, 0, text, (), None, None, None
         )
         masked = SecretRedactionFilter([]).redact(record.getMessage())
         # The credential pass fails closed without raising: it answers with one
