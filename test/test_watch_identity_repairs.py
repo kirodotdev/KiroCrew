@@ -630,3 +630,18 @@ async def test_an_update_cannot_give_a_watch_a_siblings_identity(svc, monkeypatc
     with pytest.raises(MonitorUpdateConflict):
         await svc.update(prompt.id, watch="work-ledger")
     assert watches.watch_identity(svc.get_by_id(prompt.id)) == watches.PROMPT_WATCH
+
+
+@pytest.mark.asyncio
+async def test_a_sibling_re_pointed_at_the_ledger_answers_to_its_new_name(svc, monkeypatch):
+    _mode(monkeypatch, "on")
+    await svc.start()
+    await _arm(svc, PR_A)
+    prompt = await svc.add(
+        slot_key=SLOT, message="check", idle_secs=1800, max_cycles=48, replace_existing=False
+    )
+    assert prompt.watch_id == watches.PROMPT_WATCH
+    await svc.update(prompt.id, watch="work-ledger")
+    moved = svc.get_by_id(prompt.id)
+    assert watches.watch_identity(moved) == watches.WORK_LEDGER_WATCH
+    assert watches.resolve_target(svc, SLOT, "work-ledger") == (moved, "")

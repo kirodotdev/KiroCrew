@@ -144,14 +144,16 @@ def watch_identity(loop: Any) -> str:
         # A structured watch's id follows its CURRENT subject, so a retarget
         # (``monitor_update`` target) is found again by an arm of the new target.
         return monitor_watch_id(kind, str(getattr(monitor, "target", "") or ""))
-    if isinstance(stored, str) and stored:
-        return stored
     if (
         kind == _WORK_LEDGER_KIND
         or getattr(loop, "default_patrol", False) is True
         or getattr(loop, "watch", "") == WORK_LEDGER_WATCH
     ):
+        # Before the stored id: a prompt loop re-pointed at the ledger keeps the
+        # ``watch_id`` it was stored under, but now answers to the ledger's.
         return WORK_LEDGER_WATCH
+    if isinstance(stored, str) and stored:
+        return stored
     if monitor is not None and not getattr(loop, "gate", False):
         return monitor_watch_id(kind, str(getattr(monitor, "target", "") or ""))
     return PROMPT_WATCH
