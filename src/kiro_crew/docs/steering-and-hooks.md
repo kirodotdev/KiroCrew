@@ -258,7 +258,13 @@ characters: a note cut at that limit says so, and the model and the activity fee
 are told how many notes were cut or left out. Only `additionalContext` is read: `permissionDecision`, `decision`
 and every other key are ignored, so a note never allows, approves or softens a
 call. A hook that exits 2 still blocks, and a blocked or declined call sends no
-note. Any other stdout gives no note, as before.
+note. Any other stdout gives no note, as before. When a hook's stdout passes its
+output limit (the 64 KiB stream cap or the hook's `max_output_size`) in the
+middle of a note, the cut JSON cannot be read: the model gets a short notice that
+the hook left a note that was cut, and the activity feed says so. A note is text
+from outside Crew, so once one is sent, that turn is no longer one of a Bot's own
+goal check-ins: a change the Bot then asks to make to itself waits for your card,
+as it does after any other outside text.
 
 The note is shown in a dashboard chat, on a call whose `PreToolUse` hooks Kiro
 Crew runs at its approval request, and only on an engine that takes a note

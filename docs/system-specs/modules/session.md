@@ -1011,7 +1011,7 @@ then starts in its default directory, and the provider carries a
 changed, so each fresh start of that chat falls back again; the dashboard shows the
 notice, translated, at most once per chat per gateway run (an in-memory flag on the
 slot, `_hidden_scratch_notice_shown`), and the turn describes the folder the session
-runs in (`chat_turn.turn_spec_hooks._fallback_turn_project`).
+runs in (`chat_turn.turn_project_fallback._fallback_turn_project`).
 With `agent.sandbox` off after the governance floor nothing is hidden and the cwd is
 kept, unless the `agent.harness_sandbox` floor of the backend the provider factory selects
 for that session raises its tier (a floored harness starts sandboxed, so the cwd is judged masked);
