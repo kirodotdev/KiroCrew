@@ -72,8 +72,10 @@ on by default and with which controls, and whether the deletion on removal is ac
 
 A person signs in to Kiro on a second machine and expects Crew to know what it learned on
 the first. It does not, and nothing tells them how to bring it over. The manual paths need
-both machines reachable at once and a terminal. A lost or wiped machine takes its memory
-with it.
+a terminal, and either both machines reachable at once (a direct copy) or an export or
+archive the person saved beforehand: `kirocrew memory import <file>` reads a local file and
+does not need the source machine. A machine lost or wiped with no saved copy takes its
+memory with it.
 
 The person also cannot see, outside Crew, what Crew has saved about them, or remove an
 item without opening the Crew that holds it.
@@ -83,7 +85,7 @@ item without opening the Crew that holds it.
 1. A signed-in person's Crew memory is kept in their own Kiro account, where Kiro Files
    lists it.
 2. The person, and an administrator, can each turn this off on the machine, and off means
-   nothing is sent.
+   no memory is sent.
 3. A memory the person deletes in Kiro Files stops being used by the Crew it came from.
 4. A new Crew can start with the memory of an earlier Crew of the same account.
 5. Crew's behaviour in a chat does not depend on the network: recall, injection and writes
@@ -135,16 +137,18 @@ any request is signed; the third is applied by the Kiro service.
 
 | Control | Who sets it | Default | Off means |
 |---|---|---|---|
-| `memory.cloud_sync_enabled` | the owner: Settings → Memory, `kirocrew config set`, or `config.json` | on | no registration, upload, listing or download request is made. The delete in §5.4 is still allowed |
-| `capabilities.memory_cloud_sync` in `security_policy.json` | an administrator | permitted when no policy names it; **off in an LTS build** until a policy names it | no request of this feature at all, the delete in §5.4 included, and the owner's setting cannot be switched on from the dashboard or `kirocrew config set` |
+| `memory.cloud_sync_enabled` | the owner: Settings → Memory, `kirocrew config set`, or `config.json` | on | a sync pass or a load makes no registration, upload, listing or download request. The delete in §5.4 is still allowed: it reads the registration, lists the instance's record ids and deletes those records, and sends no memory |
+| `capabilities.memory_cloud_sync` in `security_policy.json` | an administrator | permitted when no policy names it; **off in an LTS build** until the organization's remote policy turns the row on | no request of this feature at all, the delete in §5.4 included, and the owner's setting cannot be switched on from the dashboard or `kirocrew config set` |
 | the account's and organization's memory sync | the person or their organization, in Kiro | Kiro's own | the service refuses each request; Crew retries hourly |
 
 A configuration file that cannot be read is treated as off, because the loader would
 otherwise serve the default. A policy that cannot be evaluated is treated as forbidding.
 A refusal by the policy is written to the security event log.
 
-When any of the three is off, nothing is sent and nothing is fetched, a deletion made in
-Kiro Files included. Turning one off deletes nothing in this first release. The records
+When any of the three is off, no memory is sent and nothing is fetched, a deletion made in
+Kiro Files included. The one request that can still leave the machine is the §5.4 delete,
+which the owner's setting does not block; the policy does block it.
+Turning a control off deletes nothing in this first release. The records
 the account already holds stay until the person deletes them in Kiro Files. The snapshot
 file the service built from them for a load (§5.5) stays in the service's storage. A Crew
 with a local control off does not ask for it, and with the account's memory sync off the
@@ -198,7 +202,9 @@ A Crew that cannot be reached, is not signed in, or whose administrator policy f
 account memory deletes nothing. The row stays listed and says which it was, whether nothing
 or only part was deleted, and that the rest can be deleted in Kiro Files. The choice goes
 back to Keep. The owner's setting does not block the delete: an owner who turned the upload
-off may still delete the copy the account holds.
+off may still delete the copy the account holds. With that setting off the removed Crew
+runs no pass, so its local memory stays until the setting is turned on again; the first
+pass then applies the deletions described next.
 
 **What it does to the removed Crew.** Remove does not stop that Crew, and the delete changes
 nothing on its machine. Its next pass reads these records as deleted in the account and
@@ -277,13 +283,16 @@ identity and never sent again.
   lists the Crew. The request names a Crew of that list and nothing else; the Crew can
   delete only the namespace of its own registration (§5.4).
 - **The sync state** (which local item pairs with which cloud record) decides what a
-  listed removal deletes, so it is read-only in every sandbox mode and withheld from a
-  foreign harness.
+  listed removal deletes. #56249 adds it as the crew-home leaf `memory_cloud_sync` with the
+  `READONLY` disposition (`_CREW_READONLY_LEAVES` in `src/kiro_crew/sandbox_leaves.py`):
+  read-only in every sandbox mode. It is also withheld from a foreign harness
+  (`_CREW_CHILD_WITHHELD_LEAVES`).
 - **During installation.** Only the worker uses the private scratch sibling; it is removed
   on exit. There is no persistent staging directory to hide. The gateway and sandboxed
   agents read the normal top-level config and native stores under the existing sandbox policy.
-- **Policy.** `capabilities.memory_cloud_sync` is read from the trust-root policy file,
-  which the agent can neither read nor rewrite.
+- **Policy.** `capabilities.memory_cloud_sync` is read from the trust-root policy file
+  `security_policy.json`, a `READONLY` crew-home leaf: a sandboxed agent process can read
+  it, by design, and cannot rewrite it or raise its ceiling. The row is not confidential.
 
 ## 7. Migration plan
 
@@ -302,7 +311,7 @@ Phase 2 is blocked on phase 1.
   stay the same. Launch import writes to the native store paths and top-level `config.json`;
   there is no generation directory to select at gateway startup. The desktop port lookup,
   container entrypoint, Helm seed and `scripts/sync-to-remote.sh` need no changes.
-- An LTS build does not upload until a policy turns the row on.
+- An LTS build does not upload until the organization's remote policy turns the row on.
 
 ## 9. Alternatives considered
 
@@ -345,7 +354,7 @@ account is deleted: it is not built, and the service team tracks it.
    §5.2. The alternative is off until the owner turns it on. Only a maintainer can decide
    this.
 2. **Is LTS-off the right baseline?** The proposal keeps an LTS build from uploading until
-   a remote policy names the row.
+   the organization's remote policy turns the row on.
 3. **Should Crew clean up empty registrations?** If sign-in changes during the first
    registration (§5.6), an empty registry record may remain in the first account. A new
    EC2 Crew can also register before import and leave an empty record when it adopts its
