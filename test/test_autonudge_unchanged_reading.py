@@ -28,6 +28,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import autonudge as _an
+from kiro_crew import validation
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
 from kiro_crew.autonudge_service import gate as _gate
 from kiro_crew.monitoring.models import MonitorState
@@ -466,3 +467,178 @@ async def test_a_draft_review_being_submitted_is_a_change(tmp_path, monkeypatch)
         assert await harness.tick() is False, "the submitted review wakes"
     finally:
         harness.stop()
+
+
+def _check(name: str, bucket: str) -> gh_pr.CheckRow:
+    return gh_pr.CheckRow(f"CI / {name}", name, bucket, "2026-09-25T01:00:00Z")
+
+
+def _running(**buckets: str) -> gh_pr.PrObservation:
+    """A whole settled reading whose checks sit in the given buckets."""
+    return _settled(checks=tuple(_check(name, bucket) for name, bucket in buckets.items()))
+
+
+@pytest.mark.asyncio
+async def test_checks_finishing_while_another_is_pending_start_no_turn_without_a_judge(
+    tmp_path, monkeypatch
+):
+    """A CI run finishing lane by lane has nothing to act on until the last one lands."""
+    readings = [
+        _running(Lint="pending", Unit="pending"),
+        _running(Lint="passing", Unit="pending"),
+        _running(Lint="passing", Unit="pending", Docs="pending"),
+        _running(Lint="passing", Unit="pending", Docs="noise"),
+        _running(Lint="passing", Unit="passing", Docs="noise"),
+    ]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=None)
+    harness.loop.judge = {validation.JUDGE_OFF_KEY: True}
+    try:
+        assert await harness.tick() is False, "the first reading has nothing to compare against"
+        assert await harness.tick() is True, "a check passing is progress"
+        assert await harness.tick() is True, "a check starting is progress"
+        assert await harness.tick() is True, "a check superseded is progress"
+        assert await harness.tick() is False, "the last pending check finishing wakes"
+        assert len(harness.delivered) == 2
+        assert harness.monitor.quiet_ticks == 3, "the quiet floor counts the progress ticks"
+    finally:
+        harness.stop()
+
+
+_DURING_A_RUN = {
+    "a-lane-turns-red": {"checks": (_check("Lint", "failing"), _check("Unit", "pending"))},
+    "a-reviewer-comments": {
+        "remarks": _CHANGES["a-reviewer-comments"]["remarks"],
+        "remarks_total": 1,
+    },
+    "the-head-moves": {"head": "b" * 40},
+    "the-base-conflicts": {"mergeability": "CONFLICTING"},
+    "the-board-reads-short": {"checks_complete": False},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", sorted(_DURING_A_RUN))
+async def test_anything_but_check_progress_during_a_run_still_wakes(tmp_path, monkeypatch, change):
+    running = {"checks": (_check("Lint", "pending"), _check("Unit", "pending"))}
+    readings = [_settled(**running), _settled(**{**running, **_DURING_A_RUN[change]})]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=None)
+    harness.loop.judge = {validation.JUDGE_OFF_KEY: True}
+    try:
+        await harness.tick()
+        assert await harness.tick() is False, "the tick that sees the change wakes the chat"
+        assert len(harness.delivered) == 2
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("full", "lands", "held"),
+    [
+        ("failing", "failing", False),
+        ("unknown", "unknown", False),
+        ("passing", "passing", True),
+        ("passing", "failing", False),
+    ],
+)
+async def test_a_clipped_board_holds_progress_only_when_no_failure_can_be_cut(
+    tmp_path, monkeypatch, full, lands, held
+):
+    """A check landing past a full bucket's cap is not listed; only a passed one may be missed."""
+    count = gh_pr.MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET + 1
+    matrix = tuple(_check(f"Shard {i:03}", full) for i in range(count))
+    readings = [
+        _settled(checks=(*matrix, _check("Unit", "pending"), _check("Zed", bucket)))
+        for bucket in ("pending", lands)
+    ]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=None)
+    harness.loop.judge = {validation.JUDGE_OFF_KEY: True}
+    try:
+        await harness.tick()
+        assert await harness.tick() is held
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("full", "before", "after", "held"),
+    [
+        ("passing", "pending", "passing", True),
+        ("pending", "pending", "passing", True),
+        ("pending", "passing", "pending", True),
+        ("pending", "pending", "failing", False),
+        ("pending", "pending", "unknown", False),
+    ],
+)
+async def test_a_list_crossing_its_cap_is_still_only_progress(
+    tmp_path, monkeypatch, full, before, after, held
+):
+    """The marker a clipped passed or pending list leaves in ``unknown`` is no unknown check."""
+    cap = gh_pr.MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET
+    matrix = tuple(_check(f"Shard {i:03}", full) for i in range(cap))
+    unit = () if full == "pending" else (_check("Unit", "pending"),)
+    readings = [_settled(checks=(*matrix, *unit, _check("Zed", b))) for b in (before, after)]
+    marked = ["checks:incomplete" in r.as_facts()["checks"]["unknown"] for r in readings]
+    assert marked[0] != marked[1], "exactly one of the two readings is clipped"
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=None)
+    harness.loop.judge = {validation.JUDGE_OFF_KEY: True}
+    try:
+        await harness.tick()
+        assert await harness.tick() is held
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("passing", [1, gh_pr.MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET])
+@pytest.mark.parametrize("bucket", ["unknown", "failing"])
+async def test_a_real_check_named_like_the_clip_marker_still_wakes(
+    tmp_path, monkeypatch, passing, bucket
+):
+    """Recovering wakes, also when the recovery itself pushes the passed list past its cap."""
+    shards = [_check(f"Shard {i:03}", "passing") for i in range(passing)]
+    rest = (*shards, _check("Unit", "pending"))
+    named = [gh_pr.CheckRow("checks:incomplete", "", b, "") for b in (bucket, "passing")]
+    readings = [_settled(checks=(*rest, row)) for row in named]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=None)
+    harness.loop.judge = {validation.JUDGE_OFF_KEY: True}
+    try:
+        await harness.tick()
+        assert await harness.tick() is False
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("brief", [{}, {"wake_when": "Lint passes"}], ids=["none", "named-check"])
+async def test_check_progress_wakes_a_loop_whose_judge_could_not_run(tmp_path, monkeypatch, brief):
+    """Only ``judge: false`` opts out; any other loop may be waiting on that one check."""
+    readings = [_running(Lint="pending", Unit="pending"), _running(Lint="passing", Unit="pending")]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=None)
+    harness.loop.judge = brief
+    try:
+        await harness.tick()
+        assert await harness.tick() is False
+        assert len(harness.delivered) == 2
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+async def test_check_progress_still_goes_to_a_judge(tmp_path, monkeypatch):
+    """A judge's criterion may name a check, so only a judge-less loop holds progress quiet."""
+    readings = [_running(Lint="pending", Unit="pending"), _running(Lint="passing", Unit="pending")]
+    harness = _Harness(tmp_path, monkeypatch, readings, judge_answer=False)
+    try:
+        await harness.tick()
+        assert await harness.tick() is False
+        assert harness.judge_calls == 2
+    finally:
+        harness.stop()
+
+
+def test_the_stored_progress_digest_is_bounded_on_load():
+    seen = _an._bounded_judge_pr_seen({"progress": " " + "p" * 100})
+    assert seen["progress"] == "p" * _an._JUDGE_PR_SEEN_DIGEST_CHARS
+    assert "progress" not in _an._bounded_judge_pr_seen({"progress": 7})

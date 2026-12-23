@@ -63,6 +63,7 @@ from kiro_crew.irq import Probe, Tick, sanitize_label
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET,
     MAX_MONITOR_CHECK_IDENTITY_CHARS,
+    PULL_REQUEST_CHECKS_INCOMPLETE_IDENTITY,
     PULL_REQUEST_SUPERSEDED_CHECK_FIELD,
     PULL_REQUEST_SUPERSEDED_INCOMPLETE_IDENTITY,
 )
@@ -229,9 +230,13 @@ def _bounded_check_identity(identity: str) -> str:
     long prefix would otherwise clip to the same string and read as one lane, which
     is the failure a bound is supposed to avoid rather than introduce. A credential is
     replaced before the digest is taken, as in ``irq.sanitize_label``.
+
+    A check really named like the overflow marker takes the suffix too, so the bare
+    marker in a reading is always the probe's own and never a provider's check.
     """
     identity = without_credentials(identity)
-    if len(identity) <= MAX_MONITOR_CHECK_IDENTITY_CHARS:
+    fits = len(identity) <= MAX_MONITOR_CHECK_IDENTITY_CHARS
+    if fits and identity != PULL_REQUEST_CHECKS_INCOMPLETE_IDENTITY:
         return identity
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
     kept = cut_head(identity, MAX_MONITOR_CHECK_IDENTITY_CHARS - len(digest))
@@ -471,7 +476,7 @@ class PrObservation:
         if overflow:
             bounded["unknown"] = [
                 *bounded["unknown"][: MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET - 1],
-                "checks:incomplete",
+                PULL_REQUEST_CHECKS_INCOMPLETE_IDENTITY,
             ]
         bounded_displaced = [
             _bounded_check_identity(value)

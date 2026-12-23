@@ -145,6 +145,8 @@ PULL_REQUEST_OBSERVATION_FIELDS = (
     "unresolved_review_threads",
 )
 PULL_REQUEST_CHECK_FIELDS = ("failed", "passed", "pending", "unknown")
+#: Ends the unknown bucket of a ``gh-pr`` reading when a bucket was cut or the board read short.
+PULL_REQUEST_CHECKS_INCOMPLETE_IDENTITY = "checks:incomplete"
 #: The one OPTIONAL check bucket: rows displaced by a newer run of the same
 #: identity. They carry no verdict, so readiness leaves them out of both actionable
 #: and pending and the overflow marker does not count them. Written only when

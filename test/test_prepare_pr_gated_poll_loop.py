@@ -8,7 +8,7 @@ the real gate and the real fire cycle and count the turns delivered:
 - an unchanged reading starts no turn, and no judge is consulted even on a host whose
   judge lane would answer, because ``judge=False`` turns it off at the loop;
 - each change the recipes act on -- a new review, a new comment, an edited comment, a
-  review lane's check finishing, a red check, a conflict, a new head -- starts exactly
+  review lane's check finishing last, a red check, a conflict, a new head -- starts exactly
   one turn, and the unchanged tick after it starts none;
 - a merge or a close ends the loop without a turn.
 
@@ -82,7 +82,11 @@ _RECIPES = {"prepare-pr": _prepare_pr_recipe, "babysit": _babysit_recipe}
 
 
 def _reading(**fields: Any) -> gh_pr.PrObservation:
-    """One whole reading of acme/widgets#42 while CI runs, unless *fields* say otherwise."""
+    """One whole reading of acme/widgets#42 while CI runs, unless *fields* say otherwise.
+
+    The review lane is the last check still pending: a check passing while another is
+    pending is progress, which a judge-less loop holds quiet.
+    """
     base: dict[str, Any] = {
         "repo": "acme/widgets",
         "pr": 42,
@@ -96,7 +100,7 @@ def _reading(**fields: Any) -> gh_pr.PrObservation:
         "checks": (
             gh_pr.CheckRow("CI / Lint", "Lint", "passing", "2026-10-20T01:00:00Z"),
             gh_pr.CheckRow(
-                "CI / Backend Tests", "Backend Tests", "pending", "2026-10-20T01:00:00Z"
+                "CI / Backend Tests", "Backend Tests", "passing", "2026-10-20T01:00:00Z"
             ),
             gh_pr.CheckRow(
                 "Codex Review / codex-review", "codex-review", "pending", "2026-10-20T01:00:00Z"
@@ -300,6 +304,36 @@ async def test_each_change_starts_exactly_one_turn(tmp_path, monkeypatch, recipe
         assert harness.delivered == [loop.id, loop.id]
         assert harness.judge_consulted == []
         assert loop.active is True
+    finally:
+        harness.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recipe", sorted(_RECIPES))
+@pytest.mark.parametrize(
+    ("remarks_total", "held"), [(1, True), (2, False)], ids=["every-remark-read", "one-left-out"]
+)
+async def test_a_review_lane_passing_mid_run_is_held_only_when_every_remark_was_read(
+    tmp_path, monkeypatch, recipe, remarks_total, held
+):
+    """A lane edits its verdict in place: on a remark the reading left out, only the
+    lane's check shows it, so that check wakes the loop while others are pending."""
+    before = _with_check("CI / Backend Tests", "pending")
+    after = tuple(
+        (
+            gh_pr.CheckRow(row.name, row.bare, "passing", row.started_at)
+            if row.bare == "codex-review"
+            else row
+        )
+        for row in before
+    )
+    readings = [_reading(checks=checks, remarks_total=remarks_total) for checks in (before, after)]
+    harness = _Harness(tmp_path, monkeypatch, readings)
+    try:
+        loop = await harness.arm(_RECIPES[recipe]())
+        await harness.tick(loop)
+        assert await harness.tick(loop) is held
+        assert harness.judge_consulted == []
     finally:
         harness.stop()
 

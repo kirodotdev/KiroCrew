@@ -6,7 +6,7 @@ monitor a gated loop is armed with from that answer. The arm, the retarget, the 
 the post-poll rebinding check and the terminal revalidation all ask these, so the
 monitor and the judge's collector cannot come to disagree about what is watched. The
 reading helpers (:func:`_pr_observation_of`, :func:`_pr_facts_digest`,
-:func:`_pr_facts_as_last_settled`) and the bounds on the judged baseline sit beside
+:func:`_pr_progress_digest`, :func:`_pr_facts_as_last_settled`) and the bounds on the judged baseline sit beside
 them because the gate and the loader share them.
 """
 
@@ -18,9 +18,15 @@ import logging
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
-from kiro_crew.monitoring.models import MonitorCreationSurface, MonitorState
+from kiro_crew.monitoring.models import (
+    MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET,
+    PULL_REQUEST_CHECKS_INCOMPLETE_IDENTITY,
+    MonitorCreationSurface,
+    MonitorState,
+)
 from kiro_crew.monitoring.registry import REVIEW_READY
 from kiro_crew.probes import targets
+from kiro_crew.validation import judge_is_off
 
 # The service's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.autonudge")
@@ -103,6 +109,72 @@ def _pr_facts_digest(facts: Mapping[str, Any]) -> str:
         logger.debug("AutoNudge: could not digest a pull-request reading", exc_info=True)
         return ""
     return hashlib.sha256(rendered.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+#: Check buckets a CI run moves rows through without anything for the owner to do: a
+#: check starting, passing, or being superseded. The failed and unknown buckets stay in
+#: the progress digest, so a check newly red or unreadable is still a change.
+_PR_CHECK_PROGRESS_BUCKETS = ("pending", "passed", "superseded")
+
+#: Row counts that grow as a run registers more checks. Dropped with the progress
+#: buckets; ``checks_complete`` stays, so a board read short is still a change.
+_PR_CHECK_PROGRESS_COUNTS = ("checks_declared", "checks_read")
+
+#: The marker a ``gh-pr`` reading puts in its ``unknown`` bucket when a bucket held
+#: more check identities than it keeps (``PrObservation._bounded_buckets``). The probe
+#: renames a real check of that name, so the bare marker is never one.
+_CLIPPED_CHECKS_MARK = PULL_REQUEST_CHECKS_INCOMPLETE_IDENTITY
+
+
+def _pr_progress_digest(facts: Mapping[str, Any]) -> str:
+    """The digest of *facts* with check PROGRESS removed, or ``""`` when it cannot be told apart.
+
+    Two readings with the same progress digest differ at most by checks starting,
+    passing or being superseded: the head, state, mergeability, review decision,
+    remarks, failed and unknown checks are all unchanged. That holds as "nothing to
+    act on yet" only while a check is still pending, so a board with none pending has
+    no progress digest, and the last pending check finishing is compared in full.
+
+    Nor has a reading that left remarks out (``remarks_total`` counts more than it
+    kept). A review lane edits its verdict comment in place, so on a comment the
+    reading left out, the lane's check passing is the only sign of the edit.
+
+    Nor has one whose failed or unknown bucket is at its cap, since a check newly in
+    a full bucket may be cut from it. A clipped passed or pending list alone hides no
+    failure, so the marker it leaves in ``unknown`` is progress too and is dropped.
+    """
+    checks = facts.get("checks")
+    if not isinstance(checks, Mapping) or not checks.get("pending"):
+        return ""
+    if any(
+        len(checks.get(bucket) or ()) >= MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET
+        for bucket in ("failed", "unknown")
+    ):
+        return ""
+    if facts.get("remarks_total", 0) > len(facts.get("remarks") or ()):
+        return ""
+    progress = {key: value for key, value in facts.items() if key not in _PR_CHECK_PROGRESS_COUNTS}
+    progress["checks"] = {
+        key: [name for name in value if name != _CLIPPED_CHECKS_MARK]
+        for key, value in checks.items()
+        if key not in _PR_CHECK_PROGRESS_BUCKETS
+    }
+    return _pr_facts_digest(progress)
+
+
+def _pr_checks_only_progressed(facts: Mapping[str, Any], loop: Any) -> bool:
+    """Whether *facts* differs from *loop*'s judged baseline only by check progress.
+
+    ``False`` unless the loop opted out with ``judge: false``: any other loop may be
+    waiting on one named check, also when no judge could run this tick. ``False`` too
+    whenever the baseline holds no progress digest, so a comparison that cannot be made
+    spends the turn. Wholeness is the caller's to require.
+    """
+    baseline = loop.judge_pr_seen
+    if not judge_is_off(loop.judge) or not isinstance(baseline, Mapping):
+        return False
+    digest = _pr_progress_digest(_pr_facts_as_last_settled(facts, baseline)[0])
+    return bool(digest) and digest == baseline.get("progress")
 
 
 def _pr_facts_as_last_settled(
