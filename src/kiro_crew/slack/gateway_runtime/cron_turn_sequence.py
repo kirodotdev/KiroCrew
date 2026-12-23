@@ -519,6 +519,14 @@ async def _cron_run_sequence(
                     # Brackets only the model turn — session acquisition and
                     # the episodic-query embed above are setup, not the turn.
                     _turn_t0 = time.monotonic()
+                    from kiro_crew.edition_locks import runtime_fabric_on
+
+                    if runtime_fabric_on():
+                        from kiro_crew.claims_fabric import (  # noqa: PLC0415 -- on only
+                            require_live_engine,
+                        )
+
+                        require_live_engine(client)
                     _seq_dispatched = True
                     _seq_directives: set[str] = set()
                     result_text, _carried_credits = await _cron_stream_with_posttoken_resume(

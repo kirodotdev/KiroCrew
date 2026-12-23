@@ -1800,6 +1800,10 @@ channel-first ladder above and keep Slack as the fallback:
   runtime after a process death or a lost session; an error frame or an error its
   raise site ruled not transient is no process death, whatever its text says) and `_cron_turn_backs_off` (a
   transient error before the prompt, within the run's `_CRON_TRANSIENT_RETRIES`).
+  With the runtime fabric on, an engine that died while the turn's context was built is
+  such a process death before the prompt (`claims_fabric.require_live_engine`, asked right
+  before the prompt is sent), so the run is made once more on a new engine
+  (`test/test_cron_engine_died_before_prompt.py`).
   Neither re-runs a run that the reaper or a Schedule-page cancel took
   (`CronService.run_teardown`): their kill is what made the turn raise, so the
   run, or the sequence step, ends as theirs and the failure handler records it so

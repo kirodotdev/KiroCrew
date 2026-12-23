@@ -514,6 +514,12 @@ async def _cron_run_single(
 
         _listed_at_start = await listed_server_aliases()
         _servers_called: set[str] = set()
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.claims_fabric import require_live_engine  # noqa: PLC0415 -- on only
+
+            require_live_engine(client)
         _prompt_dispatched = True
         # This run's session reads the turns its jobs start once its turn ends.
         _jobs_on = _jobs_settle.track(session_key, client)
