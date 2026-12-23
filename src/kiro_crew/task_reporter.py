@@ -6,6 +6,7 @@ import inspect
 import logging
 import os
 import re
+import stat
 import time
 from collections import Counter
 from pathlib import Path
@@ -172,11 +173,36 @@ def _rewrite_in_place(path: Path, text: str) -> None:
     claimed with blank lines a reader skips, so on a local filesystem that
     overwrites in place a full disk fails before any byte of the previous
     checkpoint changes.
+
+    Only a regular file is written. The spec folder is one an agent session may
+    write, so the name can hold a symbolic link, whose target this would
+    overwrite, or a FIFO, whose open would wait for a reader. Either is refused
+    with a warning and left as it is.
     """
     # The newline translation ``Path.write_text`` applies, so the bytes match it.
     data = text.replace("\n", os.linesep).encode("utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o666)
+    refused = "Progress not saved: %r is not a regular file"
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            logger.warning(refused, str(path))
+            return
+    except FileNotFoundError:
+        pass  # Nothing is there yet: the open below creates the file.
+    # Windows has neither flag, so the check above is its only refusal. Where
+    # they exist, they and the check on the descriptor also refuse a link or a
+    # FIFO put there after that check.
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    fd = os.open(path, flags, 0o666)
     with open(fd, "wb") as fh:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            logger.warning(refused, str(path))
+            return
         fh.write(b"\n" * (len(data) - fh.seek(0, os.SEEK_END)))
         fh.flush()
         fh.seek(0)
