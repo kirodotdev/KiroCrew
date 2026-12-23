@@ -1592,3 +1592,18 @@ def test_spawn_collection_commit_installs_its_call_identity(monkeypatch):
         assert any(r[0] == 1 for r in harness.responses)
     finally:
         harness.close()
+
+
+def test_ask_queue_budget_is_inside_the_outcome_retention_grace():
+    """Every parked card is polled again before the dashboard drops its answer:
+    a full step pool serializes the cards, one server-fixed slice each."""
+    import math
+
+    from kiro_crew.dashboard.state import DashboardState
+    from kiro_crew.validation import ASK_WAIT_SLICE_SECS
+
+    queue_budget = (
+        math.ceil(mcp_shared.DEFERRED_PARKED_MAX / mcp_shared.DEFERRED_STEP_WORKERS)
+        * ASK_WAIT_SLICE_SECS
+    )
+    assert queue_budget < DashboardState._AGENT_ASK_STALE_SECS

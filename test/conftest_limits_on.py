@@ -44,6 +44,22 @@ def runtime_fabric_on(monkeypatch) -> None:
 
 
 @pytest.fixture
+def runtime_fabric_off(request, monkeypatch) -> None:
+    """Hold the switch off for one test: a case of main's in a module that turns it on
+    for the rest, and in a run that forces it on (``scripts/ci_runtime_fabric_on.py``)."""
+    if "runtime_fabric_on" in request.fixturenames:
+        request.getfixturevalue("runtime_fabric_on")  # set up first, so off is what stays
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+
+@pytest.fixture(params=["off", "on"])
+def fabric_off_and_on(request) -> bool:
+    """Run the test twice, off as on main and on; the value says which."""
+    request.getfixturevalue(f"runtime_fabric_{request.param}")
+    return request.param == "on"
+
+
+@pytest.fixture
 def budget_reads_planted_memory(monkeypatch) -> None:
     """Run as off a Mac, for a suite that plants the agent budget's free-memory reading.
 

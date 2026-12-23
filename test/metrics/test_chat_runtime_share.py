@@ -179,8 +179,7 @@ def test_every_bucket_answers_inside_its_own_set(monkeypatch, fabric, fn, values
         assert fn(raw) in (*values, crs.OTHER)
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")  # pins the fabric's buckets/counter
-def test_bucket_edges_are_inclusive():
+def test_bucket_edges_are_inclusive(fabric_off_and_on):
     assert crs.delay_bucket(1.0) == "le_1s"
     assert crs.delay_bucket(1.01) == "le_2s"
     assert crs.delay_bucket(60.0) == "le_60s"
@@ -192,13 +191,11 @@ def test_bucket_edges_are_inclusive():
     assert crs.tenants_bucket(3) == "3"
     assert crs.tenants_bucket(4) == "4-7"
     assert crs.tenants_bucket(7) == "4-7"
-    # The default per-process cap is 64: a full process reads apart from a half-full one.
+    # The default per-process cap, 64 on and 10 off, reads apart from a half-full process.
     assert crs.tenants_bucket(8) == "8-10"
     assert crs.tenants_bucket(10) == "8-10"
-    assert crs.tenants_bucket(11) == "11-32"
-    assert crs.tenants_bucket(64) == "33-64"
-    assert crs.tenants_bucket(32) == "11-32"
-    assert crs.tenants_bucket(65) == "65+"
+    past_ten = [crs.tenants_bucket(n) for n in (11, 32, 64, 65)]
+    assert past_ten == (["11-32", "11-32", "33-64", "65+"] if fabric_off_and_on else ["11+"] * 4)
     assert crs.tenants_bucket(True) == crs.OTHER
 
 
@@ -286,11 +283,15 @@ def test_on_a_flip_of_the_stored_runtime_fabric_preview_counts_no_toggle(rec):
 # -- placement --------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")
-def test_a_founding_and_a_joining_placement_are_counted_with_their_tenants(rec):
+def test_a_founding_and_a_joining_placement_are_counted_with_their_tenants(fabric_off_and_on, rec):
     from chat_runtime_sharing_helpers import confirming, make_placement
 
     rt = _Runtime(1)
+    scope = (
+        {"principal": "owner-1"}
+        if fabric_off_and_on
+        else {"tree_root": "dashboard:chat-1-1790000000"}
+    )
 
     async def spawn():
         return rt
@@ -299,7 +300,7 @@ def test_a_founding_and_a_joining_placement_are_counted_with_their_tenants(rec):
         for n in (1, 2):
             p = make_placement(
                 session_key=f"dashboard:chat-{n}-1790000000",
-                principal="owner-1",
+                **scope,
             )
             p._read_confirmation = confirming(("gen-1", "acct-A", "auto", False, True))
             await p.place(spawn)
@@ -311,20 +312,20 @@ def test_a_founding_and_a_joining_placement_are_counted_with_their_tenants(rec):
     ]
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")
-def test_a_refused_start_is_counted_with_its_reason(rec):
+def test_a_refused_start_is_counted_with_its_reason(fabric_off_and_on, rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.providers import chat_share
-    from kiro_crew.providers.chat_share_fabric import resolve_chat_share
+    from kiro_crew.providers import chat_share, chat_share_fabric
+
+    placer = chat_share_fabric if fabric_off_and_on else chat_share
 
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=_cfg(True)),
             patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
         ):
-            return await resolve_chat_share(
+            return await placer.resolve_chat_share(
                 _PlacementProvider(backend=ACP_BACKEND_KAS),
                 work_dir="/home/u/.kirocrew/workspace",
                 agent="kirocrew",
@@ -349,13 +350,13 @@ def test_a_refused_start_is_counted_with_its_reason(rec):
     ]
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")
-def test_a_harness_switched_off_is_counted_under_that_harness(rec):
+def test_a_harness_switched_off_is_counted_under_that_harness(fabric_off_and_on, rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.providers import chat_share
-    from kiro_crew.providers.chat_share_fabric import resolve_chat_share
+    from kiro_crew.providers import chat_share, chat_share_fabric
+
+    placer = chat_share_fabric if fabric_off_and_on else chat_share
 
     cfg = _cfg(True)
     cfg.agent.chat_runtime_sharing_harnesses = {ACP_BACKEND_KAS: False}
@@ -365,7 +366,7 @@ def test_a_harness_switched_off_is_counted_under_that_harness(rec):
             patch("kiro_crew.config.live.snapshot", return_value=cfg),
             patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
         ):
-            return await resolve_chat_share(
+            return await placer.resolve_chat_share(
                 _PlacementProvider(backend=ACP_BACKEND_KAS),
                 work_dir="/home/u/.kirocrew/workspace",
                 agent="kirocrew",

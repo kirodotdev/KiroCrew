@@ -263,20 +263,18 @@ class TestThroughTheLoader:
         assert resolved == ["a-mcp", "z-mcp"]
         assert cfg.mcp_gateway.stub_overrides == {"b-mcp": False, "z-mcp": True}
 
-    @pytest.mark.usefixtures("runtime_fabric_on")
-    def test_a_legacy_config_gains_no_overrides_of_its_own(self, tmp_path: Path) -> None:
+    def test_a_legacy_config_gains_no_overrides_of_its_own(
+        self, fabric_off_and_on, tmp_path: Path
+    ) -> None:
         from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS
 
         cfg = _load_from_dict(
             {"mcp_gateway": {"enabled": True, "poolable_servers": ["legacy-mcp"]}},
             tmp_path,
         )
-        # Sharing is on, so the control plane and its followers join the roster.
-        assert cfg.mcp_gateway.stub_servers == [
-            "legacy-mcp",
-            "kirocrew-core",
-            *MANAGED_STUB_FOLLOWERS,
-        ]
+        # On, the control plane and its followers join the roster.
+        added = ["kirocrew-core", *MANAGED_STUB_FOLLOWERS] if fabric_off_and_on else []
+        assert cfg.mcp_gateway.stub_servers == ["legacy-mcp", *added]
         assert cfg.mcp_gateway.stub_overrides == {}
 
 

@@ -76,16 +76,13 @@ def test_the_check_is_advertised_and_granted_to_the_conductor_and_team_lead():
         assert tool in channel.CHANNEL_AGENT_BLOCKED_TOOLS
 
 
-def test_no_advertised_field_carries_a_command_or_path_to_run(runtime_fabric_on):
+def test_no_advertised_field_carries_a_command_or_path_to_run(fabric_off_and_on):
     """``items`` is a document to judge and ``item_id`` names one ledger item.
     Neither is a command, an argv or a path to run."""
     defs = {t["name"]: t for t in mcp_work._list_tools()}
-    assert set(defs["accept_eval"]["inputSchema"]["properties"]) == {
-        "items",
-        "item_id",
-        "settle",
-        "close_workers",
-    }
+    on_only = {"settle", "close_workers"} if fabric_off_and_on else set()
+    fields = set(defs["accept_eval"]["inputSchema"]["properties"])
+    assert fields == {"items", "item_id"} | on_only
 
 
 def test_the_tool_loads_the_packaged_script():

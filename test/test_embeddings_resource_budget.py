@@ -192,13 +192,15 @@ def test_bulk_cooldown_is_shared_but_does_not_delay_interactive_calls(backend, m
     assert backend._next_infer_job(jobs)[2] is bulk
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.asyncio
-async def test_cancelled_memory_work_keeps_its_slot_until_the_thread_finishes(monkeypatch):
+async def test_cancelled_memory_work_keeps_its_slot_until_the_thread_finishes(
+    fabric_off_and_on, monkeypatch
+):
     from kiro_crew import executors
 
-    # The memory admission is _EMBED_ADMISSION_WIDTH wide, read on each call.
-    monkeypatch.setattr(executors, "_EMBED_ADMISSION_WIDTH", 1)
+    # How wide the memory admission is, read on each call.
+    width = "_EMBED_ADMISSION_WIDTH" if fabric_off_and_on else "_MAX_EMBED_WORKERS"
+    monkeypatch.setattr(executors, width, 1)
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
     release = threading.Event()

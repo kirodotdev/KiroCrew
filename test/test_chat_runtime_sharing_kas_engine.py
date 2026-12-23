@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from kiro_crew.acp.chat_runtime_sharing import KAS_CHAT_SHARING_MIN_ENGINE as MAIN_MIN_ENGINE
 from kiro_crew.acp.chat_runtime_sharing import (
     engine_shares_chats,
     kas_chat_sharing_ready,
@@ -55,10 +56,11 @@ def bundle_engine(monkeypatch):
     return set_engine
 
 
-def test_the_floor_is_the_engine_verified_end_to_end():
+def test_the_floor_is_the_engine_verified_end_to_end(fabric_off_and_on):
     from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
 
-    assert KAS_CHAT_SHARING_MIN_ENGINE == (0, 66, 117)
+    floor = KAS_CHAT_SHARING_MIN_ENGINE if fabric_off_and_on else MAIN_MIN_ENGINE
+    assert floor == ((0, 66, 117) if fabric_off_and_on else (0, 66, 104))
     # The stock bundle install must pass, or the preview never shares on it.
     assert engine_shares_chats(KAS_PIN_VERSION)
     assert not engine_shares_chats(None)

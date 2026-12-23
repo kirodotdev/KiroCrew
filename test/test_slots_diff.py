@@ -461,6 +461,25 @@ def test_delta_full_frame_reasons() -> None:
     base = _base(["a", "b", "c"], env)
     texts = [_text({"key": k}) for k in ("a", "b", "c")]
     reordered = [_text({"key": k}) for k in ("b", "a", "c")]
+    assert slots_diff._delta(base, ["b", "a", "c"], reordered, env) == "rows_added_or_moved"
+    added = texts + [_text({"key": "d"})]
+    assert slots_diff._delta(base, ["a", "b", "c", "d"], added, env) == "rows_added_or_moved"
+    assert (
+        slots_diff._delta(base, ["a", "b", "c"], texts, {**env, "slotsHeldKeys": "[]"})
+        == "envelope_keys"
+    )
+    rows, removed, moved = slots_diff._delta(  # type: ignore[misc]
+        base, ["a", "c"], [texts[0], _text({"key": "c", "x": 1})], {"yolo": "true"}
+    )
+    assert rows == [("c", _text({"key": "c", "x": 1}))]
+    assert removed == ["b"] and moved == [("yolo", "true")]
+
+
+def test_delta_with_adds_full_frame_reasons() -> None:
+    env = {"yolo": "false"}
+    base = _base(["a", "b", "c"], env)
+    texts = [_text({"key": k}) for k in ("a", "b", "c")]
+    reordered = [_text({"key": k}) for k in ("b", "a", "c")]
     # A reorder is the rows after the first out-of-place one, removed and added again.
     assert slots_diff_fabric._delta_with_adds(base, ["b", "a", "c"], reordered, env) == (
         [],

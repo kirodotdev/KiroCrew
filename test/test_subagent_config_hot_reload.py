@@ -478,10 +478,7 @@ class TestSubscription:
 
     def test_watched_paths_are_under_the_subscribed_prefixes(self) -> None:
         for path in SubagentManager.LIVE_CONFIG_PATHS:
-            assert path.startswith("agent.") or path in (
-                "session.pool_size",
-                "dashboard.feature_previews",
-            )
+            assert path.startswith("agent.") or path == "session.pool_size"
 
 
 class TestEndToEndThroughConfigWatch:

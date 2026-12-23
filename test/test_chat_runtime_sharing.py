@@ -18,6 +18,8 @@ import pytest
 from chat_runtime_sharing_helpers import confirming, make_placement
 
 import kiro_crew.runtime_ownership as ro
+from kiro_crew.acp import chat_runtime_sharing as sharing
+from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.acp.chat_runtime_sharing_fabric import (
     ChatRuntimeKey,
     chat_runtime_cap,
@@ -42,6 +44,12 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 #: The arguments that make a start shareable on the backend axis: KAS with its own
 #: switch on, on an engine ``kas_chat_sharing_ready`` accepts.
 _SHAREABLE = {"backend": ACP_BACKEND_KAS, "kas_engine_ready": True, "harness_enabled": True}
+
+
+@pytest.fixture
+def rules(fabric_off_and_on):
+    """The module whose sharing rules are in force: main's off, the fabric's on."""
+    return sharing_fabric if fabric_off_and_on else sharing
 
 
 class FakeRuntime:
@@ -346,7 +354,7 @@ class TestChatSharingEligibility:
             member_context=False,
         )
 
-    def test_a_codex_chat_shares_with_no_engine_gate(self):
+    def test_a_codex_chat_shares_with_no_engine_gate(self, rules):
         """codex is a member on its own measurement, not through subagent sharing.
 
         Its chat teardown is ``session/close``, which keeps the rollout ``session/load``
@@ -363,17 +371,18 @@ class TestChatSharingEligibility:
             member_context=False,
             harness_enabled=True,
         )
-        assert chat_sharing_ineligible_reason(**args) == ""
-        assert eligible_for_chat_sharing(**args)
+        assert rules.chat_sharing_ineligible_reason(**args) == ""
+        assert rules.eligible_for_chat_sharing(**args)
         # Its own switch off (the default) refuses it.
-        assert chat_sharing_ineligible_reason(**{**args, "harness_enabled": False}) == (
+        assert rules.chat_sharing_ineligible_reason(**{**args, "harness_enabled": False}) == (
             "harness_switched_off"
         )
         # Every other rule still applies to it.
-        assert chat_sharing_ineligible_reason(**{**args, "memory_mode": "incognito"}) == (
+        assert rules.chat_sharing_ineligible_reason(**{**args, "memory_mode": "incognito"}) == (
             "memory_mode_not_shareable"
         )
-        assert chat_sharing_ineligible_reason(**{**args, "session_key": "taskrunner:nightly"}) == (
+        origin = "taskrunner:nightly" if rules is sharing_fabric else "cron:nightly"
+        assert rules.chat_sharing_ineligible_reason(**{**args, "session_key": origin}) == (
             "origin_not_dashboard"
         )
 
@@ -636,26 +645,27 @@ class TestTheCapIsGovernedByTheSwitch:
         assert chat_runtime_cap(sharing_enabled=True, configured=2) == 2
 
     @pytest.mark.parametrize("nonsense", [-1, -100])
-    def test_a_negative_cap_reads_as_one(self, nonsense):
+    def test_a_negative_cap_reads_as_one(self, rules, nonsense):
         """The loader clamps this already; the floor here is the second line of the
         same defence, and it lands on the behaviour that shipped before sharing.
         """
-        assert chat_runtime_cap(sharing_enabled=True, configured=nonsense) == 1
+        assert rules.chat_runtime_cap(sharing_enabled=True, configured=nonsense) == 1
 
-    def test_the_default_config_ships_sharing_on_with_the_fabric(self, runtime_fabric_on):
+    def test_off_a_zero_cap_reads_as_one_rather_than_zero(self, runtime_fabric_off):
+        """A zero cap would make every acquisition spawn AND refuse to serve."""
+        assert sharing.chat_runtime_cap(sharing_enabled=True, configured=0) == 1
+
+    def test_the_default_config_ships_sharing_on_with_the_fabric(self, fabric_off_and_on, rules):
         from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
         from kiro_crew.config.loader import KiroCrewConfig
 
         cfg = KiroCrewConfig()
-        assert chat_runtime_sharing_enabled(cfg) is True
+        assert chat_runtime_sharing_enabled(cfg) is fabric_off_and_on
         assert cfg.agent.chat_runtime_sharing_max_sessions == 10
-        assert (
-            chat_runtime_cap(
-                sharing_enabled=chat_runtime_sharing_enabled(cfg),
-                configured=cfg.agent.chat_runtime_sharing_max_sessions,
-            )
-            == 64
-        )
+        assert rules.chat_runtime_cap(
+            sharing_enabled=chat_runtime_sharing_enabled(cfg),
+            configured=cfg.agent.chat_runtime_sharing_max_sessions,
+        ) == (64 if fabric_off_and_on else 1)
 
     @pytest.mark.parametrize("fabric", ["1", "0"])
     @pytest.mark.parametrize(
@@ -690,7 +700,7 @@ class TestTheCapIsGovernedByTheSwitch:
         assert chat_runtime_sharing_enabled(cfg) is on
         assert chat_runtime_sharing_preview_on(cfg) is by_hand
 
-    def test_an_lts_build_reads_a_stored_true_as_off(self, monkeypatch):
+    def test_an_lts_build_reads_a_stored_true_as_off(self, fabric_off_and_on, monkeypatch):
         # An LTS build locks every preview off; a true carried over from another
         # build must not share a process there. Reading the raw mapping fails this.
         from types import SimpleNamespace
@@ -701,7 +711,6 @@ class TestTheCapIsGovernedByTheSwitch:
         cfg = SimpleNamespace(
             dashboard=SimpleNamespace(feature_previews={"chat_runtime_sharing": True})
         )
-        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
         monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
         edition_locks.reset_logged()
         assert chat_runtime_sharing_enabled(cfg) is False

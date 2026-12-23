@@ -609,14 +609,11 @@ def test_a_ledger_read_slower_than_the_telemetry_budget_still_answers(tool, args
     assert socket.timeouts and min(socket.timeouts) >= socket.route_seconds
 
 
-def test_accept_eval_still_takes_no_field_that_names_a_command(runtime_fabric_on):
+def test_accept_eval_still_takes_no_field_that_names_a_command(fabric_off_and_on):
     defs = {t["name"]: t for t in mcp_work._list_tools()}
-    assert set(defs["accept_eval"]["inputSchema"]["properties"]) == {
-        "items",
-        "item_id",
-        "settle",
-        "close_workers",
-    }
+    on_only = {"settle", "close_workers"} if fabric_off_and_on else set()
+    fields = set(defs["accept_eval"]["inputSchema"]["properties"])
+    assert fields == {"items", "item_id"} | on_only
     assert "required" not in defs["accept_eval"]["inputSchema"]
     with pytest.raises(ValidationError):
         mcp_work._validate_args("accept_eval", {"item_id": "../../etc"})

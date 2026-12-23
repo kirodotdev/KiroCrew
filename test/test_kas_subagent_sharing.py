@@ -151,12 +151,14 @@ class TestProviderEligibility:
         runtime = _runtime(tmp_path, engine="0.66.103")
         assert _started_provider(runtime).is_session_sharing_eligible is False
 
-    def test_a_kas_parent_on_a_chat_shared_process_is_eligible(self, tmp_path, cfg):
-        """Deliberate difference from main: chats share a process by default on this
-        line, keyed to one trust scope, so the provider does not pass main's
+    def test_a_kas_parent_on_a_chat_shared_process_is_eligible_only_on(
+        self, fabric_off_and_on, tmp_path, cfg
+    ):
+        """Deliberate difference from main: with the fabric on chats share a process,
+        keyed to one trust scope, so the provider does not pass main's
         ``chat_shared`` refusal; every other refusal still applies."""
         provider = _started_provider(_runtime(tmp_path), chat_shared=True)
-        assert provider.is_session_sharing_eligible is True
+        assert provider.is_session_sharing_eligible is fabric_off_and_on
 
     def test_a_confined_pooled_parent_keeps_its_children_confined(self, tmp_path, cfg):
         """A chat-shared parent spawned looser than the tier a fresh start gets now
