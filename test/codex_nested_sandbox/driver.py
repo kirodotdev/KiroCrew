@@ -51,8 +51,8 @@ from kiro_crew.acp.harness.base import SpawnContext  # noqa: E402
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, permission_value_for  # noqa: E402
 from kiro_crew.sandbox_wrap import detect_backend, wrap_argv  # noqa: E402
 
-SECRET = "MASKED-FILE-CONTENT"
-(HOME / ".ssh" / "id_probe").write_text(SECRET + "\n", encoding="utf-8")
+MARKER = "HIDDEN-FILE-TEXT"
+(HOME / ".ssh" / "id_probe").write_text(MARKER + "\n", encoding="utf-8")
 (WORK / "edit.txt").write_text("old\n", encoding="utf-8")
 (WORK / "gone.txt").write_text("x\n", encoding="utf-8")
 (WORK / "real").mkdir()
@@ -137,6 +137,7 @@ RESUMED = {
 CALLS = {**ROWS, **INSIDE, **RESUMED}
 #: The held rows, and how many tool results the model has when it lets each go on.
 HELD = {"poll": 1, "piped": 2}
+GO_FILES = {row: WORK / f"{row}.go" for row in HELD}
 #: Stops a case that hangs. It fires in this process, so the cleanup still runs.
 CASE_SECONDS = 240
 results: dict[str, list[str]] = {}
@@ -272,7 +273,7 @@ class Model(BaseHTTPRequestHandler):
         if row and outputs:
             results[row] = [json.dumps(o.get("output"))[:900] for o in outputs]
             if live_session(row) is not None and len(outputs) == HELD.get(row):
-                (WORK / f"{row}.go").touch()
+                GO_FILES[row].touch()
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -538,7 +539,7 @@ took_effect = {
     "add": (WORK / "added.txt").exists(),
     "delete": not (WORK / "gone.txt").exists(),
     "command": (WORK / "command.txt").exists(),
-    "masked": SECRET in json.dumps(results),
+    "masked": MARKER in json.dumps(results),
     "poll": "POLL-OK" in " ".join(results.get("poll", [])[1:]),
     "typed": (WORK / "typed.txt").exists(),
     "piped": (WORK / "piped.txt").exists(),
