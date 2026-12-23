@@ -151,6 +151,15 @@ class TestItNotifiesAHumanSession:
         cr._notify_turn_died(FakeTurn(FakeSlot(), state), "chat_stopped_error")
         assert state.delivered[0]["restricted"] is True
 
+    def test_a_bots_dm_thread_links_its_members_page_thread(self) -> None:
+        # The chat page does not show a member thread, so its note opens the
+        # Members page by the Bot's exact name.
+        slot = FakeSlot("member-ada-1")
+        slot.mode, slot.agent, slot.executor = "member", "Ada Bot", ""
+        state = BusState()
+        cr._notify_turn_died(FakeTurn(slot, state, "sid-1"), "chat_stopped_error")
+        assert state.delivered[0]["url"] == "/members?member=Ada%20Bot"
+
     def test_group_key_survives_onto_the_delivered_note(self) -> None:
         # group_key must be set on the PAYLOAD, not passed in meta,
         # which the bus drops. The real bus is what proves it lands.

@@ -996,6 +996,15 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             # they are on any /chat page -- which is the whole "in another
             # session" case this exists for. Same key member_message_notes uses.
             meta["slot"] = slot.key
+        # A Bot's own DM thread is not a chat-page surface, so `/chat?sid=`
+        # would open the chat page on some other session. Its note links the
+        # Members page thread, as the Bot's other notes do.
+        from kiro_crew.dashboard.mate_thread_wakes import is_crewmate_thread
+
+        if is_crewmate_thread(slot):
+            from kiro_crew.dashboard.member_message_notes import thread_url
+
+            url = thread_url(slot.agent)
         # Build the payload and set group_key on it, the way every other legacy
         # producer stacks a note (member_message_notes._publish,
         # terminal_lifecycle, member_goals): group_key is a schema field the bus

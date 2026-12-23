@@ -12,9 +12,11 @@ import { shouldNotifyOnChatComplete } from '../chatCompleteNotify'
 import { appsMutingSessions, isSlotMuted } from '../sessionMute'
 import { dndActive, NOTIFICATION_DND_KEY, type NotificationDnd } from '../useNotificationDnd'
 import { quietsWorkerChat } from '../quietWorkerChats'
-import { takeTurnErrored } from '../turnError'
+import { takeTurnErrored, turnErrorRowTs } from '../turnError'
 import { isMemberThreadSlot, takeMemberThreadSpoke } from '../unreadOnAttention'
 import { postNativeNotification } from '../../lib/nativeNotify'
+import { selectAnnouncingNotes } from '../useNativeNotification'
+import { STOPPED_CHAT_CHANNEL } from '../notificationBanner'
 import { isSoundMuted, loadSoundSettings, presetForKind } from '../useNotificationSound'
 import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import { dashboardAutomationSlotKey } from '../../monitoring/automation'
@@ -48,7 +50,9 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
       // the attention block can read it too.
       let muted = false
       // Taken for EVERY chat_done (take-and-clear), muted or not, so a
-      // failure never carries into the next turn's completion.
+      // failure never carries into the next turn's completion. The error row's
+      // `ts` is read first, since the take clears it.
+      const errorRowTs = data.slot ? turnErrorRowTs(data.slot) : undefined
       const turnErrored = !!data.slot && takeTurnErrored(data.slot)
       // The run's length, for the minimum-turn-length rule on the toast. The
       // gateway measures it from the run's first turn to the frame that ends it,
@@ -140,7 +144,18 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
       // the attention gate before applying the opt-in and away checks.
       // A turn that stopped on a question or an error is announced whatever
       // its length: the minimum only quiets routine finishes, as the mute does.
-      if (completionNeedsAttention && shouldNotifyOnChatComplete({
+      // A turn that stopped on an error the user must act on also rings a
+      // `system.turn` bell note, which `useNativeNotification` toasts under its
+      // own tag. The gateway publishes that note after the turn's error row and
+      // broadcasts it before this frame, both stamped by the gateway clock, so
+      // an unread note for the slot stamped at or after this turn's error row is
+      // the one toast for this stop. An older unread note belongs to an earlier
+      // stop and does not quiet this one; nor does any note when the row had no
+      // `ts` to compare.
+      const errorRowMs = errorRowTs ? Date.parse(errorRowTs) : NaN
+      const bellAnnouncesStop = turnErrored && Number.isFinite(errorRowMs) && selectAnnouncingNotes(store.getState())
+        .some(n => n.channel === STOPPED_CHAT_CHANNEL && n.slot === data.slot && Date.parse(n.ts) >= errorRowMs)
+      if (completionNeedsAttention && !bellAnnouncesStop && shouldNotifyOnChatComplete({
         slot: data.slot,
         reconnecting: reconnectingRef.current,
         turnSeconds: completionNeedsInput || turnErrored ? null : runSeconds,
