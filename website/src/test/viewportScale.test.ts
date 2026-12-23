@@ -105,12 +105,15 @@ describe('a rotation puts a dropped page scale back', () => {
   }
   let teardown: () => void
   let writes: string[]
+  // Each test may swap how a frame runs; beforeEach puts back "run it now".
+  let onFrame: (cb: FrameRequestCallback) => number
   beforeEach(() => {
+    onFrame = cb => { cb(0); return 1 }
     vv = Object.assign(new EventTarget(), { scale: 1, width: 393, height: 760 })
     Object.defineProperty(window, 'visualViewport', { configurable: true, value: vv })
     Object.defineProperty(window.screen, 'width', { configurable: true, value: 393 })
     Object.defineProperty(window.screen, 'height', { configurable: true, value: 852 })
-    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { cb(0); return 1 })
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => onFrame(cb))
     applyViewportScale(150)
     view(1.5)
     teardown = installViewportScaleRotationReapply()
@@ -287,7 +290,7 @@ describe('a rotation puts a dropped page scale back', () => {
   it('a Zoom Level change before the restore frame wins over the scale the rotation saw', async () => {
     // Hold the frame, so a tap can land between the two writes.
     let held: FrameRequestCallback | null = null
-    vi.mocked(window.requestAnimationFrame).mockImplementation(cb => { held = cb; return 1 })
+    onFrame = cb => { held = cb; return 1 }
     view(1)
     await rotate()
     expect(held).not.toBeNull()
