@@ -49,12 +49,17 @@ RUNTIME_SLOT = "runtime"
 #: The slot of the ``[PROJECT]`` line, which names the turn's project.
 PROJECT_SLOT = "project"
 
+#: Kept beside the receipts, never acknowledged: the files the conversation's last full
+#: send left out because the harness loads them itself (:meth:`EssentialDelivery.note_left_out`).
+LEFT_OUT_SLOT = "left-out-files"
+
 #: What each native conversation has acknowledged, by (session key, native session
 #: id): per slot, the digest and the volatile digest. Written as a receipt commits
 #: and dropped when one is voided, so a provider that resumes the same native
 #: session after the one that earned them ended (an idle expiry, then
 #: ``session/load``) can adopt them (:meth:`EssentialDelivery.adopt_retained`)
-#: instead of re-sending what the restored history holds. Digests only.
+#: instead of re-sending what the restored history holds. Digests, and the paths
+#: under :data:`LEFT_OUT_SLOT`.
 #: shortcut: in-process only, so the first resume after a gateway restart sends
 #: the blocks once more; keep them in the session map if that resume matters.
 _RETAINED: OrderedDict[tuple[str, str], dict[str, tuple[str, str]]] = OrderedDict()
@@ -147,6 +152,30 @@ class EssentialDelivery:
         self._settled: dict[str, tuple[object, object]] = {}
         #: The ``_RETAINED`` key of the native conversation this delivery serves.
         self._conversation: tuple[str, str] | None = None
+        #: The next send's :meth:`note_left_out`, until its stream starts.
+        self._left_out: frozenset[str] | None = None
+
+    def note_left_out(self, files: frozenset[str]) -> None:
+        """Say which *files* the message being built counts on the harness to load.
+
+        Kept for the conversation once the next stream lands. A stream that does not
+        land, or that a compaction interrupts, keeps nothing.
+        """
+        with self._lock:
+            self._left_out = files
+
+    def kept_left_out(self) -> frozenset[str] | None:
+        """The files this conversation's history went without, ``None`` when not known."""
+        with self._lock, _RETAINED_LOCK:
+            kept = _RETAINED.get(self._conversation) if self._conversation else None
+            if kept is None or LEFT_OUT_SLOT not in kept:
+                return None
+            return frozenset(name for name in kept[LEFT_OUT_SLOT][0].split("\0") if name)
+
+    def _keep_left_out(self, files: frozenset[str], epoch: int) -> None:
+        with self._lock:
+            if self._epoch == epoch:
+                self._retain(LEFT_OUT_SLOT, "\0".join(sorted(files)), "")
 
     def name_conversation(self, session_key: str | None, native_session_id: object) -> None:
         """Name the native conversation whose receipts this delivery keeps in ``_RETAINED``.
@@ -179,7 +208,7 @@ class EssentialDelivery:
                 # header names the resume's own surface: an adopted digest from the
                 # earlier provider would strip the next turn's line when that turn
                 # is back on the earlier surface.
-                if slot == RUNTIME_SLOT:
+                if slot in (RUNTIME_SLOT, LEFT_OUT_SLOT):
                     continue
                 if slot not in self._acknowledged:
                     self._acknowledged[slot] = (incarnation, digest, self._epoch, volatile_digest)
@@ -349,6 +378,7 @@ class EssentialDelivery:
             epoch = self._epoch
             acknowledged = dict(self._acknowledged)
             report, self._report = self._report, None
+            left_out, self._left_out = self._left_out, None
         if report is not None and report[0] is not message:
             report = None
         # The candidates this message carries; only these are acknowledged or voided.
@@ -417,6 +447,8 @@ class EssentialDelivery:
                         )
                         if attempt and landed and productive and incarnation() == identity:
                             self._acknowledge(attempt, identity, epoch)
+                        if left_out is not None and landed and productive:
+                            self._keep_left_out(left_out, epoch)
                     yield event
         except GeneratorExit:
             # Collectors may close immediately after consuming a raw terminal.

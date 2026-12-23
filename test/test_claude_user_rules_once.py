@@ -30,7 +30,14 @@ from kiro_crew import steering_plan as plan
 from kiro_crew.acp import agent_env, claude_settings_sources, client, client_claude_session
 from kiro_crew.acp.harness import claude as claude_harness
 from kiro_crew.acp.session_provider import AcpSessionProvider
-from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, PROVIDER_LABEL_CODEX
+from kiro_crew.acp.types import (
+    ACP_BACKEND_CLAUDE,
+    EVENT_COMPACTION_STATUS,
+    EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    PROVIDER_LABEL_CODEX,
+    AcpEvent,
+)
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP, PROVIDER_CLAUDE_CODE
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard.handlers import chat_steering
@@ -146,7 +153,9 @@ def _provider(project: Path, envelope: str = "default") -> AcpProvider:
     return provider
 
 
-def _turn(tmp_path: Path, provider, *, fresh: bool = True, label=PROVIDER_CLAUDE_CODE) -> str:
+def _turn(
+    tmp_path: Path, provider, *, fresh: bool = True, resumed=False, label=PROVIDER_CLAUDE_CODE
+) -> str:
     builder = ContextBuilder(
         MemoryStore(tmp_path / "memory"), SkillsLoader(tmp_path / "skills"), bot_name="t"
     )
@@ -157,6 +166,7 @@ def _turn(tmp_path: Path, provider, *, fresh: bool = True, label=PROVIDER_CLAUDE
         provider_type=label,
         project=str(tmp_path / "project"),
         needs_reinjection=not fresh,
+        resumed=resumed,
         context_provider=provider,
     )
     return message
@@ -374,6 +384,11 @@ def _write_the_settings_again(home: Path) -> None:
     _write(home / ".claude/settings.json", "{}")
 
 
+def _write_the_linked_settings_again(home: Path) -> None:
+    """The same, where ``settings.json`` is a link into a folder of dotfiles."""
+    _write(home / "dotfiles/settings.json", "{}")
+
+
 def _let_the_file_clock_move(tmp_path: Path) -> None:
     """Return once a file changed now gets a later time than every change before the call."""
     first = _write(tmp_path / "clock", "").stat().st_ctime_ns
@@ -391,12 +406,17 @@ def _let_the_file_clock_move(tmp_path: Path) -> None:
         _put_the_link_back,
         _put_the_folder_back,
         _write_the_settings_again,
+        _write_the_linked_settings_again,
     ],
 )
 def test_a_rule_taken_out_and_put_back_keeps_crews_copy(home, tmp_path, change):
     """A compaction in between read the folder without it, and nothing else would tell."""
     _linked_rule(home)
-    _write_the_settings_again(home)
+    if change is _write_the_linked_settings_again:
+        change(home)
+        _link(home / ".claude/settings.json", home / "dotfiles/settings.json")
+    else:
+        _write_the_settings_again(home)
     provider = _provider(tmp_path / "project")
     assert RULE not in _turn(tmp_path, provider, fresh=False)
     _let_the_file_clock_move(tmp_path)
@@ -415,6 +435,84 @@ def test_a_rule_changed_after_the_start_keeps_crews_copy(home, tmp_path, change)
     assert provider.user_memory_loaded
     change(home)
     assert _turn(tmp_path, provider, fresh=False).count(RULE) == 1
+
+
+def _native_session(project: Path) -> AcpProvider:
+    """A process that serves the one native conversation these resumes share."""
+    provider = _provider(project)
+    provider._client._session_id = "native-1"
+    return provider
+
+
+def _deliver(provider: AcpProvider, message: str, *, lands: bool = True, compacts=False) -> None:
+    """Send *message* as a turn does; a turn that fails or compacts vouches for nothing."""
+
+    async def send(_message):
+        if compacts:
+            yield AcpEvent(kind=EVENT_COMPACTION_STATUS)
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok")
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn" if lands else "error")
+
+    async def run():
+        async for _event in provider.essential_delivery.stream(message, send, lambda: 1):
+            pass
+
+    asyncio.run(run())
+
+
+def _resumed(tmp_path: Path, provider: AcpProvider) -> str:
+    return _turn(tmp_path, provider, resumed=True)
+
+
+def _unlink_the_rule(home: Path) -> None:
+    (home / ".claude/rules/team.md").unlink()
+
+
+def _exclude_the_rule(home: Path) -> None:
+    _write(home / ".claude/settings.json", '{"claudeMdExcludes": ["**/team.md"]}')
+
+
+@pytest.mark.parametrize("change", [_unlink_the_rule, _exclude_the_rule])
+def test_a_resume_that_no_longer_loads_the_rule_brings_crews_copy(home, tmp_path, change):
+    """The restored history went without it, and the new process does not read it."""
+    _linked_rule(home)
+    provider = _native_session(tmp_path / "project")
+    started = _turn(tmp_path, provider)
+    assert RULE not in started
+    _deliver(provider, started)
+
+    change(home)
+    provider = _native_session(tmp_path / "project")
+    message = _resumed(tmp_path, provider)
+    assert message.count(RULE) == 1
+    assert "the steering is re-sent" in message
+    _deliver(provider, message)
+
+    # The history holds it now, so the next resume sends nothing again.
+    assert RULE not in _resumed(tmp_path, _native_session(tmp_path / "project"))
+
+
+def test_a_resume_that_still_loads_the_rule_sends_no_steering(home, tmp_path):
+    _linked_rule(home)
+    _write(home / ".kiro/steering/own.md", "# Own\n\nOnly Crew has this one.\n")
+    provider = _native_session(tmp_path / "project")
+    started = _turn(tmp_path, provider)
+    assert "Only Crew has this one." in started
+    _deliver(provider, started)
+    message = _resumed(tmp_path, _native_session(tmp_path / "project"))
+    assert RULE not in message and "Only Crew has this one." not in message
+
+
+@pytest.mark.parametrize("turn", [None, {"lands": False}, {"compacts": True}])
+def test_a_resume_with_no_record_brings_the_steering(home, tmp_path, turn):
+    """A gateway restart, a turn that failed and one that compacted leave none."""
+    _linked_rule(home)
+    provider = _native_session(tmp_path / "project")
+    started = _turn(tmp_path, provider)
+    if turn is not None:
+        _deliver(provider, started, **turn)
+    _unlink_the_rule(home)
+    assert _resumed(tmp_path, _native_session(tmp_path / "project")).count(RULE) == 1
 
 
 def test_a_failed_read_before_the_start_keeps_crews_copy(home, tmp_path, monkeypatch):
@@ -554,9 +652,10 @@ def test_wsl_keeps_crews_copy(home, monkeypatch):
     ],
     ids=["not-recorded", "loads", "turned-off", "another-config-dir"],
 )
-def test_a_session_on_a_shared_process_answers_for_that_process(home, tmp_path, launched, loads):
+def test_a_session_on_a_shared_process_answers_for_that_process(
+    home, tmp_path, harness, launched, loads
+):
     _linked_rule(home)
-    harness = claude_harness.ClaudeHarness()
     project = tmp_path / "project"
 
     async def run():
@@ -702,6 +801,16 @@ def test_a_relative_import_counts_only_where_its_folder_is_certain(home):
     _link(home / ".claude/CLAUDE.md", _write(home / "dotfiles/CLAUDE.md", "@team.md\n"))
     beside = _write(home / "dotfiles/team.md", BODY)
     assert not {team.resolve(), beside.resolve()} & plan.claude_user_memory_files(None)
+
+
+def test_a_parent_import_through_a_linked_folder_keeps_crews_copy(home):
+    """Claude Code takes ``..`` off the path as written, so it may reach another folder."""
+    _link(home / ".claude", _write(home / "dotfiles/claude/CLAUDE.md", "@../team.md\n").parent)
+    team = _write(home / "dotfiles/team.md", BODY)
+    assert team.resolve() not in plan.claude_user_memory_files(None)
+    _write(home / ".claude/CLAUDE.md", "@team.md\n")
+    beside = _write(home / "dotfiles/claude/team.md", BODY)
+    assert beside.resolve() in plan.claude_user_memory_files(None)
 
 
 def test_a_rule_past_a_bound_keeps_crews_copy(home, monkeypatch):

@@ -276,6 +276,8 @@ def build_message(
     # (set in the resume branch below): what that conversation acknowledged then is
     # adopted, so unchanged member essentials and send-once lines are not re-sent.
     _held_resume = False
+    # Whether that history may lack a steering file that nothing loads now.
+    _steering_gap = _resend_steering = False
     from kiro_crew.agent_sdk import context_provider_of
     from kiro_crew.essential_delivery import (
         PROJECT_SLOT,
@@ -283,6 +285,7 @@ def build_message(
         RUNTIME_SLOT,
         EssentialDelivery,
     )
+    from kiro_crew.steering_plan import stamped_paths
 
     # Before any blocking step: a build its cancelled turn left running on the
     # worker must not read after the session's next turn has.
@@ -570,6 +573,14 @@ def build_message(
             and context_provider is not None
             and getattr(context_provider, "reports_compaction", False) is True
         )
+        # A resumed Claude Code is a new process, which reads the user's own memory files
+        # again. A file the history went without because the last one loaded it, and this
+        # one does not, is in neither place: the steering is re-sent. So it is when the
+        # record is gone (a gateway restart), once.
+        if _held_resume and delivery is not None and ctx.is_claude_code(provider_type):
+            delivery.name_conversation(session_key, getattr(context_provider, "session_id", ""))
+            _left_out = delivery.kept_left_out()
+            _steering_gap = _left_out is None or not _left_out <= stamped_paths(user_memory_loaded)
         if slim_resume and session_key:
             # A resume runs on a backend spawned from the spec as it is now, and
             # switching Computer Use rebuilds that spec and resets every session.
@@ -732,6 +743,9 @@ def build_message(
                 # Preferences, lessons and steering carry rules the user set; a held
                 # resume (``_held_resume`` above) has them in its restored history.
                 _resend_rules = not minimal_context and not reinject_on_resume and not _held_resume
+                _resend_steering = _resend_rules or (
+                    _steering_gap and not minimal_context and not _essentials
+                )
                 # Names no place for the session start: an engine that holds the
                 # agent prompt as its own never had it in the history, and a head
                 # re-send puts it before this note.
@@ -743,16 +757,37 @@ def build_message(
                     "them) is not repeated, except what this message carries "
                     "again. The critical rules and date/identity follow"
                     + (
-                        "; the owner's preferences, standing lessons and steering "
-                        "are still in the stored history, and still apply.]\n"
-                        if _held_resume
-                        else ", and the owner's preferences, standing lessons and steering, "
-                        "when there are any, are re-sent after them.]\n"
+                        "; the owner's preferences and standing lessons are still in the "
+                        "stored history, and still apply, and the steering is re-sent "
+                        "after them.]\n"
+                        if _held_resume and _resend_steering
+                        else (
+                            "; the owner's preferences, standing lessons and steering "
+                            "are still in the stored history, and still apply.]\n"
+                            if _held_resume
+                            else ", and the owner's preferences, standing lessons and steering, "
+                            "when there are any, are re-sent after them.]\n"
+                        )
                     )
                     + _resume_rules
                     + session_ctx
                     + _resume_member
                 )
+                _steering = []
+                if _resend_steering:
+                    _steering = _turn.steering_parts(
+                        agent=agent,
+                        project=project,
+                        context_groups=context_groups,
+                        model_window=model_window,
+                        # No harness loads the folder's own documents, so the history has them.
+                        steering_dirs=steering_dirs if _resend_rules else (),
+                        essentials=_essentials,
+                        provider_type=provider_type,
+                        context_provider=context_provider,
+                        native_launch_sources=native_launch_sources,
+                        steering_off=steering_off,
+                    )
                 # Re-sent under the post-compaction gates, which keep them out of
                 # minimal turns. The post-compaction parts carry them when they are
                 # re-sent there.
@@ -761,18 +796,6 @@ def build_message(
                     # dropped; start it again from the block re-sent here.
                     if session_key:
                         self._forget_shown_lessons(session_key)
-                    _steering = _turn.steering_parts(
-                        agent=agent,
-                        project=project,
-                        context_groups=context_groups,
-                        model_window=model_window,
-                        steering_dirs=steering_dirs,
-                        essentials=_essentials,
-                        provider_type=provider_type,
-                        context_provider=context_provider,
-                        native_launch_sources=native_launch_sources,
-                        steering_off=steering_off,
-                    )
                     # The ceiling counts what this message carries beside the lessons: the
                     # rules, the minimal session context (the essentials included), the
                     # member section and the steering resources, not the folder steering.
@@ -799,7 +822,7 @@ def build_message(
                             ),
                         )
                     )
-                    parts.extend(_steering)
+                parts.extend(_steering)
             elif minimal_context:
                 parts.append(session_ctx)
             else:
@@ -1443,6 +1466,13 @@ def build_message(
         # in, so a held resume of that session takes them over instead of
         # re-sending what its restored history holds.
         delivery.name_conversation(session_key, getattr(context_provider, "session_id", ""))
+        if (
+            ctx.is_claude_code(provider_type)
+            and not minimal_context
+            and (needs_reinjection or _resend_steering or (is_new_session and not _held_resume))
+        ):
+            # This message carries the steering but for what Claude Code loads.
+            delivery.note_left_out(stamped_paths(user_memory_loaded))
         if _held_resume:
             delivery.adopt_retained(context_provider.context_incarnation)
     if delivery is not None and _essentials and context_provider is not None:

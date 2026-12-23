@@ -370,10 +370,10 @@ def _walk_claude_imports(
     return reached_all
 
 
-def _local_canonical(path: Path, masks: Collection[Path]) -> str | None:
+def _local_canonical(path: Path, masks: tuple[str, ...]) -> str | None:
     """*path* with its links followed, or ``None`` when the path gate refuses it, it is on
-    a network path, or one of its links or its target is under one of *masks*. On Windows the gate reads each link itself, so a share it refuses is
-    not contacted."""
+    a network path, or one of its links or its target is under one of *masks*. On Windows
+    the gate reads each link itself, so a share it refuses is not contacted."""
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 
     canonical = validate_file_path(_share_as_drive(str(path)), canonical_gate=True)
@@ -382,35 +382,38 @@ def _local_canonical(path: Path, masks: Collection[Path]) -> str | None:
     plain = Path(strip_extended_length_prefix(canonical)).as_posix()
     if plain.startswith(("//", "/net/", "/Network/")):
         return None
-    hop = path
+    hop = os.fspath(path)
     while True:
-        spot = hop.parent.resolve() / hop.name
-        if any(spot.is_relative_to(mask) for mask in masks):
+        folder, name = os.path.split(hop)
+        hop = os.path.join(os.path.realpath(folder), name)
+        if f"{hop}{os.sep}".casefold().startswith(masks):
             return None
-        if not spot.is_symlink():
+        if not os.path.islink(hop):
             return canonical
-        hop = spot.parent / os.readlink(spot)
+        hop = os.path.join(os.path.dirname(hop), os.readlink(hop))
 
 
 def _changed_ns(path: Path) -> int:
     """When *path* itself, not what it links to, last changed or was put in place."""
-    return path.lstat().st_ctime_ns
+    return max(path.lstat().st_ctime_ns, path.stat().st_ctime_ns)
 
 
-def _sandbox_masks() -> tuple[Path, ...]:
+def _sandbox_masks() -> tuple[str, ...]:
     """The folders Crew's sandbox can hide from the Claude Code process in any tier: each
-    tier's own under the home folder, and Crew's data home, taken whole."""
+    tier's own under the home folder, and Crew's data home, taken whole. Each resolved
+    and in one letter case, with a separator at its end."""
     from kiro_crew.config.paths import config_dir
     from kiro_crew.platform.context import current_context
 
     policy = current_context().sandbox
     home = Path.home()
     tiers = {*policy.strict_dirs(), *policy.cc_dirs()}
-    return tuple(path.resolve() for path in (config_dir(), *(home / name for name in tiers)))
+    folders = (config_dir(), *(home / name for name in tiers))
+    return tuple(f"{os.path.realpath(folder)}{os.sep}".casefold() for folder in folders)
 
 
 def _claude_user_rules(
-    rules: Path, since: int, masks: Collection[Path]
+    rules: Path, since: int, masks: tuple[str, ...]
 ) -> Iterator[tuple[Path, int]]:
     """Each ``.md`` file under *rules*, found as the caller asks for it, links followed,
     with the newest of *since* and the changes of each folder and folder link on the way.
@@ -443,7 +446,7 @@ def _claude_user_rules(
             continue
 
 
-def _claude_whole_text(path: Path, masks: Collection[Path]) -> tuple[Path, str] | None:
+def _claude_whole_text(path: Path, masks: tuple[str, ...]) -> tuple[Path, str] | None:
     """``(resolved path, text)`` of a user memory file Claude Code loads whole, or ``None``.
 
     ``None`` for a rule whose front matter names ``paths`` (Claude Code loads it only
@@ -473,6 +476,8 @@ def _standalone_claude_imports(holder: Path, text: str) -> Iterator[Path]:
     """
     if "@" not in text:
         return
+    # Claude Code takes ``..`` off the path as text, the disk after following links.
+    linked = holder.parent.resolve() != holder.parent
     lines = [
         (line if role == FENCE_OUTSIDE else "```").rstrip() for line, role in iter_fence_lines(text)
     ]
@@ -488,7 +493,9 @@ def _standalone_claude_imports(holder: Path, text: str) -> Iterator[Path]:
                 name = entry[1:]
                 if name.startswith("~/"):
                     yield Path.home() / name[2:]
-                elif os.path.isabs(name) or not holder.is_symlink():
+                elif os.path.isabs(name) or not (
+                    holder.is_symlink() or (linked and ".." in Path(name).parts)
+                ):
                     yield holder.parent / name
         block = []
 
@@ -569,6 +576,11 @@ def claude_user_memory_stamps(project: str | None) -> dict[str, Path]:
         logger.debug("claude user memory not read: %s", type(exc).__name__)
         return {}
     return stamps
+
+
+def stamped_paths(stamps: Iterable[str]) -> frozenset[str]:
+    """The path in each of *stamps* (:func:`claude_user_memory_stamps`)."""
+    return frozenset(stamp.split(":", 3)[3] for stamp in stamps)
 
 
 def claude_memory_imports_agents_md(project: str | None) -> bool:
