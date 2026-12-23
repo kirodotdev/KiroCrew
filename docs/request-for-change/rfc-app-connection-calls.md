@@ -340,6 +340,7 @@ is 401, because an app client renews its app token on a 401.
 | Tool not on the 10 `tools/list` pages read, and the list goes on | 502 | `connection_tool_list_truncated` |
 | Vendor answered HTTP 403 (the account lacks access) | 403 | `connection_permission_denied` |
 | Arguments fail the tool's `inputSchema` | 400 | `connection_invalid_arguments` |
+| The tool's `inputSchema` uses a rule the check cannot apply | 502 | `connection_tool_schema_unsupported` |
 | Vendor answered a JSON-RPC error or an HTTP error other than 401 and 403; the tool may have run unless it is a 4xx | 502 | `connection_call_failed` |
 | Timeout or network error before `tools/call` is sent, or a sign-in that could not be read or renewed right now | 504 / 502 | `connection_unreachable` |
 | Timeout or network error after `tools/call` is sent: the tool may have run | 504 / 502 | `connection_bad_reply` |

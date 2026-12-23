@@ -19210,7 +19210,8 @@ denies). Then one MCP session to the slug's registry `mcp_url`, HTTPS only, no r
 followed, the system proxy honoured: `initialize`, `notifications/initialized`, `tools/list`
 (cached per slug for 5 minutes; the tool must be listed, 404 `connection_tool_missing`; the
 arguments must satisfy its `inputSchema` through `validate_mcp_tool_arguments`, 400
-`connection_invalid_arguments`), `tools/call`, relaying `Mcp-Session-Id` and
+`connection_invalid_arguments`, or 502 `connection_tool_schema_unsupported` when the schema
+uses a rule that check cannot apply), `tools/call`, relaying `Mcp-Session-Id` and
 `MCP-Protocol-Version`. One reader (`apps/mcp_reply.py`) takes a JSON body and an event
 stream, up to the answer and at most 8 MiB. A message with a `method` is the server's own and
 never the answer, whatever its id. The answer carries the request's id (as a number or as

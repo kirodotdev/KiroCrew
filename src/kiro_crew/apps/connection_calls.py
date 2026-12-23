@@ -599,7 +599,11 @@ async def _session_call(
     proxy: str | None,
     sent: _Sent,
 ) -> tuple[dict[str, Any], int | str]:
-    from kiro_crew.validation import ValidationError, validate_mcp_tool_arguments  # noqa: PLC0415
+    from kiro_crew.validation import (  # noqa: PLC0415
+        SchemaUnusable,
+        ValidationError,
+        validate_mcp_tool_arguments,
+    )
 
     async with (
         aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None)) as http,
@@ -631,6 +635,12 @@ async def _session_call(
         try:
             # Off the loop: a schema ``pattern`` is matched in a bounded subprocess.
             await asyncio.to_thread(validate_mcp_tool_arguments, arguments, tools[tool])
+        except SchemaUnusable as exc:
+            raise ConnectionCallError(
+                502,
+                "connection_tool_schema_unsupported",
+                f"Kiro Crew cannot check arguments against this tool's schema: {exc}",
+            ) from None
         except ValidationError as exc:
             raise ConnectionCallError(
                 400, "connection_invalid_arguments", f"The arguments do not fit the tool: {exc}"

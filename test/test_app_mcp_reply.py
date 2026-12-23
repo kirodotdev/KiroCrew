@@ -46,6 +46,7 @@ class Server:
     """Answers ``tools/call`` with *body*; keeps what the client posted back."""
 
     def __init__(self) -> None:
+        self.schema: dict[str, Any] = {"type": "object"}
         self.stream = True
         self.chunks: list[bytes] = []
         self.seen: list[dict[str, Any]] = []
@@ -76,7 +77,7 @@ class Server:
                 _msg(id=msg["id"], result=result), headers={"Mcp-Session-Id": "s-1"}
             )
         if msg["method"] == "tools/list":
-            tools = [{"name": TOOL, "inputSchema": {"type": "object"}}]
+            tools = [{"name": TOOL, "inputSchema": self.schema}]
             return web.json_response(_msg(id=msg["id"], result={"tools": tools}))
         assert msg["id"] == CALL_ID
         kind = "text/event-stream" if self.stream else "application/json"
@@ -367,3 +368,20 @@ def test_a_valid_result_is_handed_on_with_a_content_list(
     result: dict[str, Any], handed_on: dict[str, Any]
 ) -> None:
     assert mcp_reply.tool_result(result) == handed_on
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "schema",
+    [{"type": "object", "allOf": [{}]}, {"$ref": "https://example.com/schema.json"}],
+    ids=["a-rule-not-enforced", "a-remote-ref"],
+)
+async def test_a_schema_the_gateway_cannot_check_is_not_the_arguments_fault(
+    server: tuple[Server, str], schema: dict[str, Any]
+) -> None:
+    fake, url = server
+    fake.schema = schema
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call(url)
+    assert (err.value.status, err.value.code) == (502, "connection_tool_schema_unsupported")
+    assert fake.sent("tools/list") == 1 and fake.sent("tools/call") == 0
