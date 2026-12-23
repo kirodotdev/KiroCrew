@@ -3434,6 +3434,8 @@
       "no_picture_yet": "아직 화면이 없습니다.",
       "password_windows_never_shown": "비밀번호 입력란이 있는 창은 표시하지 않습니다.",
       "read_only": "읽기 전용",
+      "sub_agent": "하위 에이전트",
+      "sub_agent_named": "하위 에이전트: {{name}}",
       "view_full_screen": "전체 화면으로 보기"
     },
     "contentRenderer": {
@@ -8561,12 +8563,12 @@
       "reason_not_driving": "라이브 뷰 일시 중지: 에이전트 대기 중",
       "reason_consent_pending": "라이브 뷰가 에이전트의 첫 스크린샷을 기다리는 중",
       "reason_stalled": "라이브 뷰 일시 중지: 캡처가 너무 느림",
-      "reason_busy": "다른 채팅의 라이브 뷰가 끝나면 시작됩니다.",
+      "reason_busy": "다른 라이브 뷰가 끝나면 라이브 뷰가 시작됩니다.",
       "reason_disabled": "라이브 뷰 중지됨: 컴퓨터 사용 꺼짐",
       "reason_not_allowed": "라이브 뷰 중지됨: 여기서는 컴퓨터 사용이 허용되지 않음",
       "reason_live_off": "라이브 뷰 중지됨: 설정에서 꺼짐",
       "reason_unsupported": "여기서는 라이브 뷰를 사용할 수 없음",
-      "reason_another_window": "일시 중지: 다른 채팅의 창을 기다리는 중",
+      "reason_another_window": "라이브 뷰 일시 중지: 다른 창이 사용 중입니다. 자동으로 다시 시작됩니다.",
       "reason_other": "라이브 뷰 일시 중지"
     },
     "yoloMigrationNotice": {

@@ -131,6 +131,37 @@ class TestFollowUpDelivery:
         assert info.pending_followups == []
 
     @pytest.mark.asyncio
+    async def test_the_new_runs_card_stands_where_the_last_message_was_asked(
+        self, monkeypatch
+    ) -> None:
+        """The chat has gone on to another turn by the time the followed run ends."""
+        mgr = _manager()
+        _fast(mgr, monkeypatch)
+        info = SubagentInfo(
+            id="r9", task="t", parent_session_key="dash:1", root_session_key="dash:1"
+        )
+        mgr._agents["r9"] = info
+        newest = ["row-0"]
+        mgr.spawn_place = lambda parent, root: [newest[0], f"{parent} {root}", ""]
+        started: list[dict] = []
+
+        async def spawn_async(**kwargs):
+            started.append(kwargs)
+            return SubagentInfo(id="next", task="t")
+
+        # What the continuation reads of the followed run is not this test's.
+        monkeypatch.setattr(mgr, "_continue_prelude", lambda _id, task, *_a, **_k: {"task": task})
+        monkeypatch.setattr(mgr, "spawn_async", spawn_async)
+        for row in ("row-1", "row-2"):
+            newest[0] = row
+            assert (await mgr.follow_up_run("r9", f"asked at {row}"))[0]
+        newest[0] = "row-of-another-turn"
+        info.done = True
+        await async_wait_until(lambda: started)
+        assert started[0]["_live_place"] == ["row-2", "dash:1 dash:1", ""]
+        assert "asked at row-1" in started[0]["task"] and "asked at row-2" in started[0]["task"]
+
+    @pytest.mark.asyncio
     async def test_waits_for_task_pop_before_dispatch(self, monkeypatch) -> None:
         """done=True alone is not enough — teardown (task pop) must finish first."""
         mgr = _manager()

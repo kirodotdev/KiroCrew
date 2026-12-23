@@ -3503,6 +3503,8 @@
       "no_picture_yet": "अभी कोई तस्वीर नहीं।",
       "password_windows_never_shown": "पासवर्ड फ़ील्ड वाली विंडो कभी नहीं दिखाई जाती।",
       "read_only": "सिर्फ़ पढ़ना",
+      "sub_agent": "सब-एजेंट",
+      "sub_agent_named": "सब-एजेंट: {{name}}",
       "view_full_screen": "पूरी स्क्रीन पर देखो"
     },
     "contentRenderer": {
@@ -8725,12 +8727,12 @@
       "reason_not_driving": "लाइव दृश्य रुका है: एजेंट खाली है",
       "reason_consent_pending": "लाइव दृश्य को एजेंट के पहले स्क्रीनशॉट का इंतज़ार",
       "reason_stalled": "लाइव दृश्य रुका है: कैप्चर बहुत धीमा",
-      "reason_busy": "दूसरी चैट का लाइव दृश्य खत्म होने पर शुरू होगा।",
+      "reason_busy": "कोई दूसरा लाइव दृश्य खत्म होने पर लाइव दृश्य शुरू होगा।",
       "reason_disabled": "लाइव दृश्य बंद: Computer Use बंद है",
       "reason_not_allowed": "लाइव दृश्य बंद: यहाँ Computer Use की अनुमति नहीं",
       "reason_live_off": "लाइव दृश्य बंद: सेटिंग्स में बंद किया गया",
       "reason_unsupported": "लाइव दृश्य यहाँ उपलब्ध नहीं",
-      "reason_another_window": "रुका है: दूसरी चैट की विंडो का इंतज़ार",
+      "reason_another_window": "लाइव दृश्य रुका है: दूसरी विंडो व्यस्त है। अपने आप फिर शुरू होगा।",
       "reason_other": "लाइव दृश्य रुका है"
     },
     "yoloMigrationNotice": {

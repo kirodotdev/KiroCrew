@@ -279,8 +279,8 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     // default) so one card or tab that stops watching leaves another watching. A refusal (403: the view or Computer Use is off, or the caller
     // is not the owner; 404: no such session) comes back with its code, not as an
     // error, because the card keeps showing the relayed screenshots then.
-    computerUseLiveVisibility: async (sessionKey: string, visible: boolean, client: string = TAB_ID): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> => {
-      const r = await post('/api/computer-use/live/visibility', { session_key: sessionKey, visible, client })
+    computerUseLiveVisibility: async (sessionKey: string, visible: boolean, client: string = TAB_ID, run?: string): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> => {
+      const r = await post('/api/computer-use/live/visibility', { session_key: sessionKey, visible, client, ...(run ? { run } : {}) })
       if (r.status === 403 || r.status === 404) {
         const body: unknown = await r.json().catch(() => null)
         const code = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined
@@ -289,8 +289,8 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
       return await j(r) as ComputerUseLiveVisibility
     },
     /** The card painted frame `seq` of `stream`; the gateway sends the next one after this. */
-    computerUseLiveAck: (sessionKey: string, stream: string, seq: number) =>
-      post('/api/computer-use/live/ack', { session_key: sessionKey, stream, seq }).then(j) as Promise<{ ok: boolean; acked: boolean }>,
+    computerUseLiveAck: (sessionKey: string, stream: string, seq: number, run?: string) =>
+      post('/api/computer-use/live/ack', { session_key: sessionKey, stream, seq, ...(run ? { run } : {}) }).then(j) as Promise<{ ok: boolean; acked: boolean }>,
     // The desktop agent (owner only, macOS only). `ask` readies the desktop chat
     // and answers its slot; the panel then sends the words through the chat
     // send every composer uses. Its 409 is an answer, not a failure.

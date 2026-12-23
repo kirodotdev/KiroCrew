@@ -3572,6 +3572,8 @@
       "no_picture_yet": "Pas encore d’image.",
       "password_windows_never_shown": "Les fenêtres contenant un champ de mot de passe ne sont jamais affichées.",
       "read_only": "Lecture seule",
+      "sub_agent": "Sous-agent",
+      "sub_agent_named": "Sous-agent : {{name}}",
       "view_full_screen": "Voir en plein écran"
     },
     "contentRenderer": {
@@ -8889,12 +8891,12 @@
       "reason_not_driving": "Vue en direct en pause : agent inactif",
       "reason_consent_pending": "La vue en direct attend la première capture de l’agent",
       "reason_stalled": "Vue en direct en pause : capture trop lente",
-      "reason_busy": "Démarre quand la vue en direct d'un autre chat se termine.",
+      "reason_busy": "La vue en direct démarre quand une autre se termine.",
       "reason_disabled": "Vue en direct arrêtée : Computer Use coupé",
       "reason_not_allowed": "Vue en direct arrêtée : Computer Use non autorisé ici",
       "reason_live_off": "Vue en direct arrêtée : désactivée dans les Réglages",
       "reason_unsupported": "Vue en direct indisponible ici",
-      "reason_another_window": "Pause : en attente de la fenêtre d’un autre chat",
+      "reason_another_window": "Vue en direct en pause : une autre fenêtre est occupée. Elle reprend d’elle-même.",
       "reason_other": "Vue en direct en pause"
     },
     "yoloMigrationNotice": {

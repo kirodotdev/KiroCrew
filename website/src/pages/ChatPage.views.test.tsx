@@ -400,7 +400,7 @@ describe('ChatTranscriptView', () => {
   const msg = (role: string, ts: string, meta?: Record<string, unknown>) => ({ role, content: role, ts, cls: '', ...(meta ? { meta } : {}) }) as never
   const row = (data: unknown, index: number) => ({ mounted: true, data, index, key: `k${index}` })
   const base = (items: unknown[], over: Partial<TranscriptProps> = {}): TranscriptProps => props<TranscriptProps>({
-    isWelcomeState: false, visibleDisplayItems: items.map(row) as never, renderedDisplayItems: items as never,
+    isWelcomeState: false, visibleDisplayItems: items.map(row) as never, renderedDisplayItems: items as never, turnLive: () => undefined,
     virt: { measureRef: () => undefined, restoreGate: false } as never, chatConfig: {} as never, pinned: null, chatNav: { sections: [] } as never,
     renderMessage: (_i: number, m: { ts: string }) => <span>{m.ts}</span>, stableMsgKey: (m: { ts: string }) => m.ts,
     decideRow: vi.fn(async () => undefined), toggleAct: vi.fn(), activityOpen: false, slotRunning: false,

@@ -68,6 +68,8 @@ class QueuedFollowUp(str):
     """
 
     follows_chat_mode: bool = False
+    #: Where the live card of the run that carries it out stands: the row it was asked at.
+    live_place: "list[str] | None" = None
 
     @classmethod
     def asked_now(cls, message: str) -> QueuedFollowUp:
@@ -691,6 +693,7 @@ class ContinuationCoordinator(ManagerComponent):
         approval_mode: str | None = None,
         silent: bool = False,
         _settings_from: str = "",
+        _live_place: "list[str] | None" = None,
     ) -> SubagentInfo | None:
         """:meth:`continue_conversation_impl` for event-loop callers: the same
         prelude, then ``spawn_async`` (write-before-ack with the store write on
@@ -703,7 +706,10 @@ class ContinuationCoordinator(ManagerComponent):
         ``_settings_from`` names the run whose launch record the new run takes
         its settings from, when that is not *conv_id* itself: a restart resuming
         a cut continuation starts it again exactly as it was launched, while
-        *conv_id* still names the conversation it loads."""
+        *conv_id* still names the conversation it loads.
+
+        ``_live_place`` is where the new run's live card stands, for a message that was
+        accepted earlier than this call."""
         # Keep map/busy/promotion mutations on-loop. Only the missing owner's
         # immutable record is read by the worker, then the prelude rechecks busy.
         from kiro_crew.execution_context import stricter_memory_mode
@@ -831,6 +837,8 @@ class ContinuationCoordinator(ManagerComponent):
             prelude["approval_mode"] = approval_mode
         if silent:
             prelude["silent"] = True
+        if _live_place is not None:
+            prelude["_live_place"] = _live_place
         return await self._manager.spawn_async(**prelude)
 
     def _continue_prelude_impl(
@@ -1354,7 +1362,12 @@ class ContinuationCoordinator(ManagerComponent):
             return False, "shutting_down: the gateway is restarting — re-send after restart"
         from kiro_crew.subagent_manager.continuation import QueuedFollowUp
 
-        info.pending_followups.append(QueuedFollowUp.asked_now(message))
+        queued = QueuedFollowUp.asked_now(message)
+        if self._manager.spawn_place is not None:
+            queued.live_place = self._manager.spawn_place(
+                info.parent_session_key, info.root_session_key
+            )
+        info.pending_followups.append(queued)
         if not info._followup_watcher:
             self._manager._arm_followup_watcher(info)
         self._record_crew_log_steer(info, "follow_up")
@@ -1600,6 +1613,8 @@ class ContinuationCoordinator(ManagerComponent):
                         # its launch settings (model, effort, silence) are this run's, not
                         # the root's.
                         _settings_from=info.id if conversation_id != info.id else "",
+                        # As the pin above: the place of the one that asked last.
+                        _live_place=getattr(messages[-1], "live_place", None),
                     )
                 raised = False
                 err = "spawn_failed" if child is None else str(getattr(child, "error", "") or "")

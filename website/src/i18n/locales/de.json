@@ -3503,6 +3503,8 @@
       "no_picture_yet": "Noch kein Bild.",
       "password_windows_never_shown": "Fenster mit einem Passwortfeld werden nie gezeigt.",
       "read_only": "Nur lesen",
+      "sub_agent": "Sub-Agent",
+      "sub_agent_named": "Sub-Agent: {{name}}",
       "view_full_screen": "Im Vollbild ansehen"
     },
     "contentRenderer": {
@@ -8725,12 +8727,12 @@
       "reason_not_driving": "Live-Ansicht pausiert: Agent untätig",
       "reason_consent_pending": "Live-Ansicht wartet auf den ersten Screenshot des Agenten",
       "reason_stalled": "Live-Ansicht pausiert: zu langsam",
-      "reason_busy": "Startet, wenn die Live-Ansicht eines anderen Chats endet.",
+      "reason_busy": "Live-Ansicht startet, wenn eine andere endet.",
       "reason_disabled": "Live-Ansicht gestoppt: Computer Use aus",
       "reason_not_allowed": "Live-Ansicht gestoppt: Computer Use hier nicht erlaubt",
       "reason_live_off": "Live-Ansicht gestoppt: in den Einstellungen ausgeschaltet",
       "reason_unsupported": "Live-Ansicht hier nicht verfügbar",
-      "reason_another_window": "Pausiert: wartet auf das Fenster eines anderen Chats",
+      "reason_another_window": "Live-Ansicht pausiert: Ein anderes Fenster ist beschäftigt. Läuft von selbst weiter.",
       "reason_other": "Live-Ansicht pausiert"
     },
     "yoloMigrationNotice": {

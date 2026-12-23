@@ -3434,6 +3434,8 @@
       "no_picture_yet": "还没有画面。",
       "password_windows_never_shown": "含密码框的窗口绝不会显示。",
       "read_only": "只读",
+      "sub_agent": "子代理",
+      "sub_agent_named": "子代理：{{name}}",
       "view_full_screen": "全屏查看"
     },
     "contentRenderer": {
@@ -8561,12 +8563,12 @@
       "reason_not_driving": "实时视图已暂停：智能体空闲",
       "reason_consent_pending": "实时视图正在等待智能体的第一张截图",
       "reason_stalled": "实时视图已暂停：截取太慢",
-      "reason_busy": "另一个对话的实时视图结束后开始。",
+      "reason_busy": "另一个实时视图结束后，实时视图开始。",
       "reason_disabled": "实时视图已停止：Computer Use 已关闭",
       "reason_not_allowed": "实时视图已停止：此处不允许使用 Computer Use",
       "reason_live_off": "实时视图已停止：已在设置中关闭",
       "reason_unsupported": "实时视图在此处不可用",
-      "reason_another_window": "已暂停：正在等待另一个对话的窗口",
+      "reason_another_window": "实时视图已暂停：另一个窗口正忙，稍后会自动恢复。",
       "reason_other": "实时视图已暂停"
     },
     "yoloMigrationNotice": {

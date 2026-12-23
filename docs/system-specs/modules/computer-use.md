@@ -3960,7 +3960,7 @@ the browser's live card. It rides an
 existing capture rather than opening a new one: `emit_snapshot_frame` POSTs the
 already-encoded JPEG to the loopback `/api/computer-use/frame` ingress, which
 rebroadcasts it to OWNER websockets as a `computer_use_frame` event, with the time it
-relayed it (`ts`, epoch seconds). The
+relayed it (`ts`, epoch seconds) and, for a sub-agent's call, its run (`run`). The
 agent's browser follows the same shape in its own module: the live card's
 frames are binary `browser_frame` messages to OWNER websockets from the
 gateway's CDP relay ([browser module spec](browser.md)).
@@ -4035,7 +4035,50 @@ the session grid) names it through `ChatMessageList`'s `liveSessionKey`, which
 so each of those panes whose session drives a window shows its card; and a crewmate's
 chat carries it through `components/chat/crewmateLiveCards.tsx`. The other hosts of
 `ChatMessageList` (`SideChat`, `ChatEmbed`, `CrewChatWindow`) name no `liveSessionKey`
-and draw no card. It has
+and draw no card. Two more facts reach a turn from outside its rows
+(`pages/chat/turnLiveCards.ts`, `useTurnLive`, on every one of those lists): a sub-agent's
+window ([below](#the-window-a-sub-agent-drives)), and a message sent into the running
+turn. Such a steer ends the display turn above it while the work goes on, so the newest
+display turn of the running work that holds a call keeps its card running (`heldBy`; the
+browser card is not part of this, and ends with its display turn): the walk goes up from the end of the list, row by
+row, and stops at the row that opened the work (`opensRunTurn`) and at the row an earlier
+turn ended with (`endsRunTurn`). The end is `final` at the row the gateway marked
+(`meta.turn_end`), whatever its kind, and at a Stop that ended the turn:
+`queue_drain._mark_turn_end` puts the mark on the newest row as a turn ends, but not while the
+turn's own recovery heads the queue, also when it is held there for a sign-in: the mark then
+comes with the turn that takes over. An open page reads it in the refresh that `chat_done`
+starts; when another turn follows with no `chat_done` (a waiting queue, the sub-agents'
+synthesis), the gateway sends it as a `chat_message_update`. A reply the page built from
+chunks has no id until a refresh, so such a patch that finds no row goes to the page's
+newest row, past the messages that wait, if that is a reply without one
+(`sseChatMessagePatchByTs`). It marks the end there and gives no id: the named row may be
+another one, such as an error this page never got. A reply with
+its footer and no mark is `resumable`: a `recovery` below it took that turn up again, so the
+walk passes it, and a crewmate's chat gives the turn its card back. A `recovery` in a later
+turn passes no `final` end, so it never wakes a finished turn's card. An error row alone is
+no end: one is also written while a turn goes on (a call the host declined), before the
+gateway takes the same turn up again, and by the page itself (a message that was not sent).
+A message parked behind a turn opens no
+work in its row, so that end is what parts the two turns. The last turn on screen follows
+the same rule for its Computer Use card (`turnHoldsCall`): the card runs while the turn is
+the running work, not because the slot runs, which it also does for a turn that has shown no
+row yet. A turn whose message was parked behind the one before
+shares a display turn with that one's last rows: each has its own card there (`placeCards`),
+under its own last call, with the picture since its own first one, and only the newest can
+run. A message leaves a card in each part of the work. A card is known by its first row's
+own id (`desktopLiveAnchor`), since an engine that starts over can give a call id out again.
+A full-screen view belongs to its card: it settles when that card ends, and keeps its picture.
+A reply that draws nothing (`isHiddenInvisibleAssistantRow`) keeps its row for the card of a
+sub-agent that was started from it.
+`turnLiveCards.test.tsx` checks all of this for every order of rows a gateway can write, up
+to seven, against a model that knows each row's turn. The main chat's rows come from a deferred
+render, which React may throw away: what `useTurnLive` returns answers for the rows of its
+own render, and it keeps nothing before the commit, so a render that never lands changes no
+card on screen (`turnLiveCards.interrupted.test.tsx`). The grouping itself does not change. The card keeps its element, its canvas
+and its watch across the steer, and the next call below the message has the next card, as
+the one above ends. A crewmate's chat keeps one card for the whole work
+(`filterCrewmateChatWithLiveCards` reads `opensRunTurn` and the same turn end,
+`endsRunTurn`; its browser card ends at a reply with a footer, `isTurnEnd`). It has
 three faces. Live shows the badge, the app and Expand. The header names the picture's
 `app` alone (`appLabel`), or "Agent's window"
 (`components.computerUseLiveView.agents_window`) when the picture names none: one
@@ -4043,8 +4086,8 @@ window shows, never the whole desktop, so no word for the desktop is in the head
 canvas and the sheet keep the accessible name "Live desktop view"
 (`components.computerUseLiveView.live_desktop_view`). Paused or waiting keeps the last
 picture and the line under it says why; a card the stream cap left out (`busy`) with no
-picture yet shows that one line ("Starts when another chat's live view ends.") in the
-picture's place, with no caption line, in the card and in its sheet. While the turn
+picture yet shows that one line ("Live view starts when another one ends.") in the picture's
+place, with no caption line, in the card and in its sheet. While the turn
 runs the header (badge, app, Expand) is `position: sticky` in the chat's scroller, at
 `top` = how far the transcript's top overlay (the title row and the pinned prompt,
 `browserLiveClearance.overlayInset` with no gap; in a split view the card's own pane's
@@ -4083,13 +4126,99 @@ both the gateway's clock; with either missing, not before the card first saw the
 run, on the browser's), so a card that mounts mid-turn shows the screenshot that came
 before it, a
 new turn's card never shows an earlier turn's picture and an ended card never takes a
-later one. A relayed screenshot's `session_key` and the card's slot key meet under
+later one. The card of a sub-agent's run goes by no time: a screenshot names the run that
+took it (`run`), and the card shows only its own, since a follow-up has the same session. A relayed screenshot's `session_key` and the card's slot key meet under
 `relaySessionKey`, the dashboard slot fold (`dashboardAutomationSlotKey`, the
 gateway's `_normalize_slot_key` for every key the relay's charset admits), so a chat a
-channel started (`slack:<ts>`, slot `slack_<ts>`) shows its own screenshots. Read-only: no
+channel started (`slack:<ts>`, slot `slack_<ts>`) shows its own screenshots. A sub-agent's frame keeps its own key. Read-only: no
 click-through, no input relay, no control channel. The empty state says "No picture yet."
 and names one reason in the info tip beside it, the password-field rule
 ([below](#the-owners-live-stream-computer_uselive)).
+
+### The window a sub-agent drives
+
+A sub-agent drives a window under its own session (`subagent:<id>`), and its calls write no
+row in any chat. Its card shows in the chat that shows its other activity, and the gateway
+makes that match (`dashboard/computer_use_live_runs.py`), never the page:
+
+- **The chat** is the tab of the session the run's spawn tree started from
+  (`SubagentInfo.root_session_key`, else its parent), through
+  `chat_utils_slots.subagent_event_slot`: the rule every `subagent_*` frame follows
+  ([subagent spec](subagent.md)). So a nested run meets the nearest session above it that a
+  person can open. A run whose root has no open tab, or no known parent, shows nowhere.
+- **The announcement.** When a call of the run that reached a window returns,
+  `api_computer_use_invoke` stamps the run once (`computer_use_since`, when that call began)
+  and broadcasts `subagent_computer_use` `{id, slot, child_session, computer_use: {since,
+  started, row, top}}`.
+  `ws_event_scope` lists it with the other `subagent_*` frames, so its readers
+  are theirs. A refused call and a list of apps reach no window and announce nothing, also
+  when an earlier run on the same session reached one: the run began with none. A call is
+  the run's that was active as the gateway accepted it (`active_run`), so one of the earlier
+  run that returns late announces nothing, and a clock that steps back hides nothing. The
+  reconnect snapshot (`build_subagent_snapshot`) carries the same `computer_use`.
+- **The place** is a row of that chat, and no clock takes part. As the spawn is
+  accepted, the gateway reads the newest row the transcript keeps, mostly the call that made
+  it (`spawn_place`: `mid`, `ts`), and carries it with the spawn through the queue
+  (`_live_place`, then `computer_use_row`), so a run that waits for a free place keeps it. A nested run takes the row of the
+  run above it, and names the one the chat started (`top`); a follow-up spawns under its first
+  run's session, so the run above is the newest one on it. A follow-up that waits for its run to end
+  keeps the place it was asked at (`QueuedFollowUp.live_place`), and when several go out as
+  one, that of the last. A job's tab is shared
+  by sessions, so a scheduled run gives a row only from a running turn of its own session. The page draws the card in the
+  turn whose launch row names the run or its `top`, below that row, which also holds for a run
+  that waited for a free place, else below the stamped row (`rowOfRun`), also when that row is
+  a prompt or a lone reply outside any turn (`RowLiveCards`, which also shows while the pinned
+  prompt stands in for the row's bubble). The card stays there when a turn begins below, so its
+  open full screen stays open. A prompt that waits in the queue is no place (its
+  `queuedEntryId` is an entry of the queue); once its turn took it, it is. With neither row in
+  the loaded transcript there is no card: the turn is on an older page, or an edit or a
+  Regenerate removed it, on this page or in another tab, and a refused edit brings the rows
+  and the card back. A crewmate's chat draws no launch row, so the same rule runs over its
+  unfiltered rows, and the card's row is put in before the filter (`withAgentCardRows`, then
+  `filterCrewmateChatWithLiveCards`): a run whose own rows are all hidden, with nothing drawn
+  above them, keeps its card. A run that ended with nothing to show (no kept screenshot, no
+  picture on a card on screen, no open full-screen view: `showsTurn`) gets no row, so each row
+  of that chat is something a person sees. Only a crewmate on an agent of its own starts sub-agents there,
+  as one on the built-in conductor hands its work to worker sessions.
+- **The card** is the same one, with the run's name in its header, its ended row and its
+  sheet: "Sub-agent: <name>", the name its row in the sub-agents list has (`subagentName`).
+  It runs while the run does, also past the chat's turn, takes the relayed screenshots that
+  name the run, and has a stream of its own under the shared cap
+  of three, whose frames name the run too (`run`): a card paints and acknowledges only those,
+  since a follow-up streams under the same session. In a header narrower than 28rem the name has a line of its own, so neither it
+  nor the app is cut to nothing; the ended row gives the name up to two.
+- **The record.** An ended run keeps its card and last picture when its row leaves the
+  sub-agents list: "Dismiss done", or a reconnect replay that no longer names it. The store
+  keeps those runs' names and times per chat (`drivenRuns`), which no list reads, until
+  neither a loaded row places the card nor a screenshot of it is kept (`useForgetGoneRuns`). As with a
+  chat's own card, a reload keeps no picture, and an ended run with none draws no card.
+- **The watch** goes through the chat: the card posts the chat's `session_key` and the run's
+  id as `run`, and `live_session` answers only for the tab above, else 404 `unknown_run`.
+  To start a watch the run must still run, asked again after the settings are read. A watch
+  belongs to its run, not to the session, which a follow-up shares: `subagent_done` ends the
+  run's stream and drops its watches (`run_ended`, `LiveSource.run_over`), so a tab that
+  went away without saying so never has a follow-up's window captured; a follow-up that
+  starts before that end is told drops them itself (`run_started`). What a follow-up
+  that has started drives, and who watches it, stay.
+
+Who sees it, by caller and by the session whose card asks. "Its chat" is the tab above;
+every other pairing of tab and run is refused, so a crewmate's own chat, an incognito chat,
+an app's chat and a channel's chat each show their own runs and are shown in no other:
+
+| Caller | The run's window through its chat | Through any other chat |
+|---|---|---|
+| The machine owner's dashboard | stream and relayed screenshots | refused, `unknown_run` |
+| A Shared Crew teammate | relayed screenshots alone, as for a chat's own window; the stream `owner_only` | no card; the stream `owner_only` |
+| An app's token | nothing of the picture (`owner_only`); the announcement for its own chats, or as `subagent:*` and `slots:*` allow | nothing |
+| Another dashboard session, or none | nothing, `owner_only` | nothing |
+| The agent (internal secret) | nothing, `internal_secret_required` | nothing |
+
+A sub-agent that the harness itself runs inside the chat's turn (a `native:` card) calls the
+tools under the chat's own session, so the gateway cannot tell its window from the chat's
+and no card names it. While a scheduled run goes on, its chat shows no rows of it, so
+there is no turn to hold a card, for its own window or its sub-agents'.
+A scheduled job's tab (`cron-<job>`) is named apart from its session (`cron:<job>`), so the
+card of a turn a person starts there gets no picture of the chat's own window.
 
 ### The owner's live stream (`computer_use.live`)
 
@@ -4154,7 +4283,9 @@ import, and no public method raises.
   The registry keeps at most `MAX_TRACKED_SESSIONS` sessions and drops the one whose turn is
   the oldest first, never one whose runner goes on, and remembers a model image for at most as many windows. It keeps each
   session under a folded key (`set_key_fold`; the hub installs
-  the slot directory's `_normalize_slot_key`), so a dispatch that names
+  `computer_use_live_runs.live_key`: the slot directory's `_normalize_slot_key`, with a
+  sub-agent's key kept as it is, so it never reads as a tab named `subagent_<id>`), so a
+  dispatch that names
   `dashboard:<slot>` and the card that names `<slot>` meet, and each tick still
   carries the key the dispatch named (`Tick.scope_key`), which governs the frame.
 - **A stream per watched session, at most three.** `LiveSource` starts a stream for
@@ -4521,16 +4652,20 @@ event loop through `loop.call_soon_threadsafe`.
 **The routes** (`dashboard/handlers/computer_use_live.py`, registered in
 `routes/system.py`, labels `computer_use.live.visibility` and `computer_use.live.ack`,
 tier `UNSTABLE`, deny-other for the pane relay): `POST /api/computer-use/live/visibility
-{session_key, visible, client}`, where `client` is the tab's own id (at most 64
-characters, empty when absent), answered with `heartbeat_s` (`LIVE_HEARTBEAT_SECS`,
-10 s), and
-`POST /api/computer-use/live/ack {session_key, stream, seq}`. Each checks, in order: the
+{session_key, visible, client, run}`, where `client` is the tab's own id (at most 64
+characters, empty when absent) and `run` a sub-agent's id
+([above](#the-window-a-sub-agent-drives), empty when absent), answered with `heartbeat_s`
+(`LIVE_HEARTBEAT_SECS`, 10 s) and the `session_key` that window's frames and states carry,
+and
+`POST /api/computer-use/live/ack {session_key, stream, seq, run}`, which names the chat
+too. Each checks, in order: the
 internal secret, 403 `internal_secret_required`; `require_owner_dashboard_request`, 403
 `owner_only` for an app token, an anonymous caller or a non-owner session; a teammate,
 403 `owner_only` by the path row `teammate_access.COMPUTER_USE_LIVE_PATH_PREFIXES`
 ([shared-crew spec](shared-crew.md#what-a-teammate-may-do)); a 4 KiB body cap; a slot
 this dashboard owns, else 404 `unknown_session`; well-formed fields, else 400
-`invalid_visible`, `invalid_client`, `invalid_seq` or `invalid_stream`; Computer Use
+`invalid_visible`, `invalid_client`, `invalid_run`, `invalid_seq` or `invalid_stream`; a
+`run` of that slot, else 404 `unknown_run`; Computer Use
 on, else 403 `computer_use_disabled`, or `computer_use_not_allowed` when a policy or this
 edition keeps it off; the setting on, else 403 `live_off`. A
 `visible: false` post skips the last two: it only drops that tab's watch, which starts
@@ -4555,8 +4690,9 @@ socket said (`opened`, which also covers a replaced socket whose close the page 
 saw), and a watching card posts `false` and then `true`, so the gateway tells it the
 state again. A refused post (403 or 404) comes back with its code (the view's
 `refusal`), is not journaled as an error, and the card keeps showing the relay; it keeps
-beating, so turning the view on needs no reload, except after `owner_only` or
-`internal_secret_required`, which no beat can change.
+beating, so turning the view on needs no reload, except after `owner_only`,
+`internal_secret_required` or `unknown_run`, which no beat can change: a run that is over does
+not start again, and a follow-up is another run with a card of its own.
 `useWebSocket` hands each binary message to `computerUseLiveStore` first, which takes
 only `computer_use_live_frame` headers (the shared `live/liveFrame.ts` decoder) and lets
 any other frame through to the browser card's store; the `computer_use_live` event goes
@@ -4622,8 +4758,8 @@ person. What ends each reason, read from the code that raises it:
 | `not_driving` | Live view paused: agent idle | the source, 10 s after the last call | it ended one, or a block that is over | no | the agent's next Computer Use call |
 | `stalled` | Live view paused: capture too slow | the source, from a slow tick | it ended one | no | the agent's next screenshot of that window |
 | `consent_pending` | Live view waits for the agent's first screenshot | the source | no | yes, once a call reached a window | that screenshot (macOS) |
-| `busy` | Starts when another chat's live view ends. | the source | no | yes, once a call reached a window | one of the three other streams ends |
-| `another_window` | Paused: waiting for another chat's window | the source | yes | from the first wait | this stream's own next tick |
+| `busy` | Live view starts when another one ends. | the source | no | yes, once a call reached a window | one of the three other streams ends |
+| `another_window` | Live view paused: another window is busy. Resumes by itself. | the source | yes | from the first wait | this stream's own next tick |
 | `observation_withheld` | Live view stopped: screenshots denied | the source, between calls (`LiveSource._read_blocks`); a tick at most once | no | yes | the owner lets the desktop agent see screenshots (`desktop_agent_screenshots`) |
 | `no_desktop_session` | Live view stopped: can't reach a desktop | the same | no | yes, also when every call is refused | the person runs Kiro Crew inside a signed-in desktop, or starts the private desktop (one that stopped three times or left a program behind, or that this computer cannot run). The words do not say that nobody is signed in: a gateway started over SSH or as a service gives this code while somebody is |
 | `disabled` | Live view stopped: Computer Use off | the source or a tick, then each refused post (`computer_use_disabled`) | no | yes | the owner turns Computer Use on |

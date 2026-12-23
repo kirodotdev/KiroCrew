@@ -3503,6 +3503,8 @@
       "no_picture_yet": "এখনও কোনো ছবি নেই।",
       "password_windows_never_shown": "পাসওয়ার্ড ঘর থাকা উইন্ডো কখনো দেখানো হয় না।",
       "read_only": "শুধু পড়া",
+      "sub_agent": "সাব-এজেন্ট",
+      "sub_agent_named": "সাব-এজেন্ট: {{name}}",
       "view_full_screen": "পূর্ণ স্ক্রিনে দেখো"
     },
     "contentRenderer": {
@@ -8725,12 +8727,12 @@
       "reason_not_driving": "লাইভ ভিউ থেমে আছে: এজেন্ট নিষ্ক্রিয়",
       "reason_consent_pending": "লাইভ ভিউ এজেন্টের প্রথম স্ক্রিনশটের অপেক্ষায়",
       "reason_stalled": "লাইভ ভিউ থেমে আছে: ক্যাপচার খুব ধীর",
-      "reason_busy": "অন্য চ্যাটের লাইভ ভিউ শেষ হলে শুরু হবে।",
+      "reason_busy": "আরেকটি লাইভ ভিউ শেষ হলে লাইভ ভিউ শুরু হবে।",
       "reason_disabled": "লাইভ ভিউ বন্ধ: Computer Use বন্ধ",
       "reason_not_allowed": "লাইভ ভিউ বন্ধ: এখানে Computer Use-এর অনুমতি নেই",
       "reason_live_off": "লাইভ ভিউ বন্ধ: সেটিংসে বন্ধ করা হয়েছে",
       "reason_unsupported": "লাইভ ভিউ এখানে পাওয়া যায় না",
-      "reason_another_window": "থেমে আছে: অন্য চ্যাটের উইন্ডোর অপেক্ষায়",
+      "reason_another_window": "লাইভ ভিউ থেমে আছে: অন্য একটি উইন্ডো ব্যস্ত। নিজে থেকেই আবার শুরু হবে।",
       "reason_other": "লাইভ ভিউ থেমে আছে"
     },
     "yoloMigrationNotice": {
