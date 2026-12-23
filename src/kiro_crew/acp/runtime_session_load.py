@@ -97,6 +97,7 @@ from kiro_crew.acp.session_handle_mcp import (
     wait_own_app_servers,
 )
 from kiro_crew.acp.session_handle_runtime_contract import AcpResumeNotRestored, host_refused
+from kiro_crew.acp.session_handle_watchdog import start_watchdog_settings
 from kiro_crew.acp.session_mcp import session_mcp_server_is_disabled
 from kiro_crew.acp.transport_errors import AcpAuthRequired
 from kiro_crew.acp.types import (
@@ -127,7 +128,6 @@ from kiro_crew.bot_chat_ending_fence import (
     current_start_key,
     runtime_session_start,
 )
-from kiro_crew.config import live
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.manager_http_regrant import revoked_on_failed_start
@@ -950,14 +950,7 @@ async def load_session(
     # Mirrors create_session: a resumed session gets the same
     # canonical-crew watchdog snapshot, resolved off-loop.
     _crew = crew_agent if crew_agent is not None else self._crew_agent
-    # On, from the adopted config, with no hop: this session's servers on the HTTP front
-    # wait at most 20 s for ``note_http_session`` below, and the pool can be busier.
-    _cfg = live.snapshot() if runtime_fabric_on() else None
-    _wd = (
-        await asyncio.to_thread(_load_watchdog_settings, _crew)
-        if _cfg is None
-        else _load_watchdog_settings(_crew, _cfg)
-    )
+    _wd = await start_watchdog_settings(_load_watchdog_settings, _crew)
     handle = AcpSessionHandle(
         session_id=resume_sid,
         queue=queue,

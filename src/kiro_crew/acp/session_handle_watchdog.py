@@ -199,6 +199,25 @@ def _warn_if_above_chat_ceiling(key: str, value: float, chat_ceiling: float) -> 
         )
 
 
+async def start_watchdog_settings(
+    load: Callable[..., WatchdogSettings], crew_agent: str
+) -> WatchdogSettings:
+    """*load*'s snapshot for a session the engine has just answered for.
+
+    On a worker thread, since it may read files. With the runtime fabric on it comes from
+    the adopted config with no thread hop: the session's servers on the HTTP front are
+    refused once they wait 20 s for the verdict its start names next
+    (``mcp_gateway.http_rule``), and the default pool can be busier than that.
+    """
+    # circular import: config.loader -> dashboard -> session -> acp
+    from kiro_crew.config import live
+
+    cfg = live.snapshot() if runtime_fabric_on() else None
+    if cfg is None:
+        return await asyncio.to_thread(load, crew_agent)
+    return load(crew_agent, cfg)
+
+
 def _load_watchdog_settings(crew_agent: str = "", cfg: Any = None) -> WatchdogSettings:
     """Snapshot ``watchdog.*`` from config. Function-level import (mirrors
     ``_sync_effort_levels``) avoids the config -> dashboard -> acp import

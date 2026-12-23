@@ -594,6 +594,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.manager_http_regrant", "revoked_on_failed_start.wrapper"),
         ("kiro_crew.acp.runtime_session_load", "_wait_managed_mcp"),
         ("kiro_crew.acp.runtime_session_load", "load_session"),
+        ("kiro_crew.acp.session_handle_watchdog", "start_watchdog_settings"),
         ("kiro_crew.acp.runtime_session_registry", "evict_session"),
         ("kiro_crew.acp.runtime_session_registry", "unregister_session"),
         ("kiro_crew.acp.runtime_session_setup", "_kas_custom_agents"),

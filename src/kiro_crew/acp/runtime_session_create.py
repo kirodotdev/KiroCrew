@@ -82,6 +82,7 @@ from kiro_crew.acp.session_handle import (
 from kiro_crew.acp.session_handle_agent_turns import frame_queue_for, new_session_queue
 from kiro_crew.acp.session_handle_model_selection import START_WAIT_END
 from kiro_crew.acp.session_handle_runtime_contract import host_refused
+from kiro_crew.acp.session_handle_watchdog import start_watchdog_settings
 from kiro_crew.acp.session_mcp import session_mcp_server_is_disabled
 from kiro_crew.acp.session_mode_refusal import _known_mode_refusal
 from kiro_crew.acp.types import (
@@ -1486,14 +1487,7 @@ async def _finish_create_session(
     # identity is canonical (a cfg.agents key) — the kiro ``agent`` name
     # is a different namespace and is not stored on the handle.
     _crew = crew_agent if crew_agent is not None else self._crew_agent
-    # On, from the adopted config, with no hop: this session's servers on the HTTP front
-    # wait at most 20 s for ``note_http_start`` below, and the pool can be busier.
-    _cfg = live.snapshot() if runtime_fabric_on() else None
-    _wd = (
-        await asyncio.to_thread(_load_watchdog_settings, _crew)
-        if _cfg is None
-        else _load_watchdog_settings(_crew, _cfg)
-    )
+    _wd = await start_watchdog_settings(_load_watchdog_settings, _crew)
     handle = AcpSessionHandle(
         session_id=session_id,
         queue=queue,
