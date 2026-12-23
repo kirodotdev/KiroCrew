@@ -159,7 +159,7 @@ def _move_entries(tree: Path, folder: Path) -> None:
         dst = os.open(folder, flags)
         try:
             for name in names:
-                os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)
+                os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)  # rename-ok: POSIX only
         finally:
             os.close(dst)
     finally:
