@@ -974,10 +974,13 @@ async def end_approve_for_me(state: DashboardState, slots: list[_ChatSlot]) -> N
     owner check: its next call KAS approves cancels the turn, and the next turn
     writes the option off.
     """
+    from kiro_crew.dashboard.chat_trust_restart import end_kept_approve_for_me
+
     keys = approve_for_me_keys(state)
     for slot in slots:
         session_key = effective_session_key(slot)
         if session_key not in keys:
+            end_kept_approve_for_me(state, slot)
             continue
         keys.discard(session_key)
         try:
@@ -1085,7 +1088,10 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         if was_on == enabled:
             # Already so: nothing changes, so a running turn is no reason to refuse.
             # A pick of it is still this chat's own (All chats then leaves it alone).
-            if enabled:
+            # An off before the boot restore ends one it has yet to give back.
+            from kiro_crew.dashboard.chat_trust_restart import end_kept_approve_for_me
+
+            if enabled or end_kept_approve_for_me(state, slot):
                 await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
                 state.push_slots_update()
             return web.json_response({"ok": True, "approve_for_me": enabled})

@@ -822,7 +822,7 @@ async def overridden_record_removed(state: Any) -> None:
         await asyncio.wait({removal})
 
 
-def note_mode_pick(state: Any, slot: Any) -> None:
+def note_mode_pick(state: Any, slot: Any, *, session: str = "") -> None:
     """Record an explicit approval-mode pick on *slot* (every chat when ``None``).
 
     Called before anything is written by ``apply_approval_mode``, and by the picks that
@@ -831,14 +831,15 @@ def note_mode_pick(state: Any, slot: Any) -> None:
     yet to that session is then not applied: the owner's newer choice wins, even a
     Normal picked on a chat that is still Normal. Does no file I/O: the record it
     overrides is removed off the loop, and the caller awaits
-    :func:`overridden_record_removed` before it answers. Never raises.
+    :func:`overridden_record_removed` before it answers. *session* names the chat's
+    session when the chat may not be back yet (*slot* is then ``None``). Never raises.
     """
     try:
         picked = getattr(state, _PICKS_ATTR, None)
         if not isinstance(picked, set):
             picked = set()
             setattr(state, _PICKS_ATTR, picked)
-        picked.add(_session_of(slot) if slot is not None else _ALL_SESSIONS)
+        picked.add(session or (_session_of(slot) if slot is not None else _ALL_SESSIONS))
         if not getattr(state, _RESTORED_ATTR, False):
             # Durable before it is acknowledged: the record the boot has not applied
             # yet goes, so a crash cannot bring back what this pick overrode. Fewer
@@ -867,16 +868,51 @@ def note_mode_pick(state: Any, slot: Any) -> None:
             # until the report is done; a pick that reaches it now replaces it.
             writer = getattr(state, _WRITER_ATTR, None)
             if isinstance(writer, _Writer) and writer.pending:
-                session = None if slot is None else _session_of(slot)
+                chat = session or (None if slot is None else _session_of(slot))
                 with writer.commit:
                     left = frozenset(
-                        p for p in writer.pending if session is not None and p.session != session
+                        p for p in writer.pending if chat is not None and p.session != chat
                     )
                     if left != writer.pending:
                         writer.pending = left
                         writer.gen += 1
     except Exception:
         logger.debug("Could not record an approval-mode pick", exc_info=True)
+
+
+def _still_kept(state: Any) -> tuple[HeldMode, ...] | None:
+    """The kept modes the boot restore may still give back; ``None``: not read yet."""
+    if getattr(state, _RESTORED_ATTR, False):
+        return ()
+    held = getattr(state, _HELD_ATTR, None)
+    if not isinstance(held, tuple):
+        return None
+    return tuple(e for e in held if e.keep and not _picked_since_boot(state, e.session))
+
+
+def end_kept_approve_for_me(state: Any, slot: Any = None) -> bool:
+    """End the Approve for me the boot restore has yet to give *slot* (every chat: ``None``).
+
+    For a change that ends Approve for me and nothing else: a kept Trust or Reads
+    still comes back. A record not read yet counts as a pick for the chat, so it asks
+    more, never less. Returns whether anything was ended; the caller then awaits
+    :func:`overridden_record_removed` before it answers.
+    """
+    kept = _still_kept(state)
+    session = "" if slot is None else _session_of(slot)
+    if kept is None:
+        ended = [] if _picked_since_boot(state, session) else [session]
+    else:
+        afm = [e.session for e in kept if e.mode == "approve_for_me"]
+        ended = [key for key in afm if slot is None or key == session]
+    for key in ended:
+        note_mode_pick(state, None, session=key)
+    return bool(ended)
+
+
+def kept_trust_owed(state: Any, session: str) -> bool:
+    """Whether the boot restore may still give *session* its kept Trust back."""
+    return any(e.session == session and e.mode == "trust" for e in _still_kept(state) or ())
 
 
 def _stop_following(state: Any) -> None:

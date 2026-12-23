@@ -275,6 +275,22 @@ def test_no_live_tab_holds_trust(state):
     assert not thread_trust._tab_holds_trust(state, KEY)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept", ["trust", "trust_reads"])
+async def test_trust_off_reports_a_tab_whose_kept_trust_is_still_to_come_back(kept):
+    """Told "not on Trust", the owner would then see its tools run without asking."""
+    from kiro_crew.dashboard.chat_trust_restart import HeldMode
+
+    state, _slot = _tab_state(trust=False)
+    state._chat_trust_held = (HeldMode("tab", kept, KEY, True),)
+    state._chat_trust_restored = False
+    coming = kept == "trust"
+    expected = thread_trust.TAB_STILL_TRUSTED_TEXT if coming else thread_trust.ALREADY_OFF_TEXT
+    assert await _run("off", state=state) == expected
+    state._chat_trust_restored = True
+    assert await _run("off", state=state) == thread_trust.ALREADY_OFF_TEXT
+
+
 def test_another_sessions_tab_does_not_hold_this_threads_trust():
     state, slot = _tab_state()
     slot.linked_session_key = "slack:other"

@@ -329,7 +329,14 @@ def drop_unlisted_senders(cfg: Any) -> int:
 
 
 def _tab_holds_trust(state: Any, session_key: str) -> bool:
-    """Whether a live tab holds Trust, even while policy masks it."""
+    """Whether a live tab holds Trust, even while policy masks it, or gets it back.
+
+    Until the boot restore ends, a tab's kept Trust is still on its way.
+    """
+    from kiro_crew.dashboard.chat_trust_restart import kept_trust_owed
+
+    if state is not None and kept_trust_owed(state, session_key):
+        return True
     slots = getattr(state, "_slots", None) if state is not None else None
     if not slots:
         return False

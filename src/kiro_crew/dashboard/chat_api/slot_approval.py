@@ -455,7 +455,11 @@ async def apply_approval_mode(
             resource=slot_key or "",
         )
     # An explicit pick wins over a kept mode the boot restore has not applied yet.
-    from kiro_crew.dashboard.chat_trust_restart import note_mode_pick, overridden_record_removed
+    from kiro_crew.dashboard.chat_trust_restart import (
+        end_kept_approve_for_me,
+        note_mode_pick,
+        overridden_record_removed,
+    )
 
     note_mode_pick(state, slot)
     #: Channels this request turned trusted, so a late refusal can undo just those.
@@ -859,9 +863,11 @@ async def apply_approval_mode(
     # Any mode set through here, from every entry point (the dashboard picker, a
     # Slack code channel, a crewmate profile, a workflow), ends approve-for-me on
     # the slots it names, every slot for YOLO or an unnamed request.
-    await end_approve_for_me(
-        state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
-    )
+    named = [slot] if slot is not None and mode != "yolo" else None
+    if named is None:
+        # The chats the boot restore has not brought back yet too.
+        end_kept_approve_for_me(state)
+    await end_approve_for_me(state, named or list(state._slots.values()))
 
     await finish_approval_change(state)
     await overridden_record_removed(state)
