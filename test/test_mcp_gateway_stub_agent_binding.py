@@ -29,6 +29,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
@@ -49,7 +50,7 @@ from kiro_crew.mcp_gateway.rewriter_overlay import (
     resolve_overlay_dir,
 )
 from kiro_crew.testing.ids import unallocatable_pids
-from kiro_crew.testing.wait import finished, until_parked
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished, until_parked
 
 pytestmark = [
     pytest.mark.xdist_group("mcp_gateway"),
@@ -1174,3 +1175,42 @@ def test_the_daemon_binding_table_drops_the_oldest_live_one_with_a_warning(
     assert len(warnings) == 1
     assert identity_mod._mount_key("tok-b")[:16] in warnings[0]
     assert "tok-b" not in warnings[0], "the bearer token itself is never logged"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_a_replaced_backend_no_handshake_reached_leaves_its_start_place(monkeypatch) -> None:
+    """Its replacement waits at the same gate: held, the place would keep it out for 30 s."""
+    from kiro_crew.mcp_gateway import connection_fabric
+    from kiro_crew.mcp_gateway.admission import SpawnGate
+
+    gate, exited = SpawnGate(capacity=1), asyncio.Event()
+    permit = await gate.acquire(label="old")
+    gate.watch_initialize(
+        permit,
+        init_done=asyncio.Event(),
+        init_state=lambda: "unsent",
+        process_exited=exited.wait,
+        timeout=FALLBACK_TIMEOUT_SECS * 10,  # flake-ok: never waited out
+    )
+    freed: list[str] = []
+
+    class _Pool:
+        async def release_exclusive(self, stub: str) -> None:
+            freed.append(stub)
+
+        def spawn_shutdown(self, _backend: Any) -> None:
+            exited.set()
+
+    pool: Any = _Pool()
+    for old in (
+        SimpleNamespace(exclusive_token="", _init_state="unsent"),  # shared: others use it
+        SimpleNamespace(exclusive_token="u", _init_state="ready"),  # may still answer a call
+    ):
+        await connection_fabric.free_start_place(pool, old, "u")
+    assert freed == [] and not exited.is_set()
+    old = SimpleNamespace(exclusive_token="u", _init_state="unsent")
+    await connection_fabric.free_start_place(pool, old, "u")
+    assert freed == ["u"]
+    replacement = await finished(gate.acquire(label="new"), "the replacement's place")
+    replacement.release()

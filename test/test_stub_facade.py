@@ -654,6 +654,8 @@ def test_only_the_family_imports_an_owner() -> None:
         f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py"
         for name in (stub.__name__, *owners)
     }
+    # Runtime Fabric on only: it reads the owners' names on their modules at call time.
+    family.add("mcp_gateway/stub_connect_fabric.py")
     sources = source_corpus.iter_candidate_sources(
         require_any=tuple(name.rpartition(".")[2] for name in owners)
     )

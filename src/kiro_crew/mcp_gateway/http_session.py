@@ -45,6 +45,8 @@ logger = logging.getLogger(__name__)
 
 STUB_MODULE = "kiro_crew.mcp_gateway.stub"
 _GRANT_TIMEOUT_SECS = 10.0
+#: How long a turn waits to hear whether its session's stubs could leave (:func:`ready_on_front`).
+_READY_TIMEOUT_SECS = 2.0
 _TOKEN_BYTES = 32
 #: The longest answer read from the daemon: every engine's handshake params come in one
 #: line (:func:`keep_handshakes`), each of them up to ``per_chat_record``'s bound.
@@ -294,7 +296,105 @@ async def _grant(
     return 0, 0, [], []
 
 
+class KeptStubs:
+    """The stubs a session runs for servers the front could serve, as its start left them."""
+
+    def __init__(self, socket_path: str, pid: int, servers: dict[str, list[str]]) -> None:
+        self.socket_path = socket_path
+        self.pid = pid
+        self.servers = servers
+        #: Whether a turn of the session has begun since that start.
+        self.turned = False
+        #: The first server not Kiro Crew's own that the session called since that start.
+        self.called = ""
+        #: What gatewayd would serve when a move was last tried and changed nothing.
+        self.tried: frozenset[str] = frozenset()
+        #: Whether the re-send this turn makes is a move, not a config change.
+        self.moving = False
+
+
+#: stub session token -> the stubs its session kept. Dropped at the session's end; past the
+#: bound the oldest goes (an engine that died ends its sessions with no such end).
+_KEPT_STUBS: dict[str, KeptStubs] = {}
+_MAX_KEPT_STUBS = 4096
+
+
+def kept_stubs(stub_session_token: str) -> Optional[KeptStubs]:
+    """The stubs the session holding *stub_session_token* runs though the front could serve them."""
+    return _KEPT_STUBS.get(stub_session_token)
+
+
+def kept_stubs_of(runtime: Any, session_id: Any) -> Optional[KeptStubs]:
+    """:func:`kept_stubs` of the session *runtime* serves as *session_id*."""
+    tokens = getattr(runtime, "__dict__", {}).get(_SESSION_STUB_TOKENS)
+    if not _KEPT_STUBS or not tokens or not isinstance(session_id, str):
+        return None
+    return _KEPT_STUBS.get(tokens.get(session_id, ""))
+
+
+async def ready_on_front(kept: KeptStubs) -> list[str]:
+    """Which of *kept*'s servers a grant sent now would serve; none when no daemon says so."""
+    if not http_listener.held_port(kept.socket_path):
+        return []
+    frame = {"type": "http_grant", "ready": True, "pid": kept.pid, "caller": {}}
+    try:
+        answer = await asyncio.wait_for(
+            _ask(kept.socket_path, {**frame, "servers": kept.servers}), _READY_TIMEOUT_SECS
+        )
+    except (OSError, ValueError, asyncio.TimeoutError):
+        return []
+    ready = answer.get("ready") if isinstance(answer, dict) else None
+    return [str(n) for n in ready] if isinstance(ready, list) else []
+
+
 async def serve_over_http(
+    socket_path: str,
+    pid: int,
+    session_key: str,
+    stub_session_token: str,
+    entries: list[dict[str, Any]],
+    launch: dict[str, Any] | None = None,
+    confined: bool = False,
+    work_dir: str = "",
+) -> list[dict[str, Any]]:
+    """:func:`_serve_over_http`, noting the stubs it kept (:func:`kept_stubs`)."""
+    out = await _serve_over_http(
+        socket_path, pid, session_key, stub_session_token, entries, launch, confined, work_dir
+    )
+    could = _front_servers(entries, confined)
+    kept = {e["name"]: could[e["name"]] for e in out if _stub_argv(e) and e["name"] in could}
+    if kept and socket_path and stub_session_token:
+        _KEPT_STUBS[stub_session_token] = KeptStubs(socket_path, pid, kept)
+        while len(_KEPT_STUBS) > _MAX_KEPT_STUBS:
+            del _KEPT_STUBS[next(iter(_KEPT_STUBS))]
+    return out
+
+
+def _front_servers(entries: list[dict[str, Any]], confined: bool) -> dict[str, list[str]]:
+    """The stub argv of each of *entries* the front may serve, by server name."""
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
+
+    # A confined session's stubs carry the per-chat mark (``session_confinement``):
+    # only Kiro Crew's own control plane reaches the gateway; every other server
+    # stays a stub and runs per chat inside the session's sandbox, as on main. So does
+    # one that declares ``waitForReady``: the engine names the session's rule only once
+    # that server is ready (``http_rule``).
+    return {
+        e["name"]: argv
+        for e in entries
+        if (argv := _stub_argv(e)) is not None
+        and e["name"] not in (".", "..")  # every client folds these out of the URL
+        and (
+            e["name"] in _CONTROL_PLANE
+            # The engine answers ``session/new`` only once a waited server is up, and the
+            # front serves a third-party one only under the session's rule, which is
+            # bound to the grant by that answer (``http_rule``): each would wait for the other.
+            or not (confined or _waited(e) or _env_value(e, PER_CHAT_ENV) == "1")
+        )
+    }
+
+
+async def _serve_over_http(
     socket_path: str,
     pid: int,
     session_key: str,
@@ -318,26 +418,7 @@ async def serve_over_http(
     copy per chat on the front too, and start that copy at the chat's first call.
     Its values cross only in this frame, to the daemon serving the held socket.
     """
-    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
-
-    # A confined session's stubs carry the per-chat mark (``session_confinement``):
-    # only Kiro Crew's own control plane reaches the gateway; every other server
-    # stays a stub and runs per chat inside the session's sandbox, as on main. So does
-    # one that declares ``waitForReady``: the engine names the session's rule only once
-    # that server is ready (``http_rule``).
-    servers = {
-        e["name"]: argv
-        for e in entries
-        if (argv := _stub_argv(e)) is not None
-        and e["name"] not in (".", "..")  # every client folds these out of the URL
-        and (
-            e["name"] in _CONTROL_PLANE
-            # The engine answers ``session/new`` only once a waited server is up, and the
-            # front serves a third-party one only under the session's rule, which is
-            # bound to the grant by that answer (``http_rule``): each would wait for the other.
-            or not (confined or _waited(e) or _env_value(e, PER_CHAT_ENV) == "1")
-        )
-    }
+    servers = _front_servers(entries, confined)
     if not servers or not socket_path or not session_key or pid <= 1:
         return entries
     held = http_listener.held_port(socket_path)
@@ -437,6 +518,7 @@ def revoke_http_session(runtime: Any, session_id: str) -> None:
     tokens = getattr(runtime, "__dict__", {}).get(_SESSION_STUB_TOKENS)
     stub = tokens.pop(session_id, "") if isinstance(tokens, dict) else ""
     _GRANTED.pop(stub, None)
+    _KEPT_STUBS.pop(stub, None)
     http_rule.forget(runtime, session_id)
     _send_revoke(runtime, stub)
 
@@ -447,6 +529,7 @@ def _revoke_unnoted(runtime: Any, stub_session_token: str) -> None:
     if isinstance(tokens, dict) and stub_session_token in tokens.values():
         return
     _GRANTED.pop(stub_session_token, None)
+    _KEPT_STUBS.pop(stub_session_token, None)
     _send_revoke(runtime, stub_session_token)
 
 

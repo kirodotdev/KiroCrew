@@ -1029,7 +1029,9 @@ async def run_gatewayd(
             # Kiro Crew's own servers over loopback HTTP (``gatewayd_fabric``).
             from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
 
-            await gatewayd_fabric.start_front(_handle, http_listen_fd, socket_path, pool, logger)
+            await gatewayd_fabric.start_front(
+                _handle, http_listen_fd, socket_path, pool, logger, resolver
+            )
         # Clean up stale spill files from prior runs (older than 24h).
         try:
             await asyncio.get_running_loop().run_in_executor(
@@ -1197,6 +1199,14 @@ async def run_gatewayd(
         # (releasing its permit as neutral) and every host charge is dropped.
         # Doing this before the accept loop stops means no waiter is admitted
         # into a spawn that the pool teardown below would immediately reap.
+        fabric = runtime_fabric_on()
+        if fabric:
+            # The HTTP front takes no new work either; drained below, then torn down.
+            # Marked before the gate closes: a connect the closed gate meets is then
+            # left for the next daemon, not refused.
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+            await gatewayd_fabric.begin_stop()
         with contextlib.suppress(Exception):
             await admission.close()
         # Stop accepting first, but do NOT await wait_closed() yet: since
@@ -1205,12 +1215,6 @@ async def run_gatewayd(
         # connected -- the drain and cancel below are what let it return.
         if server is not None:
             server.close()
-        fabric = runtime_fabric_on()
-        if fabric:
-            # The HTTP front takes no new work either; drained below, then torn down.
-            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
-
-            await gatewayd_fabric.begin_stop()
 
         # Phase 1: let outstanding CLIENT WORK finish. The wait condition is
         # deliberately "some backend still owes a response", NOT "the connection
@@ -1754,9 +1758,13 @@ async def _acquire_backend(
         _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
         if runtime_fabric_on():
-            from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
+            from kiro_crew.mcp_gateway import (  # noqa: PLC0415 -- on only
+                per_chat_copy,
+                tab_tenancy_fabric,
+            )
 
             per_chat_copy.remember_launch(backend, per_chat)
+            tab_tenancy_fabric.note_launch(backend, [command, *args], [*spawn_env, *_secret_keys])
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
         # Backend and cancelled at shutdown().

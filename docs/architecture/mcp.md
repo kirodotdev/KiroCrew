@@ -2881,7 +2881,9 @@ default -- so a queue of ten reaches the ceiling with nothing running and the
 eleventh stub is refused `capacity` on an idle host, a refusal that deliberately
 authorises no fallback. Taken after the permit, the budget and the slot are read
 against the host as it is at the moment of the fork. The daemon's drain closes
-admission FIRST -- queued waiters fail with `SpawnGateClosed`, watchers are
+admission FIRST -- queued waiters fail with `SpawnGateClosed` (with the Runtime Fabric
+on their stubs wait for the next daemon,
+[mcp-gateway-daemon-lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)), watchers are
 cancelled (releasing their permits neutral), charges are dropped -- then
 proceeds with the existing teardown.
 
@@ -2918,6 +2920,22 @@ never inherits it. Without the token a fallback control plane relies on the
 kernel peer check alone, which cannot name the session on a runtime hosting
 several sessions or over TCP, and every policy read is refused
 `identity_unattested`.
+
+With the Runtime Fabric on, an engine hosts several sessions, so an inherited
+loader or interpreter key must not cost the token. For a Kiro Crew server name the
+fallback drops every inherited `LD_*`, `DYLD_*` and `PYTHON*` key before the same
+vetting, as the pooled resolver does (`stub_fallback_fabric.pooled_launch_env`). The
+pinned UTF-8 values stay, a key the server's config declares stays and still costs
+the token, and the token never enters an env that holds an inherited one. Some
+installs start only with such a key, for example a shared `libpython` found through
+`LD_LIBRARY_PATH`. So when a key other than `PYTHONUNBUFFERED` was dropped, the stub
+first runs the vetted command with `--help`, without the token, for at most 10 s
+(`startable_env`). `--help` imports the whole CLI, which holds what the servers
+import, and writes nothing. If it fails, the server starts with its inherited env
+and no token, as with the switch off, and a warning names the keys. If it is still
+running at 10 s, the host is slow, and the clean start goes ahead. A session left
+without the token stays so until its servers start again: nothing restarts a direct
+server when the daemon comes up.
 
 `REGISTERED_CAPABILITIES` carries `spawn_queue`. A stub that saw it
 sends `{"type": "ensure_backend", "wait_budget_secs": N}` and the daemon queues
@@ -3026,15 +3044,42 @@ changed. KAS 0.66.111 and later honour the field (measured on
 kiro-cli 3.2.0 to 3.3.0 bundle, drop it: their elements still connect and keep one
 listener each, as without the pin. Anything short of a grant keeps the stubs, and an
 answer with no `served` list (an older daemon) converts the control plane only.
-gatewayd always serves the control plane. It serves a person's server only when the
-shared backend that server's register would attach to is already up, asked without
-waiting (`pool.shared_backend_up`; a connection asking for its own backend, or one a
+gatewayd always serves the control plane, told by its launch and not by its name: at the
+grant a server under one of Kiro Crew's own names is asked the check a spawn makes
+(`control_plane._spawns_own_control_plane`, or the answer the running backend already
+carries; `http_front_probes._own_servers`). One that fails it is another server and keeps
+its stub, which the engine starts or refuses as on main
+(`test_mcp_http_front_attested.py`). It serves a person's server only when the
+shared backend that server's register would attach to is up (`pool.shared_backend_up`; a connection asking for its own backend, or one a
 hazard retreat sends to one, is never up). A server kept one copy per chat is served
 that copy where the grant carries its engine's launch, and one whose hazard retreat
-cannot be told counts as kept per chat. Otherwise the session keeps that stub, so
-its start waits for nothing new and a first open that fails gets the stub's own
+cannot be told counts as kept per chat. The first session that finds the backend down
+keeps that stub, so a first open that fails gets the stub's own
 answer (an exec per chat for `compat`/`isolation`, a typed error for `capacity`).
-That stub starts the backend, so the next session finds it up. gatewayd opens no
+That stub starts the backend. A first grant that comes meanwhile waits for that start,
+at most 5 s (`http_front_probes._await_starting`), so chats opened together run one stub
+and not one each; a backend that did not come up within one such wait is not waited for
+again for 60 s. A session left on a stub the front could serve, because it was that first
+one or because gatewayd itself was down, moves once: at the start of a later turn the
+gateway asks gatewayd what a grant would serve now (an `http_grant` frame with `ready`,
+which grants nothing), and if anything, main's MCP re-injection closes the session and
+loads the same id with those servers on the front (`acp.front_upgrade_fabric`). Not at the
+first turn after a start, not while the chat holds live work
+(`session_hibernate.holds_live_work`), not on a surface that runs no turn again whose
+session was lost (Slack and Discord chats keep their stubs), and once per chat; a
+re-injection that found nothing to change does not spend it. A set that cannot be
+composed leaves the chat on its stubs and the turn runs: main refuses a turn whose
+config change could not be applied, and no config changed here
+(`front_upgrade_fabric.given_up`). A config change that lands while the move is being
+decided ends the move: the change is applied or the turn refused, and it stays owed, as on
+main. A session with no recorded set, which main closes
+before it composes, and one the re-injection would take off its shared engine, are not
+moved. The move's close ends every MCP
+server of the session, so a chat that has called a server which is not Kiro Crew's own
+since its start is never moved: an open page or a login there would be gone with nobody
+told. It keeps its stubs until its session ends, as on main. The runtime's reader notes
+the call from the engine's `tool_call` updates (`front_upgrade_fabric.note_call`,
+`test_mcp_http_front_leaves_stubs.py`). gatewayd opens no
 person's server only to start it: an open that sends no `initialize` holds a spawn
 permit for the gate's whole window (`SPAWN_PERMIT_INIT_WINDOW_SECS`, 30 s), ahead of
 Kiro Crew's own servers a session start waits for. A re-grant after a restart (the
@@ -3171,8 +3216,8 @@ and a frame with both is taken as the marker only), when
 `http_session._GRANT_TIMEOUT_SECS` has passed since the front's start or since the last
 re-grant it took (`_extend_regrant_window`: only a taken frame with `regrant: true`, past
 the owner check, moves that end, never a first grant, so a session start cannot keep the
-window open, and each record is re-granted once per daemon, so the window is at most the
-pass plus that timeout; a re-grant taken after the window already ran out opens it again,
+window open, and none moves it past `_REGRANT_WINDOW_MAX_SECS`, 120 s, from the front's
+start, so a pass that never ends holds no request longer than that; a re-grant taken after the window already ran out opens it again,
 still within that bound, and none moves it once the marker came; a held connection costs what it did, only for longer; at 275
 sessions the pass took about 20 s, `test_mcp_http_front_regrant_window.py`), or at the stop (then
 it is let go unanswered, its connection closed, as is every refusal of a stopping front:
@@ -3194,7 +3239,14 @@ that is answered `503`. Backends have their own ceiling (`host_budget`, 60% of t
 which this budget does not read, so a daemon full of both can still run out. A chat
 of N servers holds about 3N + 1.5 descriptors, so at 65,536 five eighths is about 1,437
 chats of 9 servers (5,461 of 2), and at 10,240 / 4,096 / 1,024 about 224 / 89 / 22 of 9.
-Where no limit can be read pairs have no bound. With the
+Where no limit can be read pairs have no bound. A share of each line is kept for the
+sessions a person waits on, theirs or their conductor's (the grant's `caller.origin`): a
+background session's first grant is refused from nine sixteenths, and keeps its stubs. A
+connection names its session only at its first request, so one accepted past seven eighths
+of the connections, or past eleven sixteenths of the limit in all, is noted, and closed at
+that request when the session is a background one, as one past the cap is
+(`http_front_budget.turn_away_late`, `test_mcp_http_front_person_share.py`). A connection
+is judged once, so a worker's open one is never cut for a person. With the
 switch on gatewayd asks for a soft limit of 65,536 for itself at its front start, capped
 at the hard limit (`gatewayd_fabric.start_front`): the gateway and its other children
 keep main's 10,240, while every backend gatewayd starts inherits 65,536. A refused
@@ -3306,7 +3358,11 @@ the server that holds most is closed, so a server opened over and over costs ano
 server's only session nothing.
 So it closes with the grant, at once: one still opening hangs up, and the per-key spawn
 lock and the gate place its handler waited in are freed for another chat's stub of that
-server. The same holds for a frame taken off a session's queue: before the front waits
+server. A private backend replaced before any handshake reached it (its agent was bound just
+after it started, as after a daemon restart) gives its gate place back before its replacement
+queues for one (`connection_fabric.free_start_place`). A session that finds no descriptors
+free waits for some up to `ROOM_WAIT_SECS` (25 s, `http_front_budget.pair_when_room`) before
+it is refused, because an engine does not ask again for a server that failed to connect. The same holds for a frame taken off a session's queue: before the front waits
 for anything, a new frame is queued and each dropped server request's refusal is written,
 and an event a dropped stream took and never wrote goes back to the head of the queue,
 whose bounds count it from the take to the write (`EventQueue.take`).

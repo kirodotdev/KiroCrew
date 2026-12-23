@@ -686,12 +686,11 @@ describe('ChatPanel — Messages', () => {
     expect(storedChat().sidePanelSwipe).toBe(false)
   })
 
-  it('offers no picker for the mode new chats start on: the All chats pill sets it', async () => {
+  it('offers no old Approval Mode for New Chats picker: Default Approval Mode sets the start mode', async () => {
     wrap('sessions')
     await screen.findByRole('switch', { name: /Previous Chat's Working Directory/i })
     expect(screen.queryByTestId('new-chat-mode-moved')).toBeNull()
     expect(screen.queryByRole('combobox', { name: 'Approval Mode for New Chats' })).toBeNull()
-    expect(document.querySelector('[data-setting-key="dashboard.default_approval_mode"]')).toBeNull()
   })
 
   it('offers Start New Chats in conductor mode with no preview turned on, and persists it', async () => {

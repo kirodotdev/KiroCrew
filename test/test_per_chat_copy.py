@@ -697,6 +697,7 @@ def _old_copy_backend() -> Any:
     old = MagicMock(spec=["exclusive_token", "agent_for_stub", "detach_stub"])
     old.exclusive_token = "stub-1"
     old.agent_for_stub = MagicMock(return_value="agent")
+    old._init_state = "ready"
     old.detach_stub = AsyncMock()
     return old
 

@@ -20,7 +20,7 @@ from typing import Any
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import hold, release
+from mcp_http_front_helpers import hold, release, script_stands_for_crew
 
 from kiro_crew import code_fingerprint as cf
 from kiro_crew.mcp_gateway import claim, folder_scope, folder_scope_fabric
@@ -65,6 +65,7 @@ for line in sys.stdin:
 @pytest.fixture(autouse=True)
 def _no_git_fingerprint(_floor_monkeypatch: Any) -> Any:
     _floor_monkeypatch.setattr(cf, "trusted_git_bin", lambda: None)
+    script_stands_for_crew(_floor_monkeypatch)
     cf.code_fingerprint.cache_clear()
     identity._TOKEN_BINDINGS.clear()
     yield
