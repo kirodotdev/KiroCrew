@@ -389,6 +389,7 @@ def steering_resources_part(
     steering_off: Collection[str] = frozenset(),
     loads_project_memory: bool = False,
     local_memory_held: bool | None = None,
+    user_memory_loaded: frozenset[str] = frozenset(),
 ) -> str:
     """The agent config's ``file://`` steering text for this session, or ``""``.
 
@@ -418,6 +419,9 @@ def steering_resources_part(
     them out, and a chat with none takes exactly the old call. *local_memory_held* is
     the live session's record that its envelope left the ``local`` source out
     (:func:`~kiro_crew.context_assembly.agent_spec.crew_loads_claude_local_memory`).
+    *user_memory_loaded* is its record of the user's own memory files Claude Code loaded:
+    those are left out
+    (:func:`~kiro_crew.context_assembly.agent_spec.claude_loaded_user_files`).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_files import is_kirocrew_default_agent
@@ -441,6 +445,11 @@ def steering_resources_part(
     ):
         # A member or named-agent session carries its own steering, but still needs
         # those memory files, which Claude Code would otherwise load.
+        loaded = _agent_spec.claude_loaded_user_files(
+            provider_type, project, user_memory_loaded=user_memory_loaded
+        )
+        if loaded:
+            memory["harness_loaded"] = loaded
         return ctx._load_steering_resources(project, claude_memory_only=True, **memory)
     if essentials or not ctx.acp_driver.crew_loads_spec_steering(provider_type):
         return ""
@@ -452,6 +461,11 @@ def steering_resources_part(
         provider_type, project, loads_project_memory=loads_project_memory
     )
     extra: dict[str, Any] = {k: v for k, v in memory.items() if v}
+    harness_loaded = _agent_spec.claude_loaded_user_files(
+        provider_type, project, user_memory_loaded=user_memory_loaded
+    )
+    if harness_loaded:
+        extra["harness_loaded"] = harness_loaded
     if steering_off and steering_off_honoured(provider_type):
         return ctx._load_steering_resources(
             project, steering_off, harness_reads_agents_md=reads_agents_md, **extra
