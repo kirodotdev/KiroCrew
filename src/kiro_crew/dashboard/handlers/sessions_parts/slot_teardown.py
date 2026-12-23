@@ -287,13 +287,14 @@ async def _remove_slot_for_history_key(
                 ", ".join(released),
             )
     from kiro_crew.chat_sandbox_floor import retire_floors
+    from kiro_crew.dashboard.chat_utils import _history_key_for
 
     await retire_floors(
         state,
         (
             key,
             claim.session_key or "",
-            f"dashboard:{claim.registry_key}" if claim.registry_key else "",
+            _history_key_for(claim.registry_key) if claim.registry_key else "",
         ),
     )
 

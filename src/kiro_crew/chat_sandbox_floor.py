@@ -16,9 +16,7 @@ import logging
 import os
 import threading
 import weakref
-from collections import Counter
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -30,13 +28,13 @@ SANDBOX_FLOOR_FIXED = "sandbox_floor_fixed"
 
 _FLOORS: dict[str, str] = {}
 _STATES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
-_OPENING: Counter[str] = Counter()
 # Every writer is in the one gateway process: ``GatewayLock`` refuses a second
 # gateway on the same data home, whatever its port.
 _WRITE_LOCK = threading.RLock()
 _CACHE_LOCK = threading.RLock()
-# One lock per chat, through the disk read, write and mint, so simultaneous SDK opens
-# agree which one creates it. Weak, so an idle chat's lock goes with its last holder.
+# One lock per chat in any letter case, through an SDK open's disk read, write and mint,
+# a start's read and a deleted chat's retirement. Weak, so an idle chat's lock goes with
+# its last holder.
 _OPEN_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 logger = logging.getLogger(__name__)
 
@@ -249,11 +247,14 @@ def floor_for(session_key: str | None) -> str:
 
 
 def _slot_keys(slot: Any) -> tuple[str, ...]:
-    from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
-
-    return tuple(
-        map(_key, (f"dashboard:{slot.key}", effective_session_key(slot), slot_history_key(slot)))
+    from kiro_crew.dashboard.chat_utils_slots import (
+        _history_key_for,
+        effective_session_key,
+        slot_history_key,
     )
+
+    own = _history_key_for(slot.key)
+    return tuple(map(_key, (own, effective_session_key(slot), slot_history_key(slot))))
 
 
 def bind_slot(state: Any, slot: Any) -> None:
@@ -274,22 +275,8 @@ def _sources(session_key: str) -> set[str]:
 
 
 def open_lock(session_key: str) -> asyncio.Lock:
-    """The lock every SDK open of this chat takes, and every start's read of its floor."""
+    """The lock of every SDK open of this chat, start's read and retirement of its floor."""
     return _OPEN_LOCKS.setdefault(_key(session_key), asyncio.Lock())
-
-
-@contextmanager
-def opening(state: Any, keys: Iterable[str]) -> Iterator[None]:
-    """Reserve a creating open's keys through durable write and publication."""
-    held = {_key(key) for key in keys}
-    _OPENING.update(held)
-    try:
-        yield
-    finally:
-        for key in held:
-            _OPENING[key] -= 1
-            if not _OPENING[key]:
-                del _OPENING[key]
 
 
 async def restore_saved_floor(session_key: str) -> None:
@@ -403,7 +390,7 @@ def discard_open_floor(session_key: str, created: str) -> None:
 
 
 async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
-    """Retire unowned records off-loop; fence each key until its unlink finishes."""
+    """Remove the records of deleted chats, off-loop, each under its chat's open lock."""
     from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
     from kiro_crew.history_files import transcript_lock_stems
 
@@ -411,37 +398,38 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
     if log is None:
         return
 
-    def unlink(stem: str) -> None:
-        # A Slack thread can have a second transcript under its older bare name.
-        if any(log.has_log(name) for name in transcript_lock_stems(stem)):
-            return
-        damaged_and_shared = False
+    def still_saved(stem: str) -> bool:
+        """Whether the chat the record was made for has a transcript.
+
+        Asked by the record's own spelling: where a volume ignores letter case the
+        delete of either spelling took that file, and elsewhere it is another chat's."""
         try:
-            other_spelling(stem)
+            named = _read_record(stem)[0] or stem
         except OSError:
-            # It names no chat, so another spelling's may be its own. Read before the
-            # lock, which every start waits for.
-            try:
-                damaged_and_shared = saved_in_another_case(log, stem)
-            except OSError:
-                damaged_and_shared = True
-        with _WRITE_LOCK:
-            try:
-                if other_spelling(stem):
-                    return
-            except OSError:
-                if damaged_and_shared:
-                    return
-            _unlink_floor(_key(stem))
+            # A damaged record names no chat, so another spelling's may be its own.
+            if saved_in_another_case(log, stem):
+                return True
+            named = stem
+        # A Slack thread can have a second transcript under its older bare name.
+        return any(log.has_log(name) for name in transcript_lock_stems(named))
+
+    def unlink(stem: str) -> None:
+        try:
+            if still_saved(stem):
+                return
+        except OSError:
+            logger.warning("Cannot tell whether %r is still saved", stem, exc_info=True)
+            return
+        _unlink_floor(_key(stem))
 
     async def retire() -> None:
         for stem in {_stem(k) for k in session_keys if k}:
-            key = _key(stem)
-            with log.delete_in_flight_window(stem):
+            # Every spelling's open and start takes this lock, so none runs meanwhile.
+            async with open_lock(stem):
                 live = {_key(k) for k in state.sessions.session_keys()} if state.sessions else set()
                 for slot in tuple(state._slots.values()):
                     live.update(_slot_keys(slot))
-                if key not in live and not _OPENING[key]:
+                if _key(stem) not in live:
                     await asyncio.to_thread(unlink, stem)
 
     await run_to_completion(retire())

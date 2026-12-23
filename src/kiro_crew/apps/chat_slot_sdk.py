@@ -56,7 +56,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew.apps.agent_turn_sdk import _KEY_ID_RE
@@ -563,7 +563,7 @@ class ChatSlotSDK:
             if agent:
                 birth_workspace = await self._judged_agent(key, agent, birth_project)
 
-        own_key = f"dashboard:{key}"
+        own_key = _host("kiro_crew.dashboard.chat_utils", "_history_key_for")(key)
         session_key = effective_session_key(existing) if existing is not None else own_key
         keys = (own_key, session_key)
         provider_for = getattr(getattr(state, "sessions", None), "get_provider", None)
@@ -622,58 +622,52 @@ class ChatSlotSDK:
                     return None
                 check_key_is_free()
                 try:
-                    reservation = (
-                        floors.opening(state, keys)
-                        if existing is None and not meta and provider is None
-                        else nullcontext()
+                    saved = await asyncio.to_thread(prepare)
+                    current_meta = (
+                        await asyncio.to_thread(self._saved_meta, state, key)
+                        if existing is None
+                        else meta
                     )
-                    with reservation:
-                        saved = await asyncio.to_thread(prepare)
-                        current_meta = (
-                            await asyncio.to_thread(self._saved_meta, state, key)
-                            if existing is None
-                            else meta
-                        )
-                        changed = state.get_slot(key) is not existing or current_meta != meta
-                        changed |= callable(provider_for) and provider_for(own_key) is not provider
-                        if changed or (
-                            existing is not None and effective_session_key(existing) != session_key
-                        ):
-                            if created_floor:
-                                await asyncio.to_thread(
-                                    floors.discard_open_floor, own_key, created_floor
-                                )
-                                created_floor = ""
-                            return None
-                        check_key_is_free()
-                        if existing is not None:
-                            return existing, False
-                        # No await separates the final ownership check, cache and mint.
-                        if saved:
-                            floors.note_floor(own_key, saved)
-                        elif provider is None:
-                            with floors._CACHE_LOCK:
-                                floors._FLOORS.pop(floors._key(own_key), None)
-                        # An empty model leaves the choice to the chat runner, as the
-                        # route does, and an empty agent or workspace leaves the slot's
-                        # own default.
-                        chosen = {
-                            field: value
-                            for field, value in (
-                                ("model", model),
-                                ("agent", agent),
-                                ("workspace", workspace or birth_workspace),
-                                ("memory_mode", birth_memory_mode),
+                    changed = state.get_slot(key) is not existing or current_meta != meta
+                    changed |= callable(provider_for) and provider_for(own_key) is not provider
+                    if changed or (
+                        existing is not None and effective_session_key(existing) != session_key
+                    ):
+                        if created_floor:
+                            await asyncio.to_thread(
+                                floors.discard_open_floor, own_key, created_floor
                             )
-                            if value
-                        }
-                        if hidden:
-                            chosen["mode"] = self._app
-                        slot = state.get_or_create_slot(name=key, app=self._app, **chosen)
-                        self._require_own(slot)
-                        if birth_project and not getattr(slot, "project", ""):
-                            slot.project = birth_project
-                        return slot, True
+                            created_floor = ""
+                        return None
+                    check_key_is_free()
+                    if existing is not None:
+                        return existing, False
+                    # No await separates the final ownership check, cache and mint.
+                    if saved:
+                        floors.note_floor(own_key, saved)
+                    elif provider is None:
+                        with floors._CACHE_LOCK:
+                            floors._FLOORS.pop(floors._key(own_key), None)
+                    # An empty model leaves the choice to the chat runner, as the
+                    # route does, and an empty agent or workspace leaves the slot's
+                    # own default.
+                    chosen = {
+                        field: value
+                        for field, value in (
+                            ("model", model),
+                            ("agent", agent),
+                            ("workspace", workspace or birth_workspace),
+                            ("memory_mode", birth_memory_mode),
+                        )
+                        if value
+                    }
+                    if hidden:
+                        chosen["mode"] = self._app
+                    slot = state.get_or_create_slot(name=key, app=self._app, **chosen)
+                    self._require_own(slot)
+                    if birth_project and not getattr(slot, "project", ""):
+                        slot.project = birth_project
+                    return slot, True
                 except Exception:
                     if created_floor:
                         await asyncio.to_thread(floors.discard_open_floor, own_key, created_floor)

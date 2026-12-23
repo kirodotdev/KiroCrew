@@ -15317,8 +15317,9 @@ compaction and vouch withdrawal leave floors intact. An open that asks for no
 floor on a live slot reads no record and takes no lock: it answers as before level 105.
 
 SDK opens of one chat serialize disk judgment and slot publication (`open_lock`),
-and a start reads the chat's floor under the same lock. A creating open reserves
-its keys until publication, writes off-loop without publishing its cache, then
+and a start reads the chat's floor, and a delete retires it, under the same lock,
+one for every letter case. A creating open
+writes off-loop without publishing its cache, then
 checks that no slot, process or saved owner changed and no delete window is open.
 If another creator won, it undoes only its new record and retries ownership and
 fixed-floor judgment. A failed birth never removes a prior record. Concurrent
@@ -15360,9 +15361,12 @@ a process either (`steer_retract.takes_steer`): it is queued and refused as its 
 turn. The channels can show the sentence because the exception is an `UnknownMemoryStore`,
 the start refusal they already show as worded and never charge to the session.
 
-History-route deletion retires unowned floors off-loop, holding every alias's
-delete window through unlink and cancellation cleanup. Live slots, processes and
-pending births retain their floors; unlink failure is logged and leaves the
+History-route deletion retires unowned floors off-loop under that lock, through
+cancellation too. The record stays while the chat it names has a transcript, asked by
+the record's own spelling: where a volume ignores letter case the delete of either
+spelling took that file. A damaged record names no chat and stays while any letter case
+has one. Live slots and processes retain their floors; an unlink failure or a folder that
+cannot be read is logged and leaves the
 record, and so does a second transcript of the same Slack thread. Closing and
 archiving retain floors. A new unfloored birth clears an
 absent record's stale cache before mint. Other delete paths can retain a stricter
