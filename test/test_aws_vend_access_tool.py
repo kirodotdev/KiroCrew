@@ -347,7 +347,7 @@ async def test_after_a_yes_another_chats_call_is_not_held_and_its_record_names_t
     row = audit.log_api_access.call_args.kwargs
     assert (row["caller"], row["outcome"]) == (OTHER_SESSION, "ok")
     assert f"confirmed_in={SESSION}" in row["resources"]
-    assert state.session_on(second) == OTHER_SESSION
+    assert state.sessions_on(second) == (OTHER_SESSION,)
     assert state.confirmed_in(KEY) == SESSION
 
 

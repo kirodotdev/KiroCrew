@@ -83,7 +83,7 @@ pull_request
   |-- helm-chart-ci.yml                Helm chart kind install (paths-filtered)
   |-- python-next.yml   "Python 3.14 (advisory)"  install/compile/import sweep; suite on a label
   |-- claude-review.yml "Opus 5.5 Review"     line-level, code-only, blocking
-  |-- codex-review.yml  "GPT 6.1 Review"    line-level + PR intent, blocking
+  |-- codex-review.yml  "GPT 6.2 Review"    line-level + PR intent, blocking
   |-- design-review.yml "Design Review"     design shape
   |-- ux-review.yml     "UX Review"         rendered experience
   |-- first-principles-review.yml
@@ -1047,7 +1047,7 @@ even if it looks like an outage.
 | `The runner has received a shutdown signal` / `lost communication with the server` | Runner loss (hosted or CodeBuild). If it keeps hitting the same heavy shard, suspect memory pressure before blaming the host. | Re-run the failed jobs once. A second loss on the same job is a resource question, not luck. |
 | `Unexpected HTTP response: 429` (or `504`) in `setup-python` | Tool download throttled, or the GitHub release host timing out. `setup-python` already retries the download three times with a backoff, so a red after that is an upstream outage. CodeBuild has no tool cache, so every job downloads Python at the same moment. `seed-python-tool-cache` makes the same download first, so this line in a CodeBuild job means the seed fell through; its `::warning::` in the same log says why. | Re-run once. A repeat with the seed's warning naming a failed download is an upstream outage; a warning naming a missing row means `python-versions.txt` needs a row for that runner. |
 | `E: Failed to fetch ... Mirror sync in progress?` before `could not install lsof` | An apt index, often a third-party list, caught mid-sync. `run-as-runner` retries the install itself. | That composite carries the bound. A failure after its retries is a real mirror outage. |
-| `API rate limit exceeded for installation` (or the fail-closed wrappers that quote it: `Could not read this PR`, `could not query open PRs`, `could not publish it`) | The shared installation token is drained. This is the **primary** hourly limit, so a retry within seconds cannot succeed. The fork Opus 5.5 Review validation pass handles this itself: when it fails before the model runs and `GET /rate_limit` reports a spent bucket (or `Retry-After`), it waits for the reset, up to 20 minutes, and retries once. Past that wait it fails closed and names the reset time. The PR resolver (`gh_read`) in every fork review lane (GPT 6.1, Opus 5.5, Security Scope, Design, UX, First Principles and Internal Content Scan) does the same for each query: a failure whose error names a rate limit reads `GET /rate_limit`, and when the REST (`core`) bucket its queries draw on is spent it waits for the reset, up to 10 minutes (8 in Security Scope, whose resolver step times out at 10), then retries. Past that wait it fails at once with an `::error::` naming the reset time. Any other failure, including a secondary limit `GET /rate_limit` does not report as spent, keeps the seconds-long backoff. `test/test_fork_review_gh_read_rate_limit.py` runs it. Await Fast Gate (`.github/scripts/await-fast-gate.sh`) reads `GET /rate_limit` the same way when its listing read names a rate limit: a spent REST bucket that resets inside what is left of its 2100 s budget is waited out once, and one that resets later fails the job at once naming the reset, instead of retrying every 10 s until the budget runs out; `test/test_await_fast_gate_poll.py` runs it. | Wait for the reset. Do not mass re-run, because each re-run spends the same quota. A failed fork lane is cleared by re-running that lane's job after the reset; it needs no new push. A step that lists PR files through the API instead of local git is a defect: `test/test_paths_filter_local_git.py`. |
+| `API rate limit exceeded for installation` (or the fail-closed wrappers that quote it: `Could not read this PR`, `could not query open PRs`, `could not publish it`) | The shared installation token is drained. This is the **primary** hourly limit, so a retry within seconds cannot succeed. The fork Opus 5.5 Review validation pass handles this itself: when it fails before the model runs and `GET /rate_limit` reports a spent bucket (or `Retry-After`), it waits for the reset, up to 20 minutes, and retries once. Past that wait it fails closed and names the reset time. The PR resolver (`gh_read`) in every fork review lane (GPT 6.2, Opus 5.5, Security Scope, Design, UX, First Principles and Internal Content Scan) does the same for each query: a failure whose error names a rate limit reads `GET /rate_limit`, and when the REST (`core`) bucket its queries draw on is spent it waits for the reset, up to 10 minutes (8 in Security Scope, whose resolver step times out at 10), then retries. Past that wait it fails at once with an `::error::` naming the reset time. Any other failure, including a secondary limit `GET /rate_limit` does not report as spent, keeps the seconds-long backoff. `test/test_fork_review_gh_read_rate_limit.py` runs it. Await Fast Gate (`.github/scripts/await-fast-gate.sh`) reads `GET /rate_limit` the same way when its listing read names a rate limit: a spent REST bucket that resets inside what is left of its 2100 s budget is waited out once, and one that resets later fails the job at once naming the reset, instead of retrying every 10 s until the budget runs out; `test/test_await_fast_gate_poll.py` runs it. | Wait for the reset. Do not mass re-run, because each re-run spends the same quota. A failed fork lane is cleared by re-running that lane's job after the reset; it needs no new push. A step that lists PR files through the API instead of local git is a defect: `test/test_paths_filter_local_git.py`. |
 | `curl: (7) Failed to connect to <host> port 443 after 1 ms` behind `egress-policy: block` | **Self-inflicted**: our own harden-runner allowlist refused the host. A 1 ms connect failure is a local refusal, not an outage. | Never re-run. Add the host the bootstrap actually fetches; `TestForkLaneBubblewrapBootstrapEgress` covers the claude-code-action install. |
 | `dial tcp <ip>:443: connect: connection refused` for `api.github.com` in a fork lane (`failed on all 6 attempts`, `could not publish the check-run`) | Intermittent, not a missing allowlist entry: `api.github.com` is allowlisted, other runs in the same hour pass, and the refusal usually clears within a minute. The fork lanes' PR resolver and the Security Scope publish keep retrying for 75 s first. | Re-run that lane's failed job once; it needs no new push. A fork author cannot re-run it, so a maintainer does. |
 | `result is_error:true` with `num_turns: 1` and `total_cost_usd: 0` | **Self-inflicted** until shown otherwise: the model id is not invokable by this role, or the role lacks `bedrock:InvokeModelWithResponseStream`. A real provider outage spends tokens. | Never re-run. Revert the model change, or fix the role. Before re-landing a model bump, run a real invocation with the lane's role (the revert in `a8f13b7324` records this requirement). |
@@ -1347,7 +1347,7 @@ at run time, so a change there runs everything too. A rename counts both paths. 
 | What | On a docs-only pull request |
 |---|---|
 | Fast Gate (`docs-lint` included), Internal Content Scan, PR Hygiene, PR Policy, Issue Gate, Code Review, Sensitive Change Review | run as usual |
-| Opus 5.5, GPT 6.1, Design, UX, First Principles, Security Scope Review | run as usual: they are about 1-2% of a docs PR's runner-minutes, and Opus and GPT enforce blocking rules that judge prose (`recorded-decisions-are-not-regressions`, `feature-map-correctness`) that nothing else checks |
+| Opus 5.5, GPT 6.2, Design, UX, First Principles, Security Scope Review | run as usual: they are about 1-2% of a docs PR's runner-minutes, and Opus and GPT enforce blocking rules that judge prose (`recorded-decisions-are-not-regressions`, `feature-map-correctness`) that nothing else checks |
 | `ci.yml`: `backend-ratchets`, `lint-gate` and every job behind `lint-gate` (test shards, Windows, IPv6, sandbox, E2E, integration, Electron, bundle size, boot matrix) | skip |
 | `ci.yml`: `backend-lint` | runs its checkout and scope step only, and ends green (see [Lint first](#lint-first)) |
 | `ci.yml`: `docs-contract-tests` ("Docs Contract Tests") | runs instead: every backend test file and frontend spec that names a changed doc, carries any `.md` string literal (a `*.md` glob, a `.md` suffix filter, a doc name), names `source_corpus`, or imports a helper module that does, under every `testpaths` root of `setup.cfg`; tests red on `main` are deselected as in Backend Tests. The backend half runs as 3 whole-file shards (`scripts.ci_file_shards`, the list passed as `--file-shard-targets`, never on pytest's argv), so the job shows as "Docs Contract Tests (1)" to "(3)". A selected file whose name that list cannot carry one per line (a line break, outer whitespace, not normal POSIX form) fails the job by name; the `ci-full-run` label and a new push run the full suite instead. Shard 1 also runs the frontend specs and the whole Electron shell suite, about a minute, because its specs read docs by computed paths |
@@ -1387,7 +1387,7 @@ yet decided: install from a committed constraints file, or set
 |---|---|
 | `changes` | "Detect changed surface". Resolves the path filters every other job reads, so a diff that cannot affect a surface does not pay for it. On a pull request `scripts/ci_test_selection_step.py` scores the diff for test selection and the verdict is uploaded as `test-selection-verdict` for `scripts/ci_test_selection_ledger.py`. Nothing reads the verdict to skip a test unless the repository variable `TEST_SELECTION` is `enforce` ([Diff-based test selection on the Linux shards](#diff-based-test-selection-on-the-linux-shards)); the scoring steps set no output and cannot fail the job, and every failure is verdict `full` with its reason. The bundle is taken only from a successful `schedule` or `workflow_dispatch` run of `test-map.yml` on `main` of this repository, in three API reads with the job's token (`actions: read`); a refused read, a rate limit included, is never retried or waited for. The job's outputs are published when the job ends, so the steps add their own time to every job that waits on it: seconds as a rule, the script's 60 s at most, and the step's 2-minute timeout if the interpreter hangs |
 | `await-fast-gate` | Polls the `Fast Gate` run for this exact head commit and **fails closed** in all three ways it can go wrong: a run that never appears (180s budget), one that never completes, and one whose conclusion is a decided non-success. It has two wait budgets. A wait it can see moving gets 2100s (`TOTAL_BUDGET`): a listed gate run that is `pending`, `queued` or `in_progress`, and a spent rate limit whose reset falls inside that time. On a push to `main` a gate run often sits `pending` behind the previous one in its concurrency group and then passes, or is evicted by the next push and ends `cancelled` (below), so a shorter ceiling reported green commits red. A wait with no news gets 720s (`STALL_BUDGET`): failed listing reads in a row, retried after 10s and doubling to 60s, and a fork run awaiting approval. `action_required` is not a decided conclusion: GitHub reports a fork run still awaiting maintainer approval as `completed`/`action_required`, so the barrier polls it as pending under the 720s budget rather than letting approval order decide whether the matrix runs. A listing read that errors is not a run that never appeared: the error is logged, it never spends the appear budget, and the barrier fails closed at the 720s budget with a message saying the code was never judged. Every budget that runs out says `CI infrastructure, not a test failure` in its error, so a reader knows to re-run rather than to fix code. While a gate run is listed and undecided, the barrier reads the listing every 60s (`POLL_INTERVAL`), one call on the shared REST quota each time, so a finished gate is seen up to 60s after it concludes; the wait is cut short so that the reads at 720s and at 2100s happen on time. Run as the probe in `cancel-superseded-run` the same script reads every 30s (`PROBE_POLL_INTERVAL`), because the cancel it sends has to land inside the barrier's 150s wait. The job's `timeout-minutes` (40) covers the long budget plus that 60s re-listing and the cancel wait, and is the longest chain into `lint-gate` (`changes` plus `frontend-lint` is 15 + 20, `backend-lint`, which needs no job, 25), so `ci.yml`'s longest `needs` chain, which `merge-queue-readiness.yml` budgets for, stays within its budget. A run still reading `in_progress` at 720s, and again at 2100s, on its first attempt is checked against its own jobs first (a rerun's job list leaves out the jobs it did not rerun, so a later attempt fails closed): GitHub can lag minutes behind finished jobs when it rolls them up into the run, so when every job of the attempt is `completed` with `success` or `skipped`, at least one is `success`, and the newest finished at least 60s ago, the barrier releases the matrix with a warning naming the lag; anything else, including an unreadable jobs list, still fails closed. A barrier that passed when it could not read its subject would be worse than none, because the matrix would run anyway and the log would claim it was cleared to. One exception concludes `cancelled` rather than `failure`: on a push to `main`, a Fast Gate run evicted from its concurrency group before it started judged nothing, so when the barrier proves that (the run's attempt has no jobs, and another Fast Gate push run on the branch started between its creation and its cancellation; the listing is read again every 10s for up to 60s, because the run that evicted it can show up there only seconds after the cancel, so the probe and the barrier reach the same verdict whenever each reads) it waits up to 150s while `cancel-superseded-run` cancels the CI run, the outcome a CI run evicted from its own group gets. It never releases the matrix on that path, and a failed read, an unproven eviction or a cancel that does not land still fails closed. From the 180s budget on, an empty listing is read through the commit's check-runs before it is called missing, and a check-runs or named-run read that fails counts as a failed listing read (see "An empty runs listing is not "no runs"" below). It holds only `actions: read`, `checks: read` and the checkout's `contents: read`. One extra ~1-minute job buys the whole matrix the right to not start |
-| `lint-gate` | "Lint Gate". Aggregates `backend-lint` and `frontend-lint` for the heavy jobs (see [Lint first](#lint-first)). Runs when both ended `success` or `skipped`; SKIPPED when either failed or was cancelled, so the lint job is the one red and the heavy jobs skip behind it, and on a [docs-only pull request](#docs-only-pull-requests). Its steps also carry the [AI review hold](#ai-review-hold), off unless the repository variable `CI_AI_BLOCK_HOLD` is `shadow` or `enforce`, and only on a same-repository pull request: it reads, once, the `Opus 5.5 Review` and `GPT 6.1 Review` check-runs already published for the head, and in `enforce` it fails in its last step, with the `hold` output set, when one of them is a BLOCK, so every heavy job skips. It holds `checks: read` and `contents: read` |
+| `lint-gate` | "Lint Gate". Aggregates `backend-lint` and `frontend-lint` for the heavy jobs (see [Lint first](#lint-first)). Runs when both ended `success` or `skipped`; SKIPPED when either failed or was cancelled, so the lint job is the one red and the heavy jobs skip behind it, and on a [docs-only pull request](#docs-only-pull-requests). Its steps also carry the [AI review hold](#ai-review-hold), off unless the repository variable `CI_AI_BLOCK_HOLD` is `shadow` or `enforce`, and only on a same-repository pull request: it reads, once, the `Opus 5.5 Review` and `GPT 6.2 Review` check-runs already published for the head, and in `enforce` it fails in its last step, with the `hold` output set, when one of them is a BLOCK, so every heavy job skips. It holds `checks: read` and `contents: read` |
 | `docs-contract-tests` | "Docs Contract Tests", a 3-shard matrix. Runs only on a [docs-only pull request](#docs-only-pull-requests): the tests that read the changed docs, in place of the matrix |
 | `cancel-superseded-run` | "Cancel Superseded Run". Runs only on a push to `main` (and not on a queue-landed push, like the barrier), beside `await-fast-gate` rather than behind it. It runs the barrier's script as a probe and, only when that proves this commit's Fast Gate run was evicted before it started, makes the workflow's one write: `POST /actions/runs/{run_id}/cancel` on its own run, so the run concludes `cancelled` instead of `failure`. Any other outcome cancels nothing and exits 0, leaving the verdict to the barrier. It is the only job in `ci.yml` with `actions: write`; pull requests and merge groups never start it. Nothing needs it, so it cannot release the matrix, and a cancelled run is never a green one |
 | `backend-lint` | Needs no job: its runner and its scope are its own (see [Lint first](#lint-first)). `isort --check-only`, `flake8`, `mypy` on Python 3.12, plus `scripts/check_black_formatting.py` — black enforced on every file outside `.github/black-baseline.txt`, which can only shrink; on a PR it runs only on the changed `src/` and `test/` Python files (a baseline edit that only deletes entries adds those paths), and an edit to `pyproject.toml` or an added baseline entry forces the whole tree, as does `main-ratchet-audit.yml`. Black here and the four scope-resolving gates in `backend-ratchets` read their diff scope from the one shared resolver in `scripts/ratchet_scope.py`, so they cannot disagree about which lines a change added; the env-base gates (`check_brand_name.py`, `check_harness_parity.py`, `check_focus_cue.py`) share the same diff parsing through its explicit-base entry points while keeping their `*_BASE_REF` base semantics. `flake8` and `mypy` run side by side in one step, "Lint and type check (flake8 and mypy, side by side)", after the mypy cache restore: both are started together, each exit status is read from its own PID, and the step fails when either is non-zero, a tool killed by a signal included. Each tool writes to its own file under `$RUNNER_TEMP/backend-lint`, printed after both finish as a `flake8` log group then a `mypy` one, each titled with how many seconds into the step that tool finished (the step lasts only as long as the slower one), followed by an error line titled `Lint (flake8)` or `Type check (mypy)` for each tool that failed; a step interrupted by the job timeout or a cancellation prints what each had written so far. The main-only mypy cache save is the next step, so it runs only when both passed |
@@ -1441,7 +1441,7 @@ above.
 | `shadow` | Read the verdicts, write what they would have held to the job summary and a `::notice::`, and release the heavy jobs |
 | `enforce` | Fail `lint-gate` when a blocking line reviewer has published BLOCK for the head; every heavy job behind it skips |
 
-**Why.** `Opus 5.5 Review` and `GPT 6.1 Review` run beside `ci.yml` and usually
+**Why.** `Opus 5.5 Review` and `GPT 6.2 Review` run beside `ci.yml` and usually
 answer first: in a sample of 152 pushes on the 40 pull requests merged on
 2026-11-17 they published at a median 4.0 to 4.2 minutes after the push (p90 9.3
 to 9.6), and `lint-gate` released the heavy jobs at a median 8.0. An AI lane was
@@ -4005,7 +4005,10 @@ files has nothing to approve. The handler posts a bot comment whose first line i
 hidden marker, `<!-- pr-size-override actor=<login> files=<n> head=<sha> source=<id>
 at=<time> -->`, with the quoted reason, then re-runs the `PR Policy` run for that head.
 The check reads a marker only from a comment by `github-actions[bot]`, so a marker
-typed by hand does nothing. The comment body reaches the script through the
+typed by hand does nothing. An AI agent may post the approval for its owner as a
+labelled [Agent sign-off](#agent-sign-off) quoting the person's permission; the handler
+applies the same marker rules as the AI-review override, refuses a fork pull request, and the bot comment repeats
+the permission. The comment body reaches the script through the
 environment only, never inside a `run:` expression.
 
 An approval holds while the file count stays at or below the recorded count plus 25%
@@ -4249,7 +4252,7 @@ design axis is **what each is allowed to read** (its prompt-injection surface) a
 | Reviewer | Check name | Harness | Reads | Question | Blocks? |
 |---|---|---|---|---|---|
 | Opus 5.5 | `Opus 5.5 Review` | Agentic Opus 5.5 with Sonnet 5.5 as the overload fallback, `--max-turns 180` per stage, **two real invocations** (discovery -> validation) | **Code only, and no shell**: `Read`, `Grep`, `Glob`. The diff is prefetched to a file, so `Bash(gh pr diff:*)` is not granted -- its prefix match also admits `gh pr diff <n> > <path>`, which a directive in the PR-authored diff could use to overwrite the stage-2 prompt | Line-level correctness, security, AUTOSDE | Yes, fail-closed |
-| GPT 6.1 | `GPT 6.1 Review` | Non-agentic, runs `openai.gpt-6.2-astra` (the check keeps its name, because branch protection and PR Readiness require `GPT 6.1 Review`). A call that fails for capacity or throttling (HTTP 429 or 503, `ThrottlingException`, `ServiceUnavailable`, `ModelNotReady`, the CLI's "at capacity") is retried once on `openai.gpt-6.2-sol`, and the rest of the job stays on it; any other failure is not retried. The comment and the job summary name the model each call ran on. The helper is written by the configure step and pinned by `test/test_gpt_model_fallback.py`. A one-line preflight call on the same role first fails fast, with the model named, when the id is not invokable (same-repo lane only). Then **two GPT invocations** (discovery, then authoritative falsification), `reasoning_effort: medium`, plus conditional Opus 5.5 adjudication of blocking candidates | Code plus PR title and body as nonce-wrapped **UNTRUSTED** context | Line-level second perspective, plus description-versus-diff consistency (advisory) | Yes, fail-closed |
+| GPT 6.2 | `GPT 6.2 Review` | Non-agentic, runs `openai.gpt-6.2-astra`, and the check is named for it. PR Readiness finds the same-repo lane by its workflow file, so a run from before the name changed still counts; a fork head's `GPT 6.1 Review` row from before the rename still answers for its bound attempt in the publish re-check. A call that fails for capacity or throttling (HTTP 429 or 503, `ThrottlingException`, `ServiceUnavailable`, `ModelNotReady`, the CLI's "at capacity") is retried once on `openai.gpt-6.2-sol`, and the rest of the job stays on it; any other failure is not retried. The comment and the job summary name the model each call ran on. The helper is written by the configure step and pinned by `test/test_gpt_model_fallback.py`. A one-line preflight call on the same role first fails fast, with the model named, when the id is not invokable (same-repo lane only). Then **two GPT invocations** (discovery, then authoritative falsification), `reasoning_effort: medium`, plus conditional Opus 5.5 adjudication of blocking candidates | Code plus PR title and body as nonce-wrapped **UNTRUSTED** context | Line-level second perspective, plus description-versus-diff consistency (advisory) | Yes, fail-closed |
 | Design Review | `Design Review` | Agentic Opus 5.5, with Sonnet 5.5 as the overload fallback | **Code only, and no shell**: `Read`, `Grep`, `Glob`. The diff and the PR title/description are prefetched to the data files `authentic.patch` and `pr-intent.txt`, so no `Bash(...)` is granted -- every such grant is prefix-matched, so one admits `<verb> ... > <path>`, which a directive in the PR-authored diff could use to overwrite this job's own inputs | Should we build this, and is it the right *shape*? | Advisory; red only on a genuine `BLOCK` |
 | UX Review | `UX Review` | Agentic Opus 5.5, with the same fallback; **two real invocations** on same-repo PRs (blind read -> reconcile) | Pass 1: the PR's screenshots **only** -- the attachments its body links, downloaded, plus any committed image; pass 2: **no shell** (`Read`, `Grep`, `Glob`), reading pass 1's report plus the prefetched `authentic.patch` and `pr-intent.txt` | Can a first-time user who has read nothing tell what each new element is and does, and do state changes stay one continuous element? | Advisory; red only on a genuine `BLOCK` |
 | First Principles | `First Principles Review` | Agentic Opus 5.5, same fallback, `--max-turns 120` (inventorying and counting is grep-heavy) | **The whole repository, and no shell**: `Read`, `Grep`, `Glob`. The diff and the PR title/description are prefetched to `authentic.patch` and `pr-intent.txt`, for the same prefix-match reason as the rows above | What is the author trying to do, and does each thing this ships *deserve to exist*, already exist, or only patch a symptom? | Advisory; red only on a genuine `BLOCK` |
@@ -4257,7 +4260,7 @@ design axis is **what each is allowed to read** (its prompt-injection surface) a
 ### The diff a review lane reads
 
 Every review lane except the fork Security Scope lane reads one diff, built by
-`.github/scripts/review_diff.py`: Opus 5.5, GPT 6.1, Design, UX and First Principles,
+`.github/scripts/review_diff.py`: Opus 5.5, GPT 6.2, Design, UX and First Principles,
 the fork twin of each, and the same-repo Security Scope lane. The builder prints `git diff --no-color <range>` for the
 lane's own range with two differences. Each whole-file deletion (`--diff-filter=D`)
 keeps its git header, through `+++ /dev/null`, and its removed lines are replaced by
@@ -4317,7 +4320,7 @@ in pages, and the reviewer models have a 1,000,000-token window (`window` in
 `model_registry.json`). At about four bytes a token, 2,500,000 bytes is about 625,000
 tokens, which leaves the rest of the window for the prompt, the files the reviewer
 reads around the diff and its answer. A diff over the cap still fails closed, because a
-lane that reads a prefix would pass on lines it never saw. The GPT 6.1 window is not in
+lane that reads a prefix would pass on lines it never saw. The GPT 6.2 window is not in
 the registry, so it was not measured. Each capped lane carries the number in its own
 diff step, and `test/test_review_diff.py` pins them all to one constant.
 
@@ -4340,13 +4343,14 @@ guard is read, not summarized. The set is the union of the lists the repository
 already keeps, read from the base commit with git and parsed, never imported:
 
 - `SENSITIVE_GLOBS` in `.github/scripts/sensitive_change_review.py`: the sandbox
-  modules, `security/` (the denied-command and sensitive-path tables and the keystone
-  path list), `hooks.py`, `hook_runtime/`, the tool gates, the redaction modules, the
-  security-conductor corpus and the gate's own files;
+  modules and the gate's own files;
 - the `SCOPE-SURFACE` array in `.github/workflows/security-scope-review.yml`, the
   surface Security Scope Review arms on;
 - `KEPT_BEYOND_THE_GATE_LISTS` in the builder, which names only what neither gate
-  covers: the route access tables (`route_access.py` and the `token_auth*.py` path
+  covers: `security/` (the denied-command and sensitive-path tables and the keystone
+  path list), `secrets/`, `hooks.py`, `hook_runtime/`, the tool gates, the redaction
+  and scrub modules, the security posture modules, the computer-use gate and the
+  security-conductor corpus; the route access tables (`route_access.py` and the `token_auth*.py` path
   rules under `dashboard/`); the evaluators that read the keystone policy files
   (`platform/governance*` and `platform/admission.py`); the CI gates and review rules
   (everything under `.github/workflows/`, `.github/scripts/`, `.github/actions/` and
@@ -4376,7 +4380,7 @@ that git or the builder fails. Where a lane has the 2,500,000-byte cap, the cap
 applies to the builder's output. `test/test_review_diff.py` pins the omission rules
 against a real repository and pins every lane above to the builder.
 
-The GPT 6.1 reviewer has a read-only shell and no prefetched file of its own, so its
+The GPT 6.2 reviewer has a read-only shell and no prefetched file of its own, so its
 prefetch step writes `.review-diff/pr.diff` into the workspace (removing whatever the
 checkout holds at that path first). `gpt-repo-context.md` tells the model to read that
 file when it exists, with `git show <merge-base>:<path>` for a deleted body it needs,
@@ -4663,7 +4667,7 @@ so is `gh pr comment`: a **CI step**, not the model, upserts a single
 hidden-marker-keyed summary captured from the run transcript, which trades scattered
 inline chatter for one terse summary plus a binary gate. The PR-intent
 responsibility, including flagging a description-versus-diff mismatch, is
-deliberately handed to the read-only, non-agentic GPT 6.1 reviewer, which treats
+deliberately handed to the read-only, non-agentic GPT 6.2 reviewer, which treats
 that prose as **untrusted evidence, never authority to waive a code finding**. The
 prose is fetched by a step that has network and the token, then baked into the
 prompt wrapped in a collision-resistant nonce, because the review sandbox unshares
@@ -4745,7 +4749,7 @@ The markers are the **only** gate:
   internal structured-output tool is unreliable when other tools are enabled:
   reviews completed with a success result yet returned no structured output,
   failing this gate closed on healthy reviews.
-- GPT 6.1 emits `[GPT-REVIEWED] <sha>` / `[BLOCK-MERGE] <sha>`. When the provider
+- GPT 6.2 emits `[GPT-REVIEWED] <sha>` / `[BLOCK-MERGE] <sha>`. When the provider
   *refuses* the request — declines to review the diff because of what it contains,
   as opposed to crashing or timing out — the **same-repo lane** publishes a distinct
   terminal state: the synthetic verdict body names the refusal in prose (no
@@ -5100,6 +5104,19 @@ readiness already holds. An image hosted off a
 commit outside the PR, or one the description says shows another PR, is not evidence
 of this revision.
 
+**UX Review blocks on text a user cannot read.** Faint or low-contrast text (body
+text below WCAG AA, 4.5:1), text clipped by its container and text that overlaps
+other text or a control are a `BLOCK` in both UX lanes (lens 12), never a note,
+whichever theme the screenshot shows, when the diff adds or changes that text or
+the colour, theme, surface or container it sits on; untouched text elsewhere in
+the shot is a note. The predicate is the screenshot and the lane's own words for
+it, not a measured ratio. A guess that the capture drew it wrong (a
+headless browser, a missing backdrop blur, a font that did not load) keeps the
+`BLOCK`, titled `unverified -- blocking until re-shot`, and its fix names each
+screenshot to re-shoot in a real browser. On #36150 the lane called light-mode
+receipts "nearly unreadable", then passed them on a headless-glass guess; on a real
+machine the text was just as hard to read.
+
 **Design Review checks the readers of anything a PR takes away.** Both Design
 lanes run a TAKE-AWAY CHECK: the reviewer lists what the patch removes, renames,
 hides, tightens or migrates, greps the tree itself for readers across every entry
@@ -5333,14 +5350,12 @@ silently (zero jobs, nothing on the PR) when any expression-bearing string excee
 checks. The table and what the handler records are in
 [Risk release records](#risk-release-records).
 
-A writer's agent running the `kirocrew-prepare-pr` loop may post this command for
-a finding it judged a false positive or over-engineering, and must report it
-afterwards; it never posts one for a security, data-loss, corruption, crash or
-removed-guard finding, which goes to a person. Its reason starts with `agent:`, so
-the record still names the writer whose account posted it and accountable for it,
-while a reader can tell the agent's call from a person's ruling. For any other
-finding, an agent posts a labelled agent sign-off under the writer's recorded
-grant instead: see [Agent sign-off](#agent-sign-off).
+An AI agent may post this command for the writer whose account it posts from, for
+any class and any finding, security class included, but only as a labelled
+[Agent sign-off](#agent-sign-off): the comment states, on a `Human permission:` line,
+what the person allowed, and the record repeats it. A comment from an
+agent without that label is read as the writer's own judgment, so an agent never posts
+one.
 
 `scope` targets the [Security Scope Review](#security-scope-review-what-a-tightening-newly-refuses) lanes. Each target names a lane by its command spelling, and `pr_status.py` resolves that spelling to a reviewer through the lane's comment key — so `gpt` is the `codex-ai-review` lane's reviewer `GPT`, and `fable` is the `claude-ai-review` lane's reviewer `OPUS`. `scope` is the exception: its lane consumes the record like any other, but it has no reviewer binding, so the script has no row to report it under.
 
@@ -5584,7 +5599,7 @@ steps still run, which is deliberate, because a lane reporting `skipped` is read
 "the review has not posted yet" and waited on. What the gate buys is that the two
 failure sources this ruling is about — an outage and a flaky matrix leg — cannot red
 a PR the lane would not have judged. And
-it matches `Opus 5.5 Review` and `GPT 6.1 Review`, both fail-closed in the table
+it matches `Opus 5.5 Review` and `GPT 6.2 Review`, both fail-closed in the table
 above; a security lane resolving softer than them would be the weakest link in the
 same rollup. To reverse the ruling, set `_UNSETTLED_CONCLUSION = "concerns"` — one
 constant, no other edit, both lanes already map `concerns` to a non-blocking
@@ -5654,9 +5669,9 @@ Commit the result in its own pull request. The rules:
 
 ## `sensitive-change-review.yml`: a reasoned review record
 
-A PR that touches the sandbox, the command floor, the tool gate, secret
-scrubbing or redaction (`SENSITIVE_GLOBS` in
-`.github/scripts/sensitive_change_review.py`) stays red until someone fills
+A PR that touches the OS sandbox (`src/kiro_crew/sandbox*.py`) or this gate's own
+files (`SENSITIVE_GLOBS` in `.github/scripts/sensitive_change_review.py`, the minimum
+set) stays red until someone fills
 the `## Sensitive change review` template for the current head: what rule
 changed, before and after, the worst case, the sandbox evidence checked, no
 regression (tools still work, backward compatible, existing tests) and how to
@@ -5675,9 +5690,11 @@ undo. Each answer needs at least three words. Either record counts:
 
 Bots, another user's comment, and a comment or approval for an older commit do
 not count, and there is no waiver label. The author's comment may be an agent
-sign-off posted from the author's account under the author's recorded grant
-([Agent sign-off](#agent-sign-off)); it is labelled as such and is never an
-approval. A new push resets the check. Merging
+sign-off posted from the author's account, quoting the author's permission ([Agent sign-off](#agent-sign-off)); it is labelled
+as such and is never an approval. The command floor, the tool gates, secret scrubbing
+and redaction are not on the list: the AI review lanes, Security Scope Review and the
+denial differential read them, and a deletion there still keeps its whole body in the
+review diff. A new push resets the check. Merging
 still needs a second person's approval: the `main` ruleset enforces that, not
 this gate. CI never runs the sandbox here; it only checks the text. The
 workflow runs on `pull_request_target`, so both it and its checker come from
@@ -5726,7 +5743,7 @@ status plus one `readiness:` label**.
   no native stack) never starts them, so the aggregator skips them: a monitored
   lane that reads `(not started)` would freeze the verdict at pending forever.
   CodeQL does not follow the stack and stays judged against the PR's own base.
-- **Additionally required on a same-repo PR:** CodeQL, Opus 5.5 Review, GPT 6.1
+- **Additionally required on a same-repo PR:** CodeQL, Opus 5.5 Review, GPT 6.2
   Review, Security Scope Review, and completion of Design Review, UX Review and
   First Principles Review.
 - **Design Review, UX Review and First Principles Review are completion-required
@@ -6439,7 +6456,7 @@ hold; a maintainer reviews the PR and decides the merge.
 **completion of `Fast Gate`** (stage 1) and run privileged from the default branch
 (stage 2), gated on
 `workflow_run.head_repository.full_name != github.repository`. Each posts a check-run
-named exactly like its same-repo twin (`Opus 5.5 Review`, `GPT 6.1 Review`,
+named exactly like its same-repo twin (`Opus 5.5 Review`, `GPT 6.2 Review`,
 `Design Review`, `UX Review`, `First Principles Review`, `Security Scope Review`),
 so branch protection is
 satisfied on either path, and it opens that check-run as early as possible keyed to
@@ -6744,15 +6761,14 @@ for.
 
 The command grammar and the marker contract are in [Human override](#human-override), and the classes are in [Risk release records](#risk-release-records); this section states the authorization and freshness rules the handler enforces.
 
-Human judgment is the final authority over the Opus 5.5 and GPT 6.1
+Human judgment is the final authority over the Opus 5.5 and GPT 6.2
 AI-review results. A repository member with `write`, `maintain`, or `admin`
 permission can record a release decision, named by a class, with the command
 below. A writer's agent may post it on that writer's
-behalf only under the [Human override](#human-override) rule: never for a
-security, data-loss, corruption, crash or removed-guard finding, always with an
-`agent:` reason, and the writer whose account posted it stays accountable. For
-any finding, security class included, an agent may post it instead as a
-labelled [Agent sign-off](#agent-sign-off) under that writer's recorded grant.
+behalf, for any finding, security class included, only as a labelled
+[Agent sign-off](#agent-sign-off), quoting the person's permission on a
+`Human permission:` line. The writer whose account posted it
+stays accountable.
 
 ```text
 /ai-review override <fable|gpt|design|ux|first-principles|scope|all> <current-sha> <class>[ #N]: <reason>
@@ -6794,7 +6810,7 @@ with the written block.
 on a pull request; `issues:write` alone does not make that write reliable for a
 GitHub Actions installation token.
 
-For Opus 5.5 and GPT 6.1, the handler re-runs the existing PR workflow. The
+For Opus 5.5 and GPT 6.2, the handler re-runs the existing PR workflow. The
 re-run resolves the trusted marker before acquiring AWS credentials, skips the
 model invocation, updates the existing summary with a human-override banner,
 and exits its original gate successfully. Either event ordering — an override
@@ -6802,13 +6818,13 @@ recorded before a reviewer starts, or one arriving during model execution —
 leaves the SHA-scoped human decision authoritative.
 
 The marker-keyed comments expose the override command to repository
-writers. GPT 6.1 also normalizes each current-commit result into a
+writers. GPT 6.2 also normalizes each current-commit result into a
 top verdict plus one sentence: `✅ no blocking findings`,
 `🔴 changes requested (blocking)`, an incomplete state, or a human-override
 state, so a green verdict from the previous commit is never left looking
 current.
 
-When no current-SHA override is active, GPT 6.1 injects a bounded
+When no current-SHA override is active, GPT 6.2 injects a bounded
 ADJUDICATION LEDGER into the review prompt: the bot-authored override
 records, plus the marker and finding-title lines of review-disposition
 comments whose authors' current collaborator permission is `write`,
@@ -6860,31 +6876,55 @@ comment and in the check-run summary.
 
 ## Agent sign-off
 
-An `/ai-review override` and a Sensitive Change review record each say that a
-named person decided something. An AI agent may post either from its owner's
-own account, but only as a labelled **agent sign-off**, so the record never
-says the owner decided in person. Rules: `.github/scripts/agent_signoff.py`.
+An `/ai-review override`, a Sensitive Change review record and a `/pr-size approve`
+each say that a named person decided something. An AI agent may post any of them from
+its owner's own account, for any finding, but only as a labelled **agent sign-off**
+that quotes the person's permission, so the record never says the owner decided in
+person and always shows what a person allowed. Rules: `.github/scripts/agent_signoff.py`.
 Decisions:
 [the design](../decisions/2026-12-18-agents-sign-off-from-the-owners-account-under-a-grant.md)
-and [the first grant](../decisions/2026-12-18-agents-may-sign-off-for-bolichen97.md).
+and [the permission line, which replaced the grant entry](../decisions/2026-12-22-every-agent-sign-off-quotes-the-persons-permission.md).
 
-**The grant.** An owner first records a decision entry under `docs/decisions/`
-that holds the line `Agent sign-off grant: @<login>`. Entries are immutable and
-land through review, so the permission is on record before an agent uses it.
-The grant adds no authority: the account already holds it.
+**Ask, then post.** The agent asks the person in the chat ("May I override the GPT
+lane on `<sha>`? The finding is ..."). When the person says yes, the agent runs the
+`kirocrew-prepare-pr` skill's `post_signoff.py` with the question and the answer. The
+script builds the comment (the command or the template, the two label lines and the
+permission line), posts it from the agent's own `gh` sign-in and reads it back. The
+person never copies or pastes anything. No grant entry is needed: the account already
+holds the authority, and the permission line is the person's yes.
 
-**The marker.** The agent's comment carries two lines of its own, beside the
+**The marker.** The agent's comment carries three lines of its own, beside the
 command or the template:
 
 ```text
-<!-- agent-signoff on_behalf_of=<login> grant=https://github.com/<owner>/<repo>/blob/<default-branch>/docs/decisions/<entry>.md -->
+<!-- agent-signoff on_behalf_of=<login> -->
 Agent sign-off on behalf of @<login>.
+Human permission: "<the person's answer>" (answer to: "<the agent's question>")
 ```
 
+A marker that still carries a `grant=<link>` field, the earlier form, is read the same
+way and the field is ignored.
+
+**The permission line** states, as a short English summary, what the person allowed
+for this record, and the question it answered, so a one-word "yes" still says what it
+allowed. It never copies the person's chat words verbatim and never quotes them in
+another language. It is one visible line of 10
+to 500 characters, outside any HTML comment, exactly once. A sign-off without it is
+refused. CI cannot check the summary; the account that posts the comment
+answers for it, as it does for every other line it posts. A standing permission
+("override false positives on my PRs") may be stated again on each record it covers.
+The override record repeats the line under **Human permission**.
+
+**Waivers that are a label or a body line.** `no-screenshots`, `license-override`,
+`issue-gate: waived`, `posix-only-approved` and `spec-not-affected` are labels, and
+`<!-- no-visual-delta -->` and `**Spec not affected:**` are PR body lines, so no gate
+reads a comment for them. An agent may apply one for its owner only with the person's
+permission, and posts, in the same step, a comment carrying the three marker lines and
+naming the waiver. Nothing in CI checks that comment; the prepare-pr skill posts it.
+
 A marker counts only when `on_behalf_of` is the comment's own author, the
-visible line names the same login, and the link names an entry on the default
-branch of this repository whose text holds that login's grant line. A
-malformed, mismatched or unbacked marker is refused: it is never read as the
+visible line names the same login, and the permission line is there. A
+malformed or mismatched marker is refused: it is never read as the
 person's own record. Presence is detected loosely (any case or spacing, inline,
 or only the visible line), so a near-miss is refused rather than passed as a
 person's record; the visible line must sit outside any HTML comment. Markdown
@@ -6907,21 +6947,26 @@ before. Lines may end in CRLF.
 
 **Override.** `ai-review-human-override.yml` applies every rule it applies to a
 person (writer permission, grammar, class, current head, deferral issue), then
-judges the marker. It reads the grant entry at the commit the workflow runs
-from; 404 means no such entry, and any other failure is retried three times and
-then refused as a retry. An agent sign-off is refused on a fork pull request and
+judges the marker. An agent sign-off is refused on a fork pull request and
 for lane `all`. The record keeps lines 1 and 2 byte-identical, so every reader
 of `OVERRIDE_MARKER_RE` and `OVERRIDE_CLASS_RE` reads it unchanged, and adds:
 
 ```text
-<!-- ai-review-agent-signoff on_behalf_of=<login> grant=docs/decisions/<entry>.md -->
+<!-- ai-review-agent-signoff on_behalf_of=<login> grant=none -->
 ```
+
+`grant=none` keeps the line in the shape a lane run from before the grant entry was
+dropped reads, so that run still says "Agent sign-off"; the current lanes ignore the
+field, and read an older record's `grant=<path>` the same way. `post_signoff.py` also
+puts the person's grant link in the marker when one exists on the default branch, so a
+Sensitive Change run from before the change reads the record too. It checks the comment
+with the default branch's reader, never the checkout's.
 
 Its heading is `## Agent sign-off recorded`. Each same-repo lane's resolve step
 reads line 3 into a `by` output, so its note reads "Agent sign-off on behalf of
 @login" instead of "Human judgment by @login". The `human override accepted`
 verdict token stays, because other steps match on it. The Opus and GPT footers
-name the record too ("an agent sign-off under a standing grant" or "an
+name the record too ("an agent sign-off" or "an
 authorized human decision"), and so does the handler's notice when a lane cannot
 be re-run ("Agent sign-off recorded, but ..."). Fork lanes are unchanged:
 no agent sign-off is recorded on a fork pull request. `pr_status.py` still
@@ -6941,8 +6986,8 @@ malformed one is named by the fresh run instead) and the newest
 check run is old, the comment workflow still re-runs it, so the check reflects
 the comment as it now reads, and then fails, telling the author to edit the PR
 title or body to start a fresh run, or to push and post the record again for
-the new head (the old checkout has no grant
-entries, so its re-run refuses a valid grant for the wrong reason). The same
+the new head (the old checkout cannot read the marker, so its re-run refuses a valid
+sign-off for the wrong reason). The same
 guidance follows a re-run GitHub refuses (a run past its re-run window). The
 override handler names the push for an old lane run it could not re-run, and
 leaves that lane out of its manual re-run notice. Nothing in the guidance
@@ -6951,10 +6996,8 @@ load only drops the guidance. A
 review is never judged for a marker there. A pull request into a branch cut before the
 rollout runs that branch's workflows and is judged as before.
 
-**Sensitive Change.** The author's template comment may carry the marker. The
-checker reads the grant entry from its own default-branch checkout
-(`docs/decisions/` is in the sparse checkout), and the verdict reads "Agent
-sign-off on behalf of @author ... It is not an approval." A review whose body
+**Sensitive Change.** The author's template comment may carry the marker, and the
+verdict reads "Agent sign-off on behalf of @author ... It is not an approval." A review whose body
 carries the marker never counts as an approval.
 
 **What does not change.** Merging still needs another maintainer's approval
@@ -6977,7 +7020,7 @@ or ruleset setting outside the workflow.
 
 The aggregate covers the latest PR result for Fast Gate, CI, Build, Code Review,
 PR Hygiene, Issue Gate, Screenshot Evidence (one step of `PR Policy`; that job's
-other policies are not part of it), Sensitive Change Review, Internal Content Scan, Opus 5.5 Review, GPT 6.1 Review (two GPT passes plus
+other policies are not part of it), Sensitive Change Review, Internal Content Scan, Opus 5.5 Review, GPT 6.2 Review (two GPT passes plus
 conditional Opus adjudication), Security Scope Review, Design Review, UX Review,
 and First Principles Review. For managed CodeQL it requires
 both the dynamic analysis workflow and the exact-head `CodeQL` security result
@@ -7049,7 +7092,7 @@ resists this:
   machinery does not demote it; the adjudication pass weighs proportionality, on the
   full evidence, and prints a `Downgraded:` line with its reason. **The absence of a
   mechanism is never a defect.** A scope cap complements it: Opus 5.5 stays within the
-  evident scope of the diff (it is code-only), and GPT 6.1 stays within the PR's
+  evident scope of the diff (it is code-only), and GPT 6.2 stays within the PR's
   stated purpose; a description-versus-diff mismatch is reported only when it meets
   the BLOCK BAR.
 - **The sensitive classes name the Anchor, they do not narrow the bar.** An AUTOSDE

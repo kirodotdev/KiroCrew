@@ -200,6 +200,7 @@ class TestCatalog:
         rows = bot_channels.connections_for({"slack-momo": _entry()}, MOMO, MOMO, tmp_path, {})
         assert rows == [
             {
+                "entry": "slack-momo",
                 "server": "slack-momo",
                 "channel_type": "slack",
                 "managed": True,
@@ -378,6 +379,39 @@ class TestGrant:
         assert BOT_TOKEN not in json.dumps(mounted)
         assert other == {}
 
+    @pytest.mark.parametrize("later", [False, True])
+    def test_three_grants_on_one_server_keep_three_facades_and_existing_aliases(self, later):
+        spec = ServerSpec(
+            "slack-shared",
+            (PY,),
+            {},
+            "",
+            tuple(BotSpec(name, "", (), crew_bot=MOMO) for name in ("first", "second", "third")),
+            channel_type="slack",
+            shared=True,
+        )
+        specs = [spec]
+        if later:
+            specs.append(
+                ServerSpec(
+                    "slack-shared-third", (PY,), {}, "", (spec.bots[0],), channel_type="slack"
+                )
+            )
+        grants = bot_grant.grant_facades(specs, "/h")[MOMO]
+        if later:
+            assert grants.pop("slack-shared-third")["args"][-4:] == [
+                "--server",
+                "slack-shared-third",
+                "--bot",
+                "first",
+            ]
+        assert len(grants) == 3
+        assert grants["slack"]["args"][-1] == "first"
+        assert grants["slack-shared"]["args"][-1] == "second"
+        assert {tuple(g["args"][-4:]) for g in grants.values()} == {
+            ("--server", spec.name, "--bot", name) for name in ("first", "second", "third")
+        }
+
     def test_a_slug_bound_to_another_bot_gives_no_chat(self):
         cfg = _cfg()
         cfg.agents["Other"] = object()
@@ -524,6 +558,51 @@ class _Patched:
 
 class TestRoute:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("server", ["slack-momo", "slack-shared-old"])
+    @pytest.mark.parametrize(
+        ("outcome", "status", "code"),
+        [
+            ("listening", 200, None),
+            ("removed", 404, "not_found"),
+            ("denied", 409, "denied"),
+            ("not_listening", 502, "not_listening"),
+            ("shared_conversation", 409, "shared_conversation"),
+            ("shared_no_list", 409, "shared_no_list"),
+        ],
+    )
+    async def test_restart_follows_the_entry_when_its_server_changes(
+        self, server, outcome, status, code
+    ):
+        from kiro_crew.dashboard.handlers import bot_channels as route
+
+        before = {"server": server, "entry": "slack-momo", "valid": True}
+        after = {
+            **before,
+            "server": "slack-shared-new",
+            "denied": outcome == "denied",
+            "restart_needed": outcome == "not_listening",
+            "refused": outcome if outcome.startswith("shared_") else "",
+        }
+        payload = {"connections": [] if outcome == "removed" else [after]}
+        with (
+            _Patched(),
+            patch.object(route, "_payload", side_effect=[{"connections": [before]}, payload]),
+            patch.object(route, "_apply", new_callable=AsyncMock, return_value=True) as apply,
+        ):
+            async with TestClient(TestServer(_app())) as client:
+                response = await client.post(
+                    f"/api/members/{MOMO}/channels/restart",
+                    json={"member": MOMO, "server": server},
+                )
+                body = await response.json()
+        assert response.status == status, body
+        if code:
+            assert body["code"] == code
+        else:
+            assert body == payload
+        apply.assert_awaited_once_with(("slack-momo",))
+
+    @pytest.mark.asyncio
     async def test_add_read_edit_remove(self):
         with _Patched():
             async with TestClient(TestServer(_app())) as client:
@@ -616,6 +695,30 @@ class TestRoute:
                 assert _Vault.store == {}
         stored = json.loads(config_path().read_text())["channel_servers"]["servers"]
         assert stored["slack-momo"] == hand
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("code", "detail"),
+        [
+            ("shared_conversation", {"refused_bot": "Nana", "refused_conversation": "C0BOTH"}),
+            ("shared_no_list", {"refused_bot": "Nana"}),
+        ],
+    )
+    async def test_a_shared_claim_refusal_names_the_other_bot_and_channel(self, code, detail):
+        refusal = bot_channels.ChannelRequestError(code, "refused", detail)
+        with (
+            _Patched(),
+            patch("kiro_crew.bot_channels.refuse_shared_claims", side_effect=refusal),
+        ):
+            async with TestClient(TestServer(_app())) as client:
+                resp = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request()},
+                )
+                body = await resp.json()
+        assert resp.status == 409
+        assert body == {"refused_conversation": "", **detail, "code": code, "error": "refused"}
+        assert _Vault.store == {} and not config_path().exists()
 
     @pytest.mark.asyncio
     async def test_a_remote_write_is_refused_and_nothing_is_stored(self):

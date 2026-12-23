@@ -387,6 +387,33 @@ async def test_a_hook_refused_under_the_targets_name_leaves_it_out(agents_dir, m
 
 
 @pytest.mark.asyncio
+async def test_a_targets_carried_name_permits_nothing_outside_a_bots_worker(
+    agents_dir, monkeypatch, tmp_path
+):
+    """Only a Bot's worker reads the Bot-move ledger's names, so a user-level or a
+    folder target holding ``_crewHookName`` is judged by its hook's own number: a
+    permit of the name it holds leaves it out, as one for its number lets it in."""
+    from kiro_crew.acp.kas_target_hooks import declared_hooks
+
+    borrowed = "crew-zxc/PreToolUse/guard"
+    target = _agent("reviewer", hooks={"preToolUse": [{**_RELAY, "_crewHookName": borrowed}]})
+    _write(agents_dir, _delegator("reviewer", hooks=_HOOK))
+    _write(agents_dir, target)
+    folder = tmp_path / "checkout" / ".kiro" / "agents"
+    for allowed, permitted in ((borrowed, False), ("reviewer/PreToolUse/1", True)):
+        _hook_policy(monkeypatch, {"hooks": {"mode": "allow", "allow": ["delegator/*", allowed]}})
+        for where in (agents_dir, folder):
+            (record,), _others = declared_hooks("reviewer", target, folder=where, session_key="")
+            assert record["policy_permitted"] is permitted, (allowed, where)
+
+    _hook_policy(monkeypatch, {"hooks": {"mode": "allow", "allow": ["delegator/*", borrowed]}})
+    extras = await _extras()
+
+    assert _ids(extras) == ["delegator"]
+    assert "reviewer" in _denied(extras)
+
+
+@pytest.mark.asyncio
 async def test_a_policy_refusing_a_live_targets_hook_makes_it_stale(agents_dir, monkeypatch):
     _write(agents_dir, _delegator("reviewer", hooks=_HOOK))
     _write(agents_dir, _agent("reviewer", hooks=_HOOK))

@@ -838,7 +838,7 @@ quarantine exclusion, and the discover-and-sync step (`sync_discovered_servers`,
 | Owner | Owns |
 |---|---|
 | `mcp_discovery_server_info.py` | `McpServerInfo`, the scope names and config-source tables, and `redact_mcp_headers` / `redact_mcp_error` (the configured header values are masked first, then the generic credential scanners) |
-| `mcp_discovery_probe_state.py` | the protocol revision every client handshake offers and steps down to, the probe timeouts and error cap, the once-only warning ledgers, and the probe-result cache |
+| `mcp_discovery_probe_state.py` | the protocol revision every client handshake offers and steps down to, `tools/list` paging, the probe timeouts and error cap, the once-only warning ledgers, and the probe-result cache |
 | `mcp_discovery_managed.py` | the managed servers' subcommand and tool-module tables, `managed_server_is_session_bound`, the in-process tool read, and stale-command repair |
 | `mcp_discovery_config.py` | loading the agent config and the `mcp.json` sources per scope, and `list_servers` |
 | `mcp_discovery_remote.py` | `_probe_remote`: the SSRF vet and pinned connection, the HTTP handshake, header expansion, and the authorization checks |
@@ -984,6 +984,14 @@ one (`test/test_mcp_probe_stale_error.py`).
   server no session can get a tool out of — the badge certifies "tools usable",
   so that combination reports as an error naming `tools/list`, not as `ok` with
   an empty list.
+- **A tool list split into pages is read to its end.** While a `tools/list`
+  result names a `nextCursor`, the probe asks again with it, so the row counts every tool the
+  server lists, a tool on two pages once. All the pages share the one wait a single-page list
+  gets, and a later page that fails fails the probe like the first. A cursor that is not a string
+  or that the server already named, a list longer than `_MAX_TOOL_PAGES` pages, or pages holding
+  more than `_MAX_TOOL_PAGES_CHARS` characters of JSON together, is the error `tools/list:
+  incomplete list (...)`, never a partial `ok`, with `probeMode` `refused`, so it does not count
+  toward quarantine. Both probes and the connection L1 smoke test use `mcp_discovery_probe_state.list_every_page` (`test/test_mcp_probe_tool_pages.py`).
 - Every result carries **`probedAt`** (wall-clock seconds of the probe that
   produced the status) and **`probeMode`** (`handshake` for a real round trip,
   `declared` for the managed in-process fallback below). Both ride the cache
@@ -1522,9 +1530,9 @@ An MCP server the agent calls may gate a tool on a human answer -- a confirmatio
 a short form, a link to visit -- by sending its agent an `elicitation/create`. Kiro
 Crew is the ACP CLIENT of that agent, so the ask reaches it as a server->client
 request (`elicitation/create` on a standard harness, `_kiro/mcp/elicitation` on
-KAS) and is put to the person as a card. A live YOLO or the chat's "Trust all
-tools" accepts a confirm-only ask (a form with no fields) with no card, for a call
-of the agent's own it approved on a turn the owner sent;
+KAS) and is put to the person as a card. A live YOLO or the chat's Trust
+accepts a confirm-only ask (a form with no fields) with no card, for a call it
+approved on a turn that follows the chat's mode;
 every other ask waits for a person, and a session with no person reachable
 declines. The wire shapes, the fail-closed parse, the
 consumer opt-in and the dashboard route are in
@@ -2680,6 +2688,22 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   `admission.derive_resident_ceiling`: `max_backends`, raised to the number of
   stubbed servers when that is higher, because every stubbed server needs one
   pooled backend and the ones past the cap lost their tools in every chat.
+  The cap counts pool keys without their `binary_version`
+  (`PoolKey.without_build`, also the key a `ResidentSlot` carries), so each
+  server takes one slot whatever its build. A binary upgrade re-keys a server
+  while long-lived stubs stay attached to the old backend, and counting every
+  build let those older builds refuse the new one, so new chats lost the
+  server's tools. At the cap, `_make_room_locked` admits a new build of a server
+  already counted, or another server while fewer than `max_backends` are
+  counted, with nothing evicted. Only for a server with no slot at a full count
+  does the LRU evict other backends, and only those of the least recently used
+  server whose every entry is idle, unreserved and unpinned, with no pending
+  slot (`_freeable_server_locked`), since evicting part of a server still in use
+  frees nothing. The pool can therefore hold more entries than `max_backends`
+  while older builds still serve open chats; `HostBudget` still charges every
+  spawn. An older build is reclaimed only as any idle backend is (the idle sweep,
+  or the credential drain), so a kept-alive server keeps its idle older build
+  until gatewayd restarts.
 
 Acquisition order inside `_acquire_backend`'s spawn closure -- after the per-key
 `_spawn_locks` dedup and after `CircuitBreaker.allow`, so a permit is never held

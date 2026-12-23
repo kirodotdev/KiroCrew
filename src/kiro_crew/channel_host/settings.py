@@ -80,8 +80,7 @@ class BotSpec:
         """
         if not self.allow_conversations or conversation in self.allow_conversations:
             return True
-        dm = _DM_PREFIX.get(channel_type)
-        return dm is not None and conversation.startswith(dm)
+        return is_direct_message(conversation, channel_type)
 
     def lists_channel(self, conversation: str, channel_type: str = "") -> bool:
         """Whether *conversation* is written in this bot's list and is no one-to-one
@@ -99,6 +98,42 @@ class BotSpec:
         )
 
 
+def is_direct_message(conversation: str, channel_type: str) -> bool:
+    """Whether *conversation* is a one-to-one direct message of a *channel_type* app."""
+    dm = _DM_PREFIX.get(channel_type)
+    return dm is not None and conversation.startswith(dm)
+
+
+@dataclass(frozen=True)
+class ClaimConflict:
+    """Two bots of one shared server that would both take one conversation."""
+
+    #: ``shared_conversation`` (both list *conversation*) or ``shared_no_list``
+    #: (neither lists any, so each would take what nobody lists).
+    code: str
+    first: BotSpec
+    second: BotSpec
+    conversation: str = ""
+
+
+def claim_conflict(bots: tuple[BotSpec, ...]) -> ClaimConflict | None:
+    """The first pair of *bots* that would take one conversation on a shared server."""
+    open_bot: BotSpec | None = None
+    claimed: dict[str, BotSpec] = {}
+    for bot in bots:
+        if not bot.allow_conversations:
+            if open_bot is not None:
+                return ClaimConflict("shared_no_list", open_bot, bot)
+            open_bot = bot
+        for conversation in bot.allow_conversations:
+            if conversation in claimed and claimed[conversation] is not bot:
+                return ClaimConflict(
+                    "shared_conversation", claimed[conversation], bot, conversation
+                )
+            claimed[conversation] = bot
+    return None
+
+
 @dataclass(frozen=True)
 class ServerSpec:
     name: str
@@ -109,10 +144,30 @@ class ServerSpec:
     #: The chat app this server speaks: the ``channels`` policy member.
     #: Two bots on one app are two entries (``<app>-a``, ``<app>-b``) with one type.
     channel_type: str = ""
+    #: Set by the host on the one server it runs for several entries that hold the
+    #: same credentials (:mod:`kiro_crew.channel_host.grouping`).
+    shared: bool = False
 
     @property
     def policy_member(self) -> str:
         return self.channel_type or self.name
+
+    def takes(self, bot: BotSpec, conversation: str) -> bool:
+        """Whether *bot* takes an event from *conversation* on this server.
+
+        A server of one entry asks the bot's own list (:meth:`BotSpec.listens_in`).
+        On a shared one each conversation goes to one bot: the bot that lists it,
+        and what no bot lists, a direct message included, to the bot with no list.
+        """
+        if not self.shared:
+            return bot.listens_in(conversation, self.policy_member)
+        if bot.allow_conversations:
+            return conversation in bot.allow_conversations
+        return not any(conversation in other.allow_conversations for other in self.bots)
+
+    def direct_message_bot(self) -> BotSpec | None:
+        """The bot of a shared server that takes direct messages: the one with no list."""
+        return next((b for b in self.bots if not b.allow_conversations), None)
 
 
 def _bad(server: str, why: str) -> None:

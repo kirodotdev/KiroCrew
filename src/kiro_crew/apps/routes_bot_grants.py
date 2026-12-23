@@ -27,6 +27,7 @@ def _not_installed(name: str) -> web.Response:
 
 
 def _view(name: str) -> dict[str, object]:
+    from kiro_crew.apps.crew_api_grant import bots_it_made
     from kiro_crew.apps.manager import _read_approved_grants, get_app_manifest
     from kiro_crew.apps.manifest_sections import BOT_GRANT_FAMILY
 
@@ -38,6 +39,8 @@ def _view(name: str) -> dict[str, object]:
     approved = (_read_approved_grants(name) or {}).get(BOT_GRANT_FAMILY, [])
     return {
         "bots": list(app_granted_bots(name)),
+        # Names, not ids: the Bots its Crew API grant may use with no tick.
+        "appCreatedBots": bots_it_made(name),
         "declaredScopes": declared,
         "scopes": sorted(s for s in declared if s in approved),
     }
@@ -99,6 +102,10 @@ async def handle_bot_grants(request: web.Request) -> web.Response:
         outcome="success",
         resources=f"name={name!r} bots={len(stored)}",
     )
+    # A background Crew API turn with a Bot just unticked ends now, not at its lease.
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+    await stop_ended_grant_turns_after(request.app.get("state"), "app Bot access", request)
     return web.json_response(await asyncio.to_thread(_view, name))
 
 
