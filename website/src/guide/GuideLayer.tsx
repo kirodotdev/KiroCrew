@@ -27,7 +27,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { motion, useReducedMotion } from 'framer-motion'
 import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Compass, Loader2, X } from 'lucide-react'
-import { openModalDialog } from './openModalDialog'
+import { inSight, openModalDialog } from './openModalDialog'
 import { Btn, IconButton } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
@@ -176,6 +176,10 @@ export function arrowPlacement(rect: GuideRect, viewport: Viewport, obstacles: r
 
 const NO_BOXES: readonly Box[] = []
 
+/** Which of the elements found are measured: all, unless a caller says otherwise. */
+type Counts = (el: Element) => boolean
+const everyElement: Counts = () => true
+
 /** How often the boxes around a tracked target are re-measured. */
 export const GUIDE_RELAYOUT_MS = 500
 
@@ -199,7 +203,7 @@ export const ARROW_BAND = OUTLINE + 2 * GAP + ARROW
  * reads them, within ARROW_BAND; the panel avoids just the target, the arrow
  * and the top bar.
  */
-export function nearbyControlBoxes(rect: GuideRect, root: ParentNode = document, band = ARROW_BAND, viewport?: Viewport): Box[] {
+export function nearbyControlBoxes(rect: GuideRect, root: ParentNode = document, band = ARROW_BAND, viewport?: Viewport, counts: Counts = everyElement): Box[] {
   const zone: Box = { top: rect.top - band, left: rect.left - band, bottom: rect.top + rect.height + band, right: rect.left + rect.width + band }
   if (viewport) {
     zone.top = Math.max(zone.top, 0); zone.left = Math.max(zone.left, 0)
@@ -215,7 +219,7 @@ export function nearbyControlBoxes(rect: GuideRect, root: ParentNode = document,
     if (!boxesTouch(b, zone, 0)) continue
     const inside = b.top >= target.top - 1 && b.left >= target.left - 1 && b.bottom <= target.bottom + 1 && b.right <= target.right + 1
     const wraps = b.top <= target.top + 1 && b.left <= target.left + 1 && b.bottom >= target.bottom - 1 && b.right >= target.right - 1
-    if (inside || wraps) continue
+    if (inside || wraps || !counts(el)) continue
     out.push(b)
   }
   return out
@@ -226,12 +230,13 @@ export function nearbyControlBoxes(rect: GuideRect, root: ParentNode = document,
  * main region (the top bar, which on a phone holds the menu button) and any
  * sticky bar pinned to the main region's top (a settings page's back bar).
  */
-export function pageChromeBoxes(viewport: Viewport, root: Document = document): Box[] {
+export function pageChromeBoxes(viewport: Viewport, root: Document = document, counts: Counts = everyElement): Box[] {
   const main = root.getElementById('main-content')
   if (!main) return []
+  const parts = (selector: string) => pageParts(main.querySelectorAll<HTMLElement>(selector)).filter(counts)
   const m = main.getBoundingClientRect()
   let bottom = m.top
-  for (const el of pageParts(main.querySelectorAll<HTMLElement>('.sticky, .fixed'))) {
+  for (const el of parts('.sticky, .fixed')) {
     const r = el.getBoundingClientRect()
     if (r.height > 0 && Math.abs(r.top - m.top) <= 2 && r.width >= m.width / 2) bottom = Math.max(bottom, r.bottom)
   }
@@ -241,7 +246,7 @@ export function pageChromeBoxes(viewport: Viewport, root: Document = document): 
   // the panel stays off it too: across the screen on a phone, over the
   // header's own box on a wider one.
   // The shared PageHeader (`data-testid="page-header"`), else a page's own <header>.
-  const head = pageParts(main.querySelectorAll<HTMLElement>('[data-testid="page-header"]'))[0] ?? pageParts(main.querySelectorAll<HTMLElement>('header'))[0]
+  const head = parts('[data-testid="page-header"]')[0] ?? parts('header')[0]
   const hr = head?.getBoundingClientRect()
   if (hr && hr.height > 0 && hr.bottom > 0 && hr.top < viewport.height && hr.height < viewport.height / 3) {
     out.push(viewport.width < NARROW
@@ -250,20 +255,20 @@ export function pageChromeBoxes(viewport: Viewport, root: Document = document): 
   }
   // The page's own sub-navigation (Customize's tabs, a settings sub-nav): the
   // person reads the entries around the one a step points at.
-  for (const el of pageParts(main.querySelectorAll<HTMLElement>('nav, [role="tablist"]'))) {
+  for (const el of parts('nav, [role="tablist"]')) {
     const r = el.getBoundingClientRect()
     if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < viewport.height && r.height < viewport.height * 0.9) {
       out.push({ top: Math.max(0, r.top), left: Math.max(0, r.left), bottom: Math.min(viewport.height, r.bottom), right: Math.min(viewport.width, r.right) })
     }
   }
   // The guide's own card in the chat ("Guide in progress"), which says what the guide is doing.
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-testid="guide-offer-card"]'))) {
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-testid="guide-offer-card"]')).filter(counts)) {
     const r = el.getBoundingClientRect()
     if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < viewport.height) {
       out.push({ top: Math.max(0, r.top), left: Math.max(0, r.left), bottom: Math.min(viewport.height, r.bottom), right: Math.min(viewport.width, r.right) })
     }
   }
-  return [...out, ...keepClearBoxes(viewport, root)]
+  return [...out, ...keepClearBoxes(viewport, root, counts)]
 }
 
 /** On a phone, the strip under a step's target kept clear for the field that follows it. */
@@ -276,9 +281,9 @@ export const KEEP_CLEAR_REPLY_PX = 72
  * The regions marked `data-guide-keep-clear` (the composer), as drawn now;
  * on a phone each also reserves the strip above it, where the reply ends.
  */
-export function keepClearBoxes(viewport: Viewport, root: Document = document): Box[] {
+export function keepClearBoxes(viewport: Viewport, root: Document = document, counts: Counts = everyElement): Box[] {
   const out: Box[] = []
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>(`[${GUIDE_KEEP_CLEAR_ATTR}]`))) {
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>(`[${GUIDE_KEEP_CLEAR_ATTR}]`)).filter(counts)) {
     if (el.closest('[data-testid="guide-pill"]')) continue
     const r = el.getBoundingClientRect()
     if (r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.top >= viewport.height) continue
@@ -374,7 +379,7 @@ function useOpenModal(enabled: boolean): boolean {
 }
 
 /** The boxes the arrow and the panel keep clear of around *anchor*. */
-export function useGuideSurroundings(anchor: GuideRect | null): { obstacles: readonly Box[]; reserved: readonly Box[] } {
+export function useGuideSurroundings(anchor: GuideRect | null, counts: Counts = everyElement): { obstacles: readonly Box[]; reserved: readonly Box[] } {
   // The neighbouring controls the arrow keeps clear of, read from the page as
   // laid out now; the tracker hands back a new rect whenever the target moves.
   // The page can still be moving while the target stays put (a wizard step
@@ -391,10 +396,10 @@ export function useGuideSurroundings(anchor: GuideRect | null): { obstacles: rea
   const obstacles = useStableBoxes(useMemo(() => {
     if (!anchor) return NO_BOXES
     const vp = { width: window.innerWidth, height: window.innerHeight }
-    return nearbyControlBoxes(anchor, document, Infinity, vp)
+    return nearbyControlBoxes(anchor, document, Infinity, vp, counts)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anchor, layoutTick]))
-  const reserved = useStableBoxes(useMemo(() => (anchor ? pageChromeBoxes({ width: window.innerWidth, height: window.innerHeight }) : NO_BOXES),
+  const reserved = useStableBoxes(useMemo(() => (anchor ? pageChromeBoxes({ width: window.innerWidth, height: window.innerHeight }, document, counts) : NO_BOXES),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [anchor, layoutTick]))
   return { obstacles, reserved }
@@ -654,7 +659,7 @@ export function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, pan
     // that reaches the window's bottom keeps the class's safe-area inset.
     if (room.bottom < viewport.height) style.bottom = viewport.height - room.bottom + PANEL_MARGIN
     // The bottom chip sits above the composer, never over what is typed there.
-    const below = keepClearBoxes(viewport).filter(b => b.bottom >= viewport.height - KEEP_CLEAR_REPLY_PX * 3)
+    const below = keepClearBoxes(viewport, document, area ? inSight : undefined).filter(b => b.bottom >= viewport.height - KEEP_CLEAR_REPLY_PX * 3)
     if (below.length > 0) {
       const clear = viewport.height - Math.min(...below.map(b => b.top)) + PANEL_MARGIN
       style.bottom = typeof style.bottom === 'number' ? Math.max(style.bottom, clear) : clear

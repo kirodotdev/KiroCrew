@@ -7601,7 +7601,8 @@ until the document reloads.
 - One guide at a time: a page's guide hides while `GuideLayer` shows anything, while a
   modal dialog (an `aria-modal` or a Radix one) is open and while its page is hidden. A
   dialog that is not drawn, such as one in another app's page kept alive off screen, does
-  not count (`modalDialogInSight`; `GuideLayer` and `paneVisibility` do count it). It
+  not count (`modalDialogInSight`; `GuideLayer` and `paneVisibility` do count it). The
+  same test (`inSight`) picks what takes Escape first and what its card keeps clear of. It
   reads all three in the render itself, and the tracker asks again before each look at the
   page (`covered`), so it never scrolls to its control behind a dialog that was open first
   or that opens together with the step. It returns `false` from the tracker's `onMissing`,

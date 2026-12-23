@@ -33,15 +33,25 @@ function openRadixDialogs(root: Document): Element[] {
 }
 
 /**
- * `modalDialogOpen` for a guide on an app's page: only a dialog that is drawn
- * counts. An app kept alive off screen keeps its open dialog in the document,
- * under a `hidden` element, and a page may keep a closed one there undisplayed
- * or invisible. A dialog fading in, still at opacity 0, does count.
+ * Whether *el* is drawn: the one test a guide on an app's page puts to what it
+ * finds in the whole document. An app kept alive off screen keeps its page
+ * there, under a `hidden` element, and a closed layer may stay undisplayed or
+ * invisible. One fading in, still at opacity 0, does count as drawn.
  */
+export function inSight(el: Element): boolean {
+  return typeof el.checkVisibility === 'function' ? el.checkVisibility({ visibilityProperty: true }) : !el.closest('[hidden]')
+}
+
+/** `modalDialogOpen` for a guide on an app's page: only a dialog `inSight` counts. */
 export function modalDialogInSight(root: Document = document): boolean {
   const modal = Array.from(root.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'))
     .filter(el => !el.closest(GUIDE_LAYER_SELECTOR))
-  return [...modal, ...openRadixDialogs(root)].some(el => (
-    typeof el.checkVisibility === 'function' ? el.checkVisibility({ visibilityProperty: true }) : !el.closest('[hidden]')
-  ))
+  return [...modal, ...openRadixDialogs(root)].some(inSight)
+}
+
+/** `anotherEscapeOwnerIsOpen` for a guide on an app's page: only an owner
+ *  `inSight` counts, and never the guide's own card, whatever the app draws. */
+export function escapeOwnerInSight(root: Document = document): boolean {
+  return Array.from(root.querySelectorAll('[role="dialog"], [data-escape-owner]'))
+    .some(el => !el.closest(GUIDE_LAYER_SELECTOR) && inSight(el))
 }

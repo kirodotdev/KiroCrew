@@ -13,7 +13,8 @@ import AppGuideHost from './AppGuideHost'
 import { setGuideLayerBusy } from './appGuideStore'
 import { appTargetRef, guideAppRootProps } from './appTargets'
 import { GUIDE_TARGET_WAIT_MS } from './useGuideStepTracker'
-import { GuidePanel, pageChromeBoxes } from './GuideLayer'
+import { GuidePanel, nearbyControlBoxes, pageChromeBoxes } from './GuideLayer'
+import { inSight } from './openModalDialog'
 import { PAGE_AREA_LAYER_CLASS } from './pageAreaLayer'
 import { tickTracker } from '../test/GuideLayerTestUtils'
 import { mainStackingClass } from '../utils/terminalFullscreen'
@@ -282,6 +283,103 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
       await act(async () => { screen.getByText('A dialog').dispatchEvent(new Event('transitionend', { bubbles: true })) })
       await tickTracker(2)
       expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+    })
+  })
+
+  describe('Escape belongs to what can be seen', () => {
+    // The browser's own rule for the attribute, which happy-dom leaves out.
+    beforeEach(() => {
+      const css = document.createElement('style')
+      css.textContent = '[hidden] { display: none }'
+      document.head.appendChild(css)
+      return () => css.remove()
+    })
+
+    it.each([
+      ['a dialog', <div key="d" role="dialog">A dialog</div>],
+      ['a `[data-escape-owner]` surface', <div key="o" data-escape-owner="">A search</div>],
+    ])('%s: parked with another app it is skipped, in sight it goes first', async (_name, owner) => {
+      render(<><Host /><div data-testid="around" hidden>{owner}</div></>)
+      const around = screen.getByTestId('around')
+      await start()
+      around.hidden = false
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onStep).not.toHaveBeenCalled()
+      expect(card()).toBeTruthy()
+      around.hidden = true
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onStep).toHaveBeenLastCalledWith(null, false)
+      expect(card()).toBeNull()
+    })
+
+    it('the app\'s own card marked as a dialog does not keep Escape from the guide', async () => {
+      render(<Host ui={{ showStep: () => <div role="dialog">An app card</div> }} />)
+      await start()
+      expect(screen.getByText('An app card')).toBeTruthy()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onStep).toHaveBeenLastCalledWith(null, false)
+    })
+  })
+
+  describe('is placed by what can be seen', () => {
+    const boxed = (el: HTMLElement, top: number, left: number, width: number, height: number) => {
+      el.getBoundingClientRect = () => ({ top, left, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+      return el
+    }
+    const add = (to: HTMLElement, tag: string, attrs: Record<string, string>) => {
+      const el = document.createElement(tag)
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v)
+      to.appendChild(el)
+      return el
+    }
+
+    it('keeps clear of the page\'s header, not of a parked page\'s', async () => {
+      const main = mainContent({ top: 0, left: 0, width: 1024, height: 768 })
+      const el = document.getElementById('main-content')!
+      try {
+        boxed(add(el, 'header', {}), 128, 0, 1024, 80)
+        // Parked, as the browser measures it: no box.
+        boxed(add(el, 'div', { 'data-testid': 'page-header', style: 'display: none' }), 0, 0, 0, 0)
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(60)
+        render(<Host />)
+        await start()
+        const top = parseFloat(card()!.style.top)
+        expect(top + 60 <= 128 || top >= 208).toBe(true)
+        const header = { top: 128, left: 0, bottom: 208, right: 1024 }
+        expect(pageChromeBoxes({ width: 1024, height: 768 }, document, inSight)).toContainEqual(header)
+        // The dashboard's own guides measure as before.
+        expect(pageChromeBoxes({ width: 1024, height: 768 })).not.toContainEqual(header)
+      } finally {
+        main.remove()
+      }
+    })
+
+    it('leaves no room for a control or a composer made invisible', async () => {
+      const main = mainContent({ top: 0, left: 0, width: 1024, height: 768 })
+      const el = document.getElementById('main-content')!
+      try {
+        const button = boxed(add(el, 'button', { style: 'visibility: hidden' }), 40, 120, 60, 24)
+        const at = { top: 100, left: 120, width: 60, height: 24 }
+        const vp = { width: 1024, height: 768 }
+        expect(nearbyControlBoxes(at, document, Infinity, vp, inSight)).toEqual([])
+        button.style.visibility = ''
+        expect(nearbyControlBoxes(at, document, Infinity, vp, inSight)).toHaveLength(1)
+
+        // Waiting for its control, the card sits at the page's bottom.
+        const composer = boxed(add(el, 'div', { 'data-guide-keep-clear': '' }), 640, 0, 1024, 128)
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const view = render(<Host controls={[]} />)
+        await start()
+        await act(async () => { await vi.advanceTimersByTimeAsync(GUIDE_TARGET_WAIT_MS) })
+        const above = parseFloat(card()!.style.bottom)
+        expect(above).toBeGreaterThan(128)
+        composer.style.visibility = 'hidden'
+        view.rerender(<Host controls={[]} steps={[{ target: 'filter', text: 'Other words.' }]} />)
+        await tickTracker(2)
+        expect(card()!.style.bottom === '' || parseFloat(card()!.style.bottom) < 128).toBe(true)
+      } finally {
+        main.remove()
+      }
     })
   })
 

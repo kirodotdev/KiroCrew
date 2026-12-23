@@ -16,12 +16,11 @@ import { useReducedMotion } from 'framer-motion'
 import { Btn } from '../components/ui'
 import { OverlayPortal, useLocalCrewHidden } from '../components/overlayRoot'
 import { MORE_BELOW_MASK } from '../components/moreBelowMask'
-import { anotherEscapeOwnerIsOpen } from '../components/chat-input/escapeOwners'
 import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { AppHighlightLayer, AppStepCard, GuideCaution, GuideFromHead, useAppDrawing } from './appDrawing'
 import { useAppGuideHostValue, useGuideLayerBusy, type AppGuideHostStore } from './appGuideStore'
-import { modalDialogInSight } from './openModalDialog'
+import { escapeOwnerInSight, inSight, modalDialogInSight } from './openModalDialog'
 import type { GuideStepPlan } from './guideActions'
 import { GuideArrow, GuidePanel, clampToViewport, useGuideSurroundings } from './GuideLayer'
 import { PageAreaLayer } from './pageAreaLayer'
@@ -131,7 +130,7 @@ export default function PageGuide({ host, displayName, active, opener }: {
     },
   })
   const anchor = useMemo(() => (shown && rect ? clampToViewport(rect, { width: window.innerWidth, height: window.innerHeight }) : null), [shown, rect])
-  const { obstacles, reserved } = useGuideSurroundings(anchor)
+  const { obstacles, reserved } = useGuideSurroundings(anchor, inSight)
 
   const last = !!guide && index === guide.steps.length - 1
   const next = () => (last ? guide?.onStep(null, true) : guide?.onStep(index + 1, false))
@@ -151,7 +150,7 @@ export default function PageGuide({ host, displayName, active, opener }: {
   // The person pressed the page's button, so the keyboard goes to the card, and
   // back when it closes; never away from somewhere they have moved to since.
   const panelEl = useRef<HTMLElement | null>(null)
-  useEscapeLayerAfterHandlers(shown, () => (anotherEscapeOwnerIsOpen() || cardCovered(panelEl.current) ? 'pass' : 'act'), close)
+  useEscapeLayerAfterHandlers(shown, () => (escapeOwnerInSight() || cardCovered(panelEl.current) ? 'pass' : 'act'), close)
   // In a card cut short the step's text fades while more of it is below.
   const [attachBody, bodyEdges, , attachText] = useScrollEdgesY<HTMLDivElement>()
   const focused = useRef(false)
