@@ -1539,8 +1539,12 @@ def _teardown_after_delete(
             connect_mod.unregister_instance(instance_id)
         except Exception as e:  # never let local bookkeeping raise on a worker
             logger.warning("Could not unregister %s after destroy: %s", instance_id, e)
-    if not delete_source:
-        return
+    if delete_source:
+        _delete_uploaded_source(tag, profile, region)
+
+
+def _delete_uploaded_source(tag: str, profile: str, region: str) -> None:
+    """Remove the source archive kept under *tag*. Never raises."""
     try:
         source_mod.delete_source(tag, profile, region)
     except Exception as e:  # pragma: no cover - defensive, same as the CLI

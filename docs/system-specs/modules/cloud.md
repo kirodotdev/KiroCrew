@@ -1442,8 +1442,10 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   retry pass the id to `find_stack`, `delete-stack`, `describe` and the wait
   (`ec2.validate_stack_id` refuses an id of another stack or Region). A stack deleted
   outside Kiro Crew and rebuilt under the same name has a new id, so none of them
-  reaches it; the old id reads `DELETE_COMPLETE`, which is absent, and the source
-  archive under the tag is then kept, since it may be the new stack's. An id of another
+  reaches it; the old id reads `DELETE_COMPLETE`, which is absent. The source
+  archive's key is the tag, so a removal by id deletes it as soon as `delete-stack` is
+  accepted, while the host's own stack still holds the name, and never after the wait. A
+  stack already gone or already going keeps it, since it may be the new stack's. An id of another
   account (the profile now points elsewhere) is an AWS error, never absent, so that host
   stays live. An app's built-in host with no id is never deleted by itself
   (`LaunchJob.may_delete_unattended`, read by `hosts_sdk.deletes_by_id` and the

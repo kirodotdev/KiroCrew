@@ -165,6 +165,34 @@ def test_the_lifetime_removal_deletes_the_hosts_own_stack_by_its_id(
     assert _run(hosts.expire_hosts(state)) == [job.id]
 
 
+def test_a_crew_rebuilt_while_the_removal_waits_keeps_its_source(
+    granted, rows, limits, state, cloud, monkeypatch  # noqa: F811
+) -> None:
+    job = _host(state, cloud)
+    order: list[str] = []
+    monkeypatch.setattr(hc.source_mod, "delete_source", lambda *a: order.append("source"))
+
+    def rebuilt_before_the_wait_sees_it(*a: Any, **k: Any) -> bool:
+        order.append("gone")
+        cloud.add(job.tag, 2)
+        return True
+
+    monkeypatch.setattr(ec2, "wait_for_delete", rebuilt_before_the_wait_sees_it)
+    state.cloud_launch_sync = True
+    _expire(state, job)
+    # Once, while the host's own stack held the name; the new crew's archive stays.
+    assert cloud.deleted == [job.stack_id] and order == ["source", "gone"]
+
+
+def test_a_removal_asked_again_while_the_stack_is_going_leaves_the_source(
+    granted, rows, limits, state, cloud  # noqa: F811
+) -> None:
+    job = _host(state, cloud)
+    cloud.stacks[job.stack_id]["status"] = "DELETE_IN_PROGRESS"
+    _expire(state, job)
+    assert cloud.sources_deleted == []
+
+
 def test_the_lifetime_removal_leaves_a_stack_rebuilt_under_the_same_name(
     granted, rows, limits, state, cloud  # noqa: F811
 ) -> None:

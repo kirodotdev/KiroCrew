@@ -279,8 +279,10 @@ def destroy_crew(
     # The owner's own delete passes no id and calls these exactly as before.
     by_id = hc.ec2.by_id(stack_id)
     iid = ""
+    status = ""
     try:
-        iid = str(hc.ec2.describe(tag, profile, region, **by_id).get("instance_id") or "")
+        found = hc.ec2.describe(tag, profile, region, **by_id)
+        iid, status = str(found.get("instance_id") or ""), str(found.get("stack_status") or "")
     except Exception as e:  # noqa: BLE001 - describe shells out; any failure skips it
         # Deliberately NOT falling back to a caller-supplied id: an empty id skips the
         # unregister, leaving a stale registry row the user can see and remove.
@@ -302,10 +304,17 @@ def destroy_crew(
     out: dict = hc.ec2.destroy(tag, profile, region, wait=False, **by_id)
     # The registry entry and the uploaded source go only once the delete confirms: a
     # stack that later reaches DELETE_FAILED would leave a live crew whose registration
-    # and source archive were already thrown away. A stack named by id that was already
-    # gone was not deleted here, so the source under its tag may be another launch's: it
-    # stays.
-    keep: dict = {"delete_source": False} if stack_id and out.get("already_absent") else {}
+    # and source archive were already thrown away.
+    keep: dict = {}
+    if stack_id:
+        # The archive's key is the tag, and this delete names one stack. While that stack
+        # is there no other can carry the tag, so the archive is this host's: it goes now.
+        # After the wait it could be the one of a crew rebuilt under the tag. A stack that
+        # was gone or already going keeps it for the same reason. The host has read it: an
+        # app's host is torn down only once its launch ended.
+        keep = {"delete_source": False}
+        if status and not status.startswith("DELETE_") and not out.get("already_absent"):
+            hc._delete_uploaded_source(tag, profile, region)
     hc._start_teardown_watch(tag, profile, region, iid, sync=sync_teardown, **by_id, **keep)
     out["cleanup"] = "pending"
     return out
