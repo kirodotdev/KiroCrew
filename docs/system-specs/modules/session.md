@@ -8572,7 +8572,8 @@ only bounds how many background projections share the interpreter with it. While
 the gateway can open four more files before it reads anything for the turn
 (`dashboard/fd_room_fabric.py`), and waits at most a minute while it cannot. One shared
 engine that dies of a descriptor shortage sends all its chats back at once, and each of them
-failed on its first file with "send again" (7 to 20 turns a minute with 64 chats).
+could fail on its first file with "send again" (7 to 20 turns in a one-minute shortage with 64
+chats, 0 to 10 with the wait: a turn past the check can still meet it).
 
 **The start projection.** A KAS session start's projection lives in `acp/harness/kas_projection.project`, a function of a `ProjectionRequest` and the data home. `KasHarness.session_extras` runs it in a worker thread through the start lane (`cpu_lane.to_thread`, above), inside one `build_reuse.in_one_build`.
 Whose work it is travels in `cpu_lane.PRIORITY`, set by the turn from its

@@ -2,8 +2,8 @@
 
 A turn opens a dozen files before its prompt goes out (its session record, the config,
 the scratch owners). With no descriptor left the first of them failed, and the person was
-told to send again: 7 to 20 turns in a minute-long shortage with 64 chats, two on main,
-because one shared engine that dies of the shortage sends all its chats back at once. The
+told to send again: 7 to 20 turns in a minute-long shortage with 64 chats, 0 to 10 with the
+wait. One shared engine that dies of the shortage sends all its chats back at once. The
 shortage passes as other work closes its files, so the turn waits for it, a minute at most,
 and then goes on as it would have.
 
