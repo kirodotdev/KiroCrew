@@ -7558,7 +7558,7 @@ not disposal, is therefore what had to change.
 what keeps an ordinary Python process off a kill path: `argv[0]`'s basename is a CPython
 spelling, the launcher's interpreter flags occupy the next positions exactly and in order,
 that token's basename carries both the prefix and the suffix `sandbox_argv.py` generates its
-launcher tempfile with, its DIRECTORY is `sandbox.namespace_launcher_script_dir()`, and at
+launcher tempfile with (named in `sandbox_run_dir.py`), its DIRECTORY is `sandbox.namespace_launcher_script_dir()`, and at
 least one token follows. A plain `python foo.py kiro-cli` fails three of the five. The
 suffix is carried because the `.sb` seatbelt profile is written beside the launcher under
 the same prefix. The `<interpreter>` is `supervised_tree.running_interpreter_path()`: on
