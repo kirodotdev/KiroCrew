@@ -767,7 +767,9 @@ def _webhook_router() -> tuple[BindingRegistry, EventRouter]:
 def _route_refused(session_key: str, reason: str) -> web.Response:
     """The answer to a call the webhook router refused (mode ``on``), counted as
     ``unavailable``; the caller has released the claim and the permit."""
-    logger.warning("webhook router refused %s: %s", session_key, reason)
+    logger.warning(
+        "webhook router refused %s: %s", diagnostic_id(session_key), diagnostic_id(reason)
+    )
     webhooks.count_request(webhooks.METRIC_OUTCOME_UNAVAILABLE)
     return web.json_response(
         {"error": "no route for this hook call", "code": "route_refused"}, status=503
@@ -793,7 +795,11 @@ async def _dispatch_hook(router: EventRouter, evt: Event, session_key: str) -> t
     if not started:
         _hook_inflight_sessions.discard(session_key)
         _hook_semaphore.release()
-        logger.warning("webhook router did not run %s in its task: %s", session_key, outcome.reason)
+        logger.warning(
+            "webhook router did not run %s in its task: %s",
+            diagnostic_id(session_key),
+            diagnostic_id(outcome.reason),
+        )
         return webhooks.OUTCOME_ERROR, ""
     result: tuple[str, str] = outcome.unwrap()
     return result

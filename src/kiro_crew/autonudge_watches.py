@@ -106,16 +106,20 @@ def monitor_watch_id(kind: str, target: str) -> str:
 
 
 _PR_URL = re.compile(r"^pr:https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)/?$", re.IGNORECASE)
+_PR_SHORT = re.compile(r"^pr:([^/\s#]+)/([^/\s#]+)#(\d+)$")
 
 
 def canonical_watch_id(watch_id: str) -> str:
-    """*watch_id* with a GitHub PR URL written as ``pr:owner/repo#n``, the form the
-    tools advertise; any other id unchanged. Used only to compare ids."""
-    match = _PR_URL.fullmatch(str(watch_id or "").strip())
+    """*watch_id* in its comparison form: a GitHub PR, as a URL or ``pr:owner/repo#n``,
+    becomes ``pr:owner/repo#n`` with owner and repo case-folded (GitHub names are
+    case-insensitive); any other id unchanged. Used only to compare ids: a row keeps
+    and shows the target as it was given."""
+    text = str(watch_id or "").strip()
+    match = _PR_URL.fullmatch(text) or _PR_SHORT.fullmatch(text)
     if match is None:
-        return str(watch_id or "").strip()
+        return text
     owner, repo, number = match.groups()
-    return f"pr:{owner}/{repo}#{number}"
+    return f"pr:{owner.casefold()}/{repo.casefold()}#{number}"
 
 
 def same_watch(a: str, b: str) -> bool:
@@ -321,7 +325,7 @@ def current_row(svc: Any, binding: str, *, loop_id: str = "", watch: str = "") -
     rows = find_all(svc, binding)
 
     def of_watch(wid: str) -> Any:
-        return next((lp for lp in rows if watch_identity(lp) == wid), None)
+        return next((lp for lp in rows if same_watch(watch_identity(lp), wid)), None)
 
     if watch:
         return of_watch(watch)
@@ -396,7 +400,7 @@ def replace_target(rows: list[Any], watch_id: str) -> Any:
     the conductor patrol -- and never stacks beside it. The patrol is ended only by an
     arm of the patrol itself, so a replace leaves it running.
     """
-    own = next((lp for lp in rows if watch_identity(lp) == watch_id), None)
+    own = next((lp for lp in rows if same_watch(watch_identity(lp), watch_id)), None)
     if own is not None or watch_id == WORK_LEDGER_WATCH:
         return own
     return next((lp for lp in rows if watch_identity(lp) != WORK_LEDGER_WATCH), None)
@@ -424,7 +428,7 @@ def arm_existing(
     if replace_existing:
         existing = replace_target(rows, watch_id)
     else:
-        existing = next((lp for lp in rows if watch_identity(lp) == watch_id), None)
+        existing = next((lp for lp in rows if same_watch(watch_identity(lp), watch_id)), None)
     active_count = sum(bool(lp.active) for lp in rows)
     if not getattr(existing, "active", False) and active_count >= MAX_WATCHES_PER_SLOT:
         raise MonitorUpdateConflict(
@@ -529,7 +533,7 @@ def legacy_or_watch(
             target = (
                 replace_target(rows, watch_id)
                 if replace_existing
-                else next((lp for lp in rows if watch_identity(lp) == watch_id), None)
+                else next((lp for lp in rows if same_watch(watch_identity(lp), watch_id)), None)
             )
             would = (
                 "arm-beside"

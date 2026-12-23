@@ -47,7 +47,7 @@ def mcp_events_registry(*, wake: Run) -> BindingRegistry:
         Binding(
             BINDING_SESSION_WAKE,
             lambda _evt: True,
-            CallableHandler(BINDING_SESSION_WAKE, wake, arg=EVENT),
+            CallableHandler(BINDING_SESSION_WAKE, wake, arg=EVENT, false_refuses=True),
         )
     )
     return registry

@@ -60,13 +60,26 @@ NO_ROUTE = "no_route"
 DIAGNOSTIC_ID_MAX = 200
 
 
+def _escaped(value: str) -> str:
+    """*value* with every non-printable character (control characters, line and
+    paragraph separators, format characters) written as its ``\\x``/``\\u`` escape,
+    so a server-chosen id cannot start a new log line or hide text."""
+    if value.isprintable():
+        return value
+    return "".join(
+        ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii") for ch in value
+    )
+
+
 def diagnostic_id(value: str) -> str:
-    """*value* cut at :data:`DIAGNOSTIC_ID_MAX` characters for records and logs.
+    """*value* escaped (:func:`_escaped`) and cut at :data:`DIAGNOSTIC_ID_MAX`
+    characters for records and logs.
 
     A longer id keeps its first :data:`DIAGNOSTIC_ID_MAX` characters followed by
     ``...(+N)``, N the characters cut.
-    Only the diagnostic copy is cut; the event keeps its id for delivery and dedup.
+    Only the diagnostic copy is changed; the event keeps its id for delivery and dedup.
     """
+    value = _escaped(str(value))
     if len(value) <= DIAGNOSTIC_ID_MAX:
         return value
     return f"{value[:DIAGNOSTIC_ID_MAX]}...(+{len(value) - DIAGNOSTIC_ID_MAX})"
@@ -255,6 +268,8 @@ class EventRouter:
     def _end(self, attempt: Attempt, outcome: str, result: Outcome | None) -> Outcome:
         attempt.outcome = outcome
         if result is not None and result.reason:
-            attempt.detail = result.reason
+            # A reason can quote a server's text (an exception's message): the
+            # record keeps the same escaped, bounded copy as the ids.
+            attempt.detail = diagnostic_id(result.reason)
         self._recorder.record(attempt)
         return result  # type: ignore[return-value]

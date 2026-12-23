@@ -359,7 +359,9 @@ class AutoEvents:
                 router.shadow_settle(router.shadow_resolve(evt), chosen.name if chosen else "")
             if chosen is None:  # one catch-all binding; never reached
                 return False
-            return (await chosen.handler.handle(evt, runtime)).unwrap()
+            taken = await chosen.handler.handle(evt, runtime)
+            # A held event (the handler's False) stays False, as before the core.
+            return False if taken.is_refused else taken.unwrap()
 
         async def wake(event: dict[str, Any]) -> bool:
             # The session and binding the ceiling judged are the ones the turn starts

@@ -366,3 +366,65 @@ def test_skip_moves_to_the_next_occurrence_and_defer_keeps_the_deadline() -> Non
     assert skip == 10 * 3600  # the Heartbeat comes back at 10:00
     assert defer == nine_thirty_five + 10  # the nudge retries around 9:35:10
     assert SkipWhenBusy().next_due(100.0, 100.0, 10) == 110.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "hostile", ["a\nINFO forged line", "a\r\nb", "a\u2028b", "a\u2029b", "a\x1b[31mb", "a\u202eb"]
+)
+async def test_a_server_event_id_cannot_add_or_hide_log_text(hostile, caplog) -> None:
+    import logging
+
+    seen: list[str] = []
+
+    class _Seen:
+        name = "seen"
+
+        async def handle(self, evt, runtime):
+            seen.append(evt.id)
+            return Outcome.failed(RuntimeError(f"bad {hostile}"))
+
+    router = _router(Binding("seen", _yes, _Seen()))
+    with caplog.at_level(logging.INFO, logger="kiro_crew.event_core.recorder"):
+        await router.dispatch(event("test", "thing", hostile, {}, resource_id=hostile))
+    assert seen == [hostile]  # the handler keeps the id for delivery and dedup
+    (attempt,) = router.attempts()
+    for text in (attempt.event_id, attempt.resource_id, attempt.detail):
+        assert text.isprintable(), text
+    (line,) = [r.getMessage() for r in caplog.records if "router:" in r.getMessage()]
+    assert line.isprintable() and "\n" not in line and "\r" not in line
+
+
+@pytest.mark.asyncio
+async def test_an_inbound_handler_that_holds_its_event_is_refused_not_completed() -> None:
+    from kiro_crew.event_core import OUTCOME_REFUSED
+    from kiro_crew.event_core.adapters import HELD, CallableHandler
+
+    async def hold(_payload):
+        return False
+
+    held = CallableHandler("wake", hold, arg="event", false_refuses=True)
+    plain = CallableHandler("cron", hold, arg="event")
+    router = _router(Binding("wake", _yes, held))
+    outcome = await router.dispatch(_evt(event={}))
+    assert (outcome.is_refused, outcome.reason) == (True, HELD)
+    assert router.attempts()[0].outcome == OUTCOME_REFUSED
+    assert (await plain.handle(_evt(event={}), None)).is_accepted
+
+
+def test_the_inbound_sources_refuse_a_held_event():
+    from kiro_crew.event_handlers import channel_host as channel_handlers
+    from kiro_crew.event_handlers import mcp_events
+
+    def no(_record):
+        return False
+
+    registries = [
+        mcp_events.mcp_events_registry(wake=None),
+        channel_handlers.channel_host_registry(
+            is_stop=no, is_member=no, is_routed=no, stop=None, member=None, routed=None, direct=None
+        ),
+    ]
+    for registry in registries:
+        for binding in registry:
+            assert binding.handler._false_refuses is True, binding.name

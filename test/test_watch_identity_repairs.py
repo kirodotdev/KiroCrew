@@ -659,3 +659,28 @@ async def test_a_sibling_re_pointed_at_the_ledger_answers_to_its_new_name(svc, m
     moved = svc.get_by_id(prompt.id)
     assert watches.watch_identity(moved) == watches.WORK_LEDGER_WATCH
     assert watches.resolve_target(svc, SLOT, "work-ledger") == (moved, "")
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("pr:https://github.com/Acme/Widgets/pull/1", "pr:acme/widgets#1"),
+        ("pr:Acme/Widgets#1", "pr:https://github.com/acme/WIDGETS/pull/1/"),
+    ],
+)
+def test_a_pr_watch_id_ignores_owner_and_repo_case(a, b):
+    assert watches.same_watch(a, b)
+    assert not watches.same_watch(a, "pr:acme/widgets#2")
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_pr_watch_is_met_again_under_another_capitalization(svc, monkeypatch):
+    _mode(monkeypatch, "on")
+    await svc.start()
+    await _arm(svc, "https://github.com/acme/widgets/pull/9")
+    mixed = await _arm(svc, "https://github.com/Acme/Widgets/pull/1")
+    existing, _placement = watches.arm_existing(
+        svc, SLOT, watches.monitor_watch_id("github_pull_request", PR_A)
+    )
+    assert existing is mixed
+    assert mixed.monitor.target == "https://github.com/Acme/Widgets/pull/1"

@@ -1409,7 +1409,9 @@ async def authorize_and_add_nudge(
             existing = (
                 watches.replace_target(rows, wid)
                 if replace_existing
-                else next((lp for lp in rows if watches.watch_identity(lp) == wid), None)
+                else next(
+                    (lp for lp in rows if watches.same_watch(watches.watch_identity(lp), wid)), None
+                )
             )
         else:
             existing = get_by_slot(slot_key) if callable(get_by_slot) else None

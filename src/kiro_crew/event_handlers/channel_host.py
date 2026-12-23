@@ -81,11 +81,17 @@ def channel_host_registry(
         (BINDING_ROUTED, is_routed, routed),
     ):
         registry.register(
-            Binding(name, on_record(predicate), CallableHandler(name, run, arg=EVENT))
+            Binding(
+                name,
+                on_record(predicate),
+                CallableHandler(name, run, arg=EVENT, false_refuses=True),
+            )
         )
     registry.register(
         Binding(
-            BINDING_DIRECT, lambda _evt: True, CallableHandler(BINDING_DIRECT, direct, arg=EVENT)
+            BINDING_DIRECT,
+            lambda _evt: True,
+            CallableHandler(BINDING_DIRECT, direct, arg=EVENT, false_refuses=True),
         )
     )
     return registry
