@@ -798,7 +798,7 @@ describe('OnboardingFlow — end of the tour', () => {
   // capped and scrolls, and its scrollbar hides at rest. A fade at the bottom
   // edge is the only sign more text is below. happy-dom does no layout, so the
   // text box's heights are stubbed: 300px of text in a 120px box, or text that
-  // fits. A box under about three lines (48px) gets no fade.
+  // fits.
   const stubPopTextHeights = (scroll: number, client: number) => {
     const isPopText = (el: HTMLElement) => el.dataset.testid === 'onboarding-pop-text'
     const real = (name: 'scrollHeight' | 'clientHeight') =>
@@ -829,16 +829,17 @@ describe('OnboardingFlow — end of the tour', () => {
     await waitFor(() => expect(screen.getByTestId('onboarding-pop-text').className).toContain('mask-image'))
   })
 
-  it('a text box under three lines tall scrolls with no fade', async () => {
+  it('a short text box still shows that it scrolls: its fade stays, held to 40% of the box', async () => {
     stubPopTextHeights(300, 48)
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     advanceToStep2()
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
 
-    // Still a scrollable Tab stop, but two 32px fades would leave one word readable.
     await waitFor(() => expect(screen.getByRole('region', { name: 'Work that runs on time' })).toHaveAttribute('tabindex', '0'))
-    expect(screen.getByTestId('onboarding-pop-text').className).not.toContain('mask-image')
+    const cls = screen.getByTestId('onboarding-pop-text').className
+    expect(cls).toContain('mask-image')
+    expect(cls).toContain('min(32px,40%)')
   })
 
   it('sizes the text box from the card, not a flat allowance', async () => {

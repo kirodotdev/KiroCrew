@@ -65,19 +65,17 @@ interface PopStep {
 // on <NavItem> in shell/nav/navRow.tsx). The client's Sessions surface is the Chat rail
 // item (navId 'chat').
 /** The edge fades on the step 3-5 text box: MORE_BELOW_MASK's shape (0.35
- *  floor) with a 32px ramp instead of 20px. On a short screen the box is ~50px
- *  tall, where a 20px ramp dims only half a line and reads as no cue at all;
- *  32px dims the whole line at the cut. The top fade shows once the reader has
- *  scrolled, so a cut first line does not read as the start of the text. */
+ *  floor) with a 32px ramp instead of 20px, so the whole line at the cut dims.
+ *  Every ramp is held to 40% of the box: a short box (Zoom Level 200% on a
+ *  small phone) keeps its fade, the only sign that the text scrolls, and still
+ *  shows clear text above it. The top fade shows once the reader has scrolled,
+ *  so a cut first line does not read as the start of the text. */
 const POP_TEXT_MASK_BELOW =
-  '[mask-image:linear-gradient(to_bottom,black_calc(100%-32px),color-mix(in_srgb,black_35%,transparent))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-32px),color-mix(in_srgb,black_35%,transparent))]'
+  '[mask-image:linear-gradient(to_bottom,black_calc(100%-min(32px,40%)),color-mix(in_srgb,black_35%,transparent))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-min(32px,40%)),color-mix(in_srgb,black_35%,transparent))]'
 const POP_TEXT_MASK_ABOVE =
-  '[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_32px)] [-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_32px)]'
-// Both edges at once: each ramp is held to 40% of the box, so a box just over
-// three lines keeps a band of full-opacity text between the two fades.
-/** Below about three lines (13px text, relaxed leading) the box gets no fade: two
- *  32px ramps would leave one readable word between them. */
-const POP_TEXT_MIN_FADE_PX = 64
+  '[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_min(32px,40%))] [-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_min(32px,40%))]'
+// Both edges at once: each ramp is held to 40% of the box, so a short box keeps
+// a band of full-opacity text between the two fades.
 /** The card's height outside its text box (padding, border, action row) before
  *  the first measure. */
 const POP_CHROME_FALLBACK_PX = 150
@@ -295,15 +293,12 @@ export default function OnboardingFlow({
   // render; it does not depend on the cap, so setting it cannot loop.
   const popCardRef = useRef<HTMLDivElement>(null)
   const [popChrome, setPopChrome] = useState<number | null>(null)
-  const [popTextShort, setPopTextShort] = useState(false)
   const measurePopCard = useCallback(() => {
     const card = popCardRef.current
     const text = card?.querySelector<HTMLElement>('[data-testid="onboarding-pop-text"]')
     if (!card || !text) return
     const chrome = Math.ceil(card.offsetHeight - text.offsetHeight)
     if (chrome > 0) setPopChrome(prev => (prev === chrome ? prev : chrome))
-    const short = text.clientHeight > 0 && text.clientHeight < POP_TEXT_MIN_FADE_PX
-    setPopTextShort(prev => (prev === short ? prev : short))
   }, [])
   useLayoutEffect(measurePopCard)
   // The focus trap queries the dialog element. Inside a persistent shell host
@@ -928,7 +923,7 @@ export default function OnboardingFlow({
     <div className="@container fixed z-[120] w-[min(288px,calc(100vw-24px))] animate-rise" style={{ left: coords.left, top: coords.top }}>
       <div
         ref={popCardRef}
-        className="relative bg-card border border-accent p-5 @max-[200px]:p-4"
+        className="relative bg-card border border-accent p-5 @max-[200px]:p-3"
         style={{ boxShadow: RING_SHADOW, borderRadius: '0px 24px 24px 24px' }}
       >
         <div className="absolute" style={{ bottom: 'calc(100% + 6px)', left: -4 }}>
@@ -955,11 +950,13 @@ export default function OnboardingFlow({
           // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop IS the fix: an overflowing scroller with nothing focusable inside is unreachable by keyboard in Safari.
           tabIndex={popTextOverflows ? 0 : -1}
           {...(popTextOverflows ? { role: 'region', 'aria-labelledby': 'onboarding-pop-title' } : {})}
-          className={`overflow-y-auto focus-visible:outline-none ${popTextShort ? '' : popTextEdges.top && popTextEdges.bottom ? POP_TEXT_MASK_BOTH : popTextEdges.top ? POP_TEXT_MASK_ABOVE : popTextEdges.bottom ? POP_TEXT_MASK_BELOW : ''}`}
+          className={`overflow-y-auto focus-visible:outline-none ${popTextEdges.top && popTextEdges.bottom ? POP_TEXT_MASK_BOTH : popTextEdges.top ? POP_TEXT_MASK_ABOVE : popTextEdges.bottom ? POP_TEXT_MASK_BELOW : ''}`}
           style={{ maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - (popChrome ?? POP_CHROME_FALLBACK_PX)) }}
         >
-        <h3 id="onboarding-pop-title" className="text-[18px] font-semibold text-text-strong leading-tight">{i18nT(POP_TITLE_KEY[pop.navId])}</h3>
-        <p className="text-[13px] text-muted mt-2.5 leading-relaxed">
+        {/* On a narrow card a smaller heading, padding and action row leave the body
+            room; a long translation can still need the scroll, and the fade shows it. */}
+        <h3 id="onboarding-pop-title" className="text-[18px] @max-[200px]:text-[14px] font-semibold text-text-strong leading-tight">{i18nT(POP_TITLE_KEY[pop.navId])}</h3>
+        <p className="text-[13px] text-muted mt-2.5 @max-[200px]:mt-1.5 leading-relaxed">
           {/* A policy that denies every harness: no chat can start, so the card
               says why instead of "your agent is ready". */}
           {pop.navId === 'chat' && kasBundle.data?.policy_denies_every_harness === true
@@ -979,7 +976,7 @@ export default function OnboardingFlow({
             so in English the row stays one line and the text keeps room. A
             longer translation (de "Überspringen") still wraps Skip above Next
             rather than running past the card. */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mt-[18px] @max-[200px]:mt-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mt-[18px] @max-[200px]:mt-2.5 @max-[200px]:gap-y-1.5">
           <div className="flex items-center gap-1.5">
             {[0, 1, 2].map(i => (
               <span
@@ -989,7 +986,7 @@ export default function OnboardingFlow({
               />
             ))}
           </div>
-          <div className="ml-auto flex flex-wrap justify-end items-center gap-x-4 gap-y-2 @max-[200px]:gap-x-3 whitespace-nowrap">
+          <div className="ml-auto flex flex-wrap justify-end items-center gap-x-4 gap-y-2 @max-[200px]:gap-x-2 @max-[200px]:gap-y-1.5 whitespace-nowrap">
             {/* Skip is hidden on the last popover: it finishes the flow itself,
                 so a "Skip" beside "Done" would be a second way to do what the
                 primary already does. Escape is not wired for the popovers (they
@@ -997,7 +994,7 @@ export default function OnboardingFlow({
             {!isLastPop && (
               <button
                 onClick={skipAll}
-                className="text-[13px] text-muted hover:text-text-strong cursor-pointer bg-transparent border-none"
+                className="text-[13px] @max-[200px]:text-[12px] text-muted hover:text-text-strong cursor-pointer bg-transparent border-none"
               >
                 {i18nT('components.onboardingFlow.skip')}
               </button>
@@ -1007,7 +1004,7 @@ export default function OnboardingFlow({
               aria-label={isLastPop
                 ? i18nT('components.onboardingFlow.done')
                 : i18nT('components.onboardingFlow.next')}
-              className="flex items-center gap-1.5 rounded-[10px] bg-accent text-accent-fg text-[13px] font-semibold px-3 py-2 cursor-pointer border-none hover:opacity-90 transition-opacity"
+              className="flex items-center gap-1.5 rounded-[10px] bg-accent text-accent-fg text-[13px] @max-[200px]:text-[12px] font-semibold px-3 py-2 @max-[200px]:px-2.5 @max-[200px]:py-1.5 cursor-pointer border-none hover:opacity-90 transition-opacity"
             >
               {isLastPop
                 ? i18nT('components.onboardingFlow.done')
