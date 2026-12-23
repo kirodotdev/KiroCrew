@@ -60,9 +60,7 @@ class TrialDue(Exception):
         self.stub_args, self.argv, self.env = args, argv, env
 
 
-async def serve(
-    amain: Callable[[], Awaitable[int]], fallback_exec: Callable[[argparse.Namespace], None]
-) -> int:
+async def serve(amain: Callable[[], Awaitable[int]]) -> int:
     """Run the stub (*amain*); a fallback whose launch needs a trial is tried here, on the
     running loop, and then started, unless the stub was told to stop meanwhile."""
     try:
@@ -73,7 +71,9 @@ async def serve(
     due.stub_args.trial_status = await _trial_status(due.argv, due.env, stop_event)
     if stop_event.is_set():
         return 0
-    fallback_exec(due.stub_args)
+    from kiro_crew.mcp_gateway import stub_fallback
+
+    stub_fallback.fallback_exec(due.stub_args)
     return 1  # unreachable
 
 

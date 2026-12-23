@@ -1160,7 +1160,7 @@ def main() -> None:
         if runtime_fabric_on():
             from kiro_crew.mcp_gateway import stub_fallback_fabric
 
-            rc = asyncio.run(stub_fallback_fabric.serve(_amain, fallback_exec))
+            rc = asyncio.run(stub_fallback_fabric.serve(_amain))
         else:
             rc = asyncio.run(_amain())
     except KeyboardInterrupt:

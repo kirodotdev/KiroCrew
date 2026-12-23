@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import platform_compat
-from kiro_crew.mcp_gateway import gatewayd, stub, stub_fallback_fabric
+from kiro_crew.mcp_gateway import gatewayd, stub, stub_fallback, stub_fallback_fabric
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.testing import wait
 
@@ -94,7 +94,7 @@ class _Launch:
             return 1
 
         with pytest.raises(SystemExit):
-            asyncio.run(stub_fallback_fabric.serve(_amain, stub.fallback_exec))
+            asyncio.run(stub_fallback_fabric.serve(_amain))
         [env] = started
         return env
 
@@ -210,7 +210,7 @@ async def test_a_trial_that_cannot_start_or_is_slow_has_no_status(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_a_stop_during_the_trial_starts_no_server() -> None:
+async def test_a_stop_during_the_trial_starts_no_server(monkeypatch) -> None:
     """The trial runs with the loop free: the stop is served, the trial ended and reaped."""
     stop = asyncio.Event()
     args = argparse.Namespace(stop_event=stop)
@@ -221,7 +221,8 @@ async def test_a_stop_during_the_trial_starts_no_server() -> None:
         asyncio.get_running_loop().call_soon(stop.set)
         raise stub_fallback_fabric.TrialDue(args, stays, dict(os.environ))
 
-    served = stub_fallback_fabric.serve(amain, started.append)
+    monkeypatch.setattr(stub_fallback, "fallback_exec", started.append)
+    served = stub_fallback_fabric.serve(amain)
     assert await asyncio.wait_for(served, wait.default_timeout()) == 0
     assert started == []
 
