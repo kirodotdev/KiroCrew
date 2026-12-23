@@ -192,6 +192,65 @@ def test_a_server_that_cannot_be_resumed_is_ended_and_gives_back_its_turn(
         os.fstat(turn)
 
 
+# -- the signatures the real calls go through ----------------------------------
+class _ForeignCall:
+    """One DLL export, converting as ctypes does: an undeclared type is a C ``int``."""
+
+    argtypes: list[Any] | None = None
+    restype: Any = ctypes.c_int
+
+    def __init__(self, name: str, answer: int, calls: list[Any]) -> None:
+        self.name, self.answer, self.calls = name, answer, calls
+
+    def __call__(self, *args: Any) -> int:
+        kinds = self.argtypes or [ctypes.c_int] * len(args)
+        assert len(kinds) == len(args), self.name
+        plain = [k(a).value for k, a in zip(kinds, args) if isinstance(a, int)]
+        self.calls.append((self.name, *plain))
+        return self.restype(self.answer).value
+
+
+def _foreign_dlls(monkeypatch: pytest.MonkeyPatch, **answers: int) -> list[Any]:
+    calls: list[Any] = []
+
+    class _Dll:
+        def __init__(self, library: str, **_kwargs: Any) -> None:
+            self.library = library
+
+        def __getattr__(self, name: str) -> Any:
+            found = _ForeignCall(f"{self.library}.{name}", answers.get(name, 1), calls)
+            setattr(self, name, found)
+            return found
+
+    monkeypatch.setattr(ctypes, "WinDLL", _Dll, raising=False)
+    return calls
+
+
+def test_a_handle_wider_than_an_int_reaches_every_call_whole(monkeypatch) -> None:
+    job_handle, process = (1 << 40) + 8, (1 << 41) + 4
+    calls = _foreign_dlls(monkeypatch, CreateJobObjectW=job_handle, NtResumeProcess=0)
+    job = kas_mcp_lazy_windows_job._WindowsJob.make()
+    assert job is not None and job.hold(process)
+    job.end()
+    size = ctypes.sizeof(kas_mcp_lazy_windows_job._job_limits())
+    assert calls == [
+        ("kernel32.CreateJobObjectW",),
+        ("kernel32.SetInformationJobObject", job_handle, 9, size),
+        ("kernel32.AssignProcessToJobObject", job_handle, process),
+        ("ntdll.NtResumeProcess", process),
+        ("kernel32.TerminateJobObject", job_handle, 1),
+        ("kernel32.CloseHandle", job_handle),
+    ]
+
+
+def test_a_host_whose_libraries_do_not_load_makes_no_job(monkeypatch) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("not found")
+
+    monkeypatch.setattr(ctypes, "WinDLL", refuse, raising=False)
+    assert kas_mcp_lazy_windows_job._WindowsJob.make() is None
+
+
 # -- start turns without fcntl -------------------------------------------------
 class _Msvcrt:
     """``msvcrt.locking`` over a table: one holder per file, as Windows keeps it."""
