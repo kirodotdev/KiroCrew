@@ -90,8 +90,9 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
         # Config failure must not erase the managed-service grace that protects
         # the process while its config filesystem is itself under pressure.
         _exit_after = float(resolve_loop_stall_exit_after(environ=_launch_environment))
-    # The desktop app's own liveness probe ends a silent gateway about a minute in, so
-    # a gateway it hosts keeps the exact alarm through a host memory stall too.
+    # The desktop app's own liveness probe waits for about five minutes at most, and for
+    # about one where it cannot read the stall deadline, so a gateway it hosts keeps
+    # the exact alarm through a host memory stall too.
     desktop_hosted = hosted_by_desktop()
     from kiro_crew.edition_locks import runtime_fabric_on
 

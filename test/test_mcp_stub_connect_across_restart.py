@@ -17,18 +17,22 @@ from typing import Any, Awaitable, Callable
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import test_mcp_gateway_daemon_composition_contract as contract
 from test_mcp_gateway_backend_coverage import _make_backend
+from test_mcp_gateway_daemon_composition_contract import peer_ok, sel  # noqa: F401 -- fixtures
 
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import (
     gatewayd_fabric,
     http_front,
+    http_rule,
     stub,
     stub_connect_fabric,
     stub_link,
     transport,
 )
 from kiro_crew.mcp_gateway.admission import SpawnGateClosed
+from kiro_crew.mcp_gateway.backend import BackendGone
 from kiro_crew.mcp_gateway.daemon import admission_protocol
 from kiro_crew.testing.wait import finished
 
@@ -69,8 +73,7 @@ class _Conn:
 
 
 async def _serve_all(conn: _Conn) -> None:
-    """The next gatewayd: admits the stub and answers whatever it is asked."""
-    await conn.register()
+    """The next gatewayd, once the stub registered: admits it and answers what it is asked."""
     await conn.send({"type": "ready"})
     while msg := await conn.read():
         if "id" in msg:
@@ -83,7 +86,8 @@ class _Engine:
 
     def __init__(self, sock: Path, tmp_path: Path, first: Callable[[_Conn], Awaitable[None]]):
         self.sock, self.tmp_path, self.first = sock, tmp_path, first
-        self.restarted = asyncio.Event()
+        #: The stub registered with the next gatewayd.
+        self.registered_again = asyncio.Event()
         self.registers = 0
         self.tasks: list[asyncio.Task[None]] = []
         self.proc: Any = None
@@ -91,14 +95,16 @@ class _Engine:
 
     async def _on_connect(self, reader: Any, writer: Any) -> None:
         self.registers += 1
+        conn = _Conn(reader, writer)
         try:
             if self.registers == 1:
-                await self.first(_Conn(reader, writer))
+                await self.first(conn)
             else:
-                await _serve_all(_Conn(reader, writer))
+                await conn.register()
+                self.registered_again.set()
+                await _serve_all(conn)
         finally:
             writer.close()
-            self.restarted.set()
 
     async def __aenter__(self) -> "_Engine":
         def accept(reader: Any, writer: Any) -> None:
@@ -173,12 +179,14 @@ async def test_a_stop_before_the_verdict_holds_the_connect(runtime_fabric_on, en
 async def test_a_stop_before_initialize_was_read_holds_the_connect(
     runtime_fabric_on, engine
 ) -> None:
+    """Sent only once the stub registered again: nothing but the hold brings it that far."""
+
     async def first(conn: _Conn) -> None:
         await conn.register()
         await conn.send({"type": "ready"})
 
     async with engine(first) as e:
-        await finished(e.restarted.wait(), "the first gatewayd's end")
+        await finished(e.registered_again.wait(), "the stub registering with the next gatewayd")
         await e.send("initialize", 1)
         assert await e.answer() == {"jsonrpc": "2.0", "id": 1, "result": _INIT_RESULT}
         await e.send("tools/list", 2)
@@ -281,6 +289,50 @@ async def test_a_stopping_gatewayd_gives_a_waiting_stub_no_verdict(
 async def test_off_a_waiting_stub_is_refused_for_capacity_as_on_main(fabric_off, stopping) -> None:
     frame = json.loads((await _refuse()).write.call_args.args[0])
     assert (frame["type"], frame["class"]) == ("rejected", "capacity")
+
+
+@pytest.mark.usefixtures("peer_ok", "sel", "runtime_fabric_on", "stopping")
+@pytest.mark.parametrize("method", ["initialize", "tools/list", "tools/call"])
+@pytest.mark.asyncio
+async def test_a_request_that_meets_a_dead_server_in_the_stop(monkeypatch, method: str) -> None:
+    """No server can replace it: a connect's request is left unanswered, a call is failed.
+
+    Either way the handler returns with the next frame unread, which closes the connection.
+    """
+    backend = contract._backend()
+    backend.forward_from_stub = AsyncMock(side_effect=BackendGone("exit rc=1"))
+    respawn = AsyncMock(return_value=None)
+    monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(backend, True)))
+    monkeypatch.setattr(gw, "_respawn_backend_for_stub", respawn)
+    request = {"jsonrpc": "2.0", "id": 7, "method": method}
+    unread = {"jsonrpc": "2.0", "id": 8, "method": "tools/list"}
+    reader = contract._Reader(contract._register(), {"type": "ensure_backend"}, request, unread)
+    writer = contract._Writer()
+    await contract._handle(reader, writer, contract._pool())
+    assert (respawn.await_count, reader.remaining) == (1, 1)
+    frames = [json.loads(line) for line in writer.writes]
+    assert [f["type"] for f in frames[:2]] == ["registered", "ready"]
+    failed = [(f["id"], f["error"]["message"]) for f in frames[2:]]
+    assert failed == ([(7, "backend gone: exit rc=1")] if method == "tools/call" else [])
+
+
+@pytest.mark.parametrize("stops", [True, False], ids=["stopping", "serving"])
+@pytest.mark.asyncio
+async def test_a_stopping_front_opens_no_shared_session(monkeypatch, stops: bool) -> None:
+    """A session opened ahead and cut by the stop is the next daemon's to open."""
+    asked: list[str] = []
+
+    async def serve(_reader: Any, writer: Any, _identity: Any) -> None:
+        asked.append("opened")
+        writer.close()  # no server here
+
+    monkeypatch.setitem(http_front._STATE, "stopping", stops)
+    monkeypatch.setitem(http_front._STATE, "serve", serve)
+    registers = {"fake": {"type": "register", "server_name": "fake"}}
+    grant = http_front._Grant(MagicMock(), os.getpid(), None, "stub-token", registers)
+    grant.rule = http_rule.NOT_IN_FORCE
+    assert await finished(http_front._open_virtual(grant, "fake"), "the open") is None
+    assert asked == ([] if stops else ["opened"])
 
 
 async def _answers_when_the_server_dies(app_fetch: bool = False) -> list[int | str]:
