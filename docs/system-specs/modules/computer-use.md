@@ -6805,7 +6805,10 @@ uses is Pillow, for the JPEG).
   stays Shift and the `i` key.
 - **Capture** (`x11_capture`, route `x` alone). In order: a hidden or unmapped window is
   `minimized`, a window any other toplevel overlaps is `obscured` (GetImage would
-  return that window's pixels). That includes the app's own dialogs and menus: a
+  return that window's pixels). So is a window that another one stacked above it
+  inside its own child of the root overlaps, which is where a window manager with
+  a virtual root keeps every app; an X error on that walk counts as overlapped
+  (`x11_windows.is_obscured`). That includes the app's own dialogs and menus: a
   dialog can show what the main window must not, so the screenshot waits until
   it closes. A window holding a viewable window another client embedded in it
   is `obscured` too, because GetImage returns that client's pixels; the walk
