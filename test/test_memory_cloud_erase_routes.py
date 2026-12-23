@@ -349,5 +349,6 @@ def test_the_browsers_proxy_to_a_crew_does_not_reach_its_erase() -> None:
     """Only this gateway's own route asks a Crew to erase; the chat proxy never does."""
     from kiro_crew.dashboard import handlers_instances
 
-    path, reason = handlers_instances._proxy_canonical_path(CREW_PATH.lstrip("/"))
-    assert path == "" and reason
+    for method in ("POST", "GET"):
+        path, reason = handlers_instances._proxy_canonical_path(CREW_PATH.lstrip("/"), method)
+        assert path == "" and reason, method
