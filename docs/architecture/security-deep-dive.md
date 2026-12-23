@@ -720,21 +720,18 @@ kept across an exit the user did not choose"). There are deliberately no per-sur
 different lifetime depending on which surface enabled it is unpredictable for the
 operator without buying any security.
 
-The duration is the one limit on a live grant's reach. On an owner-sent dashboard
-turn, YOLO and an owner-set "Trust all tools" answer confirm-only MCP asks with
-no card and no count limit, and a mode above a deny rule's scope stop answers its
-override card the same way; a rule turned on with no stop stops at Trust, so by
-default only a live YOLO answers it
-([2026-12-15](../decisions/2026-12-15-each-deny-rule-has-a-scope-stop-and-trust-shows-its-card-by-default.md)).
-A live YOLO also answers the override card for the chat's sub-agents and its
-background turns, while Trust leaves those cards to a person
-([2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md));
-a new limit beyond what the decisions name (a held rule id, held under Trust
-only, in a category they already hold, or a scope check that closes a leak to a
-caller they do not name, is within them) needs a decision entry that supersedes
-[2026-12-08](../decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)
-([security](../system-specs/modules/security.md), "What YOLO and Trust may not
-gain"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
+The duration is the one limit on a live grant's reach. In every kind of session (the
+owner's chat, a conductor, a worker, a Bot, a job's wake, a loop, a sub-agent, a
+workflow's step, a cron run) neither YOLO nor Trust shows a card for an ordinary tool, a browser operation or
+the AWS access tool. Trust shows one card a session for a dangerous cloud command (per
+CLI and service), a kind of denied command and a held Bot limit; YOLO shows none for
+these. A deny rule held for a person (a disk or home wipe, a refused protected-branch
+push, a reverse shell) shows its card on every call under both; a new limit beyond that
+(a held rule id in a category already held, or a scope check that closes a leak to a
+caller the decision does not name, is within it) needs a decision entry that supersedes
+[2026-12-21](../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)
+([security](../system-specs/modules/security.md), "What Trust and YOLO ask, in every
+kind of session"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
 
 The duration is resolved from live config at activation time, so a value saved in
 Settings applies to the next activation without a restart. A 5-minute grace

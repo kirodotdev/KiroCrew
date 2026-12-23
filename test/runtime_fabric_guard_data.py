@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "46308db5ff2a"
+MAIN_BASE = "86eebc7062b5"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -66,6 +66,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.mcp_gateway.http_front_budget": "L5a",
     "kiro_crew.mcp_gateway.http_front_carry": "L5a",
     "kiro_crew.mcp_gateway.http_front_events": "L5a",
+    "kiro_crew.mcp_gateway.http_front_handshakes": "L5a",
     "kiro_crew.mcp_gateway.http_front_probes": "L5a",
     "kiro_crew.mcp_gateway.http_front_stop": "L5a",
     "kiro_crew.mcp_gateway.http_front_stream": "L5a",
@@ -190,8 +191,7 @@ OFF_LOAD_ALLOWED: frozenset[str] = frozenset(
 )
 
 #: Guard 1, the seam table: (module, function) pairs that may read the switch.
-#: ``function`` is the dotted qualified name (``Class.method``, ``outer.inner``).
-#: Lanes add their seams from their hand-over notes (seam pattern h).
+#: ``function`` is the dotted qualified name (``Class.method``); lanes add theirs (pattern h).
 #: Guard 1: switch proxies, module-level functions whose answer is the switch read
 #: (``return runtime_fabric_on()``), by name -> home module. A call to one counts as a
 #: switch read at its caller, which must then be on ``SWITCH_SEAMS``.
@@ -1456,6 +1456,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/mcp_gateway/http_front_budget.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_carry.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_events.py": "L5a",
+    "src/kiro_crew/mcp_gateway/http_front_handshakes.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_probes.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_stop.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_stream.py": "L5a",

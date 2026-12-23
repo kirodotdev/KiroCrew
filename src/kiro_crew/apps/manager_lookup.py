@@ -758,6 +758,27 @@ def _absence_is_genuine(meta_path: Path) -> bool:
     return True
 
 
+def _record_absent(meta_path: Path) -> bool:
+    """Whether nothing is at *meta_path* and nothing else stands where it would be.
+
+    For a fresh registration, which clears what an earlier install left before it
+    writes: only a missing-file answer from a no-follow ``lstat`` counts, with an
+    unobstructed parent chain (:func:`_absence_is_genuine`). A link, a dangling junction,
+    a permission or I/O error, or anything else there is not absence.
+    """
+    import os
+
+    if is_link_or_junction(meta_path):
+        return False
+    try:
+        os.lstat(meta_path)
+    except FileNotFoundError:
+        return _absence_is_genuine(meta_path)
+    except OSError:
+        return False
+    return False
+
+
 def app_enabled_state(name: str) -> bool | None:
     """Tri-state enablement: True, False, or None when the metadata cannot be READ.
 

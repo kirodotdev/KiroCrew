@@ -3385,6 +3385,11 @@ components:
             soft_confirm_why:
               type: string
               description: That row's reason.
+            session_allow:
+              type: string
+              description: Set when an allow covers this kind of call for the rest of the chat's session. Names each
+                scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when
+                none is a cloud service.
             deny_override_rule:
               type: string
               description: Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
@@ -3400,6 +3405,16 @@ components:
             deny_override_command:
               type: string
               description: The refused command, redacted.
+            deny_override_irreversible:
+              type: string
+              description: Set when the refused command cannot be undone. The high-risk row's reason.
+            deny_override_session_only:
+              type: string
+              description: Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the
+                rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
+            deny_override_once_only:
+              type: string
+              description: Set when an allow covers this one call only.
             run_task_id:
               type: string
               description: The task run a task gate belongs to.
