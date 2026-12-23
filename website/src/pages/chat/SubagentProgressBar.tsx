@@ -364,7 +364,8 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot, embedded =
             the tree glyphs, the elapsed/tool counter and the tool command. */}
         {/* On a narrow screen (a phone, a folding phone's outer screen) the
             row wraps: the counts keep at least 10rem and the buttons drop to
-            their own line, instead of the counts being squeezed under them. */}
+            their own line (and wrap one under the other when a long translation
+            needs it), instead of the counts being squeezed under them. */}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-[13px]">
           <button
             type="button"
@@ -391,10 +392,10 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot, embedded =
             {counts.stalled > 0 && <span className="inline-flex items-center gap-1 text-warn" data-testid="subagent-stalled-count" title={i18nT('pages.chat.subagentProgressBar.no_activity_possibly_stalled')}><AlertTriangle size={12} /> <HistogramCount n={counts.stalled} label={i18nT('pages.chat.subagentProgressBar.chip_stalled', { count: counts.stalled })} /></span>}
             {counts.orphaned > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-parent-stopped-count" title={i18nT('pages.chat.subagentProgressBar.parent_turn_stopped')}><CircleSlash size={12} /> <HistogramCount n={counts.orphaned} label={i18nT('pages.chat.subagentProgressBar.chip_parent_stopped', { count: counts.orphaned })} /></span>}
             {replayCut?.atLeast
-              ? <span className="text-muted font-normal min-w-0 truncate" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.some_finished_runs_not_shown')}</span>
-              : replayCut && replayCut.n > 0 && <span className="text-muted font-normal min-w-0 truncate" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.older_runs_not_shown', { count: replayCut.n })}</span>}
+              ? <span className="text-muted font-normal" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.some_finished_runs_not_shown')}</span>
+              : replayCut && replayCut.n > 0 && <span className="text-muted font-normal" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.older_runs_not_shown', { count: replayCut.n })}</span>}
           </span>
-          <span className="ml-auto shrink-0 flex items-center gap-1.5">
+          <span className="ml-auto min-w-0 flex flex-wrap justify-end items-center gap-1.5">
             {failedIds.length > 0 && (
               <button
                 className="shrink-0 flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded border border-accent/40 text-accent/80 hover:bg-accent/10 hover:text-accent cursor-pointer transition-all bg-transparent disabled:opacity-50"
