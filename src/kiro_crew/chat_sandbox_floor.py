@@ -223,9 +223,20 @@ def bind_slot(state: Any, slot: Any) -> None:
     note_floor(_slot_keys(slot)[1], slot_floor(slot))
 
 
+def case_aliases(session_key: str) -> set[str]:
+    """Other known floored keys equal to this one up to letter case.
+
+    On a case-insensitive volume (the macOS and Windows defaults) they name one
+    transcript; compared on every volume, as ``live_case_alias_reason`` does.
+    """
+    key = _key(session_key)
+    folded = key.casefold()
+    return {known for known in tuple(_FLOORS) if known.casefold() == folded} - {key}
+
+
 def _sources(session_key: str) -> set[str]:
     key = _key(session_key)
-    sources = {key}
+    sources = {key, *case_aliases(key)}
     for state in list(_STATES.values()):
         for slot in tuple(state._slots.values()):
             keys = _slot_keys(slot)
@@ -347,10 +358,16 @@ def discard_open_floor(session_key: str, created: str) -> None:
 async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
     """Retire unowned records off-loop; fence each key until its unlink finishes."""
     from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
+    from kiro_crew.history_files import transcript_lock_stems
 
     log = state.conversation_log
     if log is None:
         return
+
+    def unlink(key: str) -> None:
+        # A Slack thread can have a second transcript under its older bare name.
+        if not any(log.has_log(stem) for stem in transcript_lock_stems(key)):
+            _unlink_floor(key)
 
     async def retire() -> None:
         for key in {_key(k) for k in session_keys if k}:
@@ -359,7 +376,7 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
                 for slot in tuple(state._slots.values()):
                     live.update(_slot_keys(slot))
                 if key not in live and not _OPENING[key]:
-                    await asyncio.to_thread(_unlink_floor, key)
+                    await asyncio.to_thread(unlink, key)
 
     await run_to_completion(retire())
 

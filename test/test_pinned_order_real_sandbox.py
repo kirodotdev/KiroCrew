@@ -74,9 +74,10 @@ report = {
     "listing": attempt(lambda: sorted(os.listdir(os.path.dirname(fence_file)))),
     "read": attempt(lambda: read(fence_file)),
     "write": attempt(lambda: write(fence_file)),
-    "remove": attempt(lambda: os.unlink(fence_file)),
     "control": attempt(lambda: write(control_file)),
 }
+if sys.argv[4:]:
+    report["remove"] = attempt(lambda: os.unlink(fence_file))
 print("REPORT " + json.dumps(report), flush=True)
 """
 
@@ -98,8 +99,11 @@ def _run_agent(
     home: Path, tier: str, control: Path, forged: str, *, store: Path | None = None
 ) -> dict:
     """Run the agent's side under the real *tier* sandbox; return what it saw."""
+    # Only a record that exists before the run is also removed: the first-write test
+    # reads what a landed write left behind.
+    remove = ["remove"] if store else []
     store = store or pso.store_path(home)
-    argv = [sys.executable, "-c", _CHILD, str(store), str(control), forged]
+    argv = [sys.executable, "-c", _CHILD, str(store), str(control), forged, *remove]
     env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
     proc = subprocess.run(
         sandbox.namespace_argv(argv, tier),

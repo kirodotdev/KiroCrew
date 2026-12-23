@@ -13,6 +13,7 @@ from sandbox_floor_helpers import delete_chat, session_manager, share_store, sta
 from kiro_crew import chat_sandbox_floor
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
+from kiro_crew.history_files import transcript_stem
 from kiro_crew.testing.wait import await_until
 
 
@@ -219,6 +220,25 @@ async def test_a_closed_channel_delete_removes_the_canonical_record(tmp_path, mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["1700000000.000100", "slack:1700000000.000100"])
+async def test_deleting_one_of_two_slack_transcripts_keeps_their_floor(
+    tmp_path, monkeypatch, first
+):
+    bare, canonical = "1700000000.000100", "slack:1700000000.000100"
+    state = _make_state(tmp_path)
+    share_store(monkeypatch, state)
+    for key in (bare, canonical):
+        path = state.conversation_log._dir / f"{transcript_stem(key)}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"_type":"metadata"}\n')
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, canonical, "strict")
+    assert await delete_chat(state, first)
+    assert chat_sandbox_floor.read_floor(canonical) == "strict"
+    assert await delete_chat(state, canonical if first == bare else bare)
+    assert chat_sandbox_floor.read_floor(canonical) == ""
+
+
+@pytest.mark.asyncio
 async def test_a_linked_chat_delete_retires_both_keys(tmp_path, monkeypatch):
     state = _make_state(tmp_path)
     state.sessions.session_keys.return_value = set()
@@ -293,6 +313,7 @@ async def test_a_companion_process_starts_at_its_parent_chats_floor(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("close_subagent_managers")
 async def test_a_sub_agent_of_a_closed_chat_inherits_its_saved_floor(tmp_path, monkeypatch):
     from kiro_crew.subagent import SubagentInfo
 
@@ -374,6 +395,7 @@ async def _run_child(manager, info, *, during=None, shared=None):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("close_subagent_managers")
 async def test_a_finished_sub_agent_leaves_no_floor_and_a_continuation_inherits_again(monkeypatch):
     from kiro_crew.subagent import SubagentInfo
 
@@ -397,6 +419,7 @@ async def test_a_finished_sub_agent_leaves_no_floor_and_a_continuation_inherits_
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("close_subagent_managers")
 @pytest.mark.parametrize("arm", ["inherited-key", "companion"])
 async def test_a_nested_run_of_a_finished_sub_agent_leaves_no_floor_behind(
     tmp_path, monkeypatch, arm
@@ -448,6 +471,7 @@ async def test_a_nested_run_of_a_finished_sub_agent_leaves_no_floor_behind(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("close_subagent_managers")
 @pytest.mark.parametrize("holder", ["continuation", "runtime"])
 async def test_a_teardown_keeps_the_floor_of_a_conversation_still_in_use(monkeypatch, holder):
     from kiro_crew.subagent import SubagentInfo
@@ -526,9 +550,10 @@ async def test_a_linked_floor_never_reads_as_none_while_it_is_saved(tmp_path, mo
     seen = []
     write = atomic_write.atomic_write
 
-    def observed(*args, **kwargs):
-        seen.append(chat_sandbox_floor.session_tier("auto", target))
-        return write(*args, **kwargs)
+    def observed(path, *args, **kwargs):
+        if path == chat_sandbox_floor.floor_path(target):
+            seen.append(chat_sandbox_floor.session_tier("auto", target))
+        return write(path, *args, **kwargs)
 
     monkeypatch.setattr(atomic_write, "atomic_write", observed)
     await chat_sandbox_floor.restore_saved_floor(target)

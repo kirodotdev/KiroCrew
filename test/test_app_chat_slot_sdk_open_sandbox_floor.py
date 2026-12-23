@@ -381,7 +381,11 @@ async def test_failed_write_publishes_nothing(tmp_path, monkeypatch):
     state = _state(tmp_path, monkeypatch)
     sdk = ChatSlotSDK(APP)
 
-    def fail(*args, **kwargs):
+    write = atomic_write.atomic_write
+
+    def fail(path, *args, **kwargs):
+        if path != _path():
+            return write(path, *args, **kwargs)
         raise OSError("floor write failed")
 
     monkeypatch.setattr(atomic_write, "atomic_write", fail)
@@ -422,11 +426,13 @@ async def test_concurrent_raises_are_serialized_off_loop(tmp_path, monkeypatch):
     entered, release = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
 
-    def checked(*args, **kwargs):
+    def checked(path, *args, **kwargs):
+        if path != _path():
+            return write(path, *args, **kwargs)
         threads.append(threading.current_thread() is threading.main_thread())
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(30), "creating write never released"
-        return write(*args, **kwargs)
+        return write(path, *args, **kwargs)
 
     monkeypatch.setattr(atomic_write, "atomic_write", checked)
     first = asyncio.create_task(sdk.open(state, KEY, sandbox="cc"))
@@ -607,11 +613,16 @@ async def test_unchanged_write_refreshes_cache_without_fs_work(tmp_path, monkeyp
     await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, "strict")
     monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
 
-    def forbidden(*args, **kwargs):
-        raise AssertionError("an unchanged floor must not write or chmod")
+    def forbidden(real):
+        def call(path, *args, **kwargs):
+            if path in (_path(), _path().parent):
+                raise AssertionError("an unchanged floor must not write or chmod")
+            return real(path, *args, **kwargs)
 
-    monkeypatch.setattr(atomic_write, "atomic_write", forbidden)
-    monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", forbidden)
+        return call
+
+    for owner, name in ((atomic_write, "atomic_write"), (platform_compat, "restrict_dir_to_owner")):
+        monkeypatch.setattr(owner, name, forbidden(getattr(owner, name)))
     assert await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, "standard") == "strict"
     assert chat_sandbox_floor.floor_for(SESSION) == "strict"
 
@@ -1134,3 +1145,29 @@ async def test_existing_chat_only_accepts_a_request_covered_by_its_fixed_floor(
         assert dict(state._slots) == slots
         assert chat_sandbox_floor._FLOORS == cache
     assert (_path().read_bytes() if _path().exists() else None) == before
+
+
+@pytest.mark.asyncio
+async def test_a_key_in_another_letter_case_cannot_shed_the_floor(tmp_path, monkeypatch):
+    from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
+
+    state = _state(tmp_path, monkeypatch)
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, f"dashboard:{APP}-Job-1", "strict")
+    monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
+    await asyncio.to_thread(chat_sandbox_floor.warm_saved_floors)
+    for requested in (None, "strict"):
+        with pytest.raises(ChatSlotRefused, match="up to letter case"):
+            await ChatSlotSDK(APP).open(state, KEY, sandbox=requested)
+    assert state.get_slot(KEY) is None and not _path().exists()
+    assert await started_tier(SESSION) == "strict"
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_off_on_a_live_slot_still_reads_the_record(tmp_path, monkeypatch):
+    state = _state(tmp_path, monkeypatch)
+    sdk = ChatSlotSDK(APP)
+    slot, _ = await sdk.open(state, KEY, sandbox="strict")
+    assert await sdk.open(state, KEY, sandbox="off") == (slot, False)
+    _path().write_text("{not json")
+    with pytest.raises(OSError, match="sandbox floor"):
+        await sdk.open(state, KEY, sandbox="off")

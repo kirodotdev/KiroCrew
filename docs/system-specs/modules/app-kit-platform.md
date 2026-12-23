@@ -15299,7 +15299,9 @@ A live slot, saved app metadata **even without messages**, or a saved floor make
 this an existing chat. Its saved floor must already cover the request; otherwise
 `SandboxFloorRefused(code="sandbox_floor_fixed")` changes no record, cache or slot.
 No record means no floor. Legacy keys never create records. No HTTP route takes a
-floor, and the SDK cannot change an established floor.
+floor, and the SDK cannot change an established floor. A key that equals a floored
+chat's key up to letter case is refused by `open` and starts at that floor
+(`case_aliases`), because on macOS and Windows both name one transcript.
 
 Records live in `vouched-executions/<sha256>.floor.json`, separate from execution
 vouches; the digest and payload name the canonical session-key stem. This existing
@@ -15355,7 +15357,8 @@ the start refusal they already show as worded and never charge to the session.
 History-route deletion retires unowned floors off-loop, holding every alias's
 delete window through unlink and cancellation cleanup. Live slots, processes and
 pending births retain their floors; unlink failure is logged and leaves the
-record. Closing and archiving retain floors. A new unfloored birth clears an
+record, and so does a second transcript of the same Slack thread. Closing and
+archiving retain floors. A new unfloored birth clears an
 absent record's stale cache before mint. Other delete paths can retain a stricter
 record. Peer chats, cron jobs, tasks and workflows do not inherit this floor.
 

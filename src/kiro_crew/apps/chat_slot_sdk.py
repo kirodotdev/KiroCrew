@@ -505,6 +505,7 @@ class ChatSlotSDK:
         request, otherwise ``SandboxFloorRefused(code="sandbox_floor_fixed")``
         leaves the record, cache and slot unchanged. No record means no floor.
         An omitted floor changes nothing. Legacy keys never create a record.
+        A key equal to a floored chat's up to letter case is refused.
         Every start restores the fixed floor; a process below it is refused with
         an instruction to open a new chat, never restarted. Where the operator
         allows an unwrapped spawn, :meth:`status` reports its unmeasured tier as
@@ -531,7 +532,7 @@ class ChatSlotSDK:
         existing = state.get_slot(key)
         if existing is not None:
             self._require_own(existing)
-            if not requested:
+            if not sandbox:
                 await _load_window(existing)
                 return existing, False
         log = state.conversation_log
@@ -573,6 +574,10 @@ class ChatSlotSDK:
             nonlocal created_floor
             with floors._WRITE_LOCK:
                 saved = floors.read_floor(own_key)
+                if not saved and floors.case_aliases(own_key):
+                    raise ChatSlotRefused(
+                        f"a chat with a sandbox floor has the key {key!r} up to letter case"
+                    )
                 saved_meta = self._saved_meta(state, key) if existing is None else meta
                 if saved_meta and str(saved_meta.get("app") or "") != self._app:
                     raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
