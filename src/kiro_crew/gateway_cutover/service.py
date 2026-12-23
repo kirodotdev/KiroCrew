@@ -651,9 +651,8 @@ _SD_NEEDS_QUOTE_RE = re.compile(r"""[\s"'\\$;`]""")
 def _sd_value(raw: str) -> str:
     """Serialise *raw* for a systemd unit directive value.
 
-    All three directives make-live emits — ``WorkingDirectory``, ``ExecStart``
-    and ``Environment`` — undergo specifier expansion, so a literal ``%`` is
-    doubled to ``%%``. Control characters are rejected outright
+    ``ExecStart`` and ``Environment`` undergo specifier expansion, so a literal
+    ``%`` is doubled to ``%%``. Control characters are rejected outright
     (``_UnsafeUnitValue`` → ``unsafe_path``). Only when *raw* contains
     whitespace or a systemd metacharacter is it wrapped in double quotes (with
     ``\\`` and ``"`` backslash-escaped, per systemd's command-line C-style
@@ -679,13 +678,21 @@ def _dropin_content(worktree: Path, kcbin: Path) -> str:
     comes from ``backends.cutover_path``, so the unit's own entries stay
     on it.
 
-    Every interpolated value passes through ``_sd_value`` so a worktree path
-    with spaces, ``%`` specifiers, or quotes is escaped (and a control-char
-    path rejected) rather than silently splitting/expanding the directive."""
+    ``ExecStart`` and ``Environment`` pass through ``_sd_value`` so a worktree
+    path with spaces, ``%`` specifiers, or quotes is escaped (and a control-char
+    path rejected) rather than silently splitting/expanding the directive.
+    ``WorkingDirectory`` is never unquoted by systemd, which takes the rest of
+    the line as the path, so it is written bare, as ``service install`` writes
+    it, with only ``%`` doubled; a path that cannot be read back bare (a
+    control character, a leading or trailing space, a trailing backslash that
+    would join the next line) is refused with ``_UnsafeUnitValue``."""
+    workdir = str(worktree)
+    if _SD_CTRL_RE.search(workdir) or workdir != workdir.strip(" ") or workdir.endswith("\\"):
+        raise _UnsafeUnitValue(repr(workdir))
     path_env = ":".join(backends.cutover_path(worktree / ".venv" / "bin"))
     return (
         "[Service]\n"
-        f"WorkingDirectory={_sd_value(str(worktree))}\n"
+        f"WorkingDirectory={workdir.replace('%', '%%')}\n"
         "ExecStart=\n"
         f"ExecStart={_sd_value(str(kcbin))} gateway --no-open\n"
         f"Environment={_sd_value('PATH=' + path_env)}\n"

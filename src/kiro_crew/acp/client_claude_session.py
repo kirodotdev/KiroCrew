@@ -19,13 +19,14 @@ Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``,
 ``_claude_sent_settings_fit_argv``, ``_claude_sent_settings_over_stdin``,
 ``_claude_side_read_denies``, ``_claude_start_response``,
-``_claude_tools_withheld_reason``, ``_claude_worker_builtin_tools``,
-``_harness_native_documents``, ``claude_mode_pinned_notice``.
+``_claude_tools_withheld_reason``, ``_claude_user_memory_loaded``,
+``_claude_user_memory_on_disk``, ``_claude_worker_builtin_tools``, ``_harness_native_documents``,
+``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``,
-``_claude_keeps_commands_in_own_sandbox``, ``_claude_project_settings_hold``,
-``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
+``_claude_keeps_commands_in_own_sandbox``, ``_claude_process_loads_user_memory``,
+``_claude_project_settings_hold``, ``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
 ``_claude_whole_settings_in_flag``, ``_claude_write_asks``, ``_governance_app``,
 ``_include_memory``, ``_model``,
 ``_permission_mode``, ``_session_agent_spec``, ``_session_key``, ``_session_mcp_cache``,
@@ -58,6 +59,7 @@ from kiro_crew.acp.claude_spec_prompt import (
     native_prompt_key,
     system_prompt_meta,
 )
+from kiro_crew.acp.claude_start_memory import user_memory_at_start
 from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surface)
     _GITIGNORE_PATTERN_CHARS,
     _carry_own_file_asks,
@@ -1125,11 +1127,13 @@ async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
     ``mate_held_rules.claude_ask_rules`` reads the migration ledger and the
     session's execution record from disk. Any session attributed to a Bot with
     held limits gets them, its worker's and a helper it spawned alike; empty on
-    every other session.
+    every other session. The user's own memory files are read here too
+    (:func:`user_memory_at_start`).
     """
     from kiro_crew import mate_held_rules
     from kiro_crew.agent_sdk.project_mcp_holds import project_hold
 
+    self._claude_user_memory_on_disk = await user_memory_at_start(self._work_dir)
     await _prepare_claude_project_settings_hold(self)
     hold = await asyncio.to_thread(project_hold, self.backend, self._agent, self._work_dir)
     self._claude_held_project_servers = tuple(sorted({s.name for s in hold.pending}))
@@ -1323,10 +1327,13 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
 
     Whether the envelope carries ``settingSources`` is recorded as it is built
     (``_claude_project_memory_loaded``, read through ``loads_project_memory``): with
-    none, Claude Code loads the project's memory files itself.
+    none, Claude Code loads the project's memory files itself. The user memory files
+    it loads with the ``user`` source are recorded beside that
+    (``_claude_user_memory_loaded``, read through ``user_memory_loaded``).
     """
     # Cleared first: an envelope that raises below is never sent.
     self._claude_project_memory_loaded = False
+    self._claude_user_memory_loaded = frozenset()
     self._claude_own_asks_past_budget = False
     self._claude_local_memory_held = None
     options: dict[str, Any] = {}
@@ -1594,6 +1601,12 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     self._claude_shipped_hold = shipped_hold
     # The SDK loads the project's CLAUDE.md files only with the ``project`` source.
     self._claude_project_memory_loaded = "project" in options.get("settingSources", ("project",))
+    # And the user's own rules only with the ``user`` source, in a process
+    # whose environment does not turn them off.
+    if "user" in options.get("settingSources", ("user",)) and getattr(
+        self, "_claude_process_loads_user_memory", False
+    ):
+        self._claude_user_memory_loaded = getattr(self, "_claude_user_memory_on_disk", frozenset())
     # From this session's own hold (a later Turn on does not reach it); by-hold: always out.
     self._claude_local_memory_held = (
         shipped_hold is not None or "local" in _claude_held_setting_tiers(self)
