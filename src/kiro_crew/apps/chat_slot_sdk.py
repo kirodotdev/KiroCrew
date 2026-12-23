@@ -580,6 +580,10 @@ class ChatSlotSDK:
 
         def prepare() -> str:
             nonlocal created_floor
+            # Read before the lock: every chat's start waits for that one.
+            taken = bool(
+                requested and existing is None and log is not None
+            ) and floors.saved_in_another_case(log, own_key)
             with floors._WRITE_LOCK:
                 saved = floors.read_floor(own_key)
                 if floors.other_spelling(own_key):
@@ -603,7 +607,7 @@ class ChatSlotSDK:
                         sandbox, _host("kiro_crew.sandbox", "configured_sandbox_mode")()
                     )
                 )
-                if floor and log is not None and floors.saved_in_another_case(log, own_key):
+                if floor and taken:
                     raise ChatSlotRefused(f"a saved chat has the key {key!r} up to letter case")
                 if floor:
                     # Cache publication waits for the winning slot's mint on the loop.

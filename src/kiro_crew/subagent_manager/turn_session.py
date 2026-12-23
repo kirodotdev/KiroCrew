@@ -825,7 +825,8 @@ async def _start_session(
         await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
     if use_session_sharing:
         try:
-            refuse_below_floor(getattr(client, "_runtime", None), info.parent_session_key)
+            for floored in (session_key, info.parent_session_key):
+                refuse_below_floor(getattr(client, "_runtime", None), floored)
         except ChatBelowSandboxFloor:
             await client.shutdown()
             raise

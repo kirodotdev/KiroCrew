@@ -548,7 +548,14 @@ async def test_a_closed_links_floor_leaves_the_session_it_was_on(tmp_path, monke
     slot.linked_session_key = target
     bind_transcript(state, slot)
     assert await started_tier(target) == "strict"
-    state._slots.clear()
+    # The slot leaves while the start reads the records.
+    read = chat_sandbox_floor.read_floor
+
+    def leaves(key):
+        state._slots.clear()
+        return read(key)
+
+    monkeypatch.setattr(chat_sandbox_floor, "read_floor", leaves)
     assert chat_sandbox_floor.tier_name(await started_tier(target)) == "standard"
     assert chat_sandbox_floor.read_floor(target) == "standard"
 

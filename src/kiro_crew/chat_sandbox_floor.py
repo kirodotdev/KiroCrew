@@ -291,34 +291,31 @@ async def restore_saved_floor(session_key: str) -> None:
     if not session_key or session_key.startswith("subagent:"):
         return
 
-    sources = _sources(session_key)
-
-    def restore() -> str:
+    def read(sources: set[str]) -> dict[str, str]:
         with _WRITE_LOCK:
             saved = {key: read_floor(key) for key in sources}
             for key, floor in saved.items():
                 _cache_floor(key, floor)
-            inherited = strictest(*saved.values())
-            if not saved[_key(session_key)] and inherited:
-                save_floor(session_key, inherited)
-            note_floor(session_key, inherited)
-            return inherited
+            return saved
 
-    while True:
-        try:
-            inherited = await asyncio.to_thread(restore)
-        except OSError as exc:
-            raise UnknownMemoryStore(f"{exc}; the session was not started") from exc
-        current = _sources(session_key)
-        if current.issubset(sources):
-            # Every link is read now, so a slot that left the session no longer counts.
-            with _CACHE_LOCK:
-                if inherited:
-                    _FLOORS[_key(session_key)] = inherited
-                else:
-                    _FLOORS.pop(_key(session_key), None)
-            return
-        sources.update(current)
+    key = _key(session_key)
+    try:
+        while True:
+            sources = _sources(session_key)
+            saved = await asyncio.to_thread(read, sources)
+            if _sources(session_key) == sources:
+                break
+        # Only the links that exist now count, not those of a slot that left the session.
+        inherited = strictest(*saved.values())
+        with _CACHE_LOCK:
+            if inherited:
+                _FLOORS[key] = inherited
+            else:
+                _FLOORS.pop(key, None)
+        if inherited and not saved[key]:
+            await asyncio.to_thread(save_floor, session_key, "", sources)
+    except OSError as exc:
+        raise UnknownMemoryStore(f"{exc}; the session was not started") from exc
 
 
 def inherit_floor(child_key: str, parent_key: str | None) -> None:
@@ -405,12 +402,13 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
         # A Slack thread can have a second transcript under its older bare name.
         if any(log.has_log(name) for name in transcript_lock_stems(stem)):
             return
-        try:
-            if other_spelling(stem):
-                return
-        except OSError:
-            pass  # a damaged record goes with its chat
-        _unlink_floor(_key(stem))
+        with _WRITE_LOCK:
+            try:
+                if other_spelling(stem):
+                    return
+            except OSError:
+                pass  # a damaged record goes with its chat
+            _unlink_floor(_key(stem))
 
     async def retire() -> None:
         for stem in {_stem(k) for k in session_keys if k}:
