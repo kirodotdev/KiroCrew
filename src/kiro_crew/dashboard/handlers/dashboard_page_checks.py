@@ -162,6 +162,15 @@ FOLD_SHADOW_WARNING: Final[str] = (
     '{{"fold": "{fold}", "path": "{path}"}} instead: that field updates by itself.'
 )
 
+#: The same when no path of that fold has the field's declared type: the fold is named,
+#: and the path is left to ``dashboard_types`` rather than guessed.
+FOLD_SHADOW_NO_PATH_WARNING: Final[str] = (
+    "{field} is written with dashboard_write, so it changes only when you take a turn "
+    "and goes stale between turns. If it shows {what}, the {fold} fold records them: "
+    "bind a path of it whose type matches this field (dashboard_types lists them) "
+    "instead, and the field updates by itself."
+)
+
 #: The same for a hand-written field whose name says it holds outside data.
 OUTSIDE_DATA_WARNING: Final[str] = (
     "{field} is written with dashboard_write, so it changes only when you take a turn. "
@@ -169,25 +178,28 @@ OUTSIDE_DATA_WARNING: Final[str] = (
     "custom.latest.<type>: the script keeps it current with no turn."
 )
 
-#: A word in a field name -> (what it likely shows, fold, path) a fold already records.
+#: A word in a field name -> (what it likely shows, fold, the fold's paths for it) a fold
+#: already records. The path suggested is the first whose type, read from the fold's own
+#: shape (``dashboard_types``), is the field's declared type: a list for an array field,
+#: a count for a number field.
 #: shortcut: a name heuristic; it can miss a field or name one that is a real
 #: verdict, which is why it only warns. Upgrade to a source hint in the model if a
 #: page needs to silence it.
-_FOLD_WORDS: Final[dict[str, tuple[str, str, str]]] = {
-    "worker": ("worker sessions", "workers", "items"),
-    "workers": ("worker sessions", "workers", "items"),
-    "work": ("work items", "work", "items"),
-    "items": ("work items", "work", "items"),
-    "tasks": ("work items", "work", "items"),
-    "pr": ("work items and their pull requests", "work", "items"),
-    "prs": ("work items and their pull requests", "work", "items"),
-    "reports": ("work items and their reports", "work", "items"),
-    "workstreams": ("workstreams", "workstreams", "items"),
-    "goals": ("goals", "goal", "goals"),
-    "milestones": ("milestones", "goal", "milestones"),
-    "krs": ("key results", "goal", "milestones"),
-    "waiting": ("things waiting on the person", "waiting", "items"),
-    "approvals": ("approvals waiting", "approvals", "pending_requests"),
+_FOLD_WORDS: Final[dict[str, tuple[str, str, tuple[str, ...]]]] = {
+    "worker": ("worker sessions", "workers", ("items", "total")),
+    "workers": ("worker sessions", "workers", ("items", "total")),
+    "work": ("work items", "work", ("items",)),
+    "items": ("work items", "work", ("items",)),
+    "tasks": ("work items", "work", ("items",)),
+    "pr": ("work items and their pull requests", "work", ("items",)),
+    "prs": ("work items and their pull requests", "work", ("items",)),
+    "reports": ("work items and their reports", "work", ("items",)),
+    "workstreams": ("workstreams", "workstreams", ("items",)),
+    "goals": ("goals", "goal", ("goals", "goals_total")),
+    "milestones": ("milestones", "goal", ("milestones", "milestones_total")),
+    "krs": ("key results", "goal", ("milestones", "milestones_total")),
+    "waiting": ("things waiting on the person", "waiting", ("items", "count")),
+    "approvals": ("approvals waiting", "approvals", ("pending_requests", "pending")),
 }
 
 #: A word in a field name -> the outside data it likely shows, which no fold records.
@@ -211,11 +223,22 @@ _OUTSIDE_WORDS: Final[dict[str, str]] = {
 _FIELD_NAME_WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 
 
+def _fold_path_type(fold: str, path: str) -> str | None:
+    """The type ``dashboard_types`` gives ``<fold>.<path>``, or ``None`` when it has none."""
+    from kiro_crew import dashboard_types
+
+    node: Any = next((t.shape for t in dashboard_types.catalog() if t.name == fold), None)
+    for part in path.split("."):
+        node = ((node or {}).get("properties") or {}).get(part)
+    return node.get("type") if isinstance(node, Mapping) else None
+
+
 def stale_prone_fields(package: Mapping[str, Any]) -> list[dict[str, str]]:
     """Each hand-written field whose name says a fold or a refresh script should feed it.
 
     One row per field, sorted by name: ``{"field", "what", "fix"}`` with ``fix`` either
-    ``"fold"`` (plus ``"fold"`` and ``"path"`` to bind) or ``"refresh"``. A page whose PR
+    ``"fold"`` (plus ``"fold"``, and ``"path"`` when one of that fold's paths has the
+    field's declared type, else ``""``) or ``"refresh"``. A page whose PR
     list is a ``dashboard_write`` field is current only right after a turn; the same
     fact bound to its fold, or fed by a refresh script, updates with no turn. The name is
     split into words (``open_prs``, ``openPrs``) and the first word in either table wins,
@@ -231,7 +254,9 @@ def stale_prone_fields(package: Mapping[str, Any]) -> list[dict[str, str]]:
         words = [w.lower() for w in _FIELD_NAME_WORDS.findall(str(name))]
         hit = next((_FOLD_WORDS[w] for w in words if w in _FOLD_WORDS), None)
         if hit is not None:
-            what, fold, path = hit
+            what, fold, paths = hit
+            declared = spec.get("type") if isinstance(spec, Mapping) else None
+            path = next((p for p in paths if _fold_path_type(fold, p) == declared), "")
             out.append(
                 {"field": str(name), "what": what, "fix": "fold", "fold": fold, "path": path}
             )
@@ -247,7 +272,8 @@ def fold_shadow_warnings(package: Mapping[str, Any]) -> list[str]:
     out: list[str] = []
     for row in stale_prone_fields(package):
         if row["fix"] == "fold":
-            out.append(FOLD_SHADOW_WARNING.format(**row))
+            template = FOLD_SHADOW_WARNING if row["path"] else FOLD_SHADOW_NO_PATH_WARNING
+            out.append(template.format(**row))
         else:
             out.append(OUTSIDE_DATA_WARNING.format(field=row["field"], what=row["what"]))
     return out

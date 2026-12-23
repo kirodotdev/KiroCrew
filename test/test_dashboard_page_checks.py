@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from kiro_crew.dashboard.handlers import dashboard_page_checks as checks
 
 
@@ -390,9 +392,27 @@ def test_a_hand_written_field_that_a_fold_records_is_named():
     assert warnings[1].startswith("open_prs is written with dashboard_write")
     assert '{"fold": "work", "path": "items"}' in warnings[1]
     assert warnings[2].startswith("workerCount is written")
-    assert '{"fold": "workers", "path": "items"}' in warnings[2]
+    # A count is bound to the fold's count, never to its list.
+    assert '{"fold": "workers", "path": "total"}' in warnings[2]
     # Outside data has no fold: the fix named is a refresh script.
     assert warnings[0].startswith("ci_status is written") and "refresh entry" in warnings[0]
+
+
+@pytest.mark.parametrize("word", sorted(checks._FOLD_WORDS))
+@pytest.mark.parametrize("declared", ["number", "array", "string", "boolean", "object"])
+def test_a_suggested_fold_path_has_the_fields_declared_type(word, declared):
+    _what, fold, paths = checks._FOLD_WORDS[word]
+    types = {f"my_{word}": {"type": declared, "source": {"agentic": True}}}
+    (row,) = checks.stale_prone_fields(_package("", types))
+    assert row["fold"] == fold
+    matching = [p for p in paths if checks._fold_path_type(fold, p) == declared]
+    # The first path of the declared type, or none at all: never a path of another type.
+    assert row["path"] == (matching[0] if matching else "")
+    (line,) = checks.fold_shadow_warnings(_package("", types))
+    if row["path"]:
+        assert f'{{"fold": "{fold}", "path": "{row["path"]}"}}' in line
+    else:
+        assert '"path"' not in line and "dashboard_types" in line
 
 
 def test_a_page_of_fold_fields_and_verdicts_gets_no_fold_warning():
