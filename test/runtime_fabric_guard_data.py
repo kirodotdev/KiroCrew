@@ -497,6 +497,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.kas_legacy_negotiation", "_pin_legacy_negotiation"),
         ("kiro_crew.acp.mcp_projection_fingerprint", "projection_fingerprint"),
         ("kiro_crew.acp.mcp_reattempt", "is_front_connection_failure"),
+        ("kiro_crew.acp.mcp_reattempt", "is_passing_shortage"),
         ("kiro_crew.acp.mcp_reattempt", "start_reattempt_reason"),
         ("kiro_crew.acp.mcp_spawn_gate_read", "through_gateway"),
         ("kiro_crew.acp.mcp_start_wait", "_moved_onto_session"),
