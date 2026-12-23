@@ -698,6 +698,8 @@ async def test_a_failed_requests_text_reports_none_of_the_steers_it_carried(turn
     await turn.ended()
     assert turn.error is not None
     assert turn.consumed() == []
+    # The caller queues them, so a turn that only a Workflow's agents work in ends for them.
+    assert turn.client._raw_sdk.agent_calls.steer.asked_at is not None
 
 
 @pytest.mark.asyncio
@@ -735,11 +737,11 @@ async def test_another_sessions_event_leaves_the_receipt_held(other) -> None:
     failed: list[AcpEvent] = []
     with pytest.raises(AcpError):
         async for event in failure_text_hold.hold_read_receipts(
-            turn_events(True), ClaudeSteerRuns()
+            turn_events(True), SimpleNamespace()
         ):
             failed.append(event)
     assert failed == [other, text]
-    whole = failure_text_hold.hold_read_receipts(turn_events(False), ClaudeSteerRuns())
+    whole = failure_text_hold.hold_read_receipts(turn_events(False), SimpleNamespace())
     assert [e async for e in whole] == [other, receipt, text]
 
 
@@ -788,7 +790,8 @@ async def test_claudes_next_output_behind_an_agents_call_reports_the_steer(turn,
 )
 @pytest.mark.parametrize("whose", ["claude", "sub-agent", "workflow-agent"])
 async def test_only_a_call_of_claudes_own_releases_the_receipt(kind, whose) -> None:
-    runs = ClaudeSteerRuns()
+    reader = SimpleNamespace()
+    runs = claude_steer_runs(reader)
     runs.start_turn(raw_sdk_tasks.TurnWorkflows(ran=whose == "workflow-agent"))
     stamp = {"_meta": {"claudeCode": {"parentToolUseId": "toolu_agent"}}}
     call = _call("t1", **(stamp if whose == "sub-agent" else {}))
@@ -806,7 +809,7 @@ async def test_only_a_call_of_claudes_own_releases_the_receipt(kind, whose) -> N
 
     out: list[AcpEvent] = []
     with pytest.raises(AcpError):
-        async for event in failure_text_hold.hold_read_receipts(turn_events(), runs):
+        async for event in failure_text_hold.hold_read_receipts(turn_events(), reader):
             out.append(event)
     released = whose == "claude" and kind == EVENT_TOOL_CALL
     assert out == ([receipt, text, other] if released else [text, other])

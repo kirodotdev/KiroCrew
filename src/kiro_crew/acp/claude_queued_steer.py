@@ -39,7 +39,9 @@ A steer is reported consumed as soon as the turn has read it:
   steer's own answer shows which it was.
 
 A steer answered otherwise is not reported, and the caller's pending entry for
-it is queued by the turn's teardown, as for every concurrent-prompt steer.
+it is queued by the turn's teardown, as for every concurrent-prompt steer. It then
+counts as a waiting message (:func:`note_unread`), so a turn that only a Workflow's
+agents work in ends for it.
 
 Spoken only by ``AcpClient``; ``client_turn_control.steer`` routes a claude steer
 here when :func:`ready` holds, and ``client_turn._dispatch_events`` hands every
@@ -52,6 +54,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp import workflow_steer
 from kiro_crew.acp._dispatch_parts.session_update_parser import parse_message_id
 from kiro_crew.acp.steering_wire import (
     INVALID_TEXT_ID,
@@ -63,6 +66,7 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
     EVENT_STEER_CONSUMED,
     STOP_REASON_END_TURN,
+    STOP_REASON_MAX_TOKENS,
     AcpEvent,
     JsonRpcMessage,
 )
@@ -127,8 +131,10 @@ async def read(
     Returns the action and message the turn goes on with, and the steer events to
     yield before them. Every frame of any other turn passes through unchanged.
 
-    * The turn's own ``end_turn`` answer while an accepted steer is outstanding is
-      a hand-off: its usage is counted here and the action becomes ``skip``.
+    * The turn's own ``end_turn`` or ``max_tokens`` answer while an accepted steer is
+      outstanding is a hand-off: its usage is counted here and the action becomes
+      ``skip``. The adapter runs the queued prompt after either, so ending the turn at
+      ``max_tokens`` would drop that run's output and have the caller run it again.
     * A steer's answer after the hand-off reports the steer when it is
       ``end_turn``; the last one outstanding ends the turn as the turn's own
       answer would, ``complete`` with its result or ``error`` with its error. So
@@ -175,6 +181,17 @@ def read_output(client: AcpClient, msg: JsonRpcMessage) -> tuple[AcpEvent, ...]:
     return _report(turn, waiting[0], text_id)
 
 
+def note_unread(client: AcpClient, turn: _ConcurrentSteerTurn) -> None:
+    """At the end of *turn*: an accepted steer it did not report waits for the caller.
+
+    A receipt that was held and then dropped is counted where it is dropped
+    (``failure_text_hold.hold_read_receipts``). A second call notes nothing.
+    """
+    if turn.accepted - turn.reported.keys():
+        workflow_steer.note_unrun(client)
+    turn.accepted.clear()
+
+
 def _own_answer(
     client: AcpClient,
     turn: _ConcurrentSteerTurn,
@@ -184,7 +201,8 @@ def _own_answer(
 ) -> tuple[str, JsonRpcMessage, tuple[AcpEvent, ...]]:
     result = _result(msg)
     reason = result.get("stopReason")
-    if client._cancelled or reason != STOP_REASON_END_TURN or not _outstanding(turn):
+    runs_on = reason in (STOP_REASON_END_TURN, STOP_REASON_MAX_TOKENS)
+    if client._cancelled or not runs_on or not _outstanding(turn):
         return action, msg, _NO_EVENTS
     client._track_prompt_usage(result)
     turn.handed_off = True
@@ -220,8 +238,9 @@ async def _steer_answer(
     turn.answers[rid] = (msg, False)
     result = _result(msg)
     reason = result.get("stopReason") if msg.error is None else None
-    if rid in turn.reported:
-        claude_steer_runs(client).judge(turn.reported[rid], msg.error is None)
+    receipt = turn.reported.get(rid)
+    if receipt is not None:
+        claude_steer_runs(client).judge(receipt, msg.error is None)
     events = _report(turn, rid) if reason == STOP_REASON_END_TURN else _NO_EVENTS
     if _outstanding(turn) and not (
         msg.error is not None and _credentials_failed(client, msg.error)
@@ -231,6 +250,10 @@ async def _steer_answer(
             client._track_prompt_usage(result)
         # A later steer now owns the adapter's turn, whatever ended this one.
         turn.next_unreported = True
+        if receipt is not None and receipt.message_id:
+            # Sent again, now judged: ``hold_read_receipts`` can hold it, and the next
+            # event can be as far off as the later steer's first output.
+            events = (receipt,)
         return "skip", msg, events
     if msg.error is not None:
         # The turn's work failed: its caller needs the error, a sign-in failure included.

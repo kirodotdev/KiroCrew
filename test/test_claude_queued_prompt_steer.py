@@ -21,7 +21,7 @@ import pytest
 
 from kiro_crew.acp import claude_queued_steer
 from kiro_crew.acp import client as acp_client
-from kiro_crew.acp.client import AcpClient, AcpError
+from kiro_crew.acp.client import AcpClient, AcpError, AcpProcessDied
 from kiro_crew.acp.steering_wire import claude_steer_runs, prompt_queueing_advertised
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
@@ -43,7 +43,7 @@ class _Wire:
     """A claude session's stdio: frames Crew wrote, and frames the adapter sends."""
 
     def __init__(self, client: AcpClient) -> None:
-        self.inbound: asyncio.Queue[JsonRpcMessage] = asyncio.Queue()
+        self.inbound: asyncio.Queue[JsonRpcMessage | AcpError] = asyncio.Queue()
         self.sent: list[dict[str, Any]] = []
 
         async def _write(data: bytes, request_id: int, method: str) -> None:
@@ -51,7 +51,10 @@ class _Wire:
 
         async def _read(timeout: float = 0.0) -> JsonRpcMessage | None:
             # Every test ends its turn with a terminal frame.
-            return await self.inbound.get()
+            frame = await self.inbound.get()
+            if isinstance(frame, AcpError):
+                raise frame
+            return frame
 
         client._write_request_bounded = _write  # type: ignore[method-assign]
         client._read_message = _read  # type: ignore[method-assign]
@@ -62,7 +65,7 @@ class _Wire:
     def steering_frames(self) -> list[dict[str, Any]]:
         return [f for f in self.sent if f.get("method") == METHOD_SESSION_STEERING]
 
-    def put(self, *frames: JsonRpcMessage) -> None:
+    def put(self, *frames: JsonRpcMessage | AcpError) -> None:
         for frame in frames:
             self.inbound.put_nowait(frame)
 
@@ -710,3 +713,135 @@ async def test_a_refused_queued_steer_counts_as_a_waiting_message():
 
     client.forget_refused_steer()
     assert state.asked_at is None
+
+
+def _waits(client: AcpClient) -> bool:
+    """Whether a turn the agent started would end for a waiting message."""
+    return client._raw_sdk.agent_calls.steer.asked_at is not None
+
+
+_BOOM = {"code": -32603, "message": "boom"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent_text", [False, True], ids=["silent", "failure-text"])
+@pytest.mark.parametrize("end", ["max_tokens", "error", "middle-error", "clean"])
+async def test_a_steer_handed_back_unread_counts_as_a_waiting_message(end: str, sent_text: bool):
+    """The caller queues it, so a turn that only a Workflow's agents work in ends for it."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        steer_id = await _steer(client, wire, "first change")
+        later = await _steer(client, wire, "second change") if end == "middle-error" else None
+        wire.answer(PROMPT_ID)
+        failed = end in ("error", "middle-error")
+        if sent_text:
+            wire.put(_text("API Error: boom" if failed else "Done.", "msg-1"))
+        if failed:
+            wire.put(JsonRpcMessage(id=steer_id, error=_BOOM))
+        else:
+            wire.answer(steer_id, "end_turn" if end == "clean" else end)
+        if later is not None:
+            wire.answer(later)
+        if end == "error":
+            with pytest.raises(AcpError, match="boom"):
+                await turn.done()
+        else:
+            await turn.done()
+        # Text ahead of an answer that is no error was a reply: the steer was read.
+        read = end == "clean" or (sent_text and not failed)
+        assert (_wrapped("first change") in turn.consumed()) is read
+        assert _waits(client) is not read
+
+
+@pytest.mark.asyncio
+async def test_a_steer_the_turn_left_behind_when_it_failed_counts_as_a_waiting_message():
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        await _steer(client, wire, "change course")
+        wire.put(JsonRpcMessage(id=PROMPT_ID, error=_BOOM))
+        with pytest.raises(AcpError, match="boom"):
+            await turn.done()
+        assert turn.consumed() == []
+        assert _waits(client)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_cut_at_its_token_limit_goes_on_as_the_steer_it_queued():
+    """The adapter runs the queued prompt after that answer too, so its reply is shown
+    and the caller does not run the steer again."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        steer_id = await _steer(client, wire, "shorter please")
+        wire.answer(PROMPT_ID, "max_tokens")
+        wire.put(_text("Short.", "msg-1"))
+        wire.answer(steer_id)
+        events = await turn.done()
+        assert [e.text for e in events if e.kind == EVENT_TEXT_CHUNK] == ["Short."]
+        assert turn.consumed() == [_wrapped("shorter please")]
+        assert events[-1].stop_reason == "end_turn"
+        assert not _waits(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message_id", ["msg-1", None])
+async def test_a_finished_steers_receipt_and_reply_do_not_wait_for_the_next_one(message_id):
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        first = await _steer(client, wire, "first change")
+        second = await _steer(client, wire, "second change")
+        wire.answer(PROMPT_ID)
+        wire.put(_text("Done.", message_id))
+        wire.answer(first)
+        # Nothing of the second one has come yet.
+        await async_wait_until(lambda: turn.kinds() == [EVENT_STEER_CONSUMED, EVENT_TEXT_CHUNK])
+        assert turn.consumed() == [_wrapped("first change")]
+        wire.answer(second)
+        await turn.done()
+        assert turn.consumed() == [_wrapped("first change"), _wrapped("second change")]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_with_two_steers_hands_both_back():
+    """The adapter answers the prompts still in its queue first, then the running one."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        first = await _steer(client, wire, "first change")
+        second = await _steer(client, wire, "second change")
+        wire.answer(PROMPT_ID)
+        await _read_all(wire)
+        client._cancelled = True
+        wire.answer(second, "cancelled")
+        wire.answer(first, "cancelled")
+        events = await turn.done()
+        assert turn.consumed() == []
+        assert events[-1].stop_reason == "cancelled"
+        assert _waits(client)
+        assert not getattr(client, "_orphan_steers", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shown", [False, True], ids=["unread", "behind-unproven-text"])
+async def test_a_steer_is_handed_back_when_the_process_dies(shown: bool):
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        await _steer(client, wire, "change course")
+        wire.answer(PROMPT_ID)
+        if shown:
+            wire.put(_text("API Error: gone", "msg-1"))
+        wire.put(AcpProcessDied("agent died"))
+        with pytest.raises(AcpProcessDied):
+            await turn.done()
+        assert turn.consumed() == []
+        assert _waits(client)

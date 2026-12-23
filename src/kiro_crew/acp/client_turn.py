@@ -1032,7 +1032,7 @@ async def stream_events(
     _turn_events = self._dispatch_prompt_events(req_id, timeout)
     if self.backend in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
         # A credential failure's text arrives as a reply just before its error.
-        _turn_events = hold_failure_text(hold_read_receipts(_turn_events, claude_steer_runs(self)))
+        _turn_events = hold_failure_text(hold_read_receipts(_turn_events, self))
     # aclosing(): a consumer that closes this stream early must close the
     # dispatcher too, so its finally records the turn's unanswered steers
     # as orphans before the next _send_prompt settles them.

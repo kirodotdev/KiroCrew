@@ -1220,7 +1220,7 @@ async def _run_turn(
     )
     if getattr(self._runtime, "acp_backend", "") in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
         # A failed request's text must not mark a steer read.
-        _turn_events = hold_read_receipts(_turn_events, claude_steer_runs(self))
+        _turn_events = hold_read_receipts(_turn_events, self)
     _dispatch = drop_end_token(_turn_events)
     try:
         if self._cancelled and self._prompt_written:

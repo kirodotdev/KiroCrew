@@ -1477,6 +1477,7 @@ async def _dispatch_prompt_events(
                     for consumed in await self._settle_concurrent_steers(turn, event):
                         yield AcpEvent(kind=EVENT_STEER_CONSUMED, text=consumed)
                 if event.kind == EVENT_COMPLETE:
+                    claude_queued_steer.note_unread(self, turn)
                     # pi's steer files go with their turn, at its terminal: a
                     # consumer that stops reading here never resumes this
                     # generator, so the finally below may run much later.
@@ -1486,6 +1487,7 @@ async def _dispatch_prompt_events(
         # Idempotent beside the settle's own close: whichever runs first records
         # every steer still unanswered as an orphan.
         self._close_steer_turn(turn)
+        claude_queued_steer.note_unread(self, turn)
         if self._steer_turn is turn:
             self._steer_turn = None
         # pi's steer files go with their turn, so none is read into a later one;
@@ -1570,6 +1572,7 @@ async def _settle_concurrent_steers(
             continue
         if result.get("stopReason") == STOP_REASON_END_TURN:
             consumed.append(wrapped)
+            turn.accepted.discard(rid)
     return consumed
 
 
