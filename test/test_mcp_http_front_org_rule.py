@@ -506,7 +506,7 @@ def test_only_the_owning_gateway_names_a_verdict(monkeypatch: pytest.MonkeyPatch
     assert http_rule.apply_rule(frame, os.getpid(), 0)["type"] == "http-refused"
     assert rows == [
         ("mcp-gateway.http-rule", "denied", f"pid:{peer}", "not the owner")
-        for peer in (4242, None, os.getpid())
+        for peer in (UNALLOCATABLE_PID, None, os.getpid())
     ]
     bad = {"stub_session_token": STUB, "rule": "serve-everything"}
     assert http_rule.apply_rule(bad, os.getpid(), os.getpid())["type"] == "http-refused"
