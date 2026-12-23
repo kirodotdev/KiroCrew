@@ -674,9 +674,10 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    f"{name!r} was uninstalled while the grant was being saved, so the "
-                    "grant was withdrawn — a grant over a name no app occupies would "
-                    "let a different app installed under it run code without asking"
+                    (
+                        f"{name} was uninstalled while its grant was being saved, and the grant "
+                        "was withdrawn. Install the app again to trust it."
+                    )
                 ),
                 "code": "app_uninstalled_mid_grant",
             },
@@ -870,8 +871,10 @@ async def api_trusted_app_revoke(request: web.Request) -> web.Response:
                         return web.json_response(
                             {
                                 "error": (
-                                    f"trust for {name!r} was NOT revoked: its code could not be "
-                                    "fully stopped, so the grant is left in place — retry"
+                                    (
+                                        f"Trust for {name} was not revoked because its code could not be fully "
+                                        "stopped. Try again."
+                                    )
                                 ),
                                 "code": "teardown_incomplete",
                                 "failures": result.failures,

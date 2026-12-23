@@ -1213,10 +1213,9 @@ async def _handle_pending_confirm(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "The deploy stopped partway and it is not known whether "
-                    "anything was published, so check the Deployments list "
-                    "before retrying. The entry is back in Pending "
-                    "confirmations."
+                    "The deploy stopped partway and may have published "
+                    "something. Check the Deployments list before you "
+                    "confirm the entry again in Pending confirmations."
                 ),
                 "code": "deploy_interrupted",
                 "details": _redact_text(f"{type(exc).__name__}: {exc}"),

@@ -379,7 +379,7 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
     if not identity.ok:
         return web.json_response(
             {
-                "error": "could not resolve the AWS account, so nothing was confirmed",
+                "error": "The AWS account could not be resolved. Check the AWS CLI, profile and credentials on the machine running this gateway, then confirm again.",
                 "code": _CODE_IDENTITY_UNRESOLVED,
                 "identityDetail": identity.detail,
             },
@@ -396,8 +396,10 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "the settings changed since they were shown, so nothing was "
-                    "confirmed -- review the account and confirm again"
+                    (
+                        "The settings changed after they were shown. Review the account and "
+                        "confirm again."
+                    )
                 ),
                 "code": _CODE_STALE_CONFIRMATION,
                 "shown": shown,
@@ -476,8 +478,10 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "could not check the existing Bedrock Knowledge Base "
-                    "source, so nothing was confirmed; try again"
+                    (
+                        "The existing Bedrock Knowledge Base source could not be checked. Try "
+                        "again."
+                    )
                 ),
                 "code": "bedrock_kb_conflict_check_failed",
             },

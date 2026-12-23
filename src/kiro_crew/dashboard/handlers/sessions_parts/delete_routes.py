@@ -153,11 +153,7 @@ async def _delete_claimed_session(
         # delete, so a refusal leaves the row intact.
         return web.json_response(
             {
-                "error": (
-                    "This session's ledger exclusions could not be recorded, so it was "
-                    "not deleted. Deleting it now would leave its work state readable by "
-                    "the next session in the same slot."
-                ),
+                "error": ("This session's ledger exclusions could not be recorded. Try again."),
                 "code": LEDGER_EXCLUSION_UNWRITABLE_CODE,
             },
             status=409,
@@ -419,8 +415,10 @@ async def _release_work_binding(
         if shared is None:
             return web.json_response(
                 {
-                    "error": "Whether another chat shares this chat's work-board binding "
-                    "could not be read, so it was not deleted. Try again.",
+                    "error": (
+                        "Could not read whether another chat shares this chat's work-board "
+                        "binding. Try again."
+                    ),
                     "code": WORKER_RELEASE_UNRECORDED_CODE,
                 },
                 status=409,
@@ -437,8 +435,7 @@ async def _release_work_binding(
                 return None
             return web.json_response(
                 {
-                    "error": "Which transcript owns this chat could not be resolved, so it "
-                    "was not deleted. Try again.",
+                    "error": "Could not find which transcript owns this chat. Try again.",
                     "code": WORKER_RELEASE_UNRECORDED_CODE,
                 },
                 status=409,

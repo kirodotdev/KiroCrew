@@ -1484,9 +1484,10 @@ async def _git_clone_or_pull(
                     "name": dest.name,
                     "code": "existing_checkout_not_moved_aside",
                     "error": (
-                        "The existing app checkout could not be moved aside, so a "
-                        "credentialed update cannot be performed safely. Remove or "
-                        "move it manually and retry the install."
+                        (
+                            "The existing app checkout could not be moved aside. Move or remove it,"
+                            " then try again."
+                        )
                     ),
                 }
             moved_aside_is_restorable = True
@@ -1597,9 +1598,10 @@ async def _git_clone_or_pull(
                     # install banner renders `result.error`, never `.message`.
                     "code": "existing_checkout_not_moved_aside",
                     "error": (
-                        "The existing app checkout could not be moved aside, so a "
-                        "pinned install cannot be performed safely. Remove or move it "
-                        "manually and retry the install."
+                        (
+                            "The existing app checkout could not be moved aside. Move or remove it,"
+                            " then try again."
+                        )
                     ),
                 }
             # Fall through: `dest` is gone, so the pinned fetch below
@@ -1623,9 +1625,10 @@ async def _git_clone_or_pull(
                     "name": dest.name,
                     "code": "existing_checkout_not_moved_aside",
                     "error": (
-                        "The existing app checkout could not be moved aside, so an "
-                        "update cannot be performed safely. Remove or move it "
-                        "manually and retry the install."
+                        (
+                            "The existing app checkout could not be moved aside. Move or remove it,"
+                            " then try again."
+                        )
                     ),
                 }
             moved_aside_is_restorable = True

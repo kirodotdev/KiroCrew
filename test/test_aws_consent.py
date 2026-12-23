@@ -1260,7 +1260,7 @@ class TestIdentityProbeInputs:
         with patch("shutil.which", return_value=None):
             identity = asyncio.run(aws_consent.probe_identity("", "", use_cache=False))
         assert identity.ok is False
-        assert "could not be found" in identity.detail
+        assert "Install the AWS CLI" in identity.detail
 
     def test_cli_probe_resolves_under_minimal_path(self, home, monkeypatch, tmp_path):
         """A GUI-launched gateway's minimal PATH must not fail the consent gate
@@ -1747,8 +1747,7 @@ class TestConfirmNeverImportsTheConnectorOnTheLoop:
         assert resp.status == 503
         assert json.loads(resp.text) == {
             "error": (
-                "could not check the existing Bedrock Knowledge Base "
-                "source, so nothing was confirmed; try again"
+                "The existing Bedrock Knowledge Base source could not be checked. Try again."
             ),
             "code": "bedrock_kb_conflict_check_failed",
         }

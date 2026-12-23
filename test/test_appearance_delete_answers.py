@@ -108,7 +108,7 @@ def _tear(which: str, good: str) -> None:
 
 
 _UNREADABLE = {
-    "error": "the crew list could not be read, so the pack was not deleted",
+    "error": "The crew list could not be read. Try again.",
     "code": "config_unreadable",
 }
 

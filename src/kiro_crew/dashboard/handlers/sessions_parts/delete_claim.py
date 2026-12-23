@@ -379,11 +379,11 @@ def _cron_ownership_unknown_refusal(crons: Any, owner_keys: Collection[str]) -> 
         {
             "ok": False,
             "error": (
-                "the cron jobs this session owns could not be determined because its "
-                "transcript metadata is unreadable, so deleting it would leave them owned "
-                "by nobody. Release candidate jobs with `kirocrew cron adopt <id> --release`"
-                f"{ids} -- `kirocrew cron list` shows the owners -- repair the "
-                "transcript metadata, then delete the session again."
+                (
+                    "The scheduled jobs of this session are unknown because its transcript "
+                    "metadata is unreadable. Release them with `kirocrew cron adopt <id> "
+                    f"--release`{ids}, repair the metadata, then delete the session again."
+                )
             ),
             "code": CRON_OWNERSHIP_UNKNOWN_CODE,
         },
@@ -869,8 +869,10 @@ def _ledger_rollback_refusal() -> web.Response:
     return web.json_response(
         {
             "error": (
-                "This session was not deleted, but restoring its ledger record failed, so "
-                "the record reads empty. Try again."
+                (
+                    "This session was not deleted, but its ledger record could not be "
+                    "restored and now reads empty. Try again."
+                )
             ),
             "code": "ledger_rollback_failed",
         },

@@ -1461,7 +1461,7 @@ async def api_autonudge_delete(request: web.Request) -> web.Response:
             return _monitor_error(
                 # The popover renders this verbatim, and every string it shows
                 # calls the thing a goal.
-                "this goal's state changed, so close and reopen this dialog",
+                "This goal changed after the dialog opened. Close it and open it again.",
                 "monitor_intent_mismatch",
                 status=409,
             )
@@ -1709,7 +1709,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         await _audit("denied", existing.slot_key, "session_busy")
         return web.json_response(
             {
-                "error": "nudge not sent: the agent is still working, so try again when it finishes",
+                "error": "The agent is still working. Try again when it finishes.",
                 "code": "session_busy",
             },
             status=409,
@@ -1719,8 +1719,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         # timer was re-armed, so the loop is exactly as the operator left it.
         return web.json_response(
             {
-                "error": "audit log unavailable: the nudge was NOT sent, "
-                "so fix the audit store and press again",
+                "error": ("The audit log is unavailable. Fix the audit store, then try again."),
                 "code": "audit_unavailable",
             },
             status=503,
@@ -1749,8 +1748,10 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         await _audit("denied", existing.slot_key, "approval_hold_release_failed")
         return web.json_response(
             {
-                "error": "nudge not sent: the loop is paused for approval and could "
-                "not be resumed, so press again",
+                "error": (
+                    "The loop is paused for approval and could not be resumed. Press Resume"
+                    " loop and nudge now again."
+                ),
                 "code": "approval_hold_release_failed",
             },
             status=503,

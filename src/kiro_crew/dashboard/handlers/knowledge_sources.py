@@ -693,8 +693,10 @@ async def _insert_bedrock_source(  # type: ignore[no-untyped-def]
         return web.json_response(
             {
                 "error": (
-                    "could not check the existing Bedrock Knowledge Base "
-                    "source, so nothing was added; try again"
+                    (
+                        "The existing Bedrock Knowledge Base source could not be checked. Try "
+                        "again."
+                    )
                 ),
                 "code": "bedrock_kb_conflict_check_failed",
             },
@@ -707,8 +709,10 @@ async def _insert_bedrock_source(  # type: ignore[no-untyped-def]
         return web.json_response(
             {
                 "error": (
-                    "the source could not be registered with the account "
-                    "confirmation, so nothing was added; try again"
+                    (
+                        "The source could not be registered with the account confirmation. Try "
+                        "again."
+                    )
                 ),
                 "code": "bedrock_kb_attestation_failed",
             },

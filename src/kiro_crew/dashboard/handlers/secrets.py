@@ -717,9 +717,10 @@ async def api_secrets_set(request: web.Request) -> web.Response:
             return web.json_response(
                 {
                     "error": (
-                        "The vault folder is a symlink, so a secret cannot be "
-                        "saved into it safely. Replace the vault folder with a "
-                        "real directory and try again."
+                        (
+                            "The vault folder is a symbolic link. Replace it with a real folder, "
+                            "then save again."
+                        )
                     ),
                     "code": "vault_folder_symlinked",
                 },

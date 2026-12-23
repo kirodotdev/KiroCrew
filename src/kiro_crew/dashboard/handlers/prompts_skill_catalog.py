@@ -537,7 +537,10 @@ async def api_skills_trust_grant(request: web.Request) -> web.Response:
     if project_dir is None:
         return web.json_response(
             {
-                "error": "no project is set for this chat, so there is no directory to trust",
+                "error": (
+                    "This chat has no project. Set a project for this chat, then trust its "
+                    "folder."
+                ),
                 "code": "skill_trust_no_project",
                 "reason": "no_project",
             },
@@ -568,10 +571,7 @@ async def api_skills_trust_grant(request: web.Request) -> web.Response:
     except _ReviewedProjectChanged:
         return web.json_response(
             {
-                "error": (
-                    "this chat's project is no longer the directory shown for "
-                    "review, so consent was not recorded"
-                ),
+                "error": ("This chat's project changed after you reviewed it. Review it again."),
                 "code": "skill_trust_project_changed",
                 "reviewed": str(expected),
                 "current": str(project_dir),

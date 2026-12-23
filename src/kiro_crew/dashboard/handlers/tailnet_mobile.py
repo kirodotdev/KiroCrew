@@ -946,9 +946,10 @@ async def api_tailnet_mobile_publish(request: web.Request) -> web.Response:
                 "ok": False,
                 "code": "failed",
                 "detail": (
-                    "This gateway could not tell which port it is serving on, so it "
-                    "refused to publish — `tailscale serve` would expose whatever "
-                    "holds the port it guessed."
+                    (
+                        "This gateway could not tell which port it serves on and did not "
+                        "publish. Restart the gateway, then set up Phone access again."
+                    )
                 ),
             },
             status=409,
@@ -1069,8 +1070,10 @@ async def api_tailnet_mobile_qr(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "This gateway could not tell which port it is serving on, so it "
-                    "could not confirm the dashboard is reachable — no code was made."
+                    (
+                        "This gateway could not tell which port it serves on. Restart the "
+                        "gateway, then try again."
+                    )
                 ),
                 "code": "unknown_port",
             },
@@ -1285,8 +1288,10 @@ async def api_tailnet_mobile_qr(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "This session has no lifetime left to lend, so no sign-in "
-                    "link can be issued. Sign in again, then scan."
+                    (
+                        "This session has no time left to lend to a sign-in link. Sign in "
+                        "again, then scan."
+                    )
                 ),
                 "code": "caller_session_expired",
             },
@@ -1300,11 +1305,11 @@ async def api_tailnet_mobile_qr(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "This session is tied to this device, so a code made here could "
-                    "only sign in this same device. To sign in another device, open "
-                    "Phone access on the computer the dashboard runs on, through its "
-                    "local address rather than its tailnet name, and scan the code "
-                    "it shows there."
+                    (
+                        "A code made in this session can sign in only this device. To sign in "
+                        "another device, open Phone access on the computer the dashboard runs "
+                        "on through its local address, and scan the code it shows there."
+                    )
                 ),
                 "code": "caller_device_bound",
             },

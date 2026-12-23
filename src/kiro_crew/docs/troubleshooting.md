@@ -62,7 +62,7 @@ A command may report `bwrap: Failed to make / …: Operation not permitted`
 when Codex tries to start its own sandbox inside Crew's Linux sandbox. Codex
 may then ask to run the command outside its own sandbox; Crew asks you first,
 and the command still runs inside Crew's sandbox. A command you approve can read
-every file Codex reads, including `~/.codex/auth.json`, so avoid Trust mode in
+every file Codex reads, including `~/.codex/auth.json`. Avoid Trust mode in
 Codex chats.
 
 Run `kirocrew doctor` in the Ubuntu environment where the gateway runs. Check

@@ -913,10 +913,11 @@ def _touched_refusal(dest: str, branch: str) -> tuple[dict, int]:
     return (
         {
             "error": (
-                f"{dest} is left over from an earlier attempt to create the worktree "
-                f"for {branch} that failed, but something has been written into it "
-                "since, so it is not removed. Move anything you want to keep out of "
-                "it, delete the folder, and try again."
+                (
+                    f"{dest} is left from an earlier failed try to create the worktree for "
+                    f"{branch}, and something was written into it since. Move anything you "
+                    "want to keep out of it, delete the folder, then try again."
+                )
             ),
             "code": _TOUCHED_CODE,
         },

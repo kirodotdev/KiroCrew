@@ -916,9 +916,11 @@ class ResourcePressureNotifier:
                 channel=CHANNEL,
                 title="Gateway process near its own memory limit",
                 body=(
-                    f"The gateway process has {cap.reading()}; past it the kernel kills "
-                    "the gateway. Agent work runs outside that limit, so stopping agents "
-                    "frees nothing there. Restart the gateway or raise its memory limit."
+                    (
+                        f"The gateway process has {cap.reading()}, and past it the kernel kills "
+                        "the gateway. Stopping agents frees nothing there. Restart the gateway,"
+                        " or raise its memory limit."
+                    )
                 ),
                 group_key="gateway-memory-cap",
                 meta={
