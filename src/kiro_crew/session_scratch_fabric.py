@@ -34,23 +34,25 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
-import functools
 import hashlib
 import logging
 import os
 import re
+import stat
+import string
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import agent_scratch
 from kiro_crew import agent_scratch_trees_fabric as trees_fabric
+from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-from kiro_crew.atomic_write import rename_with_retry
+from kiro_crew.atomic_write import atomic_write, rename_with_retry
 from kiro_crew.aws_vend.helper import CONFIG_DIR_NAME
+from kiro_crew.bounded_read import bounded_read_regular_file
 
 if TYPE_CHECKING:
     from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
@@ -78,10 +80,10 @@ _KEPT_MAX = 8192
 _LOCK = threading.Lock()
 #: One chat's files move at a time; taken before :data:`_LOCK`.
 _MOVE_LOCK = threading.Lock()
-#: What the host says of a name that is taken.
-_TAKEN = frozenset({errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR})
 #: Most names tried for one directory's files in a chat's folder.
 _MAX_EARLIER = 1000
+#: Most read of a file that names the other half of a git worktree: one path.
+_GIT_LINK_BYTES = 1 << 16
 #: Folders remembered per session: two starts of one chat can each be given one.
 _FOLDERS_PER_KEY = 4
 #: How long a directory with files a chat is still owed is kept from the scratch sweep.
@@ -135,7 +137,7 @@ def note_owners(tree: Path, owners: frozenset[str]) -> None:
     unbound from all of them at the first one's resume, and the others still have to find
     their folders in it.
     """
-    with_folder = [k for k in owners if agent_scratch._is_plain_dir(_folder(tree, k))]
+    with_folder = [k for k in owners if not trees_fabric.gone(_folder(tree, k))]
     if not with_folder or tree.parent != agent_scratch.scratch_root():
         return
     trees_fabric.set_places({(key, tree.name): trees_fabric.Place() for key in with_folder})
@@ -182,17 +184,33 @@ def _in_use(session_key: str, tree: Path, window: Path, loose: bool) -> bool:
     return False
 
 
-def _bring_files(session_key: str, window: Path, folder: Path) -> None:
-    """Move *session_key*'s files from every other directory that holds some into *folder*.
+def _is_marker(path: Path) -> bool:
+    """Whether *path*, a chat's folder name, is the empty file :func:`open_folder` puts there
+    for a chat that works in the directory itself."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size == 0
 
-    Those are the ones recorded for it (``agent_scratch_trees_fabric.Place``), the ones it
-    had a folder in since the gateway started, and the one it resumed from. Its own folder
-    there goes over whole; a directory it had alone from before it had a folder (the
-    fabric was off) gives its entries, less the process's own. Each directory is recorded
-    before the first rename out of it and until the last one is done, so a move that was
-    interrupted, failed, or was put off because a session still uses the directory
-    (:func:`_in_use`) is finished by the chat's next start. Every move is a rename that
-    follows no link, onto a name nothing has yet (:func:`_onto_free_name`). Blocking.
+
+def _bring_files(session_key: str, window: Path, folder: Path) -> None:
+    """Move *session_key*'s files from every other directory that holds some into *folder*,
+    or into *window* where the chat works in that itself.
+
+    Those are the directories recorded for it (``agent_scratch_trees_fabric.Place``), the ones
+    it had a folder in since the gateway started, and the one it resumed from: its own folder
+    there and, where it had the directory alone from before it had a folder (the fabric was
+    off), the directory's entries. Four rules, each kept in one place:
+
+    - nothing moves before the record says where from and that the move is owed (here);
+    - what is not known to have moved stays recorded and owed, so the next start tries again
+      and the sweep keeps it (here: only a finished directory's entry is taken back);
+    - an entry moves by one rename that follows no link, into a directory made for it, so it
+      replaces nothing (:func:`_move_entries`);
+    - an entry that is not the chat's stays (:func:`_not_the_chats`).
+
+    Blocking.
     """
     root = agent_scratch.scratch_root()
     if window.parent != root:
@@ -201,49 +219,54 @@ def _bring_files(session_key: str, window: Path, folder: Path) -> None:
         with _LOCK:
             opened = _FOLDERS.get(session_key, ())
             earlier = _EARLIER.pop(session_key, None)
-        if os.path.lexists(folder) and not agent_scratch._is_plain_dir(folder):
-            return  # it works in *window* itself, or a link was planted at the name
+        into = window if _is_marker(folder) else folder
+        if into == folder and os.path.lexists(folder) and not agent_scratch._is_plain_dir(folder):
+            return  # a link was planted at the name
         places = trees_fabric.places_of(session_key)
         for one in opened:
             places.setdefault(one.parent.name, trees_fabric.Place())
         if earlier is not None and earlier[0].parent == root:
             tree, alone = earlier
             known = places.get(tree.name, trees_fabric.Place())
-            alone = alone and not agent_scratch._is_plain_dir(tree / folder.name)
+            alone = alone and trees_fabric.gone(tree / folder.name)
             places[tree.name] = known._replace(loose=known.loose or alone)
         places.pop(window.name, None)
+        now = time.time()
         left = {
-            name: place
+            name: place._replace(owed_since=place.owed_since or now)
             for name, place in places.items()
             if agent_scratch._is_plain_dir(root / name)
-            and (place.loose or agent_scratch._is_plain_dir(root / name / folder.name))
+            and (place.loose or not trees_fabric.gone(root / name / folder.name))
         }
         if not left:
             return
         before = {(session_key, name): place for name, place in left.items()}
-        trees_fabric.set_places({**before, (session_key, window.name): trees_fabric.Place()})
-        after: dict[tuple[str, str], trees_fabric.Place | None] = {}
+        if not trees_fabric.set_places(
+            {**before, (session_key, window.name): trees_fabric.Place()}
+        ):
+            return
+        done: dict[tuple[str, str], trees_fabric.Place | None] = {}
         for name, place in left.items():
             try:
                 if _in_use(session_key, root / name, window, place.loose):
                     raise BlockingIOError(errno.EBUSY, "a session still uses it")
                 own = root / name / folder.name
-                if agent_scratch._is_plain_dir(own):
-                    _onto_free_name(folder, name, functools.partial(_rename_whole, own))
+                if not trees_fabric.gone(own) and not _is_marker(own):
+                    _move_entries(own, into, name, loose=False)
+                    os.rmdir(own)
                 if place.loose:
-                    _move_loose(root / name, folder)
-                after[(session_key, name)] = None
+                    _move_entries(root / name, into, name, loose=True)
+                done[(session_key, name)] = None
             except OSError:
-                owed = place.owed_since or time.time()
-                after[(session_key, name)] = place._replace(owed_since=owed)
                 logger.warning(
-                    "agent-scratch: session %s could not bring all its files from %r; its "
-                    "next start tries again",
+                    "agent-scratch: session %s could not bring all its files from %s; the rest "
+                    "stay there and its next start tries again",
                     session_key,
-                    name,
+                    root / name,
                     exc_info=True,
                 )
-        trees_fabric.set_places(after)
+        if done:
+            trees_fabric.set_places(done)
 
 
 def _held(path: Path | str, inside: int | None = None) -> int | None:
@@ -254,70 +277,101 @@ def _held(path: Path | str, inside: int | None = None) -> int | None:
     return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=inside)
 
 
-def _onto_free_name(folder: Path, tree: str, make: Callable[[Path, int | None], None]) -> Path:
-    """*make*'s result on the first of *folder*, ``earlier-<tree>`` in it, ``-2``, ... it can
-    take. *make* gets the path, and the descriptor of *folder* its last part is under, and
-    fails where something is there: the host's own answer, so nothing is ever replaced."""
-    make_in: int | None = None
+def _new_dir(folder: Path, tree: str) -> Path:
+    """The first of *folder*, ``earlier-<tree>`` in it, ``-2``, ... that nothing is at, made.
+    The host says so itself, by making it; an empty *folder* counts as nothing."""
+    with contextlib.suppress(OSError):
+        os.rmdir(folder)
+    inside: int | None = None
     try:
         for n in range(_MAX_EARLIER):
             to = folder if n == 0 else folder / (f"earlier-{tree}" + (f"-{n}" if n > 1 else ""))
             if n == 1:
-                make_in = _held(folder)
+                inside = _held(folder)
             try:
-                make(to, make_in)
+                os.mkdir(to if inside is None else to.name, 0o700, dir_fd=inside)
                 return to
             except OSError as exc:
-                if exc.errno not in _TAKEN and not (os.name == "nt" and os.path.lexists(to)):
+                if not isinstance(exc, FileExistsError) and not (
+                    os.name == "nt" and os.path.lexists(to)
+                ):
                     raise
         raise FileExistsError(errno.EEXIST, "no free name for a chat's earlier files", str(folder))
     finally:
-        if make_in is not None:
-            os.close(make_in)
+        if inside is not None:
+            os.close(inside)
 
 
-def _rename_whole(own: Path, to: Path, inside: int | None) -> None:
-    """A folder replaces at most an empty one: the host refuses any other name in use."""
-    if inside is None:
-        rename_with_retry(own, to)
-    else:
-        os.rename(own, to.name, dst_dir_fd=inside)  # rename-ok: POSIX only
+def _not_the_chats(entry: Path) -> bool:
+    """Whether *entry*, at the top of a directory a chat had alone, is the process's own, the
+    folder of a chat that joined later, or a :func:`_is_marker` file."""
+    if entry.name in _PROCESS_ENTRIES:
+        return True
+    named = _FOLDER_NAME.fullmatch(entry.name) is not None
+    return named and (_is_marker(entry) or stat.S_ISDIR(os.lstat(entry).st_mode))
 
 
-def _make_dir(to: Path, inside: int | None) -> None:
-    os.mkdir(to if inside is None else to.name, 0o700, dir_fd=inside)
+def _repoint_worktrees(source: Path, to: Path) -> None:
+    """In what moved from *source* to *to*, rename *source* in the absolute paths by which a
+    repository and a linked worktree of it name each other. A worktree of a repository
+    elsewhere needs nothing: it names that one, and git itself renews the way back. Looks for
+    a repository in *to*, its entries and theirs; writes through no link; only logs a failure."""
+    old, new = (os.fsencode(Path(os.path.realpath(p)).as_posix() + "/") for p in (source, to))
+    base = Path(os.fsdecode(new))
+    for up in ("", "*/", "*/*/"):
+        for link in list(base.glob(f"{up}.git/worktrees/*/gitdir")):
+            try:
+                there = bounded_read_regular_file(str(link), _GIT_LINK_BYTES)
+                if not there.startswith(old):
+                    continue
+                worktree = Path(os.fsdecode(there.replace(old, new, 1).rstrip(b"\r\n")))
+                for path in (worktree, link):
+                    if Path(os.path.realpath(path)) != path:
+                        raise OSError(errno.ELOOP, "reached through a link", str(path))
+                    text = bounded_read_regular_file(str(path), _GIT_LINK_BYTES)
+                    atomic_write(path, text.replace(old, new, 1))
+            except (OSError, ValueError):
+                logger.warning("agent-scratch: git worktree link %s not moved", link, exc_info=True)
 
 
-def _move_loose(tree: Path, folder: Path) -> None:
-    """Move *tree*'s entries that are its chat's into a directory made for them, so none can
-    meet a name in use. One that cannot move does not stop the others; the first such error
-    is raised at the end."""
-    names = [
-        n for n in os.listdir(tree) if n not in _PROCESS_ENTRIES and not _FOLDER_NAME.fullmatch(n)
-    ]
-    if not names:
-        return
-    to = _onto_free_name(folder, tree.name, _make_dir)
-    parent = src = dst = None
+def _move_entries(source: Path, folder: Path, tree: str, *, loose: bool) -> None:
+    """Move *source*'s entries, of a *loose* one only the chat's, into a directory made for
+    them. One that cannot move does not stop the others; the first such error is raised at
+    the end."""
+    src = parent = dst = None
     failed: OSError | None = None
     try:
-        parent = _held(to.parent)
-        dst = _held(to.name, parent)
-        src = _held(tree)
+        src = _held(source)
+        names = []
+        for name in os.listdir(source if src is None else src):
+            entry = source / name
+            try:
+                if loose and _not_the_chats(entry):
+                    continue
+                names.append(name)
+            except OSError as exc:
+                failed = failed or exc
+        if names:
+            to = _new_dir(folder, tree)
+            parent = _held(to.parent)
+            dst = _held(to.name, parent)
         for name in names:
             try:
                 if dst is None:
-                    rename_with_retry(tree / name, to / name)
+                    rename_with_retry(source / name, to / name)
                 else:
                     os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)  # rename-ok: POSIX only
             except OSError as exc:
                 failed = failed or exc
+        if names:
+            _repoint_worktrees(source, to)
         if failed is not None:
-            with contextlib.suppress(OSError):
-                os.rmdir(to)  # only when nothing moved
+            if names:
+                with contextlib.suppress(OSError):
+                    os.rmdir(to)  # only when nothing moved
             raise failed
     finally:
-        for fd in (parent, src, dst):
+        for fd in (src, parent, dst):
             if fd is not None:
                 os.close(fd)
 
@@ -402,9 +456,13 @@ def _roots(cwd: str) -> set[str]:
     """Folders that together hold every directory a command can run in.
 
     The engine picks the variables of the deepest listed folder that contains the
-    command's directory: the root on POSIX, each drive in use on Windows.
+    command's directory: the root on POSIX, every drive letter and *cwd*'s own share on
+    Windows, where a command may change to a drive nothing here has seen.
     """
-    return {Path(p).anchor for p in (cwd, os.getcwd(), str(Path.home())) if Path(p).anchor}
+    if not platform_compat.IS_WINDOWS:
+        return {"/"}
+    drives = {f"{letter}:\\" for letter in string.ascii_uppercase}
+    return (drives | {PureWindowsPath(cwd).anchor}) - {""}
 
 
 async def with_session_scratch(

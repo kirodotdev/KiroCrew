@@ -646,8 +646,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.adaptive.controller", "probe_host"),
         ("kiro_crew.agent_parts.spec_lookup", "_scanned_name"),
         ("kiro_crew.agent_scratch_trees", "_admit_tree_binding"),
-        # Where a chat's scratch files still are: a row of the index, its writers, its hold.
-        ("kiro_crew.agent_scratch_trees", "_index_payload"),
+        # Where a chat's scratch files still are: its writer and its hold.
         ("kiro_crew.session_allocation_parts.scratch_ownership", "_settle_ownership"),
         ("kiro_crew.slack.gateway_runtime.process_entry", "run_gateway._run_agent_scratch_sweep"),
         ("kiro_crew.agent_scratch_trees", "_read_index_document"),

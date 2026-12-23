@@ -141,7 +141,6 @@ kiro_crew.agent_materialization.service_agents	_mount_team_lead_dispatch	165b04c
 kiro_crew.agent_materialization.worker_agent	worker_prompt	e32fa8fa8095a59a	shaped	L2	P1: a seam now (rf/rw-gw-mem2): off, the `if runtime_fabric_on():` branch folds away and a single-use local holds main's constant, so the call gets main's value: `prompt = agent_mod._WORKER_SYSTEM_PROMPT`; `prompt.rstrip()` is main's f-string part	kiro_crew.agent_materialization.worker_agent:worker_prompt	6fb17002dec84b85	22cfe6ecabe9fc21
 kiro_crew.agent_parts.spec_lookup	_scanned_name	25860171994b50f8	main	L7b		kiro_crew.agent_parts.spec_lookup:_scanned_name	25860171994b50f8	e3b0c44298fc1c14
 kiro_crew.agent_scratch_trees	_admit_tree_binding	ecf257eb779a0386	main	L7b		kiro_crew.agent_scratch_trees:_admit_tree_binding	ecf257eb779a0386	e3b0c44298fc1c14
-kiro_crew.agent_scratch_trees	_index_payload	17da1802034cec88	main	L7b		kiro_crew.agent_scratch_trees:_index_payload	17da1802034cec88	e3b0c44298fc1c14
 kiro_crew.agent_scratch_trees	_read_index_document	966c4ab590a0f381	main	L7b		kiro_crew.agent_scratch_trees:_read_index_document	966c4ab590a0f381	e3b0c44298fc1c14
 kiro_crew.agent_scratch_trees	record_tree	dc8e73255edc582b	main	L7b		kiro_crew.agent_scratch_trees:record_tree	dc8e73255edc582b	e3b0c44298fc1c14
 kiro_crew.agent_sdk.kas_project_hooks	person_turn_reprojects	e5c519c5d63aa297	main	L6b		kiro_crew.agent_sdk.kas_project_hooks:person_turn_reprojects	e5c519c5d63aa297	e3b0c44298fc1c14
