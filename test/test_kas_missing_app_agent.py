@@ -24,6 +24,7 @@ from kiro_crew.acp.session_handle import AcpAgentUnavailable, AcpRuntimeError
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.apps import manager as manager_mod
 from kiro_crew.apps.manager import InstalledApp, _write_installed
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
 from kiro_crew.testing.clock import ManualClock
@@ -499,7 +500,7 @@ def test_owning_app_lookup_rereads_an_app_whose_agents_folder_moved_out_behind_a
     assert str(manager_mod.app_dir(APP)) in declared_agents_fabric._DECLARED_MEMO
     folder = manager_mod.app_dir(APP) / "agents"
     outside = tmp_path / "outside-the-app"
-    folder.rename(outside)
+    replace_with_retry(folder, outside)
     make_dir_link(folder, outside)
     assert manager_mod.owning_app_for_agent("worker") is None
 
@@ -575,8 +576,8 @@ def test_an_agents_folder_swapped_in_during_the_read_is_not_remembered_as_the_ol
     def stamps_after_a_swap(paths):
         if swaps:
             swaps.clear()
-            folder.rename(tmp_path / "old")
-            prepared.rename(folder)
+            replace_with_retry(folder, tmp_path / "old")
+            replace_with_retry(prepared, folder)
         return real(paths)
 
     monkeypatch.setattr(declared_agents_fabric, "_stamps", stamps_after_a_swap)
