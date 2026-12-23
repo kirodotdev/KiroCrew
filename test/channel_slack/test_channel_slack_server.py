@@ -1722,6 +1722,48 @@ def test_a_failing_gap_stays_saved_and_only_a_deleted_thread_is_dropped(tmp_path
     assert asked == ["D9", "D1", "C1", "101.0", "100.0"]
 
 
+def test_missing_scope_keeps_gap_starts_except_for_untracked_threads(tmp_path: Path) -> None:
+    from slack_sdk.errors import SlackApiError
+
+    asked: list[tuple[str, str]] = []
+    granted = False
+
+    def read(oldest: str, ts: str = "", **kw: Any) -> dict[str, Any]:
+        asked.append((ts, oldest))
+        if not granted:
+            raise SlackApiError("no", {"error": "missing_scope"})
+        offline = {"type": "message", "ts": "150.0", "text": "<@UBOT> offline"}
+        return {"messages": [] if ts else [offline]}
+
+    logs: list[tuple[str, dict[str, Any]]] = []
+    feed = _feed(tmp_path, log=lambda event, /, **kw: logs.append((event, kw)))
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=read, conversations_replies=read
+    )
+    kept = {("G1", ""): "100.0", ("G1", "100.0"): "110.0"}
+    feed.latest_thread[("G1", "100.0")] = "110.0"
+    for where, start in kept.items():
+        feed._keep_gap(where, start)
+    feed._keep_gap(("G1", "90.0"), "95.0")
+    expected = [("", "100.0"), ("100.0", "110.0")]
+    for extra in ([("90.0", "95.0")], []):
+        asked.clear()
+        assert feed.backfill(pin=False, seed=False)
+        assert sorted(asked) == sorted(expected + extra)
+        assert feed.gaps == kept == _feed(tmp_path).gaps
+        assert [kw for event, kw in logs if event == "backfill_dropped"] == [
+            {"kind": "replies", "conversation": "G1", "error": "missing_scope"}
+        ]
+
+    feed.latest["G1"] = "200.0"
+    granted = True
+    asked.clear()
+    assert feed.backfill(seed=False)
+    assert sorted(asked) == expected
+    assert [row["key"] for row in feed._rows] == ["message:G1:150.0"]
+    assert feed.gaps == {} == _feed(tmp_path).gaps
+
+
 def test_an_error_that_is_not_slack_s_ends_the_pass_and_its_rest_is_read_later(
     tmp_path: Path,
 ) -> None:

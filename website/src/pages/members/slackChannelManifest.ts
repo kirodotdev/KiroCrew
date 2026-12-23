@@ -8,7 +8,23 @@
  * Slack refuse the manifest, so the i18n lint is off for this file.
  *
  * Only what the server calls and reads today: no `assistant:write` (agent
- * sessions are off for this server) and no interactivity (it posts no buttons).
+ * sessions are off for this server), no interactivity (it posts no buttons) and
+ * no user scope (the server holds no user token).
+ *
+ * No `groups:history` and no `message.groups` either: reading every message of
+ * a private channel is a scope a workspace admin may refuse, and an @mention
+ * there arrives as `app_mention` without it. The cost is that in a private
+ * channel the Bot hears only @mentions and cannot read earlier messages. An
+ * owner who adds both to the app in Slack gets them: the server reads what the
+ * app subscribes to.
+ *
+ * No `users:read`: viewing the people in a workspace is a scope an admin may
+ * refuse. A person is named from the profile Slack puts on their own message,
+ * and keeps their id alone until they have sent one. No `reactions:read` and no
+ * `reaction_added` either: a reaction carries no profile, so without
+ * `users:read` the server cannot tell a person's reaction from a bot's. An
+ * owner who wants the Bot to hear reactions adds all three to the app in Slack.
+ *
  * `test/channel_slack/test_app_manifest_scopes.py` reads these two lists from
  * this file and fails when the server calls a Slack method or handles an event
  * they do not cover, or when they ask for one the server does not use.
@@ -22,23 +38,18 @@ export const SLACK_CHANNEL_BOT_SCOPES = [
   'chat:write',
   'files:read',
   'files:write',
-  'groups:history',
   'im:history',
   'im:read',
   'mpim:history',
-  'reactions:read',
   'reactions:write',
-  'users:read',
 ] as const
 
 /** Bot events the server's Socket Mode feed handles, sorted. */
 export const SLACK_CHANNEL_BOT_EVENTS = [
   'app_mention',
   'message.channels',
-  'message.groups',
   'message.im',
   'message.mpim',
-  'reaction_added',
 ] as const
 
 /** Slack's limit on an app's name and its bot user's display name. */

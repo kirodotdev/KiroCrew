@@ -152,8 +152,8 @@ describe('Code channels card', () => {
     // description, with no promise of a later release: the runtime is live.
     // What turning it on lets the app do, in plain words, before the count.
     // The channel's context bar and diff tab are named with it.
-    expect(section).toHaveTextContent(/On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name\. Your Slack app gets 6 permissions for this\./)
-    expect(section).not.toHaveTextContent(/adds 6 permissions/)
+    expect(section).toHaveTextContent(/On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name\. Your Slack app gets 7 permissions for this\./)
+    expect(section).not.toHaveTextContent(/adds 7 permissions/)
     expect(section).not.toHaveTextContent('later release')
     expect(section).toHaveTextContent('Off: nothing changes, and you can remove the permissions in Slack later.')
     expect(screen.getByTitle(/You can turn code channels off and remove their permissions later\./)).toBeInTheDocument()
@@ -1302,13 +1302,13 @@ describe('Slack tools for your agents (Slack MCP) switch', () => {
     expect(details).not.toHaveAttribute('open')
     expect(within(details).getByText('What this adds to your Slack app').tagName).toBe('SUMMARY')
     // The counts follow the manifest (test_slack_code_settings pins them per
-    // catalog), so this stays count-free. One list: the total, then how many are new.
-    expect(details).toHaveTextContent(/\d+ read-only permissions \(\d+ new\)/)
+    // catalog), so this stays count-free. Off asks for none, so one number.
+    expect(details).toHaveTextContent(/\d+ read-only permissions that each person grants/)
     // Who can see what, DMs included, is said here, not in the description.
     expect(details).toHaveTextContent('private messages and DMs included')
     // What turning it off later leaves on the Slack app lives here, not under the
     // switch, and names only what a save takes out (not the sign-in safeguard).
-    expect(details).toHaveTextContent('With the switch off, the manifest keeps the shorter list; to take these permissions and the address out of your Slack app, save the manifest there again.')
+    expect(details).toHaveTextContent('With the switch off, the manifest asks for none of them; to take these permissions and the address out of your Slack app, save the manifest there again.')
     expect(details).not.toHaveTextContent(/stays on/i)
     expect(within(details).queryByTestId('slack-mcp-details-no-card')).toBeNull()
     expect(details).not.toHaveTextContent(/PKCE|user scopes/)

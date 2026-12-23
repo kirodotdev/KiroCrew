@@ -626,18 +626,18 @@ The steps below are the manual path.
 1. **Create a Slack app** at https://api.slack.com/apps and enable **Socket Mode**. Generate an app-level token (`xapp-`) with the `connections:write` scope.
 2. **Add a bot user** with these Bot Token Scopes:
    `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
-   `commands`, `files:read`, `files:write`, `groups:history`, `groups:read`,
+   `commands`, `files:read`, `files:write`, `groups:read`,
    `im:history`, `im:read`, `im:write`, `reactions:write`, `users:read`, and
-   `users:read.email`.
-3. **Add User Token Scopes** if the same app supplies a user token to a
-   separately configured Slack MCP/search integration: `channels:history`,
-   `channels:read`, `groups:history`, `groups:read`, `im:history`, `im:read`,
-   `mpim:history`, `mpim:read`, `search:read`, and `users:read`. The gateway
-   does not consume this `xoxp-...` token. **Slack tools for your agents**
-   (`slack.slack_mcp`, below) replaces this list in the generated manifest.
+   `users:read.email`. Add `groups:history` only if the bot should read the
+   private channels it is in: without it an @mention there is still answered,
+   but a thread reply with no @mention is not heard and earlier messages cannot
+   be read.
+3. **No user token scopes.** The gateway uses only the bot token. **Slack tools
+   for your agents** (`slack.slack_mcp`, below) adds the user scopes Slack's MCP
+   server needs.
 4. **Subscribe to bot events**: `message.im`, `message.channels`,
-   `message.groups`, `app_mention`, `app_home_opened`, `file_change`, and
-   `member_joined_channel`. Install or reinstall the app to grant the scopes and
+   `app_mention` and `app_home_opened`, plus `message.groups` if you added
+   `groups:history`. Install or reinstall the app to grant the scopes and
    get the bot token (`xoxb-`).
    When you open the bot's Home tab, Kiro Crew publishes its status page there;
    set `slack.home_tab_builtin` to `false` to keep a Home view you publish
@@ -791,18 +791,18 @@ exactly as with the switch off, and the page says why under the switch.
   says so once.
   It adds the `code_channels:manage`, `chat:write.customize`, `canvases:write`,
   `channels:write.invites`, `groups:write.invites` and `pins:write` scopes (the last
-  lets the work board pin itself in its channel). Your workspace must have
+  lets the work board pin itself in its channel), and `groups:history` with the
+  `message.groups` event, since a code channel can be private. Your workspace must have
   Slack code channels enabled.
 - **Slack tools for your agents** (`slack.slack_mcp`) lets the same Slack app also serve
   Slack's MCP server (`https://mcp.slack.com/mcp`), so each person can connect their agents
   to Slack as themselves. It adds `settings.is_mcp_enabled: true`,
   `oauth_config.pkce_enabled: true` and the redirect URL `http://localhost:48106/callback`,
-  and replaces the manifest's user scopes with the 18 read-only ones Slack's MCP server
+  and the 18 read-only user scopes Slack's MCP server
   needs (`search:read.public`, `.private`, `.mpim`, `.im`, `.files`,
   `.users`; `channels:`, `groups:`, `mpim:` and `im:history` and `:read`; `users:read`,
-  `files:read`, `canvases:read`, `lists:read`), with no write scope. The older
-  `search:read` leaves the manifest; scopes an installed app was already granted stay on
-  it until the app is reinstalled. Off, the manifest is unchanged. The gateway runs
+  `files:read`, `canvases:read`, `lists:read`), with no write scope. Off, the
+  manifest asks for no user scope. The gateway runs
   nothing for it, so the page shows no capability
   line. The page shows the switch only while Connections offers a Slack card (the card
   is what uses these lines; the Connections gallery must be on), or while the switch is
@@ -879,7 +879,8 @@ enabled* (Slack refuses a feature, such as code channels, for this workspace), *
 report the app's scopes: select **Check again** first, and open the update steps with
 **Show update steps** only if it still cannot check and threads show no Stop button). To update:
 copy the manifest, open the app's **App Manifest** page (the panel links it), replace the
-YAML, save, reinstall the app when Slack asks, then select **Check again**: the gateway
+YAML (an app that reads private channels with code channels off: uncomment the
+`groups:history` and `message.groups` lines first, or it loses them), save, reinstall the app when Slack asks, then select **Check again**: the gateway
 picks up the new permissions at once. Slack does not report event subscriptions, so the
 check covers scopes only. It does not report an app's user scopes or settings to the bot
 token either, so the panel lists the Slack tools switch's lines without checking them. If Slack refuses a feature at runtime (`feature_disabled`,

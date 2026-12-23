@@ -403,7 +403,7 @@ class SlackClientOps(ABC):
         """Probe whether the bot token can read *channel*'s history.
 
         Returns the Slack API error code when the read fails with a definite
-        API error (e.g. ``missing_scope`` on an install that predates the
+        API error (e.g. ``missing_scope`` on an install without the
         ``groups:history`` scope, or ``channel_not_found`` when the token
         cannot see the channel), or None when the channel is readable or the
         outcome is undeterminable (transient network failure). Never raises.

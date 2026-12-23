@@ -188,16 +188,40 @@ def test_the_bot_check_reuses_the_name_lookup(tmp_path: Path) -> None:
 
 
 def test_an_error_or_missing_scope_falls_back_to_the_id() -> None:
-    web, clock = _Web({"W1": _missing_scope()}, {"G1": _missing_scope()}), _Clock()
+    web = _Web({"W1": RuntimeError("down")}, {"G1": _missing_scope()})
+    clock = _Clock()
     names = Names(lambda: web, clock=clock, wait_s=NO_DEADLINE_S)
     assert names.names("W1", "G1") == ("", "")
-    # The failure is kept for a short while, so a missing scope is not asked per message.
+    # The failure is kept for a short while, so an error is not asked per message.
     names.names("W1", "G1")
     assert len(web.calls) == 2
     _settle(names)
     clock.now += ERROR_TTL_S + 1
     names.names("W1", "G1")
     assert len(web.calls) == 4
+
+
+def test_a_user_lookup_without_the_scope_is_not_asked_again_for_an_hour() -> None:
+    # The default app has no users:read: one refusal per person, not one a minute.
+    web, clock = _Web({"W1": _missing_scope()}, {}), _Clock()
+    logs: list[tuple[str, dict[str, Any]]] = []
+    names = Names(
+        lambda: web,
+        log=lambda event, /, **kw: logs.append((event, kw)),
+        clock=clock,
+        wait_s=NO_DEADLINE_S,
+    )
+    assert names.names("W1", "") == ("", "")
+    _settle(names)
+    clock.now += ERROR_TTL_S + 1
+    assert names.names("W1", "") == ("", "")
+    _settle(names)
+    assert web.calls == [("users.info", "W1")]
+    assert logs == [("user_lookup_failed", {"error": "missing_scope"})]
+    clock.now += NAME_TTL_S
+    names.names("W1", "")
+    _settle(names)
+    assert web.calls == [("users.info", "W1")] * 2
 
 
 def test_a_failed_lookup_still_fails_the_bot_check_closed() -> None:

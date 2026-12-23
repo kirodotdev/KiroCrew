@@ -531,7 +531,7 @@ a construct a repository guard reads by path moves only together with that guard
 
 The bundled `slack-manifest.yaml` is the setup source of truth. Its bot scopes
 are `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
-`commands`, `files:read`, `files:write`, `groups:history`, `groups:read`,
+`commands`, `files:read`, `files:write`, `groups:read`,
 `im:history`, `im:read`, `im:write`, `reactions:write`, `users:read`, and
 `users:read.email` (Share Slack access adds a person by email with
 `users.lookupByEmail`). That one is in `slack_manifest.OPTIONAL_BOT_SCOPES`: the
@@ -540,21 +540,29 @@ needing an update nor offers it as a leftover to remove, since only the
 add-by-email needs it and its refusal names it.
 The Slack Code switches add gated scopes: `assistant:write` with agent
 sessions; `canvases:write`, `channels:write.invites`, `chat:write.customize`,
-`code_channels:manage`, `groups:write.invites` and `pins:write` with code
-channels. Without code channels the manifest carries `canvases:write` on a
+`code_channels:manage`, `groups:history`, `groups:write.invites` and
+`pins:write` with code channels. Without code channels the manifest carries `canvases:write` on a
 commented line (`slack_manifest.CONDUCTOR_CANVAS_SCOPE`): a Conductor thread's
 canvas of its channel's work uses it when the owner adds it, an install without it
 is not out of date, and `manifest_status` does not offer it as a leftover while
 `slack.thread_conductor` is on.
-`message.groups` is subscribed alongside `message.channels` so private-channel
-turns and thread continuation are delivered.
+`groups:history` and `message.groups` come with code channels, which can be
+private and answer every message. Without that switch the manifest offers both
+on commented lines (`slack_manifest.PRIVATE_HISTORY_SCOPE`): an @mention in a
+private channel arrives as `app_mention` without them, but a thread reply with
+no @mention, history reads and a tracked private channel need them. An install
+that holds the scope is not offered it as a leftover. What the install holds
+does not change the manifest (`GET /api/slack/manifest` and `kirocrew manifest`
+render the same text; the deep link is it without comments): an existing app that holds both keeps them
+only if the owner uncomments both lines before saving the manifest, which the
+commented lines say. The base events are
+`message.im`, `message.channels`, `app_mention` and `app_home_opened`;
+`file_change` and `member_joined_channel` are not subscribed (no handler acts
+on them).
 
-The manifest also requests user scopes `channels:history`, `channels:read`,
-`groups:history`, `groups:read`, `im:history`, `im:read`, `mpim:history`,
-`mpim:read`, `search:read`, and `users:read`. These scopes apply only to a
-separately configured Slack MCP/search integration's `xoxp-...` token. The
-gateway constructs every Slack client with `SLACK_BOT_TOKEN`; it does not read
-or store the user token.
+The gateway constructs every Slack client with `SLACK_BOT_TOKEN` and holds no
+user token, so without the Slack MCP switch the manifest asks for no user
+scope.
 
 The Slack MCP switch (`slack.slack_mcp`) is in `slack_manifest.FEATURES` but has
 no bot scope, so it is not in `FEATURE_SCOPES` and the capability probe, latches
@@ -562,9 +570,8 @@ and runtime gate never see it. With it on, the manifest adds
 `settings.is_mcp_enabled`, `oauth_config.pkce_enabled` and the redirect URL
 `http://localhost:48106/callback`, and its user scopes become exactly the
 read-only set the Slack MCP server needs (the Slack Connections card's
-`recommended_scopes`): the template's one `#@!slack_mcp` line, `search:read`,
-renders only while the switch is off. With it off, the rendered manifest is
-byte-identical to the one without the switch.
+`recommended_scopes`). With it off, the rendered manifest is byte-identical to
+the one without the switch.
 
 The manifest's one slash command is `/{{COMMAND}}`, rendered by `slack_manifest.slash_command(alias)` as `kirocrew-<alias>` (lowercase, cut to Slack's 32-character limit), because Slack resolves command names across a whole Enterprise Grid org and two installs registering the same `/kirocrew` collide. The dashboard's default alias `kirocrew` keeps `/kirocrew`. Slack delivers only commands the app registered, so `_handle_slash` and the code-channel router (both through `slack_manifest.is_app_command`) answer the live `/{slack.command}`, the shown `/{orch.slack_command}`, and every name `slack_manifest.MANIFEST_COMMAND_RE` matches (`/kirocrew` and `/kirocrew-<alias>`), whichever manifest created the app; no restart is needed. `kirocrew manifest` still prints the `kirocrew config set slack.command kirocrew-<alias>` line (applied live): `GET /api/slack/manifest` with no alias renders from the saved `slack.command`, so saving it is what keeps a later manifest update on the alias name. Once the owner gate passes, the typed name becomes `orch.slack_command`, so usage replies, the fallback help, the Home tab and the code-channel pickers name a command this app registered even while `slack.command` is the default; a `slack.command` change sets it again. Owner gating and the deny audit are the same for every answered name. Any other name is dropped.
 
@@ -1964,12 +1971,11 @@ Available to all allowed users.
 
 ### Channel Monitoring
 - Config: `config.json → slack.tracking_channels` — list of channel IDs to watch
-- Event: `member_joined_channel` — fires when a user joins a channel the bot is in
-- Requires `channels:read` scope (for public channels) and `groups:read` (for private)
-- A user joining a monitored channel prompts nothing: multi-user access is disabled, so there is no allowlist prompt to send
+- A user joining a monitored channel prompts nothing: multi-user access is disabled, so there is no allowlist prompt to send. The manifest does not subscribe to `member_joined_channel`; an older app that still sends it reaches a handler that returns
+- A tracked private channel needs `groups:history` and `message.groups`, which the default manifest offers on commented lines
 - If `tracking_channels` is empty, no monitoring occurs
 - The owner's allowlist and tracking controls (the approve and deny buttons, the remove buttons, the channels modal's add and remove) go through `_save_then_apply` (`slack/interactions_settings.py`): an add reaches the running set only after `config.json` saved it; a remove applies at once and again after its own save. Until a remove's save returns, its id is in `handler._removes_in_flight`: `is_tracked_channel` refuses it whatever puts it back in the set (a config reload, the modal, a select), and an add whose save returns meanwhile leaves it out, because saves run one at a time in click order, so that add was clicked before the remove. One gap is left: a config reload that read the file before the remove's save can put a channel back for that one reload cycle, until the cycle that the write removing it from the file wakes. A refused save (a wrong-shaped entry, an unreadable config, a disk error) replaces the success text with what is in force (a refused Keep still tracks or allows the id; a refused deny or Ignore leaves it off), that it was not saved, and why, and records no SEL event
-- Tracked channels are capability-probed (`slack/scope_probe.py`, one `conversations.history` call with `limit=1`) after the socket connects at startup or on a reconnect, and whenever a channel is added to tracking. A `missing_scope`/`channel_not_found` result logs a warning and pushes a dashboard notification — a private channel tracked under an install predating `groups:history` would otherwise fail silently. Deferred (`asyncio.create_task`), best-effort: transient network errors report nothing
+- Tracked channels are capability-probed (`slack/scope_probe.py`, one `conversations.history` call with `limit=1`) after the socket connects at startup or on a reconnect, and whenever a channel is added to tracking. A `missing_scope`/`channel_not_found` result logs a warning and pushes a dashboard notification that the bot cannot read channel history. With the default private-channel permissions, @mentions still arrive, but messages and thread replies without one do not. The `missing_scope` advice offers adding `groups:history` and `message.groups` and reinstalling if the bot should read the whole private channel. The `channel_not_found` advice says to check the channel ID and invite the bot; nothing arrives from a channel the bot has not joined. Deferred (`asyncio.create_task`), best-effort: transient network errors report nothing
 - `/<command> #channel` adds a tracking channel via owner approval
 - The dashboard's **Settings → Messaging Channels → Slack → Tracked channels** editor (`SlackPanel.tsx`) lists `GET /api/slack/config`'s `tracking_channels` (IDs only) and saves the edit, not the whole list: `PUT` takes `tracking_channels_add` (public or private channel IDs, `TRACKED_CHANNEL_ID_RE`) and `tracking_channels_remove` (stored IDs verbatim, so a hand-written entry can be dropped too). `slack/tracked_channels.apply_tracking_edit` applies it to the section re-read inside the config lock, so a channel added in the channels modal meanwhile stays and a kept entry keeps its activation and agent; a new entry is `{"channel_id": ...}` (default `mention`). A list pinned in `config.local.json`, or an unreadable `config.local.json`, refuses the edit with 409, as does a stored `tracking_channels` that is not a list
 - Every untracked-channel refusal (send, update, pin, react, history read) is `tracked_channels.untracked_channel_error`: it names both owner-only routes (the Settings editor and `/<command> channels`) and says no restart is needed

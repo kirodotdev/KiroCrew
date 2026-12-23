@@ -149,7 +149,7 @@ export interface SlackManifestChange {
   removed_features: string[]
   /** `oauth_config.scopes.user`: a bot token cannot confirm these. */
   added_user_scopes: string[]
-  /** User scopes the switch drops from the manifest (Slack tools drops `search:read`). */
+  /** User scopes the switch drops from the manifest. */
   removed_user_scopes: string[]
   /** `<path>: <value>` lines (`settings.is_mcp_enabled: true`); unconfirmable too. */
   added_settings: string[]

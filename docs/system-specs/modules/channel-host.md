@@ -20,15 +20,23 @@ Socket Mode come through `slack-sdk`, which core already pins. Its environment i
 listed in `server.py`'s docstring: `SLACK_ENV_FILE` (an owner-only file holding
 `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN`, so the gateway config names a path, never a
 token), `CHANNEL_REAL=1` for real Slack (Socket Mode inbound, journaled and fsynced
-before each ack, an envelope from a workspace other than the token's acked and dropped, history backfilled on connect; a message from a channel, private channel or group DM is backfilled only when it mentions the bot, until a live message of that kind shows the app subscribes to every message of it, so a mention-only app is not handed other bots' requests; a reaction's author is looked up with `users.info`, so a bot's reaction is a bot's under `"*"`; each message's sender is named from the `user_profile` (a bot's, `bot_profile`) Slack puts on the message, else `users.info`, and its conversation from `conversations.info` (`names.py`: a name a message's profile carried is learned for that id, so its later reactions, clicks and profile-less posts are named with no lookup; cached an hour, a failure or missing scope for a minute, the bot check reusing a successful answer but asking again past a cached failure, and keeping each successful classification for the feed's life, apart from the name TTL; a DM is named by its person, a private channel or group DM only when the token can read it, which the shipped manifest's `channels:read`/`im:read` do not cover; a lookup runs on its own thread; a live Socket Mode event takes only cached names, so its ack never waits, and a backfilled message waits at most 1.5 s; a missing name leaves the ids alone and the cache fills for the next message) into the event's `user_name` and `channel_name`), `SLACK_REPLY_ONLY` (per bot: a message opens its conversation only for the bots whose sender list hears its author),
+before each ack, an envelope from a workspace other than the token's acked and dropped, history backfilled on connect; a message from a channel, private channel or group DM is backfilled only when it mentions the bot, until a live message of that kind shows the app subscribes to every message of it, so a mention-only app is not handed other bots' requests; a reaction's author is looked up with `users.info`, so a bot's reaction is a bot's under `"*"`; each message's sender is named from the `user_profile` (a bot's, `bot_profile`) Slack puts on the message, else `users.info`, and its conversation from `conversations.info` (`names.py`: a name a message's profile carried is learned for that id, so its later reactions, clicks and profile-less posts are named with no lookup; cached an hour, a failure for a minute and a user lookup's missing scope for an hour, the bot check reusing a successful answer but asking again past a cached failure, and keeping each successful classification for the feed's life, apart from the name TTL; a DM is named by its person, a private channel or group DM only when the token can read it, which the shipped manifest's `channels:read`/`im:read` do not cover; a lookup runs on its own thread; a live Socket Mode event takes only cached names, so its ack never waits, and a backfilled message waits at most 1.5 s; a missing name leaves the ids alone and the cache fills for the next message) into the event's `user_name` and `channel_name`), `SLACK_REPLY_ONLY` (per bot: a message opens its conversation only for the bots whose sender list hears its author),
 `SLACK_SEED_SINCE_S`. Its bot token scopes and Socket Mode events are owned by
 `website/src/pages/members/slackChannelManifest.ts` (the Bots page's app manifest):
-the four `*:history` scopes, `channels:read`, `im:read`, `users:read`,
-`chat:write`, `reactions:read`, `reactions:write`, `app_mentions:read`, `files:read`
-and `files:write`, and the four `message.*` events, `app_mention` and
-`reaction_added`. `test/channel_slack/test_app_manifest_scopes.py` fails when the
+`channels:history`, `im:history`, `mpim:history`, `channels:read`, `im:read`,
+`chat:write`, `reactions:write`, `app_mentions:read`, `files:read`
+and `files:write`, and `message.channels`, `message.im`, `message.mpim` and `app_mention`.
+No `groups:history` or `message.groups`: in a private channel the Bot
+hears only @mentions (as `app_mention`) unless the owner adds both to the app in Slack,
+and no user scope. No `users:read`: a person is named from the profile on their own
+message, when Slack puts one there, and keeps the id alone until then; a `users.info` Slack
+refuses for the missing scope is asked again once an hour, not once a minute, so after
+the owner adds the scope a name can take up to an hour (or a server restart) to show. No
+`reactions:read` or `reaction_added`: a reaction carries no profile, so without
+`users:read` its author cannot be told from a bot; the Bot hears reactions once the
+owner adds all three to the app in Slack. `test/channel_slack/test_app_manifest_scopes.py` fails when the
 server calls a Slack method or handles an event those lists do not cover, or when
-they ask for one it does not use. Its unit tests are `test/channel_slack/`; the end-to-end runs
+they ask for one it does not use beyond the ones left out on purpose (`NOT_ASKED_SCOPES`, `NOT_ASKED_EVENTS`). Its unit tests are `test/channel_slack/`; the end-to-end runs
 against a fake Slack, and the live scripts a person runs against real Slack, are in
 `scripts/channel_slack/`.
 
@@ -625,9 +633,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   pass; the other method continues. The next pass runs after the longer of the
   rest and all Slack `Retry-After` deadlines, as does a pass a timeout ended.
   A gap whose read fails stays saved and is asked once per paced pass; passes
-  are at least 300 s apart. Only a gap Slack answers `thread_not_found` for is
-  dropped at once; the thread's tracking marks stay, so it is read on the next
-  connect. A gap whose read timed out moves behind the others, thread gaps
+  are at least 300 s apart. The feed drops a gap on `thread_not_found`, or on
+  `missing_scope` if the gap belongs to an untracked thread; other `missing_scope`
+  gaps keep their start and move behind the gaps saved at that moment. A gap whose read timed out moves behind the others, thread gaps
   included, so a history read that keeps timing out does not hold back the thread
   reads. A rate-limited gap keeps its place. Deleted threads' gaps stay
   absent on retries; the next hello pins their tracked threads again.
