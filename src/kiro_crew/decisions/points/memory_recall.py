@@ -383,9 +383,9 @@ async def keep_decision(
     IS the egress of the owner's remembered notes. Earlier checks only save work;
     the tab can close while the search runs. ``None`` asserts nothing further.
 
-    *candidates* are WIRE rows (``{key, snippet}`` from :func:`screen_candidates`),
+    *candidates* are SCREENED rows (``{key, snippet}`` from :func:`screen_candidates`),
     already capped, key-screened and redacted, and not re-screened here. A store
-    row carries ``id`` instead of ``key``, so it cannot pass for a wire row.
+    row carries ``id`` instead of ``key``, so it cannot pass for a screened row.
 
     *trace* receives the outcome row's fields (turn id, menu size, excerpt cost,
     mean keep probability).
@@ -435,12 +435,21 @@ def question_id(index: int) -> str:
     return f"m{index}"
 
 
+def memory_label(index: int) -> str:
+    """The name candidate *index* goes by on the wire, in its question and in its state row.
+
+    One label on both sides, so the model can tell which row a question asks about.
+    The episode id stays off the wire for the reason :func:`question_id` gives.
+    """
+    return f"Memory {index + 1}"
+
+
 def build_questions(rows: Sequence[Mapping[str, str]]) -> list[Question]:
     """One keep/drop question per screened candidate, in candidate order."""
     return [
         Choice(
             question_id(index),
-            f"Memory {index + 1} is offered to this turn's prompt. "
+            f"{memory_label(index)} is offered to this turn's prompt. "
             f"Answer {KEEP_OPTION} if it helps with this message, "
             f"{DROP_OPTION} if it is not worth its place in the prompt.",
             options=list(KEEP_OPTIONS),
@@ -569,11 +578,16 @@ def build_state(text: str, rows: Sequence[Mapping[str, str]]) -> dict[str, Any]:
     conversation, already chosen by relevance to this message, so spending the
     consented history ceiling on a second, unranked copy of the same transcript
     would make the question worse and the egress larger.
+
+    Each row's ``key`` is its :func:`memory_label`, the name its question uses, so
+    *rows* must be in the order and count :func:`build_questions` is given. The
+    episode id in the screened row is not sent.
     """
     return {
         "message": message_excerpt(text),
         "candidates": [
-            {"key": str(row.get("key", "")), "snippet": str(row.get("snippet", ""))} for row in rows
+            {"key": memory_label(index), "snippet": str(row.get("snippet", ""))}
+            for index, row in enumerate(rows)
         ],
     }
 
