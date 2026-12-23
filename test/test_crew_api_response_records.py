@@ -676,6 +676,227 @@ def test_a_schedule_runs_record_still_reads_after_a_rollback_and_back(
     assert _path(store).exists()
 
 
+TOKENS = {"input_tokens": 12, "output_tokens": 0, "total_tokens": 12}
+
+
+def _with_usage(usage: Any, response_id: str = ID) -> dict[str, Any]:
+    return _record(response_id, response={**_response(response_id), "usage": usage})
+
+
+def _usage_file(store: ResponseStore, response_id: str = ID) -> Path:
+    return _path(store, response_id).with_name(f"{response_id}.usage")
+
+
+@pytest.mark.parametrize("usage", [TOKENS, {"credits": 1.5}, {**TOKENS, "credits": 2}])
+def test_a_record_with_usage_still_reads_after_a_rollback_and_back(
+    store: ResponseStore, usage: dict[str, Any]
+) -> None:
+    store.save(_with_usage(usage))
+    raw = json.loads(_path(store).read_text(encoding="utf-8"))
+    # An earlier build believes a record only when its usage is null; the figures are in
+    # a file beside it that no earlier build reads or sweeps.
+    assert raw == _record()
+    # Read again after the rollback, by this build: the figures are back.
+    again = ResponseStore(directory=store.directory, clock=store.clock)
+    assert again.load(ID) == _with_usage(usage)
+
+
+#: Usages with nothing good in them: no item passes ``llm_helpers.good_usage``.
+BAD_USAGE = [
+    {},
+    [],
+    {"input_tokens": 1},
+    {**TOKENS, "input_tokens": True},
+    {**TOKENS, "input_tokens": -1},
+    {**TOKENS, "input_tokens": 1.5},
+    {"input_tokens": 1, "output_tokens": 2, "total_tokens": 4242},
+    {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+    {"credits": None},
+    {"credits": True},
+    {"credits": -1},
+    {"credits": 0},
+    {"credits": 0.0},
+    {"credits": float("nan")},
+    {"credits": float("inf")},
+    {"credits": 10**400},
+]
+
+
+def _one_warning(caplog: pytest.LogCaptureFixture) -> str:
+    (record,) = [r for r in caplog.records if r.name == records.logger.name]
+    assert record.levelname == "WARNING"
+    return record.getMessage()
+
+
+@pytest.mark.parametrize("usage", BAD_USAGE)
+def test_a_usage_this_writer_never_makes_is_neither_kept_nor_served(
+    store: ResponseStore, usage: Any, caplog
+) -> None:
+    # The record itself is sound either way, so it is kept and served without the figures.
+    store.save(_with_usage(usage))
+    assert not _usage_file(store).exists()
+    assert store.load(ID) == _record()
+    store.save(_with_usage(TOKENS))
+    _usage_file(store).write_text(json.dumps(usage), encoding="utf-8")
+    caplog.clear()
+    assert store.load(ID) == _record()
+    assert _path(store).exists()
+    said = _one_warning(caplog)
+    assert ID in said and "4242" not in said
+
+
+@pytest.mark.parametrize(
+    ("usage", "good"),
+    [
+        pytest.param({**TOKENS, "credits": -1}, TOKENS, id="bad credits"),
+        pytest.param({**TOKENS, "credits": 0}, TOKENS, id="zero credits"),
+        pytest.param(
+            {**TOKENS, "total_tokens": 4242, "credits": 2}, {"credits": 2}, id="total not the sum"
+        ),
+        pytest.param(
+            {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "credits": 1.5},
+            {"credits": 1.5},
+            id="all-zero counts",
+        ),
+        pytest.param({**TOKENS, "note": "4242"}, TOKENS, id="another key"),
+    ],
+)
+def test_a_bad_item_beside_a_good_one_costs_only_itself(
+    store: ResponseStore, caplog, usage: dict[str, Any], good: dict[str, Any]
+) -> None:
+    # Kept: only the good item is written.
+    store.save(_with_usage(usage))
+    assert json.loads(_usage_file(store).read_text(encoding="utf-8")) == good
+    assert store.load(ID) == _with_usage(good)
+    assert not [r for r in caplog.records if r.name == records.logger.name]
+    # Read: a file that holds the bad item serves the good one and the reply.
+    _usage_file(store).write_text(json.dumps(usage), encoding="utf-8")
+    assert store.load(ID) == _with_usage(good)
+    said = _one_warning(caplog)
+    assert ID in said and "4242" not in said
+
+
+def test_a_usage_file_nobody_may_read_leaves_the_reply_readable(
+    store: ResponseStore, monkeypatch, caplog
+) -> None:
+    store.save(_with_usage(TOKENS))
+    read = records.read_bytes_with_retry
+
+    def refuse_the_usage(path: Path, **kwargs: Any) -> bytes:
+        if path == _usage_file(store):
+            raise PermissionError(13, "Permission denied")
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(records, "read_bytes_with_retry", refuse_the_usage)
+    assert store.load(ID) == _record()
+    assert _one_warning(caplog) == (
+        f"The usage of Crew API response {ID} cannot be read (PermissionError); it reads as null"
+    )
+
+
+@pytest.mark.parametrize("content", [b"{not json 4242", b"\xff\xfe4242", b"[" * 4000, b""])
+def test_a_damaged_usage_file_leaves_the_reply_readable(
+    store: ResponseStore, caplog, content: bytes
+) -> None:
+    store.save(_with_usage(TOKENS))
+    _usage_file(store).write_bytes(content)
+    assert store.load(ID) == _record()
+    said = _one_warning(caplog)
+    # Names the response, never what the file held.
+    assert ID in said and "4242" not in said
+
+
+def test_a_usage_that_cannot_be_written_does_not_cost_the_record(
+    store: ResponseStore, monkeypatch, caplog
+) -> None:
+    write = records.atomic_write
+
+    def refuse_the_usage(path: Path, text: str, **kwargs: Any) -> None:
+        if path.name.endswith(".usage"):
+            raise PermissionError(13, "Permission denied")
+        write(path, text, **kwargs)
+
+    monkeypatch.setattr(records, "atomic_write", refuse_the_usage)
+    store.save(_with_usage(TOKENS))
+    assert store.load(ID) == _record()
+    assert ID in _one_warning(caplog)
+
+
+def test_a_record_whose_usage_file_is_gone_still_reads(store: ResponseStore) -> None:
+    store.save(_with_usage(TOKENS))
+    _usage_file(store).unlink()
+    assert store.load(ID) == _record()
+
+
+def test_the_usage_is_written_before_the_record_and_as_private(
+    store: ResponseStore, monkeypatch
+) -> None:
+    written: list[tuple[str, dict[str, Any]]] = []
+    write = records.atomic_write
+
+    def note(path: Path, text: str, **kwargs: Any) -> None:
+        written.append((path.name, kwargs))
+        write(path, text, **kwargs)
+
+    monkeypatch.setattr(records, "atomic_write", note)
+    store.save(_with_usage(TOKENS))
+    private = {"fsync": True, "restrict_to_owner": True, "newline": "\n"}
+    assert written == [(f"{ID}.usage", private), (f"{ID}.json", private)]
+    assert _usage_file(store).stat().st_mode == _path(store).stat().st_mode
+
+
+def test_a_usage_file_whose_record_was_not_written_is_no_record(
+    store: ResponseStore, monkeypatch
+) -> None:
+    write = records.atomic_write
+
+    def fail_on_the_record(path: Path, text: str, **kwargs: Any) -> None:
+        if path.name.endswith(".json"):
+            raise OSError("disk full")
+        write(path, text, **kwargs)
+
+    monkeypatch.setattr(records, "atomic_write", fail_on_the_record)
+    with pytest.raises(OSError):
+        store.save(_with_usage(TOKENS))
+    assert _usage_file(store).exists()
+    assert store.load(ID) is None
+    # The sweep counts records only, and this is not one.
+    store._swept_at = None
+    assert store.sweep() == 0
+
+
+def test_the_sweep_removes_a_usage_file_with_its_expired_record(
+    store: ResponseStore, clock: _Clock
+) -> None:
+    store.save(_with_usage(TOKENS))
+    clock.now = START + records.RETENTION_SECS
+    store._swept_at = None
+    assert store.sweep() == 1
+    assert list(_path(store).parent.iterdir()) == []
+
+
+def test_a_usage_file_goes_with_its_record(store: ResponseStore, clock: _Clock) -> None:
+    store.save(_with_usage(TOKENS))
+    store.save(_record())
+    assert not _usage_file(store).exists()
+    store.save(_with_usage(TOKENS))
+    store.discard(ID)
+    assert not _usage_file(store).exists()
+    store.save(_with_usage(TOKENS))
+    store.save(_with_usage(TOKENS, OTHER))
+    later = START + records.RETENTION_SECS + 10
+    # A conversation's turn: its record outlives the time the usage was written with.
+    os.utime(_path(store), (later, later))
+    _path(store, OTHER).unlink()
+    clock.now = START + records.RETENTION_SECS
+    store._swept_at = None
+    store.sweep()
+    assert _usage_file(store).exists()
+    assert not _usage_file(store, OTHER).exists()
+    assert store.load(ID) is None
+    assert not _usage_file(store).exists()
+
+
 def test_a_record_saved_again_without_the_mark_loses_it(store: ResponseStore) -> None:
     store.save({**_record(), records.SCHEDULE_FIELD: True})
     store.save(_record())

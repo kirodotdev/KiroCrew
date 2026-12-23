@@ -645,7 +645,10 @@ def _parse_chats(chats: Any, *, signed: bool) -> tuple[HeldMode, ...]:
                 keep,
                 owner_set=keep and mode == "trust" and chat.get("owner_set") is True,
                 own_pick=keep and chat.get("own_pick") is True,
-                wake_clean=keep and chat.get("wake_clean") is True,
+                # A record written before wake marks were kept has no ``wake_clean``
+                # at all: the owner's kept chat comes back clean. A Bot's wake takes
+                # no Trust whatever its mark says (``wake_follows_chat_mode``).
+                wake_clean=keep and chat.get("wake_clean", True) is True,
             )
         ] = None
     return tuple(held)

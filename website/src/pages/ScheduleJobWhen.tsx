@@ -35,6 +35,17 @@ function Ago({ ts, word = t => t }: { ts: number; word?: (time: string) => strin
   return <>{useSecondClock(nowMs => word(fmtAgo(ts, nowMs)))}</>
 }
 
+/** A run that met a spent usage limit: the wait for its reset while the reset is
+ *  ahead, read against the shared clock so the line clears on a page left open,
+ *  then the plain last-ran line. Never the red Failed badge. */
+function UsageLimitWait({ until, ranAt }: { until?: number | null; ranAt: number }) {
+  const at = typeof until === 'number' && until > 0 ? until : 0
+  const waiting = useSecondClock(nowMs => at * 1000 > nowMs, at > 0)
+  return waiting && at > 0
+    ? <span className="block whitespace-normal text-[11px] leading-tight" data-testid="cron-usage-limit-wait">{i18nT('pages.schedulePage.usage_limit_wait', { time: fmtDateTimeNumeric(at) })}</span>
+    : <span className="block truncate text-[11px]"><Ago ts={ranAt} word={time => i18nT('pages.schedulePage.last_ran_at', { time })} /></span>
+}
+
 /** Why the next run sits later than the schedule says: a job with auto-pause
  *  off (or a raised limit) that keeps failing backs off, and `next_run_ts`
  *  already carries the shift. The gateway sends `failure_backoff_until` only
@@ -139,6 +150,10 @@ export function JobWhen({ job: j, pillInRow = false }: { job: CronJob; pillInRow
           // whether it still waits (the badge above) or not.
           : j.host_sign_in_held
             ? <span className="block truncate text-[11px]"><Ago ts={ranAt} word={time => i18nT('pages.schedulePage.last_ran_at', { time })} /></span>
+          // Met a spent usage limit: a wait for the reset, never red, and after
+          // the reset the plain last-ran line until the next run.
+          : j.usage_limit_held
+            ? <UsageLimitWait until={j.usage_limit_held_until} ranAt={ranAt} />
             : isTimedOut(j)
               ? ended('err', i18nT('components.executionsView.timeout'), 'cron-timed-out-note')
               : ended('err', i18nT('pages.schedulePage.last_run_failed'), 'cron-failed-note')

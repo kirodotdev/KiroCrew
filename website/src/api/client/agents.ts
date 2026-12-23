@@ -79,9 +79,9 @@ export interface BotChannelConnection {
   allow_conversations?: string[]
   /** The owner's own member id on the chat app; empty when unset. */
   owner_id?: string
-  /** The channels policy denied this entry when Kiro Crew started; a restart does not start it. */
+  /** The channels policy denied this entry when the host last read it; a restart does not start it. */
   denied?: boolean
-  /** The host has not started this entry as it is now. */
+  /** The host does not run this entry as it is now. */
   restart_needed: boolean
   has_bot_token?: boolean
   has_app_token?: boolean
@@ -104,6 +104,8 @@ export interface BotChannelSender {
 
 export interface BotChannelsRead {
   preview: boolean
+  /** A channel host runs: a save, a remove and a connection restart apply at once. */
+  live?: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
   /** `slack.transport`: over `relay` a Slack connection takes no token and needs a channel id. */
@@ -802,6 +804,9 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       put('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind), body).then(j) as Promise<BotChannelsRead>,
     removeBotChannel: (slug: string, kind: string, member: string) =>
       del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member)).then(j) as Promise<BotChannelsRead>,
+    // Restarts one connection's server from its saved entry; no other server restarts.
+    restartBotChannel: (slug: string, member: string, server: string) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/channels/restart', { member, server }).then(j) as Promise<BotChannelsRead>,
     // A crewmate's goals (the Goals tab). Every write is an owner action and
     // answers the whole record; `member` is the exact crew name (slugs are lossy).
     // With the Crew API data preview on, the record and its goal and key-result writes

@@ -2197,6 +2197,77 @@ pub struct CreateArtifactRequest {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CreateBotRequest {
+    #[doc = "The new Bot's name, held to the dashboard's Bot name rules."]
+    pub name: CreateBotRequestName,
+    #[doc = "The name of one of the App's own agents, as its agent file declares it."]
+    pub template: ::std::string::String,
+}
+#[doc = "The new Bot's name, held to the dashboard's Bot name rules."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct CreateBotRequestName(::std::string::String);
+impl ::std::ops::Deref for CreateBotRequestName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<CreateBotRequestName> for ::std::string::String {
+    fn from(value: CreateBotRequestName) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for CreateBotRequestName {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 80usize {
+            return Err("longer than 80 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateBotRequestName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for CreateBotRequestName {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for CreateBotRequestName {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CreateBotRequestName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 #[doc = "`CreateCommentRequest`"]
 #[derive(
     :: serde :: Deserialize,
@@ -4141,6 +4212,9 @@ pub struct GrantApp {
     PartialEq,
 )]
 pub struct GrantBots {
+    #[doc = "With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub app_created_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[doc = "With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
@@ -5055,6 +5129,9 @@ pub struct GrantSelf {
     PartialEq,
 )]
 pub struct GrantSelfBots {
+    #[doc = "With mode selected, the Bots this app created that it may use as well, none of them ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub app_created_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[doc = "Known values: selected, app_created, all. Open set: a later server may send others."]
@@ -9973,7 +10050,7 @@ pub enum UpdateScheduleSpec {
         timezone: ::std::option::Option<::std::string::String>,
     },
 }
-#[doc = "Filled when token counts are known; otherwise the whole field is null, never 0."]
+#[doc = "Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript)."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,
@@ -10000,7 +10077,7 @@ impl ::std::convert::From<::std::option::Option<UsageInner>> for Usage {
         Self(value)
     }
 }
-#[doc = "Filled when token counts are known; otherwise the whole field is null, never 0."]
+#[doc = "Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript)."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,

@@ -68,6 +68,7 @@ from kiro_crew.cron_script_procs import (
     _kill_proc_group,
     _log_run_timings,
     _once_more_after_a_config_save,
+    _output_of_an_exited_child,
     _run_sandboxed_once_more_after_a_config_save,
     _spawn_cancelled,
     _unregister_proc,
@@ -657,10 +658,11 @@ def run_script_sandboxed(
                 env=clean_env,
                 pass_fds=refused_fds,
                 start_new_session=True,
-                # Windows ignores start_new_session, so the child would share the
-                # gateway's console group and die on a Ctrl+C typed there. Its own
-                # group leaves the run's end to the cron stop path. 0 on POSIX.
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+                # Windows ignores start_new_session, so the child would share the gateway's
+                # console group and die on a Ctrl+C typed there. Its own group leaves the run's
+                # end to the cron stop path. Suspended until it is in its tree Job; 0 on POSIX.
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                | platform_compat.CREATE_SUSPENDED,
                 abort_retry=lambda: _spawn_cancelled(job_id),
                 # A granted child runs under -I, which ignores PYTHONUTF8. Text
                 # mode reads it in the locale's encoding outside UTF-8 mode and
@@ -686,6 +688,7 @@ def run_script_sandboxed(
         finally:
             for fd in refused_fds:
                 os.close(fd)
+        platform_compat.start_in_tree_job(proc)
         cron_scratch_used = True
         if _finish_spawn(job_id, proc):
             # The cancel raced the successful spawn, so the child is live and was
@@ -711,22 +714,25 @@ def run_script_sandboxed(
                     input=(stdin_payload + "\n") if stdin_payload is not None else body_stdin,
                     timeout=timeout,
                 )
-                exited_at = time.monotonic()
-                stdout, stderr = _script_text(raw_stdout), _script_text(raw_stderr)
-            except subprocess.TimeoutExpired:
-                # Popen.communicate does not kill the child on timeout
-                # (unlike subprocess.run) — clean up before re-raising.
-                _kill_proc_group(proc)
-                streams = _drain_after_kill(proc, job_id)
-                if isinstance(streams, tuple):
-                    printed = _script_output(
-                        _script_text(streams[0]),
-                        _script_text(streams[1]),
-                        envelope_tag,
-                        resolved_secret_env,
-                    )
-                    timed_out_output = {"output": printed} if printed else {}
-                raise
+            except subprocess.TimeoutExpired as timed_out:
+                exited = _output_of_an_exited_child(proc, timed_out, job_id)
+                if exited is None:
+                    # Popen.communicate does not kill the child on timeout
+                    # (unlike subprocess.run) — clean up before re-raising.
+                    _kill_proc_group(proc)
+                    streams = _drain_after_kill(proc, job_id)
+                    if isinstance(streams, tuple):
+                        printed = _script_output(
+                            _script_text(streams[0]),
+                            _script_text(streams[1]),
+                            envelope_tag,
+                            resolved_secret_env,
+                        )
+                        timed_out_output = {"output": printed} if printed else {}
+                    raise
+                raw_stdout, raw_stderr = exited
+            exited_at = time.monotonic()
+            stdout, stderr = _script_text(raw_stdout), _script_text(raw_stderr)
         finally:
             cancelled = _unregister_proc(job_id, proc)
         if cancelled:
@@ -1355,14 +1361,17 @@ def run_command_sandboxed(
                 return {"status": "error", "output": _SCRATCH_OWNER_ERROR, "exit_code": -1}
             try:
                 output, stderr_out = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                _kill_proc_group(proc)
-                _drain_after_kill(proc, job_id)
-                return {
-                    "status": "error",
-                    "output": f"Error: Command timed out after {timeout}s",
-                    "exit_code": -1,
-                }
+            except subprocess.TimeoutExpired as timed_out:
+                exited = _output_of_an_exited_child(proc, timed_out, job_id)
+                if exited is None:
+                    _kill_proc_group(proc)
+                    _drain_after_kill(proc, job_id)
+                    return {
+                        "status": "error",
+                        "output": f"Error: Command timed out after {timeout}s",
+                        "exit_code": -1,
+                    }
+                output, stderr_out = exited
         finally:
             if job_id:
                 cancelled = _unregister_proc(job_id, proc)
@@ -1562,12 +1571,19 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     )
     from kiro_crew.cron_script_procs import (  # noqa: F401
         _CANCELLED_PROC_JOBS,
+        _HELD_PIPES,
         _KILL_ESCALATION_GRACE_SECS,
+        _MAX_TAIL_READ,
         _P,
         _PROCS_LOCK,
         _RUN_MARKS,
         _RUNNING_PROCS,
         _SPAWNING_JOBS,
+        MAX_HELD_READS,
+        _close_pipes,
+        _drop_until_closed,
+        _read_so_far,
+        _read_what_it_holds,
         _resolve_safe_pgid,
         kill_running_process,
     )
