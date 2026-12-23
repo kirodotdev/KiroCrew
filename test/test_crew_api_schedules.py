@@ -137,10 +137,19 @@ class _Grants:
         return (la.REVOKED, grant_id) if grant_id not in self.rows else ("", "")
 
     def bots_a_turn_may_run(self, grant_id: str, now_is: Any) -> list[str]:
+        return self.bots_unless_paused(grant_id, now_is) or []
+
+    def bots_unless_paused(self, grant_id: str, now_is: Any) -> list[str] | None:
         row = self.rows.get(grant_id)
+        if row is not None and row["status"] == la.PAUSED:
+            return None
         if row is None or row["status"] != la.ACTIVE or "bots:chat" not in row["scopes"]:
             return []
         return list(row["bots"])
+
+    def in_memory_stop(self, grant_id: str) -> str:
+        row = self.rows.get(grant_id)
+        return la.STOP_WRITTEN if row is None or row["status"] != la.ACTIVE else ""
 
     def memory_setting(self, grant_id: str) -> str:
         return "read"
@@ -1504,7 +1513,7 @@ async def test_a_refused_run_writes_a_denial_row_and_counts_no_failure(client, m
     client.grants.rows[GRANT]["bots"] = []
     assert await client.state.crons.run_job(job_id)
     client.grants.rows[GRANT]["bots"] = [BOT]
-    # A pause between the judgement and the turn's registration.
+    # A revoke or a lost Bot between the judgement and the turn's registration.
     monkeypatch.setattr(runs, "_still_runs", lambda *_args: False)
     assert await client.state.crons.run_job(job_id)
     job = client.state.crons.get_job(job_id)

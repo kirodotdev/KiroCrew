@@ -284,6 +284,8 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/kas-login/poll"),
         # Saving a KIRO_API_KEY persists a credential the remote signs in with.
         ("POST", "/api/kas-login/api-key"),
+        # Saving the Kiro API key the remote's pods sign in with persists one too.
+        ("POST", "/api/pods/sign-in"),
         # Defense in depth for the routes that return or establish a credential
         # the remote otherwise gates on ``is_direct_local_request`` (the relay now
         # marks its upstream request RELAYED so that gate fails closed, but these

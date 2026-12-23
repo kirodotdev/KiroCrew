@@ -249,7 +249,7 @@ async def _resolve_slot(state: "DashboardState", session_key: str) -> Optional["
 def _slot_trusted(slot: Any) -> bool:
     from kiro_crew.dashboard.chat_runner import _slot_is_trusted
 
-    # The grant itself: a Bot's job turn reads Trust as off, yet the grant is on.
+    # The grant itself: a job's wake that takes no grant reads Trust as off.
     return bool(_slot_is_trusted(slot, granted=True))
 
 
@@ -395,7 +395,11 @@ async def deliver_to_session(
         if not (steer and not untrusted):
             return False
         steered = await session_deliver.deliver(
-            state, slot, text, session_deliver.peer(steer=True, owner=owner), author=author
+            state,
+            slot,
+            text,
+            session_deliver.peer(steer=True, owner=owner, outside_text=not owner),
+            author=author,
         )
         if steered not in (session_deliver.DELIVERED_STEERED, session_deliver.DELIVERED_REQUEUED):
             return False  # the turn ended first: the next try starts a turn of its own
@@ -428,7 +432,11 @@ async def deliver_to_session(
             slot,
             text,
             session_deliver.peer(
-                steer=False, untrusted=untrusted, start_only=admit is not None, owner=owner
+                steer=False,
+                untrusted=untrusted,
+                start_only=admit is not None,
+                owner=owner,
+                outside_text=not untrusted and not owner,
             ),
             author=author,
         )

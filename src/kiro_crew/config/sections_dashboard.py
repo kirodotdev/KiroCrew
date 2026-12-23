@@ -149,6 +149,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
+    # Has server behavior: dashboard.handlers.automations answers GET /api/automations
+    # (the read-only Automations tab of Customize) only while it is on.
+    "automations",
     # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
     # background compaction for KAS dashboard chats (not cron) and stops Crew's own
     # threshold compaction on them.
