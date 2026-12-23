@@ -336,6 +336,9 @@ _BOTH = pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
         pytest.param({"not": {}}, "a", "unsupported", id="unsupported"),
         pytest.param({"$ref": "#/$defs/none"}, "a", "names nothing", id="dangling-ref"),
         pytest.param({"$ref": "#/$defs/loop"}, "a", "loop", id="loop"),
+        pytest.param({"$ref": "https://e.x/s"}, "a", "outside itself", id="remote-ref"),
+        pytest.param({"$id": "s", "$ref": "#/$defs/loop"}, "a", "nested", id="nested-id"),
+        pytest.param({}, {1: "a"}, "keys must be strings", id="key-not-a-string"),
         pytest.param({"anyOf": []}, "a", "malformed", id="empty-alternatives"),
     ],
 )
@@ -350,6 +353,15 @@ def test_only_a_value_the_schema_forbids_is_a_miss(keyword, branch, value, says)
         says = says or "matches none"
     with pytest.raises(ValidationError, match=says):
         validate_mcp_tool_arguments({"a": value}, schema)
+
+
+@_BOTH
+def test_a_branch_that_uses_up_the_budget_refuses_the_call(monkeypatch, keyword):
+    schema = _one({keyword: [{"items": _INT}, {"type": "null"}]})
+    validate_mcp_tool_arguments({"a": [1] * 50}, schema)
+    monkeypatch.setattr(jsa, "_MCP_ARGS_MAX_STEPS", 20)
+    with pytest.raises(ValidationError, match="too many steps"):
+        validate_mcp_tool_arguments({"a": [1] * 50}, schema)
 
 
 @pytest.mark.parametrize("undecided_first", [True, False])
