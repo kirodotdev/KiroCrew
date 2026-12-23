@@ -52,7 +52,7 @@ import { gcOrphanedStorage } from '../utils/storageGc'
 import { useMetricsReadout } from './topbar/metricsReadout'
 import { useCapsuleFold } from './topbar/capsuleFold'
 import { Package } from 'lucide-react'
-import { useFirstRunChapters } from './boot/firstRun'
+import { dropHeldOnboardingReplay, useFirstRunChapters, useOnboardingReplayHeld } from './boot/firstRun'
 import { shownAuthBanner, useOwnerCheckSignIn } from './boot/ownerCheckSignIn'
 import { PREVIEW_EXPAND_EVENT } from '../components/WebPreviewPanel'
 import { useMobileConnect } from '../components/mobileConnect'
@@ -561,6 +561,7 @@ export function useAppShell() {
     importOnboarded,
     themeBootReady,
     themeBootRead,
+    retryThemeBoot,
     markOnboarded,
     markImportOnboarded,
   } = useTheme()
@@ -573,7 +574,9 @@ export function useAppShell() {
   // the owner. A relay teammate, an unanswered check and a failed one all keep
   // them shut: the host's first run is not theirs to answer. Unconfirmed also
   // counts as unread, so the tour this browser's flags would seed waits too.
-  // A failed check is said, with a retry, wherever first run is still owed.
+  // A failed check is said, with a retry, wherever first run is still owed or a
+  // replay asked for at `/onboarding` is held. A failed boot read is said the
+  // same way only while such a replay waits on it.
   // Except where the auth banner already says the cause: it names the one fix,
   // and Try again cannot answer until that is done. The check is read again
   // once the sign-in works (`useOwnerCheckSignIn`).
@@ -586,13 +589,22 @@ export function useAppShell() {
   const ownerCheck = useViewerIsNotOwner()
   const signInSaysOwnerCheck = useOwnerCheckSignIn(ownerCheck, shownAuthBanner())
   const hostFlagsReady = themeBootReady && (themeBootRead || onboarded)
+  const replayHeld = useOnboardingReplayHeld()
+  // A held replay plays over the chat it landed on, never over a page opened since.
+  const onChatRoute = isChatRoute(location.pathname)
+  useEffect(() => (onChatRoute ? dropHeldOnboardingReplay : undefined), [onChatRoute])
+  const replayNeedsBootRead = replayHeld && themeBootReady && !hostFlagsReady
   const firstRun = useFirstRunChapters({
     onboarded, importOnboarded,
     themeBootReady: hostFlagsReady && ownerCheck.owner,
     hostStateUnread: (themeBootReady && !themeBootRead && !onboarded) || !ownerCheck.owner,
     ownerCheckFailed: ownerCheck.failed && !signInSaysOwnerCheck
-      && hostFlagsReady && (!importOnboarded || !onboarded),
-    retryOwnerCheck: ownerCheck.retry,
+      && (replayNeedsBootRead || (hostFlagsReady && (!importOnboarded || !onboarded || replayHeld))),
+    bootReadFailed: replayNeedsBootRead && ownerCheck.owner,
+    retryHeld: () => {
+      if (!ownerCheck.owner) void ownerCheck.retry()
+      if (replayNeedsBootRead) retryThemeBoot()
+    },
     markOnboarded,
   })
   // Decided once per document: the URL does not change under a mounted App.
