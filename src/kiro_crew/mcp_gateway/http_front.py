@@ -1532,16 +1532,16 @@ async def _handle_delete(request: Any) -> Any:
         return web.Response(status=200)
     # On record before it is answered: no daemon, this one included, may rebuild it. A
     # grant's first daemon rebuilds none, so an id it does not hold is over already.
-    written = True
     if held is not None or grant.rejoined:
-        written = await http_front_carry.end_rebuilds(grant, session_id)
+        if not await http_front_carry.end_rebuilds(grant, session_id):
+            return _refuse(request, 500)  # nothing closed: a retry has it to write again
     # Looked up again: a rebuild under way may have kept it meanwhile.
     session = grant.sessions.get(session_id)
     if session is not None:
         session.close()
     for pending in [s for s in grant.opening or () if s.session_id == session_id]:
         pending.close()  # its rebuild hangs up, at the spawn gate or in its handshake
-    return web.Response(status=200) if written else _refuse(request, 500)
+    return web.Response(status=200)
 
 
 async def start(

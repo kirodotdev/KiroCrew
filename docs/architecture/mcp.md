@@ -3363,7 +3363,8 @@ written down before it takes effect. A session its client deleted, and one that 
 resource subscription (it dies with the daemon, and a stub refuses to reconnect for the
 same reason), are appended to `<socket>.mcp-ended` (owner-only, digests only,
 `http_front_carry.end_rebuilds`) before the DELETE is answered or the subscribe is sent on;
-when that write fails the DELETE is answered `500` and the subscribe with an error, unsent.
+when that write fails the DELETE is answered `500` with the session left open, so a retry
+writes it first, and the subscribe is answered with an error, unsent.
 The next daemon reads the file before its front serves (`open_ended`) and, when it cannot,
 resumes nothing. The file outranks what the gateway carries, and past 16,384 ids it forgets
 those of grants that are gone. A live chat that still loses one to that bound is marked
