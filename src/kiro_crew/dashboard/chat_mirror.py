@@ -55,6 +55,7 @@ from kiro_crew.dashboard.state import (
     DashboardState,
     _expected_binding,
 )
+from kiro_crew.llm_helpers_parts.model_fallback import slot_switch_session_lock
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
@@ -702,10 +703,11 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
                     exc_info=True,
                 )
 
-        # The caller holds the slot's selection lock across the conductor checks,
-        # target resolution and this claim, so an agent switch cannot publish a
-        # provisional agent between them. The worker takes the map lock inside;
-        # the order matches the switch's own slot -> map order.
+        # The caller holds slot._lock and then the session switch lock across
+        # the conductor checks, target resolution and this claim. Alias tabs
+        # share a TranscriptBinding but hold different slot locks, so the
+        # session lock is what orders an agent switch against this claim. The
+        # worker takes the map lock inside.
         try:
             await asyncio.to_thread(_claim_binding)
         except _ConductorAudienceConflict as exc:
@@ -749,7 +751,7 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
             )
         return link, conversation_id, thread_id, accepts_inbound, _release_after_failure
 
-    async with slot._lock:
+    async with slot._lock, slot_switch_session_lock(session_key):
         outcome = await _resolve_and_claim()
     if isinstance(outcome, web.Response):
         return outcome

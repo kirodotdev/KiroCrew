@@ -819,3 +819,51 @@ async def test_the_side_effect_free_resolver_opens_no_dm():
         "dm-chan-9",
         None,
     )
+
+
+@pytest.mark.asyncio
+async def test_mirror_resolution_and_claim_are_serialized_with_an_alias_switch(
+    tmp_path, monkeypatch
+):
+    """Alias tabs share a TranscriptBinding, not a slot lock.
+
+    A switch on the other alias can publish provisional shared agent state
+    while this tab resolves and claims. The session switch lock orders the
+    two; a per-slot lock alone does not.
+    """
+    from chat_mirror_helpers import _fake_transport, _make_mirror_app, _prep
+
+    from kiro_crew.dashboard import chat_mirror
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.llm_helpers_parts.model_fallback import slot_switch_session_lock
+
+    state = _prep(tmp_path, monkeypatch)
+    transport = _fake_transport("telegram")
+    state.register_channel_transport(transport)
+    slot = state.get_slot("s1")
+    alias = state.get_or_create_slot("s2", linked_session_key=slot_history_key(slot))
+    assert alias._binding is slot._binding
+    switch_lock = slot_switch_session_lock("dashboard:s1")
+
+    real_resolve = transport.resolve_configured_target
+
+    async def checked_resolve(*args, **kwargs):
+        assert switch_lock.locked(), "target resolution ran outside the switch lock"
+        return await real_resolve(*args, **kwargs)
+
+    transport.resolve_configured_target = checked_resolve
+    real_second_audience = chat_mirror.conductor_second_audience
+
+    def checked_second_audience(*args, **kwargs):
+        assert switch_lock.locked(), "the mirror claim ran outside the switch lock"
+        return real_second_audience(*args, **kwargs)
+
+    monkeypatch.setattr(chat_mirror, "conductor_second_audience", checked_second_audience)
+
+    async with TestClient(TestServer(_make_mirror_app(state))) as client:
+        resp = await client.post(
+            "/api/chat/slots/s1/mirror-link",
+            json={"channel_type": "telegram", "target_id": "user:123"},
+        )
+        assert resp.status == 200
+    assert state.sessions.get_mirror_link("dashboard:s1") is not None
