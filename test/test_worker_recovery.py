@@ -22,6 +22,7 @@ from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import chat_recovery_fabric
 from kiro_crew.dashboard import setup_failure_report as sfr
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
@@ -207,6 +208,7 @@ def test_past_the_bound_the_item_is_blocked_with_the_error(monkeypatch) -> None:
 def test_a_throttled_worker_holds_its_retry_outside_the_turn(monkeypatch) -> None:
     _bound_item()
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
+    ManualClock().install(monkeypatch, wr)  # the hold is as fresh when it is read
     turn = _turn(WORKER)
     person = _turn("dashboard:a-person")
 

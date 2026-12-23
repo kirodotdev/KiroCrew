@@ -31,6 +31,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.agent_sdk import chat_runtime_sharing
+from kiro_crew.testing.links import make_dir_link
 
 pytestmark = pytest.mark.asyncio
 
@@ -169,11 +170,10 @@ class TestOn:
         assert await scratch.with_session_scratch(engine.rt, params, CHAT_A) is params
         assert not list(engine.window.glob("chat-*"))
 
-    @pytest.mark.skipif(os.name == "nt", reason="needs a symlink")
     async def test_a_link_planted_at_the_name_is_not_used(self, engine, tmp_path) -> None:
         outside = tmp_path / "outside"
         outside.mkdir()
-        scratch._folder(engine.window, CHAT_A).symlink_to(outside)
+        make_dir_link(scratch._folder(engine.window, CHAT_A), outside)
         meta = await _kiro_meta(engine, CHAT_A)
         assert _shell_scratch(meta, engine.cwd) == engine.window
 

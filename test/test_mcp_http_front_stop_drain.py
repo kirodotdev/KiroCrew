@@ -164,6 +164,14 @@ async def _held_call(http: aiohttp.ClientSession, d: _Daemon, headers: dict[str,
         return await rpc_answer(resp)
 
 
+@pytest.fixture
+def drain_open(monkeypatch):
+    """The drain never runs out: only the call's answer ends it."""
+    from kiro_crew.mcp_gateway import gatewayd as gw
+
+    monkeypatch.setattr(gw, "_SHUTDOWN_DRAIN_SECS", _NEVER)
+
+
 async def _stop_begun(d: _Daemon) -> None:
     """Set the stop and wait until the front took no new work: the stop has begun."""
     d.stop_event.set()
@@ -171,7 +179,7 @@ async def _stop_begun(d: _Daemon) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_call_that_finishes_inside_the_drain_returns_its_real_result(daemon):
+async def test_a_call_that_finishes_inside_the_drain_returns_its_real_result(daemon, drain_open):
     async with aiohttp.ClientSession() as http:
         headers = await _session(http, daemon)
         call = asyncio.ensure_future(_held_call(http, daemon, headers))
@@ -204,7 +212,7 @@ async def test_a_call_that_outlasts_the_drain_gets_the_ended_sessions_error(
 
 
 @pytest.mark.asyncio
-async def test_once_the_stop_began_the_front_takes_no_new_grant_or_connection(daemon):
+async def test_once_the_stop_began_the_front_takes_no_new_grant_or_connection(daemon, drain_open):
     assert daemon.listener is not None
     async with aiohttp.ClientSession() as http:
         headers = await _session(http, daemon)

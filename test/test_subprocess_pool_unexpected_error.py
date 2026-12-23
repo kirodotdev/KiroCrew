@@ -50,7 +50,7 @@ def test_an_unexpected_error_kills_the_child_and_the_next_request_answers(
         pool.realpath_spellings(str(target), timeout=FALLBACK_TIMEOUT_SECS)
 
     # Destroyed, not handed back with an unread answer in its pipe.
-    assert first.poll() is not None
+    first.wait(FALLBACK_TIMEOUT_SECS)
     answer = wait_until(
         lambda: pool.realpath_spellings(str(target), timeout=FALLBACK_TIMEOUT_SECS),
         describe=lambda: "the reaper never replaced the child",

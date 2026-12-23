@@ -132,11 +132,11 @@ async def test_recall_has_own_admission_and_cancels_queued_native_work(monkeypat
         assert await asyncio.to_thread(entered.wait, 2)
         tasks += [
             asyncio.create_task(runner(emb._shared_sync_embed, str(i), priority=0))
-            for i in range(pools._EMBED_ADMISSION_WIDTH - 1)
+            for i in range(pools._embed_admission_width() - 1)
         ]
 
         # Every one the recall admission lets through waits on the native job.
-        await async_wait_until(lambda: backend._jobs.qsize() == pools._EMBED_ADMISSION_WIDTH - 1)
+        await async_wait_until(lambda: backend._jobs.qsize() == pools._embed_admission_width() - 1)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

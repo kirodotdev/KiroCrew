@@ -26,7 +26,7 @@ from test_mcp_http_front_rejoin import (
 )
 
 from kiro_crew.mcp_gateway import http_front, http_rule
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import async_wait_until, finished
 
 __all__ = ["daemon"]
 
@@ -69,8 +69,8 @@ async def test_an_event_stream_waits_for_the_verdict_then_rebuilds(daemon):
             url = f"http://127.0.0.1:{port}/mcp/fetch"
             stream = asyncio.ensure_future(http.get(url, headers=_headers()))
             grant = http_front._GRANTS[http_front.token_digest(TOKEN)]
-            while not grant.rule_known._waiters:
-                await asyncio.sleep(0)
+            await async_wait_until(lambda: grant.rule_known._waiters or stream.done())
+            assert not stream.done(), "the stream opened before the verdict"
             assert _mine(daemon) == []
             _name(http_rule.NOT_IN_FORCE)
             async with await finished(stream, "the stream") as resp:

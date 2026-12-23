@@ -38,6 +38,7 @@ async def _settle() -> None:
 
 def _budget(monkeypatch, free: int) -> None:
     monkeypatch.setattr(AGENT_BUDGET, "_read_free", lambda: free)
+    monkeypatch.setattr(AGENT_BUDGET, "_read_machine", lambda: free)
     monkeypatch.setattr(AGENT_BUDGET, "_floor", 0)
 
 
@@ -115,7 +116,7 @@ async def test_a_run_holds_one_slot_and_leaves_the_rest_for_people(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_steps_up_to_the_width_run_on_the_reserved_slots():
-    budget = AgentBudget(read_free=lambda: 2, floor=0)
+    budget = AgentBudget(read_free=lambda: 2, read_machine=lambda: 2, floor=0)
     await budget.reserve(workflow_run_key("r"), 2)
     for n in range(3):
         budget.note_parent(f"wf:r:{n}", workflow_run_key("r"))
