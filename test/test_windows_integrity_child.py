@@ -49,17 +49,28 @@ def owner_only_pipe():
         _winapi.CloseHandle(handle)
 
 
+CALLER = ops.whoami()
 EXPECTED_LEVEL = {
-    "caller": (ops.whoami()["rid"], False, False),
+    "caller": (CALLER["rid"], False, False),
     "low": (wic.LOW_RID, False, False),
     "untrusted": (wic.UNTRUSTED_RID, False, False),
     "appcontainer": (wic.LOW_RID, True, False),
     "restricted": (wic.LOW_RID, False, True),
 }
+SYSTEM_CALLER = pytest.mark.skipif(
+    CALLER.get("user") == "S-1-5-18",
+    reason="for a SYSTEM caller the 5.8 descriptor's SYSTEM ACE is the user's own",
+)
+
+
+def _skip_a_blocked_app_container(kind):
+    if kind == "appcontainer" and (blocked := wic.appcontainer_blocked()):
+        pytest.skip(blocked)
 
 
 @pytest.mark.parametrize("kind", wic.KINDS)
 def test_each_child_runs_with_the_token_it_was_asked_for(kind):
+    _skip_a_blocked_app_container(kind)
     (facts,) = wic.probe(kind, [{"op": "whoami"}])
 
     assert (facts["rid"], facts["app_container"], facts["restricted"]) == EXPECTED_LEVEL[kind]
@@ -73,6 +84,7 @@ def test_a_child_with_the_callers_token_opens_the_owner_only_gateway_pipe(owner_
 
 @pytest.mark.parametrize("kind", BELOW_MEDIUM)
 def test_no_child_below_medium_opens_the_owner_only_gateway_pipe_for_writing(kind, owner_only_pipe):
+    _skip_a_blocked_app_container(kind)
     steps = [
         {"op": "open_pipe", "name": owner_only_pipe(), "access": access}
         for access in (READ_WRITE, ops.GENERIC_WRITE)
@@ -93,6 +105,7 @@ def _thread_steps(tids, rights):
     ]
 
 
+@SYSTEM_CALLER
 def test_a_hardened_low_process_refuses_another_low_process_of_the_user():
     with wic.serving("low", harden=True, threads=2) as server, wic.serving("low") as sibling:
         steps = (
@@ -122,6 +135,7 @@ def test_a_hardened_low_process_refuses_another_low_process_of_the_user():
     assert allowed == [0, 0, 0]
 
 
+@SYSTEM_CALLER
 def test_a_low_process_cannot_start_a_child_under_a_hardened_process():
     with wic.serving("low", harden=True) as server, wic.serving("low") as sibling:
         under_server, under_sibling = wic.probe(

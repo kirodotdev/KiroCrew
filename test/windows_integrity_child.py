@@ -1,5 +1,6 @@
 import contextlib
 import ctypes
+import functools
 import itertools
 import json
 import msvcrt
@@ -44,6 +45,7 @@ _PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
 _PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009
 _TOKEN_ALL_ACCESS = 0xF01FF
 _HRESULT_ALREADY_EXISTS = 0x800700B7
+_MAX_COMMAND_LINE = 32767
 
 _names = itertools.count()
 
@@ -174,13 +176,20 @@ def _app_container(advapi32, userenv):
         status = userenv.DeriveAppContainerSidFromAppContainerName(name, ctypes.byref(sid))
     if status:
         raise OSError(status & 0xFFFFFFFF, "CreateAppContainerProfile failed")
+    in_flight = None
     try:
         yield sid
+    except BaseException as error:
+        in_flight = error
+        raise
     finally:
         advapi32.FreeSid(sid)
-        deleted = userenv.DeleteAppContainerProfile(name)
-    if deleted:
-        raise OSError(deleted & 0xFFFFFFFF, f"DeleteAppContainerProfile({name}) failed")
+        deleted = userenv.DeleteAppContainerProfile(name) & 0xFFFFFFFF
+        if deleted:
+            failure = OSError(deleted, f"DeleteAppContainerProfile({name}) failed")
+            if in_flight is None:
+                raise failure
+            in_flight.add_note(str(failure))
 
 
 class Child:
@@ -242,6 +251,10 @@ class Child:
 def start(kind, argv):
     if kind not in KINDS:
         raise ValueError(kind)
+    line = subprocess.list2cmdline([interpreter(), *argv])
+    units = len(line.encode("utf-16-le", "surrogatepass")) // 2
+    if units >= _MAX_COMMAND_LINE:
+        raise ValueError(f"a {units} UTF-16 unit command line is over CreateProcessW's limit")
     advapi32, kernel32, userenv = _win()
     read_end, write_end = W.HANDLE(), W.HANDLE()
     inheritable = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), None, True)
@@ -300,7 +313,7 @@ def start(kind, argv):
             startup.StartupInfo.hStdOutput = write_end
             startup.StartupInfo.hStdError = write_end
             startup.lpAttributeList = ctypes.cast(attribute_list, ctypes.c_void_p)
-            command = ctypes.create_unicode_buffer(subprocess.list2cmdline([interpreter(), *argv]))
+            command = ctypes.create_unicode_buffer(line)
             flags = (
                 _CREATE_SUSPENDED
                 | _CREATE_UNICODE_ENVIRONMENT
@@ -375,6 +388,23 @@ def start(kind, argv):
         child.close()
         raise OSError(error, f"resuming the {kind} child failed")
     return child
+
+
+@functools.cache
+def appcontainer_blocked():
+    child = start("appcontainer", ["-I", "-S", "-B", "-c", "import _ctypes"])
+    try:
+        lines = child.output(60.0)
+        code = child.exit_code()
+    finally:
+        child.close()
+    if code == 0:
+        return None
+    status = code and hex(code)
+    for line in lines:
+        if "DLL load failed while importing _ctypes" in line:
+            return f"an AppContainer child cannot import _ctypes (exit {status}): {line}"
+    raise RuntimeError(f"the AppContainer check failed (exit {status}): {lines}")
 
 
 def _probe_argv(kind, command):
