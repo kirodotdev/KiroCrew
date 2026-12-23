@@ -58,6 +58,8 @@ from __future__ import annotations
 import functools
 import logging
 import re
+import time
+import weakref
 from collections.abc import Awaitable, Callable, Container, Mapping
 from typing import Any
 
@@ -228,6 +230,44 @@ def is_passing_shortage(error_message: object, stub_session_token: str, server: 
     from kiro_crew.mcp_gateway import http_session  # noqa: PLC0415
 
     return http_session.served_on_front(stub_session_token, server)
+
+
+#: Tries a server gets while each fails on a passing shortage, on top of
+#: :data:`MAX_ATTEMPTS`: a shortage can outlast three turns of a busy chat. The waits
+#: between them double from the first to the longest, so ten reach about a quarter hour.
+SHORTAGE_TRIES = 10
+_SHORTAGE_FIRST_WAIT_SECS = 15.0
+_SHORTAGE_LONGEST_WAIT_SECS = 120.0
+#: Per session: each server's shortage tries so far and when the next one may go.
+_SHORTAGES: "weakref.WeakKeyDictionary[Any, dict[str, tuple[int, float]]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def note_shortage(handle: Any, server: str, error_message: object) -> None:
+    """A re-attempt of *server* failed on a passing shortage: give the try back, later.
+
+    Off, and for any other failure, it changes nothing: the try stays spent.
+    """
+    if not runtime_fabric_on():
+        return
+    token = getattr(handle, "stub_session_token", "") or ""
+    if not is_passing_shortage(error_message, token, server):
+        return
+    held = _SHORTAGES.setdefault(handle, {})
+    tries = held.get(server, (0, 0.0))[0]
+    if tries >= SHORTAGE_TRIES or handle._mcp_reattempt_counts.get(server, 0) < 1:
+        return
+    wait = min(_SHORTAGE_FIRST_WAIT_SECS * 2**tries, _SHORTAGE_LONGEST_WAIT_SECS)
+    held[server] = (tries + 1, time.monotonic() + wait)
+    handle._mcp_reattempt_counts[server] -= 1
+
+
+def shortage_holds(handle: Any, server: str) -> bool:
+    """Whether *server*'s next try still waits out its last shortage. Off: never."""
+    if not runtime_fabric_on():
+        return False
+    return time.monotonic() < _SHORTAGES.get(handle, {}).get(server, (0, 0.0))[1]
 
 
 def start_reattempt_reason(error_message: object, handle: Any, server: str) -> str:

@@ -721,3 +721,62 @@ def test_the_pre_registered_names_keep_the_roster_bounds():
     assert long_name not in handle._mcp_pre_registered
     # Every admitted one names a client id, so every one is still kept.
     assert handle._mcp_pre_registered == handle._mcp_network_servers
+
+
+def _fail_again(handle: AcpSessionHandle, error: str) -> None:
+    """The engine acts on the re-attempt, and its connect fails with *error*."""
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status(_failed(error=error)), offer=False)
+
+
+@pytest.fixture
+def shortage_clock(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(mcp_reattempt, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    return now
+
+
+def test_a_shortage_longer_than_the_budget_does_not_lose_the_server(
+    runtime_fabric_on, shortage_clock
+):
+    """13 of 64 chats spent all three tries inside one process shortage."""
+    begun: list = []
+    handle = _handle(begun)
+    _fail_again(handle, "backend gone: exit rc=1")
+    for _ in range(MAX_ATTEMPTS + 2):
+        handle._reattempt_failed_mcp_servers()
+        _fail_again(handle, "backend gone: exit rc=1")
+        sent = len(begun)
+        handle._reattempt_failed_mcp_servers()  # the next message, inside the wait
+        assert len(begun) == sent
+        shortage_clock[0] += 120.0
+    assert len(begun) == MAX_ATTEMPTS + 2
+    handle._reattempt_failed_mcp_servers()
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connected"}), offer=False)
+    assert handle._mcp_reattempt_waiting == set()
+
+
+def test_a_server_that_never_recovers_from_its_shortage_stops_being_tried(
+    runtime_fabric_on, shortage_clock
+):
+    begun: list = []
+    handle = _handle(begun)
+    _fail_again(handle, "Connection closed")
+    for _ in range(40):
+        handle._reattempt_failed_mcp_servers()
+        _fail_again(handle, "Connection closed")
+        shortage_clock[0] += 120.0
+    assert len(begun) == mcp_reattempt.SHORTAGE_TRIES + MAX_ATTEMPTS
+
+
+def test_off_nothing_is_given_back(monkeypatch, shortage_clock):
+    monkeypatch.setattr(mcp_reattempt, "runtime_fabric_on", lambda: False)
+    begun: list = []
+    handle = _handle(begun)
+    timed_out = "connection timed out after 60000ms"
+    _fail_again(handle, timed_out)
+    for _ in range(MAX_ATTEMPTS + 2):
+        handle._reattempt_failed_mcp_servers()
+        _fail_again(handle, "backend gone: exit rc=1")
+        shortage_clock[0] += 120.0
+    assert len(begun) == MAX_ATTEMPTS
