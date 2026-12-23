@@ -974,7 +974,9 @@ async def test_a_failed_turn_cancels_the_steers_behind_it_before_it_ends(failed:
         assert not getattr(client, "_orphan_steers", None)
         assert turn.consumed() == []
         assert EVENT_TEXT_CHUNK not in turn.kinds()
-        assert client.held_steers_unsent == {"first", "second"}
+        # None of them ran a tool, the failed one included, so each is handed back.
+        failed_one = {"the one that fails"} if failed == "earlier-steer" else set()
+        assert client.held_steers_unsent == {"first", "second"} | failed_one
         assert client.held_steers_possibly_delivered == frozenset()
 
 

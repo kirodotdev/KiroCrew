@@ -1645,8 +1645,8 @@ class AcpClient:
 
         A write in flight, a stalled write (``ambiguous_delivery``), an
         unanswered request, or ``injected`` after the turn ended may run
-        without being reported consumed, and so may the oldest queued steer of a
-        turn that ran a Workflow (``claude_queued_steer.note_unread``). The
+        without being reported consumed, and so may a queued steer that nothing
+        shows ran no tool (``claude_queued_steer._note_disposition``). The
         dashboard's teardown reads this so it requeues such a steer as possibly
         delivered. Reset when the next turn starts.
         """
@@ -1654,17 +1654,17 @@ class AcpClient:
 
     # The text of each held steer of the running or last turn that the adapter
     # never took: dropped from the buffer unwritten, written and refused, or
-    # taken out of its queue by a cancel, until the next turn starts.
+    # ended with no receipt and no tool run, until the next turn starts.
     _held_steers_unsent: set[str]
 
     @property
     def held_steers_unsent(self) -> frozenset[str]:
-        """Held steer texts that never reached the turn.
+        """Held steer texts that ran nothing in the turn.
 
         A steer held behind an open tool call answers True without being
         written. This names each such text still buffered, dropped from the
-        buffer unwritten when its turn stopped, written and refused, or taken out
-        of Claude Code's queue by a cancel (``claude_queued_steer``), so a caller
+        buffer unwritten when its turn stopped, written and refused, or shown to
+        have ended unread with no tool run (``claude_queued_steer``), so a caller
         that marked it delivered queues it instead. A write in flight is not here
         (see :attr:`held_steers_possibly_delivered`). Reset when the next turn starts.
         """

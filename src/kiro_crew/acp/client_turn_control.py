@@ -59,6 +59,7 @@ from kiro_crew.acp.client_timeouts import (
 from kiro_crew.acp.command_refused import AcpCommandRefused
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.harness.claude import CLAUDE_SETTINGS_FLAG_CONFLICT
+from kiro_crew.acp.native_child_stamp import parent_tool_use
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied, AcpTimeoutError
 from kiro_crew.acp.transport_framing import write_notification_best_effort
@@ -137,7 +138,8 @@ class _ConcurrentSteerTurn:
     the steer is in ``accepted`` or will not be. ``ending`` says the turn's end was
     decided, so it takes no more steers. ``raw`` holds each text as ``steer()`` got it.
     A steer answered while a later one keeps the turn open leaves the record, which
-    frees its place; ``unread`` says one that left was not reported.
+    frees its place; ``unread`` says one that left was not reported. ``tool_dropped`` says
+    a tool call came while the steers' answers were read after the turn's own terminal.
     """
 
     steers: dict[int, str] = field(default_factory=dict)
@@ -151,6 +153,7 @@ class _ConcurrentSteerTurn:
     ending: bool = False
     raw: dict[int, str] = field(default_factory=dict)
     unread: bool = False
+    tool_dropped: bool = False
 
 
 # Named by the path callers import it from, as it was before the split.
@@ -1639,6 +1642,9 @@ async def _read_steer_answers(
             deadline = min(latest_deadline, deadline + handling_secs)
         elif msg.is_method(METHOD_SESSION_UPDATE):
             other_output = True
+            update = msg.params.get("update") if isinstance(msg.params, dict) else None
+            if self._steer_turn and isinstance(update, dict) and not parent_tool_use(update):
+                self._steer_turn.tool_dropped |= update.get("sessionUpdate") == "tool_call"
 
 
 async def _write_steer_cancel(self: AcpClient) -> None:

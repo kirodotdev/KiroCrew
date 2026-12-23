@@ -41,11 +41,11 @@ A steer is reported consumed as soon as the turn has read it:
 A steer answered otherwise is not reported, and the caller's pending entry for
 it is queued by the turn's teardown, as for every concurrent-prompt steer. It then
 counts as a waiting message (:func:`note_unread`), so a turn that only a Workflow's
-agents work in ends for it. One that a cancel ended is also named in
-``AcpClient.held_steers_unsent``, so a peer's steer is queued too. In a turn that ran a
-Workflow the oldest one after the hand-off is named in ``held_steers_possibly_delivered``
-instead: a peer hears that it may not have run, and a person's is queued with a note that
-tells Claude to check first what was done.
+agents work in ends for it. :func:`_note_disposition` says which kind it is. One that may
+have run a tool, the default, is named in ``AcpClient.held_steers_possibly_delivered``: a
+peer hears that it may not have run, and a person's is queued with a note that tells
+Claude to check first what was done. One shown to have run none is named in
+``held_steers_unsent``, so a peer's steer is queued too.
 
 Spoken only by ``AcpClient``; ``client_turn_control.steer`` routes a claude steer
 here when :func:`ready` holds, and ``client_turn._dispatch_events`` hands every
@@ -192,6 +192,38 @@ def read_output(client: AcpClient, msg: JsonRpcMessage) -> tuple[AcpEvent, ...]:
     return _report(turn, waiting[0], text_id)
 
 
+def _note_disposition(client: AcpClient, turn: _ConcurrentSteerTurn, rid: int) -> None:
+    """Name steer *rid*, which is leaving *turn*, for the caller: read, may have run, or not.
+
+    The default is that it may have run a tool: queued as new, it would run that twice.
+    One thing each shows otherwise. A receipt that stands: it was read. A cancel while an
+    older steer was ahead of it: it was never started. An answer in a turn where every tool
+    call of its own counts as its receipt: it ran none. A call goes by without counting in
+    a turn that ran a Workflow, whose agents' calls look the same (seen on the real
+    adapter: a Stop after the steer's first tool call), and while a turn that has ended
+    reads the answers of the steers behind it.
+    """
+    receipt = turn.reported.get(rid)
+    if receipt is not None and (
+        not receipt.message_id or claude_steer_runs(client).verdict(receipt)
+    ):
+        return
+    answer = turn.answers.get(rid)
+    if answer is None:
+        started = True
+    elif _result(answer[0]).get("stopReason") == STOP_REASON_CANCELLED and rid != min(
+        turn.accepted
+    ):
+        started = False
+    else:
+        started = turn.tool_dropped or (turn.handed_off and client._raw_sdk.turn_workflows.ran)
+    if started:
+        client._held_steer_writes().add(turn.raw[rid])
+    else:
+        # Claude's context can then hold the text twice.
+        client._held_steer_unsent().add(turn.raw[rid])
+
+
 def note_unread(client: AcpClient, turn: _ConcurrentSteerTurn) -> None:
     """At the end of *turn*: an accepted steer it did not report waits for the caller.
 
@@ -202,21 +234,8 @@ def note_unread(client: AcpClient, turn: _ConcurrentSteerTurn) -> None:
         workflow_steer.note_unrun(client)
     turn.unread = False
     if client.backend == ACP_BACKEND_CLAUDE:
-        # A cancel ended these before Claude showed any output for them, so the caller
-        # queues each. Claude's context can then hold the text of the oldest one twice.
-        cancelled = sorted(
-            rid
-            for rid in turn.accepted & turn.answers.keys()
-            if _result(turn.answers[rid][0]).get("stopReason") == STOP_REASON_CANCELLED
-        )
-        unread = [rid for rid in cancelled if rid not in turn.reported]
-        if turn.handed_off and client._raw_sdk.turn_workflows.ran and unread[:1] == cancelled[:1]:
-            # The one exception: in a turn that ran a Workflow a tool call proves no steer
-            # read, so the oldest can have run a tool with no receipt (seen on the real
-            # adapter: a Stop after its first tool call). Queued as new, it would run twice.
-            client._held_steer_writes().update(turn.raw[rid] for rid in unread[:1])
-            del unread[:1]
-        client._held_steer_unsent().update(turn.raw[rid] for rid in unread)
+        for rid in turn.accepted:
+            _note_disposition(client, turn, rid)
     turn.accepted.clear()
 
 
@@ -285,6 +304,7 @@ async def _steer_answer(
         if reason != STOP_REASON_CANCELLED:
             # Settled, so a long turn holds only the steers it still waits for.
             turn.unread = turn.unread or rid not in turn.reported
+            _note_disposition(client, turn, rid)
             turn.accepted.discard(rid)
             for record in (turn.steers, turn.raw, turn.answers, turn.reported):
                 record.pop(rid, None)

@@ -7,6 +7,7 @@ A steer comes from a person, typed into the chat, or from a peer chat.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -33,7 +34,7 @@ from test_claude_queued_prompt_steer import (
     _Wire,
 )
 
-from kiro_crew.acp.client import AcpError
+from kiro_crew.acp.client import AcpError, AcpProcessDied
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.dashboard import deferred_steer
 from kiro_crew.dashboard.chat_delivery import steer_into_running_turn
@@ -43,6 +44,7 @@ from kiro_crew.dashboard.chat_turn.steer_queue import (
     _settle_consumed_steers,
 )
 from kiro_crew.dashboard.chat_utils import STEER_POSSIBLY_DELIVERED_META
+from kiro_crew.testing.wait import default_timeout
 
 
 class _Chat:
@@ -170,3 +172,129 @@ async def test_a_steer_that_may_have_run_a_tool_beside_a_workflow_says_so(
             assert "may not have run" in chat.notices()[0] and "first" in chat.notices()[0]
         else:
             assert chat.queued() == [("first", True), ("second", False)]
+
+
+#: How the steer Claude works on ends. A stop reason this build does not know is one of
+#: them: it must fall on the safe side.
+_ENDS = [
+    "end_turn",
+    "max_tokens",
+    "max_turn_requests",
+    "refusal",
+    "a_new_reason",
+    "cancelled",
+    "error",
+    "sign-in",
+    "died",
+    "closed",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["person", "peer"])
+@pytest.mark.parametrize("behind", [False, True], ids=["alone", "one-behind"])
+@pytest.mark.parametrize("tool", [False, True], ids=["no-tool", "tool"])
+@pytest.mark.parametrize("workflow", [False, True], ids=["plain", "workflow"])
+@pytest.mark.parametrize("end", _ENDS)
+async def test_where_each_steer_goes_after_the_hand_off(
+    tmp_path: Any, end: str, workflow: bool, tool: bool, behind: bool, sender: str
+):
+    """Read, may have run a tool, or ran none; the last two by what the turn shows, never
+    by the stop reason. Only a steer shown to have run no tool is sent again as new."""
+    async with _Tasks() as spawned:
+        chat = _Chat(tmp_path)
+        turn = await _start(chat.client, spawned)
+        chat.client._raw_sdk.turn_workflows.ran = workflow
+        first, *later = [
+            await chat.steer(sender, text) for text in ("first", "second")[: 1 + behind]
+        ]
+        _cancel_answers(chat.client, chat.wire, later)
+        chat.wire.answer(PROMPT_ID)
+        if tool:
+            chat.wire.put(_open_tool("tc-1"))
+        await _read_all(chat.wire)
+        if end == "died":
+            chat.wire.put(AcpProcessDied("agent died"))
+        elif end == "closed":
+            turn.task.cancel()
+        elif end in ("error", "sign-in"):
+            text = "Authentication required" if end == "sign-in" else "boom"
+            code = -32000 if end == "sign-in" else -32603
+            chat.wire.put(JsonRpcMessage(id=first, error={"code": code, "message": text}))
+        else:
+            chat.client._cancelled = end == "cancelled"
+            for rid in later if end == "cancelled" else []:
+                chat.wire.answer(rid, "cancelled")
+            chat.wire.answer(first, end)
+        goes_on = end not in ("cancelled", "sign-in", "died", "closed")
+        for rid in later if goes_on else []:
+            chat.wire.answer(rid)
+        await asyncio.wait([turn.task], timeout=default_timeout())
+        assert turn.task.done()
+        chat.tear_down(turn)
+
+        unanswered = end in ("died", "closed")
+        state = {}
+        if end == "end_turn" or (tool and not workflow):
+            state["first"] = "read"
+        else:
+            state["first"] = "may have run" if workflow or unanswered else "no tool ran"
+        if behind:
+            state["second"] = "read" if goes_on else "may have run" if unanswered else "no tool ran"
+        told = [text for text in state if state[text] == "may have run"]
+        assert chat.queued() == [
+            (text, state[text] == "may have run")
+            for text in state
+            if state[text] == "no tool ran" or (sender == "person" and text in told)
+        ]
+        notices = "\n".join(chat.notices())
+        assert len(chat.notices()) == (len(told) if sender == "peer" else 0)
+        assert all(text in notices for text in told if sender == "peer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["person", "peer"])
+async def test_a_failed_requests_text_does_not_hide_the_tool_before_it(tmp_path: Any, sender: str):
+    """The receipt rests on that text and is dropped with it; the tool call stays unproven."""
+    async with _Tasks() as spawned:
+        chat = _Chat(tmp_path)
+        turn = await _start(chat.client, spawned)
+        chat.client._raw_sdk.turn_workflows.ran = True
+        first = await chat.steer(sender, "first")
+        chat.wire.answer(PROMPT_ID)
+        chat.wire.put(_open_tool("tc-1"), _text("API Error: 500 boom", "msg-err"))
+        chat.wire.put(JsonRpcMessage(id=first, error={"code": -32603, "message": "boom"}))
+        with pytest.raises(AcpError, match="boom"):
+            await turn.done()
+        chat.tear_down(turn)
+        assert turn.consumed() == []
+        assert chat.queued() == ([("first", True)] if sender == "person" else [])
+        assert len(chat.notices()) == (sender == "peer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["person", "peer"])
+@pytest.mark.parametrize("own_end", ["error", "refusal"])
+async def test_a_tool_called_while_a_failed_turn_reads_its_steers_is_not_missed(
+    tmp_path: Any, own_end: str, sender: str
+):
+    """The adapter can start the first steer before the cancel comes. The one behind it is
+    cancelled in the queue, so it is sent as new."""
+    async with _Tasks() as spawned:
+        chat = _Chat(tmp_path)
+        turn = await _start(chat.client, spawned)
+        ids = [await chat.steer(sender, text) for text in ("first", "second")]
+        if own_end == "error":
+            boom = {"code": -32603, "message": "boom"}
+            chat.wire.put(JsonRpcMessage(id=PROMPT_ID, error=boom))
+        else:
+            chat.wire.answer(PROMPT_ID, own_end)
+        chat.wire.put(_open_tool("tc-1"))
+        for rid in reversed(ids):
+            chat.wire.answer(rid, "cancelled")
+        await asyncio.wait([turn.task], timeout=default_timeout())
+        assert turn.task.done()
+        chat.tear_down(turn)
+        flagged = [("first", True)] if sender == "person" else []
+        assert chat.queued() == [*flagged, ("second", False)]
+        assert len(chat.notices()) == (sender == "peer")
