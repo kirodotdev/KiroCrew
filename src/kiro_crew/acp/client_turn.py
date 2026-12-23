@@ -57,6 +57,7 @@ from kiro_crew.acp._dispatch import (
     error_is_refusal_terminal,
     parse_message_id,
 )
+from kiro_crew.acp.client_native_children import running_native_children
 from kiro_crew.acp.client_timeouts import (
     _COMPACTION_FAILED_TURN_BUDGET,
     _EOF_EXIT_GRACE_SECS,
@@ -206,24 +207,23 @@ def _redact_native_child_events(self: AcpClient, events: list[AcpEvent]) -> list
 
 
 def flush_native_child_text(self: AcpClient) -> list[AcpEvent]:
-    """The text every Claude child's redactor still holds, flushed as activity events.
+    """The text the redactor of each Claude child that is done with holds, as activity events.
 
     For a turn cut short: the roster that flushes a child's tail never arrives, and
     the cards close. ``_dispatch_events`` calls this before a Stop's ``cancelled``
     completion and before a compaction-failed one, since a completion closes every
     card; the dashboard's release calls it for a turn that gets no completion (a
-    cancelled task, a timeout, a provider error). Claude Code stops its subagents at
-    an interrupt, so nothing will complete the held text. Every redactor is flushed
-    and dropped. A turn that ends normally does not call this: a background child
-    keeps running into the next turn, and its redactor must keep the held text.
+    cancelled task, a timeout, a provider error). A child that still runs outlives the
+    turn, however that ended, and its card stays open: its redactor keeps the held text,
+    so a credential split across the turn's end is still read whole. A turn that ends
+    normally does not call this.
     """
-    out = [
+    running = running_native_children(self)
+    return [
         AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id=sid, text=tail)
-        for sid, redactor in self._native_child_redactors.items()
-        if (tail := redactor.flush())
+        for sid in [sid for sid in self._native_child_redactors if sid not in running]
+        if (tail := self._native_child_redactors.pop(sid).flush())
     ]
-    self._native_child_redactors.clear()
-    return out
 
 
 # ── Prompt Loop Helpers ──
@@ -1278,10 +1278,9 @@ async def _dispatch_events(
             for _injected in _consumed:
                 yield AcpEvent(kind=EVENT_STEER_CONSUMED, text=_injected)
             if reason == STOP_REASON_CANCELLED:
-                # A Stop: Claude Code stops its subagents at the interrupt, and
-                # the completion closes every card, so the text a child's
-                # redactor holds goes on its card first. The flush already
-                # redacted it.
+                # A Stop: the completion closes the card of each child that no
+                # longer runs, so the text its redactor holds goes on its card
+                # first. The flush already redacted it.
                 for _held in self.flush_native_child_text():
                     yield _held
             yield AcpEvent(

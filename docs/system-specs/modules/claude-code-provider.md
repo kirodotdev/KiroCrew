@@ -1961,14 +1961,13 @@ child's own `StreamRedactor` before the turn yields them, so a credential split
 across two chunks is still caught. The tail a redactor holds back is flushed into
 one more activity event just before the roster that reports the child done or
 failed, so the card's text is whole when the card closes. A turn cut short gets no
-such roster, and Claude Code stops its subagents at an interrupt, so nothing would
-complete that text: every held tail goes on its card before the cards close
-(`AcpClient.flush_native_child_text`). The client yields it just before a Stop's
-`cancelled` completion and a compaction-failed one, because the dashboard closes
-every card on a completion; the dashboard's release flushes a turn that gets no
-completion (a cancelled task, a timeout, a provider error;
-`native_cards._native_flush_cut_short`). Any other completion keeps the tail held,
-because a background child keeps running into the next turn. A child tool's title is redacted whole. The roster's display strings are cut to `NATIVE_CHILD_LABEL_CAP`
+such roster for a child that no longer runs, so its held tail goes on its card before
+the card closes (`AcpClient.flush_native_child_text`). The client yields it just before
+a Stop's `cancelled` completion and a compaction-failed one; the dashboard's release
+flushes a turn that gets no completion (a cancelled task, a timeout, a provider error;
+`native_cards._native_flush_cut_short`). A child that still runs
+(`client_native_children.running_native_children`) keeps its tail held whatever ended
+the turn, because it goes on past it with its card open. A child tool's title is redacted whole. The roster's display strings are cut to `NATIVE_CHILD_LABEL_CAP`
 for storage and redacted whole by the cards, so the cut drops a token it would
 split rather than leave part of a credential the card's redactor does not
 recognize. `client_native_children` itself calls no redactor.
@@ -2044,8 +2043,11 @@ audited `rejected_on_stop`, a question answered `cancel`). A permission is rejec
 that call alone (`rejected_once`), so the turn's next request, another child's
 included, still reaches the person. The parent's own cards stay waiting.
 
+Between turns the slot holds no client, so the route asks the chat's live session's
+(`native_child_stop._session_client`): a background Agent's card is still open then.
+
 Every other case keeps the card-only Stop (the card closes as `stopped`, the child runs
-on): no running turn, no grant, an ended child, a failed write, another harness, and a
+on): no live session, no grant, an ended child, a failed write, another harness, and a
 Claude Code Workflow agent's card (`native:<task_id>:<agent>`), which has no session or
 per-agent cancel (the parent's `session/cancel` stops every background Workflow).
 Contract tests: `test_claude_native_child_stop.py`.
@@ -2340,6 +2342,15 @@ dashboard turn. Neither notice below is visible output or reaches those readers.
   (`_carried_background_native`), so the roster that reports its end updates it. It is
   never closed for staleness and never counts as an open native crew for the
   auto-approve rung or as a child the turn waits on.
+- **A background Agent's card does too, a Stop included.** Claude Code goes on with such
+  an Agent after any end of the turn, so its card keeps its Stop and its text until the
+  Agent reports its end (`raw_sdk_tasks.running_agent_ids`), or the session is lost. An
+  end that comes between turns starts none, so the idle reader hands it to the dashboard
+  (`raw_sdk_tasks.note_idle_agent_end`, `native_cards._close_ended_agent`); with
+  `agent.agent_started_turns` off nothing reads then, and the next turn closes the card.
+  An Agent that ended and that Claude sends a new message gets its card again. One the
+  adapter lost track of (state `unknown`, its cancel withdrawn) never reports an end, so
+  neither its card nor a Stop waits for it.
 - **A background shell or Monitor task's end is one notice row.** A `local_bash` task
   the main thread ran in the background ends in an `EVENT_HARNESS_NOTICE` carrying a
   `TaskEndNotice`, redacted and bounded: `ℹ️ Background task completed: <task> — exit
@@ -2476,7 +2487,7 @@ not answer. A cancel the shared runtime's watchdog sends on its own is no Stop h
 started. Their calls name the Agent call that made them, so they need no proof. While one
 runs, a person's refused message ends the turn and the Agents go on. Claude Code keeps such
 an Agent running when the session is cancelled, so a Stop also sends `session/cancel` for
-each Agent whose row is `working` (`stop_children`), and the turn ends as `cancelled` once
+each Agent that still runs (`stop_children`), and the turn ends as `cancelled` once
 each one, and each that ended earlier in the turn, reported its end. An Agent first reported
 running after the Stop is stopped and waited for as well (`stop_late_children`). An Agent
 whose process or session was replaced counts as ended (`raw_sdk_tasks.forget_tasks`). The cancel that
@@ -2487,7 +2498,7 @@ prompt started leaves them running: that turn's prompt is answered, and each car
 own Stop.
 
 Tests: `test/test_claude_workflow_steer.py`, `test/test_dashboard_workflow_steer.py`,
-`test/test_claude_background_agent_stop.py`.
+`test/test_claude_background_agent_stop.py`, `test/test_claude_background_agent_cards.py`.
 
 ### Images Claude reads
 

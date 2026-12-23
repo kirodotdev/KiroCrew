@@ -1361,8 +1361,7 @@ async def _run_turn(
                     # child's redactor still holds goes onto its card now,
                     # whatever ended the turn (an end_turn, a timeout, a stale
                     # recovery). Same choke point, same reason as above. A claude
-                    # child still working keeps its redactor through any ending
-                    # but a cancel, which stops its work too: it outlives this turn.
+                    # child still running keeps its redactor: it outlives this turn.
                     for _held_text in self.flush_native_child_text(
                         keep_working_claude=event.stop_reason != STOP_REASON_CANCELLED
                     ):

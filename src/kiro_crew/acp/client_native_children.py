@@ -591,6 +591,17 @@ def native_child_cancellable(client: Any, child_sid: str) -> bool:
     )
 
 
+def running_native_children(client: Any) -> frozenset[str]:
+    """The Agents of *client* that still run and can be stopped by their own id.
+
+    One the adapter lost track of (state ``unknown``, its cancel withdrawn) reads
+    ``working`` for good and never reports an end, so nothing may wait for it.
+    """
+    return frozenset(
+        child for child in client._native_child_rows if native_child_cancellable(client, child)
+    )
+
+
 async def cancel_native_child(self: AcpClient, child_sid: str) -> bool:
     """Ask the harness to stop the native child *child_sid*; whether it was asked.
 

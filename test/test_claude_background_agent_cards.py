@@ -1,0 +1,260 @@
+"""A background Agent's card and its Stop, past the end of the turn that drew it, on claude.
+
+Claude Code goes on with a background Agent after the parent's turn ended, for a waiting
+message, at Claude's own end or at a Stop. Its card stays open with its Stop until the
+adapter reports the Agent's end, in a later turn or between two, or the session is lost
+(``native_cards._keep_background_open``, ``raw_sdk_tasks.note_idle_agent_end``). The frames
+have the shape claude-agent-acp 0.115.0 sends, and no process runs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from test_acp_client_agent_started_turns import _feed, _steering_client, _stop_restarted_reader
+from test_claude_background_agent_stop import (
+    AGENTS,
+    FINISHED,
+    RUNNING,
+    STOPPED,
+    _agent,
+    _agents_turn,
+    _shared_agents_turn,
+    _short_quiet,
+    _written,
+)
+from test_claude_native_child_stop import STOPPING, _Dashboard
+from test_claude_shared_runtime import harness  # noqa: F401  (fixture, by name)
+from test_claude_shared_surfaces import _run
+
+from kiro_crew.acp import workflow_steer as ws
+from kiro_crew.acp.types import (
+    EVENT_COMPLETE,
+    EVENT_SUBAGENT_ACTIVITY,
+    EVENT_SUBAGENT_LIST,
+    METHOD_CANCEL,
+    AcpEvent,
+)
+from kiro_crew.dashboard.chat_turn.native_cards import (
+    NATIVE_SUBAGENT_INTERRUPTED_ERROR,
+    _carried_background_native,
+    _keep_background_open,
+    _keep_background_open_at_release,
+    _native_subagent_close_all,
+    _native_subagent_sync,
+    _open_native_output,
+    _retain_terminal_native,
+)
+from kiro_crew.testing.wait import async_wait_until, await_until
+
+__all__ = ["_short_quiet"]  # the autouse fixture, by name
+
+A, B = AGENTS
+CARDS = {f"native:{child}" for child in AGENTS}
+
+
+def _end_turn(
+    dashboard: _Dashboard, stop_reason: str, *, session_lost: bool = False, landed: bool = True
+) -> None:
+    """What the dashboard does with the cards at a turn's landing and at its release; not
+    *landed* is a turn that got no completion."""
+    slot = dashboard.slot
+    turn: Any = SimpleNamespace(
+        state=dashboard.state,
+        slot=slot,
+        _native_tracker=slot._native_subagent_tracker,
+        _saw_terminal_event=landed,
+        _stop_reason=stop_reason,
+        needs_session_reset=session_lost,
+        needs_conversation_discard=False,
+    )
+    if landed:
+        _keep_background_open(turn, stop_reason)
+        _native_subagent_close_all(dashboard.state, slot, turn._native_tracker)
+    _keep_background_open_at_release(turn)
+    _native_subagent_close_all(
+        dashboard.state, slot, turn._native_tracker, error=NATIVE_SUBAGENT_INTERRUPTED_ERROR
+    )
+    slot._native_subagent_tracker = _retain_terminal_native(turn._native_tracker)
+    slot._native_subagent_output = _open_native_output(slot)
+    slot._acp_client = None
+
+
+async def _message_ends_the_turn() -> tuple[Any, asyncio.StreamReader, _Dashboard]:
+    """Two Agents run, and a person's message ended the turn that drew their cards."""
+    client, reader, _sent = _steering_client()
+    turn = await _agents_turn(client, reader)
+    assert await client.steer("change course") is False
+    events = await await_until(turn, what="the agent-started turn")
+    assert (events[-1].kind, events[-1].stop_reason) == (EVENT_COMPLETE, "end_turn")
+    dashboard = _Dashboard(client)
+    dashboard.draw(events)
+    assert set(dashboard.state._native_cards) == CARDS
+    dashboard.state.sessions.get_provider.return_value = SimpleNamespace(client=client)
+    return client, reader, dashboard
+
+
+def _open(dashboard: _Dashboard) -> set[str]:
+    return {str(card["id"]) for card in dashboard.snapshots() if not card["done"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_reason", ["end_turn", "max_tokens", "cancelled", "tool_stall"])
+async def test_a_running_agents_card_and_stop_outlive_the_turn(stop_reason: str) -> None:
+    client, _reader, dashboard = await _message_ends_the_turn()
+    _end_turn(dashboard, stop_reason)
+    assert dashboard.frames("subagent_done") == []
+    assert _open(dashboard) == set(dashboard.state._native_cards) == CARDS
+    # The next turn goes on with the same cards.
+    assert set(_carried_background_native(dashboard.slot._native_subagent_tracker)) == set(AGENTS)
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["at the release", "with no completion", "later"])
+async def test_an_agents_card_closes_with_its_session(lost: str) -> None:
+    client, _reader, dashboard = await _message_ends_the_turn()
+    _end_turn(
+        dashboard,
+        "end_turn",
+        session_lost=lost != "later",
+        landed=lost != "with no completion",
+    )
+    if lost == "later":
+        client._reset_state()
+    done = dashboard.frames("subagent_done")
+    assert {frame["id"] for frame in done} == CARDS
+    assert {frame["error"] for frame in done} == {NATIVE_SUBAGENT_INTERRUPTED_ERROR}
+    assert dashboard.state._native_cards == {}
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_cards_stop_between_turns_stops_the_agent() -> None:
+    """The slot holds no client then: the session's is asked, and the end it reports,
+    which starts no turn, closes the card as stopped."""
+    client, reader, dashboard = await _message_ends_the_turn()
+    _end_turn(dashboard, "end_turn")
+    written = _written(client)
+    status, body, _sel = await dashboard.stop(f"native:{A}")
+    assert (status, body) == (200, STOPPING)
+    assert written == [(METHOD_CANCEL, A)]
+    assert _open(dashboard) == CARDS
+
+    _feed(reader, _agent(A, STOPPED))
+    await async_wait_until(lambda: dashboard.frames("subagent_done"))
+    [done] = dashboard.frames("subagent_done")
+    assert (done["id"], done["stopped"], done["error"]) == (f"native:{A}", True, None)
+    assert _open(dashboard) == {f"native:{B}"}
+    assert ws.running_children(client) == {B}
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_an_agent_that_ends_between_turns_keeps_what_its_card_showed() -> None:
+    client, reader, dashboard = await _message_ends_the_turn()
+    dashboard.slot._native_subagent_output = {f"native:{A}": ["first "], "native:gone": ["x"]}
+    client._redact_native_child_events(
+        [AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, title="", text="last", sub_session_id=A)]
+    )
+    _end_turn(dashboard, "end_turn")
+    # A page reload in between replays the text.
+    [shown] = [card for card in dashboard.snapshots() if card["id"] == f"native:{A}"]
+    assert shown["streaming"] == "first "
+    assert set(dashboard.slot._native_subagent_output) == {f"native:{A}"}
+
+    _feed(reader, _agent(A, FINISHED))
+    await async_wait_until(lambda: dashboard.frames("subagent_done"))
+    [done] = dashboard.frames("subagent_done")
+    assert (done["id"], done["error"], done["result"]) == (f"native:{A}", None, "first last")
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_an_ended_agent_that_runs_again_gets_its_card_back() -> None:
+    """Claude can send an Agent that ended a new message; its session id stays."""
+    client, reader, dashboard = await _message_ends_the_turn()
+    _end_turn(dashboard, "end_turn")
+    _feed(reader, _agent(A, FINISHED))
+    await async_wait_until(lambda: dashboard.frames("subagent_done"))
+    tracker = _carried_background_native(dashboard.slot._native_subagent_tracker)
+    row = dict(client._native_child_rows[A])
+
+    dashboard.state.broadcast_ws.reset_mock()
+    # The next turn reads the same end again, which draws nothing.
+    _native_subagent_sync(dashboard.state, dashboard.slot, [row], tracker)
+    assert dashboard.state.broadcast_ws.call_args_list == []
+    row["status"] = {"type": "working", "message": ""}
+    _native_subagent_sync(dashboard.state, dashboard.slot, [row], tracker)
+    assert [frame["id"] for frame in dashboard.frames("subagent_spawn")] == [f"native:{A}"]
+    assert not tracker[A]["done"] and f"native:{A}" in dashboard.state._native_cards
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_keeps_the_text_a_running_agent_has_begun() -> None:
+    """Its card goes on, so a credential split across the Stop must still be read whole."""
+    client, _reader, _dashboard = await _message_ends_the_turn()
+    for child in AGENTS:
+        client._redact_native_child_events(
+            [AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, title="", text="x", sub_session_id=child)]
+        )
+    client._native_child_rows[B]["status"] = {"type": "completed", "message": ""}
+    assert [event.sub_session_id for event in client.flush_native_child_text()] == [B]
+    assert set(client._native_child_redactors) == {A}
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_does_not_wait_for_an_agent_the_adapter_lost(monkeypatch) -> None:
+    """It reads ``working`` for good, cannot be cancelled and reports no end, so its card
+    closes with the turn too."""
+    monkeypatch.setattr(ws, "STOP_SETTLE_SECS", 0.0)
+    client, reader, _sent = _steering_client()
+    written = _written(client)
+    turn = await _agents_turn(client, reader)
+    lost = _agent(A, {"state": "unknown"})
+    lost["params"]["update"]["capabilities"] = None
+    _feed(reader, lost)
+    await async_wait_until(lambda: ws.running_children(client) == {B})
+    assert client._native_child_rows[A]["status"]["type"] == "working"
+
+    await client.cancel_session()
+    assert written == [(METHOD_CANCEL, "s1"), (METHOD_CANCEL, B)]
+    _feed(reader, _agent(B, STOPPED))
+    events = await await_until(turn, what="the stopped turn")
+    assert (events[-1].kind, events[-1].stop_reason) == (EVENT_COMPLETE, "cancelled")
+    dashboard = _Dashboard(client)
+    dashboard.draw(events)
+    _end_turn(dashboard, "cancelled")
+    assert _open(dashboard) == set()
+    await _stop_restarted_reader(client)
+
+
+def test_a_shared_sessions_agent_card_closes_when_it_ends_between_turns(
+    tmp_path, harness  # noqa: F811
+) -> None:
+    async def scenario(rt, chat, other, stdout) -> None:
+        rt.send_notification = AsyncMock()
+        turn = await _shared_agents_turn(chat, stdout)
+        ws.note_unrun(chat)  # a person's message waits
+        events = await await_until(turn, what="the agent-started turn")
+        dashboard = _Dashboard(chat)
+        dashboard.draw([event for event in events if event.kind == EVENT_SUBAGENT_LIST])
+        dashboard.state.sessions.get_provider.return_value = SimpleNamespace(client=chat)
+        _end_turn(dashboard, "end_turn")
+        assert _open(dashboard) == CARDS
+
+        assert (await dashboard.stop(f"native:{A}"))[1] == STOPPING
+        rt.send_notification.assert_awaited_once_with(METHOD_CANCEL, {"sessionId": A})
+        _feed(stdout, _agent(A, STOPPED, "s-a"), _agent(B, RUNNING, "s-a"))
+        await async_wait_until(lambda: dashboard.frames("subagent_done"))
+        [done] = dashboard.frames("subagent_done")
+        assert (done["id"], done["stopped"]) == (f"native:{A}", True)
+        assert _open(dashboard) == {f"native:{B}"}
+
+    _run(tmp_path, scenario)

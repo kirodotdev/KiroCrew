@@ -861,6 +861,7 @@ async def _idle_read_loop(self: AcpClient) -> None:
                 continue
             held = [frame for frame in held if not _supersedes(msg, frame)]
             held.append(msg)
+            raw_sdk_tasks.note_idle_agent_end(self, msg)
             if _starts_agent_turn(msg, self.backend):
                 start = msg
                 break

@@ -33,6 +33,7 @@ import logging
 from collections.abc import AsyncGenerator, Callable
 from typing import TYPE_CHECKING
 
+from kiro_crew.acp import raw_sdk_tasks
 from kiro_crew.acp.client import _effective_prompt_timeout_async
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _starts_agent_turn
 from kiro_crew.acp.kas_background_jobs import is_turn_end, starts_wake_turn
@@ -143,9 +144,11 @@ def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
         or not self._turn_done.is_set()
         or self._awaited_responses
         or self._abandoned_prompt_id is not None
-        or not _opens_agent_turn(
-            msg, str(getattr(self._runtime, "acp_backend", "") or ""), self._session_id
-        )
+    ):
+        return
+    raw_sdk_tasks.note_idle_agent_end(self, msg)
+    if not _opens_agent_turn(
+        msg, str(getattr(self._runtime, "acp_backend", "") or ""), self._session_id
     ):
         return
     self._agent_turn_start = msg

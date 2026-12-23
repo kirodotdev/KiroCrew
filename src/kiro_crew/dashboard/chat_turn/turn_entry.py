@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         _keep_background_open_at_release,
         _native_flush_cut_short,
         _native_subagent_close_all,
+        _open_native_output,
         _retain_terminal_native,
     )
     from kiro_crew.dashboard.chat_turn.queue_cycle import _send_chat_done
@@ -1021,10 +1022,13 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # native card id -> accumulated activity feed (tool calls + outputs). The
     # published frontend replaces a card's live `streaming` text with `result`
     # on done, so we persist the feed here and send it as the done `result`.
-    _native_card_output: dict[str, list[str]] = {}
+    # It starts with what the cards an earlier turn left open have shown.
+    _native_card_output: dict[str, list[str]] = _open_native_output(slot)
     turn._native_card_output = _native_card_output
     slot._native_subagent_output = _native_card_output
-    _native_card_output_len: dict[str, int] = {}
+    _native_card_output_len: dict[str, int] = {
+        card: sum(map(len, out)) for card, out in _native_card_output.items()
+    }
     turn._native_card_output_len = _native_card_output_len
     needs_session_reset = False
     turn.needs_session_reset = needs_session_reset
@@ -1303,7 +1307,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
         )
     finally:
         slot._native_subagent_tracker = _retain_terminal_native(_native_tracker)
-        slot._native_subagent_output = {}
+        slot._native_subagent_output = _open_native_output(slot)
     slot._batch_rejected = False
     slot._batch_rejected_cause = ""
     # A top-level turn ends its retry cycle unless a retry still waits to continue it

@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import liveness_key
+from kiro_crew.acp.client_native_children import running_native_children
 from kiro_crew.acp.native_child_stamp import parent_tool_use
 from kiro_crew.acp.raw_sdk_workflow_cards import END_STOPPED
 from kiro_crew.acp.types import (
@@ -389,12 +390,8 @@ def note_agent_turn_frame(
 
 
 def running_children(reader: Any) -> frozenset[str]:
-    """The background Agents of *reader* whose last report left them running."""
-    return frozenset(
-        child
-        for child, row in reader._native_child_rows.items()
-        if row["status"].get("type") == "working"
-    )
+    """The background Agents of *reader* that still run (``running_native_children``)."""
+    return running_native_children(reader)
 
 
 async def stop_children(reader: Any) -> None:
