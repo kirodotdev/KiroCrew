@@ -8349,6 +8349,57 @@ or arbitrary `pod exec` command can inherit it. The only roster exceptions are
 `KIROCREW_OWNER_ID`, which identifies the pod dashboard owner rather than an
 external service identity.
 
+**The Kiro API key saved for pods** (`pod/sign_in.py`, `dashboard/handlers/pod_sign_in.py`)
+is `POD_KIRO_API_KEY` in the host data home's `.env` (0600), so it has the
+protections of every `.env` credential: the file is `HIDDEN` in every sandbox mode,
+and the key is in the loader's credential roster, so the pod environment scrub above
+removes it. Unlike `KIRO_API_KEY` no process on the host signs in with it, so it is
+also in `sandbox._AGENT_DENIED_ENV_KEYS`, and it is the one member of
+`loader_credentials.UNEXPORTED_CREDENTIAL_KEYS`: the loader never puts its value into the
+gateway's own `os.environ`, at boot (`load_credentials` also drops a value the launch
+environment carried) or on a live `.env` change (`apply_env_credential_changes` removes it
+instead of writing it). So no process the gateway starts inherits it: not an agent child,
+cron script or app backend, and not a helper spawned with the gateway's environment (the
+browser and its crashpad handlers, multiprocessing workers, `mcp_gateway.gatewayd`). The
+remove route also drops a copy an older build exported. Pinned by
+`test_pod_key_not_exported.py`.
+
+**A pod borrowing this computer's Kiro Crew sign-in by the owner's choice**
+(`pods.sign_in = host_login`, `pod_host_sign_in.owner_lend_allowed`). The host lend
+(`dashboard/handlers/pod_host_sign_in.py`) answers while the `pod_host_sign_in`
+Feature Preview is on, or while `pods.host_login_allowed` is `true`. Only the machine
+owner's own dashboard request (`kas_login._require_machine_owner`) sets it, by choosing
+`host_login` through `POST /api/pods/sign-in`. An app token, the path an agent tool
+takes, may choose `host_login` only once it is set and may not change it
+(`403 host_login_needs_owner`). The value lives in `config.json`, which is `READONLY` to
+sandboxed code. An LTS build reads it off (`409 locked`), because RFC
+`rfc-crew-lts-edition` D3 lets no local setting turn a control on there. Every other check
+the lend makes is unchanged: this gateway's own dashboard unix socket, a same-user peer,
+the named pod's main process (`pod.runtime.main_pid`), the host gateway's namespaces, the app grant for
+`/api/pods/host-sign-in/*`, the per-peer rate limit, no sign-in on a start URL an edition registers (`stored_sign_in_registered`), an access token
+and its account metadata only, never a refresh token, and a Security Event Log row for
+each decision with no token in it. With the preview off, the consent answers only a pod
+whose last boot recorded `host_login` (`403 not_host_login` otherwise), so a pod the
+preview lent to stops borrowing once the preview goes off. That record is a guardrail, not
+a boundary: the pod's env file and home are not protected from sandboxed code, so the
+consent's reach is the preview's. What a pod gateway gains is an access
+token for the owner's sign-in. That is code from a worktree an agent may have written,
+running as the owner outside the sandbox, which in `api_key` mode already holds the
+owner's long-lived key in its environment. Only the machine owner's own dashboard request sets, replaces or removes
+it (`kas_login._require_machine_owner`); an app token granted `/api/pods/sign-in`
+through `permissions.api` (`apps.core_route_grants.app_holds_route`) may read
+`{mode, has_key}` and change `pods.sign_in` only, and is refused `key_needs_owner`
+otherwise. No response or Security Event Log row carries the key. A pod booted in
+`api_key` mode gets the key from its boot, which the service manager runs outside every
+sandbox: the boot reads the host's `.env` and hands the key to the pod gateway as
+`KIRO_API_KEY` in the environment it `exec`s, dropping the host sign-in socket and any
+inherited `KIRO_API_KEY`. The key is never written into the pod's home, because the
+pod root is outside the data home and no sandbox mask covers a file there. From there
+it has the exposure the gateway's own `KIRO_API_KEY` has: the pod's KAS engine
+receives it, and the pod agent's own commands can read it. The boot records only the
+mode it applied, in `<pod home>/pod-sign-in`, which `pod status --json` and
+`pod ls --json` report as `sign_in`; the record never holds the key.
+
 Every provider head revision is either absent or bounded hexadecimal text before
 canonicalization, persistence, or prompt construction. Azure target parsing
 accepts canonical `%20` escapes in project and repository segments while keeping
