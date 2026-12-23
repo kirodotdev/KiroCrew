@@ -44,7 +44,8 @@ describe('TrustAppModal hosts disclosure', () => {
     const dialog = renderModal({ ...BASE, ...trustGrants({ hosts: true }) })
     const box = dialog.getByTestId('trust-hosts')
     expect(within(box).getByText(`${K}.hosts_heading`)).toBeTruthy()
-    expect(within(box).getByText(`${K}.hosts_desc`)).toBeTruthy()
+    // The key, then the two values it is given: the price of the default sizes.
+    expect(within(box).getByText(`${K}.hosts_desc $0.13 $0.17`)).toBeTruthy()
   })
 
   it('shows no such box for an app that does not declare it, or declares it loosely', () => {
@@ -65,7 +66,7 @@ describe('a held-back permissions.hosts on the app page', () => {
     expect(staged.hasStagedGrants).toBe(true)
     expect(staged.firstKiroApproval).toBe(false)
     render(<HostsStaged />)
-    expect(screen.getByTestId('hosts-staged').textContent).toBe('pages.appDetailPage.grants_reconsent_hosts')
+    expect(screen.getByTestId('hosts-staged').textContent).toBe('pages.appDetailPage.grants_reconsent_hosts $0.13 $0.17')
   })
 
   it('holds nothing back once approved, or when the manifest does not declare it', () => {
