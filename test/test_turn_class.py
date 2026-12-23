@@ -197,3 +197,10 @@ def test_a_trim_raced_by_another_thread_still_answers(_floor_monkeypatch):
     _floor_monkeypatch.setattr(turn_class, "_CACHE", full)
     assert turn_class.classify_now("dashboard:chat-1-1") == (None, None)
     assert len(full) <= turn_class._CACHE_MAX
+
+
+def test_every_shipped_conductor_is_named_a_conductor_to_a_shared_server():
+    from kiro_crew.call_origin import CONDUCTOR_AGENTS
+    from kiro_crew.crew_mode import CONDUCTOR_TEMPLATES
+
+    assert CONDUCTOR_TEMPLATES <= CONDUCTOR_AGENTS
