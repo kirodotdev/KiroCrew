@@ -362,7 +362,10 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot, embedded =
             user's choice and put JetBrains Mono (no CJK coverage) under a
             translated UI. Mono is re-applied below on the parts that earn it:
             the tree glyphs, the elapsed/tool counter and the tool command. */}
-        <div className="flex items-center gap-2 px-3 py-1.5 text-[13px]">
+        {/* On a narrow screen (a phone, a folding phone's outer screen) the
+            row wraps: the counts keep at least 10rem and the buttons drop to
+            their own line, instead of the counts being squeezed under them. */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-[13px]">
           <button
             type="button"
             onClick={toggleCollapsed}
@@ -375,7 +378,7 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot, embedded =
           </button>
           <Bot size={14} className="text-accent shrink-0" />
           {/* Histogram header: whole-wave counts so mid-wave failures stay visible */}
-          <span className="text-text-strong font-medium flex items-center gap-2 min-w-0" data-testid="subagent-histogram">
+          <span className="text-text-strong font-medium flex flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 min-w-[10rem]" data-testid="subagent-histogram">
             {/* Icons are aria-hidden (lucide's default): each count hides its
                 bare digit and carries sr-only words instead. */}
             <span className="inline-flex items-center gap-1" data-testid="subagent-running-count"><Loader2 size={12} className="animate-spin text-accent" /> <HistogramCount n={running} label={i18nT('pages.chat.subagentProgressBar.chip_running', { count: running })} /></span>
@@ -384,8 +387,8 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot, embedded =
             {queued > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-queued-count" title={waitText ?? i18nT('pages.chat.subagentProgressBar.waiting_to_start_queued_behind_the_concurrency_l')}><Clock size={12} /> <HistogramCount n={queued} label={i18nT('pages.chat.subagentProgressBar.chip_queued', { count: queued })} /></span>}
             {counts.done > 0 && <span className="inline-flex items-center gap-1 text-ok" data-testid="subagent-done-count"><CheckCircle size={12} /> <HistogramCount n={counts.done} label={i18nT('pages.chat.subagentProgressBar.chip_done', { count: counts.done })} /></span>}
             {replayCut?.atLeast
-              ? <span className="text-muted font-normal" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.some_finished_runs_not_shown')}</span>
-              : replayCut && replayCut.n > 0 && <span className="text-muted font-normal" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.older_runs_not_shown', { count: replayCut.n })}</span>}
+              ? <span className="text-muted font-normal min-w-0 truncate" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.some_finished_runs_not_shown')}</span>
+              : replayCut && replayCut.n > 0 && <span className="text-muted font-normal min-w-0 truncate" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.older_runs_not_shown', { count: replayCut.n })}</span>}
             {counts.failed > 0 && <span className="inline-flex items-center gap-1 text-danger" data-testid="subagent-failed-count"><AlertCircle size={12} /> <HistogramCount n={counts.failed} label={i18nT('pages.chat.subagentProgressBar.chip_failed', { count: counts.failed })} /></span>}
             {counts.stopped > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-stopped-count"><Square size={12} /> <HistogramCount n={counts.stopped} label={i18nT('pages.chat.subagentProgressBar.chip_stopped', { count: counts.stopped })} /></span>}
             {counts.stalled > 0 && <span className="inline-flex items-center gap-1 text-warn" data-testid="subagent-stalled-count" title={i18nT('pages.chat.subagentProgressBar.no_activity_possibly_stalled')}><AlertTriangle size={12} /> <HistogramCount n={counts.stalled} label={i18nT('pages.chat.subagentProgressBar.chip_stalled', { count: counts.stalled })} /></span>}
