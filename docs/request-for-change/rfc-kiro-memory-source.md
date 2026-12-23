@@ -15,7 +15,7 @@ superseded-by: []
 # RFC: The Memory page shows and manages Kiro Memory as one more source
 
 **Status:** accepted. Accepted 2026-12-18 by maintainer bolichen97, who approved #55095.
-Phase 1 (read routes, no UI) is #50776, not merged yet.
+Phase 1 (read routes, no UI) is on main from #50776.
 Crew code was read on main at `17459a7d5e`.
 The Kiro agent engine (KAS) was read in the build Crew pins, `@kiro/agent`
 0.66.157 (`KAS_PIN_VERSION` in `src/kiro_crew/acp/kas_pin.py`). Its manifest
