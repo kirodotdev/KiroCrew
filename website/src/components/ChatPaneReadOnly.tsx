@@ -64,10 +64,10 @@ export const ERROR_CARD_WRITERS = [
 /** The only controls a card keeps in a read-only pane: they read, and change
  *  nothing. A disclosure or a menu trigger, Copy, the memory pager, a pinned
  *  memory's Open, a send outcome's re-read, a blocked link's one-time open and
- *  its confirm panel's Cancel, and the error-card family's readers. Any other
+ *  its confirm panel's Cancel (and, in `blockedControl`, the error-card
+ *  family's readers). Any other
  *  card control stays held: the safe side, as nothing is changed from here. */
 const readerControls = [
-  ...ERROR_CARD_READERS.map(id => `[data-testid="${id}"]`),
   '[aria-expanded]', '[aria-haspopup]', '[data-testid="copy-command-button"]', '[data-testid="browser-live-copy-url"]',
   '[data-testid="change-card-memory-prev"]', '[data-testid="change-card-memory-next"]',
   '[data-testid="pinned-memory-open"]', '[data-testid="change-card-send-read-retry"]',
@@ -91,7 +91,9 @@ const WRITE_CONTROL = [
 export function blockedControl(target: EventTarget | null, root: Element): Element | null {
   if (!(target instanceof Element)) return null
   const control = target.closest(WRITE_CONTROL)
-  return control && root.contains(control) ? control : null
+  // An error-card reader goes through by its id.
+  const reader = (ERROR_CARD_READERS as readonly string[]).includes(control?.getAttribute('data-testid') ?? '')
+  return control && !reader && root.contains(control) ? control : null
 }
 
 const PRESS_EVENTS = ['click', 'pointerdown', 'mousedown', 'keydown', 'submit', 'input', 'change'] as const
