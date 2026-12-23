@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import threading
 
-import pytest
 from test_mcp_shared_deferred_tools import _LoopHarness, _Parked, _text, _tools_call_named
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -25,15 +24,6 @@ def _close(harness) -> None:
     harness.close()
     harness._thread.join(FALLBACK_TIMEOUT_SECS)
     assert not harness._thread.is_alive(), "the loop thread outlived its test"
-
-
-@pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric(request) -> bool:
-    if request.param:
-        request.getfixturevalue("runtime_fabric_on")
-    else:
-        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    return request.param
 
 
 def test_the_65th_parked_call_is_refused_off_as_main_refuses_it(fabric, monkeypatch):

@@ -12,24 +12,16 @@ import contextvars
 import itertools
 
 import pytest
+from runtime_fabric_fakes import LiveRuntime, runtime_spawner
 
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import cpu_lane
 from kiro_crew.start_priority import StartPriority
-from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import finished
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
-
-
-class _Runtime:
-    def __init__(self, offset: int) -> None:
-        self.pid = UNALLOCATABLE_PID + offset
-
-    def is_alive(self) -> bool:
-        return True
 
 
 @pytest.fixture(autouse=True)
@@ -37,15 +29,6 @@ def _table():
     ro._reset_for_tests()
     yield
     ro._reset_for_tests()
-
-
-def _spawner():
-    counter = itertools.count(1)
-
-    async def spawn():
-        return _Runtime(next(counter))
-
-    return spawn
 
 
 async def _place(session_key: str, spawn, priority: StartPriority) -> ro.Acquisition:
@@ -58,7 +41,7 @@ async def _place(session_key: str, spawn, priority: StartPriority) -> ro.Acquisi
 
 @pytest.mark.asyncio
 async def test_a_person_does_not_join_the_workers_engine():
-    spawn = _spawner()
+    spawn = runtime_spawner()
     worker = await _place("subagent:w1", spawn, StartPriority.BACKGROUND)
     person = await _place("dashboard:chat-1-1", spawn, StartPriority.FOREGROUND)
     assert person.runtime is not worker.runtime and not person.joined
@@ -66,7 +49,7 @@ async def test_a_person_does_not_join_the_workers_engine():
 
 @pytest.mark.asyncio
 async def test_people_share_their_engine_and_workers_share_theirs():
-    spawn = _spawner()
+    spawn = runtime_spawner()
     w1 = await _place("subagent:w1", spawn, StartPriority.BACKGROUND)
     p1 = await _place("dashboard:chat-1-1", spawn, StartPriority.FOREGROUND)
     w2 = await _place("subagent:w2", spawn, StartPriority.BACKGROUND)
@@ -77,7 +60,7 @@ async def test_people_share_their_engine_and_workers_share_theirs():
 
 @pytest.mark.asyncio
 async def test_with_no_person_placement_is_as_before():
-    spawn = _spawner()
+    spawn = runtime_spawner()
     a = await _place("subagent:w1", spawn, StartPriority.BACKGROUND)
     b = await _place("subagent:w2", spawn, StartPriority.BACKGROUND)
     assert b.runtime is a.runtime and b.joined
@@ -90,7 +73,7 @@ async def test_a_worker_does_not_wait_on_a_persons_founding():
 
     async def slow_spawn():
         await gate.wait()
-        return _Runtime(next(counter))
+        return LiveRuntime(next(counter))
 
     person = asyncio.ensure_future(
         _place("dashboard:chat-1-1", slow_spawn, StartPriority.FOREGROUND)
@@ -117,7 +100,7 @@ async def test_a_burst_founds_no_more_engines_than_the_host_ceiling(monkeypatch)
     async def slow_spawn():
         spawned.append(1)
         await gate.wait()
-        return _Runtime(next(counter))
+        return LiveRuntime(next(counter))
 
     starts = [
         asyncio.ensure_future(_place(f"subagent:w{i}", slow_spawn, StartPriority.BACKGROUND))
@@ -154,7 +137,7 @@ def test_the_ceiling_follows_host_memory(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_worker_spawned_inside_a_persons_turn_is_still_background():
-    spawn = _spawner()
+    spawn = runtime_spawner()
     person = await _place("dashboard:chat-1-1", spawn, StartPriority.FOREGROUND)
     # spawn_run runs in the parent's turn, so it inherits the person's priority.
     worker = await _place("subagent:w1", spawn, StartPriority.FOREGROUND)
@@ -164,7 +147,7 @@ async def test_a_worker_spawned_inside_a_persons_turn_is_still_background():
 @pytest.mark.asyncio
 async def test_a_chat_last_on_a_workers_engine_does_not_rejoin_it_as_a_person():
     """The engine a session last landed on is reused only when it is of the start's class."""
-    spawn = _spawner()
+    spawn = runtime_spawner()
     worker = await _place("subagent:w1", spawn, StartPriority.BACKGROUND)
     chat = await _place("dashboard:chat-1-1", spawn, StartPriority.BACKGROUND)
     assert chat.runtime is worker.runtime

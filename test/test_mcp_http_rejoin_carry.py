@@ -21,7 +21,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import needs_listener_handoff, release, start_front
+from mcp_http_front_helpers import (
+    grant_frame,
+    needs_listener_handoff,
+    registers_name_only,
+    release,
+    start_front,
+)
 from test_mcp_http_front_rejoin import ENGINE, OLD, TOKEN, VERSION, _Daemon, _headers, _post
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
@@ -39,26 +45,22 @@ START = "start-a"
 
 def _frame(token: str = TOKEN, **extra: Any) -> dict[str, Any]:
     return {
-        "type": "http_grant",
-        "token": token,
-        "pid": ME,
-        "pid_start_id": START,
-        "stub_session_token": f"stub-{token[:4]}",
-        "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
-        "servers": {"time": []},
-        # No organization sandbox rule is in force for the chat (``http_rule``).
-        "rule": "not_in_force",
+        **grant_frame(
+            token,
+            f"stub-{token[:4]}",
+            caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+            servers={"time": []},
+            pid_start_id=START,
+            # No organization sandbox rule is in force (``http_rule``); a re-grant carries it.
+            rule="not_in_force",
+        ),
         **extra,
     }
 
 
 @pytest.fixture
 def daemon(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     # The rebuild's match on the engine process: the test process stands for it.
     monkeypatch.setattr(http_front, "_runtime_gone", lambda grant: False)
     d = _Daemon()

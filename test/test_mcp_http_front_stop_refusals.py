@@ -17,7 +17,14 @@ import os
 from typing import Any, Optional
 
 import pytest
-from mcp_http_front_helpers import needs_listener_handoff, release, start_front
+from mcp_http_front_helpers import (
+    echo_daemon,
+    grant_frame,
+    needs_listener_handoff,
+    registers_name_only,
+    release,
+    start_front,
+)
 
 from kiro_crew.mcp_gateway import http_front
 from kiro_crew.testing.wait import finished
@@ -27,26 +34,19 @@ TOKEN = "e" * 64
 
 @pytest.fixture(autouse=True)
 def _clean(_floor_monkeypatch):
-    _floor_monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(_floor_monkeypatch)
     yield
     release()
     http_front._GRANTS.clear()
 
 
 def _grant_frame() -> dict[str, Any]:
-    return {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": os.getpid(),
-        "pid_start_id": None,
-        "stub_session_token": "stub-e",
-        "caller": {"session_key": "dashboard:chat-e", "session_type": "dashboard"},
-        "servers": {"kirocrew-core": [], "kirocrew-cron": []},
-    }
+    return grant_frame(
+        TOKEN,
+        "stub-e",
+        caller={"session_key": "dashboard:chat-e", "session_type": "dashboard"},
+        servers={"kirocrew-core": [], "kirocrew-cron": []},
+    )
 
 
 def _grant() -> None:
@@ -57,20 +57,6 @@ def _grant() -> None:
 
 def _live_grant() -> Any:
     return next(iter(http_front._GRANTS.values()))
-
-
-async def _daemon(reader: Any, writer: Any, identity: Any) -> None:
-    await reader.readline()
-    writer.write(b'{"type":"registered"}\n')
-    await reader.readline()
-    writer.write(b'{"type":"ready"}\n')
-    await writer.drain()
-    while line := await reader.readline():
-        msg = json.loads(line)
-        if "id" in msg and "method" in msg:
-            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": {}}
-            writer.write(json.dumps(reply).encode() + b"\n")
-            await writer.drain()
 
 
 def _rpc(method: str, rid: Optional[int] = 1) -> bytes:
@@ -180,7 +166,7 @@ async def _initialize(port: int, server: str = "kirocrew-core") -> str:
 async def test_each_refusal_keeps_its_status_and_a_stopping_front_writes_none(
     site, status, build, stopping
 ):
-    port = await start_front(_daemon)
+    port = await start_front(echo_daemon)
     try:
         _grant()
         _mark(stopping)
@@ -191,7 +177,7 @@ async def test_each_refusal_keeps_its_status_and_a_stopping_front_writes_none(
 
 @pytest.mark.asyncio
 async def test_a_live_daemon_answers_a_session_of_another_server_404(stopping):
-    port = await start_front(_daemon)
+    port = await start_front(echo_daemon)
     try:
         _grant()
         session_id = await _initialize(port)
@@ -204,7 +190,7 @@ async def test_a_live_daemon_answers_a_session_of_another_server_404(stopping):
 
 @pytest.mark.asyncio
 async def test_a_live_daemon_answers_a_notification_it_cannot_send_404(monkeypatch, stopping):
-    port = await start_front(_daemon)
+    port = await start_front(echo_daemon)
     try:
         _grant()
         session_id = await _initialize(port)
@@ -228,7 +214,7 @@ async def test_a_live_daemon_answers_503_when_the_session_does_not_open(monkeypa
 
     monkeypatch.setattr(http_front, "_take_ahead", nothing)
     monkeypatch.setattr(http_front, "_open_virtual", nothing)
-    port = await start_front(_daemon)
+    port = await start_front(echo_daemon)
     try:
         _grant()
         _mark(stopping)
@@ -257,7 +243,7 @@ async def _revoked_while_reading(
 
 @pytest.mark.asyncio
 async def test_a_live_daemon_answers_401_for_a_grant_revoked_while_the_body_came(judged, stopping):
-    port = await start_front(_daemon)
+    port = await start_front(echo_daemon)
     try:
         _grant()
         _mark(stopping)
@@ -270,7 +256,7 @@ async def test_a_live_daemon_answers_401_for_a_grant_revoked_while_the_body_came
 async def test_a_live_daemon_answers_401_for_an_unknown_id_whose_grant_was_revoked(
     judged, stopping
 ):
-    port = await start_front(_daemon)
+    port = await start_front(echo_daemon)
     try:
         _grant()
         _mark(stopping)
@@ -318,7 +304,7 @@ async def test_a_live_daemon_answers_401_for_a_grant_revoked_while_its_session_o
     opening, stopping
 ):
     started, let_go, made = opening
-    port = await start_front(_daemon)
+    port = await start_front(echo_daemon)
     try:
         _grant()
         status = asyncio.ensure_future(_status(port, _request(port, body=_rpc("initialize"))))
@@ -345,7 +331,7 @@ def quiet(caplog):
 async def test_the_port_check_refusal_of_a_stopping_daemon_closes_the_connection(
     monkeypatch, quiet
 ):
-    port = await start_front(_daemon)
+    port = await start_front(echo_daemon)
     _grant()
     from aiohttp import web
 
@@ -373,7 +359,7 @@ async def test_the_port_check_refusal_of_a_stopping_daemon_closes_the_connection
 
 @pytest.mark.asyncio
 async def test_a_request_held_in_the_window_is_let_go_unanswered_at_the_stop(monkeypatch, quiet):
-    port = await start_front(_daemon, regrant_pending=True)
+    port = await start_front(echo_daemon, regrant_pending=True)
     http_front._STATE["regrant_until"] = math.inf
     held = asyncio.Event()
     real = http_front._in_regrant_window
@@ -400,7 +386,7 @@ async def test_a_request_held_in_the_window_is_let_go_unanswered_at_the_stop(mon
 @pytest.mark.asyncio
 async def test_an_initialize_whose_grant_the_stop_dropped_is_let_go_unanswered(opening, quiet):
     started, let_go, made = opening
-    port = await start_front(_daemon)
+    port = await start_front(echo_daemon)
     _grant()
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -442,10 +428,10 @@ def test_refuse_writes_its_status_unless_stopping():
 @needs_listener_handoff
 @pytest.mark.asyncio
 async def test_the_next_front_started_after_a_stop_refuses_with_its_status_again():
-    await start_front(_daemon)
+    await start_front(echo_daemon)
     await finished(http_front.begin_stop(), "begin_stop")
     await finished(http_front.stop(), "the stop")
-    port = await start_front(_daemon)
+    port = await start_front(echo_daemon)
     try:
         _grant()
         assert await _status(port, _request(port, body=_rpc("ping"), token=None)) == 401

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from runtime_fabric_fakes import Clock
 
 from kiro_crew import agent_budget
 from kiro_crew.agent_budget import (
@@ -26,14 +27,6 @@ from kiro_crew.testing.wait import async_wait_until, finished
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 
 _BOUND_SECS = 10.0
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 async def _fill(budget: AgentBudget, n: int, prefix: str) -> None:
@@ -101,7 +94,7 @@ async def test_an_overdraft_slot_is_not_counted_as_a_free_one_when_it_ends():
 
 @pytest.mark.asyncio
 async def test_background_work_that_waited_long_is_served_before_newer_children(monkeypatch):
-    clock = _Clock()
+    clock = Clock()
     budget = AgentBudget(read_free=lambda: 1, floor=0, clock=clock)
     await _fill(budget, 1, "running")
     old = asyncio.create_task(budget.acquire("cron", priority=PRIORITY_BACKGROUND))
@@ -121,7 +114,7 @@ async def test_a_throttled_account_holds_new_agent_turns_and_lets_a_person_throu
     """With sub-agents running, the model account throttled and the
     person's first reply took 20-63 s. While a throttle is fresh, no new agent turn
     starts, so the account's rate falls; a person's turn still starts at once."""
-    clock = _Clock()
+    clock = Clock()
     budget = AgentBudget(read_free=lambda: 64, floor=0, clock=clock)
     await _fill(budget, 4, "running")
     budget.note_throttle()

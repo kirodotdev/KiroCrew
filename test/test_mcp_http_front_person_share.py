@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from aiohttp import web
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import grant_frame, release, start_front
 
 from kiro_crew import platform_compat
 from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON
@@ -104,14 +104,11 @@ async def test_rf_row_55_a_workers_grant_is_refused_before_a_persons(front, monk
     http_front_budget._HELD[0] = 576  # nine sixteenths
 
     def ask(token: str, origin: str) -> dict[str, Any]:
-        frame = {
-            "type": "http_grant",
-            "token": token * 64,
-            "pid": os.getpid(),
-            "stub_session_token": f"stub-{token}",
-            "caller": {"session_key": f"dashboard:{token}", "origin": origin},
-            "servers": {"kirocrew-core": []},
-        }
+        frame = grant_frame(
+            token * 64,
+            f"stub-{token}",
+            caller={"session_key": f"dashboard:{token}", "origin": origin},
+        )
         return http_front.apply_grant(frame, os.getpid(), os.getpid())
 
     assert ask("a", "") == {"type": "http-refused", "reason": "full"}

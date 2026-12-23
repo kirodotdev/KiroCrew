@@ -17,20 +17,13 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from runtime_fabric_fakes import Clock
 
 from kiro_crew import executors
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("runtime_fabric_on")]
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 def _admission() -> executors.Admission:
@@ -40,7 +33,7 @@ def _admission() -> executors.Admission:
 async def test_on_a_timed_out_reserved_admission_logs_mains_warning(monkeypatch, caplog):
     assert runtime_fabric_on()
     caplog.set_level(logging.DEBUG, logger="kiro_crew.executors")
-    clock = _Clock()
+    clock = Clock()
     fake = SimpleNamespace(monotonic=clock)
     monkeypatch.setattr("kiro_crew.embed_admission_wait.time", fake)
     monkeypatch.setattr("kiro_crew.executors_fabric.time", fake)

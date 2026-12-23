@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from runtime_fabric_fakes import Clock
 
 from kiro_crew import agent_budget as budget_mod
 from kiro_crew.acp import kas_wire
@@ -43,15 +44,7 @@ from kiro_crew.testing.wait import async_wait_until, finished
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def _budget(clock: _Clock, on: bool = True) -> AgentBudget:
+def _budget(clock: Clock, on: bool = True) -> AgentBudget:
     return AgentBudget(
         read_free=lambda: 4000,
         read_machine=lambda: 4000,  # a machine of 4,000 slots, whatever this host has
@@ -66,7 +59,7 @@ async def _hold(budget: AgentBudget, keys: list[str], priority: int = PRIORITY_B
         await finished(budget.acquire(key, priority=priority), "acquire")
 
 
-def _park(budget: AgentBudget, clock: _Clock, keys: list[str]) -> None:
+def _park(budget: AgentBudget, clock: Clock, keys: list[str]) -> None:
     for key in keys:
         budget.note_in_tool(key, True)
     clock.now += 31  # nothing reads the counts: the park is swept by whoever decides
@@ -92,7 +85,7 @@ def _as_held_kind(budget: AgentBudget, keys: list[str]) -> None:
         budget._recount(held, retrying=False)
 
 
-async def _width_six(budget: AgentBudget, clock: _Clock, last: str = "r-5") -> list[str]:
+async def _width_six(budget: AgentBudget, clock: Clock, last: str = "r-5") -> list[str]:
     """Three agent turns of a held kind running and six parked, with a start width of 6
     (a clean window that peaked at 3, the window now open just started)."""
     await _hold(budget, ["a-0", "a-1", "a-2"])
@@ -143,7 +136,7 @@ def test_with_no_throttle_windows_full_at_the_ceiling_keep_it_there():
 
 
 def test_a_learned_cap_past_the_start_width_ceiling_is_the_bound():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     width = StartWidth()
     width.note(START_WIDTH_CEILING, 0.0)
@@ -174,7 +167,7 @@ def test_with_no_sample_ever_there_is_no_width():
 
 @pytest.mark.asyncio
 async def test_with_no_cap_returns_past_the_start_width_wait_first_in_first_out():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = await _width_six(budget, clock)
     futures = _come_back(budget, keys)
@@ -189,7 +182,7 @@ async def test_with_no_cap_returns_past_the_start_width_wait_first_in_first_out(
 
 @pytest.mark.asyncio
 async def test_under_a_learned_cap_a_return_waits_for_room():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = [f"w-{i}" for i in range(10)]
     await _hold(budget, keys)
@@ -206,7 +199,7 @@ async def test_under_a_learned_cap_a_return_waits_for_room():
 
 @pytest.mark.asyncio
 async def test_a_person_s_and_a_conductor_s_turn_are_never_held():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _width_six(budget, clock)
     await _hold(budget, ["p"], priority=PRIORITY_PERSON)
@@ -219,7 +212,7 @@ async def test_a_person_s_and_a_conductor_s_turn_are_never_held():
 
 @pytest.mark.asyncio
 async def test_a_turn_not_back_from_a_park_is_never_held():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = await _width_six(budget, clock)
     for key in keys:
@@ -230,7 +223,7 @@ async def test_a_turn_not_back_from_a_park_is_never_held():
 
 @pytest.mark.asyncio
 async def test_with_the_cap_switched_off_nothing_is_held():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock, on=True)
     keys = await _width_six(budget, clock)
     budget._cap_enabled = lambda: False
@@ -240,7 +233,7 @@ async def test_with_the_cap_switched_off_nothing_is_held():
 
 @pytest.mark.asyncio
 async def test_a_person_s_throttle_pauses_releases_until_that_person_s_retry_ran():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = await _width_six(budget, clock)
     await _hold(budget, ["p"], priority=PRIORITY_PERSON)
@@ -258,7 +251,7 @@ async def test_a_person_s_throttle_pauses_releases_until_that_person_s_retry_ran
 
 @pytest.mark.asyncio
 async def test_a_person_s_pause_ends_at_its_upper_time():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = await _width_six(budget, clock)
     await _hold(budget, ["p"], priority=PRIORITY_PERSON)
@@ -272,7 +265,7 @@ async def test_a_person_s_pause_ends_at_its_upper_time():
 
 @pytest.mark.asyncio
 async def test_a_stuck_line_lets_its_front_hold_go_and_it_counts_again():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = await _width_six(budget, clock)
     futures = _come_back(budget, keys)
@@ -287,7 +280,7 @@ async def test_a_stuck_line_lets_its_front_hold_go_and_it_counts_again():
 
 @pytest.mark.asyncio
 async def test_a_line_with_no_room_lets_exactly_one_hold_go_per_bound():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = [f"h{i:03d}" for i in range(500)]
     await _hold(budget, ["a"] + keys)
@@ -310,7 +303,7 @@ async def test_a_line_with_no_room_lets_exactly_one_hold_go_per_bound():
 
 @pytest.mark.asyncio
 async def test_a_hold_that_waits_again_waits_only_until_the_line_counts_as_stuck(monkeypatch):
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = await _width_six(budget, clock)
     futures = _come_back(budget, keys)
@@ -335,7 +328,7 @@ async def test_a_hold_that_waits_again_waits_only_until_the_line_counts_as_stuck
 @pytest.mark.asyncio
 async def test_the_turn_ending_drops_its_hold_at_once():
     """An engine that exits ends the turn, and the turn's release ends the hold."""
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = await _width_six(budget, clock)
     futures = _come_back(budget, keys)
@@ -368,7 +361,7 @@ def _list(trigger: str, request_id: int = 5) -> JsonRpcMessage:
 
 @pytest.fixture
 def held_budget(monkeypatch):
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     monkeypatch.setattr(budget_mod, "AGENT_BUDGET", budget)
     return budget, clock
@@ -517,7 +510,7 @@ def test_with_the_cap_off_the_handshake_is_main_s(cap_on):
 
 @pytest.mark.asyncio
 async def test_the_width_samples_a_count_with_its_parks_swept():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _hold(budget, ["a-0", "a-1", "a-2"] + [f"r-{i}" for i in range(6)])
     _park(budget, clock, [f"r-{i}" for i in range(6)])
@@ -529,7 +522,7 @@ async def test_the_width_samples_a_count_with_its_parks_swept():
 
 @pytest.mark.asyncio
 async def test_a_cancelled_hold_popped_by_another_release_counts_again():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = await _width_six(budget, clock)
     futures = _come_back(budget, keys)
@@ -543,7 +536,7 @@ async def test_a_cancelled_hold_popped_by_another_release_counts_again():
 
 @pytest.mark.asyncio
 async def test_a_turn_that_is_no_agent_turn_is_never_held_even_marked_returned():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = await _width_six(budget, clock)
     await _hold(budget, ["p"], priority=PRIORITY_PERSON)
@@ -563,7 +556,7 @@ def test_the_width_keeps_the_last_sixty_windows():
 
 @pytest.mark.asyncio
 async def test_a_person_s_pause_does_not_hold_an_off_cap_waiter():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = [f"w{i}" for i in range(6)]
     await _hold(budget, keys)
@@ -729,7 +722,7 @@ async def test_only_a_held_kind_reaches_the_budget_and_counts_for_the_width(
 
 @pytest.mark.asyncio
 async def test_a_full_line_that_is_not_stuck_ends_the_walk_at_its_front(monkeypatch):
-    clock = _Clock()
+    clock = Clock()
     budget = AgentBudget(
         read_free=lambda: 100000,
         read_machine=lambda: 100000,
@@ -763,7 +756,7 @@ async def test_a_full_line_that_is_not_stuck_ends_the_walk_at_its_front(monkeypa
 
 @pytest.mark.asyncio
 async def test_an_old_off_cap_waiter_does_not_make_a_new_return_hold_look_stuck():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = [f"w{i}" for i in range(6)]
     await _hold(budget, keys)
@@ -844,7 +837,7 @@ async def test_the_binding_stat_of_a_returned_turn_runs_off_the_loop(
 
 @pytest.mark.asyncio
 async def test_the_line_s_width_check_samples_a_count_with_its_parks_swept():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _hold(budget, ["a-0", "a-1", "a-2"] + [f"r-{i}" for i in range(6)])
     _park(budget, clock, [f"r-{i}" for i in range(6)])
@@ -856,7 +849,7 @@ async def test_the_line_s_width_check_samples_a_count_with_its_parks_swept():
 
 @pytest.mark.asyncio
 async def test_a_stuck_line_lets_its_front_hold_go_even_in_a_person_s_pause():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = await _width_six(budget, clock)
     await _hold(budget, ["p"], priority=PRIORITY_PERSON)

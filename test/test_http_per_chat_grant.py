@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from mcp_http_front_helpers import grant_frame
 
 from kiro_crew.acp import child_spawn_record, fabric_runtime_session_setup, runtime_session_setup
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKENDS_KNOWN
@@ -32,13 +33,12 @@ _LAUNCH_WIRE = {
 
 def _frame(servers: dict[str, list[str]], **extra: Any) -> dict[str, Any]:
     return {
-        "type": "http_grant",
-        "token": "t" * 64,
-        "pid": ME,
-        "pid_start_id": None,
-        "stub_session_token": "stub-token",
-        "caller": {"session_key": "dashboard:chat-1", "session_type": "dashboard"},
-        "servers": servers,
+        **grant_frame(
+            "t" * 64,
+            "stub-token",
+            caller={"session_key": "dashboard:chat-1", "session_type": "dashboard"},
+            servers=servers,
+        ),
         **extra,
     }
 

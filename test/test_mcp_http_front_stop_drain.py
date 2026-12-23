@@ -18,7 +18,7 @@ from typing import Any, AsyncIterator
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import hold, release
+from mcp_http_front_helpers import grant_frame, hold, registers_name_only, release
 
 from kiro_crew.mcp_gateway import http_front, http_rule
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -35,15 +35,11 @@ pytestmark = [
 
 
 def _grant_frame() -> dict[str, Any]:
-    return {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": os.getpid(),
-        "pid_start_id": None,
-        "stub_session_token": "stub-token-drain",
-        "caller": {"session_key": "dashboard:chat-drain", "session_type": "dashboard"},
-        "servers": {"kirocrew-core": []},
-    }
+    return grant_frame(
+        TOKEN,
+        "stub-token-drain",
+        caller={"session_key": "dashboard:chat-drain", "session_type": "dashboard"},
+    )
 
 
 class _Daemon:
@@ -95,11 +91,7 @@ async def daemon(
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", _NEVER)  # flake-ok: never waited out
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     d = _Daemon()
     real_start = http_front.start
 

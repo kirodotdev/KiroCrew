@@ -23,6 +23,7 @@ from typing import Any, Callable
 from unittest.mock import MagicMock
 
 import pytest
+from runtime_fabric_fakes import Clock
 
 from kiro_crew import fabric_slots_push as slots_push_fabric
 from kiro_crew.dashboard.state import DashboardState
@@ -40,14 +41,6 @@ SLOTS = 40
 ROWS_PER_SLICE = int(round(slots_frame.SLOT_PASS_SLICE_S / ROW_S))
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 class _Ws(dict):
     """A socket that is a mapping, as ``aiohttp``'s ``WebSocketResponse`` is."""
 
@@ -62,8 +55,8 @@ class _Ws(dict):
 
 
 @pytest.fixture
-def clock(monkeypatch) -> _Clock:
-    fake = _Clock()
+def clock(monkeypatch) -> Clock:
+    fake = Clock(0.0)
     monkeypatch.setattr("kiro_crew.dashboard.state._pass_clock", fake)
     # A list this short runs inline in production; these tests slice it on purpose.
     monkeypatch.setattr(slots_push_fabric, "_SLICED_PASS_MIN_ROWS", 0)
@@ -77,7 +70,7 @@ def built(monkeypatch, tmp_path, clock) -> list[str]:
     return []
 
 
-def _state(monkeypatch, built: list[str], clock: _Clock, n: int = SLOTS) -> DashboardState:
+def _state(monkeypatch, built: list[str], clock: Clock, n: int = SLOTS) -> DashboardState:
     state = DashboardState(
         sessions=MagicMock(count=0),
         crons=MagicMock(list_jobs=MagicMock(return_value=[]), status=MagicMock(return_value={})),

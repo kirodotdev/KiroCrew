@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from runtime_fabric_fakes import LiveRuntime
 
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
@@ -52,7 +53,6 @@ from kiro_crew.session import SessionManager
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_manager.admission import fairness_fabric, start_backend
-from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, finished
 from kiro_crew.workflows.runner import WorkflowRunner
 from kiro_crew.workflows.service import WorkflowService
@@ -214,14 +214,6 @@ def test_the_lines_bound_is_the_lease_tables_own() -> None:
     assert LOW_HOLD_SECS == readings * agent_budget.LIMIT_TTL_SECS
 
 
-class _Runtime:
-    def __init__(self, offset: int) -> None:
-        self.pid = UNALLOCATABLE_PID + offset
-
-    def is_alive(self) -> bool:
-        return True
-
-
 @pytest.fixture
 def table(monkeypatch):
     monkeypatch.setattr(rof, "engine_ceiling", lambda: 9)
@@ -235,7 +227,7 @@ def _start(made: list, key: str, session: str, priority=StartPriority.BACKGROUND
     counter = itertools.count(len(made) + 1)
 
     async def spawn():
-        runtime = _Runtime(next(counter) * 10 + len(made))
+        runtime = LiveRuntime(next(counter) * 10 + len(made))
         made.append(key)
         return runtime
 

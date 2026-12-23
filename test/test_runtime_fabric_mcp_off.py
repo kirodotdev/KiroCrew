@@ -40,12 +40,6 @@ pytestmark = pytest.mark.xdist_group(name="runtime_fabric_mcp_off")
 FABRIC_STORED = {"dashboard": {"feature_previews": {"runtime_fabric": True}}}
 
 
-@pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if request.param else "0")
-    return bool(request.param)
-
-
 # Row 14: a dispatched worker's servers.
 
 

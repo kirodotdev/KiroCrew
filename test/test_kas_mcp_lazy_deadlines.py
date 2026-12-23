@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from runtime_fabric_fakes import Clock
 from test_kas_mcp_lazy_relay import _call, _Relay, _request
 
 from kiro_crew import kas_mcp_lazy
@@ -24,21 +25,13 @@ IDLE, RECHECK = 20.0, 30.0
 ANNOUNCES = {"tools": {"listChanged": True}, "prompts": {}}
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 class _Sleeps:
     """The watcher's ``wake`` event: each sleep passes on the clock at once.
 
     Sleeping with no deadline ends the watch, so what it slept is the whole story.
     """
 
-    def __init__(self, clock: _Clock, relay: _Relay) -> None:
+    def __init__(self, clock: Clock, relay: _Relay) -> None:
         self.clock, self.relay, self.slept = clock, relay, []  # type: ignore[var-annotated]
 
     def set(self) -> None:
@@ -56,12 +49,12 @@ class _Sleeps:
 
 
 @pytest.fixture
-def clock() -> _Clock:
-    return _Clock()
+def clock() -> Clock:
+    return Clock()
 
 
 @pytest.fixture
-def make(monkeypatch: pytest.MonkeyPatch, clock: _Clock):
+def make(monkeypatch: pytest.MonkeyPatch, clock: Clock):
     made: list[_Relay] = []
 
     def build(**kwargs: Any) -> _Relay:
@@ -85,7 +78,7 @@ def _settled(relay: _Relay) -> None:
     wait_until(lambda: not relay.lazy.owed, describe=lambda: relay.lazy.owed)
 
 
-def _sleeps(relay: _Relay, clock: _Clock) -> list[float | None]:
+def _sleeps(relay: _Relay, clock: Clock) -> list[float | None]:
     recorder = _Sleeps(clock, relay)
     relay.lazy.wake = recorder  # type: ignore[assignment]
     relay.lazy.watch_idle()

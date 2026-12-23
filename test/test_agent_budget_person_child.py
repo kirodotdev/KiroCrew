@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from runtime_fabric_fakes import Clock
 
 from kiro_crew import agent_budget
 from kiro_crew.agent_budget import (
@@ -29,15 +30,7 @@ from kiro_crew.testing.wait import async_wait_until, finished
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def _budget(width: int, clock: _Clock | None = None, **kwargs) -> AgentBudget:
+def _budget(width: int, clock: Clock | None = None, **kwargs) -> AgentBudget:
     """A budget whose width is *width* whatever is held: the machine's size binds."""
     return AgentBudget(
         read_free=lambda: 10**6,
@@ -45,7 +38,7 @@ def _budget(width: int, clock: _Clock | None = None, **kwargs) -> AgentBudget:
         memory_lifted=lambda: False,
         engine_shares=lambda: False,
         floor=0,
-        clock=clock or _Clock(),
+        clock=clock or Clock(),
         **kwargs,
     )
 
@@ -61,7 +54,7 @@ async def test_a_persons_sub_agents_take_the_next_places_ahead_of_aged_workers()
     """The X4-16b shape: 106 wide, 400 workers, then 32 sub-agents of a person's turn.
     Each freed place goes to a sub-agent: the 2nd after 2 freed places (the borrower
     keeps the person's slot one over the line) and the 32nd after 32."""
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(106, clock)
     workers = [
         asyncio.create_task(budget.acquire(f"w{i}", priority=PRIORITY_BACKGROUND))
@@ -97,7 +90,7 @@ async def test_a_persons_sub_agents_take_the_next_places_ahead_of_aged_workers()
 
 @pytest.mark.asyncio
 async def test_aged_background_work_waits_behind_a_persons_sub_agent_and_ahead_of_a_child():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(1, clock)
     await finished(budget.acquire("running"), "running")
     cron = asyncio.create_task(budget.acquire("cron", priority=PRIORITY_BACKGROUND))
@@ -142,7 +135,7 @@ async def test_the_first_borrows_its_parents_slot_as_a_child_does():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("priority", [PRIORITY_PERSON_CHILD, PRIORITY_CHILD])
 async def test_a_throttle_hold_holds_a_persons_sub_agent_as_it_holds_a_child(priority):
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(64, clock)
     budget.note_throttle()
     held = asyncio.create_task(budget.acquire("subagent:p", priority=priority))
@@ -190,7 +183,7 @@ async def test_a_cancelled_wait_leaves_the_set():
     assert "subagent:p" not in budget._person_children
 
 
-def _returning(budget: AgentBudget, clock: _Clock, keys: list[str]) -> list:
+def _returning(budget: AgentBudget, clock: Clock, keys: list[str]) -> list:
     """Park *keys* past PARK_SECS, then each comes back and its ``postToolUse`` list asks."""
     for key in keys:
         budget.note_in_tool(key, True)
@@ -207,7 +200,7 @@ def _returning(budget: AgentBudget, clock: _Clock, keys: list[str]) -> list:
 async def test_the_return_gate_holds_a_persons_sub_agent_as_it_holds_a_child(priority):
     """Back from a park under a learned cap it is held at its return, the person's
     pause holds it, and a stuck line lets it go: the same as any child."""
-    clock = _Clock()
+    clock = Clock()
     budget = AgentBudget(read_free=lambda: 4000, floor=0, clock=clock, cap_enabled=lambda: True)
     keys = [f"subagent:s{i}" for i in range(3)]
     for key in keys:

@@ -24,15 +24,6 @@ PORT = 47211
 CORE = "kirocrew-core"
 
 
-@pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric(request) -> bool:
-    if request.param:
-        request.getfixturevalue("runtime_fabric_on")
-    else:
-        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    return request.param
-
-
 @pytest.fixture(autouse=True)
 def _bound_port(_floor_monkeypatch) -> None:
     _floor_monkeypatch.setenv("KIROCREW_BOUND_PORT", str(PORT))

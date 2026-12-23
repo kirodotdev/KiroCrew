@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from runtime_fabric_fakes import Clock
 
 from kiro_crew.agent_budget import (
     PRIORITY_BACKGROUND,
@@ -27,19 +28,11 @@ from kiro_crew.testing.wait import async_wait_until, finished
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 async def _capped_line(keys: list[tuple[str, int]]) -> tuple[AgentBudget, list]:
     """*keys* parked and coming back, in that order, under a learned cap of 1 with
     two counted turns (``c-0``, ``c-1``) running: every return is held. Returns the
     budget and each key's hold."""
-    clock = _Clock()
+    clock = Clock()
     budget = AgentBudget(
         read_free=lambda: 4000,
         read_machine=lambda: 0,  # no machine ceiling: 1,000 claims fit
@@ -130,7 +123,7 @@ async def test_behind_a_thousand_held_returns_it_goes_at_the_first_free_place():
 async def test_an_off_cap_waiter_keeps_its_place():
     """A turn back from its own retry sleep (``off_cap``) shares the list: it keeps
     its place, and only the held return ahead of it moves back."""
-    clock = _Clock()
+    clock = Clock()
     budget = AgentBudget(read_free=lambda: 64, floor=0, clock=clock, cap_enabled=lambda: True)
     for key, priority in (("w-0", PRIORITY_BACKGROUND), ("subagent:p", PRIORITY_PERSON_CHILD)):
         await finished(budget.acquire(key, priority=priority), "acquire")

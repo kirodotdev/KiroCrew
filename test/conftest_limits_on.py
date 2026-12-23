@@ -60,6 +60,12 @@ def fabric_off_and_on(request) -> bool:
 
 
 @pytest.fixture
+def fabric(fabric_off_and_on) -> bool:
+    """``fabric_off_and_on``, by the name the switch-off suites read it under."""
+    return fabric_off_and_on
+
+
+@pytest.fixture
 def budget_reads_planted_memory(monkeypatch) -> None:
     """Run as off a Mac, for a suite that plants the agent budget's free-memory reading.
 

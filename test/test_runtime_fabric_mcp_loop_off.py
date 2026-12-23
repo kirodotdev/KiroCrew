@@ -41,15 +41,6 @@ def _close(harness) -> None:
     assert not harness._thread.is_alive(), "the loop thread outlived its test"
 
 
-@pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric(request) -> bool:
-    if request.param:
-        request.getfixturevalue("runtime_fabric_on")
-    else:
-        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    return request.param
-
-
 def _meta(key: str, origin: str = "") -> dict[str, Any]:
     # ``origin`` (a person's call) is the trunk's; main's caller block has no such field.
     extra = {"origin": origin} if origin else {}

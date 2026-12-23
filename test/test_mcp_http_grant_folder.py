@@ -21,7 +21,7 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import hold, release, start_front
+from mcp_http_front_helpers import grant_frame, hold, registers_name_only, release, start_front
 
 from kiro_crew.acp import child_spawn_record, fabric_runtime_session_setup, runtime_session_setup
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -80,11 +80,7 @@ async def _daemon(reader, writer, identity) -> None:
 async def front(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """A front on *SOCK*, and the gateway's grant sent straight to its ``apply_grant``."""
     hold(SOCK, daemon_pid=OLD_DAEMON)
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     port = await start_front(_daemon, SOCK, backend_up=lambda register: True)
     monkeypatch.setattr(http_session, "_GRANTED", {})
     monkeypatch.setattr(http_session, "_PASS_TOLD", {})
@@ -203,16 +199,7 @@ async def test_a_first_start_whose_claim_timed_out_scopes_the_call(
 
 
 def _frame(work_dir: Any) -> dict[str, Any]:
-    return {
-        "type": "http_grant",
-        "token": "g" * 64,
-        "pid": ME,
-        "pid_start_id": None,
-        "stub_session_token": STUB,
-        "caller": {"session_key": KEY},
-        "servers": {"kirocrew-core": []},
-        "work_dir": work_dir,
-    }
+    return grant_frame("g" * 64, STUB, KEY, work_dir=work_dir)
 
 
 @pytest.mark.asyncio
