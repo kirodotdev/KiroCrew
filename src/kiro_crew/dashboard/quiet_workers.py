@@ -81,6 +81,11 @@ def note_bound(state: Any, slot_key: str) -> None:
         bound.add(slot_key)
 
 
+def note_released(state: Any, slot_key: str) -> None:
+    """Forget *slot_key*'s binding once it is released: a later chat may reuse the key."""
+    _bound(state).discard(slot_key)
+
+
 def _bound_worker_keys() -> set[str]:
     """Every worker slot key a binding file names. Reads disk: off the loop."""
     import json

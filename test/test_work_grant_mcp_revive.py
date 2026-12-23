@@ -119,3 +119,22 @@ async def test_a_resume_whose_drop_write_loses_goes_on(tmp_path, monkeypatch):
     assert outcome.refusal is None and outcome.slot is not None
     granted = "slack" in (session_scope(key)[0] or ())
     assert granted and lost == [key, key]  # read again once: the next revive tries again
+
+
+async def test_a_withdrawn_grants_queued_notice_leaves_the_workers_queue(tmp_path, monkeypatch):
+    """The item closed before the busy worker's queue drained: nothing tells it to go on."""
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("worker")
+    slot._turn_admission_reserved = True
+    slot.queue_append("a person's message")
+    grant._tell(state, slot, grant.granted_text(["slack"]))
+    grant._tell(state, slot, "another notice")
+    monkeypatch.setattr(grant, "_live_worker", lambda *_a: (slot, slot_history_key(slot)))
+    monkeypatch.setattr(grant, "_clear", lambda *_a: None)
+
+    await grant.drop_grants(state, slot.key)
+
+    assert [entry["content"] for entry in slot._queue] == [
+        "a person's message",
+        "[Automation notice] another notice",
+    ]

@@ -226,7 +226,7 @@ async def read_bound(turn: Any) -> None:
             turn.bound_read_cancel = exc
     if not read.done():
         logger.warning("worker recovery: the binding of a dead turn did not read in time")
-        turn.worker_bound = False
+        turn.worker_bound, turn.bound_unread = False, True
         return
     try:
         turn.worker_bound = read.result()
@@ -913,6 +913,7 @@ class _Recovery:
                 summary=summary,
                 wake_at=wake_at,
                 worker_key=_worker_key(session_key),
+                asks=asks,
             )
 
         try:
@@ -947,7 +948,9 @@ class _Recovery:
             item_id,
             GONE_CONDUCTOR_SUMMARY,
             apply=functools.partial(
-                work_ledger.apply_setup_failure_report, worker_key=_worker_key(session_key)
+                work_ledger.apply_setup_failure_report,
+                worker_key=_worker_key(session_key),
+                asks=asks,
             ),
             operation="worker_recovery_report",
         )
@@ -1032,6 +1035,7 @@ class _Recovery:
             apply=functools.partial(
                 work_ledger.apply_setup_failure_report,
                 worker_key=_worker_key(session_key),
+                asks=asks,
                 reason="needs_human" if person else None,
             ),
             operation="worker_recovery_report",
@@ -1152,6 +1156,8 @@ def takes_dead_turn(turn: Any, note: str) -> bool:
     before it had a client and was handed over by nothing keeps the bell. Reads the
     binding from the turn (:func:`read_bound`), never the disk: it runs on the loop.
     """
+    if getattr(turn, "bound_unread", False):
+        return False  # its item is unknown, and may wait for an answer
     if not getattr(turn, "worker_bound", False):
         from kiro_crew.dashboard import transient_resume
 
@@ -1502,7 +1508,7 @@ async def _tell_orphan(state: Any, worker: str, owes: tuple[str, str], summary: 
             moved.append(item_id)
             return None
         return work_ledger.apply_setup_failure_report(
-            conductor_key, item_id, summary=summary, worker_key=worker
+            conductor_key, item_id, summary=summary, worker_key=worker, asks=asks
         )
 
     try:

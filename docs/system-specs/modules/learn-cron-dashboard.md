@@ -730,7 +730,9 @@ bound worker. The throttle hold below is not gated: a turn that had not begun is
 both positions. Only a session bound to an open work item (a
 `work_dispatch` worker or a nested conductor: `work_ledger.read_binding`, item open,
 not `done` unless its verdict is `fail`, no `question` still unanswered by the
-Board's rule, no `reason`) is the recovery's; every other session keeps its Resume
+Board's rule, no `reason`) is the recovery's, and each report it or the setup failure
+files is judged by that rule again under the item's lock (`_gateway_may_report`), so a
+question or a rebind that landed while it waited for the board stands; every other session keeps its Resume
 button and dead-turn bell exactly as above (except the transient resume of an unbound
 chat, below), and so does a remotely dispatched worker,
 whose item is on a `hub:` mailbox board: its conductor holds no slot here. A failed start
@@ -861,7 +863,7 @@ land is a miss (below): it is tried again, and the bell rings from the
   whatever the tool gate answers (it starts nothing), through a logged write, and
   never over an item with an open `ask`. A start record that cannot be read (not
   UTF-8, a read error) skips that board with a warning at each restart and starts
-  nothing on it; the route's `retry_unbound` does not read it.
+  nothing on it; the route's `retry_unbound` reads past its damaged lines.
   A board the pass would neither start an item on nor owe a decide is skipped first
   (`retry_unbound_as(..., dry_run=True)`): no gate asked, no audit row, no log line.
   Each batch write (a create, bind or decide) is tried once. A bind answered refused, or
@@ -885,7 +887,16 @@ land is a miss (below): it is tried again, and the bell rings from the
   The summary read and `retry_unbound`'s reply (read before that call queues anything)
   show it through `work_dispatch_batch.unfinished`: `unfinished_total` and at most 20
   `unfinished` reasons of 300 characters, neither key when none is kept; the
-  `work_dispatch` tool prints the same lines under its `retry_unbound` answer. A bound
+  `work_dispatch` tool prints the same lines under its `retry_unbound` answer, and first
+  the ids of stored batches whose file could not be read (`unreadable_batches`), whose
+  items were not queued. A stored batch is synced to disk, with its name, before its
+  first item is created. It keeps the dispatching turn's own answer to whether the crew
+  wrote its text (`OUTSIDE_FIELD`, `outside_text.sender_is_outside`, asked while that turn
+  runs), and every later send of its seeds (a queued start, a retry, the hand-over of a
+  one-item dispatch, a restart) passes it, so a worker takes no Trust or YOLO its
+  dispatching turn could not lend; a retry an outside turn asks for sends outside text.
+  A one-item dispatch's plan also names the session it opened and the harness and folder
+  it picked, and its item counts as queued until the hand-over has looked. A bound
   item's reason (its seed was not delivered) is shown too. A reason goes when its item
   is bound, queued again or closed, and a conductor with none keeps no entry. A bound
   item's reason stays until that item is closed, also when the conductor seeds it by
@@ -911,7 +922,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   start, past the requeues) keeps its bell; it is not resumed. Both decisions run on
   the gateway's event loop and read no disk: `read_bound` reads the binding off the loop
   first, once per turn, onto `turn.worker_bound` (in `note_turn_failure`, and in the
-  turn's `finally` before the bell). A cancellation that comes during that read is held on
+  turn's `finally` before the bell). A read not back in `BOUND_READ_SECS` rings the bell
+  and resumes nothing (`turn.bound_unread`): the item nobody read may hold a question. A cancellation that comes during that read is held on
   `turn.bound_read_cancel` and raised again at the turn's end, so the turn still releases
   its session (`test_worker_recovery_bound_read.py`).
 - A model throttle inside the pre-token retry ladder (`_on_acp_transient_retry`):
@@ -1012,7 +1024,7 @@ behind once nothing is held, and a Stop already handled never drops a later entr
 meanwhile has nothing left to run and ends quietly. Past the bound
 the item gets a `blocked` report, `Cause: <WHY>. Automatic resume gave up after <cap>
 tries; sending the step again resumes it. Last error: <the error>`
-(`apply_setup_failure_report`; tried again over about two and a half minutes while the host has no descriptor or disk space for it, `setup_failure_report._RETRY_WAITS`), which wakes the conductor, after the worker's own `blocked`
+(`apply_setup_failure_report`; tried again over about two and a half minutes while the host has no descriptor or disk space for it or the crew log does not take it, on the item first read, `setup_failure_report._RETRY_WAITS`), which wakes the conductor, after the worker's own `blocked`
 too (`ledger_wake_fabric.is_death_report`): the cause comes first and the
 provider's own words last. That summary (or an earlier build's, which started with
 `GAVE_UP_PREFIX`) counts as every try spent (`tries_spent`) on a `blocked` item, as that report leaves

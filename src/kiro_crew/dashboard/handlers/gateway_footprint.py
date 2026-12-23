@@ -188,8 +188,11 @@ async def api_mcp_gateway_footprint(request: web.Request) -> web.Response:
 
             # The daemon also holds the target of a server withdrawn for asking for roots,
             # for the stubs already attached: a reload moves no chat onto that one.
-            overlay_dir = resolve_overlay_dir(KiroCrewConfig.load().mcp_gateway.overlay_dir)
-            routed &= await asyncio.to_thread(rewriter_fabric.mounted_stems, overlay_dir)
+            def mounted() -> Any:  # the config load stats its files: off the loop too
+                overlay_dir = resolve_overlay_dir(KiroCrewConfig.load().mcp_gateway.overlay_dir)
+                return rewriter_fabric.mounted_stems(overlay_dir)
+
+            routed &= await asyncio.to_thread(mounted)
     refused = await asyncio.to_thread(refused_servers)
     specs = await asyncio.to_thread(_specs, enabled, refused, routed)
 

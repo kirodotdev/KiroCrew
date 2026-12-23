@@ -24,6 +24,7 @@ from test_worker_recovery import (
     _patch_ring,
     _Slot,
     _turn,
+    is_setup_failure_write,
 )
 from work_ledger_helpers import CONDUCTOR, WORKER
 
@@ -95,7 +96,7 @@ def _ledger(monkeypatch) -> list[str]:
     async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
         got = apply(conductor_key, item, summary=summary)
         # A person's Stop binds reason needs_human onto the same write.
-        if getattr(apply, "func", apply) is wl.apply_setup_failure_report:
+        if is_setup_failure_write(apply):
             filed.append(summary)
         return item if got is not None else ""
 

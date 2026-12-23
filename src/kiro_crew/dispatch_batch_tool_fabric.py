@@ -85,9 +85,15 @@ def run_work_dispatch_batch(args: dict[str, Any], ctx: ToolContext) -> str:
             f"Queued {resp.get('retried', 0)} unbound item(s) to start again "
             f"({resp.get('queued_before', 0)} start(s) were already queued)."
         )
+        if unreadable := resp.get("unreadable_batches"):
+            queued += (
+                "\nNot queued: the stored plan of batch(es) "
+                f"{', '.join(map(str, unreadable))} could not be read. Try again, or close "
+                "their unbound items and dispatch them again."
+            )
         unfinished = resp.get("unfinished") or {}
         if not unfinished:
-            return queued
+            return redact(queued)
         rows = [f"- {item_id}: {str(why)[:300]}" for item_id, why in list(unfinished.items())[:20]]
         head = f"Failed starts, reason not on the item: {resp.get('unfinished_total')}"
         return redact("\n".join([queued, head, *rows]))

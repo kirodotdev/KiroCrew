@@ -15,7 +15,7 @@ import pytest
 import work_ledger_helpers
 from work_ledger_helpers import CONDUCTOR, WORKER, _new_item
 
-from kiro_crew import conductor_wake
+from kiro_crew import conductor_wake, session_ledger
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import setup_failure_report as sfr
 from kiro_crew.dashboard import worker_recovery
@@ -196,9 +196,83 @@ def test_every_gateway_report_names_the_worker_it_is_about() -> None:
                     for a in (c.func, *c.args)
                 )
             ]
-            assert any(k.arg == "worker_key" for c in calls for k in c.keywords), (
+            assert {"worker_key", "asks"} <= {k.arg for c in calls for k in c.keywords}, (
                 path.name,
                 node.lineno,
             )
             seen += 1
     assert seen == 5
+
+
+def test_a_question_filed_while_the_report_waited_is_kept(_recorded, monkeypatch) -> None:
+    from kiro_crew.dashboard.handlers import work_ledger as wlh
+
+    item_id = _bound_item()
+
+    def asked(*_a: Any, **_k: Any) -> tuple[str, None]:
+        wl.apply_guard_report(CONDUCTOR, item_id, summary="which one?")
+        return "unit-w", None
+
+    monkeypatch.setattr(wlh, "_acting_unit", asked)
+    assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == ""
+    after = wl.read_work_item(CONDUCTOR, item_id)
+    assert (after.status, after.summary, _recorded) == ("question", "which one?", [])
+
+
+def test_a_resumes_trace_keeps_a_question_until_it_is_answered() -> None:
+    item_id = _bound_item()
+    wl.apply_guard_report(CONDUCTOR, item_id, summary="which one?")
+
+    def trace() -> Any:
+        return wl.apply_recovery_report(
+            CONDUCTOR,
+            item_id,
+            summary="x",
+            wake_at=worker_recovery._iso_in(60),
+            worker_key=WORKER,
+            asks=worker_recovery.asks,
+        )
+
+    assert trace() is None
+    assert wl.read_work_item(CONDUCTOR, item_id).summary == "which one?"
+    wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="that one")
+    assert trace() is not None
+
+
+def test_a_report_tried_again_stays_with_the_item_of_the_failed_start(
+    _recorded, monkeypatch
+) -> None:
+    """During the wait the conductor closes that item and gives the worker another one."""
+    first, second = _bound_item(), _new_item()
+    real, failed = wl.read_work_item, []
+
+    def read(key: str, item_id: str, *, strict: bool = False) -> Any:
+        if strict and not failed:
+            failed.append(item_id)
+            wl.apply_conductor_action(CONDUCTOR, "close", item_id=first, state="abandoned")
+            wl.apply_conductor_action(CONDUCTOR, "bind", item_id=second, worker_session_key=WORKER)
+            raise OSError(24, "Too many open files")
+        return real(key, item_id, strict=strict)
+
+    monkeypatch.setattr(wl, "read_work_item", read)
+    monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0,))
+    assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == ""
+    assert failed == [first] and wl.read_work_item(CONDUCTOR, second).status is None
+
+
+def test_a_report_the_crew_log_did_not_take_is_filed_once_it_does(_recorded, monkeypatch) -> None:
+    from kiro_crew.crew_log import emit as crew_log_emit
+
+    item_id = _bound_item()
+    lands, took = crew_log_emit.on_work_recorded, []
+
+    def backed_up(unit: str, data: dict[str, Any], **kw: Any) -> bool:
+        took.append(unit)
+        return len(took) > 1 and lands(unit, data, **kw)
+
+    monkeypatch.setattr(crew_log_emit, "on_work_recorded", backed_up)
+    monkeypatch.setattr(session_ledger, "newest_work_unit", lambda _key: "unit-c")
+    monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0,))
+    assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == item_id
+    assert wl.read_work_item(CONDUCTOR, item_id).status == "blocked"
+    assert len(_recorded) == 1

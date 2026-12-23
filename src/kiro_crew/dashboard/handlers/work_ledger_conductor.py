@@ -482,7 +482,8 @@ async def _record_conductor_write(
         if runtime_fabric_on():
             from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
-            fabric.note_bind(state, action, worker_slot, remote)
+            freed = str(cleaned.get("worker_session_key") or "") if action == "release" else ""
+            fabric.note_bind(state, action, freed or worker_slot, remote)
         if item is not None and crew_store and worker_slot:
             # The crew-side record of the fact the entry above recorded: a dispatch
             # is a crew handing one item to a target, and ``bind`` is the action
