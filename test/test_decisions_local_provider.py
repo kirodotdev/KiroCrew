@@ -239,8 +239,15 @@ class TestCatalog:
     def test_the_payload_carries_no_internal_detail(self):
         for m in local_models.LOCAL_MODELS:
             payload = local_models.as_payload(m)
-            assert not {"files", "launcher", "requirements", "revision"} & set(payload)
+            internal = {"files", "launcher", "requirements", "revision", "recall_max_candidates"}
+            assert not internal & set(payload)
             assert payload["download_bytes"] == m.download_bytes
+
+    def test_every_preset_asks_recall_about_two_memories(self):
+        """Sized on Plumb-4B, the slowest per memory."""
+        caps = {m.id: m.recall_max_candidates for m in local_models.LOCAL_MODELS}
+        assert local_models.DEFAULT_RECALL_MAX_CANDIDATES == 2
+        assert set(caps.values()) == {2}, caps
 
     def test_the_quality_numbers_are_the_measured_ratios(self):
         """Correct answers matched against Jev's 200 of 231 (81 of 111 on hard)."""

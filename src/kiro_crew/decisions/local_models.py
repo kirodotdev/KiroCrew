@@ -66,6 +66,11 @@ MODEL_CDN = "https://dostcaqwrph3m.cloudfront.net"
 #: peak memory, so running it never squeezes the owner's other sessions.
 RECOMMEND_RAM_FACTOR = 4
 
+#: How many recalled memories ``memory.recall`` asks a local server about, unless
+#: its preset sets its own :attr:`LocalModel.recall_max_candidates`. Also the cap for
+#: a loopback endpoint that is no preset. Sized on Plumb-4B, the slowest per memory.
+DEFAULT_RECALL_MAX_CANDIDATES = 2
+
 
 @dataclass(frozen=True)
 class ModelFile:
@@ -113,6 +118,9 @@ class LocalModel:
     #: Launcher and dependency lock, by name under ``local_servers/``.
     launcher: str
     requirements: str
+    #: Most recalled memories ``memory.recall`` asks this server about in one request.
+    #: What one more memory costs differs by model, so each preset carries its own.
+    recall_max_candidates: int = DEFAULT_RECALL_MAX_CANDIDATES
 
     @property
     def recommended_total_ram_gb(self) -> int:
@@ -445,7 +453,7 @@ def active_id(endpoint: object, model: object) -> str:
 def as_payload(m: LocalModel) -> dict:
     """*m* as the JSON the dashboard reads: the numbers a reader chooses by."""
     payload = asdict(m)
-    for internal in ("files", "launcher", "requirements", "revision"):
+    for internal in ("files", "launcher", "requirements", "revision", "recall_max_candidates"):
         payload.pop(internal)
     payload["download_bytes"] = m.download_bytes
     payload["recommended_total_ram_gb"] = m.recommended_total_ram_gb

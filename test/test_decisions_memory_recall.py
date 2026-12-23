@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -422,6 +423,22 @@ class TestEgress:
         the wait there. The cut keeps the head of the ranked rows, as the hosted cap
         does; a hosted endpoint keeps the whole menu."""
         monkeypatch.setattr(gate, "configured_endpoint", lambda config=None: endpoint)
+        monkeypatch.setattr(gate, "configured_provider_model", lambda config: "not-a-preset")
+        rows = mr.screen_candidates([_episode(f"k{i}") for i in range(mr.MAX_CANDIDATES + 5)])
+        assert [row["key"] for row in rows] == [f"k{i}" for i in range(offered)]
+
+    @pytest.mark.parametrize(
+        ("model", "offered"),
+        [(local_models.get("laya").model, 4), ("not-a-preset", mr.LOCAL_MAX_CANDIDATES)],
+        ids=["preset", "other-local-server"],
+    )
+    def test_a_local_preset_is_offered_its_own_cap(self, monkeypatch, model, offered):
+        """The cap follows the preset the endpoint and model name, not the address alone."""
+        laya = local_models.get("laya")
+        monkeypatch.setitem(local_models._BY_ID, "laya", replace(laya, recall_max_candidates=4))
+        endpoint = local_models.endpoint_for(laya.default_port)
+        monkeypatch.setattr(gate, "configured_endpoint", lambda config=None: endpoint)
+        monkeypatch.setattr(gate, "configured_provider_model", lambda config: model)
         rows = mr.screen_candidates([_episode(f"k{i}") for i in range(mr.MAX_CANDIDATES + 5)])
         assert [row["key"] for row in rows] == [f"k{i}" for i in range(offered)]
 

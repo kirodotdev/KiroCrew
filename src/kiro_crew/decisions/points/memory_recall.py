@@ -129,6 +129,7 @@ from typing import Any, Callable, Mapping, Sequence, TypeVar
 from kiro_crew import decisions as core
 from kiro_crew.credential_cut import MARK, cut_head
 from kiro_crew.decisions import gate as _gate
+from kiro_crew.decisions import local_models
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.local_models import is_loopback_endpoint
 from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text
@@ -157,11 +158,12 @@ RowT = TypeVar("RowT", bound=Mapping[str, Any])
 MAX_CANDIDATES = 20
 
 #: Cap on the menu when the decision endpoint is on this machine
-#: (:func:`~kiro_crew.decisions.local_models.is_loopback_endpoint`). A local server
-#: reads every memory once per question, so its time grows with the square of the
-#: menu: Plumb-4B on 4 CPU threads took 2.7 s for 2 memories, 8 s for 4 and 27 s for 8,
-#: against the preset's 5 s wait. A row past the cap is kept, never dropped.
-LOCAL_MAX_CANDIDATES = 2
+#: (:func:`~kiro_crew.decisions.local_models.is_loopback_endpoint`) and is no preset.
+#: A preset's own cap is its ``recall_max_candidates``. A local server reads every
+#: memory once per question, so its time grows with the square of the menu: Plumb-4B
+#: on 4 CPU threads took 2.7 s for 2 memories, 8 s for 4 and 27 s for 8, against the
+#: preset's 5 s wait. A row past the cap is kept, never dropped.
+LOCAL_MAX_CANDIDATES = local_models.DEFAULT_RECALL_MAX_CANDIDATES
 
 #: The message excerpt that leaves the machine, same bound ``skills.select`` and
 #: ``message.steer`` apply, so one owner reviewed one number.
@@ -492,15 +494,20 @@ def key_of(row: Mapping[str, Any]) -> str:
 def screen_candidates(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
     """The rows that may be sent: capped, key-screened, redacted and clipped.
 
-    The cap is :data:`LOCAL_MAX_CANDIDATES` when the decision endpoint is on this
-    machine and :data:`MAX_CANDIDATES` otherwise. A row with no id, an over-long id
+    The cap is the preset's ``recall_max_candidates`` when the decision endpoint is a
+    local preset, :data:`LOCAL_MAX_CANDIDATES` when it is any other address on this
+    machine, and :data:`MAX_CANDIDATES` otherwise. A row with no id, an over-long id
     or a duplicate id is DROPPED rather than repaired: the id is what maps an answer
     back to a memory, so a row that cannot carry one cannot be decided about, and it
     stays in the baseline block exactly as it is today. So does a row whose text the clip
     leaves nothing of (one long run with no space).
     """
-    local = is_loopback_endpoint(_gate.configured_endpoint())
-    cap = LOCAL_MAX_CANDIDATES if local else MAX_CANDIDATES
+    endpoint = _gate.configured_endpoint()
+    cap = MAX_CANDIDATES
+    if is_loopback_endpoint(endpoint):
+        model = _gate.configured_provider_model(None)
+        preset = local_models.get(local_models.active_id(endpoint, model))
+        cap = LOCAL_MAX_CANDIDATES if preset is None else preset.recall_max_candidates
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
     for candidate in list(candidates)[:cap]:
