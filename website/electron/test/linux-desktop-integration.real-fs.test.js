@@ -9,7 +9,9 @@ const realOs = require("node:os");
 const realPath = require("node:path");
 const realChildProcess = require("node:child_process");
 const MODULE_PATH = require.resolve("../linux-desktop-integration");
-const { integrateLinuxDesktop, startLinuxDesktopIntegration } = require("../linux-desktop-integration");
+const {
+  integrateLinuxDesktop, rewriteExec, startLinuxDesktopIntegration,
+} = require("../linux-desktop-integration");
 const {
   LINUX_FILESYSTEM_ONLY,
   BUNDLED_DESKTOP,
@@ -24,6 +26,51 @@ const {
   managedLauncherSnapshot,
   assertPublishDeferred,
 } = require("./linux-desktop-integration-test-helpers");
+
+test("a second extract-and-run launch keeps the running app's extracted folder", LINUX_FILESYSTEM_ONLY, (t) => {
+  const root = realFs.mkdtempSync(realPath.join(realOs.tmpdir(), "kirocrew-ldi-exec-"));
+  t.after(() => realFs.rmSync(root, { recursive: true, force: true }));
+  const appDir = realPath.join(root, "appimage_extracted_0123456789abcdef0123456789abcdef");
+  realFs.mkdirSync(appDir);
+  // "=" would be an assignment to env(1); the rest needs the Exec escaping.
+  const imageDir = realPath.join(root, 'a=b $HOME 50% "q" `x` \\');
+  realFs.mkdirSync(imageDir);
+  const appImage = realPath.join(imageDir, "K.AppImage");
+  // Stands in for the AppImage runtime: report the arguments, then clean up.
+  realFs.writeFileSync(
+    appImage,
+    `#!/bin/sh\nprintf '%s\\n' "$@"\n[ -n "$NO_CLEANUP" ] || rm -rf "$APPDIR"\n`,
+    { mode: 0o755 }
+  );
+
+  // Undo the desktop-entry layers (value string, then field codes). What is
+  // left is quoted by rules sh shares, so sh can split and run it.
+  const command = rewriteExec("AppRun --no-sandbox %U", appImage, appDir)
+    .replace(/\\\\/g, "\\")
+    .replace(/%%|%U/g, (code) => (code === "%%" ? "%" : "'kirocrew://open?a=1&b=2'"));
+  const env = { ...process.env, APPDIR: appDir };
+  delete env.NO_CLEANUP;
+  const result = realChildProcess.spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", env });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "--appimage-extract-and-run\nkirocrew://open?a=1&b=2\n");
+  assert.equal(realFs.existsSync(appDir), true);
+
+  // xdg-open's generic handler: split Exec on spaces, ignore quoting, run the
+  // first word. A relative path keeps the temporary directory out of the words.
+  realFs.copyFileSync(appImage, realPath.join(root, "K.AppImage"));
+  const [program, ...words] = rewriteExec("AppRun --no-sandbox %U", "/opt/K.AppImage", appDir)
+    .split(" ")
+    .map((word) => ({ "%U": "kirocrew://open?a=1&b=2", "/opt/K.AppImage": "./K.AppImage" })[word] || word);
+  const generic = realChildProcess.spawnSync(program, words, { cwd: root, encoding: "utf8", env });
+  assert.equal(generic.status, 0, generic.stderr);
+  assert.equal(generic.stdout, result.stdout);
+  assert.equal(realFs.existsSync(appDir), true);
+
+  // A path it cannot split safely must not look runnable to it.
+  const unsplittable = rewriteExec("AppRun %U", appImage, appDir).split(" ")[0];
+  assert.equal(realFs.existsSync(unsplittable), false);
+});
 
 test("real filesystem keeps managed metadata stable and detects chmod", LINUX_FILESYSTEM_ONLY, (t) => {
   const root = realFs.mkdtempSync(realPath.join(realOs.tmpdir(), "kirocrew-ldi-"));

@@ -82,7 +82,8 @@ test("rewriteExec preserves active extract-and-run mode once before the field co
   );
   assert.equal(
     execLine,
-    `${escapeExecArg(appImage)} --custom-flag --appimage-extract-and-run %U`
+    '"/bin/sh" -c "export NO_CLEANUP=1; exec \\\\"\\\\$0\\\\" \\\\"\\\\$@\\\\"" ' +
+      `${escapeExecArg(appImage)} --custom-flag --appimage-extract-and-run %U`
   );
   assert.doesNotMatch(execLine, /--no-sandbox/);
   for (const arg of process.argv.slice(1)) {
@@ -214,8 +215,9 @@ test("integrateLinuxDesktop preserves the runtime's active extract-and-run mode"
   );
   assert.match(
     launcher,
-    /^Exec="\/opt\/K\.AppImage" --appimage-extract-and-run %U$/m
+    /^Exec=\/usr\/bin\/env NO_CLEANUP=1 \/opt\/K\.AppImage --appimage-extract-and-run %U$/m
   );
+  assert.match(launcher, /^TryExec=\/opt\/K\.AppImage$/m);
   assert.equal(launcher.match(/--appimage-extract-and-run/g).length, 1);
   assert.doesNotMatch(launcher, /--no-sandbox/);
 });

@@ -670,6 +670,12 @@ another filesystem that rejects leases, Kiro Crew leaves managed files
 untouched and defers repair. Keep the AppImage at its prior path or use a desktop
 package on that host.
 
+If you start the AppImage with `--appimage-extract-and-run`, the launcher keeps
+that option and sets `NO_CLEANUP=1`, so opening a `kirocrew://` link while the
+app runs does not delete the files it runs from. The extracted folder,
+`appimage_extracted_<hash>` under `$TMPDIR` (or `/tmp`), therefore stays after a
+launcher start. You can delete it once Kiro Crew is closed.
+
 A launcher or icon that existed before this feature, or whose contents or
 metadata you changed, remains user-owned and is not replaced. Deleting a managed
 launcher causes the next AppImage launch to restore it. To keep launching the
