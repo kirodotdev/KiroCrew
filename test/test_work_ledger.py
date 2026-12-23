@@ -1593,6 +1593,11 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # frames for it. No request reaches it, the key is never a caller's value, and
         # it writes nothing to the store.
         "dashboard/quiet_workers.py",
+        # The sign-in row a conductor's chat gets with the runtime fabric on
+        # (``mcp_sign_in_elsewhere_fabric``) reads ONE thing, the binding of the
+        # gateway's own worker slot, to find that chat. No request reaches it, the key
+        # is never a caller's value, and it writes nothing to the store.
+        "dashboard/mcp_sign_in_elsewhere_fabric.py",
         # The fabric's create-rate exemption reads one item; identity is server-resolved.
         "fabric_session_create.py",
         # Worker recovery (``worker_recovery``) reads the binding and the bound item

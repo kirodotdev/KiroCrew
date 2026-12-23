@@ -102,6 +102,7 @@ from kiro_crew.acp.kas_pin import (  # noqa: F401 - the default pin is re-export
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import data_home
 from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -1054,6 +1055,13 @@ def remove_version(version: str, *, root: Path | None = None) -> None:
     try:
         retired = _move_aside(home)
     except OSError as exc:
+        if runtime_fabric_on():
+            from kiro_crew.acp.kas_engine_in_use_fabric import in_use_hint  # noqa: PLC0415
+
+            raise KasBundleError(
+                f"KAS {version} at {home} could not be removed ({exc.strerror or exc}); "
+                f"{in_use_hint(home)}"
+            ) from exc
         raise KasBundleError(
             f"KAS {version} at {home} could not be removed ({exc.strerror or exc}); "
             "if a KAS session is running it, stop that session and retry"

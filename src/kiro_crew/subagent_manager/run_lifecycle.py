@@ -852,6 +852,19 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 info.error = append_fallback_story(
                     _describe_exception(exc), exc, budget=MAX_ERROR_DETAIL_LEN
                 )
+                from kiro_crew.edition_locks import runtime_fabric_on
+
+                if runtime_fabric_on():
+                    from kiro_crew.subagent_shared_death_fabric import (  # noqa: PLC0415
+                        name_shared_death,
+                    )
+
+                    info.error = name_shared_death(
+                        info.error,
+                        exc,
+                        info._shared_provider or self._manager._sessions.get_provider(session_key),
+                        budget=MAX_ERROR_DETAIL_LEN,
+                    )
                 info.done = True
                 # Same synchronous flip+arm as the timeout arm above
                 # (the failure-path window).

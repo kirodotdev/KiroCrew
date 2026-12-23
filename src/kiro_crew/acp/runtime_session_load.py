@@ -118,6 +118,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.acp.workflow_sink import routes_runs
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk import host_auth
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SCOPED_LAZY_MCP
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
 from kiro_crew.bot_chat_ending_fence import (
     abandoned_start,
@@ -612,7 +613,7 @@ async def load_session(
             user_servers=kas_extras.hoist_user_servers,
             registry_pointers=kas_extras.hoist_registry_pointers,
         )
-        if self.acp_backend == ACP_BACKEND_KAS and runtime_fabric_on():
+        if self.acp_backend in ACP_BACKENDS_SCOPED_LAZY_MCP and runtime_fabric_on():
             # The scope create_session gave this session (``kas_mcp_session_scope``), with
             # each server's lists now (``kas_mcp_list_ask``).
             from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415

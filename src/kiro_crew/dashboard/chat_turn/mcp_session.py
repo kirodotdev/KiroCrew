@@ -269,6 +269,12 @@ def _publish_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", prov
             forget_mcp_banner(slot, name)
             forget_mcp_banner(slot, _redact_acp_string(name))
     _notice_mcp_sign_in_needed(state, slot, payload, provider)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import mcp_sign_in_elsewhere_fabric
+
+        mcp_sign_in_elsewhere_fabric.worker_needs(state, slot, payload, provider)
     _notice_mcp_may_need_sign_in(state, slot, payload, provider)
     # A server that waits for a client secret or the organization sign-in has no
     # sign-in a message can start, so the row above never names it.
@@ -1274,6 +1280,15 @@ def _mark_mcp_oauth_completed(
         safe_err = _redact_acp_string(error)
         if safe_err:
             new_meta["error"] = safe_err
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.agent_sdk import mcp_sign_in_fabric
+
+            # The failed sign-in closed this chat's engine to new chats, and another
+            # try here meets the same refused link: the card names a new chat instead.
+            if safe_err == mcp_sign_in_fabric.new_chat_error():
+                new_meta["new_chat"] = True
     label = safe_name or "MCP server"
     new_content = f"🔓 {label} authenticated." if success else f"🚫 {label} authentication failed."
     # Resolve and broadcast by `mid`, the row's server-minted identity, for the
@@ -1350,6 +1365,12 @@ async def _show_mcp_oauth_request(
         server_name,
         fanout_no_owner=runtime_global,
     )
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import mcp_sign_in_elsewhere_fabric
+
+        await mcp_sign_in_elsewhere_fabric.card_drawn(state, slot, client, name)
 
 
 def _watch_mcp_consent_between_turns(

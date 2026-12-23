@@ -50,7 +50,7 @@ def test_a_create_and_a_load_on_a_shared_runtime_write_no_undeclared_field(name,
 
     for sid in (created.session_id, loaded.session_id):
         state = rt._session_harness_states[sid]
-        assert type(state) is state_type
+        assert isinstance(state, state_type)  # the fabric may add to a state, never replace it
         assert not hasattr(state, "_mcp_ref_scope")
 
 

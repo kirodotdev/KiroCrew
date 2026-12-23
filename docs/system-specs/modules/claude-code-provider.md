@@ -469,6 +469,14 @@ settings hold that carries a held file's rules into a request with no `settingSo
 (`claude_aux_settings._apply`) reads the same option the same way. The shared transport
 reads no Claude state for either.
 
+**A worker with an MCP selection runs its selected servers only.** With the runtime fabric
+on, a worker whose execution record names its servers (`_mcp_ref_scope`, a selection that
+is not bare) gets `strictMcpConfig: true` in its envelope (`acp/claude_strict_fabric.py`),
+so Claude Code starts none of the servers in the person's own `~/.claude.json` or the
+project's `.mcp.json` for it. That is intended: the selection is the worker's whole server
+list, on its own process and on a shared one. A chat, and a worker that names no servers,
+keeps them as with the fabric off.
+
 In the flag:
 
 - Settings past `_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without the key: one argument

@@ -1022,6 +1022,32 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "choice made per start, invisible to a reader choosing a harness: the chat "
         "behaves the same on either process"
     ),
+    "ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION": (
+        "whether one process keeps two sessions' same-named MCP servers apart, a "
+        "condition of sharing one with the runtime fabric on. A harness out of it runs "
+        "one process per session, where every session reaches its own servers anyway"
+    ),
+    "ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS": (
+        "whether cron runs, app turns and workflow steps share a process with the "
+        "runtime fabric on. It decides how many processes run, never what a run can do"
+    ),
+    "ACP_BACKENDS_SCOPED_LAZY_MCP": (
+        "whether the runtime fabric names a session's stdio MCP servers for it and "
+        "starts each at its first use. The tools are the same either way"
+    ),
+    "ACP_BACKENDS_IDLE_HIBERNATION": (
+        "whether an idle session leaves its process early with the runtime fabric on "
+        "and is loaded back by its next turn. The conversation is the same either way"
+    ),
+    "ACP_BACKENDS_WARM_SPARE": (
+        "whether the runtime fabric keeps an emptied shared process for the next chat. "
+        "It changes how soon that chat starts, not what it can do"
+    ),
+    "ACP_BACKENDS_BOT_SHARED_RUNTIME": (
+        "whether Bots share a process with the runtime fabric on. A Bot's tools, memory "
+        "and approvals are its own either way; a wrong membership is a defect, not an "
+        "absent feature"
+    ),
 }
 
 #: The set that is the membership floor rather than a capability.
