@@ -698,8 +698,29 @@ class FrameOps:
         except Exception:  # noqa: BLE001 - unknown URLs fail the caller's gate closed
             return ""
 
+    def frame_of(self, tag: int) -> str:
+        return self.registry.frame_of(tag)
+
     async def url_for_ref(self, tag: int) -> str:
         return await self.url(self.registry.frame_of(tag))
+
+    async def held(self, frame_id: str) -> bool:
+        """Whether *frame_id* is now part of what a secret field of the page around it holds:
+        only that page can tell, so its walker is asked. Unknown is yes."""
+        try:
+            owner = await self._send("DOM.getFrameOwner", {"frameId": frame_id}, self.top)
+            node = {"backendNodeId": owner.get("backendNodeId")}
+            at = {**node, "executionContextId": await self._top_world()}
+            held = (await self._send("DOM.resolveNode", at, self.top))["object"]["objectId"]
+            asks = f"function () {{ return {self.walker}.holdsFrame(this); }}"
+            call = {"objectId": held, "functionDeclaration": asks, "returnByValue": True}
+            try:
+                out = await self._send("Runtime.callFunctionOn", call, self.top)
+            finally:
+                await self._send("Runtime.releaseObject", {"objectId": held}, self.top)
+        except Exception:  # noqa: BLE001 - it could not be told
+            return True
+        return (out.get("result") or {}).get("value") is not False
 
     async def outline(self, frame_id: str, budget: int) -> tuple[int, str, list[Any]] | None:
         """``(tag, url, nodes)`` of one frame, its refs already ``f<tag>``-prefixed."""
@@ -760,7 +781,9 @@ class FrameOps:
                 return None
         except Exception:  # noqa: BLE001 - unreadable: the caller fails closed
             return None
-        return active if isinstance(active, dict) and not active.get("frame") else None
+        if not isinstance(active, dict) or active.get("frame"):
+            return None
+        return {**active, "at": frame_id}
 
     async def _isolated(self, sid: str) -> int | None:
         """An isolated world on the root frame of child session *sid*, or ``None``."""
