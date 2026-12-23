@@ -2774,7 +2774,13 @@
       "copy_user_id": "ユーザー ID をコピー",
       "user_id_copied": "コピーしました",
       "user_id_copy_failed": "コピーできませんでした",
-      "usage_window_not_started": "次のリクエストから始まります"
+      "usage_window_not_started": "次のリクエストから始まります",
+      "see_plans": "app.kiro.dev でプランを見る",
+      "using_add_on_credits": "追加クレジットを使用中",
+      "using_bonus_credits": "ボーナスクレジットを使用中",
+      "usage_limit_reached": "{{name}}に達しました。{{time}} 以降に続行できます。",
+      "see_add_on_credits": "app.kiro.dev で追加クレジットを見る",
+      "other_add_on_credits": "その他の追加クレジット"
     },
     "artifactChatPanel": {
       "agent_chat": "エージェントチャット",

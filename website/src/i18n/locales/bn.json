@@ -2285,7 +2285,13 @@
       "copy_user_id": "ইউজার ID কপি করো",
       "user_id_copied": "কপি হয়েছে",
       "user_id_copy_failed": "কপি করা যায়নি",
-      "usage_window_not_started": "তোমার পরের অনুরোধ থেকে শুরু হবে"
+      "usage_window_not_started": "তোমার পরের অনুরোধ থেকে শুরু হবে",
+      "see_plans": "app.kiro.dev-এ প্ল্যান দেখো",
+      "using_add_on_credits": "অতিরিক্ত ক্রেডিট ব্যবহার হচ্ছে",
+      "using_bonus_credits": "বোনাস ক্রেডিট ব্যবহার হচ্ছে",
+      "usage_limit_reached": "{{name}} শেষ হয়েছে। {{time}} এর পরে তুমি চালিয়ে যেতে পারবে।",
+      "see_add_on_credits": "app.kiro.dev-এ অতিরিক্ত ক্রেডিট দেখো",
+      "other_add_on_credits": "অন্যান্য অতিরিক্ত ক্রেডিট"
     },
     "agentDropdownList": {
       "active_in_this_session": "এই সেশনে সক্রিয়",

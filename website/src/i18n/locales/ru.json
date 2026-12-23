@@ -2377,7 +2377,13 @@
       "copy_user_id": "Копировать ID пользователя",
       "user_id_copied": "Скопировано",
       "user_id_copy_failed": "Не удалось скопировать",
-      "usage_window_not_started": "Начнётся со следующего запроса"
+      "usage_window_not_started": "Начнётся со следующего запроса",
+      "see_plans": "Посмотреть тарифы на app.kiro.dev",
+      "using_add_on_credits": "Используются дополнительные кредиты",
+      "using_bonus_credits": "Используются бонусные кредиты",
+      "usage_limit_reached": "{{name}}: лимит исчерпан. Продолжить можно после {{time}}.",
+      "see_add_on_credits": "Посмотреть дополнительные кредиты на app.kiro.dev",
+      "other_add_on_credits": "Остальные дополнительные кредиты"
     },
     "agentDropdownList": {
       "active_in_this_session": "Активен в этой сессии",

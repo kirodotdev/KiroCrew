@@ -310,7 +310,7 @@
     "report_a_problem_with_diagnostics": "Problem melden — erfasst Protokolle und Absturzberichte, Geheimnisse entfernt",
     "report_issue": "Problem melden",
     "request_a_feature_2": "Eine Funktion anfragen",
-    "resets": "Zurücksetzungen",
+    "resets": "Zurücksetzung",
     "search_everywhere_k": "Überall suchen ({{shortcut}})",
     "search_sessions_files_and_commands": "Sitzungen, Dateien und Befehle suchen",
     "show_fewer_apps": "Weniger Apps anzeigen",
@@ -2285,7 +2285,13 @@
       "copy_user_id": "Benutzer-ID kopieren",
       "user_id_copied": "Kopiert",
       "user_id_copy_failed": "Kopieren fehlgeschlagen",
-      "usage_window_not_started": "Beginnt mit deiner nächsten Anfrage"
+      "usage_window_not_started": "Beginnt mit deiner nächsten Anfrage",
+      "see_plans": "Pläne auf app.kiro.dev ansehen",
+      "using_add_on_credits": "Zusätzliche Credits werden verwendet",
+      "using_bonus_credits": "Bonus-Credits werden verwendet",
+      "usage_limit_reached": "{{name}} erreicht. Du kannst nach {{time}} weitermachen.",
+      "see_add_on_credits": "Zusätzliche Credits auf app.kiro.dev ansehen",
+      "other_add_on_credits": "Übrige zusätzliche Credits"
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",
