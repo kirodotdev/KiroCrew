@@ -1098,7 +1098,7 @@ def test_two_chats_that_start_at_once_both_leave_the_rule_out(home, tmp_path):
 
 def test_a_wait_for_another_read_counts_in_the_time_of_ones_own(monkeypatch):
     """Another read holds the lock for all but a second, then this one's disk is slow."""
-    now, waits, answers = [100.0], [], threading.Event()
+    now, waits, readers, answers = [100.0], [], [], threading.Event()
 
     class Held:
         def acquire(self, timeout):
@@ -1111,6 +1111,7 @@ def test_a_wait_for_another_read_counts_in_the_time_of_ones_own(monkeypatch):
 
     class Reader(threading.Thread):
         def join(self, timeout=None):
+            readers.append(self)
             waits.append(timeout)
 
     def slow():
@@ -1120,11 +1121,15 @@ def test_a_wait_for_another_read_counts_in_the_time_of_ones_own(monkeypatch):
     monkeypatch.setattr(plan, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(plan, "_user_memory_reading", Held())
     monkeypatch.setattr(plan, "_user_memory_late", threading.Event())
-    monkeypatch.setattr(plan.threading, "Thread", Reader)
+    monkeypatch.setattr(plan, "threading", types.SimpleNamespace(Thread=Reader))
     try:
         assert plan._read_in_time(slow) == {}
     finally:
         answers.set()
+        # Ended before the module's own lock is back, which it would release.
+        for reader in readers:
+            threading.Thread.join(reader, FALLBACK_TIMEOUT_SECS)
+            assert not reader.is_alive()
     assert waits == [plan._USER_MEMORY_READ_S, 1.0]
 
 
