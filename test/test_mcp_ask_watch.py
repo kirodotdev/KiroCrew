@@ -5,7 +5,7 @@ A step that held a step-pool thread for a whole slice per card would put
 ``ceil(parked / 8)`` slices between two polls of one card: 626 s at 1000 parked,
 which is how long an answer waits, and past the dashboard's 120 s grace a live
 call's card is withdrawn. These run real ``_AskStep`` calls on the real stdio loop
-against an in-process gateway whose slice is scaled down.
+against an in-process gateway whose slice is scaled down, or ends when the test says.
 """
 
 from __future__ import annotations
@@ -43,14 +43,12 @@ class _Gateway:
         #: Watch requests answered with an error before the route works (inf: never).
         self.failing_watches = failing_watches
         self.watch_sizes: list[int] = []
-        #: What happened, in order: ``("poll", ask)`` when a request names a card,
-        #: ``("ran_out", (names, at))`` when a request that began at log index *at*
-        #: held a whole slice and nothing it names ended, and ``("read", ask)`` when a
-        #: card's own read returns its answer.
+        #: What happened, in order: ``("poll", ask)`` when a request names a card and
+        #: ``("read", ask)`` when a card's own read returns its answer.
         self.log: list[tuple[str, Any]] = []
         #: How far ahead each pending call put its next poll, in real seconds.
         self.ahead: list[float] = []
-        self._any = threading.Condition()
+        self._any = threading.Condition()  # over an RLock: its holder may call back in
 
     def answer(self, ask_id: str) -> int:
         """Answer the card; the log index from which every request sees the answer."""
@@ -60,14 +58,30 @@ class _Gateway:
             self._any.notify_all()
         return mark
 
-    def _named(self, ask_ids: list[str]) -> int:
-        """A request names *ask_ids*; the log index it began at."""
+    def release(self) -> None:
+        """Answer every card, so no request waits on."""
+        with self._any:
+            for done in self.answered.values():
+                done.set()
+            self._any.notify_all()
+
+    def _named(self, ask_ids: list[str]) -> None:
+        """A request names *ask_ids*."""
         with self._any:  # so a poll noted after an answer was made after it
-            at = len(self.log)
             for a in ask_ids:
                 self.polls[a].append(time.monotonic())
                 self.log.append(("poll", a))
-        return at
+
+    def _hold(self, ask_ids: list[str]) -> None:
+        """Name *ask_ids* and wait one slice for any of them to be answered."""
+        self._named(ask_ids)
+        deadline = time.monotonic() + SLICE
+        with self._any:
+            while not any(self.answered[a].is_set() for a in ask_ids):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self._any.wait(left)
 
     def post(self, path: str, body: Any = None, *, timeout: float = 0, session_key: Any = None):
         body = body or {}
@@ -80,29 +94,69 @@ class _Gateway:
                 return {"error": "not found"}
             names = [t["ask_id"] for t in body["asks"] if t["token"] == f"tok:{t['session_key']}"]
             self.watch_sizes.append(len(names))
-            at = self._named(names)
-            deadline = time.monotonic() + SLICE
-            with self._any:
-                while not any(self.answered[a].is_set() for a in names):
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        break
-                    self._any.wait(left)
-            ready = [a for a in names if self.answered[a].is_set()]
-            if not ready:
-                self.log.append(("ran_out", (frozenset(names), at)))
-            return {"ready": ready, "missing": []}
+            self._hold(names)
+            return {"ready": [a for a in names if self.answered[a].is_set()], "missing": []}
         ask_id = path.split("/")[3]
-        at = self._named([ask_id])
-        done = self.answered[ask_id]
-        if not body.get("peek"):
-            done.wait(SLICE)
-        if done.is_set():
+        if body.get("peek"):
+            self._named([ask_id])
+        else:
+            self._hold([ask_id])
+        if self.answered[ask_id].is_set():
             self.log.append(("read", ask_id))
             return {"status": "answered", "questions": [{"question": "q"}], "answers": {"q": "a"}}
-        if not body.get("peek"):
-            self.log.append(("ran_out", (frozenset([ask_id]), at)))
         return {"status": "pending"}
+
+
+class _SteppedGateway(_Gateway):
+    """A gateway whose slice ends when the test ends it (:meth:`end_slice`), never by
+    itself: how often a card is polled is then counted against slices, and which thread
+    the host runs first changes no count."""
+
+    def __init__(self, n: int, *, failing_watches: float = 0) -> None:
+        super().__init__(n, failing_watches=failing_watches)
+        self._slice = 0
+        #: What each request waiting in the current slice names.
+        self._waiting: list[list[str]] = []
+
+    def _hold(self, ask_ids: list[str]) -> None:
+        with self._any:  # named and waiting at once, for a test that reads both
+            self._named(ask_ids)
+            mine = self._slice
+            self._waiting.append(ask_ids)
+            while mine == self._slice and not any(self.answered[a].is_set() for a in ask_ids):
+                self._any.wait()
+            if mine == self._slice:
+                self._waiting.remove(ask_ids)
+
+    def end_slice(self) -> dict[str, int]:
+        """Every waiting request's slice runs out; how often each card was polled so far."""
+        with self._any:
+            self._slice += 1
+            self._waiting.clear()
+            self._any.notify_all()
+            return {a: len(p) for a, p in self.polls.items()}
+
+    def all_watched(self) -> bool:
+        """Whether every card is named by a request that is waiting now, in no more
+        requests than the loop may have in flight. While that many wait and it is not so,
+        their slice is ended: a card that came later waits for one of them."""
+        jobs = mcp_ask_watch.WATCH_JOBS
+        with self._any:
+            named = {a for names in self._waiting for a in names}
+            if len(named) == len(self.answered) and len(self._waiting) <= jobs:
+                return True
+            if len(self._waiting) >= jobs:
+                self.end_slice()
+            return False
+
+    def all_read_themselves(self) -> bool:
+        """Whether every card was polled twice and none waits: a call's first step may
+        wait a slice of its own, which is ended here."""
+        with self._any:
+            if self._waiting:
+                self.end_slice()
+                return False
+            return all(len(p) >= 2 for p in self.polls.values())
 
 
 class _HeldRead(DeferredTool):
@@ -120,12 +174,18 @@ class _HeldRead(DeferredTool):
         return "done" if self.stop.wait(self.hold) else None
 
 
-def _park(monkeypatch, gateway: _Gateway, n: int, held: list[_HeldRead] = ()):
+def _park(
+    monkeypatch,
+    gateway: _Gateway,
+    n: int,
+    held: list[_HeldRead] = (),
+    keepalive: float = 60.0 / SCALE,
+):
     """*n* asks parked on one loop, each its own session, beside the *held* calls;
     returns the harness."""
     monkeypatch.setattr(mcp_core, "_post", gateway.post)
     monkeypatch.setattr(
-        ask_watch, "KEEPALIVE_SECS", 60.0 / SCALE
+        ask_watch, "KEEPALIVE_SECS", keepalive
     )  # flake-ok: time-scaled by SCALE; the test converts every reading back
     monkeypatch.setattr(
         ask_watch, "ASK_WAIT_SLICE_SECS", SLICE
@@ -172,38 +232,37 @@ def _park(monkeypatch, gateway: _Gateway, n: int, held: list[_HeldRead] = ()):
 
 @dataclass(frozen=True)
 class Reading:
-    """What one run of :func:`measure` counted. No field is a wall-clock span: a slow
-    runner makes every slice cost more seconds but adds no slice and no poll."""
+    """What one run of :func:`measure` counted. No field is a wall-clock span."""
 
     #: Requests that named the answered card from its answer to its read.
     answer_polls: int
-    #: Whole slices that ran out one after another from the answer to its read.
-    answer_slices: int
-    #: Most whole slices that ran out one after another, in the steady state, while
-    #: one card went unpolled.
-    gap_slices: int
     #: Furthest ahead (real seconds) a pending call put its next poll.
     ahead: float
 
 
 def measure(monkeypatch, parked: int, *, failing_watches: float = 0, held: int = 0) -> Reading:
-    """Park *parked* cards, answer one once every card was polled a few times, and
-    count. Shared with ``test_ask_queue_budget_is_inside_the_outcome_retention_grace``."""
-    gateway = _Gateway(parked, failing_watches=failing_watches)
+    """Park *parked* cards, see every one polled in each slice, answer one and see it
+    read with no slice ended. Shared with
+    ``test_ask_queue_budget_is_inside_the_outcome_retention_grace``."""
+    gateway = _SteppedGateway(parked, failing_watches=failing_watches)
     holds = [_HeldRead(2.0 / SCALE) for _ in range(held)]
-    harness = _park(monkeypatch, gateway, parked, holds)
+    # No keepalive falls due: it is a poll of the card's own, beside the ones counted.
+    harness = _park(monkeypatch, gateway, parked, holds, keepalive=3600.0)
     ask = f"ask-{parked // 2}"
+    watching = failing_watches != float("inf")
+
+    def polled_since(seen: dict[str, int]) -> bool:
+        return all(len(p) > seen[a] for a, p in gateway.polls.items())
+
     try:
-        assert harness.wait_for(
-            lambda: all(len(p) >= 3 for p in gateway.polls.values()), timeout=FALLBACK_TIMEOUT_SECS
-        ), "some parked card was never polled"
-        # The steady state: from here every card is polled three more times.
-        steady = len(gateway.log)
-        seen = {a: len(p) for a, p in gateway.polls.items()}
-        assert harness.wait_for(
-            lambda: all(len(p) >= seen[a] + 3 for a, p in gateway.polls.items()),
-            timeout=FALLBACK_TIMEOUT_SECS,
-        ), "some parked card stopped being polled"
+        # The steady state: the watches name every card between them, or, with no watch
+        # route, each card reads itself.
+        settled = gateway.all_watched if watching else gateway.all_read_themselves
+        assert harness.wait_for(settled, timeout=FALLBACK_TIMEOUT_SECS)
+        for _ in range(3):
+            # One slice ends, and every card is polled again before the next one does.
+            seen = gateway.end_slice()
+            assert harness.wait_for(lambda: polled_since(seen), timeout=FALLBACK_TIMEOUT_SECS)
         mark = gateway.answer(ask)
         assert harness.wait_for(
             lambda: any(r[0] == parked // 2 for r in harness.responses),
@@ -211,8 +270,7 @@ def measure(monkeypatch, parked: int, *, failing_watches: float = 0, held: int =
         )
         log = list(gateway.log)
     finally:
-        for done in gateway.answered.values():
-            done.set()
+        gateway.release()
         for hold in holds:
             hold.stop.set()
         harness.close()
@@ -220,29 +278,8 @@ def measure(monkeypatch, parked: int, *, failing_watches: float = 0, held: int =
     read = log.index(("read", ask), mark)
     return Reading(
         answer_polls=sum(1 for e in log[mark:read] if e == ("poll", ask)),
-        answer_slices=_unpolled_slices(log, mark, read, ask, polls_reset=False),
-        gap_slices=max(_unpolled_slices(log, steady, read, a) for a in gateway.answered),
         ahead=max(gateway.ahead, default=0.0),
     )
-
-
-def _unpolled_slices(
-    log: list[tuple[str, Any]], lo: int, hi: int, ask: str, *, polls_reset: bool = True
-) -> int:
-    """The longest run of whole slices in ``log[lo:hi]`` that ran out one after
-    another without naming *ask*, each begun after its last poll (and after *lo*) and
-    after the run's previous slice ended: a lower bound on slices it went unpolled,
-    which parallel requests cannot inflate and a slow runner cannot add to."""
-    most = run = 0
-    since = ended = lo
-    for i in range(lo, hi):
-        kind, what = log[i]
-        if kind == "poll" and what == ask and polls_reset:
-            since, ended, run = i, i, 0
-        elif kind == "ran_out" and ask not in what[0] and what[1] >= max(since, ended):
-            run, ended = run + 1, i
-            most = max(most, run)
-    return most
 
 
 # 500 is the dashboard's bound on live asks (``_AGENT_ASK_RETENTION_LIMIT``).
@@ -254,15 +291,13 @@ def _unpolled_slices(
 )
 def test_an_answer_reaches_its_call_within_ten_seconds(monkeypatch, parked, failing_watches, held):
     """The ruled bar is each answer within 10 s: two 5 s slices. Counted, not timed:
-    the first request that names the card after the answer sees it (a watch, then
-    the card's own read), at most one whole slice runs out before that read, and a
-    pending call never puts its next poll more than one slice ahead."""
+    every card is polled in every slice (:func:`measure`), the first request that names
+    the card after the answer sees it (a watch, then the card's own read) with no slice
+    ended in between, and a pending call never puts its next poll more than one slice
+    ahead."""
     r = measure(monkeypatch, parked, failing_watches=failing_watches, held=held)
     assert r.answer_polls <= 2, r
-    assert r.answer_slices <= 1, r
     assert r.ahead <= SLICE * (1 + 1e-9), r  # the sum now + slice may round up
-    # Every parked card is polled every slice (``mcp_ask_watch``); one slice of slack.
-    assert r.gap_slices <= 2, r
 
 
 def test_each_watched_call_still_pings_its_keepalive(monkeypatch):
@@ -274,8 +309,7 @@ def test_each_watched_call_still_pings_its_keepalive(monkeypatch):
             timeout=FALLBACK_TIMEOUT_SECS,
         ), gateway.keepalives
     finally:
-        for done in gateway.answered.values():
-            done.set()
+        gateway.release()
         harness.close()
 
 
@@ -288,8 +322,7 @@ def test_a_failed_watch_is_logged_once_per_off_period_without_a_token(monkeypatc
     try:
         assert harness.wait_for(lambda: all(len(p) >= 3 for p in gateway.polls.values()))
     finally:
-        for done in gateway.answered.values():
-            done.set()
+        gateway.release()
         harness.close()
     lines = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.mcp_ask_watch"]
     assert lines and all("ask watch failed" in line for line in lines)
