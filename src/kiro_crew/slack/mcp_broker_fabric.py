@@ -4,7 +4,8 @@ only with the switch on.
 
 With the fabric on the sharing switch itself stubs Kiro Crew's own control plane, so
 those servers join or leave the served set with the restart; and when nothing is served
-any more, every open KAS chat is marked to re-send its MCP projection.
+any more, every open KAS chat is marked to re-send its MCP projection and every other
+session leaves the stubs it runs (:func:`leave_ended_stubs`).
 """
 
 from __future__ import annotations
@@ -37,3 +38,33 @@ def mark_open_chats(sessions: Any) -> None:
         mark_reinjecting_providers(p for p in providers if provider_reinjects_mcp(p))
     except Exception:  # noqa: BLE001 -- the stop already happened
         logger.warning("mcp-gateway: could not mark open chats", exc_info=True)
+
+
+async def leave_ended_stubs(sessions: Any) -> None:
+    """The servers gatewayd served are not stubbed any more, and it is gone for good.
+
+    A stub an open session still runs waits for a daemon that never comes, then fails each
+    call. :func:`mark_open_chats` moved the chats that re-send their servers. A session
+    that relaunches its process for an MCP change is marked too, and any other is reset, a
+    busy one when its turn ends. Asked after the provider factory was refreshed, so what
+    starts next has no such stub."""
+    if sessions is None:
+        return
+    from kiro_crew.mcp_hot_reload import (
+        mark_reinjecting_providers,
+        provider_reinjects_mcp,
+        provider_relaunches_for_mcp,
+    )
+
+    try:
+        left = {
+            key: session.provider
+            for key, session in list(sessions._sessions.items())
+            if not provider_reinjects_mcp(session.provider)
+        }
+        mark_reinjecting_providers(left.values())
+        reset = [key for key, p in left.items() if not provider_relaunches_for_mcp(p)]
+        if reset:
+            await sessions.reset_after_turns(reset)
+    except Exception:  # noqa: BLE001 -- the stop already happened
+        logger.warning("mcp-gateway: could not move open sessions off", exc_info=True)

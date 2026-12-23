@@ -553,7 +553,7 @@ async def _run_mcp_sign_in(self: AcpRuntime, session_id: str, server_name: str) 
     if runtime_fabric_on():
         from kiro_crew.acp import kas_mcp_sign_in_line_fabric
 
-        kas_mcp_sign_in_line_fabric.slot_freed(self, "" if ended_unconnected else server_name)
+        kas_mcp_sign_in_line_fabric.slot_freed(self, entry, signed_in=not ended_unconnected)
 
 
 def set_mcp_sign_in_ended_hook(

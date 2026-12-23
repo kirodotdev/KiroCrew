@@ -10,6 +10,7 @@ that records the verbs; the projection is a stub returning a fixed batch.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from acp_runtime_helpers import _make_runtime
 
+from kiro_crew.acp import runtime_session_load
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD
@@ -94,8 +96,6 @@ def _session(monkeypatch: pytest.MonkeyPatch) -> tuple[AcpSessionProvider, list[
     monkeypatch.setattr(runtime, "_kas_custom_agents", agents)
     # The fake engine reports no server, so the load's wait for the mounted ones
     # would run to its ceiling on every load.
-    from kiro_crew.acp import runtime_session_load
-
     monkeypatch.setattr(runtime_session_load, "MOUNTED_MCP_WAIT_SECS", 0)
     provider = AcpSessionProvider(
         _old_handle(),  # type: ignore[arg-type]
@@ -528,3 +528,48 @@ class TestTheNativeFiles:
         first = self._stamp(tmp_path, monkeypatch, {"command": "/usr/bin/inherited"})
         second = self._stamp(tmp_path, monkeypatch, {"command": "/usr/bin/inherited"})
         assert first == second
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["unchanged", "cancelled", "refused"])
+async def test_a_reload_that_sends_nothing_keeps_what_a_child_joins(monkeypatch, ends) -> None:
+    """The lists were recorded after the chat declared ``--gen 0``. A re-send composes them
+    in and then sends nothing: the chat still runs its first copy, which a child joins."""
+    from kiro_crew.acp import kas_mcp_lazy_launch, kas_mcp_session_scope
+    from kiro_crew.kas_workflows import chat as kas_chat
+
+    provider, sent, _batch = _session(monkeypatch)
+    await _reinject(provider)
+    (key,) = kas_mcp_session_scope.owner_generations("dashboard:abc")
+    kas_mcp_session_scope.note_owner_generations("dashboard:abc", {key: "0"})
+    # The set the resident session was sent, whatever its generation.
+    monkeypatch.setattr(kas_mcp_lazy_launch, "list_generation", lambda _key: "new")
+    sent.clear()
+    composed: list[dict[str, str]] = []
+    failure = {
+        "unchanged": None,
+        "cancelled": asyncio.CancelledError(),
+        "refused": RuntimeError("the workflow setting is unreadable"),
+    }[ends]
+    wants = kas_chat.wants_workflows
+
+    async def after_the_compose(session_key: str) -> bool:
+        composed.append(kas_mcp_session_scope.owner_generations(session_key))
+        if failure is not None:
+            raise failure
+        return await wants(session_key)
+
+    monkeypatch.setattr(kas_chat, "wants_workflows", after_the_compose)
+    if ends == "unchanged":
+        monkeypatch.setattr(
+            runtime_session_load,
+            "projection_fingerprint",
+            lambda *_a, **_k: provider._handle.mcp_projection_fingerprint,
+        )
+        await _reinject(provider)
+    else:
+        with pytest.raises((asyncio.CancelledError, Exception)):
+            await _reinject(provider)
+    assert composed == [{key: "new"}] and sent == []
+    assert kas_mcp_session_scope.owner_generations("dashboard:abc") == {key: "0"}

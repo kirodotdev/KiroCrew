@@ -75,19 +75,20 @@ def note_call(runtime: Any, session_id: str, params: Any) -> None:
 
     The runtime's reader calls it for each notification, in a turn or between two. A
     session with no kept stub, nearly every one, costs a lookup. A workflow step's call
-    counts for the chat that runs it. The turns a load replays are read before the session
+    counts for the chat that runs it, and so does the call of a sub-agent that uses the
+    chat's own copies of its servers. The turns a load replays are read before the session
     has stubs to look up, so an earlier process's calls never count.
     """
     owner = getattr(runtime, "_announced_children", {}).get(session_id, session_id)
-    kept = http_session.kept_stubs_of(runtime, owner)
-    if kept is None or kept.called or not isinstance(params, dict):
-        return
-    update = params.get("update")
+    update = params.get("update") if isinstance(params, dict) else None
     if not isinstance(update, dict) or update.get("sessionUpdate") not in _CALL_UPDATES:
         return
-    server = _called_server(update)
-    if server and mcp_server_alias(server) not in _CREW_SERVERS:
-        kept.called = server
+    held = [k for k in http_session.kept_stubs_called(runtime, owner) if not k.called]
+    server = _called_server(update) if held else ""
+    if not server or mcp_server_alias(server) in _CREW_SERVERS:
+        return
+    for kept in held:
+        kept.called = True
         logger.info(
             "session %s: called %r, which may hold state; it keeps its %d stub(s)",
             owner,

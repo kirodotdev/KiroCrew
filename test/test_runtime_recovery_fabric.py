@@ -86,7 +86,7 @@ def engines(runtime_fabric_on, room, streaks, monkeypatch):
     offsets = itertools.count(1)
     made: list[_Runtime] = []
 
-    async def start(key: str, *, turn: bool = True) -> _Runtime:
+    async def start(key: str, *, turn: bool = True, cap: int = 64) -> _Runtime:
         async def spawn():
             api.spawning()
             await asyncio.sleep(0)
@@ -96,7 +96,7 @@ def engines(runtime_fabric_on, room, streaks, monkeypatch):
         before = cpu_lane.PERSON_PLACEMENT.get()
         cpu_lane.PERSON_PLACEMENT.set(True)
         try:
-            got = await finished(ro.table().acquire("k", key, spawn, cap=64), f"{key} placed")
+            got = await finished(ro.table().acquire("k", key, spawn, cap=cap), f"{key} placed")
         finally:
             cpu_lane.PERSON_PLACEMENT.set(before)
         if turn:  # its turn runs from here on, as a re-queued one does
@@ -179,6 +179,18 @@ async def test_rf_row_114_a_wave_passes_over_an_engine_whose_heap_is_full(engine
     homes = [await engines.start(chat) for chat in chats]
     assert len(engines.made) == 3
     assert max(homes.count(engine) for engine in engines.made) == 4
+
+
+@pytest.mark.asyncio
+async def test_a_wave_passes_over_an_engine_at_a_lowered_cap(engines):
+    """Four chats of one engine, two an engine from now on: the last two open another."""
+    dead = _Runtime(900)
+    chats = [_chat(i) for i in range(4)]
+    _die(dead, tenants=4)
+    for chat in chats:
+        recovery.note_lost_turn(dead, chat, chat)
+    homes = [await engines.start(chat, cap=2) for chat in chats]
+    assert [homes.count(engine) for engine in engines.made] == [2, 2]
 
 
 @fabric

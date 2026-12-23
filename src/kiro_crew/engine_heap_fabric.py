@@ -109,7 +109,7 @@ def _voids_what_came_before(row: bytes) -> bool:
         return False
     try:
         payload = json.loads(row).get("payload")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return False
     return (
         isinstance(payload, dict)
@@ -149,7 +149,7 @@ class _History:
                     continue
                 try:
                     self.live += _heap_bytes(json.loads(row))
-                except ValueError:
+                except (ValueError, RecursionError):  # not JSON, or nested too deep to walk
                     self.live += 2 * len(row)
 
     @property

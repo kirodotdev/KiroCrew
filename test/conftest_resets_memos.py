@@ -101,6 +101,7 @@ _KEYS_TO_NONE = (("kiro_crew.turn_timing_probe", "_state"),)
 
 #: ``(module, name)``: a memo that is ``None`` at import and filled on first use.
 _NONE_AT_IMPORT = (
+    ("kiro_crew.agent_scratch_trees_fabric", "_FILES_UNSAVED"),
     ("kiro_crew.agent_scratch_trees_fabric", "_INDEX_PARSED"),
     ("kiro_crew.dashboard.chat_eager_spawn_fabric", "_SEM"),
     ("kiro_crew.limits_off", "_DEFAULTS"),

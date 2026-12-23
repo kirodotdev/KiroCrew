@@ -100,6 +100,13 @@ def owner_generations(owner_key: str) -> dict[str, str]:
     return dict(_OWNER_GENERATIONS.get(owner_key) or {})
 
 
+def restore_owner_generations(owner_key: str, before: Mapping[str, str]) -> None:
+    """Put back *before* (:func:`owner_generations`) after a re-send that never reached the
+    engine: a child joins the servers the resident session runs."""
+    if owner_generations(owner_key) != before:
+        note_owner_generations(owner_key, before)
+
+
 def scope_owner(session_key: str) -> str:
     """The key whose scope *session_key* takes: its root chat's on a shared parent."""
     return session_scratch_fabric.top_of(_PARENT_SCOPES, session_key)

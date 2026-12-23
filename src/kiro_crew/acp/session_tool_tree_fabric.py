@@ -84,7 +84,10 @@ def capture(calls: ShellCalls) -> list[Identity]:
         started = liveness.process_start_boot_secs(stat[1]) if stat is not None else None
         if started is None or started < calls.since or _owner(pid) != calls.session_id:
             continue
-        found.update(_tree(pid))
+        tree = _tree(pid)
+        # Asked again after the walk: a pid used again since names another process.
+        if _owner(pid) == calls.session_id:
+            found.update(tree)
     return list(reversed(found.items()))
 
 
@@ -108,13 +111,18 @@ def _engine_of(calls: ShellCalls) -> int | None:
 
 
 def _tree(root: int) -> dict[int, str]:
-    """*root* and its descendants with their start ids, parents first."""
+    """*root* and its descendants with their start ids, parents first.
+
+    One that is not under *root* any more after its start id was read is left out: its pid
+    may have been used again in between, for a process that is none of *root*'s.
+    """
     ids: dict[int, str] = {}
     for pid in liveness.iter_descendants(_PROC, root):
         start = platform_compat.get_process_start_id(pid)
         if isinstance(start, str) and start:
             ids[pid] = start
-    return ids
+    under = set(liveness.iter_descendants(_PROC, root))
+    return {pid: start for pid, start in ids.items() if pid in under}
 
 
 def end(engine_pid: int, tree: list[Identity]) -> list[int]:
@@ -124,8 +132,12 @@ def end(engine_pid: int, tree: list[Identity]) -> list[int]:
     """
     left: dict[int, str] = {}
     for pid, start in reversed(tree):
+        if platform_compat.get_process_start_id(pid) != start:
+            continue
+        # Found under *pid* only while it is still the process that was captured.
+        below = _tree(pid)
         if platform_compat.get_process_start_id(pid) == start:
-            left.update({pid: start, **_tree(pid)})
+            left.update({pid: start, **below})
     if not left:
         return []
     targets = list(reversed(left.items()))

@@ -288,6 +288,18 @@ def test_rf_row_114_text_outside_ascii_takes_two_heap_bytes_a_character(tmp_path
     assert history.mib == pytest.approx(3, abs=0.01)
 
 
+def test_a_row_nested_too_deep_to_walk_is_estimated_by_its_size(tmp_path):
+    """The parser takes a row the walk cannot; an estimate never fails a start."""
+    depth = sys.getrecursionlimit() * 3 // 4
+    row = json.dumps({"content": "\u4e2d" * _MIB}, ensure_ascii=False)
+    row = row[:-1] + ', "schema": ' + "[" * depth + "]" * depth + "}"
+    path = tmp_path / "messages.jsonl"
+    path.write_text(row + "\n", encoding="utf-8")
+    history = engine_heap_fabric._History(path)
+    history.refresh()
+    assert history.live == 2 * (len(row.encode("utf-8")) + 1)
+
+
 def test_rf_row_114_a_row_still_being_written_is_read_once_whole(tmp_path):
     path = tmp_path / "messages.jsonl"
     row = json.dumps(_said(2, _MIB)) + "\n"

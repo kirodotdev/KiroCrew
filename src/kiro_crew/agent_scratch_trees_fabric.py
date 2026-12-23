@@ -21,15 +21,23 @@ runtime fabric on its three seams call here instead:
   only the parse is reused, and each reader gets its own top-level copy (no caller
   edits a nested row).
 
+The index also holds one row of the fabric's own, :data:`_FILES_ROW`: where a chat's
+scratch files still are (``session_scratch_fabric``). Every index write carries it.
+
 Names of ``agent_scratch_trees`` are read through that module at call time, so a
 test's patch of one reaches this code.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
+
+logger = logging.getLogger(__name__)
 
 #: Rows the last prune kept; the next write prunes once the index has doubled past it.
 _ROWS_AT_LAST_PRUNE = 0
@@ -127,3 +135,114 @@ def read_index_document(root: Path, *, strict: bool = False) -> dict[str, object
         return unusable("is not a JSON object")
     _INDEX_PARSED = (identity, rows)
     return dict(rows)
+
+
+class Place(NamedTuple):
+    """One directory that holds files of a chat, beside its ``chat-<digest>`` folder there.
+
+    *loose*: the directory's own entries are the chat's too. *owed_since*: when a move out
+    of it was put off or did not finish, else 0.
+    """
+
+    loose: bool = False
+    owed_since: float = 0.0
+
+
+#: The index row naming, per session key, the directories that hold its files:
+#: ``{session key: {tree name: [loose, owed_since]}}``, oldest entry first.
+_FILES_ROW = "\x00files"
+#: Largest text of that row; the oldest entries go first.
+_FILES_MAX_BYTES = 256 * 1024
+#: The row as this process last wanted it when its write failed, else None.
+_FILES_UNSAVED: dict[str, dict[str, Place]] | None = None
+
+
+def _parse_files(row: object) -> dict[str, dict[str, Place]]:
+    from kiro_crew import agent_scratch_trees as trees
+
+    out: dict[str, dict[str, Place]] = {}
+    for key, places in row.items() if isinstance(row, dict) else ():
+        kept = {
+            name: Place(value[0] is True, float(value[1]))
+            for name, value in (places.items() if isinstance(places, dict) else ())
+            if trees._is_tree_name(name)
+            and isinstance(value, list)
+            and len(value) == 2
+            and isinstance(value[1], (int, float))
+        }
+        if kept:
+            out[key] = kept
+    return out
+
+
+def _files(root: Path) -> dict[str, dict[str, Place]]:
+    """Every key's places. Index lock held."""
+    if _FILES_UNSAVED is not None:
+        return {key: dict(places) for key, places in _FILES_UNSAVED.items()}
+    return _parse_files(read_index_document(root).get(_FILES_ROW))
+
+
+def with_files_row(root: Path, document: str) -> str:
+    """*document*, the index text about to be written, with the files row carried."""
+    from kiro_crew import agent_scratch_trees as trees
+
+    files = {
+        key: live
+        for key, places in _files(root).items()
+        if (
+            live := {n: p for n, p in places.items() if trees.agent_scratch._is_plain_dir(root / n)}
+        )
+    }
+    while files and len(trees.json.dumps(files)) > _FILES_MAX_BYTES:
+        for key in list(files)[: max(1, len(files) // 8)]:
+            del files[key]
+    if not files:
+        return document
+    return trees.json.dumps({**trees.json.loads(document), _FILES_ROW: files})
+
+
+def file_places() -> dict[str, dict[str, Place]]:
+    """Every session key's recorded places (:data:`_FILES_ROW`). Blocking."""
+    from kiro_crew import agent_scratch_trees as trees
+
+    root = trees.agent_scratch.scratch_root()
+    with trees._TREE_INDEX_LOCK:
+        try:
+            return _files(root)
+        except (OSError, trees.agent_scratch.ScratchBoundaryError):
+            return {}
+
+
+def update_file_places(change: Callable[[dict[str, dict[str, Place]]], None]) -> None:
+    """Apply *change* to the places and write them when it changed any. Blocking.
+
+    A write that fails keeps the result in this process, which every later write of the
+    index carries.
+    """
+    global _FILES_UNSAVED
+    from kiro_crew import agent_scratch_trees as trees
+
+    root = trees.agent_scratch.scratch_root()
+    with trees._TREE_INDEX_LOCK:
+        try:
+            before = _files(root)
+        except (OSError, trees.agent_scratch.ScratchBoundaryError):
+            before = {}
+        after = {key: dict(places) for key, places in before.items()}
+        change(after)
+        if after == before and _FILES_UNSAVED is None:
+            return
+        _FILES_UNSAVED = {key: places for key, places in after.items() if places}
+        try:
+            trees.agent_scratch._refuse_linked(root, "managed scratch root")
+            payload = trees._index_payload(root, trees._read_tree_index(root))
+            if len(payload.encode("utf-8")) > trees._TREE_INDEX_MAX_BYTES:
+                raise OSError("the tree index is full")
+            trees.atomic_write(root / trees.TREE_INDEX_FILENAME, payload)
+            _FILES_UNSAVED = None
+        except (OSError, trees.agent_scratch.ScratchBoundaryError):
+            logger.warning(
+                "agent-scratch: could not record where a chat's scratch files are; this "
+                "process remembers it until it ends",
+                exc_info=True,
+            )

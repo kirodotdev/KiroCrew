@@ -207,18 +207,22 @@ def place(
         for f in wave.foundings
         if f.key == key
         and f.person == person
-        and (f in launching or _serves(table, f.entry, session_key))
+        and (f in launching or _serves(table, f.entry, session_key, cap))
     )
     if opened < math.ceil(len(wave.members) / CHATS_PER_ENGINE):
         return None
     return WAIT
 
 
-def _serves(table: "FabricRuntimeOwnership", entry: object, session_key: str) -> bool:
-    """Whether *entry* is an engine the wave can still fill: one whose heap has no room for
-    *session_key*'s session is not, so the wave opens another instead of waiting for it."""
+def _serves(table: "FabricRuntimeOwnership", entry: object, session_key: str, cap: int) -> bool:
+    """Whether *entry* is an engine the wave can still fill: one at *cap*, or whose heap has
+    no room for *session_key*'s session, is not, so the wave opens another instead of
+    waiting for it."""
     return any(
-        e is entry and not e.closed and table.heap.admits(e, session_key) and table._alive(e)
+        e is entry
+        and e.admits(session_key, cap=cap)
+        and table.heap.admits(e, session_key)
+        and table._alive(e)
         for e in table._entries
     )
 

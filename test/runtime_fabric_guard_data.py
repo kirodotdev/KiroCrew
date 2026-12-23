@@ -589,6 +589,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # A shell call's scratch binding: the chat's own folder on (session_scratch_fabric).
         ("kiro_crew.acp.client_permissions", "_build_permission_event"),
         ("kiro_crew.acp.session_handle_permissions", "_build_permission_event"),
+        # A sign-in that waits in line takes its hold when it starts.
+        ("kiro_crew.acp.session_handle_mcp", "_offer_mcp_sign_in"),
         ("kiro_crew.acp.runtime_session_create", "_finish_create_session"),
         ("kiro_crew.acp.runtime_session_create", "create_session"),
         ("kiro_crew.mcp_gateway.manager_http_regrant", "revoked_on_failed_start.wrapper"),
@@ -640,6 +642,10 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.adaptive.controller", "probe_host"),
         ("kiro_crew.agent_parts.spec_lookup", "_scanned_name"),
         ("kiro_crew.agent_scratch_trees", "_admit_tree_binding"),
+        # Where a chat's scratch files still are: a row of the index, its writers, its hold.
+        ("kiro_crew.agent_scratch_trees", "_index_payload"),
+        ("kiro_crew.session_allocation_parts.scratch_ownership", "_settle_ownership"),
+        ("kiro_crew.slack.gateway_runtime.process_entry", "run_gateway._run_agent_scratch_sweep"),
         ("kiro_crew.agent_scratch_trees", "_read_index_document"),
         ("kiro_crew.agent_scratch_trees", "record_tree"),
         ("kiro_crew.auth.bridge", "vault_identity_claims"),

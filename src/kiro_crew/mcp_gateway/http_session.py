@@ -305,8 +305,8 @@ class KeptStubs:
         self.servers = servers
         #: Whether a turn of the session has begun since that start.
         self.turned = False
-        #: The first server not Kiro Crew's own that the session called since that start.
-        self.called = ""
+        #: Whether the session called a server not Kiro Crew's own since that start.
+        self.called = False
         #: What gatewayd would serve when a move was last tried and changed nothing.
         self.tried: frozenset[str] = frozenset()
         #: Whether the re-send this turn makes is a move, not a config change.
@@ -330,6 +330,21 @@ def kept_stubs_of(runtime: Any, session_id: Any) -> Optional[KeptStubs]:
     if not _KEPT_STUBS or not tokens or not isinstance(session_id, str):
         return None
     return _KEPT_STUBS.get(tokens.get(session_id, ""))
+
+
+def kept_stubs_called(runtime: Any, session_id: str) -> list[KeptStubs]:
+    """The kept stubs a server call of *session_id* counts for: its own session's and those
+    of the chat on *runtime* whose copies of the servers it uses."""
+    handles = getattr(runtime, "__dict__", {}).get(_SESSION_HANDLES) or {}
+    if not _KEPT_STUBS:
+        return []
+    sessions = [session_id]
+    if key := getattr(handles.get(session_id), "_session_key", ""):
+        from kiro_crew.acp.kas_mcp_session_scope import scope_owner
+
+        if (owner := scope_owner(key)) != key:
+            sessions += [s for s, h in handles.items() if getattr(h, "_session_key", "") == owner]
+    return [kept for one in sessions if (kept := kept_stubs_of(runtime, one)) is not None]
 
 
 async def ready_on_front(kept: KeptStubs) -> list[str]:
@@ -483,6 +498,9 @@ async def _serve_over_http(
 
 #: The runtime attribute mapping a session id to its stub token, for revocation.
 _SESSION_STUB_TOKENS = "_http_grant_stub_tokens"
+#: The runtime attribute mapping a session id to its handle, whose session key a warm
+#: claim can change (:func:`kept_stubs_called`).
+_SESSION_HANDLES = "_http_session_handles"
 #: Revocations in flight, so the loop keeps a reference to each until it lands.
 _REVOKES: set[asyncio.Task[Any]] = set()
 #: stub session token -> the socket its revoke goes to, oldest first: every revoke no
@@ -495,12 +513,18 @@ _UNREVOKED: dict[str, str] = {}
 _MAX_UNREVOKED = 65536
 
 
-def note_http_session(runtime: Any, session_id: str, stub_session_token: str) -> None:
+def note_http_session(
+    runtime: Any, session_id: str, stub_session_token: str, handle: Any = None
+) -> None:
     """Remember *session_id*'s stub token on *runtime*, to revoke its grant at its end.
 
     With the runtime fabric off no grant is minted, so nothing is noted and a session's
     end sends gatewayd no revoke, as on main."""
-    if not session_id or not stub_session_token or not runtime_fabric_on():
+    if not session_id or not runtime_fabric_on():
+        return
+    if handle is not None:
+        runtime.__dict__.setdefault(_SESSION_HANDLES, {})[session_id] = handle
+    if not stub_session_token:
         return
     tokens = runtime.__dict__.setdefault(_SESSION_STUB_TOKENS, {})
     tokens[session_id] = stub_session_token
@@ -517,6 +541,7 @@ def revoke_http_session(runtime: Any, session_id: str) -> None:
     """
     tokens = getattr(runtime, "__dict__", {}).get(_SESSION_STUB_TOKENS)
     stub = tokens.pop(session_id, "") if isinstance(tokens, dict) else ""
+    (getattr(runtime, "__dict__", {}).get(_SESSION_HANDLES) or {}).pop(session_id, None)
     _GRANTED.pop(stub, None)
     _KEPT_STUBS.pop(stub, None)
     http_rule.forget(runtime, session_id)

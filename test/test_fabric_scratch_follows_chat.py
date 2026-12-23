@@ -10,13 +10,18 @@ because each chat resumes on a process of its own that mounts its directory.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from kiro_crew import agent_scratch, agent_scratch_trees
+from kiro_crew import agent_scratch_trees_fabric as trees_fabric
+from kiro_crew import runtime_ownership
+from kiro_crew import runtime_ownership_leases_fabric as leases_fabric
 from kiro_crew import session_scratch_fabric as scratch
 from kiro_crew.acp.types import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.session_allocation_parts import scratch_ownership
@@ -24,6 +29,8 @@ from kiro_crew.session_allocation_parts import scratch_ownership
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 CHAT_A, CHAT_B = "dashboard:chat-1-a", "dashboard:chat-2-b"
+#: The process group of an engine that has ended; ``_end`` answers for it.
+_DEAD = 999_999_999
 
 
 @pytest.fixture
@@ -134,6 +141,149 @@ def test_a_planted_link_is_never_followed(windows, tmp_path: Path, planted: str)
     folder = scratch.open_folder(CHAT_A, new, ACP_BACKEND_KAS)
     assert folder is None or list(folder.iterdir()) == []
     assert [p.name for p in outside.iterdir()] == ["secret"]
+
+
+def _end(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process *tree*'s marker names has ended."""
+    assert agent_scratch.record_owner(tree, _DEAD) == "recorded"
+    alive = agent_scratch._pgroup_alive
+    monkeypatch.setattr(agent_scratch, "_pgroup_alive", lambda pid: pid != _DEAD and alive(pid))
+
+
+@pytest.mark.asyncio
+async def test_the_second_chat_finds_its_files_though_the_first_unbound_them_all(
+    windows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two known session trees on one engine: the first resume unbinds both chats."""
+
+    async def two_trees(owners: frozenset[str]) -> tuple[set[str], bool]:
+        return set(owners), True
+
+    monkeypatch.setattr(scratch_ownership, "_owner_roots", two_trees)
+    monkeypatch.setattr(scratch_ownership, "_lineage_unavailable_reason", lambda: "")
+    old, new = windows
+    for key in (CHAT_A, CHAT_B):
+        (_open(key, old) / "note.txt").write_text(key)
+        assert agent_scratch_trees.record_tree(key, old)
+    log = logging.getLogger("test")
+    for key in (CHAT_A, CHAT_B):
+        _restart()  # a restart between the two resumes loses nothing either
+        assert await scratch_ownership._recorded_tree_of_own_session_tree(key, log) is None
+        if key == CHAT_A:
+            assert agent_scratch_trees.recorded_tree(CHAT_B) is None
+        assert (_open(key, new) / "note.txt").read_text() == key
+
+
+def test_a_finished_sub_agent_does_not_keep_the_chats_files_behind(windows, monkeypatch) -> None:
+    old, new = windows
+    (_open(CHAT_A, old) / "brief.md").write_text("mine")
+    scratch.follow_parent("subagent:one", CHAT_A)
+    _end(old, monkeypatch)
+    assert (_open(CHAT_A, new) / "brief.md").read_text() == "mine"
+
+
+def test_files_left_with_a_running_sub_agent_come_at_a_later_start(windows, monkeypatch) -> None:
+    old, new = windows
+    (_open(CHAT_A, old) / "run.log").write_text("first")
+    scratch.follow_parent("subagent:one", CHAT_A)
+    folder = _open(CHAT_A, new)
+    assert list(folder.iterdir()) == []
+    (folder / "run.log").write_text("second")
+    _end(old, monkeypatch)
+    _restart()
+    assert _open(CHAT_A, new) == folder
+    # Neither file replaced the other.
+    assert (folder / "run.log").read_text() == "second"
+    assert (folder / f"run.log.from-{old.name}").read_text() == "first"
+    assert not (old / folder.name).exists()
+
+
+def test_a_second_start_leaves_the_first_ones_folder_where_it_is(windows, monkeypatch) -> None:
+    first, second = windows
+    third = agent_scratch.allocate_scratch("third")
+    folder = _open(CHAT_A, first)
+    (folder / "note.txt").write_text("mine")
+    table = leases_fabric.FabricRuntimeOwnership()
+    monkeypatch.setattr(runtime_ownership, "table", lambda: table)
+    engine = SimpleNamespace(pid=os.getpid(), is_alive=lambda: True)
+    for runtime in (engine, SimpleNamespace(pid=os.getpid() + 1, is_alive=lambda: True)):
+        entry = leases_fabric._Entry(runtime=runtime, key="k")
+        entry.leases[f"lease-{runtime.pid}"] = CHAT_A
+        table._entries.append(entry)
+    loser = _open(CHAT_A, second)
+    assert (folder / "note.txt").read_text() == "mine"
+    # Each start's shell value is the one its session was sent.
+    assert scratch.binding(CHAT_A, str(first)) == str(folder)
+    assert scratch.binding(CHAT_A, str(second)) == str(loser)
+    # Both starts have ended: the next one finds what either of them held.
+    (loser / "late.txt").write_text("l")
+    table._entries.clear()
+    names = sorted(p.name for p in _open(CHAT_A, third).iterdir())
+    assert names == ["late.txt", "note.txt"]
+
+
+def test_a_file_that_cannot_move_yet_comes_at_the_next_start(windows, monkeypatch) -> None:
+    """The arm without descriptors, as on Windows, where an open file refuses its rename."""
+    old, new = windows
+    for name in ("a.txt", "held.txt", "z.txt"):
+        (old / name).write_text(name)
+    scratch.note_earlier(CHAT_A, old, alone=True)
+    rename = scratch.rename_with_retry
+
+    def refused(src: Path, dst: Path) -> None:
+        if Path(src).name == "held.txt":
+            raise PermissionError(errno.EACCES, "in use", str(src))
+        rename(src, dst)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "supports_dir_fd", set())
+        scoped.setattr(scratch, "rename_with_retry", refused)
+        folder = _open(CHAT_A, new)
+        assert sorted(p.name for p in folder.iterdir()) == ["a.txt", "z.txt"]
+    _restart()
+    assert sorted(p.name for p in _open(CHAT_A, new).iterdir()) == ["a.txt", "held.txt", "z.txt"]
+    assert not (old / "held.txt").exists()
+
+
+def test_a_file_named_like_a_chats_folder_comes_along(windows) -> None:
+    old, new = windows
+    (old / "chat-notes.txt").write_text("mine")
+    scratch._folder(old, CHAT_B).mkdir()
+    scratch.note_earlier(CHAT_A, old, alone=True)
+    assert [p.name for p in _open(CHAT_A, new).iterdir()] == ["chat-notes.txt"]
+    assert scratch._folder(old, CHAT_B).is_dir()
+
+
+def test_the_record_of_a_chats_files_outlives_every_other_index_write(windows) -> None:
+    old, new = windows
+    _open(CHAT_A, old)
+    scratch.note_owners(old, frozenset({CHAT_A, CHAT_B}))
+    assert agent_scratch_trees.record_tree(CHAT_B, new)
+    assert agent_scratch_trees.abandon_tree(CHAT_B)
+    assert set(trees_fabric.file_places()) == {CHAT_A}
+    assert agent_scratch_trees.recorded_tree(CHAT_A) is None  # it binds nobody
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["hibernated", "owed", "neither"])
+async def test_the_sweep_keeps_the_directory_a_chat_comes_back_to(
+    windows, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    old, _new = windows
+    (_open(CHAT_A, old) / "note.txt").write_text("mine")
+    assert agent_scratch_trees.record_tree(CHAT_A, old)
+    _end(old, monkeypatch)
+    monkeypatch.setattr(agent_scratch.agent_scratch_users, "scratch_users", lambda *_a: {})
+    now = scratch.time.time()
+    if why == "owed":
+        scratch._record(CHAT_A, {old.name: trees_fabric.Place(owed_since=now)})
+    for path in (*old.rglob("*"), old):
+        os.utime(path, (now - 7200, now - 7200))
+    state = SimpleNamespace(hibernated={CHAT_A: object()} if why == "hibernated" else {})
+    sessions = SimpleNamespace(_cleanup_boundary=lambda: SimpleNamespace(state=state))
+    await scratch.hold_from_sweep(sessions)
+    agent_scratch.sweep_dead_scratch()
+    assert old.exists() is (why != "neither")
 
 
 def test_off_nothing_is_noted(windows, monkeypatch: pytest.MonkeyPatch) -> None:
