@@ -73,14 +73,39 @@ def store_path():
     return root / STORE_NAME
 
 
+def watches_on(store):
+    """Whether the gateway arms a session's extra watches (routing part ``watches``).
+
+    Read from ``config.json`` beside the store; unreadable reads as off, so a held
+    watch is never reported armed.
+    """
+    try:
+        with open(os.path.join(os.path.dirname(store), "config.json"), "r", encoding="utf-8") as fh:
+            routing = (json.load(fh) or {}).get("routing") or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    if not isinstance(routing, dict):
+        return False
+    fallback = routing.get("fallback")
+    if not isinstance(fallback, list):
+        fallback = []
+    return routing.get("core") == "on" and "watches" not in fallback
+
+
 def load_loops(path):
-    """Return the store's loop dicts, or raise OSError/ValueError."""
+    """Return the store's loop dicts, or raise OSError/ValueError.
+
+    A session's extra watches are stored under ``watches``; they count only while
+    the gateway arms them (:func:`watches_on`), else they are held and fire nothing.
+    """
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
     if isinstance(data, list):  # tolerate a bare-list store
         raw = data
     elif isinstance(data, dict):
-        raw = data.get("loops") or []
+        raw = list(data.get("loops") or [])
+        if watches_on(str(path)):
+            raw += data.get("watches") or []
     else:
         raise ValueError("unexpected store shape: {}".format(type(data).__name__))
     return [lp for lp in raw if isinstance(lp, dict)]

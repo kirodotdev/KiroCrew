@@ -12,8 +12,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import NudgeLoop, logger
 
     #: What a close retires: every watch on the slot, or (a stand-in) one loop or none.
-    #: A held row (a dict) is a stored watch the gateway never armed.
-    RetiredLoops: TypeAlias = "list[NudgeLoop | dict[str, Any]] | NudgeLoop | dict[str, Any] | None"
+    RetiredLoops: TypeAlias = "list[NudgeLoop] | NudgeLoop | None"
 
 
 class _NudgeRetireFailed(Exception):
@@ -90,13 +89,18 @@ async def _retire_slot_nudge_loop(name: str) -> "RetiredLoops":
         return None
     from kiro_crew import autonudge_watches
 
+    # Read before the retirement starts: a failure part way through has already
+    # removed some rows, which only this copy still names for the rollback.
+    before = autonudge_watches.slot_rows(svc, name)
     try:
         # Every watch the close retired (off: the slot's one loop), so a failed
         # persist restores each.
         return await svc.retire_slot(name)
     except Exception as exc:
         logger.warning("autonudge loop removal on slot close failed", exc_info=True)
-        raise _NudgeRetireFailed(autonudge_watches.slot_rows(svc, name)) from exc
+        raise _NudgeRetireFailed(
+            _union_retired(before, autonudge_watches.slot_rows(svc, name))
+        ) from exc
 
 
 async def _restore_slot_nudge_loop(
@@ -121,17 +125,6 @@ async def _restore_slot_nudge_loop(
             await _restore_slot_nudge_loop(row, admission_check)
         return
     if loop is None:
-        return
-    if isinstance(loop, dict):
-        # A held watch row (stored, never armed) the close dropped: put it back as is.
-        try:
-            from kiro_crew.autonudge import get_instance  # circular: autonudge -> dashboard
-
-            svc = get_instance()
-            if svc is not None:
-                await svc.restore_held(loop)
-        except Exception:
-            logger.warning("held watch restore after failed slot close failed", exc_info=True)
         return
     from kiro_crew.autonudge_service.model import MonitorUpdateConflict, is_structured_monitor_loop
     from kiro_crew.probes import WORK_LEDGER
@@ -241,3 +234,19 @@ def _union_retired(first: "RetiredLoops", later: "RetiredLoops") -> "RetiredLoop
                 continue
             rows.append(row)
     return rows
+
+
+async def _forget_held_watches(name: str) -> None:
+    """After a close committed: drop *name*'s held watch rows. Fail-soft, logged.
+
+    A gateway running with ``watches`` off stores a session's extra watches unarmed
+    (held). Dropping them only now means a close that fails keeps them untouched.
+    """
+    try:
+        from kiro_crew.autonudge import get_instance  # circular: autonudge -> dashboard
+
+        svc = get_instance()
+        if svc is not None:
+            await svc.forget_held(name)
+    except Exception:
+        logger.warning("held watch drop after slot close failed", exc_info=True)

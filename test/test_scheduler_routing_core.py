@@ -540,3 +540,21 @@ async def test_on_heartbeat_shutdown_cancels_the_running_pass_and_the_tick(
     finally:
         svc.stop()
         await clock.stop()
+
+
+@pytest.mark.asyncio
+async def test_on_heartbeat_reads_running_between_beats(tmp_path, monkeypatch) -> None:
+    """With the clock driving the beats there is no tick task, yet the service runs."""
+    monkeypatch.setattr(heartbeat_mod, "workspace_dir", lambda: tmp_path / "ws")
+    clock, fanout, _manual = _on_clock(monkeypatch)
+    svc = HeartbeatService(MagicMock(), interval=3600)
+    svc.attach_deadline_clock(clock, fanout, SkipWhenBusy())
+    try:
+        assert svc.running is False
+        await svc.start()
+        assert svc._task is None and svc.running is True
+        svc.stop()
+        assert svc.running is False
+    finally:
+        svc.stop()
+        await clock.stop()

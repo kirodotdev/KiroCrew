@@ -454,6 +454,7 @@ from kiro_crew.dashboard.chat_api.slot_note import (  # noqa: F401
     write_slot_note,
 )
 from kiro_crew.dashboard.chat_api.slot_nudge_retire import (  # noqa: F401
+    _forget_held_watches,
     _NudgeRetireFailed,
     _restore_slot_nudge_loop,
     _retire_slot_nudge_loop,

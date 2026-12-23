@@ -353,6 +353,9 @@ class HeartbeatService:
         self._tick = 0
         self._processing = False
         self._task: asyncio.Task | None = None  # type: ignore[type-arg]
+        #: Set by ``start()`` and cleared by ``stop()``: with the shared clock driving
+        #: the beats there is no tick-loop task between them to read.
+        self._started = False
         # HEARTBEAT.md processing runs as its own task so a long agent turn
         # (up to HEARTBEAT_TASK_TIMEOUT_SECS) does not hold the tick loop:
         # FTS rebuild, prune and idle consolidation keep their cadence.
@@ -399,6 +402,7 @@ class HeartbeatService:
         if self._clock_mode == "on" and self.deadline_clock is not None:
             if not shutdown_event.is_set():
                 self.deadline_clock.schedule(HEARTBEAT_TICK_ID, self._interval)
+                self._started = True
         else:
             self._task = asyncio.create_task(self._loop())
         logger.info("Heartbeat started (interval=%ds)", self._interval)
@@ -412,10 +416,17 @@ class HeartbeatService:
 
     @property
     def running(self) -> bool:
-        """Whether the tick loop runs: from ``start()`` until ``stop()`` or its end."""
+        """Whether the tick loop runs: from ``start()`` until ``stop()`` or its end.
+
+        With the shared clock driving the beats (routing part ``scheduler`` on), from
+        ``start()`` until ``stop()``: between beats no task exists to read.
+        """
+        if self._clock_mode == "on":
+            return self._started
         return self._task is not None and not self._task.done()
 
     def stop(self) -> None:
+        self._started = False
         self._memory_backup_stop.set()
         if self._memory_backup_task is not None:
             self._memory_backup_task.cancel()

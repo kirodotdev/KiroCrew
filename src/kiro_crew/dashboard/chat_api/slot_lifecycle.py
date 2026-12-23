@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         SlotCloseError,
         SlotRegistry,
         _ChatSlot,
+        _forget_held_watches,
         _history_key_for,
         _NudgeRetireFailed,
         _persist_handover_tail,
@@ -837,6 +838,7 @@ async def _close_slot(
             # handler and session-control's close_target — must read this as success.
             if not _session_still_live(state, closing_key, f"closing slot {name}"):
                 await _retire_resource_subscriptions(state, closing_key)
+            await _forget_held_watches(name)
             return
         rows_before = slot.total_messages
         try:
@@ -1180,6 +1182,7 @@ async def _close_slot(
         # are fail-soft and never replace the remove's exception.
         if not _session_still_live(state, closing_key, f"closing slot {name}"):
             await _retire_resource_subscriptions(state, closing_key)
+    await _forget_held_watches(name)
     _release_closed_execution(state, slot, closing_key, closing_execution)
     _sync_dashboard_slots(state)
     state.push_slot_removed(name)

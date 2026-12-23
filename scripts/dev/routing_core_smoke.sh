@@ -101,15 +101,17 @@ if [ -z "$job" ]; then
   step FAIL "cron: create job" "${resp:0:160}"
 else
   api POST "/api/crons/$job/run" >/dev/null
-  if wait_log "cron router: manual $job via automation -> " 60; then
-    step PASS "cron: Run Now routed" "$(grep -oE "cron router: manual $job via automation -> [a-z]+" "$LOG" | tail -1)"
+  # A line names the firing (<job>@<time>) and, in parentheses, the job itself.
+  routed="cron router: manual [^ ]+ \\($job\\) via automation -> "
+  if wait_log "$routed" 60; then
+    step PASS "cron: Run Now routed" "$(grep -oE "${routed}[a-z]+" "$LOG" | tail -1)"
   else
     step FAIL "cron: Run Now routed" "no 'cron router: manual $job' line"
   fi
-  if wait_log "cron router: manual $job via automation -> completed" 240; then
+  if wait_log "${routed}completed" 240; then
     step PASS "cron: turn completed"
   else
-    step FAIL "cron: turn completed" "$(grep -oE "cron router: manual $job via automation -> [a-z]+ ?[A-Za-z]*" "$LOG" | tail -1)"
+    step FAIL "cron: turn completed" "$(grep -oE "${routed}[a-z]+ ?[A-Za-z]*" "$LOG" | tail -1)"
   fi
 fi
 
@@ -118,7 +120,7 @@ checkin="$(api GET /api/crons | json '",".join(j["id"] for j in d.get("jobs",[])
 if [ -n "$checkin" ]; then
   id="${checkin%%,*}"
   api POST "/api/crons/$id/run" >/dev/null
-  if wait_log "cron router: manual $id via checkin -> " 60; then
+  if wait_log "cron router: manual [^ ]+ \\($id\\) via checkin -> " 60; then
     step PASS "check-in: routed via checkin"
   else
     step FAIL "check-in: routed via checkin"
@@ -139,7 +141,7 @@ else
     -H 'Content-Type: application/json' "$BASE/api/hooks/agent" \
     -d '{"message":"Reply with the single word ok.","sessionKey":"hook:smoke","deliver":false}')"
   [ "$code" = 200 ] && step PASS "webhook: accepted" || step FAIL "webhook: accepted" "HTTP $code"
-  if wait_log 'webhooks router: .* hook:smoke via hook_agent -> ' 60; then
+  if wait_log 'webhooks router: .* \(hook:smoke\) via hook_agent -> ' 60; then
     step PASS "webhook: routed via hook_agent"
   else
     step FAIL "webhook: routed via hook_agent"

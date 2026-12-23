@@ -22,6 +22,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MONITOR_ARMED = str(
     REPO_ROOT
@@ -157,3 +159,27 @@ class TestTheOutputCarriesNoLoopPayload:
         assert rc == 20
         assert CANARY not in out
         assert json.loads(out) == {"armed": False, "active_loops": 1}
+
+
+class TestASiblingWatch:
+    """A session's extra watch is stored under ``watches`` (routing part ``watches``)."""
+
+    def _sibling_only(self, home: Path, routing: dict | None) -> None:
+        store = _store(message="Re-poll PR #1")
+        store["watches"] = [dict(store["loops"][0], id="loop-3", message="Watch PR #6712")]
+        _write_store(home, store)
+        if routing is not None:
+            (home / "config.json").write_text(json.dumps({"routing": routing}), encoding="utf-8")
+
+    def test_an_armed_sibling_watch_counts_while_the_part_is_on(self, tmp_path: Path) -> None:
+        self._sibling_only(tmp_path, {"core": "on", "fallback": []})
+        rc, out = _run(tmp_path, "--pr", "6712")
+        assert rc == 0, out
+
+    @pytest.mark.parametrize(
+        "routing", [None, {"core": "off"}, {"core": "on", "fallback": ["watches"]}]
+    )
+    def test_a_held_sibling_watch_is_not_armed(self, tmp_path: Path, routing) -> None:
+        self._sibling_only(tmp_path, routing)
+        rc, _ = _run(tmp_path, "--pr", "6712")
+        assert rc == 20

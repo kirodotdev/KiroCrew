@@ -238,6 +238,10 @@ def stored_loop_slot_keys() -> set[str] | None:
     rows = data.get("loops") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         return None
+    # A session's extra watches (routing part ``watches``) are stored beside its
+    # loops; a held one still protects its slot, which errs toward keeping it.
+    extra = data.get("watches")
+    rows = rows + (extra if isinstance(extra, list) else [])
     return _bound_keys(
         (row.get("active", True), row.get("slot_key")) for row in rows if isinstance(row, dict)
     )

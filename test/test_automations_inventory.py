@@ -809,3 +809,18 @@ def test_a_recurring_job_state_follows_its_health_and_usage_limit_hold(
     cron_path.write_text(json.dumps(doc), encoding="utf-8")
     (row,) = inv.collect(home, tmp_path / "ws")["rows"]
     assert row["state"] == state
+
+
+def test_a_sibling_watch_is_listed_and_reads_its_own_state(stores) -> None:
+    home, workspace, ids = stores
+    (path,) = list(home.rglob("autonudge.json"))
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    sibling = dict(doc["loops"][0], id="sibling-1", watch_id="prompt")
+    doc["watches"] = [sibling]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    live = {"active": True, "stopped_reason": "", "next_due_ts": 1_900_000_000.0}
+    rows = _by_source(inv.collect(home, workspace, autonudge_loaded={"sibling-1": live}))
+    by_id = {row["id"]: row for row in rows["autonudge"]}
+    assert set(by_id) == {ids["loop"], "sibling-1"}
+    assert by_id["sibling-1"]["state"] == "on"
+    assert by_id[ids["loop"]]["state"] == inv._NOT_LOADED

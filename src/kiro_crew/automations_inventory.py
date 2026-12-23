@@ -341,8 +341,11 @@ def _loop_rows(
     loops = doc.get("loops") if isinstance(doc, dict) else None
     if not isinstance(loops, list):
         raise ValueError("not an object holding a loops list")
+    # A session's extra watches (routing part ``watches``) are stored in ``watches``.
+    # One the service did not load (held, with the part off) reads not loaded.
+    extra = doc.get("watches")
     rows = []
-    for row in loops:
+    for row in loops + (extra if isinstance(extra, list) else []):
         if not isinstance(row, dict):
             continue
         slot = row.get("slot_key") if isinstance(row.get("slot_key"), str) else ""
