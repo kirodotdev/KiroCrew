@@ -9,7 +9,6 @@ calls run against a fake ``aws`` CLI that answers as CloudFormation does.
 from __future__ import annotations
 
 import json
-import threading
 import time
 from typing import Any
 
@@ -36,7 +35,6 @@ from kiro_crew.cloud import aws, ec2
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.cloud.launch_engine import RealLaunchEngine
 from kiro_crew.dashboard import handlers_cloud as hc
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: The account the test ids name, and another one a profile may be repointed to.
 OUR_ACCOUNT = stack_id_for("kc-x").split(":")[4]
@@ -333,29 +331,36 @@ def test_the_rollback_deletes_the_launchs_stack_by_its_id(cloud) -> None:
     assert cloud.deleted == [] and cloud.stacks[rebuilt]["status"] == "CREATE_COMPLETE"
 
 
-def test_the_id_is_read_while_the_deploy_call_runs_and_resume_reads_by_it(
-    cloud, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(ec2, "_STACK_ID_POLL_S", 0)
-    got: list[str] = []
-    reported = threading.Event()
-
-    def _report(sid: str) -> None:
-        got.append(sid)
-        reported.set()
-
-    finish = ec2._watch_created_stack("kc-abc123", PROFILE, REGION, _report)
-    sid = cloud.add("kc-abc123")  # the create, minutes before the deploy call returns
-    assert reported.wait(FALLBACK_TIMEOUT_SECS), "reported while the call still runs"
-    assert got == [sid]
-    assert finish() == sid and got == [sid]
-    # A restart resumes by the kept id: a stack rebuilt under the name is not adopted.
+def test_a_restart_resumes_by_the_kept_id_not_a_stack_rebuilt_under_the_name(cloud) -> None:
+    sid = cloud.add("kc-abc123")
     cloud.stacks[sid]["status"] = "DELETE_COMPLETE"
     cloud.add("kc-abc123", 2)
     with pytest.raises(aws.AWSError):
         RealLaunchEngine().resume_provision(
             tag="kc-abc123", profile=PROFILE, region=REGION, stack_id=sid
         )
+
+
+def test_a_resume_waits_for_the_kept_stack_by_its_id(
+    cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = cloud.add("kc-abc123")
+    cloud.stacks[sid]["status"] = "CREATE_IN_PROGRESS"
+    waited: list[str] = []
+
+    def _wait(tag: str, profile: str, region: str, *, stack_id: str = "") -> bool:
+        waited.append(stack_id)
+        cloud.stacks[sid]["status"] = "CREATE_COMPLETE"
+        return True
+
+    monkeypatch.setattr(ec2, "wait_for_create", _wait)
+    assert (
+        RealLaunchEngine().resume_provision(
+            tag="kc-abc123", profile=PROFILE, region=REGION, stack_id=sid
+        )
+        == INSTANCE
+    )
+    assert waited == [sid]
 
 
 def test_the_retry_in_another_zone_deletes_the_refused_stack_by_its_id(
@@ -412,29 +417,11 @@ def test_a_retry_in_another_zone_drops_the_deleted_stacks_id_before_the_next_cre
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = _capacity_fake(monkeypatch)
-
-    def _find(tag: str, *a: Any, **k: Any) -> Any:
-        n = len(fake.deployed)
-        return {"StackId": stack_id_for(tag, "us-east-1", n)} if n else None
-
-    monkeypatch.setattr(ec2, "find_stack", _find)
     reported: list[str] = []
     _deploy_with_ids(fake, reported)
-    first, second = stack_id_for("kc-22d3b9", "us-east-1", 1), stack_id_for(
-        "kc-22d3b9", "us-east-1", 2
-    )
+    first, second = fake.stack_id(1), fake.stack_id(2)
     assert fake.destroyed_ids == [first]
     assert reported == [first, "", second]
-
-
-def test_a_refused_stack_whose_id_was_not_read_is_not_deleted_by_name_or_retried(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fake = _capacity_fake(monkeypatch)  # its lookups find nothing, so no id is read
-    reported: list[str] = []
-    with pytest.raises(aws.AWSError):
-        _deploy_with_ids(fake, reported)
-    assert fake.destroyed_ids == [] and fake.deployed == ["subnet-0c"] and reported == []
 
 
 class _IdEngine:
@@ -548,33 +535,3 @@ def test_the_owners_launch_with_no_stack_id_still_rolls_back_by_name(state) -> N
     eng = _IdEngine(sid="")
     ended = lj.run_launch(job, state.cloud_launch_store, eng)
     assert eng.teardowns == [""] and ended.rolled_back is True
-
-
-def test_a_finished_deploy_whose_id_reads_all_failed_keeps_the_id_its_describe_reads(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from test_cloud_ec2_capacity_retry import _FakeAws
-
-    fake = _FakeAws(
-        monkeypatch, ec2.sizes.TIERS_BY_KEY["power"], zones=[], subnets={"a": "subnet-0a"}
-    )
-
-    reads: list[int] = []
-
-    def _unreadable(*a: Any, **k: Any) -> Any:
-        # The name is checked free; every read after the create fails.
-        reads.append(1)
-        if len(reads) == 1:
-            return None
-        raise aws.AWSError("throttled")
-
-    sid = stack_id_for("kc-22d3b9", "us-east-1")
-    monkeypatch.setattr(ec2, "find_stack", _unreadable)
-    monkeypatch.setattr(
-        ec2,
-        "describe",
-        lambda *a, **k: {"instance_id": "i-1", "stack_id": sid, "stack_status": "CREATE_COMPLETE"},
-    )
-    reported: list[str] = []
-    result = _deploy_with_ids(fake, reported)
-    assert result.instance_id == "i-1" and reported == [sid]

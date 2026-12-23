@@ -120,7 +120,8 @@ role does not have. The templates are verified statically and offline by
 
 ## Provisioning shape
 
-CloudFormation stack, one `aws cloudformation deploy` (change-set based), atomic
+CloudFormation stack, one `aws cloudformation deploy` (change-set based) from the CLI or
+one `create-stack` for a launch with a fresh tag (the dashboard's and an app's), atomic
 rollback, one-command `delete-stack` teardown. AMI resolves from the public
 `resolve:ssm` Amazon-Linux-2023 alias per arch (no hardcoded AMI ids). A
 `WaitCondition` + `cfn-signal` blocks the deploy until the gateway is healthy; a
@@ -1431,30 +1432,32 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   An app reads and removes only a job that names it, and the tag, profile and region come
   from the job.
 * **Deleted by the stack id.** `LaunchJob.stack_id` is the id of the stack the launch
-  created. `ec2.deploy` reads it by name every few seconds while each deploy call runs
-  (`_watch_created_stack`; the name was checked free just before the create) and
-  `run_launch` writes it to disk at once (`on_stack_id`), so a restart minutes into the
-  deploy still finds it. Before a retry in another zone creates a new stack the id is
-  cleared (the refused stack is deleted by it), then the new one's is written; a refused
-  stack whose id was not read is not retried. A restart's `resume_provision` reads by
-  the kept id, and records nothing a lookup by name finds; an app's launch a restart
-  stopped before its id was kept is not resumed by name but fails (`NO_STACK_ID_RESUME`),
-  deletes nothing and stays counted for the owner. The lifetime removal, the
-  app's `remove`, its checks, a launch's rollback (`RealLaunchEngine.teardown`) and the
-  retry pass the id to `find_stack`, `delete-stack`, `describe` and the wait
-  (`ec2.validate_stack_id` refuses an id of another stack or Region). A stack deleted
-  outside Kiro Crew and rebuilt under the same name has a new id, so none of them
-  reaches it; the old id reads `DELETE_COMPLETE`, which is absent. The source
-  archive's key is the tag, so a removal by id deletes it as soon as `delete-stack` is
-  accepted, while the host's own stack still holds the name, and never after the wait. A
-  stack already gone or already going keeps it, since it may be the new stack's. An id of another
-  account (the profile now points elsewhere) is an AWS error, never absent, so that host
-  stays live. An app's built-in host with no id is never deleted by itself
-  (`LaunchJob.may_delete_unattended`, read by `hosts_sdk.deletes_by_id` and the
-  rollback), nor read by name: its removal fails with `stack_id_missing`, and it stays
-  live and counting until the owner removes it and forgets the record. The cleared id
-  before a retry must reach the disk, or the retry ends. The owner's Delete still goes by name, and so does the rollback of an
-  owner's launch that kept no id.
+  created. `ec2.deploy(create_only=True)` takes it from the answer of its `create-stack`
+  call (`_create_new_stack`), never from a lookup by name, and `run_launch` writes it to
+  disk (`on_stack_id`) before the wait, so a restart minutes into the setup still finds
+  it. The wait and the failed events go by the id. A cancel ends the wait, never the
+  short create call, whose answer carries the id. Before a retry in another zone creates
+  a new stack the id is cleared (the refused stack is deleted by it), then the new one's
+  is written; a create whose answer was lost keeps no id and is not retried. A restart's
+  `resume_provision` reads by the kept id, and records nothing a lookup by name finds;
+  an app's launch a restart stopped before its id was kept is not resumed by name but
+  fails (`NO_STACK_ID_RESUME`), deletes nothing and stays counted for the owner. The
+  lifetime removal, the app's `remove`, its checks, a launch's rollback
+  (`RealLaunchEngine.teardown`) and the retry pass the id to `find_stack`,
+  `delete-stack`, `describe` and the wait (`ec2.validate_stack_id` refuses an id of
+  another stack or Region). A stack deleted outside Kiro Crew and rebuilt under the same
+  name has a new id, so none of them reaches it; the old id reads `DELETE_COMPLETE`,
+  which is absent. The source archive's key is the tag, so a removal by id deletes it as
+  soon as `delete-stack` is accepted, while the host's own stack still holds the name,
+  and never after the wait. A stack already gone or already going keeps it, since it may
+  be the new stack's. An id of another account (the profile now points elsewhere) is an
+  AWS error, never absent, so that host stays live. An app's built-in host with no id is
+  never deleted by itself (`LaunchJob.may_delete_unattended`, read by
+  `hosts_sdk.deletes_by_id` and the rollback), nor read by name: its removal fails with
+  `stack_id_missing`, and it stays live and counting until the owner removes it and
+  forgets the record. The cleared id before a retry must reach the disk, or the retry
+  ends. The owner's Delete still goes by name, and so does the rollback of an owner's
+  launch that kept no id.
 * **Removed means confirmed.** A host is recorded removed (`removed_at`) only once its lane
   confirms it gone: an engine `teardown` that answers `True`, or, for the built-in lane, a
   delete that finds the stack already absent. The EC2 delete is accepted at once and
@@ -1531,24 +1534,26 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   it reads `left_nothing`, is not live and counts for nothing, and an app's remove or the
   sweep drops it without calling the lane again. An engine of another lane
   may set the same attribute on its own refused create.
-* **A fresh tag that names a stack already there.** `run_launch` draws a new tag
-  (`kc-` and 16 hex digits, `launch_job_model.new_tag`) for each launch, and the EC2
-  engine's `provision` calls `ec2.deploy(create_only=True)`. `deploy`'s first AWS call is its `find_stack` lookup,
-  after the input checks and the instance-policy check only, so any failure up to and in
-  it (a bad value, a refused or throttled lookup) carries `created_nothing`. When the
-  lookup finds a stack with the name, `deploy` raises `ec2.TagInUse` before anything else
-  is asked. The tag counts as this launch's only once the lookup found no stack:
-  `deploy` then calls `on_tag_checked`, and `RealLaunchEngine.provision` marks any
-  failure before that call (its own setup, a check, the lookup, `TagInUse`)
-  `tag_unverified` and `created_nothing`. `run_launch` clears an unverified tag, and
-  keeps a `created_nothing` proof, before it reads a cancel, so neither the failure
-  path nor a cancel's rollback has a name to delete: that stack is another launch's, and
-  the owner launches again for a new name. The check is a lookup before
-  `cloudformation deploy`, which creates or updates by name, so two Gateways in one
-  account and Region that draw the same tag in the same few seconds are not caught; 64
-  random bits make such a draw practically impossible. A
-  resumed provision uses `resume_provision`, never `deploy`, and the CLI's own
-  `cloud launch` keeps updating a stack it names. A new built-in EC2 job is written
+* **A fresh tag that names a stack already there.** `run_launch` draws a new tag (`kc-`
+  and 16 hex digits, `launch_job_model.new_tag`) for each launch, and the EC2 engine's
+  `provision` calls `ec2.deploy(create_only=True)`. `deploy`'s first AWS call is its
+  `find_stack` lookup, after the input checks and the instance-policy check only, so any
+  failure up to and in it (a bad value, a refused or throttled lookup) carries
+  `created_nothing`. When the lookup finds a stack with the name, `deploy` raises
+  `ec2.TagInUse` before anything else is asked. The tag counts as this launch's only
+  once the lookup found no stack: `deploy` then calls `on_tag_checked`, and
+  `RealLaunchEngine.provision` marks any failure before that call (its own setup, a
+  check, the lookup, `TagInUse`) `tag_unverified` and `created_nothing`. `run_launch`
+  clears an unverified tag, and keeps a `created_nothing` proof, before it reads a
+  cancel, so neither the failure path nor a cancel's rollback has a name to delete: that
+  stack is another launch's, and the owner launches again for a new name. A stack that
+  takes the name after the lookup is refused by the create itself: `create-stack` never
+  updates an existing stack, and its `AlreadyExistsException` is `TagInUse`, marked the
+  same way. Each create sends its own `--client-request-token`, so a request the CLI
+  sends twice is not read as a name in use. The template travels in the call, so it
+  stays under CloudFormation's 51,200 bytes (`test_cloud_ec2_create_stack.py`). A
+  resumed provision uses `resume_provision`, never `deploy`, and the CLI's own `cloud
+  launch` keeps updating a stack it names. A new built-in EC2 job is written
   `tag_unchecked`, and `run_launch` writes it false through `on_tag_checked` before the
   create runs. A job a restart stopped mid-provision while it is still true
   (`launch_job.stopped_before_tag_check`) is ended before anything else reads it, by

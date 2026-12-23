@@ -15,10 +15,11 @@ right stack without relying on a local cache that could drift.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import subprocess
-import threading
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -867,8 +868,13 @@ def build_deploy_argv(
     extra_managed_policy_arns: tuple[str, ...] = (),
     dashboard_wheel_url: str = "",
     dashboard_wheel_sha256: str = "",
+    create: bool = False,
 ) -> list[str]:
     """Assemble the exact ``aws cloudformation deploy`` argv (also the dry-run output).
+
+    ``create`` gives the ``create-stack`` argv for the same stack instead, with the same
+    template, capability, tags and parameters (:func:`_create_new_stack`). Its parameters
+    are one JSON argument: in the CLI's shorthand a comma inside a value ends the value.
 
     ``permissions_boundary_arn`` is the ARN of the SHARED, pre-created immutable
     instance permissions boundary (``source.ensure_instance_boundary`` creates it
@@ -915,6 +921,23 @@ def build_deploy_argv(
     if dashboard_wheel_url and dashboard_wheel_sha256:
         overrides.append(f"DashboardWheelUrl={dashboard_wheel_url}")
         overrides.append(f"DashboardWheelSha256={dashboard_wheel_sha256}")
+    if create:
+        pairs = [override.partition("=") for override in overrides]
+        return [
+            "cloudformation",
+            "create-stack",
+            "--stack-name",
+            stack_name(tag),
+            "--template-body",
+            f"file://{_template_path()}",
+            "--capabilities",
+            "CAPABILITY_NAMED_IAM",
+            "--tags",
+            f"Key={MANAGED_TAG_KEY},Value=true",
+            f"Key={INSTANCE_TAG_KEY},Value={tag}",
+            "--parameters",
+            json.dumps([{"ParameterKey": k, "ParameterValue": v} for k, _, v in pairs]),
+        ]
     return [
         "cloudformation",
         "deploy",
@@ -943,8 +966,8 @@ def _network_in_another_zone(
 ) -> Optional[tuple[str, str, str]]:
     """Delete the stack EC2 refused for capacity and pick a subnet in another zone.
 
-    The delete goes to *stack_id*, the stack this deploy call just created. A caller
-    that keeps no ids (``on_stack_id`` unset, the CLI) deletes by name, as before.
+    The delete goes to *stack_id*, the stack this launch just created. A launch that
+    updates by name (no ``create_only``, the CLI) keeps no id and deletes by name.
     ``None`` when the delete does not confirm or no untried zone has a subnet.
     """
     try:
@@ -991,13 +1014,14 @@ def deploy(
     """Provision (or update) the KiroCrew stack. Idempotent by stack name.
 
     ``create_only`` is for a launch that drew a fresh tag: a stack that already has the
-    name is another launch's, so it raises :class:`TagInUse` and changes nothing.
+    name is another launch's, so it raises :class:`TagInUse` and changes nothing. The
+    stack is made by a call that refuses an existing name (:func:`_create_new_stack`),
+    so one that takes the name after the lookup is refused too.
     ``on_tag_checked`` is called once the lookup found no stack with the name.
-    ``on_stack_id`` gets the id of the stack each deploy call made, read by name while
-    the call runs (:func:`_watch_created_stack`). Before a retry in another zone creates
-    a new stack it gets ``""`` (the refused one is deleted), then the new stack's id. A
-    caller that takes ids gets no retry when the refused stack's id was not read: it is
-    never deleted by name.
+    ``on_stack_id`` (with ``create_only``) gets the id the create call answered with,
+    before the wait for the stack. Before a retry in another zone creates a new stack it
+    gets ``""`` (the refused one is deleted), then the new stack's id. A create whose
+    answer was lost gives no id: it is not deleted by name, and not retried.
 
     By default the local source is packaged and uploaded only when Kiro Crew is
     running from a checkout; packaged installs use the template's public-repo
@@ -1216,18 +1240,21 @@ def deploy(
             extra_managed_policy_arns=extra_managed_policy_arns,
             dashboard_wheel_url=dashboard_wheel_url,
             dashboard_wheel_sha256=dashboard_wheel_sha256,
+            create=create_only,
         )
         # `cloudformation deploy` blocks until the stack settles (WaitCondition gates
         # on the gateway being healthy). "No changes" exits 0 with a message on reuse.
         if disable_rollback:
             argv = [*argv, "--disable-rollback"]
-        finish_watch = _watch_created_stack(tag, profile, region, on_stack_id)
-        try:
+        created_id = ""
+        if create_only:
+            rc, out, err, created_id = _create_new_stack(
+                argv, tag, profile, region, proc_sink=proc_sink, on_stack_id=on_stack_id
+            )
+        else:
             rc, out, err = aws.run_aws(
                 argv, profile, region, timeout=_DEPLOY_TIMEOUT, proc_sink=proc_sink
             )
-        finally:
-            created_id = finish_watch()
         if rc == 0 or "No changes to deploy" in (out + err):
             break
         refused_create = first_attempt and aws.map_missing_action(err) in CREATE_REFUSED_ACTIONS
@@ -1235,7 +1262,9 @@ def deploy(
         # The `aws cloudformation deploy` error is generic ("Failed to
         # create/update the stack"); the real cause is in the stack's FAILED
         # events (which include the on-box bootstrap log tail).
-        failures = get_stack_failures(tag, profile, region)
+        # With no id, the stack under the name may be another launch's: nothing is read.
+        unread = create_only and not created_id
+        failures = [] if unread else get_stack_failures(tag, profile, region, **by_id(created_id))
         zone = ec2_failure.capacity_zone(failures)
         repeat = zone in refused_zones
         if zone is not None and not repeat:
@@ -1244,15 +1273,9 @@ def deploy(
         # A new stack on a subnet the launcher picked moves to an untried zone; each
         # pass skips one more zone. --keep-on-failure keeps the stack, so no retry.
         stop = cancelled if cancelled is not None else (lambda: False)
-        unread = on_stack_id is not None and not created_id
         if zone and not repeat and not (reused or explicit_subnet or disable_rollback or stop()):
-            # No id read for the refused stack: it is not deleted by name, so no retry.
-            picked = (
-                None
-                if unread
-                else _network_in_another_zone(
-                    tag, tier, profile, region, refused_zones, on_network_fallback, created_id
-                )
+            picked = _network_in_another_zone(
+                tag, tier, profile, region, refused_zones, on_network_fallback, created_id
             )
             # The delete takes minutes; a cancel in that time launches nothing new.
             if picked is not None and stop():
@@ -1277,10 +1300,6 @@ def deploy(
         vpc_id, subnet_id, egress_kind = picked
 
     st = describe(tag, profile, region, **by_id(created_id))
-    if on_stack_id is not None and not created_id and st.get("stack_id"):
-        # Every read while the call ran failed: the stack the deploy just finished under
-        # the name (checked free before its create) is this launch's, so its id is kept.
-        on_stack_id(str(st["stack_id"]))
     return DeployResult(
         tag=tag,
         stack_name=stack_name(tag),
@@ -1294,63 +1313,50 @@ def deploy(
     )
 
 
-#: How often :func:`_watch_created_stack` reads the name while a deploy call runs.
-_STACK_ID_POLL_S = 3.0
+def _create_new_stack(
+    argv: list[str],
+    tag: str,
+    profile: str,
+    region: str,
+    *,
+    proc_sink: Optional[Any],
+    on_stack_id: Optional[Callable[[str], None]],
+) -> tuple[int, str, str, str]:
+    """Run the ``create-stack`` *argv*, then wait for that stack by its id.
 
-
-def _watch_created_stack(
-    tag: str, profile: str, region: str, report: Optional[Callable[[str], None]]
-) -> Callable[[], str]:
-    """Read, by name, the id of the stack a deploy call is creating; return ``finish``.
-
-    The name was checked free just before the call's create, so the first stack under
-    it is the one the call made. It is read every few seconds while the call runs and
-    handed to *report* as soon as it exists, so a restart minutes into the deploy still
-    finds it on the job. ``finish()`` ends the watch, reads once more when no id was
-    seen, and returns the id ("" when none was read: an app's host with none is never
-    deleted by itself). A failed read or report is logged, never raised.
+    Returns ``(rc, stdout, stderr, stack_id)``. ``create-stack`` refuses a name that
+    exists (:class:`TagInUse`), where ``cloudformation deploy`` would update that stack,
+    and its answer names the new stack. *on_stack_id* gets the id before the wait, so a
+    restart minutes into it still finds the stack. The id is ``""`` when nothing was
+    created or the answer was lost (a timeout): no lookup by name fills it in.
     """
-    if report is None:
-        return lambda: ""
-    seen: list[str] = []
-    stop = threading.Event()
-    lock = threading.Lock()
-
-    def look() -> bool:
-        try:
-            stack = find_stack(tag, profile, region)
-        except Exception as exc:  # noqa: BLE001 - the id is read best effort
-            logger.debug("could not read the id of stack %s: %s", stack_name(tag), exc)
-            return False
-        stack_id = str((stack or {}).get("StackId") or "")
-        with lock:
-            if not stack_id or seen:
-                return bool(seen)
-            seen.append(stack_id)
-        try:
-            report(stack_id)
-        except Exception as exc:  # noqa: BLE001 - the caller keeps it in memory
-            logger.warning("could not keep the id of stack %s: %s", stack_name(tag), exc)
-        return True
-
-    def run() -> None:
-        while not stop.wait(_STACK_ID_POLL_S):
-            if look():
-                return
-
-    watcher = threading.Thread(target=run, name=f"stack-id-{tag}", daemon=True)
-    watcher.start()
-
-    def finish() -> str:
-        stop.set()
-        watcher.join(_POLL_TIMEOUT + 5)
-        if not seen:
-            look()
-        if not seen:
-            logger.warning("the id of stack %s was not read", stack_name(tag))
-        return seen[0] if seen else ""
-
-    return finish
+    # The CLI sends a request again when its answer is lost on the network. The token
+    # makes that second send the same request, not a refusal of our own stack's name.
+    token = ["--client-request-token", uuid.uuid4().hex]
+    # ``proc_sink`` gets the wait only: a cancel that ended this short call would lose
+    # the id of a stack AWS is already creating.
+    rc, out, err = aws.run_aws(
+        [*argv, *token, "--output", "json"], profile, region, timeout=_POLL_TIMEOUT
+    )
+    if rc != 0:
+        if aws.service_error_code(err) == "AlreadyExistsException":
+            # The uploaded source stays: its key is the tag, so the other launch reads it.
+            raise _created_nothing(TagInUse(tag))
+        return rc, out, err, ""
+    try:
+        stack_id = validate_stack_id(json.loads(out)["StackId"], tag, region)
+    except (ValueError, KeyError, TypeError, ValidationError):
+        return 1, out, f"CloudFormation did not name the stack it created for {tag}", ""
+    if on_stack_id is not None:
+        on_stack_id(stack_id)
+    rc, out, err = aws.run_aws(
+        ["cloudformation", "wait", "stack-create-complete", "--stack-name", stack_id],
+        profile,
+        region,
+        timeout=_DEPLOY_TIMEOUT,
+        proc_sink=proc_sink,
+    )
+    return rc, out, err, stack_id
 
 
 # --- discovery / status -----------------------------------------------------
@@ -1436,8 +1442,6 @@ def find_stack(
             summary=summary,
             detail=err.strip() if summary else "",
         )
-    import json
-
     try:
         stacks = json.loads(out or "{}").get("Stacks", [])
     except json.JSONDecodeError:
@@ -1478,8 +1482,12 @@ def find_stack(
     return stack
 
 
-def get_stack_failures(tag: str, profile: str = "", region: str = "") -> list[dict[str, str]]:
+def get_stack_failures(
+    tag: str, profile: str = "", region: str = "", *, stack_id: str = ""
+) -> list[dict[str, str]]:
     """Return the FAILED stack events (most-relevant first) for a failed deploy.
+
+    By *stack_id* when given, so they are never another stack's under the same name.
 
     Turns the opaque ``aws cloudformation deploy`` error into the actual root
     cause. Each entry is ``{resource, status, reason}``. For a WaitCondition
@@ -1492,7 +1500,7 @@ def get_stack_failures(tag: str, profile: str = "", region: str = "") -> list[di
             "cloudformation",
             "describe-stack-events",
             "--stack-name",
-            stack_name(tag),
+            _stack_ref(tag, stack_id, region),
             "--output",
             "json",
         ],
@@ -1502,8 +1510,6 @@ def get_stack_failures(tag: str, profile: str = "", region: str = "") -> list[di
     )
     if rc != 0:
         return []
-    import json
-
     try:
         events = json.loads(out or "{}").get("StackEvents", [])
     except json.JSONDecodeError:
@@ -1557,8 +1563,6 @@ def list_stack_events(tag: str, profile: str = "", region: str = "") -> list[dic
     )
     if rc != 0:
         return []
-    import json
-
     try:
         events = json.loads(out or "{}").get("StackEvents", [])
     except json.JSONDecodeError:
@@ -1874,10 +1878,14 @@ def wait_for_delete(tag: str, profile: str = "", region: str = "", *, stack_id: 
     return rc == 0
 
 
-def wait_for_create(tag: str, profile: str = "", region: str = "") -> bool:
-    """Block until a stack being created settles. Returns True on CREATE_COMPLETE."""
+def wait_for_create(tag: str, profile: str = "", region: str = "", *, stack_id: str = "") -> bool:
+    """Block until a stack being created (*stack_id* when given) settles.
+
+    Returns True on CREATE_COMPLETE.
+    """
+    ref = _stack_ref(tag, stack_id, region)
     rc, _out, _err = aws.run_aws(
-        ["cloudformation", "wait", "stack-create-complete", "--stack-name", stack_name(tag)],
+        ["cloudformation", "wait", "stack-create-complete", "--stack-name", ref],
         profile,
         region,
         timeout=_DEPLOY_TIMEOUT,

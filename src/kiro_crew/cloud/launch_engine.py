@@ -302,7 +302,8 @@ class RealLaunchEngine:
         Until ``ec2.deploy``'s lookup has found no stack with the name, the tag may be
         another launch's: a failure before then (in this setup, a check, the lookup, or a
         name already in use) is marked ``tag_unverified`` and ``created_nothing``, so
-        ``run_launch`` deletes nothing by it. *on_tag_checked* is called once the name is
+        ``run_launch`` deletes nothing by it. So is a create AWS refuses because the name
+        was taken after the lookup. *on_tag_checked* is called once the name is
         checked free, before any create, so ``run_launch`` can write that down.
         """
         checked: list[bool] = []
@@ -327,7 +328,8 @@ class RealLaunchEngine:
                 on_stack_id=on_stack_id,
             )
         except Exception as exc:
-            if not checked:
+            # Refused by the create after the lookup: the name went to another launch.
+            if not checked or isinstance(exc, ec2.TagInUse):
                 setattr(exc, "tag_unverified", True)
                 raise ec2._created_nothing(exc)
             raise
@@ -410,7 +412,7 @@ class RealLaunchEngine:
         try:
             stack = ec2.describe(tag, profile, region, **ec2.by_id(stack_id))
             if stack.get("stack_status") == "CREATE_IN_PROGRESS":
-                ec2.wait_for_create(tag, profile, region)
+                ec2.wait_for_create(tag, profile, region, **ec2.by_id(stack_id))
                 stack = ec2.describe(tag, profile, region, **ec2.by_id(stack_id))
         finally:
             if halt is not None:

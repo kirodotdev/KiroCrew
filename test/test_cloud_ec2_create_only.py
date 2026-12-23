@@ -3,7 +3,8 @@
 ``ec2.deploy(create_only=True)``, which the EC2 engine's ``provision`` asks for, raises
 ``ec2.TagInUse`` before it uploads or deploys anything. Until ``deploy``'s lookup has
 found no stack with the name, the engine marks any failure ``tag_unverified`` and
-``created_nothing`` (cloud.md, "A fresh tag that names a stack already there").
+``created_nothing`` (cloud.md, "A fresh tag that names a stack already there"). A name
+taken after the lookup is refused by the create (test_cloud_ec2_create_stack.py).
 """
 
 from __future__ import annotations
