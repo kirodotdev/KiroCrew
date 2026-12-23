@@ -2219,7 +2219,8 @@ gateway start). With it off each is main's:
   The items already judged are taken in a new order each call, after the ones with no
   verdict, so a repeated call that runs out of time reaches each of them.
   On, a `pr_checks` bar with no `repo` is `refused` like a relative `file` path: `gh` would
-  take the repository from the shared backend's own folder.
+  take the repository from the shared backend's own folder. So is a Windows `git_commit`
+  `repo` with no drive, which would be read on the server's own.
   On, a code channel's conductor is refused `settle`, whose bars only the gateway reads,
   with nothing evaluated or recorded.
   A ledger-fed reply over its budget also cuts the lists that name what was left out,

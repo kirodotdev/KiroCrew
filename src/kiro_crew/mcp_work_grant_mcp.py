@@ -28,9 +28,9 @@ def run_work_grant_mcp(args: dict[str, Any], ctx: ToolContext) -> str:
     try:
         resp = ctx.client.post(ROUTE, body, session_key=ctx.caller_key)
     except DashboardError as refused:
-        # Only the route's own coded refusal says nothing was written; a timeout or a
-        # fault may leave the servers on the worker.
-        if refused.code:
+        # Only the route's own coded refusal, or a gateway that took no connection, says
+        # nothing was written; a timeout or a fault may leave the servers on the worker.
+        if refused.code or refused.body.get("refused") is True:
             return f"Error: nothing was granted: {refused.error}"
         return f"Error: outcome unknown: read the item before granting again ({refused.error})"
     added = [n for n in resp.get("servers_added") or [] if isinstance(n, str)]
