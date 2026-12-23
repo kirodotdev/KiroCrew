@@ -338,7 +338,7 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # Each value is sha256 of `git show MAIN_BASE:src/kiro_crew/<path>`. In CI's merge into
 # main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "d0e98b4d770dd45a9cbe1df8d41940227a9fa0196857455be40777343409bcd7",
+    "config/prompt.md": "1cc2301c16528f5aec1951732121557302726171697f34b6779e0923af206cdf",
     "builtin_skills/goal-conductor/SKILL.md": "57b2803d2e494c5a5af027a0263268d22dfd5821d67ae87e5f1ea25f0a58628d",
     "builtin_skills/goal-conductor/references/dispatch.md": "20e532b207550cd754d80f56f2a3773bc9ca0d077285954de8ab56586b62d630",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "078f44e2ce1f4c013e40ca42bf6f667ba6798002c0eb5462a74736dbb8a5bd01",
