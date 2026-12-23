@@ -202,6 +202,23 @@ class TestDoctorFlagsSpecPins:
             == []
         )
 
+    @pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6"])
+    @pytest.mark.parametrize("backend", ["", "kiro", "kas", "claude"])
+    def test_only_a_harness_that_reads_kiro_ids_has_its_spelling_audited(
+        self, tmp_path, backend, model
+    ):
+        """On the Claude backend the registry's own Claude id is the right spelling."""
+        from kiro_crew import cli_doctor
+
+        agents_dir = tmp_path / "agents"
+        pin = f"global.anthropic.{model}[1m]"
+        self._spec(agents_dir, "reviewer", pin)
+
+        problems = cli_doctor._agent_spec_model_problems(agents_dir=agents_dir, backend=backend)
+
+        kiro_id = model.replace("5-6", "5.6")
+        assert problems == ([] if backend == "claude" else [("reviewer", pin, kiro_id)])
+
     def test_appledouble_sidecar_is_not_an_unreadable_spec(self, tmp_path):
         from kiro_crew import cli_doctor
 
@@ -771,7 +788,10 @@ class TestSavePathRefusesAnUnusablePin:
         """Kiro's own spelling of the model decides nothing on a Claude Bot, so it still heals."""
         rows = [{"modelId": "claude-opus-5-5[1m]"}]
 
+        healed: list[bool] = []
+
         async def _heal(_catalog_ids: list[str]) -> list[dict[str, str]]:
+            healed.append(True)
             rows.append({"modelId": pin})
             return list(rows)
 
@@ -788,6 +808,7 @@ class TestSavePathRefusesAnUnusablePin:
         async with TestClient(TestServer(app)) as client:
             response = await client.put(f"/api/agents/{_bot('claude')}", json={"model": pin})
             assert response.status == 200, await response.text()
+        assert healed, "the save judged the old list without refreshing it"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method", ["post", "put"])
