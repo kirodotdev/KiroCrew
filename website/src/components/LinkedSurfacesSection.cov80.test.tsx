@@ -539,6 +539,33 @@ describe('LinkedSurfacesSection', () => {
       expect(slotOf(store).slack_linked).toBeUndefined()
     })
 
+    it('keeps a legacy-Slack refusal on the refreshed bound row', async () => {
+      const message = 'This Conductor chat already lives on another surface. Unlink it there or start a new dashboard Conductor chat before linking another surface.'
+      slackLink.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({
+          code: 'conductor_already_mirrored',
+          error: message,
+        })),
+      )
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'slack', target_id: 'C-dm', label: 'zzq-slack-dm' }),
+      ] as never)
+      chatSlots.mockResolvedValue([{
+        key: SLOT,
+        links: [link({ channel: 'slack', label: 'zzq-slack-thread' })],
+      }] as never)
+      mount({ links: [] })
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-dm' })))
+      const rowError = await screen.findByTestId('linked-surfaces-error-slack')
+      expect(rowError).toHaveTextContent(L('connect_failed', {
+        label: 'zzq-slack-dm',
+        reason: L('conductor_unlink_first', {
+          label: 'zzq-slack-thread',
+          target: 'zzq-slack-dm',
+        }),
+      }))
+    })
+
     it('a stale menu falls back to the server reason instead of naming a wrong unlink', async () => {
       const message = 'This Conductor chat already lives on another surface. Unlink it there or start a new dashboard Conductor chat before linking another surface.'
       slackLink.mockRejectedValue(

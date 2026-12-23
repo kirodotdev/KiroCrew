@@ -40,14 +40,16 @@ from kiro_crew.dashboard.chat_runner import (
     _resolve_mirror_target,
 )
 from kiro_crew.dashboard.chat_slack import (
-    CONDUCTOR_ALREADY_MIRRORED_MESSAGE,
     api_chat_slot_slack_unlink,
-    conductor_has_slack_audience,
-    conductor_mode_active,
-    conductor_second_audience,
     list_slack_channels,
 )
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.conductor_audience import (
+    CONDUCTOR_ALREADY_MIRRORED_MESSAGE,
+    conductor_has_slack_audience,
+    conductor_mode_active,
+    conductor_second_audience,
+)
 from kiro_crew.dashboard.slot_ownership import checkpoint_slot_replaced, slot_not_found
 from kiro_crew.dashboard.state import (
     DashboardState,

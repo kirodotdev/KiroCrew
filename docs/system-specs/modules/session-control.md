@@ -2721,7 +2721,12 @@ every gate, so
 `link_slot_to_slack` refuses a slot that runs Crew Mode
 (`crew_mode.runs_crew_mode`, the stamp of a custom conductor included) whenever the
 link would not be a new anchor in the owner's DM: a named channel, an existing
-thread, or an existing thread in the DM. A new owner-DM anchor is refused too when
+thread, or an existing thread in the DM. An unattended `cron-` or `workflow-` tab
+is refused before any of those checks: session control excludes it before it
+reads the owner-DM mark, so the tab has no owner-DM exception and a link would
+stop it dispatching. The refusal carries code `conductor_unattended` and explains
+that the tab cannot use the exception.
+A new owner-DM anchor is refused too when
 the slot already lives on or mirrors another surface: a channel-born slot, or a
 dashboard-born slot with an outbound mirror. The Slack thread would be a second
 audience beside that surface, so the gates would refuse the Conductor's worker
@@ -2730,7 +2735,12 @@ operations just as they do for a channel link. The refusal is 409
 write, and the dashboard's Connect row shows it as an ask to choose Direct Message.
 A fresh owner-DM anchor refused because the slot already lives on or mirrors
 another surface answers `conductor_already_mirrored` instead, with an instruction
-to unlink that surface or start a new dashboard Conductor chat.
+to unlink that surface or start a new dashboard Conductor chat. That conflicting
+audience is checked before the destination shape, so a Conductor already on
+Discord is not first told to choose a Direct Message that would also be refused.
+An existing binding is idempotent success only while it is still the gateway's
+verified owner-DM anchor; a legacy channel binding is refused before the
+"continuing here" post, with the same unlink-first guidance.
 `mirror-link` enforces the same one-audience rule: a Conductor cannot take a
 non-Slack mirror while a Slack thread is bound, and a channel-born Conductor can
 mirror only to its own origin. Both commit paths recheck the other binding inside

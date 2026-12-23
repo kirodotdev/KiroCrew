@@ -11696,7 +11696,7 @@
       "side_chat_pane_gone": "无法为该分栏打开随手问——它的会话已不可用：{{error}}",
       "slack_link_agent_mismatch": "此 Slack 频道使用 {{agent}} 智能体，因此此会话未关联到其话题。你的消息还在输入框中，没有发送：可以在此处发送而不经过 Slack，或用 {{agent}} 打开会话后从那里关联话题。",
       "slack_link_agent_mismatch_unknown": "此 Slack 频道使用其他智能体，因此此会话未关联到其话题。你的消息还在输入框中，没有发送：可以在此处发送而不经过 Slack，或用该频道的智能体打开会话后从那里关联话题。",
-      "slack_link_conductor_needs_owner_dm": "请在此处发送你的消息，或将此聊天连接到 Slack · Direct Message。Conductor 聊天只能在你的 Slack 私信中关联 Slack，不能关联到此话题。",
+      "slack_link_conductor_needs_owner_dm": "打开聊天菜单，将此聊天连接到 Slack · Direct Message。Conductor 聊天只能在你的 Slack 私信中关联 Slack，不能关联到此 Slack 话题。",
       "slack_link_conductor_already_mirrored": "此 Conductor 聊天已连接到其他位置。请先在聊天菜单中取消关联，然后重新打开此 Slack 链接。",
       "could_not_start_a_new_session": "无法启动新会话",
       "could_not_start_session_message_restored": "无法启动新会话：{{error}}。消息已恢复 — 再次发送即可重试。",

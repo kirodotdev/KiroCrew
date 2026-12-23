@@ -5237,7 +5237,7 @@
       "side_chat_pane_gone": "Couldn't open a Side Chat for that pane — its session is no longer available: {{error}}",
       "slack_link_agent_mismatch": "This Slack channel uses the {{agent}} agent, so this session was not linked to its thread. Your message is in the composer and was not sent: send it here without Slack, or open a session on {{agent}} and link the thread from there.",
       "slack_link_agent_mismatch_unknown": "This Slack channel uses a different agent, so this session was not linked to its thread. Your message is in the composer and was not sent: send it here without Slack, or open a session on the channel's agent and link the thread from there.",
-      "slack_link_conductor_needs_owner_dm": "Send your message here, or connect this chat to Slack · Direct Message. A Conductor chat links to Slack only in your Slack DM, not to this thread.",
+      "slack_link_conductor_needs_owner_dm": "Open the chat menu and connect this chat to Slack · Direct Message. A Conductor chat links to Slack only in your Slack DM, not to this Slack thread.",
       "slack_link_conductor_already_mirrored": "This Conductor chat is already connected somewhere else. Unlink it in the chat menu, then open this Slack link again.",
       "enter_split_view": "Enter split view",
       "effort_options_unavailable": "Could not verify this session's reasoning effort options. The effort control is unavailable until the connection recovers.",

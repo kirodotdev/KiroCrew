@@ -379,6 +379,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       // guess would send the user to unlink something that is not connected.
       const elsewhere = code === 'conductor_already_mirrored'
       let reason = failure(e)
+      let failureKey = offerKey(target)
       if (elsewhere) {
         let freshLinks: SessionLink[] = []
         try {
@@ -403,12 +404,16 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
               label: existing.label || channelBrandLabel(existing.channel),
               target: label,
             })
+            // The refresh can replace this offer with the bound Slack row.
+            // Its inline error reads only the `slack` key, so keep the refusal
+            // visible there instead of leaving it on the vanished offer.
+            if (existing.channel === 'slack') failureKey = 'slack'
           } else if (e instanceof ApiError) {
             reason = parseErrorField(e.body, 'error') ?? failure(e)
           }
         }
       }
-      failRow(offerKey(target), conductorRefused
+      failRow(failureKey, conductorRefused
         ? i18nT('components.linkedSurfacesSection.conductor_needs_owner_dm', { label })
         : i18nT('components.linkedSurfacesSection.connect_failed', { label, reason }))
     },

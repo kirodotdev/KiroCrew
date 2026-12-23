@@ -11696,7 +11696,7 @@
       "side_chat_pane_gone": "そのペインのサイドチャットを開けませんでした — セッションが利用できなくなっています: {{error}}",
       "slack_link_agent_mismatch": "この Slack チャンネルは {{agent}} エージェントを使うため、このセッションはスレッドにリンクされませんでした。メッセージは入力欄に残っていて、送信されていません。Slack なしでここから送信するか、{{agent}} でセッションを開いてそこからスレッドをリンクしてください。",
       "slack_link_agent_mismatch_unknown": "この Slack チャンネルは別のエージェントを使うため、このセッションはスレッドにリンクされませんでした。メッセージは入力欄に残っていて、送信されていません。Slack なしでここから送信するか、チャンネルのエージェントでセッションを開いてそこからスレッドをリンクしてください。",
-      "slack_link_conductor_needs_owner_dm": "ここからメッセージを送信するか、このチャットを Slack · Direct Message に接続してください。Conductor チャットは Slack の DM でのみ Slack にリンクされ、このスレッドにはリンクされません。",
+      "slack_link_conductor_needs_owner_dm": "チャットメニューを開き、このチャットを Slack · Direct Message に接続してください。Conductor チャットは Slack の DM でのみ Slack にリンクされ、この Slack スレッドにはリンクされません。",
       "slack_link_conductor_already_mirrored": "この Conductor チャットはすでに別の場所に接続されています。チャットメニューでリンクを解除してから、この Slack リンクをもう一度開いてください。",
       "could_not_start_a_new_session": "新しいセッションを開始できませんでした",
       "could_not_start_session_message_restored": "新しいセッションを開始できませんでした：{{error}}。メッセージは復元されました — もう一度送信して再試行してください。",

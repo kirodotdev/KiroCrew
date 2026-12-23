@@ -1209,7 +1209,29 @@ describe('ChatPage URL prompt hand-off', () => {
       409, 'refused', JSON.stringify({ error: 'refused', code: 'conductor_needs_owner_dm' })))
     const { store } = renderChatPage([], { url: `/chat?token=${token}` })
 
-    await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toContain('Direct Message'))
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toContain('chat menu'))
+    expect(store.getState().chat.agentSwitchNotice?.error).toBeUndefined()
+    expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
+  })
+
+  it('holds the prompt with the server explanation for an unattended Conductor tab', async () => {
+    const { ApiError: RealApiError } = await vi.importActual<typeof import('../api/apiError')>('../api/apiError')
+    const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    markVerified()
+    apiMocks.createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-9', title: 'chat-9' })
+    apiMocks.slackLink = vi.fn().mockRejectedValue(new RealApiError(
+      409,
+      'refused',
+      JSON.stringify({
+        error: 'This Conductor runs in a scheduled or automated tab, not your own dashboard tab.',
+        code: 'conductor_unattended',
+      }),
+    ))
+    const { store } = renderChatPage([], { url: `/chat?token=${token}` })
+
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toContain(
+      'scheduled or automated tab',
+    ))
     expect(store.getState().chat.agentSwitchNotice).toMatchObject({ error: true })
     expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
   })

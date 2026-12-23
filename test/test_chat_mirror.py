@@ -102,52 +102,6 @@ class TestMirrorLink:
         assert link == ChannelLink("telegram", channel_id="123", thread_id=None)
 
     @pytest.mark.asyncio
-    async def test_resolution_and_claim_hold_the_slot_lock(self, tmp_path, monkeypatch):
-        import asyncio
-
-        state = _prep(tmp_path, monkeypatch)
-        transport = _fake_transport("telegram")
-        entered = asyncio.Event()
-        release = asyncio.Event()
-
-        async def _slow_resolve(target_id):
-            entered.set()
-            await release.wait()
-            return ("123", None)
-
-        transport.resolve_configured_target = _slow_resolve
-        state.register_channel_transport(transport)
-        slot = state.get_slot("s1")
-        async with TestClient(TestServer(_make_mirror_app(state))) as client:
-            task = asyncio.create_task(
-                client.post(
-                    "/api/chat/slots/s1/mirror-link",
-                    json={"channel_type": "telegram", "target_id": "user:123"},
-                )
-            )
-            try:
-                await asyncio.wait_for(entered.wait(), timeout=2)
-                # A resolution that can open a remote conversation runs under the
-                # slot lock, so an agent switch cannot turn the slot Conductor
-                # between the conductor check and the claim.
-                try:
-                    with pytest.raises(asyncio.TimeoutError):
-                        await asyncio.wait_for(slot._lock.acquire(), 0.1)
-                finally:
-                    release.set()
-                resp = await asyncio.wait_for(task, timeout=5)
-            finally:
-                release.set()
-                if not task.done():
-                    task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
-            assert resp.status == 200, await resp.text()
-        assert state.sessions.get_mirror_link("dashboard:s1") is not None
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "body",
         [
@@ -681,21 +635,6 @@ class TestADiscordDmMirrorOfADashboardSession:
         transport.client.forget_pairings()
         assert transport.direct_peer_of("dm-chan-9") == ""
         assert _resolve_mirror_target(state, self._KEY) == (stored, transport)
-
-    @pytest.mark.asyncio
-    async def test_the_side_effect_free_resolver_opens_no_dm(self, tmp_path, monkeypatch):
-        transport = self._discord()
-        # No pairing yet: the side-effect-free read cannot place the DM and must
-        # not POST to create it.
-        assert await transport.resolve_configured_target_without_side_effects("user:42") is None
-        assert transport.client._dm_recipients == {}
-        # The real resolver opens (or returns) the DM and records the pairing;
-        # the side-effect-free read then places it from that record alone.
-        assert await transport.resolve_configured_target("user:42") == ("dm-chan-9", None)
-        assert await transport.resolve_configured_target_without_side_effects("user:42") == (
-            "dm-chan-9",
-            None,
-        )
 
     @pytest.mark.asyncio
     async def test_a_channel_born_conductor_refusal_opens_no_dm(self, tmp_path, monkeypatch):

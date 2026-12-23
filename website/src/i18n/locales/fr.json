@@ -12228,7 +12228,7 @@
       "side_chat_pane_gone": "Impossible d’ouvrir un Chat annexe pour ce volet — sa session n’est plus disponible : {{error}}",
       "slack_link_agent_mismatch": "Ce canal Slack utilise l’agent {{agent}}, cette session n’a donc pas été liée à son fil. Ton message est dans la zone de saisie et n’a pas été envoyé : envoie-le ici sans Slack, ou ouvre une session sur {{agent}} et lie le fil depuis celle-ci.",
       "slack_link_agent_mismatch_unknown": "Ce canal Slack utilise un autre agent, cette session n’a donc pas été liée à son fil. Ton message est dans la zone de saisie et n’a pas été envoyé : envoie-le ici sans Slack, ou ouvre une session sur l’agent du canal et lie le fil depuis celle-ci.",
-      "slack_link_conductor_needs_owner_dm": "Envoie ton message ici, ou connecte ce chat à Slack · Direct Message. Un chat Conductor ne se lie à Slack que dans ton DM Slack, pas à ce fil.",
+      "slack_link_conductor_needs_owner_dm": "Ouvre le menu du chat et connecte ce chat à Slack · Direct Message. Un chat Conductor ne se lie à Slack que dans ton DM Slack, pas à ce fil Slack.",
       "slack_link_conductor_already_mirrored": "Ce chat Conductor est déjà connecté ailleurs. Dissocie-le dans le menu du chat, puis rouvre ce lien Slack.",
       "could_not_start_a_new_session": "Impossible de démarrer une nouvelle session",
       "could_not_start_session_message_restored": "Impossible de démarrer une nouvelle session : {{error}}. Ton message a été restauré — envoie-le à nouveau pour réessayer.",

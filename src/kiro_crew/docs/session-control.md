@@ -1430,7 +1430,12 @@ link to an existing thread, a channel thread, or any relink is not exempt. To
 get the exemption, start a new chat or reconnect the chat in your Slack DM.
 Connect to Slack therefore refuses to link a Conductor chat to a channel or to an
 existing thread (`conductor_needs_owner_dm`) and saves no link:
-choose Direct Message to link it. This check applies to no other chat.
+choose Direct Message to link it. An existing link is reused only while it is
+still the gateway's verified owner-DM anchor; a pre-upgrade channel link is
+refused with an unlink-first instruction instead of a false "continuing here".
+An unattended `cron-` or `workflow-` tab is refused before a DM is opened, because
+session control excludes it before reading the owner-DM mark (`conductor_unattended`).
+This check applies to no other chat.
 
 ### Switches and ceilings
 

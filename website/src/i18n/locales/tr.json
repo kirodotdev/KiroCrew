@@ -12884,7 +12884,7 @@
       "side_command_not_run": "/side komutu çalıştırılmadı. Mesajınız hâlâ mesaj kutusunda.",
       "slack_link_agent_mismatch": "Bu Slack kanalı {{agent}} adlı ajanı kullanıyor; bu nedenle bu oturum kanalın ileti dizisine bağlanmadı. Mesajınız mesaj kutusunda duruyor ve gönderilmedi: Slack olmadan buradan gönderin veya {{agent}} adlı ajanla bir oturum açıp ileti dizisini oradan bağlayın.",
       "slack_link_agent_mismatch_unknown": "Bu Slack kanalı farklı bir ajan kullanıyor; bu nedenle bu oturum kanalın ileti dizisine bağlanmadı. Mesajınız mesaj kutusunda duruyor ve gönderilmedi: Slack olmadan buradan gönderin veya kanalın ajanıyla bir oturum açıp ileti dizisini oradan bağlayın.",
-      "slack_link_conductor_needs_owner_dm": "Mesajınızı buradan gönderin veya bu sohbeti Slack · Direct Message hedefine bağlayın. Bir Conductor sohbeti Slack'e bu ileti dizisinde değil, yalnızca Slack DM'nizde bağlanır.",
+      "slack_link_conductor_needs_owner_dm": "Sohbet menüsünü açın ve bu sohbeti Slack · Direct Message hedefine bağlayın. Bir Conductor sohbeti Slack'e bu Slack ileti dizisinde değil, yalnızca Slack DM'nizde bağlanır.",
       "slack_link_conductor_already_mirrored": "Bu Conductor sohbeti zaten başka bir yere bağlı. Sohbet menüsünden bağlantıyı kaldırın, ardından bu Slack bağlantısını yeniden açın.",
       "snip_refused_in_embedded_pane": "Ekran alıntısı bu sekmede kullanılamıyor. Ekran görüntüsünü kendiniz alıp ekleyin.",
       "source_hosts_failed_reason": "Kendi sunucusunda barındırılan GitLab ve Jira bağlantıları şimdilik Değişiklikler bölümünde açılamıyor: {{reason}}",

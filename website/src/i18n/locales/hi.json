@@ -11962,7 +11962,7 @@
       "side_chat_pane_gone": "उस पैन के लिए साइड चैट नहीं खुल सका — उसका सेशन अब उपलब्ध नहीं है: {{error}}",
       "slack_link_agent_mismatch": "यह Slack चैनल {{agent}} एजेंट का उपयोग करता है, इसलिए यह सत्र इसके थ्रेड से नहीं जोड़ा गया। तुम्हारा संदेश कंपोज़र में है और भेजा नहीं गया: इसे यहाँ Slack के बिना भेजो, या {{agent}} पर सत्र खोलकर वहाँ से थ्रेड जोड़ो।",
       "slack_link_agent_mismatch_unknown": "यह Slack चैनल किसी दूसरे एजेंट का उपयोग करता है, इसलिए यह सत्र इसके थ्रेड से नहीं जोड़ा गया। तुम्हारा संदेश कंपोज़र में है और भेजा नहीं गया: इसे यहाँ Slack के बिना भेजो, या चैनल के एजेंट पर सत्र खोलकर वहाँ से थ्रेड जोड़ो।",
-      "slack_link_conductor_needs_owner_dm": "अपना संदेश यहाँ भेजो, या इस चैट को Slack · Direct Message से कनेक्ट करो। Conductor चैट Slack से केवल तुम्हारे Slack DM में जुड़ता है, इस थ्रेड से नहीं।",
+      "slack_link_conductor_needs_owner_dm": "चैट मेन्यू खोलो और इस चैट को Slack · Direct Message से कनेक्ट करो। Conductor चैट Slack से केवल तुम्हारे Slack DM में जुड़ता है, इस Slack थ्रेड से नहीं।",
       "slack_link_conductor_already_mirrored": "यह Conductor चैट पहले से कहीं और कनेक्ट है। चैट मेन्यू में इसे अनलिंक करो, फिर यह Slack लिंक फिर से खोलो।",
       "could_not_start_a_new_session": "नया सेशन शुरू नहीं हो सका",
       "could_not_start_session_message_restored": "नया सत्र शुरू नहीं हो सका: {{error}}। तुम्हारा संदेश वापस ले आया गया — दोबारा कोशिश करने के लिए उसे फिर से भेजें।",

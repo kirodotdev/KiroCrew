@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { store, type AppDispatch, type AppStore } from '../store'
-import { parseErrorCode, type ErrorReport } from '../utils/errorReport'
+import { parseErrorCode, parseErrorField, type ErrorReport } from '../utils/errorReport'
 import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, forkSlot, switchSlot, createSlot, type FollowupItem, setPendingInput, dismissFollowupItem, deleteSlot, openActivityToTab, requestSlotFolderOpen, setAgentSwitchNotice } from '../store/chatSlice'
 import { api } from '../api/client'
 import type { LaunchOrigin } from '../api/client/chat'
@@ -227,16 +227,26 @@ export function useSignedLinkAnchor({
                 : i18nT('pages.chatPage.slack_link_agent_mismatch_unknown')))
             } else if (err instanceof ApiError) {
               const code = parseErrorCode(err.body)
-              if (code === 'conductor_needs_owner_dm' || code === 'conductor_already_mirrored') {
+              if (
+                code === 'conductor_needs_owner_dm'
+                || code === 'conductor_already_mirrored'
+                || code === 'conductor_unattended'
+              ) {
                 // A Conductor session links to Slack only in the owner's DM, and
-                // only when it has no other audience. Either refusal means this
-                // thread is not linked: hold the prompt and say why.
+                // only when it has no other audience. Any refusal means this
+                // thread is not linked: hold the prompt and say why. The
+                // owner-DM refusal is guidance, not an error; it names the chat
+                // menu where the Direct Message row lives. The unattended case
+                // uses the server's own explanation of that tab's exclusion.
                 agentMismatch = true
+                const unattended = code === 'conductor_unattended'
                 dispatch(setAgentSwitchNotice({
-                  message: i18nT(code === 'conductor_already_mirrored'
-                    ? 'pages.chatPage.slack_link_conductor_already_mirrored'
-                    : 'pages.chatPage.slack_link_conductor_needs_owner_dm'),
-                  error: true,
+                  message: unattended
+                    ? parseErrorField(err.body, 'error') ?? errMessage(err)
+                    : i18nT(code === 'conductor_already_mirrored'
+                      ? 'pages.chatPage.slack_link_conductor_already_mirrored'
+                      : 'pages.chatPage.slack_link_conductor_needs_owner_dm'),
+                  ...(code === 'conductor_needs_owner_dm' ? {} : { error: true as const }),
                 }))
               }
             }

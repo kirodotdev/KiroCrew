@@ -12228,7 +12228,7 @@
       "side_chat_pane_gone": "Impossibile aprire una Chat laterale per quel riquadro: la sua sessione non è più disponibile: {{error}}",
       "slack_link_agent_mismatch": "Questo canale Slack usa l'agente {{agent}}, quindi questa sessione non è stata collegata al suo thread. Il tuo messaggio è nel compositore e non è stato inviato: invialo qui senza Slack, oppure apri una sessione con {{agent}} e collega il thread da lì.",
       "slack_link_agent_mismatch_unknown": "Questo canale Slack usa un altro agente, quindi questa sessione non è stata collegata al suo thread. Il tuo messaggio è nel compositore e non è stato inviato: invialo qui senza Slack, oppure apri una sessione con l'agente del canale e collega il thread da lì.",
-      "slack_link_conductor_needs_owner_dm": "Invia qui il tuo messaggio oppure collega questa chat a Slack · Direct Message. Una chat Conductor si collega a Slack solo nel tuo DM di Slack, non a questo thread.",
+      "slack_link_conductor_needs_owner_dm": "Apri il menu della chat e collega questa chat a Slack · Direct Message. Una chat Conductor si collega a Slack solo nel tuo DM di Slack, non a questo thread di Slack.",
       "slack_link_conductor_already_mirrored": "Questa chat Conductor è già collegata altrove. Scollegala dal menu della chat, quindi riapri questo link Slack.",
       "could_not_start_a_new_session": "Impossibile avviare una nuova sessione",
       "could_not_start_session_message_restored": "Non è stato possibile avviare una nuova sessione: {{error}}. Il tuo messaggio è stato ripristinato — invialo di nuovo per riprovare.",

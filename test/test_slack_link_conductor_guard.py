@@ -599,3 +599,148 @@ async def test_only_controls_present_before_the_handoff_are_expired(tmp_path, mo
     status, _ = await _link(state, {"channel": CHANNEL, "thread_ts": THREAD})
     assert status == 200
     assert expired == [("dashboard:earlier", "111.1")]
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_conductor_cannot_use_the_owner_dm_exception(tmp_path, monkeypatch):
+    """A cron tab is unattended: even a marked owner-DM link would not dispatch."""
+    from kiro_crew.dashboard.chat_slack import SlackLinkError, link_slot_to_slack
+
+    state = _state(tmp_path, monkeypatch, agent=CONDUCTOR)
+    slot = state.get_slot("s1")
+    slot.key = "cron-job1"
+    slot.linked_session_key = "cron:job1"
+    events = _capture_api_access(monkeypatch)
+
+    with pytest.raises(SlackLinkError) as caught:
+        await link_slot_to_slack(state, slot)
+
+    assert caught.value.code == "conductor_unattended"
+    assert "cannot use the owner-DM Slack exception" in caught.value.message
+    assert state.slack_client.open_dm.await_count == 0
+    assert state.slack_client.post_message.await_count == 0
+    assert state.sessions.get_slack_link("cron:job1") == (None, None)
+    denied = [e for e in events if e["outcome"] == "denied"]
+    assert len(denied) == 1 and denied[0]["source"] == "conductor_unattended"
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_channel_link_is_not_an_owner_dm_success(tmp_path, monkeypatch):
+    """A pre-upgrade channel binding must be unlinked, not reported as continuing."""
+    state = _state(tmp_path, monkeypatch, agent=CONDUCTOR)
+    state.sessions.set_slack_link("dashboard:s1", "old-ts", CHANNEL)
+    events = _capture_api_access(monkeypatch)
+
+    status, data = await _link(state, {})
+
+    assert status == 409 and data["code"] == "conductor_already_mirrored"
+    assert state.slack_client.post_message.await_count == 0
+    assert state.slack_client.open_dm.await_count == 0
+    assert state.sessions.get_slack_link("dashboard:s1") == ("old-ts", CHANNEL)
+    denied = [e for e in events if e["outcome"] == "denied"]
+    assert len(denied) == 1 and denied[0]["source"] == "conductor_already_mirrored"
+
+
+@pytest.mark.asyncio
+async def test_a_conflicting_audience_is_named_before_the_destination(tmp_path, monkeypatch):
+    """A Conductor on Discord must not be told to choose a DM it cannot use."""
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.messaging.link import ChannelLink
+
+    state = _state(tmp_path, monkeypatch, agent=CONDUCTOR)
+    slot = state.get_slot("s1")
+    state.sessions.set_mirror_link(slot_history_key(slot), ChannelLink("discord", channel_id="D1"))
+
+    status, data = await _link(state, {"channel": CHANNEL})
+
+    assert status == 409 and data["code"] == "conductor_already_mirrored"
+    assert state.slack_client.open_dm.await_count == 0
+    assert state.slack_client.post_message.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_the_owner_dm_probe_runs_off_the_event_loop(tmp_path, monkeypatch):
+    """The mark read can wait on the SessionMap lock; it must not stall the loop."""
+    import threading
+
+    from kiro_crew.dashboard.chat_slack import SlackLinkError, link_slot_to_slack
+
+    state = _state(tmp_path, monkeypatch, agent=CONDUCTOR)
+    slot = state.get_slot("s1")
+    main_thread = threading.get_ident()
+    seen: list[int] = []
+
+    def refuse(*_args):
+        seen.append(threading.get_ident())
+        return "conductor_unattended"
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_slack._conductor_link_refusal", refuse)
+    with pytest.raises(SlackLinkError):
+        await link_slot_to_slack(state, slot)
+    assert seen and seen[0] != main_thread
+
+
+@pytest.mark.asyncio
+async def test_resolution_and_claim_hold_the_slot_lock(tmp_path, monkeypatch):
+    from chat_mirror_helpers import _fake_transport, _make_mirror_app, _prep
+
+    state = _prep(tmp_path, monkeypatch)
+    transport = _fake_transport("telegram")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_resolve(target_id):
+        entered.set()
+        await release.wait()
+        return ("123", None)
+
+    transport.resolve_configured_target = _slow_resolve
+    state.register_channel_transport(transport)
+    slot = state.get_slot("s1")
+    async with TestClient(TestServer(_make_mirror_app(state))) as client:
+        task = asyncio.create_task(
+            client.post(
+                "/api/chat/slots/s1/mirror-link",
+                json={"channel_type": "telegram", "target_id": "user:123"},
+            )
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            # A resolution that can open a remote conversation runs under the
+            # slot lock, so an agent switch cannot turn the slot Conductor
+            # between the conductor check and the claim.
+            assert slot._lock.locked()
+            release.set()
+            resp = await asyncio.wait_for(task, timeout=5)
+        finally:
+            release.set()
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        assert resp.status == 200, await resp.text()
+    assert state.sessions.get_mirror_link("dashboard:s1") is not None
+
+
+@pytest.mark.asyncio
+async def test_the_side_effect_free_resolver_opens_no_dm():
+    from test_chat_mirror import _FakeDiscordClient
+
+    from kiro_crew.discord.transport import DiscordTransport
+
+    transport = DiscordTransport(
+        _FakeDiscordClient(), allowed_user_ids=["42", "55"], allowed_thread_ids=["thr-1"]
+    )
+    # No pairing yet: the side-effect-free read cannot place the DM and must
+    # not POST to create it.
+    assert await transport.resolve_configured_target_without_side_effects("user:42") is None
+    assert transport.client._dm_recipients == {}
+    # The real resolver opens (or returns) the DM and records the pairing; the
+    # side-effect-free read then places it from that record alone.
+    assert await transport.resolve_configured_target("user:42") == ("dm-chan-9", None)
+    assert await transport.resolve_configured_target_without_side_effects("user:42") == (
+        "dm-chan-9",
+        None,
+    )

@@ -11962,7 +11962,7 @@
       "side_chat_pane_gone": "Für diesen Bereich konnte kein Seitenchat geöffnet werden — seine Sitzung ist nicht mehr verfügbar: {{error}}",
       "slack_link_agent_mismatch": "Dieser Slack-Kanal verwendet den Agenten {{agent}}, daher wurde diese Sitzung nicht mit seinem Thread verknüpft. Deine Nachricht steht im Eingabefeld und wurde nicht gesendet: Sende sie hier ohne Slack oder öffne eine Sitzung mit {{agent}} und verknüpfe den Thread von dort.",
       "slack_link_agent_mismatch_unknown": "Dieser Slack-Kanal verwendet einen anderen Agenten, daher wurde diese Sitzung nicht mit seinem Thread verknüpft. Deine Nachricht steht im Eingabefeld und wurde nicht gesendet: Sende sie hier ohne Slack oder öffne eine Sitzung mit dem Agenten des Kanals und verknüpfe den Thread von dort.",
-      "slack_link_conductor_needs_owner_dm": "Sende deine Nachricht hier, oder verbinde diesen Chat mit Slack · Direct Message. Ein Conductor-Chat wird nur in deiner Slack-DM mit Slack verknüpft, nicht mit diesem Thread.",
+      "slack_link_conductor_needs_owner_dm": "Öffne das Chat-Menü und verbinde diesen Chat mit Slack · Direct Message. Ein Conductor-Chat wird nur in deiner Slack-DM mit Slack verknüpft, nicht mit diesem Slack-Thread.",
       "slack_link_conductor_already_mirrored": "Dieser Conductor-Chat ist bereits anderswo verbunden. Hebe die Verknüpfung im Chat-Menü auf und öffne diesen Slack-Link erneut.",
       "could_not_start_a_new_session": "Neue Sitzung konnte nicht gestartet werden",
       "could_not_start_session_message_restored": "Eine neue Sitzung konnte nicht gestartet werden: {{error}}. Deine Nachricht wurde wiederhergestellt — sende sie erneut, um es noch einmal zu versuchen.",
