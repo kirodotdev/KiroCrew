@@ -47,14 +47,17 @@ SESSIONS_FIELD = "mcp_sessions"
 _CHANGES = itertools.count(1)
 
 
-#: ``(grant key, session digest)`` of each session no daemon may rebuild, oldest first.
+#: ``(grant key, session digest)`` of each session no daemon may rebuild, oldest first
+#: (:data:`_WHOLE` for all of a grant's).
 _ENDED: dict[tuple[str, str], None] = {}
 #: ``path``: the file :data:`_ENDED` is kept in; none for a front started without one.
 #: ``unread``: set when what the daemon before left there could not be read.
 _ENDED_FILE: dict[str, Path] = {}
 _ENDED_LINE = re.compile(r"([0-9a-f]{32}) ([0-9a-f]{32})")
 _ENDED_LOCK = threading.Lock()
-#: Past this many the ids of grants that are gone are dropped.
+#: In place of a session's digest: no session of that grant may be rebuilt.
+_WHOLE = "0" * 32
+#: Past this many the ids of grants that are gone are dropped (:func:`_compact`).
 _ENDED_MAX = 16384
 #: The longest file read: twice the bound's lines, 67 bytes and a blank one each.
 _ENDED_READ_MAX = 2 * _ENDED_MAX * 68
@@ -123,16 +126,26 @@ def _append(path: Path, key: tuple[str, str]) -> None:
             os.close(fd)
 
 
-def _compact(path: Path, live: set[str]) -> set[tuple[str, str]]:
-    """Drop from the file the ids no live grant can name, and the oldest past half the
-    bound; what was dropped. Reads the file, so an id being added meanwhile stays."""
+def _compact(
+    path: Path, live: set[str]
+) -> tuple[set[tuple[str, str]], dict[tuple[str, str], None]]:
+    """Bring the file under half the bound: ``(what was dropped, what it holds now)``.
+
+    An id no live grant can name goes. Past that the oldest go too, and a live grant that
+    loses one is marked whole (:data:`_WHOLE`) in its place: its engine then opens each of
+    its servers again after a restart, where a session resumed without its mark would look
+    whole and get no update. Reads the file, so an id being added meanwhile stays.
+    """
     from kiro_crew.atomic_write import atomic_write
 
     with _ENDED_LOCK:
         held = _read(path)
-        kept = [key for key in held if key[0] in live][-(_ENDED_MAX // 2) :]
+        named = [key for key in held if key[0] in live]
+        cut = max(0, len(named) - _ENDED_MAX // 2)
+        whole = {g for g, _s in named[:cut]} | {g for g, s in named if s == _WHOLE}
+        kept = {(g, _WHOLE if g in whole else s): None for g, s in named}
         atomic_write(path, "".join(f"{g} {s}\n" for g, s in kept), mode=0o600)
-    return set(held) - set(kept)
+    return set(held) - set(kept), kept
 
 
 async def end_rebuilds(grant: Any, session_id: str) -> bool:
@@ -141,9 +154,9 @@ async def end_rebuilds(grant: Any, session_id: str) -> bool:
     Awaited before what it follows from is let happen: a DELETE's answer, or the first
     subscribe going to the server.
     """
-    key = _ended_key(grant, session_id)
-    if key in _ENDED:
+    if is_ended(grant, session_id):
         return True
+    key = _ended_key(grant, session_id)
     path = _ENDED_FILE.get("path")
     if path is not None:
         try:
@@ -166,16 +179,18 @@ async def _drop_gone(path: Path) -> None:
     if not front._STATE.get("regrant_done", True):
         return  # the grants of the daemon before are not all back yet
     try:
-        gone = await asyncio.to_thread(_compact, path, {d[:32] for d in front._GRANTS})
+        gone, kept = await asyncio.to_thread(_compact, path, {d[:32] for d in front._GRANTS})
     except OSError:
         logger.warning("http_front: %s could not be rewritten", path, exc_info=True)
         return
+    _ENDED.update(kept)  # the marks first: no id is without one or the other
     for key in gone:
         _ENDED.pop(key, None)
 
 
 def is_ended(grant: Any, session_id: str) -> bool:
-    return _ended_key(grant, session_id) in _ENDED
+    key = _ended_key(grant, session_id)
+    return key in _ENDED or (key[0], _WHOLE) in _ENDED
 
 
 def digest(result: Any) -> str:

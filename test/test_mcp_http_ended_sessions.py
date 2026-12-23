@@ -317,6 +317,24 @@ async def test_past_its_bound_the_file_forgets_the_grants_that_are_gone(gateway,
 
 
 @pytest.mark.asyncio
+async def test_a_live_chat_that_loses_a_mark_to_the_bound_resumes_nothing(gateway, monkeypatch):
+    """Its oldest mark goes with others still live: resumed, that session would get no update."""
+    monkeypatch.setattr(http_front_carry, "_ENDED_MAX", 4)
+    subscribed, other = [await _open(gateway.port, "time") for _ in range(2)]
+    assert "result" in await gateway.send(subscribed, SUBSCRIBE)
+    (grant,) = http_front._GRANTS.values()
+    for n in range(4):
+        assert await http_front_carry.end_rebuilds(grant, f"later-{n}")
+    await gateway.pong()
+    await gateway.crash()
+    assert [await gateway.call(sid) for sid in (subscribed, other)] == [404, 404]
+    whole = [(grant.key[:32], http_front_carry._WHOLE)]
+    assert list(http_front_carry._ENDED) == whole == http_front_carry._read(gateway.path)
+    fresh = await _open(gateway.port, "time")  # as its engine does then
+    assert await gateway.call(fresh) == 200
+
+
+@pytest.mark.asyncio
 async def test_the_daemon_reads_the_file_before_its_front_serves(tmp_path, monkeypatch):
     order: list[Any] = []
 
