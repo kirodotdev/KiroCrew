@@ -110,9 +110,12 @@ def test_the_event_queue_holds_no_more_than_its_bytes(monkeypatch):
         gone += queue.admit(frame)
     assert 0 < queue.held_bytes <= 1000 and queue.qsize() < 5
     assert [f["params"]["t"][:3] for f in gone] == [f"{n:03d}" for n in range(len(gone))]
-    # One frame past the bound on its own is still delivered.
+    # One frame past the bound is refused while others wait, and delivered on its own.
     big = _note("z" * 5000)
-    queue.admit(big)
+    assert queue.admit(big) == [big] and queue.qsize() > 1
+    while not queue.empty():
+        queue.get_nowait()
+    assert queue.admit(big) == []
     assert queue.qsize() == 1 and queue.get_nowait() is big and queue.held_bytes == 0
 
 
@@ -121,7 +124,7 @@ def test_a_question_dropped_for_its_bytes_is_handed_back_for_refusal(copy, monke
     session = http_per_chat.PerChatSession(copy, lambda sid: None)
     assert session.push(copy._ask(session, _ask("srv-1"))) == []
     assert session.push(_note("a")) == []
-    dropped = session.push(_note("b" * 350))
+    dropped = session.push(_note("b" * 250))
     assert [d["method"] for d in dropped] == ["elicitation/create"]
 
 
