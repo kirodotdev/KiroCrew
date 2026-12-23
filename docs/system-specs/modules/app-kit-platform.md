@@ -19091,7 +19091,7 @@ and `kirocrew.app.amount` (adds a number, with the declared `unit`), both behavi
 (`Feature=app`, `Activity=<event>`, `Entity=<app id>`). A value outside the declared list is
 `other`, a declared key the app did not send is `other`, an undeclared key is dropped, an
 undeclared event is dropped. A private app records nothing; a destination that may not see a
-personal app's id gets no point of it (`destination_filter.DROP_HIDDEN_ENTITY_METRICS`).
+personal app's id gets no point of it, nor one past its daily cap of personal ids (`destination_filter.DROP_HIDDEN_ENTITY_METRICS`).
 The schema manifest pins only Kiro Crew's own keys; the app's declared lists are the app's
 schema and follow the same only-grows rule, which the app's own review holds.
 
@@ -19127,8 +19127,11 @@ changes nothing. While the owner has recording off the drain counts nothing and 
 outbox and every claim at once, unread and settled or not; the first pass after it comes back
 on deletes what waits too, before it writes `true`, so nothing written while the app was told
 `false` is counted later. An off that fell wholly between two passes is caught by the
-provider's count of recorders it installed with recording off and of config writes that
-turned it off (`consent_pins.opt_out_count`), and `true` is written only after every file is gone. Each pass writes the app's consent file (`consent.json` in its telemetry folder)
+provider's count of recorders it installed with recording off, of config writes that
+turned it off (checked off the event loop) and of installs that newly export
+(`consent_pins.opt_out_count`), so lines queued before an export opt-in are not sent either.
+The counts do not survive a restart, so the first pass for a folder in a new gateway process
+deletes what waits. `true` is written only after every file is gone. Each pass writes the app's consent file (`consent.json` in its telemetry folder)
 with the recorder's state, so the
 app's writers stop. A disabled app, or one whose block is refused, is told `false`
 (`stop_app`) and is not drained. A host without this section writes no consent file, so an app that

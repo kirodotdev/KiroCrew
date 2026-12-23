@@ -99,10 +99,22 @@ def _off(off: "_Rec"):
 
 @pytest.fixture(autouse=True)
 def _fresh_drain_state(_floor_monkeypatch):
-    """No opt-out counted and no folder remembered from another test on this worker."""
-    _floor_monkeypatch.setattr(consent_pins, "_opt_outs", 0)
+    """No count carried over, and every folder seen by this process at count 0.
+
+    The drain discards what waits in a folder this process has not cleared yet (a
+    restart); most tests here are about one running gateway, so the folders they
+    make count as already cleared. The restart test uses a plain dict instead.
+    """
+    consent_pins.reset_for_testing()
     _floor_monkeypatch.setattr(ae, "_OFF", set())
-    _floor_monkeypatch.setattr(ae, "_SEEN_OPT_OUTS", {})
+    _floor_monkeypatch.setattr(ae, "_SEEN_OPT_OUTS", _SeenAtZero())
+
+
+class _SeenAtZero(dict):
+    """``_SEEN_OPT_OUTS`` for one running gateway: a folder not cleared yet reads as 0."""
+
+    def get(self, key, default=None):
+        return super().get(key, 0)
 
 
 # -- the manifest grammar ---------------------------------------------------------
@@ -1040,6 +1052,239 @@ def test_a_row_that_is_not_a_reading_is_not_reported_as_over_the_series_cap(
 
 
 @pytest.mark.usefixtures("public")
+def test_the_first_pass_after_a_restart_discards_what_waits(tmp_path, spec, rec, monkeypatch):
+    """A withdrawal before a restart is not remembered, so what waits cannot be trusted."""
+    monkeypatch.setattr(ae, "_SEEN_OPT_OUTS", {})  # a fresh process: no folder cleared yet
+    tdir = _tdir(tmp_path)  # the consent file a previous run left says true
+    _outbox(tmp_path, _line("el.run_started"))
+    (tdir / f"{ae.CLAIM_PREFIX}0001.jsonl").write_text(_line("el.run_started"))
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert not (tdir / ae.OUTBOX).exists()
+    assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
+    assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 1, "recording": True}
+    _outbox(tmp_path, _line("el.run_started"))  # written after this process said true
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+
+
+@pytest.mark.parametrize(
+    ("installs", "count"),
+    [
+        ([(True, True), (True, True)], 0),  # a rebuild that keeps exporting
+        ([(True, None), (True, True)], 1),  # a destination opted into
+        ([(True, False), (True, True)], 1),  # export permission granted
+        ([(True, True), (True, False), (True, True)], 1),  # off and on again
+        ([(True, None), (True, None)], 0),  # local only throughout
+    ],
+)
+def test_an_install_that_newly_exports_is_counted(installs, count):
+    """Lines queued while they could not leave the machine are not sent after an opt-in."""
+    for consent, outbound in installs:
+        consent_pins.note_built(consent, outbound)
+    assert consent_pins.opt_out_count() == count
+
+
+@pytest.mark.usefixtures("public")
+def test_lines_queued_before_an_export_opt_in_are_discarded(tmp_path, spec, rec):
+    tdir = tmp_path / ae.TELEMETRY_DIR
+    consent_pins.note_built(True, False)  # recording on, export not permitted
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    _outbox(tmp_path, _line("el.run_started"))  # queued while export was off
+    consent_pins.note_built(True, True)  # the owner opts into export
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert not (tdir / ae.OUTBOX).exists()
+    assert rec.counters == []
+
+
+def test_a_config_write_that_leaves_export_off_makes_the_next_export_count(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(consent_pins, "_consent_enabled", lambda tel: True)
+    monkeypatch.setattr(consent_pins, "_held_consent", lambda full, consent: consent)
+    monkeypatch.setattr(consent_pins, "outbound_consented", lambda cfg: False)
+    consent_pins.note_built(True, True)
+    consent_pins.note_change(SimpleNamespace(new=SimpleNamespace(telemetry=None)))
+    assert consent_pins.opt_out_count() == 0
+    consent_pins.note_built(True, True)  # the rebuild after an off and on of export
+    assert consent_pins.opt_out_count() == 1
+
+
+@pytest.mark.usefixtures("public")
+def test_an_install_that_lands_during_the_consent_read_makes_the_pass_discard(
+    tmp_path, spec, rec, monkeypatch
+):
+    tdir = tmp_path / ae.TELEMETRY_DIR
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    _outbox(tmp_path, _line("el.run_started"))
+    ae.drain_app("experiment-loop", tmp_path, spec)  # claimed, settles before the next pass
+    real = ae._recording_consent
+
+    def opt_in_meanwhile():
+        consent_pins.note_built(True, False)
+        consent_pins.note_built(True, True)  # an export opt-in between the two reads
+        return real()
+
+    monkeypatch.setattr(ae, "_recording_consent", opt_in_meanwhile)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
+    assert rec.counters == []
+    # The consent read may describe the old recorder: the app is not told true yet.
+    assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 1, "recording": False}
+    monkeypatch.setattr(ae, "_recording_consent", real)
+    ae.drain_app("experiment-loop", tmp_path, spec, now=_later())
+    assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 1, "recording": True}
+
+
+@pytest.mark.usefixtures("public")
+def test_a_pass_while_a_config_change_is_being_counted_changes_nothing(tmp_path, spec, rec):
+    tdir = _tdir(tmp_path)
+    _outbox(tmp_path, _line("el.run_started"))
+    before = (tdir / ae.CONSENT).read_text()
+    ticket = consent_pins.begin_change()  # the watcher detached; its count runs off the loop
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert (tdir / ae.OUTBOX).exists()
+    assert (tdir / ae.CONSENT).read_text() == before
+    consent_pins.end_change(ticket)  # the count is in: the change ends
+    consent_pins.end_change(ticket)  # ending it again changes nothing
+    assert not consent_pins.change_in_flight()
+
+
+def test_the_config_watcher_detaches_before_it_counts(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from kiro_crew.metrics import provider
+
+    order = []
+    monkeypatch.setattr(provider, "_detach", lambda: order.append("detach"))
+    real = consent_pins.note_change
+    monkeypatch.setattr(
+        consent_pins,
+        "note_change",
+        lambda change: order.append(("count", consent_pins.change_in_flight())) or real(change),
+    )
+    asyncio.run(provider._on_config_change(SimpleNamespace(new=None)))
+    assert order == ["detach", ("count", True)]
+    assert not consent_pins.change_in_flight()
+
+
+def test_the_config_watcher_detaches_even_when_the_count_fails(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from kiro_crew.metrics import provider
+
+    doomed = object()
+    detached, flushed = [], []
+    monkeypatch.setattr(provider, "_detach", lambda: detached.append(1) or doomed)
+    monkeypatch.setattr(
+        provider._provider_flush, "flush_in_background", lambda d, f: flushed.append(d) or True
+    )
+
+    def broken(change):
+        raise RuntimeError("executor gone")
+
+    monkeypatch.setattr(consent_pins, "note_change", broken)
+    with pytest.raises(RuntimeError):
+        asyncio.run(provider._on_config_change(SimpleNamespace(new=None)))
+    assert detached == [1]
+    assert flushed == [doomed]
+    assert not consent_pins.change_in_flight()  # a failed count never stops the drain
+
+
+def test_a_cancelled_watcher_leaves_the_change_in_flight_until_the_count_is_in(monkeypatch):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from kiro_crew.metrics import provider
+    from kiro_crew.testing.wait import async_wait_until
+
+    monkeypatch.setattr(provider, "_detach", lambda: None)
+    started, release, seen = threading.Event(), threading.Event(), []
+
+    def slow(change):
+        started.set()
+        assert release.wait(timeout=60), "the test never released the count"
+        seen.append(consent_pins.change_in_flight())
+
+    monkeypatch.setattr(consent_pins, "note_change", slow)
+
+    async def run():
+        task = asyncio.ensure_future(provider._on_config_change(SimpleNamespace(new=None)))
+        await async_wait_until(started.is_set)  # the count is running in its thread
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert consent_pins.change_in_flight()  # the count still runs: passes keep skipping
+        release.set()
+        await async_wait_until(lambda: not consent_pins.change_in_flight())
+
+    asyncio.run(run())
+    assert seen == [True]
+    assert not consent_pins.change_in_flight()
+
+
+def test_a_count_that_cannot_start_still_flushes_and_ends_the_change(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from kiro_crew.metrics import provider
+
+    doomed, flushed = object(), []
+    monkeypatch.setattr(provider, "_detach", lambda: doomed)
+    monkeypatch.setattr(
+        provider._provider_flush, "flush_in_background", lambda d, f: flushed.append(d) or True
+    )
+
+    def no_executor(*args, **kwargs):
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(provider.asyncio, "to_thread", no_executor)
+    with pytest.raises(RuntimeError):
+        asyncio.run(provider._on_config_change(SimpleNamespace(new=None)))
+    assert flushed == [doomed]
+    assert not consent_pins.change_in_flight()
+
+
+def test_a_failed_detach_does_not_leave_the_drain_stopped(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from kiro_crew.metrics import provider
+
+    def broken():
+        raise RuntimeError("detach failed")
+
+    monkeypatch.setattr(provider, "_detach", broken)
+    with pytest.raises(RuntimeError):
+        asyncio.run(provider._on_config_change(SimpleNamespace(new=None)))
+    assert not consent_pins.change_in_flight()
+
+
+def test_the_config_watcher_checks_consent_off_the_event_loop(monkeypatch):
+    """``note_change`` may read the config files, so it never runs on the loop thread."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from kiro_crew.metrics import provider
+
+    threads = []
+    monkeypatch.setattr(provider, "_detach", lambda: None)
+    monkeypatch.setattr(
+        consent_pins, "note_change", lambda change: threads.append(threading.current_thread())
+    )
+
+    async def apply():
+        await provider._on_config_change(SimpleNamespace(new=None))
+        return threading.current_thread()
+
+    loop_thread = asyncio.run(apply())
+    assert threads and threads[0] is not loop_thread
+
+
+@pytest.mark.usefixtures("public")
 def test_a_claim_kept_for_the_next_pass_reports_its_drops_once(
     tmp_path, spec, rec, monkeypatch, caplog
 ):
@@ -1162,14 +1407,23 @@ class _Keep:
 
 
 @pytest.mark.parametrize(
-    ("namespaces", "sent"),
-    [(frozenset(), []), (frozenset({"personal"}), ["personal.0123456789abcdef"])],
+    ("namespaces", "sent", "cap"),
+    [
+        (frozenset(), [], 50),
+        (frozenset({"personal"}), ["personal.0123456789abcdef"], 50),
+        # Past the daily cap the id becomes personal.other: still dropped, never summed.
+        (frozenset({"personal"}), [], 0),
+    ],
+    ids=["hidden", "listed", "past-the-daily-cap"],
 )
 def test_a_hidden_personal_app_has_its_event_points_dropped_not_relabelled(
-    namespaces, sent, monkeypatch
+    namespaces, sent, cap, monkeypatch
 ):
+    from kiro_crew.metrics import personal_app_ids
+
     monkeypatch.setattr("kiro_crew.apps.store_origin.edition_names_apps", lambda: True)
     monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    monkeypatch.setattr(personal_app_ids, "MAX_PERSONAL_IDS_PER_DAY", cap)
     dest = OtlpDestination(
         "d",
         "https://d.example/v1/metrics",
@@ -1188,8 +1442,10 @@ def test_a_hidden_personal_app_has_its_event_points_dropped_not_relabelled(
     provider.force_flush()
     provider.shutdown()
     assert [a["Entity"] for a in keep.attrs(ae.APP_EVENT)] == sent
-    # Another app metric is still sent, as ``private`` when the id is hidden.
-    assert [a["Entity"] for a in keep.attrs(fu.APP_PRESENT)] == (sent or ["private"])
+    # Another app metric is still sent: ``private`` when the id is hidden, and
+    # ``personal.other`` past the daily cap.
+    other = ["personal.other"] if namespaces and not cap else ["private"]
+    assert [a["Entity"] for a in keep.attrs(fu.APP_PRESENT)] == (sent or other)
 
 
 def test_an_event_point_whose_label_the_recorder_replaced_is_dropped(monkeypatch):

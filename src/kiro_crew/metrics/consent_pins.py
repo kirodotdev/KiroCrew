@@ -9,6 +9,7 @@ decides whether a recording host may also export.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 import threading
@@ -218,22 +219,66 @@ def _held_consent(full_cfg: object, consent: bool) -> Optional[bool]:
     return consent
 
 
-# How many recorders this process has installed with recording consent off. The
-# provider counts each install (:func:`note_built`); the app-event drain
-# (``metrics.app_events``) compares the count between its passes, so an owner who
-# turns recording off and back on between two passes still has what apps queued
-# meanwhile discarded, however briefly the off recorder lived.
+# How many times what apps queued must be discarded unread: each recorder this
+# process installs with recording consent off, each config write that turns it off,
+# and each install that newly lets metrics leave the machine (an export opt-in).
+# The provider counts (:func:`note_built`, :func:`note_change`); the app-event
+# drain (``metrics.app_events``) compares the count between its passes, so lines an
+# app queued while recording was off, or while they could not be exported, are
+# never counted under a later consent, however briefly the change lived.
 _opt_outs = 0
-#: The provider's worker threads and the config watcher's loop thread both count.
+#: Whether the last install could export; ``None`` until this process has installed one.
+_last_export: Optional[bool] = None
+#: Config changes the watcher has applied but not counted yet, by ticket (:func:`begin_change`).
+_changing: set[int] = set()
+_change_tickets = itertools.count(1)
+#: The provider's worker threads and the config watcher's worker both count.
 _opt_outs_lock = threading.Lock()
+_UNSET = object()
 
 
-def note_built(consent: Optional[bool]) -> None:
-    """Count a recorder install (or a config write) whose consent is a confirmed off."""
-    global _opt_outs
-    if consent is False:
-        with _opt_outs_lock:
+def note_built(consent: Optional[bool], outbound: object = _UNSET) -> None:
+    """Count a confirmed off, or an install that newly exports (*outbound* ``True``).
+
+    *outbound* is the build's ``outbound_consented`` (``None`` with no destination);
+    left unset, the export state is not touched, as for a consent worker's withdrawal.
+    """
+    global _opt_outs, _last_export
+    with _opt_outs_lock:
+        if consent is False:
             _opt_outs += 1
+            _last_export = False
+        elif consent is True and outbound is not _UNSET:
+            export = outbound is True
+            if export and _last_export is False:
+                _opt_outs += 1
+            _last_export = export
+
+
+def begin_change() -> int:
+    """Mark a config change as applied but not counted yet; the ticket ends it.
+
+    The watcher calls it before it detaches the recorder, so the recorder stops at
+    once while the count, which may read files, runs off the loop; the app-event
+    drain changes nothing while a change is in flight (:func:`change_in_flight`).
+    The watcher passes the ticket to :func:`end_change` in a ``finally``, so a failed
+    detach or thread hop cannot leave the drain stopped.
+    """
+    with _opt_outs_lock:
+        ticket = next(_change_tickets)
+        _changing.add(ticket)
+    return ticket
+
+
+def end_change(ticket: int) -> None:
+    """End the change :func:`begin_change` returned *ticket* for; again is a no-op."""
+    with _opt_outs_lock:
+        _changing.discard(ticket)
+
+
+def change_in_flight() -> bool:
+    """Whether a config change is applied but not yet counted."""
+    return bool(_changing)
 
 
 def note_change(change: object) -> None:
@@ -241,17 +286,34 @@ def note_change(change: object) -> None:
 
     The consent worker reads the config only after the watcher's detach, so an off
     and on again written before that read would never install an off recorder; the
-    written off is counted here instead. Never raises.
+    written off is counted here instead. A write that leaves export off is noted too,
+    so a later install that exports counts as an opt-in. Reads the config files, so
+    the watcher runs it off the event loop. Never raises.
     """
-    new = getattr(change, "new", None)
-    if new is None:
-        return
     try:
-        note_built(_held_consent(new, _consent_enabled(getattr(new, "telemetry", None))))
+        new = getattr(change, "new", None)
+        consent = (
+            None
+            if new is None
+            else _held_consent(new, _consent_enabled(getattr(new, "telemetry", None)))
+        )
+        if consent is False:
+            note_built(False)
+        elif consent is True and not outbound_consented(new):  # type: ignore[arg-type]
+            note_built(True, False)
     except Exception:
         logger.debug("config change not checked for a recording opt-out", exc_info=True)
 
 
 def opt_out_count() -> int:
-    """How many recorders this process has installed with recording off, so far."""
+    """How many times this process has had to discard what apps queued, so far."""
     return _opt_outs
+
+
+def reset_for_testing() -> None:
+    """Forget every count, as a fresh process would. Test isolation only."""
+    global _opt_outs, _last_export
+    with _opt_outs_lock:
+        _opt_outs = 0
+        _last_export = None
+        _changing.clear()

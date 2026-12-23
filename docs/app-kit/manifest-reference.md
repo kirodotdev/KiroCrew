@@ -2662,12 +2662,14 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   that file on each pass, about once a minute, and it reads
   `false` while the person has usage data off; the gateway then deletes the outbox
   unread, and when usage data comes back on (even between two passes) it deletes what
-  waits once more before it writes `true`. A host without this feature writes no such file, so your app writes nothing.
+  waits once more before it writes `true`. It also deletes what waits, unread, when the
+  person newly lets usage data leave the machine, and on its first pass after it starts.
+  A host without this feature writes no such file, so your app writes nothing.
   Keep the outbox small: stop appending past a few MiB.
 - Only an app with a public id (a store or registry install, or a personal app's
   `personal.<id>` while the build sends those) is counted, and only a destination that
   may see that id gets its counts: one that may not gets none, rather than counts
-  labelled `private`. Never put content in a value:
+  labelled `private` or, past a destination's daily cap of personal ids, `personal.other`. Never put content in a value:
   no prompt, code, path, file name, task name, model output or email. Map an error to a
   class you declared, never its message.
 - Your declared lists are a schema the people reading the data build on: only add to

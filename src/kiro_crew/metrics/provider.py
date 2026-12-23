@@ -1572,7 +1572,7 @@ def _install_locked(built: _Build) -> None:
     _built_outbound = built.outbound
     _built_agent_key = built.agent_key
     _built_endpoints_key = built.endpoints_key
-    consent_pins.note_built(built.consent)  # the app-event drain's opt-out count
+    consent_pins.note_built(built.consent, built.outbound)  # the app-event drain's count
     from kiro_crew.metrics.feature_usage import set_personal_ids_wanted
 
     set_personal_ids_wanted(built.personal_ids)
@@ -1956,32 +1956,31 @@ _RESOURCE_CONFIG_PATHS: tuple[str, ...] = ("agent.acp_backend", "agent.provider"
 async def _on_config_change(change: object) -> None:
     """Rebuild the recorder whenever anything under ``telemetry`` moves.
 
-    Also on a change to :data:`_RESOURCE_CONFIG_PATHS`: the default harness is a
-    resource attribute, and a resource cannot change under a live provider.
-    Downstream that reads as a new series set from the change on, which is the
-    honest reading of an install that switched harness.
+    Also on a change to :data:`_RESOURCE_CONFIG_PATHS`: the default harness is a resource
+    attribute, which cannot change under a live provider (downstream: a new series set).
 
-    The consent worker re-resolves only ``enabled`` (and, when an export
-    destination exists, whether export is still permitted), on a 30-second window, so
-    every other field in the section (``local_dir``, ``retention_days``,
-    ``max_total_mb``, ``export_interval_seconds``, ``otlp_endpoint``) was frozen
-    into the recorder at first use and stayed there for the process lifetime.
+    The consent worker re-resolves only ``enabled`` (and whether export is still
+    permitted) every 30 seconds, so every other field (``local_dir``, ``retention_days``,
+    ``max_total_mb``, ``export_interval_seconds``, ``otlp_endpoint``) would stay frozen.
     :func:`_detach` drops the recorder and its provider, so the next metric call
-    rebuilds from the new values -- which is also the fast path for ``enabled``,
-    replacing the 30-second wait with an immediate apply.
+    rebuilds from the new values, ``enabled`` included, at once.
 
-    Deliberately blunt: the section is small, a rebuild is bounded, and a config
-    write is rare, so comparing which field moved would buy nothing over
-    rebuilding once. The old provider normally flushes on a detached daemon
-    thread. If it cannot start, await an executor flush to keep the event loop
-    free, though the settings write must then wait for completion.
+    Blunt on purpose (a rebuild is bounded, a write rare); the old provider is flushed after.
     """
-    consent_pins.note_change(change)  # any change rebuilds; a write of off also counts as one
-    doomed = _detach()
-    if doomed is not None and not _provider_flush.flush_in_background(
-        doomed, _flush_detached_provider
-    ):
-        await asyncio.to_thread(_flush_detached_provider, doomed)
+    ticket = consent_pins.begin_change()  # app-event passes skip until this change is counted
+    doomed = count = None
+    try:
+        doomed = _detach()
+        count = asyncio.ensure_future(asyncio.to_thread(consent_pins.note_change, change))
+        count.add_done_callback(lambda _: consent_pins.end_change(ticket))  # whatever its outcome
+        await asyncio.shield(count)  # reads files; a cancel here leaves it to finish, then end
+    finally:
+        if count is None:
+            consent_pins.end_change(ticket)  # the count never started
+        if doomed is not None and not _provider_flush.flush_in_background(
+            doomed, _flush_detached_provider
+        ):
+            await asyncio.to_thread(_flush_detached_provider, doomed)
 
 
 def watch_config() -> None:

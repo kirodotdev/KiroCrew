@@ -519,6 +519,7 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_decision_provider_error_warnings,
     _fresh_spawn_guard_locks,
     _fresh_telegram_approval_nonces,
+    _reset_app_event_consent_counts,
     _reset_built_metrics_recorder,
     _reset_decision_burst_windows,
 )

@@ -348,8 +348,10 @@ class FilteredMetricExporter:
                 out.append(point)
                 continue
             hidden = True
-            if metric.name in DROP_HIDDEN_ENTITY_METRICS and sent == PRIVATE:
-                continue  # sent as personal.other past the daily cap: kept, like other app metrics
+            if metric.name in DROP_HIDDEN_ENTITY_METRICS:
+                # ``private`` or, past the daily cap, ``personal.other``: either would sum
+                # one app's declared events into another's, so the point is dropped.
+                continue
             new = dict(attrs)
             new["Entity"] = sent
             if "entity_version" in new:

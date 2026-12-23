@@ -87,6 +87,32 @@ def _reset_built_metrics_recorder():
 
 
 @per_test_guard
+def _reset_app_event_consent_counts():
+    """Start and end each test with the app-event drain's consent counts at zero.
+
+    ``consent_pins._opt_outs`` counts every recorder installed with recording off and
+    every newly exporting one, and ``app_events._SEEN_OPT_OUTS`` / ``_OFF`` remember
+    per folder what the drain last saw. Any provider test that installs a recorder
+    moves the count, so a later drain test on the worker would read it and discard
+    what it should count. Looked up, not imported, so a test that never touches
+    telemetry does not load either module.
+    """
+
+    def clear():
+        pins = sys.modules.get("kiro_crew.metrics.consent_pins")
+        if pins is not None:
+            pins.reset_for_testing()  # _opt_outs, _last_export and _changing
+        drain = sys.modules.get("kiro_crew.metrics.app_events")
+        if drain is not None:
+            drain._OFF.clear()
+            drain._SEEN_OPT_OUTS.clear()
+
+    clear()
+    yield
+    clear()
+
+
+@per_test_guard
 def _reset_decision_burst_windows():
     """Start each test with no one-second decision burst window carried over.
 

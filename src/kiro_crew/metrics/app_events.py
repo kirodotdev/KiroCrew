@@ -43,11 +43,15 @@ unread and settled or not, and each pass writes ``telemetry/consent.json``
 writing at all. The first pass after recording comes back on deletes what is
 waiting too, unread, before it says ``true``: those lines were written while the
 app was told ``false``. An off that fell wholly between two passes counts too:
-the provider counts every recorder it installs with recording off, and every
-config write that turns it off (``consent_pins.opt_out_count``), and a pass that
-finds the count moved deletes what waits as if it had seen the off itself. ``true`` is written only after every
-file was deleted; one a writer still holds (Windows) keeps the app at ``false``
-for the next pass to try again. An app should write only while that file says
+the provider counts every recorder it installs with recording off, every config
+write that turns it off, and every install that newly exports
+(``consent_pins.opt_out_count``), and a pass that finds the count moved deletes
+what waits as if it had seen the off itself. So lines queued while they could not
+leave the machine are not sent after a later export opt-in. The first pass for a
+folder after the gateway starts deletes what waits too: the counts do not survive
+a restart, so a withdrawal made before it cannot be ruled out. ``true`` is written
+only after every file was deleted; one a writer still holds (Windows) keeps the
+app at ``false`` for the next pass to try again. An app should write only while that file says
 ``true``; it is advisory, and the drain is what decides.
 
 **Only through the folder it checked.** The drain opens the app folder, its data
@@ -600,8 +604,10 @@ def _recording_consent() -> bool | None:
     finished build that cannot record (no SDK, a failed build) is ``False``: nothing
     would be counted.
     """
-    from kiro_crew.metrics import provider
+    from kiro_crew.metrics import consent_pins, provider
 
+    if consent_pins.change_in_flight():
+        return None  # a config change is applied but not counted yet: decide next pass
     provider.get_recorder()  # builds the first recorder, or schedules a due recheck
     with provider._lock:  # one snapshot: the worker changes all three under this lock
         recorder = provider._recorder
@@ -766,6 +772,10 @@ def _drain_pinned(app: str, folder: _Folder, spec: Any, now: float | None, run: 
     # count this pass did not see, so the next pass still discards.
     opt_outs = consent_pins.opt_out_count()
     consent = _recording_consent()
+    # Read again: an install that lands between the two reads (an opt-in, an off and on)
+    # must not let this pass count against the newer recorder.
+    later = consent_pins.opt_out_count()
+    moved, opt_outs = later != opt_outs, later
     if consent is None:
         # Rebuilding or unknown: nothing counted, deleted or told. An off written meanwhile
         # is counted by the config watcher (consent_pins.note_change), so it is not lost.
@@ -777,7 +787,9 @@ def _drain_pinned(app: str, folder: _Folder, spec: Any, now: float | None, run: 
         _discard(folder)  # after the write, so a writer that missed it is caught next pass
         return 0
     said_on = _consent_said_on(folder)
-    stale = key in _OFF or _SEEN_OPT_OUTS.get(key, 0) != opt_outs
+    # A folder this process has not cleared yet is stale too: across a restart the
+    # counts start again, so nothing proves what waits was written under this consent.
+    stale = moved or key in _OFF or _SEEN_OPT_OUTS.get(key) != opt_outs
     if said_on is None and not stale:
         return 0  # unreadable just now: neither counted nor deleted, the next pass decides
     if stale or not said_on:
@@ -785,7 +797,9 @@ def _drain_pinned(app: str, folder: _Folder, spec: Any, now: float | None, run: 
         # was told false or nothing: what waits was written then, so it is deleted unread.
         # ``true`` only once all of it is gone; until then the app is told false.
         _OFF.add(key)
-        if not _discard(folder):
+        if not _discard(folder) or moved:
+            # Not all gone, or an install landed during this pass's consent read (that
+            # consent may be the old recorder's): the app stays at false, the next pass decides.
             _write_consent_quietly(folder, False)
             return 0
         _write_consent_quietly(folder, True)
