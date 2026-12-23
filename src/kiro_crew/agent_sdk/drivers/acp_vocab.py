@@ -28,6 +28,7 @@ the import this module replaces.
 from __future__ import annotations
 
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import InFlightIdSet
+from kiro_crew.acp.client_native_children import AgentCardRow
 from kiro_crew.acp.engine_fallback import (
     EngineFallbackWalk,
     ModelFallbackNotice,
@@ -204,11 +205,13 @@ __all__ = [
     "SEVERITY_WARNING",
     "title_ends_sentence",
     # Claude Code's background work (``acp/raw_sdk_tasks.py``): the kinds of the two
-    # notices it makes, how a task ended, the row type of a Workflow agent's card, the
+    # notices it makes, how a task ended, the row types of an Agent's card (which also says
+    # whether it works now) and of a Workflow agent's, the
     # mark that has a dashboard turn's stream draw them, the cards the harness still
     # runs (a Workflow agent's, a background Agent's), and the watches that say when the
     # client lost them and when such an Agent ended between turns, and the mark that a
     # lost session took its Agents with it.
+    "AgentCardRow",
     "BackgroundCardRow",
     "END_COMPLETED",
     "END_FAILED",

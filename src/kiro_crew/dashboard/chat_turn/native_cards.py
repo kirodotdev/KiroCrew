@@ -15,10 +15,11 @@ an active native crew. The harness's background-task messages reach a turn only 
 the stream the turn marks as its own (``_expect_background_draw``), so a stream another
 reader opens on the same client (a compaction, a channel) leaves them for the next turn.
 
-Claude Code's own background Agent outlives a turn the same way. Its row does not say so:
-a turn's end finds it still running (``running_agent_ids``) and marks its card
-``background`` and ``agent_tool`` then. Unlike a Workflow it goes on after a Stop, so only
-a lost session closes its card."""
+Claude Code's own background Agent outlives a turn the same way. Its card is marked
+``agent_tool`` when it is drawn, from its row's type (``AgentCardRow``), and
+``background`` when a turn's end finds it still running (``running_agent_ids``). Claude can
+give an Agent that ended new work under the same id, which draws its card again. Unlike a
+Workflow it goes on after a Stop, so only a lost session closes its card."""
 
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     NATIVE_CHILD_RUNNING_STATUSES,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_TIMEOUT,
+    AgentCardRow,
     BackgroundCardRow,
     end_running_background_agents,
     expect_dashboard_turn,
@@ -268,9 +270,14 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
         status = _status_raw if isinstance(_status_raw, dict) else {}
         stype = str(status.get("type") or "").lower()
         smsg = str(status.get("message") or "")
-        if stype in _running and tracker.get(sid, {}).get("agent_ended"):
-            # Claude sent an Agent that had ended a new message: it runs again.
-            del tracker[sid]
+        if isinstance(sub, AgentCardRow):
+            if sub.running and tracker.get(sid, {}).get("done"):
+                # Claude gave an Agent that had ended new work: its card opens again.
+                del tracker[sid]
+            elif sid not in tracker and stype not in _running:
+                # It ended in an earlier turn, which closed its card. What it left
+                # running can still report, and that draws no second card.
+                continue
         if sid not in tracker:
             agent, _ = redact_exfiltration_urls(str(sub.get("role") or sub.get("agentName") or ""))
             agent, _ = redact_credentials(agent)
@@ -305,6 +312,8 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
                 "last_activity": now,
                 "last_tool": "",
             }
+            if isinstance(sub, AgentCardRow):
+                tracker[sid]["agent_tool"] = True
             if isinstance(sub, EngineRow):
                 tracker[sid]["engine"] = True
                 if sub.get(ENGINE_TURN_FIELD):
@@ -353,8 +362,6 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
                 err, _ = redact_credentials(err)
                 err = _clip_card_error(err)
             info["done"] = True
-            if info.get("agent_tool"):
-                info["agent_ended"] = True
             if info.get("engine"):
                 # The engine's own terminal status, which the turn's record keeps
                 # (``dashboard.engine_subagent_record``).
@@ -546,7 +553,7 @@ def _keep_background_open(turn: _ChatTurn, stop_reason: str, *, session_lost: bo
     agents = frozenset() if session_lost else _harness_runs(turn, running_agent_ids)
     for sid in agents & turn._native_tracker.keys():
         if not turn._native_tracker[sid].get("done"):
-            turn._native_tracker[sid].update(background=True, agent_tool=True)
+            turn._native_tracker[sid]["background"] = True
     background = [
         (sid, info)
         for sid, info in turn._native_tracker.items()

@@ -25,6 +25,7 @@ from test_claude_background_agent_stop import (
     _agents_turn,
     _shared_agents_turn,
     _short_quiet,
+    _works_again,
     _written,
 )
 from test_claude_native_child_stop import STOPPING, _Dashboard
@@ -32,6 +33,7 @@ from test_claude_shared_runtime import harness  # noqa: F401  (fixture, by name)
 from test_claude_shared_surfaces import _run
 
 from kiro_crew.acp import workflow_steer as ws
+from kiro_crew.acp.client_native_children import roster_row
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_SUBAGENT_ACTIVITY,
@@ -183,16 +185,80 @@ async def test_an_ended_agent_that_runs_again_gets_its_card_back() -> None:
     _feed(reader, _agent(A, FINISHED))
     await async_wait_until(lambda: dashboard.frames("subagent_done"))
     tracker = _carried_background_native(dashboard.slot._native_subagent_tracker)
-    row = dict(client._native_child_rows[A])
 
     dashboard.state.broadcast_ws.reset_mock()
     # The next turn reads the same end again, which draws nothing.
-    _native_subagent_sync(dashboard.state, dashboard.slot, [row], tracker)
+    _native_subagent_sync(dashboard.state, dashboard.slot, [roster_row(client, A)], tracker)
     assert dashboard.state.broadcast_ws.call_args_list == []
-    row["status"] = {"type": "working", "message": ""}
-    _native_subagent_sync(dashboard.state, dashboard.slot, [row], tracker)
+    client._native_child_rows[A]["status"] = {"type": "working", "message": ""}
+    _native_subagent_sync(dashboard.state, dashboard.slot, [roster_row(client, A)], tracker)
     assert [frame["id"] for frame in dashboard.frames("subagent_spawn")] == [f"native:{A}"]
     assert not tracker[A]["done"] and f"native:{A}" in dashboard.state._native_cards
+    await _stop_restarted_reader(client)
+
+
+async def _drawn_turn(*frames: dict[str, Any]) -> tuple[Any, asyncio.StreamReader, _Dashboard]:
+    """The cards of a turn that read *frames* after its two Agents started, still open."""
+    client, reader, _sent = _steering_client()
+    turn = await _agents_turn(client, reader)
+    _feed(reader, *frames, _works_again(B))
+    assert await client.steer("change course") is False
+    events = await await_until(turn, what="the agent-started turn")
+    dashboard = _Dashboard(client)
+    dashboard.draw(events)
+    dashboard.state.sessions.get_provider.return_value = SimpleNamespace(client=client)
+    return client, reader, dashboard
+
+
+@pytest.mark.asyncio
+async def test_an_agent_that_works_again_in_its_first_turn_keeps_a_card_with_its_stop() -> None:
+    client, reader, dashboard = await _drawn_turn(_agent(A, FINISHED), _works_again(A))
+    assert [frame["id"] for frame in dashboard.frames("subagent_done")] == [f"native:{A}"]
+    spawned = [frame["id"] for frame in dashboard.frames("subagent_spawn")]
+    assert spawned.count(f"native:{A}") == 2
+    assert _open(dashboard) == set(dashboard.state._native_cards) == CARDS
+
+    # The turn's end leaves it open, and its Stop ends the new work.
+    _end_turn(dashboard, "end_turn")
+    assert _open(dashboard) == CARDS
+    written = _written(client)
+    status, body, _sel = await dashboard.stop(f"native:{A}")
+    assert (status, body, written) == (200, STOPPING, [(METHOD_CANCEL, A)])
+    _feed(reader, _agent(A, STOPPED))
+    await async_wait_until(lambda: len(dashboard.frames("subagent_done")) == 2)
+    assert dashboard.frames("subagent_done")[-1]["stopped"] is True
+    assert _open(dashboard) == {f"native:{B}"}
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_late_report_of_an_ended_agent_draws_no_second_card() -> None:
+    """What it left running can still report on it, in a turn whose tracker does not know it."""
+    client, _reader, dashboard = await _drawn_turn(_agent(A, FINISHED))
+    _end_turn(dashboard, "end_turn")
+    tracker = _carried_background_native(dashboard.slot._native_subagent_tracker)
+    assert set(tracker) == {B}
+    dashboard.state.broadcast_ws.reset_mock()
+    _native_subagent_sync(dashboard.state, dashboard.slot, [roster_row(client, A)], tracker)
+    assert dashboard.state.broadcast_ws.call_args_list == []
+    # New work draws it.
+    client._native_child_rows[A]["status"] = {"type": "working", "message": ""}
+    _native_subagent_sync(dashboard.state, dashboard.slot, [roster_row(client, A)], tracker)
+    assert [frame["id"] for frame in dashboard.frames("subagent_spawn")] == [f"native:{A}"]
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_closed_card_of_an_agent_the_adapter_lost_stays_closed() -> None:
+    """Such an Agent reads ``working`` for good, so its status alone opens no card."""
+    client, _reader, dashboard = await _message_ends_the_turn()
+    client._native_child_cancellable.discard(A)
+    _end_turn(dashboard, "end_turn")
+    assert _open(dashboard) == {f"native:{B}"}
+    tracker = dashboard.slot._native_subagent_tracker
+    dashboard.state.broadcast_ws.reset_mock()
+    _native_subagent_sync(dashboard.state, dashboard.slot, [roster_row(client, A)], tracker)
+    assert dashboard.frames("subagent_spawn") == []
     await _stop_restarted_reader(client)
 
 

@@ -2353,7 +2353,9 @@ dashboard turn. Neither notice below is visible output or reaches those readers.
   holds the client's read, and with it the next message and a Stop. On the shared runtime
   an Agent's row lives on the session's handle, so the session's end
   (`AcpSessionHandle.destroy`) and the process's (`_note_queued_frame`) end it there.
-  An Agent that ended and that Claude sends a new message gets its card again. One the
+  Claude can give an Agent that ended new work under the same id. Its card then opens again
+  with its Stop, in the turn that drew it or a later one (`AgentCardRow`), and a late report
+  on an Agent that ended draws no second card. One the
   adapter lost track of (state `unknown`, its cancel withdrawn) never reports an end, so
   neither its card nor a Stop waits for it.
 - **A background shell or Monitor task's end is one notice row.** A `local_bash` task
@@ -2493,8 +2495,9 @@ started. Their calls name the Agent call that made them, so they need no proof. 
 runs, a person's refused message ends the turn and the Agents go on. Claude Code keeps such
 an Agent running when the session is cancelled, so a Stop also sends `session/cancel` for
 each Agent that still runs (`stop_children`), and the turn ends as `cancelled` once
-each one, and each that ended earlier in the turn, reported its end. An Agent first reported
-running after the Stop is stopped and waited for as well (`stop_late_children`). An Agent
+each one, and each that ended earlier in the turn, reported its end. An Agent that begins to
+run after the Stop is stopped and waited for as well (`stop_late_children`): a new one, or
+one that had ended and got new work under the same id. An Agent
 whose process or session was replaced counts as ended (`raw_sdk_tasks.forget_tasks`). The cancel that
 follows a provider error, and one the shared runtime sends for a stalled tool or a session
 being closed (`recovery=True`), is no Stop and sends none of these. Once the last Agent ended,

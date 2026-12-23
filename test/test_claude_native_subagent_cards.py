@@ -450,7 +450,7 @@ def _lose_track(client: AcpClient) -> None:
 async def test_only_a_stop_flushes_the_held_text_before_its_completion(
     stop_reason, lost, flushed
 ) -> None:
-    """A Stop's ``cancelled`` completion closes the card of a child that no longer runs, so
+    """A Stop's ``cancelled`` completion closes the card of a child that has ended, so
     its held text comes first. A child that runs outlives any completion with it held."""
     client = _client()
     events = await _turn(client, _pong_turn(lost=lost), stop_reason=stop_reason)

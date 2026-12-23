@@ -73,6 +73,15 @@ def _agent(child: str, state: dict[str, Any], sid: str = "s1") -> dict[str, Any]
     return {**frame, "params": {**frame["params"], "sessionId": sid}}
 
 
+def _works_again(child: str, sid: str = "s1") -> dict[str, Any]:
+    """Claude gave *child*, which had ended, new work: its id stays, and the adapter reports
+    the state alone (``native-subagents.js`` ``resumeChild``)."""
+    frame = _agent(child, RUNNING, sid)
+    for key in ("title", "description", "capabilities"):
+        del frame["params"]["update"][key]
+    return frame
+
+
 def _agents_call(sid: str = "s1") -> dict[str, Any]:
     """A background Agent's tool call: it names its Agent call, and starts a turn."""
     call = _call()
@@ -219,6 +228,65 @@ async def test_an_agent_first_reported_after_the_stop_is_stopped_too() -> None:
     _feed(reader, _agent("agent-late", STOPPED))
     events = await await_until(turn, what="the stopped turn")
     assert (events[-1].kind, events[-1].stop_reason) == (EVENT_COMPLETE, "cancelled")
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", ["before the stop", "after the stop"])
+async def test_an_agent_given_new_work_after_the_stop_is_stopped_again(ended: str) -> None:
+    client, reader, _sent = _steering_client()
+    written = _written(client)
+    turn = await _agents_turn(client, reader)
+    asked = ["s1", *AGENTS]
+    if ended == "before the stop":
+        _feed(reader, _agent(AGENTS[0], FINISHED))
+        await async_wait_until(lambda: ws.running_children(client) == {AGENTS[1]})
+        asked.remove(AGENTS[0])
+    await client.cancel_session()
+    assert written == [(METHOD_CANCEL, sid) for sid in asked]
+
+    # Both frames can wait to be read together.
+    end = [] if ended == "before the stop" else [_agent(AGENTS[0], STOPPED)]
+    _feed(reader, *end, _works_again(AGENTS[0]))
+    await async_wait_until(lambda: len(written) > len(asked) or turn.done())
+    await _still_open(turn, client)
+    # Once for its new work, and not again for the other Agent.
+    assert written == [(METHOD_CANCEL, sid) for sid in (*asked, AGENTS[0])]
+
+    _feed(reader, *(_agent(child, STOPPED) for child in AGENTS))
+    events = await await_until(turn, what="the stopped turn")
+    assert (events[-1].kind, events[-1].stop_reason) == (EVENT_COMPLETE, "cancelled")
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_second_stop_asks_an_agent_that_works_again() -> None:
+    client, reader, _sent = _steering_client()
+    written = _written(client)
+    turn = await _agents_turn(client, reader)
+    await client.cancel_session()
+    _feed(reader, _agent(AGENTS[0], STOPPED), _works_again(AGENTS[0]))
+    await async_wait_until(lambda: len(written) == 4)
+    await client.cancel_session()
+    assert written[4:] == [(METHOD_CANCEL, sid) for sid in ("s1", *AGENTS)]
+    _feed(reader, *(_agent(child, STOPPED) for child in AGENTS))
+    events = await await_until(turn, what="the stopped turn")
+    assert events[-1].stop_reason == "cancelled"
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_message_ends_the_turn_of_an_agent_that_works_again() -> None:
+    client, reader, _sent = _steering_client()
+    turn = await _agents_turn(client, reader)
+    _feed(reader, *(_agent(child, FINISHED) for child in AGENTS))
+    await async_wait_until(lambda: not ws.running_children(client))
+    assert await client.steer("change course") is False
+    await _still_open(turn, client)
+    _feed(reader, _works_again(AGENTS[0]))
+    events = await await_until(turn, what="the agent-started turn")
+    assert events[-1].stop_reason == "end_turn"
+    assert ws.running_children(client) == {AGENTS[0]}
     await _stop_restarted_reader(client)
 
 
@@ -407,5 +475,25 @@ def test_a_stop_ends_a_shared_sessions_turn_of_background_agents(
         assert (events[-1].kind, events[-1].stop_reason) == (EVENT_COMPLETE, "cancelled")
         assert chat.cancel_went_unacked is False
         assert not ws.running_children(other)
+
+    _run(tmp_path, scenario)
+
+
+def test_a_shared_sessions_agent_given_new_work_after_the_stop_is_stopped_again(
+    tmp_path, harness  # noqa: F811
+) -> None:
+    async def scenario(rt, chat, other, stdout) -> None:
+        rt.send_notification = AsyncMock()
+        turn = await _shared_agents_turn(chat, stdout)
+        _feed(stdout, _agent(AGENTS[0], FINISHED, "s-a"))
+        await async_wait_until(lambda: ws.running_children(chat) == {AGENTS[1]})
+        await chat.cancel()
+        _feed(stdout, _works_again(AGENTS[0], "s-a"))
+        await async_wait_until(lambda: rt.send_notification.await_count > 2 or turn.done())
+        sent = [call.args[1]["sessionId"] for call in rt.send_notification.await_args_list]
+        assert sent == ["s-a", AGENTS[1], AGENTS[0]]
+        _feed(stdout, *(_agent(child, STOPPED, "s-a") for child in AGENTS))
+        events = await await_until(turn, what="the stopped turn")
+        assert (events[-1].kind, events[-1].stop_reason) == (EVENT_COMPLETE, "cancelled")
 
     _run(tmp_path, scenario)

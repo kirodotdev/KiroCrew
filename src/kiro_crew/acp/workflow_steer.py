@@ -128,8 +128,12 @@ class WorkflowSteer:
     #: The Workflow tasks that ran when this turn was stopped.
     stopping: frozenset[str] = frozenset()
     #: The background Agents, by child session id, that this turn saw or that still ran
-    #: when it was stopped, and those first reported running after that.
+    #: when it was stopped, and those first reported running after that: the turn waits
+    #: for the end of each.
     stopping_children: frozenset[str] = frozenset()
+    #: Those of them whose current run the Stop asks to end. An end takes the Agent out,
+    #: because Claude can give it new work under the same id.
+    asked_children: frozenset[str] = frozenset()
     #: When all of those had ended (monotonic).
     stopped_at: float | None = None
 
@@ -241,6 +245,7 @@ def start_dispatch(state: WorkflowSteer, *, prompted: bool) -> None:
     state.agent_turn = not prompted
     state.stopping = frozenset()
     state.stopping_children = frozenset()
+    state.asked_children = frozenset()
     state.stopped = False
     state.stopped_at = None
     if prompted or (
@@ -401,18 +406,24 @@ async def stop_children(reader: Any) -> None:
     the agent started: a prompt's turn is answered ``cancelled``, and its Agents go on.
     """
     state = _state(reader)
-    running = running_children(reader) & state.stopping_children if state is not None else ()
+    running = running_children(reader) & state.asked_children if state is not None else ()
     for child in sorted(running):
         await reader.cancel_native_child(child)
 
 
 async def stop_late_children(reader: Any) -> None:
-    """Stop each background Agent first reported running after the turn's Stop, once: the
-    Stop did not know it, and the turn waits for its end too."""
+    """Stop each background Agent that began to run after the turn's Stop, once per run: a
+    new one, or one that had ended and got new work. The turn waits for its end too.
+
+    Called before each frame of the turn is read, so an end and the next start of one Agent
+    are never both read between two calls.
+    """
     state = _state(reader)
     if state is None or not state.stopped:
         return
-    late = running_children(reader) - state.stopping_children
+    running = running_children(reader)
+    late = running - state.asked_children
+    state.asked_children = running
     state.stopping_children |= late
     for child in sorted(late):
         await reader.cancel_native_child(child)
@@ -427,10 +438,10 @@ def note_stop(reader: Any) -> None:
     state = _state(reader)
     if state is not None and state.agent_turn:
         state.stopped = True
-    if state is not None and state.agent_turn and not state.stopping_children:
+        state.asked_children = running_children(reader)
         # One that ended in this turn counts too: with none running, its end is all there
         # is to close the turn by.
-        state.stopping_children = running_children(reader) | frozenset(reader._native_child_turn)
+        state.stopping_children |= state.asked_children | frozenset(reader._native_child_turn)
     if state is not None and not state.stopping:
         state.stopping = frozenset(
             task_id
