@@ -318,6 +318,7 @@ kiro_crew.dashboard.handlers.work_ledger_worker	_work_report	e32b2a6dad448f77	ma
 kiro_crew.dashboard.handlers.worker_capabilities	_answer	5a42a138871f6b15	shaped	L5b-2	equals main once single-use locals are inlined (read: only the annotation `answer: dict[str, Any]` is gone; put it back)	kiro_crew.dashboard.handlers.worker_capabilities:_answer	2c0ee5e07dbe449e	c6717d76b3f2b6d3
 kiro_crew.dashboard.handlers.workflows	api_workflow_run	f8160cfbde537de7	main	L4		kiro_crew.dashboard.handlers.workflows:api_workflow_run	f8160cfbde537de7	e3b0c44298fc1c14
 kiro_crew.dashboard.handlers.workflows	api_workflow_run_intent	75f6d112c16c69f2	main	L4		kiro_crew.dashboard.handlers.workflows:api_workflow_run_intent	75f6d112c16c69f2	e3b0c44298fc1c14
+kiro_crew.dashboard.handlers_system	api_status	05909231f06cb0d7	main	?		kiro_crew.dashboard.handlers_system:api_status	05909231f06cb0d7	e3b0c44298fc1c14
 kiro_crew.dashboard.kas_workflow_triggers	install_kas_workflow_triggers	e32e746301036a6e	main	?		kiro_crew.dashboard.kas_workflow_triggers:install_kas_workflow_triggers	e32e746301036a6e	e3b0c44298fc1c14
 kiro_crew.dashboard.kas_workflow_triggers	reconnect_after_process_exit.one	0275418bc797283d	main	?		kiro_crew.dashboard.kas_workflow_triggers:reconnect_after_process_exit.one	0275418bc797283d	e3b0c44298fc1c14
 kiro_crew.dashboard.listen_backlog	dashboard_listen_backlog	a437aec79817af18	shaped	?	P3: a helper whose off branch returns main's literal (MAIN_LISTEN_BACKLOG off, aiohttp's own default; a seam stub)			

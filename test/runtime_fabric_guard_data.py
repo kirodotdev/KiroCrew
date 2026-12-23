@@ -662,6 +662,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.server_runtime.heartbeat", "_open_loop_watchdog"),
         ("kiro_crew.dashboard.server_runtime.maintenance", "_kick_tab_index_warm"),
         ("kiro_crew.dashboard.session_memory", "_host_children"),
+        # /api/status names the frozen switch while it is on; off adds no key.
+        ("kiro_crew.dashboard.handlers_system", "api_status"),
         ("kiro_crew.dashboard.state_parts.session_events", "wire_session_recycle_callback"),
         ("kiro_crew.history_append", "append"),
         ("kiro_crew.history_consolidation", "HistoryConsolidator._count_rows"),
