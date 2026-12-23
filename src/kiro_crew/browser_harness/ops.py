@@ -170,14 +170,40 @@ _URL_MAX = 4096
 _SleepFn = Callable[[float], Awaitable[None]]
 
 
+#: What a space on either side of means nothing in JavaScript, outside a string.
+_TIGHT = "=== !== == != && || ? < > <= >= + *".split()
+
+
+def _tight(line: str) -> str:
+    """*line* without those spaces, unless it may hold a regular expression, a comment, an
+    escape or a string in another quote: then as it is."""
+    if any(mark in line for mark in "/'`\\"):
+        return line
+    parts = line.split('"')  # every other part is a string
+    for i in range(0, len(parts), 2):
+        for sign in _TIGHT:
+            parts[i] = parts[i].replace(f" {sign} ", sign)
+        parts[i] = parts[i].replace(", ", ",").replace(") {", "){").replace("; ", ";")
+        for word in ("if", "for", "function"):
+            parts[i] = parts[i].replace(f"{word} (", f"{word}(")
+    return '"'.join(parts)
+
+
 def _load_walker() -> str:
-    """The walker as one JavaScript expression, without its comment lines or indents.
+    """The walker as one JavaScript expression, without comment lines and idle white space.
 
     Every page call resends it as ONE line to the Harness daemon, which reads at most
     64 KiB per line (``test_browser_walker_ipc_line.py`` pins the margin).
     """
     lines = (line.strip() for line in WALKER_PATH.read_text(encoding="utf-8").splitlines())
-    return "\n".join(line for line in lines if line and not line.startswith("//"))
+    source, last = "", "{"
+    for line in lines:
+        if line and not line.startswith("//"):
+            # A line end beside one of these adds no semicolon; one after a comment stays.
+            joined = "//" not in last and (last[-1] in "{;,(&|?:=" or line[0] in "})?:&|.")
+            source += ("" if joined else "\n") + _tight(line)
+            last = line
+    return source
 
 
 # Read once per process: the file ships in the package and never changes at runtime.
@@ -473,11 +499,13 @@ async def _frames_unchecked(ctx: OpContext) -> int | None:
     return (await _frame_check(ctx))[0]
 
 
-async def _frame_check(ctx: OpContext) -> tuple[int | None, str]:
+def _checks() -> Any:
     """``browser_harness.frame_check``, resolved at call time: it imports this module."""
-    from kiro_crew.browser_harness import frame_check
+    return importlib.import_module("kiro_crew.browser_harness.frame_check")
 
-    return await frame_check.frame_check(ctx)
+
+async def _frame_check(ctx: OpContext) -> tuple[int | None, str]:
+    return await _checks().frame_check(ctx)  # type: ignore[no-any-return]
 
 
 async def _closed_secrets(ctx: OpContext) -> int | None:
@@ -572,11 +600,12 @@ async def _page(
     value = await walker_answer(
         await ctx.helper(helper, expression=_walker_expression(method, *args)), long
     )
-    if method == "activeField" and isinstance(value, dict) and value.get("frame"):
-        frames = ctx.frames()
-        inner = await frames.focused() if frames is not None else None
-        # Focus is inside a cross-origin frame: judge the field there, or nothing.
-        value = inner if inner is not None else {**value, "unreadable": True}
+    if (
+        method == "activeField"
+        and isinstance(value, dict)
+        and (value.get("frame") or ctx.sites or value.get("tag") in ("object", "embed"))
+    ):
+        value = await _checks().focused_field(ctx, value)
     return value
 
 
@@ -1104,11 +1133,21 @@ async def _type(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
         # Word drops inserted characters beyond the selected span unless the
         # selection is removed before Input.insertText.
         await ctx.helper("press_key", key="Delete", modifiers=0)
+        # The page may have moved focus on it.
+        done = "Delete was sent for the selected text and no replacement was typed"
+        field = await _checks().after_input(_focus_field(ctx, ref), done)
+        if not field["ok"]:
+            return field
     refused = await _type_text(ctx, text, ref)
     if refused is not None:
         return refused
     submitted = bool(args.get("submit"))
     if submitted:
+        # What was typed can have moved focus.
+        done = f"all {len(text)} characters were typed; Enter was not sent"
+        check = _checks().refuse_named_key(ctx, "Enter")
+        if refused := await _checks().after_input(check, done):
+            return {**refused, "chars_typed": len(text)}
         await ctx.helper("press_key", key="Enter", modifiers=0)
     result = {"ok": True, "ref": ref, "chars": len(text), "submitted": submitted}
     return _landed(field["secret"], result)
@@ -1134,10 +1173,10 @@ async def _type_text(ctx: OpContext, text: str, ref: Any) -> dict[str, Any] | No
     typed = 0
     for chunk in daemon_line.type_chunks(text):
         if typed:
-            field = await _focus_field(ctx, ref)
+            done = f"the first {typed} of {len(text)} characters were typed"
+            field = await _checks().after_input(_focus_field(ctx, ref), done)
             if not field["ok"]:
-                error = f"{field['error']} (the first {typed} of {len(text)} characters were typed)"
-                return {**field, "error": error, "chars_typed": typed}
+                return {**field, "chars_typed": typed}
         await ctx.helper("type_text", text=chunk)
         typed += len(chunk)
     return None
@@ -1239,8 +1278,9 @@ def _password_refusal(ref: Any) -> dict[str, Any]:
 def _frame_focus_refusal() -> dict[str, Any]:
     return refusal(
         "focus_in_frame",
-        "focus is inside a cross-origin frame that could not be read, so what it holds "
-        "is unknown; snapshot and pass a `ref` from the frame (f<n>e<n>), or use `ask`",
+        "focus is inside a cross-origin frame that could not be read, or that shows a site "
+        "the browser may not use here, so nothing is sent to it; if a snapshot lists refs "
+        "in that frame (f<n>e<n>), pass one, else press Tab or Escape to leave it",
     )
 
 
@@ -1270,8 +1310,8 @@ async def _press_key(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
         # refusal ``type`` applies, so a password cannot be spelled one key at a time.
         # Ctrl/Meta chords insert nothing into a password box and stay allowed there.
         # On the person's quick-ask field every modified key is refused (Shift+Home,
-        # Shift+Delete cut it as surely as Ctrl+X); plain named keys (Tab, Escape,
-        # arrows) are never checked, so the agent can always leave a field.
+        # Shift+Delete cut it as surely as Ctrl+X). A plain named key passes in any field;
+        # an app's session is asked only which site gets it, and Tab and Escape never are.
         active = await _page(ctx, "activeField")
         focused = isinstance(active, dict) and active.get("focused")
         if focused and active.get("unreadable"):
@@ -1290,7 +1330,7 @@ async def _press_key(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
                 "the page holds a secret field this tool cannot see into; select, copy "
                 "and cut keys are refused. Press Tab to move on",
             )
-        if focused and active.get("secret") and modifiers:
+        if isinstance(active, dict) and active.get("secret") and modifiers:
             # A filled OTP or token field the person typed during a takeover: no
             # select, copy or cut chord, so its value cannot be pasted elsewhere.
             return refusal(
@@ -1305,6 +1345,8 @@ async def _press_key(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
             and not modifiers & keys.NON_TEXT_MODIFIERS
         ):
             return _password_refusal(None)
+    elif refused := await _checks().refuse_named_key(ctx, key):
+        return refused
     await _step(ctx, f"Press {key.strip() or 'Space'}")
     await ctx.helper("press_key", key=key, modifiers=modifiers)
     return {"ok": True, "key": key, "modifiers": modifiers}
@@ -1834,31 +1876,6 @@ async def _pick(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "ref": ref, "tag": str(data.get("tag") or ""), "text": text, "box": box}
 
 
-async def _locate(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
-    """Where each of ``texts`` is drawn: ``found`` lists ``{text, boxes}`` in order."""
-    texts = args.get("texts")
-    if (
-        not isinstance(texts, list)
-        or not 0 < len(texts) <= LOCATE_TEXTS_CAP
-        or not all(isinstance(t, str) and 0 < len(t) <= LOCATE_TEXT_CHARS for t in texts)
-    ):
-        return refusal(
-            "bad_texts",
-            f"texts must be 1-{LOCATE_TEXTS_CAP} strings of 1-{LOCATE_TEXT_CHARS} characters",
-        )
-    await _step(ctx, "Find text on the page")
-    data = await _page(ctx, "locate", texts, LOCATE_BOXES_CAP)
-    raw = data.get("found") if isinstance(data, dict) else None
-    if not isinstance(raw, list) or len(raw) != len(texts):
-        return refusal("locate_error", "the page answered no positions")
-    found = []
-    for text, entry in zip(texts, raw):
-        boxes = entry.get("boxes") if isinstance(entry, dict) else None
-        kept = [b for b in map(_box, boxes if isinstance(boxes, list) else []) if b is not None]
-        found.append({"text": text, "boxes": kept[:LOCATE_BOXES_CAP]})
-    return {"ok": True, "found": found}
-
-
 _HANDLERS: dict[str, Callable[[OpContext, dict[str, Any]], Awaitable[dict[str, Any]]]] = {
     "navigate": _navigate,
     "back": _back,
@@ -1891,7 +1908,7 @@ _HANDLERS: dict[str, Callable[[OpContext, dict[str, Any]], Awaitable[dict[str, A
     "resize": _emulation_op("resize"),
     "ask": _ask_elsewhere,
     "pick": _pick,
-    "locate": _locate,
+    "locate": _helper_op("locate"),
 }
 
 

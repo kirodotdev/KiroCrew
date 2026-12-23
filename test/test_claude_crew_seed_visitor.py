@@ -57,14 +57,16 @@ def _seeded(client) -> None:
 
 def _bot_chat_seed(tmp_path, monkeypatch):
     """A Bot's own chat seeds the folder and stays open."""
-    monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: _OWNER_TARGETS)
+    monkeypatch.setattr(
+        client_mod, "credential_rule_targets", lambda: _OWNER_TARGETS, raising=False
+    )
     monkeypatch.setattr(
         session_mcp_crewmate, "crewmate_worker_deny_rules", lambda *a, **k: list(_CONDUCTOR_DENIES)
     )
     owner = _client(tmp_path)
     _seeded(owner)
     assert _seed(tmp_path)["permissions"]["deny"] == _CONDUCTOR_DENIES
-    monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: _VISITOR_TARGETS)
+    monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: _VISITOR_TARGETS)
     monkeypatch.setattr(session_mcp_crewmate, "crewmate_worker_deny_rules", lambda *a, **k: None)
     return owner
 
@@ -108,7 +110,7 @@ def test_a_visitor_is_not_stopped_when_the_bot_chat_seeds_again(tmp_path, monkey
     assert "Read(//fake-home/.kube)" in permissions["ask"]
 
     monkeypatch.setattr(
-        client_mod, "sandbox_credential_targets", lambda: (*_OWNER_TARGETS, "/fake-home/.gnupg")
+        client_mod, "credential_rule_targets", lambda: (*_OWNER_TARGETS, "/fake-home/.gnupg")
     )
     monkeypatch.setattr(
         session_mcp_crewmate, "crewmate_worker_deny_rules", lambda *a, **k: list(_CONDUCTOR_DENIES)

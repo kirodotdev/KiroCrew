@@ -1094,7 +1094,15 @@ background work. It is:
   `_bg` moves it, even with nothing registered yet), so a reset leaves no older
   provider from that start for a later claimant; its caller finds no `_bg`
   registered, as after a failed start.
-- **Never expired** by idle cleanup (`_expire_idle` skips it)
+- **Ended when idle** on a backend with the shared multiplexed runtime
+  (`_bg_runtime_backends()`): `_expire_idle` ends it on the idle limit of a
+  chat (`session_idle_clock.idle_limit`), without `on_session_expire` (it is no
+  chat to consolidate), and the next background turn creates it again as on
+  first use. A claim marks the session used before it suspends, and the sweep's
+  reset re-reads `last_used` under the registry lock, so a claim that saw `_bg`
+  live keeps it. On every
+  other backend it is never expired (`sweeps._idle_kept_keys`): every one-liner
+  runs on it there, and a person can wait on one.
 - **Serialized** by the per-session semaphore (one background task at a time)
   — applies to the **non-kiro** `_bg` path only; see "Multiplexed _bg runtime"
 - **Shared by**: the `llm_helpers` background helpers and TaskRunner lesson
@@ -1381,14 +1389,16 @@ An **`agent.env` change** is the third trigger. The runtime carries the
 environment it was spawned with, and the factory rebuild `refresh_defaults()`
 runs for a `_FACTORY_CONFIG_PATHS` change never reaches it, so without this it
 would serve the old map until it went stale. `SessionManager._on_config_change`
-calls `retire_for_agent_env_change()` after `refresh_defaults()` when the change
+calls `retire_for_spawn_change()` after `refresh_defaults()` when the change
 touches `agent.env`: under `_bg_runtime_lock` it parks the current runtime, busy
 or idle, with `park_only=True` and the spawn-identity park grace
 (`mark_identity_parked`), for the same claim window, and the next
 `get_bg_session()` spawns a replacement that reads the new map. The persistent
 `_bg` session of a backend without a shared runtime, and `_hb`, are registered
 sessions (`_PERSISTENT_KEYS`) and keep the environment they started with, like
-any running session. A stricter `agent.sandbox` parks the runtime the same way,
+any running session. A change of `agent.codex_external_sandbox`, in either direction,
+takes the same path for a runtime on Codex only (`backend=ACP_BACKEND_CODEX`), because
+Codex is told of it at spawn. A stricter `agent.sandbox` parks the runtime the same way,
 from `get_bg_session`'s reuse check (the fourth trigger; see
 [A stricter `agent.sandbox` recycles a session at its next turn](#a-stricter-agentsandbox-recycles-a-session-at-its-next-turn)).
 
@@ -2686,7 +2696,7 @@ against sweep completeness, and are torn down at `close_all`.
   work evidence is separate from the passive-frame clock. Ordinary session-tagged frames can
   arrive without an attached child or a tracked harness-background launch;
   those frames receive only the bounded idle grace. Never expires the
-  persistent keys (`_bg`, `_hb`). Dashboard per-tab sessions
+  persistent keys (`_hb`, and `_bg` on a backend without the shared runtime). Dashboard per-tab sessions
   (`dashboard:{slot_key}`) idle-expire like any other session. A Bot's worker
   session is one of them: its process is released, its conversation resumes on
   the next send, and `session_status` reports it as `process: released`.
@@ -3106,8 +3116,8 @@ against sweep completeness, and are torn down at `close_all`.
   `DEFAULT_WATCHDOG_RSS_MAX_MB`; 0 disables): recycles non-busy
   sessions whose `/proc` process-tree RSS (MiB) grows past the ceiling (a
   runtime found already over it is held, see "footprint" below). Skips
-  persistent (`_PERSISTENT_KEYS`) and `channel:`-prefixed keys — the same
-  protected set as the idle sweep — and any session whose turn is in flight.
+  persistent (`_PERSISTENT_KEYS`) and `channel:`-prefixed keys, and any session
+  whose turn is in flight.
   A reading over the ceiling taken less than `RSS_SETTLE_SECS` (60 s) after a
   turn released a session on that runtime (the newest `last_used` among its idle
   sessions, `session_rss_rebound.last_release_by_pid`, so a shared runtime's
