@@ -5,8 +5,7 @@
  */
 import { useComposerSendMode } from '../../../hooks/useComposerSendMode'
 import { useComposerSpellcheck } from '../../../hooks/useComposerSpellcheck'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ChatMessage } from '../../../types'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AtSign, Hash, Info, Lock, Plus, SmilePlus, X } from 'lucide-react'
 
@@ -24,7 +23,7 @@ import { fmtTime } from '../../../i18n/format'
 import { reportForError } from '../../../utils/errorReport'
 import type { BotMessagingStatus, Conversation as Channel, ListenMode, Msg } from './botMessagingApi'
 import { REACTION_EMOJI } from './reactionEmoji'
-import { HomeRow, asChatRows, channelName, chatOnlyReply } from './BotHomeRows'
+import { HomeRow, asChatRows, channelName } from './BotHomeRows'
 import {
   botMessagingView, isBotMessagingBlocked, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
 } from './useBotMessaging'
@@ -658,10 +657,6 @@ export interface HomeParts {
   topInset: number
   /** Over the composer: the Bot's live status line. */
   aboveComposer?: ReactNode
-  /** The Bot's own chat, to find a reply it wrote only there (`chatOnlyReply`,
-   *  skipped while its turn runs), and the row that says so, drawn after the
-   *  home rows older than the reply. */
-  chatReply?: { messages: readonly ChatMessage[]; running: boolean; render: (reply: { ts: string; mid?: string }) => ReactNode }
 }
 
 function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, headerLead, notice, noticeShown = false, onReached, older, home }: {
@@ -739,12 +734,6 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
   // line say nothing a reader of the Bot's page needs.
   const homeMsgs = useMemo(() => (home ? msgs.filter(m => !m.system) : []), [home, msgs])
   const chatRows = useMemo(() => asChatRows(homeMsgs, bot), [homeMsgs, bot])
-  const chatReply = home?.chatReply
-  const reply = useMemo(
-    () => (chatReply && !chatReply.running ? chatOnlyReply(chatReply.messages, homeMsgs, bot) : null),
-    [chatReply, homeMsgs, bot],
-  )
-  const replyAfter = reply ? homeMsgs.findLastIndex(m => m.ts <= reply.at) : -1
   // A home channel reads as the Bot chat, which opens at the newest message
   // and follows new ones while the reader is at the end.
   const following = useRef(true)
@@ -804,12 +793,9 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
             // The chat's reading measure, as the Bot chat's transcript keeps it.
             <div className="mx-auto w-full px-4" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="bot-home-rows">
               {homeMsgs.map((m, i) => (
-                <Fragment key={m.id}>
-                  <div data-msg-id={m.id}>
-                    <HomeRow msgs={homeMsgs} rows={chatRows} index={i} bot={bot} team={team} names={c.names} />
-                  </div>
-                  {reply && i === replyAfter && chatReply?.render({ ts: reply.ts, mid: reply.mid })}
-                </Fragment>
+                <div key={m.id} data-msg-id={m.id}>
+                  <HomeRow msgs={homeMsgs} rows={chatRows} index={i} bot={bot} team={team} names={c.names} />
+                </div>
               ))}
             </div>
           ) : msgs.map(m => (

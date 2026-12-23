@@ -11,7 +11,7 @@
  */
 import CrewAvatar from '../../../components/CrewAvatar'
 import CrewmateTimeDivider, { opensTimeGroup } from '../../../components/chat/CrewmateTimeDivider'
-import { crewmateBubbleClass, isCrewmateSpeech, type CrewmateRunPosition } from '../../../components/chat/crewmateBubbles'
+import { crewmateBubbleClass, type CrewmateRunPosition } from '../../../components/chat/crewmateBubbles'
 import AssistantMessage from '../../chat/AssistantMessage'
 import CrewmateMessage from '../../chat/CrewmateMessage'
 import UserMessage from '../../chat/UserMessage'
@@ -43,40 +43,6 @@ export function runPosition(msgs: readonly Msg[], i: number): CrewmateRunPositio
 /** The rows as the chat's time lines read them: the Bot's speech and people's. */
 export function asChatRows(msgs: readonly Msg[], bot: string): ChatMessage[] {
   return msgs.map(m => ({ role: m.system ? 'system' : m.by === bot ? 'assistant' : 'user', content: m.text || ' ', ts: iso(m.ts) }) as ChatMessage)
-}
-
-/** The Bot's newest reply that it wrote only in its own chat, not in its home
- *  channel. Its turn opens at the newest `user` row before it (the home post as
- *  the chat got it; without one, the newest person's post in *home* before it),
- *  and the reply reached the channel when *bot* posted there at any point since
- *  that opening, before or after the reply's own text (a Bot often closes with
- *  a line after its post). Null when it did, or when no person asked.
- *  shortcut: matched by time, not by turn id (a turn's posts carry none); a
- *  progress post in the same turn counts as the answer, which the Working
- *  transcript switch still reaches. Pair by turn once posts name theirs (#57059).
- *  *at*: the reply's time (ms). */
-export function chatOnlyReply(chat: readonly ChatMessage[], home: readonly Msg[], bot: string): { ts: string; mid?: string; at: number } | null {
-  for (let i = chat.length - 1; i >= 0; i--) {
-    const m = chat[i]
-    // Only a reply the transcript draws: a quiet turn's empty row has no target.
-    if (!isCrewmateSpeech(m) || typeof m.ts !== 'string') continue
-    const at = new Date(m.ts).getTime()
-    if (!Number.isFinite(at)) continue
-    let opened: number | null = null
-    for (let j = i - 1; j >= 0 && opened === null; j--) {
-      const u = chat[j]
-      if (u.role !== 'user' || typeof u.ts !== 'string') continue
-      const t = new Date(u.ts).getTime()
-      if (Number.isFinite(t)) opened = t
-    }
-    const asked = home.filter(h => !h.system && h.by !== bot && h.ts < at)
-    if (!asked.length) return null
-    const since = opened ?? Math.max(...asked.map(h => h.ts))
-    if (home.some(h => !h.system && h.by === bot && h.ts > since)) return null
-    const mid = m.meta?.mid
-    return { ts: m.ts, at, ...(typeof mid === 'string' && mid ? { mid } : {}) }
-  }
-  return null
 }
 
 function PersonFace({ name, size }: { name: string; size: number }) {

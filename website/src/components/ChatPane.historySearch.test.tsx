@@ -99,7 +99,7 @@ describe('ChatMessageList searchRows', () => {
   })
 })
 
-interface PaneProps { findInChat: boolean; topInset?: number; historySearchHost?: HTMLElement | null; onHistorySearchOpenChange?: (open: boolean) => void; jumpTo?: { ts: string; mid?: string } | null }
+interface PaneProps { findInChat: boolean; topInset?: number; historySearchHost?: HTMLElement | null; onHistorySearchOpenChange?: (open: boolean) => void }
 interface PaneDetail {
   hasMore?: boolean
   nextBefore?: number
@@ -138,7 +138,7 @@ function renderPane(slot: string, content: string, props: PaneProps, detail: Pan
       <QueryClientProvider client={qc}>
         <ThemeProvider>
           <MemoryRouter>
-            <ChatPane slotKey={slot} frameless findInChat={p.findInChat} topInset={p.topInset} historySearchHost={p.historySearchHost} onHistorySearchOpenChange={p.onHistorySearchOpenChange} jumpTo={p.jumpTo} />
+            <ChatPane slotKey={slot} frameless findInChat={p.findInChat} topInset={p.topInset} historySearchHost={p.historySearchHost} onHistorySearchOpenChange={p.onHistorySearchOpenChange} />
           </MemoryRouter>
         </ThemeProvider>
       </QueryClientProvider>
@@ -207,11 +207,6 @@ describe("ChatPane marks the history search in its rows and shows a hit in the c
     press({ key: 'Escape' })
     await waitFor(() => expect(paneMarks()).toEqual([]))
     host.remove()
-  })
-
-  it('a host\'s jumpTo lands on that row once the transcript is loaded', async () => {
-    const view = renderPane('member-bot-jump-to', 'the reply it wrote in its chat', { findInChat: false, jumpTo: { ts: '2026-11-20T10:00:00Z' } })
-    await waitFor(() => expect(view.container.querySelector('[data-jump-target]')).toHaveTextContent('the reply it wrote in its chat'))
   })
 
   it('waits for the initial transcript before deciding a search hit is unavailable', async () => {

@@ -204,7 +204,4 @@ export interface ChatPaneProps {
    *  waiting turn needs stay. *readOnlyFooter* takes the composer's place. */
   readOnly?: boolean
   readOnlyFooter?: React.ReactNode
-  /** Land on this message once the transcript is loaded, through the same walk
-   *  the history search's "Show in chat" takes. Each new target lands once. */
-  jumpTo?: { ts: string; mid?: string } | null
 }

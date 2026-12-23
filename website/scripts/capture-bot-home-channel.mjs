@@ -13,8 +13,6 @@
  *   bot-home-teammate           Joe's (a teammate's) message under his name
  *   bot-home-working            the live status line over the composer while radar works
  *   bot-home-roster-badge       fixer's roster row badged with its home channel's unread
- *   bot-home-chat-only          radar answered in its chat only: one muted row says so
- *   bot-home-chat-only-transcript  that row's link: the transcript, landed on the reply
  *   bot-home-transcript         the header's Working transcript: radar's own chat, read only
  *   bot-home-waiting            radar waits on the reader: the home line says so
  *   bot-home-answer-cards       that line opens the read-only transcript at the cards: a
@@ -143,10 +141,7 @@ for (const theme of ['light', 'dark']) {
   await assertStream(page, `home-${theme}`)
   // Idle: no status line; the header's switch is the one way to the transcript.
   const idleLine = await page.getByTestId('bot-home-status-line').count()
-  // radar answered "Bump the version and push." in its chat only: one muted row, not the text.
-  const only = page.getByTestId('bot-home-stream').getByTestId('bot-home-chat-only')
-  const onlyText = (await only.textContent().catch(() => '')) || ''
-  check(`home-${theme} idle`, idleLine === 0 && /radar replied in its working transcript/.test(onlyText), `status lines=${idleLine} chat-only row="${onlyText.trim()}"`)
+  check(`home-${theme} idle`, idleLine === 0, `status lines=${idleLine}`)
   await page.waitForTimeout(500)
   await page.screenshot({ path: `${OUT}/bot-home-${theme}.png` })
 
@@ -175,22 +170,6 @@ for (const theme of ['light', 'dark']) {
     await page.getByTestId('bot-home-transcript-back').click()
     await page.getByTestId('bot-home-stream').waitFor()
     check('transcript back', true, 'home stream again')
-
-    // The chat-only row's link opens the transcript on that reply.
-    const row = page.getByTestId('bot-home-chat-only')
-    const rowBox = await row.boundingBox()
-    const pane = await page.getByTestId('bot-messaging-messages').boundingBox()
-    await page.screenshot({ path: `${OUT}/bot-home-chat-only.png`, clip: { x: pane.x, y: Math.max(pane.y, rowBox.y - 260), width: pane.width, height: Math.min(360, rowBox.y + rowBox.height + 40 - Math.max(pane.y, rowBox.y - 260)) } })
-    await row.getByTestId('bot-home-chat-only-open').click()
-    await page.getByTestId('bot-home-transcript-bar').waitFor()
-    const target = page.locator('[data-jump-target]')
-    await target.waitFor()
-    const landed = (await target.textContent()) || ''
-    check('chat-only opens the reply', /Pushed the version bump/.test(landed), `landed on "${landed.trim().slice(0, 60)}"`)
-    await page.waitForTimeout(400)
-    await page.screenshot({ path: `${OUT}/bot-home-chat-only-transcript.png` })
-    await page.getByTestId('bot-home-transcript-back').click()
-    await page.getByTestId('bot-home-stream').waitFor()
   }
   await page.close()
 }

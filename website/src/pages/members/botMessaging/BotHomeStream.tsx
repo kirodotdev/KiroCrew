@@ -9,10 +9,9 @@
  * "Working transcript" switch, which shows the Bot's own chat read only (a debug
  * view) in place of the stream.
  */
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ScrollText } from 'lucide-react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { Btn } from '../../../components/ui'
 import Clickable from '../../../components/Clickable'
@@ -28,11 +27,6 @@ import { chatColumnWidth } from '../../chat/contentWidth'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { slotRowByKey } from '../../../store/slotIndex'
-import { PANE_HYDRATE_LIMIT, selectSlotMessages } from '../../../store/chatSlice'
-import { api } from '../../../api/client'
-import { releasePaneSlotLater } from '../../../components/releasePaneSlot'
-import { slotMessagesQueryKey } from '../../../api/slotMessagesQuery'
-import type { ChatMessage } from '../../../types'
 import HeaderControl from '../HeaderControl'
 import { Conversation } from './BotMessagingView'
 import { botMessagingView, useBotHome, useBotMessagingUsers, useBotMessagingView, useOpenChannel } from './useBotMessaging'
@@ -125,61 +119,6 @@ function StatusLine({ bot, slotKey, activity, needsYou }: { bot: string; slotKey
   )
 }
 
-/** One muted row where the Bot answered in its own chat but not in the home
- *  channel (it is meant to answer with the tool): says so, and opens the
- *  working transcript on that reply. The reply is not copied here. */
-function ChatOnlyReplyRow({ bot, reply }: { bot: string; reply: { ts: string; mid?: string } }) {
-  const { t } = useTranslation()
-  const name = useBotMessagingUsers().name(bot)
-  return (
-    <div className="py-1.5 text-center text-[12px] text-muted" data-testid="bot-home-chat-only">
-      {t('pages.botMessaging.replied_in_transcript', { name })}
-      {' · '}
-      <Clickable onClick={() => botMessagingView.openTranscriptAt(bot, reply)} className="inline text-accent hover:underline cursor-pointer" data-testid="bot-home-chat-only-open">
-        {t('pages.botMessaging.show_reply')}
-      </Clickable>
-    </div>
-  )
-}
-
-/** The Bot's own chat rows: the store's, else its first page (the transcript's
- *  own read, shared through the cache), and that read's failure with its retry. */
-function useBotChatRows(slotKey: string): { rows: readonly ChatMessage[]; error: Error | null; retry: () => void } {
-  const stored = useAppSelector(s => (slotKey ? selectSlotMessages(s, slotKey) : EMPTY_ROWS))
-  const { data, error, refetch } = useQuery({
-    queryKey: slotMessagesQueryKey(slotKey, PANE_HYDRATE_LIMIT),
-    queryFn: () => api.chatSlotDetail(slotKey, PANE_HYDRATE_LIMIT),
-    staleTime: Infinity,
-    enabled: !!slotKey && stored.length === 0,
-  })
-  // The last reader of the slot to leave releases it, as ChatPane does: a
-  // transcript opened and closed here would otherwise stay marked as shown.
-  const queryClient = useQueryClient()
-  const dispatch = useAppDispatch()
-  useEffect(() => {
-    if (!slotKey) return
-    return () => { releasePaneSlotLater(queryClient, dispatch, slotKey) }
-  }, [slotKey, queryClient, dispatch])
-  const retry = useCallback(() => { void refetch() }, [refetch])
-  if (stored.length) return { rows: stored, error: null, retry }
-  return { rows: data?.messages ?? EMPTY_ROWS, error: error instanceof Error ? error : error ? new Error(String(error)) : null, retry }
-}
-const EMPTY_ROWS: readonly ChatMessage[] = []
-
-function ChatCheckFailed({ bot, error, onRetry }: { bot: string; error: Error; onRetry: () => void }) {
-  const { t } = useTranslation()
-  const name = useBotMessagingUsers().name(bot)
-  return (
-    <div className="flex flex-wrap items-center gap-2 px-4 pt-2" data-testid="bot-home-chat-check-failed">
-      {/* No hand-off: the home composer below may hold the reader's unsent draft. */}
-      <ErrorNotice variant="inline" askAgent={false} message={t('pages.botMessaging.chat_check_failed', { name })} report={reportForError(error)} className="min-w-0" />
-      <HiddenWhileWaiting message={error.message}>
-        <Btn onClick={onRetry} data-testid="bot-home-chat-check-retry">{t('pages.botMessaging.retry')}</Btn>
-      </HiddenWhileWaiting>
-    </div>
-  )
-}
-
 /** The Bot page's message stream from its home channel. *activity* is the page's
  *  own reading of what the Bot is doing (the identity pill's line); *covered*:
  *  something lies over the page (the phone roster drawer, an overlay panel), so
@@ -208,8 +147,6 @@ export function BotHomeStream({ bot, slotKey, channelId, topInset, activity, cov
     window.addEventListener('mc-config-changed', reload)
     return () => { window.removeEventListener('focus', reload); window.removeEventListener('mc-config-changed', reload) }
   }, [])
-  const { rows: chat, error: chatError, retry: retryChat } = useBotChatRows(slotKey)
-  const running = useAppSelector(s => !!(slotKey && slotRowByKey(s.dashboard.slots, slotKey)?.running))
   const column = chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, useIsMobile())
   return (
     <div
@@ -224,15 +161,7 @@ export function BotHomeStream({ bot, slotKey, channelId, topInset, activity, cov
         covered={hidden}
         home={{
           topInset,
-          aboveComposer: (
-            <>
-              {/* The conversation still works; only the check for a reply the
-                  Bot wrote in its chat alone could not run. */}
-              {chatError && <ChatCheckFailed bot={bot} error={chatError} onRetry={retryChat} />}
-              <StatusLine bot={bot} slotKey={slotKey} activity={activity} needsYou={needsYou} />
-            </>
-          ),
-          chatReply: { messages: chat, running, render: reply => <ChatOnlyReplyRow bot={bot} reply={reply} /> },
+          aboveComposer: <StatusLine bot={bot} slotKey={slotKey} activity={activity} needsYou={needsYou} />,
         }}
       />
     </div>

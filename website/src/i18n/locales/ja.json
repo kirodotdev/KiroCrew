@@ -21184,10 +21184,7 @@
       "unread_count_other": "未読メッセージ {{count}} 件",
       "retry": "再試行",
       "needs_answer": "{{name}} に回答",
-      "chat_check_failed": "{{name}} が作業記録で返信したか確認できませんでした。",
-      "home_open_failed": "{{name}} のメッセージを開けませんでした。代わりにチャットを表示しています。",
-      "replied_in_transcript": "{{name}} は作業記録で返信しました",
-      "show_reply": "返信を表示"
+      "home_open_failed": "{{name}} のメッセージを開けませんでした。代わりにチャットを表示しています。"
     },
     "automationsPage": {
       "group_time": "時間",

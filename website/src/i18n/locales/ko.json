@@ -21184,10 +21184,7 @@
       "unread_count_other": "읽지 않은 메시지 {{count}}개",
       "retry": "다시 시도",
       "needs_answer": "{{name}}에게 답하기",
-      "chat_check_failed": "{{name}}이(가) 작업 기록에서 답했는지 확인할 수 없습니다.",
-      "home_open_failed": "{{name}}의 메시지를 열 수 없습니다. 대신 채팅을 보여 줍니다.",
-      "replied_in_transcript": "{{name}}이(가) 작업 기록에서 답했습니다",
-      "show_reply": "답장 보기"
+      "home_open_failed": "{{name}}의 메시지를 열 수 없습니다. 대신 채팅을 보여 줍니다."
     },
     "automationsPage": {
       "group_time": "시간",

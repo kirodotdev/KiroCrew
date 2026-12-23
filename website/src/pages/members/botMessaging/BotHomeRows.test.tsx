@@ -15,8 +15,6 @@ import { store } from '../../../store'
 import { PREVIEW_BOT_MESSAGING } from '../../../utils/previewFlags'
 import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { BotHomeStream } from './BotHomeStream'
-import { chatOnlyReply } from './BotHomeRows'
-import type { ChatMessage } from '../../../types'
 import { channelName, runPosition } from './BotHomeRows'
 
 const msg = (id: number, by: string, text: string, minute: number): Msg => ({ id, by, ts: Date.UTC(2026, 11, 21, 10, minute), text, reacts: {} })
@@ -92,38 +90,4 @@ describe('the home channel as the Bot chat', () => {
   })
 })
 
-describe('chatOnlyReply', () => {
-  const at = (ms: number) => new Date(ms).toISOString()
-  const post = (id: number, by: string, ts: number): Msg => ({ id, by, ts, text: 't', reacts: {} })
-  const reply = { role: 'assistant', content: 'The answer.', ts: at(3000), meta: { mid: 'm-9' } } as ChatMessage
-
-  it('finds a reply written only in the chat after a person\'s post', () => {
-    expect(chatOnlyReply([reply], [post(1, 'p-joe', 1000)], 'momo')).toEqual({ ts: at(3000), mid: 'm-9', at: 3000 })
-  })
-
-  it('a closing line after the Bot\'s post is not a missing reply', () => {
-    // The turn opens at the delivered post (1000), the Bot posts (2000), then closes.
-    const turn = [{ role: 'user', content: '[from: Joe] ?', ts: at(1000) } as ChatMessage, reply]
-    expect(chatOnlyReply(turn, [post(1, 'p-joe', 1000), post(2, 'momo', 2000)], 'momo')).toBeNull()
-  })
-
-  it('a post by the Bot after the reply means it reached the channel', () => {
-    expect(chatOnlyReply([reply], [post(1, 'p-joe', 1000), post(2, 'momo', 3500)], 'momo')).toBeNull()
-  })
-
-  it('a Bot post from before this turn does not count', () => {
-    // An earlier answer (500) came before this turn opened (1000).
-    const turn = [{ role: 'user', content: '[from: Joe] ?', ts: at(1000) } as ChatMessage, reply]
-    expect(chatOnlyReply(turn, [post(0, 'momo', 500), post(1, 'p-joe', 1000)], 'momo')?.at).toBe(3000)
-  })
-
-  it('a quiet turn\'s empty row (a zero-width space) is no reply: the transcript does not draw it', () => {
-    const quiet = { role: 'assistant', content: '\u200b', ts: at(3000) } as ChatMessage
-    expect(chatOnlyReply([quiet], [post(1, 'p-joe', 1000)], 'momo')).toBeNull()
-  })
-
-  it('no person asked before the reply: nothing to answer here', () => {
-    expect(chatOnlyReply([reply], [post(1, 'p-joe', 4000)], 'momo')).toBeNull()
-  })
-})
 

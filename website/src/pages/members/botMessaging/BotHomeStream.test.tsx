@@ -22,7 +22,7 @@ import { KILLING_ESCAPE_MS } from '../../../hooks/useStopEscapeHatch'
 import { SOFT_STOP_DEBOUNCE_MS } from '../../chat/types'
 import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, useBotHomeStream } from './BotHomeStream'
-import { botMessagingView, setBotMessagingDraft, useBotMessagingView } from './useBotMessaging'
+import { botMessagingView, setBotMessagingDraft } from './useBotMessaging'
 
 const HOME: Conversation = {
   id: 'home-momo', kind: 'channel', name: 'home-momo', homeOf: 'momo', members: ['owner', 'p-joe', 'momo'], unread: 0, listen: { momo: 'all' },
@@ -319,54 +319,17 @@ describe('Bot home stream', () => {
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
-  it('a reply written only in the Bot\'s chat is one muted row that opens the transcript there', async () => {
-    // Joe asked at 1700; the Bot answered in its chat at 1800 and posted nothing since.
-    act(() => { store.dispatch(hydrateSlotMessages({ slot: 'member-momo-only', messages: [
-      { role: 'user', content: '[from: Joe] Bump the version?', ts: new Date(1700).toISOString() },
-      { role: 'assistant', content: 'Bumped to 0.67.', ts: new Date(1800).toISOString(), meta: { mid: 'm-1' } },
+  it('an answer to a different question asked in the Bot\'s own chat never shows as a home reply link', async () => {
+    // Joe asked in the home channel at 1700; separately the owner asked the Bot
+    // something else in its own chat, and it answered there at 1800.
+    act(() => { store.dispatch(hydrateSlotMessages({ slot: 'member-momo-direct', messages: [
+      { role: 'user', content: 'What is on my calendar?', ts: new Date(1750).toISOString() },
+      { role: 'assistant', content: 'Two meetings.', ts: new Date(1800).toISOString(), meta: { mid: 'm-2' } },
     ] as never, hasMore: false })) })
-    render(<BotHomeStream bot="momo" slotKey="member-momo-only" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    render(<BotHomeStream bot="momo" slotKey="member-momo-direct" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
     const stream = await screen.findByTestId('bot-messaging-messages')
-    const row = await within(stream).findByTestId('bot-home-chat-only')
-    await waitFor(() => expect(row.textContent).toContain('Momo replied in its working transcript'))
-    // Not copied here: the reply's text stays in the transcript.
-    expect(stream.textContent).not.toContain('Bumped to 0.67.')
-    // After the post it answers.
-    const rows = within(stream).getByTestId('bot-home-rows')
-    expect(rows.lastElementChild).toBe(row)
-    const view = renderHook(() => useBotMessagingView(), { wrapper: wrap })
-    act(() => { fireEvent.click(within(row).getByTestId('bot-home-chat-only-open')) })
-    expect(view.result.current.transcript).toBe('momo')
-    expect(view.result.current.at).toEqual({ ts: new Date(1800).toISOString(), mid: 'm-1' })
-  })
-
-  it('a failed read of the Bot\'s chat says so with Retry, and the conversation stays', async () => {
-    const detail = vi.spyOn(api, 'chatSlotDetail').mockRejectedValueOnce(new Error('gateway down')).mockResolvedValue({ messages: [] } as never)
-    render(<BotHomeStream bot="momo" slotKey="member-momo-unread" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
-    const notice = await screen.findByTestId('bot-home-chat-check-failed')
-    await waitFor(() => expect(notice.textContent).toContain("Couldn't check Momo's working transcript for a reply."))
-    expect(await screen.findByText('Bump the version?')).toBeInTheDocument()
-    expect(screen.getByTestId('bot-messaging-input')).toBeInTheDocument()
-    await act(async () => { fireEvent.click(within(notice).getByTestId('bot-home-chat-check-retry')) })
-    await waitFor(() => expect(screen.queryByTestId('bot-home-chat-check-failed')).toBeNull())
-    expect(detail).toHaveBeenCalledTimes(2)
-  })
-
-  it('no row once the Bot posted in the channel after the question, nor while its turn runs', async () => {
-    act(() => { store.dispatch(hydrateSlotMessages({ slot: 'member-momo-posted', messages: [
-      { role: 'assistant', content: 'Bumped to 0.67.', ts: new Date(1800).toISOString() },
-    ] as never, hasMore: false })) })
-    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([ROOT, LATER, { id: 7, by: 'momo', ts: 1900, text: 'Done.', reacts: {} }])
-    const view = render(<BotHomeStream bot="momo" slotKey="member-momo-posted" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
-    await screen.findByText('Done.')
-    expect(screen.queryByTestId('bot-home-chat-only')).toBeNull()
-    view.unmount()
-    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([ROOT, LATER])
-    act(() => { store.dispatch(sseSlots([{ key: 'member-momo-posted', title: 'momo', messages: 1, running: true, mode: 'member' }] as never)) })
-    render(<BotHomeStream bot="momo" slotKey="member-momo-posted" channelId="home-momo" topInset={0} activity={{ kind: 'tool', label: 'Writing' }} />, { wrapper: wrap })
-    await screen.findByText('Bump the version?')
-    expect(screen.queryByTestId('bot-home-chat-only')).toBeNull()
-    act(() => { store.dispatch(sseSlots([] as never)) })
+    await within(stream).findByText('Bump the version?')
+    expect(within(stream).queryByTestId('bot-home-chat-only')).toBeNull()
   })
 
   it('asks nothing with the Feature Preview off', async () => {

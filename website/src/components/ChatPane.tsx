@@ -82,7 +82,7 @@ import { isUnpinnedModel } from '../lib/jevRoute'
 import { useQueuedMessageActions } from '../hooks/useQueuedMessageActions'
 import { usePinnedScrollOrigin } from '../hooks/usePinnedScrollOrigin'
 import { useAppSelector, useAppDispatch, useAppStore, store } from '../store'
-import { PANE_HYDRATE_LIMIT, selectPageLoaded, selectSlotMessages, selectSlotStreamState, selectSlotToolLog, selectComposerBusy, hydrateSlotMessages, holdHydratedSlotPane, appendSlotMessage, loadOlderMessages, loadOlderSlotMessages, stageToMainComposer, pendingQuestionFor } from '../store/chatSlice'
+import { PANE_HYDRATE_LIMIT, selectPageLoaded, selectSlotMessages, selectSlotStreamState, selectSlotToolLog, selectComposerBusy, hydrateSlotMessages, clearSlotHydrated, holdHydratedSlotPane, appendSlotMessage, loadOlderMessages, loadOlderSlotMessages, stageToMainComposer, pendingQuestionFor } from '../store/chatSlice'
 import { takeHeldText, useHeldText } from '../utils/composerRestore'
 import { useHeldWindowWarm } from './chat/useHeldWindowWarm'
 import { deriveFollowUpOptions } from '../app-sdk/protocol'
@@ -100,8 +100,7 @@ import FlyingQuote from './FlyingQuote'
 import { revealComposer } from '../pages/chat/composerFocus'
 import { api } from '../api/client'
 import { useNoteChips } from './chat/noteChips'
-import { slotMessagesQueryKey } from '../api/slotMessagesQuery'
-import { releasePaneSlotLater } from './releasePaneSlot'
+import { releaseUnobservedPaneSlot, slotMessagesQueryKey } from '../api/slotMessagesQuery'
 import { Composer, type ComposerHandle, type ComposerVoiceOptions } from '../chat-core/composer/Composer'
 import { PANE_DICTATION_SCOPE, markDictated, noteComposerEdit } from '../chat-core/composer/dictationProvenance'
 import { slotApprovalMode } from '../utils/slotApprovalMode'
@@ -197,7 +196,6 @@ export default function ChatPane({
   appSessionControls = false,
   readOnly = false,
   readOnlyFooter,
-  jumpTo = null,
 }: ChatPaneProps) {
   const dispatch = useAppDispatch()
   const provider = useProvider()
@@ -822,7 +820,11 @@ export default function ChatPane({
   useEffect(() => {
     const slot = slotKey
     dispatch(holdHydratedSlotPane(slot))
-    return () => { releasePaneSlotLater(queryClient, dispatch, slot) }
+    return () => {
+      queueMicrotask(() => {
+        if (releaseUnobservedPaneSlot(queryClient, slot)) dispatch(clearSlotHydrated(slot))
+      })
+    }
   }, [slotKey, paneIsActive, dispatch, queryClient])
 
   // Scroll follow (auto-pin, release, jump pill) is owned by the virtualizer
@@ -1027,17 +1029,6 @@ export default function ChatPane({
     },
     resetKey: slotKey,
   })
-  // A host's jump target, taken once per target: straight onto a row the pane
-  // already holds, else through the walk once the first page has landed.
-  const jumpKey = jumpTo ? `${jumpTo.ts}\n${jumpTo.mid ?? ''}` : ''
-  const jumpedTo = useRef('')
-  const jumpHeld = !!jumpTo && messages.some(m => m.ts === jumpTo.ts)
-  useEffect(() => {
-    if (!jumpTo || jumpedTo.current === jumpKey || !(jumpHeld || transcriptLoaded)) return
-    jumpedTo.current = jumpKey
-    if (jumpHeld) landHit({ ts: jumpTo.ts, mid: jumpTo.mid })
-    else showHit({ ts: jumpTo.ts, mid: jumpTo.mid })
-  }, [jumpKey, jumpTo, jumpHeld, transcriptLoaded, landHit, showHit])
   const showHitInChat = useCallback((hit: ChatHistoryHit) => {
     setHistoryLoadError(null)
     showHit({ ts: hit.ts, mid: hit.mid })

@@ -74,7 +74,7 @@ import { showsSubagentWork } from '../chat/sessionLane'
 import { CREW_GROUP_LABEL_KEY, isWakeOf } from '../../lib/crewWorkers'
 import { BotMessagingColumn } from './botMessaging/BotMessagingColumn'
 import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, useBotHomeStream } from './botMessaging/BotHomeStream'
-import { useBotMessagingView, useOpenChannel } from './botMessaging/useBotMessaging'
+import { useOpenChannel } from './botMessaging/useBotMessaging'
 import { useMoveToBackgroundShortcut } from '../chat/backgroundTasks/moveAllToBackground'
 
 /** The notice for a refused Fresh start, by the route's refusal code: queued
@@ -656,7 +656,6 @@ export function MembersPageThreadColumn({
   // or its own chat read only while the Working transcript switch is on.
   const home = useBotHomeStream(active?.slug ?? '')
   // A reply the Bot wrote only in its chat: its transcript opens on that row.
-  const transcriptAt = useBotMessagingView().at
   const { rosterQuery, loaded, loadError, members } = rosterRead
   const { crewAgentsQuery, closeCrewEditor, openCrewDangerZone, profileRegistryQuery } = crewEditing
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, setTeamDialog } = teamsRead
@@ -1229,7 +1228,6 @@ export function MembersPageThreadColumn({
                         // The Working transcript is a read-only debug view (owner's call).
                         readOnly={home.transcript}
                         readOnlyFooter={<TranscriptReadOnlyBar />}
-                        jumpTo={home.transcript ? transcriptAt : null}
                         frameless
                         followContentWidth
                         // The DM is this page's main composer, so it owns the

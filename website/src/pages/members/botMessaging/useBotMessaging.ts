@@ -352,11 +352,8 @@ interface View {
   /** The transcript was opened to answer the Bot's waiting card: take the
    *  reader to it once it is drawn. */
   answer: boolean
-  /** The transcript was opened at one of its messages (a reply the Bot wrote
-   *  only in its chat): land on it once it is drawn. */
-  at: { ts: string; mid?: string } | null
 }
-let view: View = { open: null, newOpen: false, transcript: null, answer: false, at: null }
+let view: View = { open: null, newOpen: false, transcript: null, answer: false }
 const viewListeners = new Set<() => void>()
 const setView = (next: Partial<View>) => { view = { ...view, ...next }; viewListeners.forEach(l => l()) }
 const subscribeView = (l: () => void) => { viewListeners.add(l); return () => { viewListeners.delete(l) } }
@@ -369,11 +366,9 @@ export const botMessagingView = {
   openChannel(id: string) { setView({ open: id }) },
   close() { setView({ open: null }) },
   setNewOpen(newOpen: boolean) { setView({ newOpen }) },
-  setTranscript(bot: string | null) { setView({ transcript: bot, answer: false, at: null }) },
+  setTranscript(bot: string | null) { setView({ transcript: bot, answer: false }) },
   /** Open *bot*'s transcript at the card its turn waits on. */
-  answerInTranscript(bot: string) { setView({ transcript: bot, answer: true, at: null }) },
-  /** Open *bot*'s transcript at one of its messages. */
-  openTranscriptAt(bot: string, at: { ts: string; mid?: string }) { setView({ transcript: bot, answer: false, at }) },
+  answerInTranscript(bot: string) { setView({ transcript: bot, answer: true }) },
   answered() { setView({ answer: false }) },
 }
 
