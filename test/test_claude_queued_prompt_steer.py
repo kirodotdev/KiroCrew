@@ -146,6 +146,20 @@ async def _steer(client: AcpClient, wire: _Wire, text: str) -> int:
     return int(prompts[-1]["id"])
 
 
+def _cancel_answers(client: AcpClient, wire: _Wire, steers: list[int]) -> list[str]:
+    """Have the adapter answer *steers* ``cancelled`` when Crew cancels; each cancel is noted."""
+    cancels: list[str] = []
+
+    async def _cancel() -> None:
+        cancels.append("cancel")
+        wire.put(_text("late output of the first one"))
+        for steer_id in steers:
+            wire.answer(steer_id, "cancelled")
+
+    client._write_steer_cancel = _cancel  # type: ignore[method-assign]
+    return cancels
+
+
 async def _read_all(wire: _Wire) -> None:
     """Until the read loop has taken every frame put so far."""
     await async_wait_until(wire.inbound.empty)
@@ -423,6 +437,7 @@ async def test_a_credential_failure_of_an_earlier_steer_fails_the_turn_with_its_
         turn = await _start(client, spawned)
         first = await _steer(client, wire, "first change")
         second = await _steer(client, wire, "second change")
+        cancels = _cancel_answers(client, wire, [second])
         wire.answer(PROMPT_ID)
         wire.put(_text("API Error: 403 The security token has expired", "msg-err"))
         error = {"code": -32000, "message": "Authentication required"}
@@ -431,7 +446,7 @@ async def test_a_credential_failure_of_an_earlier_steer_fails_the_turn_with_its_
             await turn.done()
         assert "token has expired" in caught.value.harness_failure_text
         assert turn.kinds() == []
-        assert client._orphan_steers == {second}
+        assert cancels == ["cancel"]
 
 
 def _hold_writes(client: AcpClient, wire: _Wire) -> asyncio.Future[None]:
@@ -761,7 +776,7 @@ async def test_a_steer_the_turn_left_behind_when_it_failed_counts_as_a_waiting_m
         client = _client()
         wire = _Wire(client)
         turn = await _start(client, spawned)
-        await _steer(client, wire, "change course")
+        _cancel_answers(client, wire, [await _steer(client, wire, "change course")])
         wire.put(JsonRpcMessage(id=PROMPT_ID, error=_BOOM))
         with pytest.raises(AcpError, match="boom"):
             await turn.done()
@@ -845,3 +860,90 @@ async def test_a_steer_is_handed_back_when_the_process_dies(shown: bool):
             await turn.done()
         assert turn.consumed() == []
         assert _waits(client)
+
+
+@pytest.mark.asyncio
+async def test_an_answered_steer_frees_its_place_in_the_turn(monkeypatch):
+    """A long turn takes a new steer however many it has already read; only the
+    unanswered ones count, and an answered one's text is not kept."""
+    monkeypatch.setattr(acp_client, "_MAX_CONCURRENT_STEERS", 1)
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        steer_id = await _steer(client, wire, "step 0")
+        assert await client.steer("one too many") is False
+        wire.answer(PROMPT_ID)
+        for n in range(1, 4):
+            # The next steer is on its way when this one is answered, as in a real turn.
+            monkeypatch.setattr(acp_client, "_MAX_CONCURRENT_STEERS", 2)
+            next_id = await _steer(client, wire, f"step {n}")
+            monkeypatch.setattr(acp_client, "_MAX_CONCURRENT_STEERS", 1)
+            wire.answer(steer_id)
+            await async_wait_until(lambda: len(turn.consumed()) == n)
+            steer_id = next_id
+        record = client._steer_turn
+        assert record is not None
+        assert [text for text in record.raw.values() if text] == ["step 3"]
+        monkeypatch.setattr(acp_client, "_MAX_CONCURRENT_STEERS", 2)
+        last_id = await _steer(client, wire, "step 4")
+        wire.answer(steer_id)
+        wire.answer(last_id)
+        await turn.done()
+        assert turn.consumed() == [_wrapped(f"step {n}") for n in range(5)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", ["own-prompt", "earlier-steer"])
+async def test_a_failed_turn_cancels_the_steers_behind_it_before_it_ends(failed: str):
+    """The adapter would start the next queued prompt, whose output would then be read
+    between turns as a turn of the agent's own, beside the caller's own retry of it."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        error = {"code": -32603, "message": "Internal error: API Error: 500"}
+        failing = PROMPT_ID
+        if failed == "earlier-steer":
+            failing = await _steer(client, wire, "the one that fails")
+            wire.answer(PROMPT_ID)
+            error = {"code": -32000, "message": "Authentication required"}
+        first = await _steer(client, wire, "first")
+        second = await _steer(client, wire, "second")
+        cancels = _cancel_answers(client, wire, [second, first])
+        wire.put(JsonRpcMessage(id=failing, error=error))
+        with pytest.raises(AcpError):
+            await turn.done()
+
+        assert cancels == ["cancel"]
+        assert not getattr(client, "_orphan_steers", None)
+        assert turn.consumed() == []
+        assert EVENT_TEXT_CHUNK not in turn.kinds()
+        # Claude can have started on the first one, so only the second is known unread.
+        assert client.held_steers_unsent == {"second"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handed_off", [False, True], ids=["own-prompt-runs", "first-steer-runs"])
+async def test_a_stop_names_the_steers_claude_code_never_took(handed_off: bool):
+    """A peer's steer is marked delivered when it is sent, and the caller queues a marked
+    one only when the client names it as unsent."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        first = await _steer(client, wire, "first <b>")
+        second = await _steer(client, wire, "second <b>")
+        if handed_off:
+            wire.answer(PROMPT_ID)
+            await _read_all(wire)
+        client._cancelled = True
+        # The adapter answers the queued prompts first, then the one that runs.
+        for rid in [second, first] if handed_off else [first, second, PROMPT_ID]:
+            wire.answer(rid, "cancelled")
+        await turn.done()
+
+        assert turn.consumed() == []
+        assert turn.events[-1].stop_reason == "cancelled"
+        unsent = {"second <b>"} if handed_off else {"first <b>", "second <b>"}
+        assert client.held_steers_unsent == unsent

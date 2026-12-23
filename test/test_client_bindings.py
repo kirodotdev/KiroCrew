@@ -84,6 +84,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_broker_only_spec_mounts": ("function", False, "484e184f538e", "client_mcp_array"),
     "_build_permission_event": ("function", False, "e64128661dfa", "client_permissions"),
     "_cancel_idle_reader": ("function", False, "b60c5fea256e", "client_transport"),
+    "_cancel_unanswered_steers": ("function", True, "f604c3478f16", "client_turn_control"),
     "_capture_available_models": ("function", False, "8e047a255b27", "client_model_selection"),
     "_claim_stdout": ("function", True, "b60c5fea256e", "client_transport"),
     "_claim_stubs_before_session": ("function", True, "b60c5fea256e", "client_mcp_array"),

@@ -490,7 +490,8 @@ unavailable and the gateway holds the message as a pending steer
 of the same turn; the held attempt skips the key's refusal, marks the steer
 delivered before the injection (`slot._deferred_steer_delivered`), and the turn's
 teardown requeue skips a marked steer. A marked steer the Claude Code client only
-buffered behind an open tool call, then dropped unwritten or had refused
+buffered behind an open tool call, then dropped unwritten or had refused, or sent as a
+queued prompt that a cancel took out of Claude Code's queue
 (`held_steers_unsent`), loses its mark when the turn releases its client: the
 teardown queues it and its receipt reads `queued@<time>`, and a hard stop tells its
 sender it will not run. On the Claude Code and Codex paths it is

@@ -41,7 +41,8 @@ A steer is reported consumed as soon as the turn has read it:
 A steer answered otherwise is not reported, and the caller's pending entry for
 it is queued by the turn's teardown, as for every concurrent-prompt steer. It then
 counts as a waiting message (:func:`note_unread`), so a turn that only a Workflow's
-agents work in ends for it.
+agents work in ends for it. One that a cancel took out of Claude Code's queue is also
+named in ``AcpClient.held_steers_unsent``, so a peer's steer is queued too.
 
 Spoken only by ``AcpClient``; ``client_turn_control.steer`` routes a claude steer
 here when :func:`ready` holds, and ``client_turn._dispatch_events`` hands every
@@ -65,6 +66,7 @@ from kiro_crew.acp.transport_errors import AcpError, _raise_acp_error
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
     EVENT_STEER_CONSUMED,
+    STOP_REASON_CANCELLED,
     STOP_REASON_END_TURN,
     STOP_REASON_MAX_TOKENS,
     AcpEvent,
@@ -79,6 +81,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.acp.client")
 
 _NO_EVENTS: tuple[AcpEvent, ...] = ()
+#: Stands for the receipt of an answered steer, so its text is not kept all turn.
+_SETTLED_RECEIPT = AcpEvent(kind=EVENT_STEER_CONSUMED)
 
 
 def ready(client: AcpClient) -> bool:
@@ -141,6 +145,9 @@ async def read(
       does a credential failure of an earlier one, which every later one would meet
       too: the turn's exit owes those a cancel, and the caller queues them.
 
+    * An error that ends the turn first cancels the steers behind it. The adapter would
+      start the next one, and between turns its output reads as a turn of the agent's own.
+
     Both decisions wait for a steer still being written: Claude can have it already,
     so a turn that ended here would drop its reply. Once one of them ends the turn it
     takes no more steers, for the same reason: the caller queues those.
@@ -157,6 +164,9 @@ async def read(
         action, msg, events = await _steer_answer(client, turn, action, msg, req_id)
     if action in ("complete", "error"):
         turn.ending = True
+    if action == "error":
+        await _writes_settled(client, turn)
+        await client._cancel_unanswered_steers(turn)
     return action, msg, events
 
 
@@ -189,6 +199,17 @@ def note_unread(client: AcpClient, turn: _ConcurrentSteerTurn) -> None:
     """
     if turn.accepted - turn.reported.keys():
         workflow_steer.note_unrun(client)
+    dropped = [
+        rid
+        for rid in sorted(turn.accepted & turn.answers.keys())
+        if client.backend == ACP_BACKEND_CLAUDE
+        and _result(turn.answers[rid][0]).get("stopReason") == STOP_REASON_CANCELLED
+    ]
+    # The cancel took these out of Claude Code's queue. The oldest can be the one it was
+    # working on, unless the turn's own prompt was still running.
+    for rid in dropped if turn.stopped else dropped[1:]:
+        if rid not in turn.reported:
+            client._held_steer_unsent().add(turn.raw[rid])
     turn.accepted.clear()
 
 
@@ -201,6 +222,7 @@ def _own_answer(
 ) -> tuple[str, JsonRpcMessage, tuple[AcpEvent, ...]]:
     result = _result(msg)
     reason = result.get("stopReason")
+    turn.stopped = reason == STOP_REASON_CANCELLED
     runs_on = reason in (STOP_REASON_END_TURN, STOP_REASON_MAX_TOKENS)
     if client._cancelled or not runs_on or not _outstanding(turn):
         return action, msg, _NO_EVENTS
@@ -254,6 +276,10 @@ async def _steer_answer(
             # Sent again, now judged: ``hold_read_receipts`` can hold it, and the next
             # event can be as far off as the later steer's first output.
             events = (receipt,)
+        if reason != STOP_REASON_CANCELLED:
+            turn.steers[rid] = turn.raw[rid] = ""
+            if rid in turn.reported:
+                turn.reported[rid] = _SETTLED_RECEIPT
         return "skip", msg, events
     if msg.error is not None:
         # The turn's work failed: its caller needs the error, a sign-in failure included.

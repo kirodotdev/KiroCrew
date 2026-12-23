@@ -135,7 +135,8 @@ class _ConcurrentSteerTurn:
     ``next_unreported`` says a hand-off came and no cycle output has been read since.
     ``writing`` holds a future per ``steer()`` call still sending its frame, done once
     the steer is in ``accepted`` or will not be. ``ending`` says the turn's end was
-    decided, so it takes no more steers.
+    decided, so it takes no more steers. ``raw`` holds each text as ``steer()`` got it,
+    and ``stopped`` says the turn's own prompt was answered ``cancelled``.
     """
 
     steers: dict[int, str] = field(default_factory=dict)
@@ -147,6 +148,8 @@ class _ConcurrentSteerTurn:
     next_unreported: bool = False
     writing: set[asyncio.Future[None]] = field(default_factory=set)
     ending: bool = False
+    raw: dict[int, str] = field(default_factory=dict)
+    stopped: bool = False
 
 
 # Named by the path callers import it from, as it was before the split.
@@ -1338,7 +1341,7 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
 
     False, so the caller queues the text, when no prompt turn of ours is
     running, when the steer is past ``_MAX_CONCURRENT_STEER_CHARS`` or the
-    turn already holds ``_MAX_CONCURRENT_STEERS``, and when the turn ended
+    turn already holds ``_MAX_CONCURRENT_STEERS`` unanswered, and when the turn ended
     while the frame was being written. The id is registered on the turn's
     record before the write, and whoever closes that record -- the settle or
     the turn's own exit -- decides what is owed for it: nothing when it was
@@ -1349,16 +1352,20 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
     turn = getattr(self, "_steer_turn", None)
     if turn is None or turn.closed or turn.ending or not self.has_active_turn():
         return False
-    if len(text) > _MAX_CONCURRENT_STEER_CHARS or len(turn.steers) >= _MAX_CONCURRENT_STEERS:
+    if len(text) > _MAX_CONCURRENT_STEER_CHARS:
+        return False
+    # An answered steer frees its place: a claude turn goes on past each answer.
+    if len(turn.steers.keys() - turn.answers.keys()) >= _MAX_CONCURRENT_STEERS:
         return False
     wrapped = wrap_user_message(text)
     sent: list[int] = []
-    steers = turn.steers
+    steers, raw = turn.steers, turn.raw
 
     def _register(rid: int) -> None:
         # Before the write, so the turn can never read the answer unclaimed.
         sent.append(rid)
         steers[rid] = wrapped
+        raw[rid] = text
 
     batch_guard.note_prompt(getattr(self, "_batch_window", None), text)
     settled: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -1377,6 +1384,7 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
     except BaseException:
         if sent and not turn.closed:
             turn.steers.pop(sent[0], None)
+            turn.raw.pop(sent[0], None)
         raise
     finally:
         turn.writing.discard(settled)
@@ -1547,10 +1555,7 @@ async def _settle_concurrent_steers(
                 len(ran_alone),
                 self._session_id,
             )
-            await self._write_steer_cancel()
-            await self._read_steer_answers(
-                ran_alone, _CONCURRENT_STEER_CANCEL_SECS, into=turn.answers
-            )
+            await self._cancel_unanswered_steers(turn)
     finally:
         self._close_steer_turn(turn)
     clean = (
@@ -1574,6 +1579,14 @@ async def _settle_concurrent_steers(
             consumed.append(wrapped)
             turn.accepted.discard(rid)
     return consumed
+
+
+async def _cancel_unanswered_steers(self: AcpClient, turn: "_ConcurrentSteerTurn") -> None:
+    """Cancel *turn*'s unanswered steers and read their answers, under its read lock."""
+    waiting = set(turn.steers) - set(turn.answers)
+    if waiting:
+        await self._write_steer_cancel()
+        await self._read_steer_answers(waiting, _CONCURRENT_STEER_CANCEL_SECS, into=turn.answers)
 
 
 async def _read_steer_answers(

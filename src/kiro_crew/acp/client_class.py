@@ -1589,6 +1589,7 @@ class AcpClient:
     _close_steer_turn = _client_turn_control._close_steer_turn
     _add_orphan_steers = _client_turn_control._add_orphan_steers
     _settle_concurrent_steers = _client_turn_control._settle_concurrent_steers
+    _cancel_unanswered_steers = _client_turn_control._cancel_unanswered_steers
     _read_steer_answers = _client_turn_control._read_steer_answers
     _write_steer_cancel = _client_turn_control._write_steer_cancel
     _settle_orphan_steers = _client_turn_control._settle_orphan_steers
@@ -1644,8 +1645,8 @@ class AcpClient:
         return frozenset(getattr(self, "_held_steers_unanswered", ()))
 
     # The text of each held steer of the running or last turn that the adapter
-    # never took: dropped from the buffer unwritten, or written and refused,
-    # until the next turn starts.
+    # never took: dropped from the buffer unwritten, written and refused, or
+    # taken out of its queue by a cancel, until the next turn starts.
     _held_steers_unsent: set[str]
 
     @property
@@ -1654,10 +1655,10 @@ class AcpClient:
 
         A steer held behind an open tool call answers True without being
         written. This names each such text still buffered, dropped from the
-        buffer unwritten when its turn stopped, or written and refused, so a
-        caller that marked it delivered queues it instead. A write in flight
-        is not here (see :attr:`held_steers_possibly_delivered`). Reset when
-        the next turn starts.
+        buffer unwritten when its turn stopped, written and refused, or taken out
+        of Claude Code's queue by a cancel (``claude_queued_steer``), so a caller
+        that marked it delivered queues it instead. A write in flight is not here
+        (see :attr:`held_steers_possibly_delivered`). Reset when the next turn starts.
         """
         unresolved = getattr(self, "_held_steers_unanswered", ())
         buffered = {
