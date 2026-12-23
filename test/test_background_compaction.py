@@ -121,6 +121,9 @@ class _Sessions:
     def first_turn_history_owed_pending(self, key: str) -> bool:
         return self.history_owed
 
+    def rotation_replay_owed(self, key: str) -> int:
+        return 0
+
     def consume_replay_suppression(self, key: str) -> bool:
         suppressed, self.suppressed = self.suppressed, False
         return suppressed

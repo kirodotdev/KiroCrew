@@ -413,11 +413,6 @@
     var tag = tagOf(el);
     return tag === "iframe" || tag === "frame";
   }
-  // The address *doc* answers for: of the page that wrote it, where it has none of its own.
-  function addressOf(doc) {
-    return doc.URL.startsWith("about:") && doc.defaultView && doc.defaultView.frameElement ?
-      addressOf(doc.defaultView.frameElement.ownerDocument) : doc.URL;
-  }
 
   // From an element's own document to this one's viewport: the content boxes of
   // the same-origin frames it sits in, so a ref inside one is clicked where it is.
@@ -434,6 +429,12 @@
       doc = fe.ownerDocument;
     }
     return [x, y];
+  }
+
+  // A point of this page as input takes it: CSS pixels of what a pinch leaves in view.
+  function inView(x, y) {
+    var seen = window.visualViewport || { offsetLeft: 0, offsetTop: 0 };
+    return [x - seen.offsetLeft, y - seen.offsetTop];
   }
 
   function labelText(el) {
@@ -1281,7 +1282,8 @@
       return out;
     },
 
-    // Scroll a ref into view (unless `scroll` is false) and return its centre in CSS pixels.
+    // Scroll a ref into view (unless `scroll` is false) and return its centre, `inView`. `own`: that centre hits the element, not what
+    // lies over it or what a scroll box around it shows in its place.
     resolve: function (ref, scroll) {
       var el = lookup(ref);
       if (!el) return refuse("ref_stale");
@@ -1291,10 +1293,14 @@
       var r = el.getBoundingClientRect();
       if (!r || (r.width === 0 && r.height === 0)) return refuse("ref_stale");
       var off = docOffset(el);
+      var x = r.left + r.width / 2, y = r.top + r.height / 2;
+      var root = plain(el).getRootNode(), hit = root.elementFromPoint && root.elementFromPoint(x, y);
+      var at = inView(off[0] + x, off[1] + y);
       return {
         ok: true,
-        x: off[0] + r.left + r.width / 2,
-        y: off[1] + r.top + r.height / 2,
+        own: !!hit && plain(el).contains(hit),
+        x: at[0],
+        y: at[1],
         w: r.width,
         h: r.height,
         tag: tagOf(el),
@@ -1325,7 +1331,7 @@
       var hasFocus = !!(document.hasFocus && document.hasFocus());
       // Nothing focused, or focus went into a same-origin frame with nothing
       // focused inside it.
-      if (!active || (active === document.body && !active.isContentEditable) || frameDoc(active)) return { focused: false, password: false, asked: false, tag: "", url: addressOf(active && frameDoc(active) || document), hasFocus: hasFocus };
+      if (!active || (active === document.body && !active.isContentEditable) || frameDoc(active)) return { focused: false, password: false, asked: false, tag: "", ref: active && assignRef(active), hasFocus: hasFocus };
       // A cross-origin frame this page cannot see into (the gateway asks it).
       if (isFrame(active)) return { focused: true, frame: true, password: false, asked: false, secretish: insideSecretEditable(active), tag: "iframe", hasFocus: hasFocus };
       // A rich editor's own selection: `type` clears a non-empty one with a Delete
@@ -1349,7 +1355,7 @@
         tag: tagOf(active),
         // An `object` that shows an image.
         pageless: active.contentWindow === null || undefined,
-        url: addressOf(plain(active).ownerDocument),
+        ref: assignRef(active),
         hasFocus: hasFocus
       };
     },
@@ -1528,9 +1534,9 @@
       });
     },
 
-    // The frames a secret field holds and the inputs that have their name from the custom
-    // element around them, for the replay mask (`screencast.mask_rule`).
-    heldParts: function () {
+    // One frame a secret field may hold (`frames.held`); all it does, and the inputs that have
+    // their name from the custom element around them, for the replay mask (`screencast.mask_rule`).
+    holdsFrame: heldFrame, heldParts: function () {
       var held = [];
       countFields("iframe,frame,input,textarea", function (el) { if (heldFrame(el) || inShell(el)) held.push(el); });
       return held;
@@ -1673,7 +1679,7 @@
     // The executor's guard, just before input: the observed element still is what
     // the answer was about (same guard), is enabled, visible, in the viewport and
     // not covered at its centre; a typed-into field is editable and not secret; a
-    // select still offers the option. Answers its centre, or why not.
+    // select still offers the option. Answers its centre, `inView`, or why not.
     check: function (ref, kind, guard, optionIndex) {
       var el = lookup(ref);
       if (!el) return refuse("gone");
@@ -1692,7 +1698,8 @@
         if (!opt || opt.disabled) return refuse("stale");
         return { ok: true, value: opt.value };
       }
-      return { ok: true, x: x, y: y };
+      var at = inView(x, y);
+      return { ok: true, x: at[0], y: at[1] };
     },
 
     // Focus a field and select its whole text, so the next typed text replaces it.
@@ -1976,7 +1983,7 @@
         duration: isFinite(pick.duration) ? pick.duration : null,
         volume: pick.volume,
         muted: !!pick.muted,
-        center: r.width > 0 && r.height > 0 ? [r.left + r.width / 2, r.top + r.height / 2] : null
+        center: r.width > 0 && r.height > 0 ? inView(r.left + r.width / 2, r.top + r.height / 2) : null
       };
     }
   };
