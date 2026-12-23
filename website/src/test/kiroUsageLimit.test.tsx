@@ -80,13 +80,13 @@ describe('extraCreditsInUse', () => {
 })
 
 describe('limitOptions', () => {
-  it('offers only what the plan says it allows', () => {
-    expect(limitOptions(read({ windows: [WEEK] }))).toEqual({ upgrade: false, buyAddOns: false })
-    expect(limitOptions(read({ windows: [WEEK], can_upgrade: true }))).toEqual({ upgrade: true, buyAddOns: false })
-    expect(limitOptions(read({ windows: [WEEK], ...ALLOWED, account_type: 'BuilderId' }))).toEqual({ upgrade: true, buyAddOns: true })
+  it.each(['BuilderId', 'SocialGoogle', 'SocialGithub'])('offers a personal account (%s) only what its plan allows', account_type => {
+    expect(limitOptions(read({ windows: [WEEK], account_type }))).toEqual({ upgrade: false, buyAddOns: false })
+    expect(limitOptions(read({ windows: [WEEK], can_upgrade: true, account_type }))).toEqual({ upgrade: true, buyAddOns: false })
+    expect(limitOptions(read({ windows: [WEEK], ...ALLOWED, account_type }))).toEqual({ upgrade: true, buyAddOns: true })
   })
 
-  it.each(['IamIdentityCenter', 'ExternalIdp'])('offers nothing to an organization account (%s)', account_type => {
+  it.each(['IamIdentityCenter', 'ExternalIdp', 'ApiKey', 'SomethingNew', undefined])('offers nothing to an account not known to be personal (%s)', account_type => {
     expect(limitOptions(read({ windows: [WEEK], ...ALLOWED, account_type }))).toEqual({ upgrade: false, buyAddOns: false })
   })
 })
@@ -124,7 +124,7 @@ describe('fmtResetTime', () => {
 
 describe('a reached limit in the account popup', () => {
   const open = (usage: KiroUsagePayload) =>
-    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={read({ email: 'owner@example.com', ...usage })} />)
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={read({ email: 'owner@example.com', account_type: 'BuilderId', ...usage })} />)
 
   it('says which window, until when, and links to the plans and the additional credits', async () => {
     open({ windows: [SPENT_5H, WEEK], ...ALLOWED })

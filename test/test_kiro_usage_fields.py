@@ -500,6 +500,34 @@ class TestMoneyAmounts:
         ]
         assert (add_on["left"], add_on["total"]) == (350.0, 500.0)
 
+    def test_packs_listed_as_overage_credits_are_listed_too(self, monkeypatch):
+        body = self._body(meta="nope")
+        body["usageBreakdownList"][0]["overageCredits"] = [
+            {"currentUsage": 40, "usageLimit": 100},
+            {"currentUsage": 1, "usageLimit": 0},
+            *({"currentUsage": 0, "usageLimit": 10} for _ in range(6)),
+        ]
+        add_on = _read(monkeypatch, body).usage["add_on_credits"]
+        assert (add_on["left"], add_on["total"]) == (120.0, 160.0)
+        assert add_on["packs"] == [
+            {"used": 40.0, "total": 100.0},
+            *[{"used": 0.0, "total": 10.0}] * 4,
+        ]
+
+    def test_a_monthly_reading_lists_no_packs(self, monkeypatch):
+        body = self._body(
+            meta={
+                contract.ADD_ON_TOTAL_USED_KEY: 150,
+                contract.ADD_ON_TOTAL_LIMIT_KEY: 500,
+                contract.ADD_ONS_KEY: [{"currentUsage": 150, "usageLimit": 500}],
+            }
+        )
+        listed = _read(monkeypatch, body).usage["add_on_credits"]
+        del body["usageBreakdownList"][0][contract.USAGE_WINDOWS_KEY]
+        monthly = _read(monkeypatch, body).usage["add_on_credits"]
+        assert "packs" in listed
+        assert monthly == {"left": 350.0, "total": 500.0}
+
     @pytest.mark.parametrize(("currency", "money"), [("USD", True), ("U$D", False)])
     def test_money_on_the_listed_packs_alone_follows_the_currency(
         self, monkeypatch, currency, money
@@ -536,7 +564,11 @@ class TestMoneyAmounts:
     def test_unreadable_totals_fall_back_to_the_listed_packs(self, monkeypatch, meta):
         body = self._body(meta=meta)
         body["usageBreakdownList"][0]["overageCredits"] = [{"currentUsage": 1, "usageLimit": 9}]
-        assert _read(monkeypatch, body).usage["add_on_credits"] == {"left": 8.0, "total": 9.0}
+        assert _read(monkeypatch, body).usage["add_on_credits"] == {
+            "left": 8.0,
+            "total": 9.0,
+            "packs": [{"used": 1.0, "total": 9.0}],
+        }
 
     def test_spent_totals_leave_nothing(self, monkeypatch):
         meta = {contract.ADD_ON_TOTAL_USED_KEY: 900, contract.ADD_ON_TOTAL_LIMIT_KEY: 500}

@@ -134,17 +134,19 @@ def with_windows(
     *pool* is the ``usageBreakdownList`` entry the credit reading was read from (the
     plan pool), ``None`` when the answer has none. With no windows, *mapped* is
     returned unchanged. With windows, the reading keeps everything but the monthly
-    numbers and gains ``windows`` and :func:`plan_options`; with windows and no credit
-    reading, the windows and *balances* (the bonuses, packs, shared pool and currency
-    read beside the plan pool) ARE the reading. No side effect: the pause rule learns the windows
+    numbers, takes *balances* (the bonuses, the packs with each one listed, the shared
+    pool and the currency read beside the plan pool) and gains ``windows`` and
+    :func:`plan_options`; with windows and no credit reading, those ARE the reading.
+    No side effect: the pause rule learns the windows
     only once the reading is published (``sessions._publish_usage``).
     """
     windows = contract.usage_windows_of(pool, _now()) or []
     if not windows or not isinstance(data, Mapping):
         return mapped
-    base = (
-        mapped if mapped is not None else {"source": "api", **plan_fields(data), **(balances or {})}
-    )
+    base = {
+        **(mapped if mapped is not None else {"source": "api", **plan_fields(data)}),
+        **(balances or {}),
+    }
     reading = {k: v for k, v in base.items() if k not in _MONTHLY_FIELDS}
     reading.update(plan_options(data))
     reading["windows"] = window_fields(windows)

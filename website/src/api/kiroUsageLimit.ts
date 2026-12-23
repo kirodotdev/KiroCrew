@@ -29,12 +29,17 @@ export function windowToWaitFor(usage: KiroCreditUsage, nowMs: number): KiroUsag
     .reduce<KiroUsageWindow | undefined>((last, w) => (last && last.resetsAt! >= w.resetsAt! ? last : w), undefined)
 }
 
-/** The `accountType`s of an organization's sign-in, whose plan an administrator manages. */
-const ORGANIZATION_ACCOUNTS = new Set(['iamidentitycenter', 'externalidp'])
+/** Whether an `accountType` is a person's own sign-in: a Builder ID or a social one. Any other,
+ *  an API key's and an unknown one included, may be an organization's seat, whose plan an
+ *  administrator manages. */
+function isPersonalAccount(accountType?: string): boolean {
+  const type = accountType?.trim().toLowerCase() ?? ''
+  return type === 'builderid' || type.startsWith('social')
+}
 
-/** What the user can do at a limit; an organization's user, neither. */
+/** What the user can do at a limit: only on their own account, and only what its plan allows. */
 export function limitOptions(usage: KiroCreditUsage): { upgrade: boolean; buyAddOns: boolean } {
-  const own = !ORGANIZATION_ACCOUNTS.has(usage.accountType?.trim().toLowerCase() ?? '')
+  const own = isPersonalAccount(usage.accountType)
   return { upgrade: own && usage.canUpgrade === true, buyAddOns: own && usage.canBuyAddOns === true }
 }
 

@@ -936,11 +936,15 @@ def _nested_bonuses(credit: dict) -> list[dict[str, object]]:
     return out
 
 
-def _add_on_packs(meta: dict) -> list[dict[str, object]]:
-    """The packs of an ``addOnMetadata``: ``{"used", "total"}``, ``days_left`` and money when sent."""
-    listed = meta.get(contract.ADD_ONS_KEY)
+def _add_on_packs(listed: object) -> list[dict[str, object]]:
+    """The first :data:`contract.MAX_ADD_ONS` readable packs of a pack list.
+
+    Each is ``{"used", "total"}``, with ``days_left`` and money when sent.
+    """
     out: list[dict[str, object]] = []
-    for pack in listed[: contract.MAX_ADD_ONS] if isinstance(listed, list) else []:
+    for pack in listed if isinstance(listed, list) else []:
+        if len(out) >= contract.MAX_ADD_ONS:
+            break
         if not isinstance(pack, dict):
             continue
         used, total = _bounded(pack.get("currentUsage")), _bounded(pack.get("usageLimit"))
@@ -974,7 +978,7 @@ def _add_on_totals(b: dict) -> dict[str, object] | None:
             meta, contract.ADD_ON_TOTAL_USED_AMOUNT_KEY, contract.ADD_ON_TOTAL_LIMIT_AMOUNT_KEY
         )
     )
-    packs = _add_on_packs(meta)
+    packs = _add_on_packs(meta.get(contract.ADD_ONS_KEY))
     if packs:
         out["packs"] = packs
     return out
@@ -987,7 +991,8 @@ def _add_on_credits(breakdowns: list[dict]) -> dict[str, object] | None:
     entry's, the organization's pool included, are never the user's. Otherwise the packs listed under ``overageCredits`` are summed: a credit-pool
     admin's "Buy more credits" shows there, beside a seat plan's own overage packs.
     The result is ``{"left", "total"}`` over every pack with a readable used amount
-    and a total above zero (the Kiro CLI drops the rest); ``None`` when there is none.
+    and a total above zero (the Kiro CLI drops the rest), with the first of them listed
+    as ``packs``; ``None`` when there is none.
 
     The packs of the first entry that lists any are summed, so a pool's entry and
     the user's share listing the same packs never count them twice; the caller
@@ -1011,7 +1016,7 @@ def _add_on_credits(breakdowns: list[dict]) -> dict[str, object] | None:
             left += max(total - min(used, total), 0.0)
             whole += total
         if whole > 0:
-            return {"left": left, "total": whole}
+            return {"left": left, "total": whole, "packs": _add_on_packs(packs)}
     return None
 
 
@@ -1269,6 +1274,10 @@ def _map_response(data: dict) -> dict | None:
 
     result.update(plan_fields(data))
     result.update(_balance_fields(breakdowns, credit))
+    # The monthly view shows the packs' sum alone; ``with_windows`` lists them.
+    add_on = result.get("add_on_credits")
+    if isinstance(add_on, dict):
+        add_on.pop("packs", None)
     return result
 
 
