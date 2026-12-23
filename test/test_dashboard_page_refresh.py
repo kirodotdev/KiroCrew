@@ -273,6 +273,27 @@ def test_the_start_up_sync_removes_jobs_of_a_bot_that_is_gone(monkeypatch, tmp_p
     assert [j.managed_by for j in store.jobs] == [page_refresh.managed_key("ada-bot", "ci")]
 
 
+def test_the_start_up_sweep_keeps_a_bot_bound_since_its_snapshot(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    store.jobs.append(
+        _StoredJob(
+            "fresh",
+            page_refresh.managed_key("new-bot", "ci"),
+            "x:refresh",
+            "new",
+            _Schedule(every_secs=600),
+        )
+    )
+    # The first look sees no binding; by the time the sweep acts, the Bot is bound.
+    views = iter([({}, set()), ({"new-bot": "new"}, {"new-bot"})])
+    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: next(views, ({}, {"new-bot"})))
+    removed_files: list[str] = []
+    monkeypatch.setattr(page_refresh, "remove_scripts", removed_files.append)
+    asyncio.run(page_refresh.sync_all(store))
+    assert store.removed == [] and removed_files == []
+    assert [j.id for j in store.jobs] == ["fresh"]
+
+
 def test_the_start_up_sweep_stops_the_runs_it_removed_when_a_later_removal_fails(
     monkeypatch, tmp_path
 ) -> None:

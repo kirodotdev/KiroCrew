@@ -607,22 +607,30 @@ async def sync_all(crons: Any) -> None:
     jobs = await crons.list_jobs_async(include_disabled=True)
     # An unreadable store lists as empty; going on would decide from nothing.
     crons.raise_if_store_unreadable()
-    gone: dict[str, list[str]] = {}
-    try:
-        for job in jobs:
-            managed = getattr(job, "managed_by", "")
-            if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
+    stray: dict[str, list[Any]] = {}
+    for job in jobs:
+        managed = getattr(job, "managed_by", "")
+        if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
+            continue
+        slug = managed[len(MANAGED_PREFIX) :].split(":", 1)[0]
+        if slug not in present:
+            stray.setdefault(slug, []).append(job)
+    locks = _SYNC_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    for slug, slug_jobs in stray.items():
+        # Under the lock `sync` takes, and decided again there: a Bot bound and applied
+        # since the snapshot above has a binding now, and its new jobs and files stay.
+        async with locks.setdefault(slug, asyncio.Lock()):
+            if slug in (await asyncio.to_thread(_bot_slugs))[1]:
                 continue
-            slug = managed[len(MANAGED_PREFIX) :].split(":", 1)[0]
-            if slug not in present:
-                await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
-                gone.setdefault(slug, []).append(job.id)
-    finally:
-        # The same rule as `_sync`: a removal that committed before a later one failed
-        # still has its run stopped.
-        await _end_runs(crons, [i for ids in gone.values() for i in ids])
-    if gone:
-        for slug in gone:
+            removed: list[str] = []
+            try:
+                for job in slug_jobs:
+                    await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+                    removed.append(job.id)
+            finally:
+                # The same rule as `_sync`: a removal that committed before a later one
+                # failed still has its run stopped.
+                await _end_runs(crons, removed)
             await asyncio.to_thread(remove_scripts, slug)
     for slug, member in bots.items():
         try:
