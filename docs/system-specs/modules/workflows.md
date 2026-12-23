@@ -393,7 +393,8 @@ of its own), so a run with no `concurrency` is unbounded, and no `MAX_FANOUT_ENT
 refusal. The steps' and pool workers' budget calls live in `workflow_memory_fabric`
 (`note_run_child`, `relink`, `claim_turn`, `give_back`, `prepare_step`), imported only with the switch on.
 A shared open on the chat's process that fails keeps the step's link to its run
-(`claims_fabric.open_task_session`), so the dedicated start that follows borrows from the run.
+(`claims_fabric.open_task_session`), so the dedicated start that follows borrows from the run, and so does the one that replaces
+an open which took a process of its own.
 A pool worker
 (`_WorkflowSessionWorker`) holds its slot only while it starts or runs a task: it
 gives it back when the task ends (`AgentBudget.give_back`) and claims it again,

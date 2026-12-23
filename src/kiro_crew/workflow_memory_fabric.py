@@ -87,6 +87,14 @@ def run_parent(run_id: str) -> str:
     return workflow_run_key(run_id)
 
 
+def parent_of(key: str) -> str:
+    """The budget key *key*'s turns borrow from now, ``""`` for none."""
+    from kiro_crew.agent_budget import AGENT_BUDGET
+    from kiro_crew.messaging.link import canonical_key
+
+    return AGENT_BUDGET._parent_of(canonical_key(key)) or ""
+
+
 def relink(key: str, budget_parent: str) -> None:
     """Giving the slot back dropped *key*'s link; its next claim borrows from the run."""
     from kiro_crew.agent_budget import AGENT_BUDGET
