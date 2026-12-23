@@ -4,7 +4,7 @@ An app that runs its own stdio loop, instead of :func:`serve_mcp_tools`, still h
 refuse a call whose arguments do not fit the ``inputSchema`` it lists before its handler
 runs. :func:`check_mcp_tool_arguments` is that check: the gateway's own fail-closed
 subset of JSON Schema (``validation.validate_mcp_tool_arguments``), looked up on the
-``kiro_crew.validation`` facade at each call, so a check tightened in a later release
+``kiro_crew.validation`` facade at each call, so a check changed in a later release
 reaches the app with the wheel.
 
 It is the check alone. Unlike ``serve_mcp_tools``, which owns the whole call, it turns
