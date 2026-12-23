@@ -130,6 +130,10 @@ class SpawnContext:
     """The ``agent.env`` snapshot the shared runtime launches with, or ``None`` when
     it reads ``agent.env`` at launch. Read for the same probe."""
 
+    codex_external_sandbox: bool | None = field(default=None, kw_only=True)
+    """``agent.codex_external_sandbox`` as a shared chat placement keyed on it, or
+    ``None`` when the launch reads the setting. Only the codex harness reads it."""
+
 
 @dataclass
 class HarnessReadBack:
