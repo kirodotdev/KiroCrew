@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import functools
 import json
+import math
+import operator
 import re
 import subprocess
 import sys
@@ -236,9 +238,11 @@ class _Walk:
         #: Inside an alternative, whose failure need not refuse the call.
         self.trying = False
         #: Inside a ``oneOf``, at any depth. An alternative that wrongly loses there forwards the
-        #: call, so nothing that rests on Python's reading of a pattern makes one lose: the
-        #: schema means ECMAScript's.
+        #: call, so nothing that rests on Python's reading makes one lose: of a pattern, where
+        #: the schema means ECMAScript's, or of a number too long for a double.
         self.counting = False
+        #: The arguments hold a number past every double (``1e400``), which is read as infinity.
+        self.endless = False
         #: Why the alternative being tried has no verdict so far: :meth:`doubt`.
         self.unsure: ValidationError | None = None
         #: The members to hand the tool as ``int``: their container, by its id and their key.
@@ -271,6 +275,7 @@ class _Walk:
             for i, item in enumerate(value):
                 size += self.measure(item, f"{path}[{i}]", depth + 1)
         else:
+            self.endless |= isinstance(value, float) and not math.isfinite(value)
             return self.size_of(value)
         self.sizes[id(value)] = size
         return size
@@ -424,6 +429,8 @@ def _check_composed(
             and all(isinstance(b, (dict, bool)) for b in branches)
         ):
             raise SchemaUnusable(path, f"malformed `{keyword}` keyword shape")
+        if keyword == "oneOf" and walk.endless:
+            raise ValidationError(path, "cannot be counted beside a number out of range")
         counting = walk.counting
         outer = walk.whole, walk.metered, walk.trying, walk.unsure, walk.ints
         accepted = []
@@ -477,7 +484,7 @@ def _reject_unsupported_keywords(schema: dict, path: str) -> None:
         )
 
 
-def _json_equal(a: Any, b: Any) -> bool:
+def _json_equal(a: Any, b: Any, rounded: bool = False) -> bool:
     """JSON-semantics equality for ``enum``/``const``/``uniqueItems``.
 
     Python conflates ``True == 1`` and ``False == 0``, so a schema
@@ -487,15 +494,23 @@ def _json_equal(a: Any, b: Any) -> bool:
     boolean. Numeric ``1 == 1.0`` is preserved (JSON has one number type). Arrays
     and objects compare member by member under the same rule, so a nested
     ``{"const": {"on": true}}`` does not admit ``{"on": 1}``.
+
+    With *rounded*, an ``int`` in *a* also equals the float in *b* it rounds to: the text
+    of *b* may have named that very number.
     """
     if isinstance(a, bool) or isinstance(b, bool):
         return isinstance(a, bool) and isinstance(b, bool) and a == b
     if isinstance(a, list) and isinstance(b, list):
-        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+        return len(a) == len(b) and all(_json_equal(x, y, rounded) for x, y in zip(a, b))
     if isinstance(a, dict) and isinstance(b, dict):
-        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k], rounded) for k in a)
     if isinstance(a, (list, dict)) or isinstance(b, (list, dict)):
         return False
+    if rounded and isinstance(a, int) and isinstance(b, float):
+        try:
+            return float(a) == b
+        except OverflowError:
+            return b == (math.inf if a > 0 else -math.inf)
     return a == b
 
 
@@ -574,9 +589,10 @@ def validate_mcp_tool_arguments(
       that declares no draft, or only Draft 7, 2019-09 or 2020-12.
     * An alternative loses only when the schema itself forbids the value. One this
       check cannot decide (a pattern on too long a string, a key nobody lists, in a
-      ``oneOf`` a pattern that does not match) refuses the value, unless it is in an
-      ``anyOf`` that another one accepts. Any other reason (a cap, the budget, an
-      unusable schema) refuses the call.
+      ``oneOf`` a pattern that does not match, or a number that only a double's rounding
+      may tell from the schema's) refuses the value, unless it is in an ``anyOf`` that
+      another one accepts. Any other reason (a cap, the budget, an unusable schema, a
+      ``oneOf`` beside a number past every double) refuses the call.
     * ``$ref`` is followed inside the schema only (``#/...``); a remote one, a
       dangling one, one into data (``default``, ``x-``) and a loop reject the call.
     * A key counts as declared when the object's own schema, its ``$ref`` or an
@@ -658,11 +674,15 @@ def _check(
             raise SchemaUnusable(_path, f"expected {wanted}, an unknown type")
         raise _Mismatch(_path, f"expected {wanted}, got {type(arguments).__name__}")
 
-    enum = schema.get("enum")
-    if isinstance(enum, list) and not any(_json_equal(arguments, e) for e in enum):
-        raise _Mismatch(_path, "not in enum")
-    if "const" in schema and not _json_equal(arguments, schema["const"]):
-        raise _Mismatch(_path, "does not equal const")
+    for keyword, says in (("enum", "not in enum"), ("const", "does not equal const")):
+        if keyword not in schema:
+            continue
+        wants = schema["enum"] if keyword == "enum" else [schema["const"]]
+        if any(_json_equal(arguments, want) for want in wants):
+            continue
+        if not walk.counting or not any(_json_equal(arguments, w, rounded=True) for w in wants):
+            raise _Mismatch(_path, says)
+        walk.doubt(ValidationError(_path, says))
 
     if isinstance(arguments, str):
         min_len = schema.get("minLength")
@@ -697,18 +717,20 @@ def _check(
         walk.whole = True
 
     if isinstance(arguments, (int, float)) and not isinstance(arguments, bool):
-        minimum = schema.get("minimum")
-        maximum = schema.get("maximum")
-        if isinstance(minimum, (int, float)) and arguments < minimum:
-            raise _Mismatch(_path, f"must be >= {minimum}")
-        if isinstance(maximum, (int, float)) and arguments > maximum:
-            raise _Mismatch(_path, f"must be <= {maximum}")
-        exc_min = schema.get("exclusiveMinimum")
-        exc_max = schema.get("exclusiveMaximum")
-        if isinstance(exc_min, (int, float)) and arguments <= exc_min:
-            raise _Mismatch(_path, f"must be > {exc_min}")
-        if isinstance(exc_max, (int, float)) and arguments >= exc_max:
-            raise _Mismatch(_path, f"must be < {exc_max}")
+        for keyword, breaks, sign in (
+            ("minimum", operator.lt, ">="),
+            ("maximum", operator.gt, "<="),
+            ("exclusiveMinimum", operator.le, ">"),
+            ("exclusiveMaximum", operator.ge, "<"),
+        ):
+            limit = schema.get(keyword)
+            if not isinstance(limit, (int, float)) or not breaks(arguments, limit):
+                continue
+            says = f"must be {sign} {limit}"
+            at_limit = isinstance(limit, float) and _json_equal(arguments, limit, rounded=True)
+            if not (walk.counting and at_limit):
+                raise _Mismatch(_path, says)
+            walk.doubt(ValidationError(_path, says))
 
     if isinstance(arguments, list):
         max_items = schema.get("maxItems")

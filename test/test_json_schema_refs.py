@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from kiro_crew.validation_parts import json_schema_args as jsa
@@ -533,6 +535,49 @@ def test_one_of_drops_an_alternative_for_any_other_rule_beside_a_pattern():
     validate_mcp_tool_arguments({"a": {"kind": "y", "slug": "ab"}}, schema)
     with pytest.raises(ValidationError, match=_UNDECIDED):
         validate_mcp_tool_arguments({"a": {"kind": "y", "slug": "A"}}, schema)
+
+
+#: Text a double rounds: it is read as 9007199254740992.0.
+_ROUNDED = "9007199254740993.0"
+
+
+@pytest.mark.parametrize(
+    "branch, value",
+    [
+        pytest.param('{"const": %s}' % _ROUNDED, "9007199254740993", id="const"),
+        pytest.param('{"enum": [{"n": [%s]}]}' % _ROUNDED, '{"n": [9007199254740993]}', id="enum"),
+        pytest.param('{"maximum": %s}' % _ROUNDED, "9007199254740993", id="maximum"),
+        pytest.param('{"minimum": -%s}' % _ROUNDED, "-9007199254740993", id="minimum"),
+        pytest.param('{"exclusiveMaximum": %s}' % _ROUNDED, "9007199254740992", id="below"),
+        pytest.param('{"exclusiveMinimum": -%s}' % _ROUNDED, "-9007199254740992", id="above"),
+        pytest.param('{"exclusiveMaximum": 0.50000000000000000001}', "0.5", id="fraction"),
+        pytest.param('{"minimum": 1e400}', "1" + "0" * 401, id="past-every-double"),
+        pytest.param('{"type": "integer"}', "1e400", id="infinite-integer"),
+        pytest.param('{"uniqueItems": true}', "[1e400, 1e401]", id="infinite-items"),
+    ],
+)
+def test_one_of_never_drops_an_alternative_for_a_rounded_number(branch, value):
+    """Each number is read as a double, so the text may have meant one the rule takes."""
+    schema = _one({"oneOf": [{}, json.loads(branch)]})
+    with pytest.raises(ValidationError) as caught:
+        validate_mcp_tool_arguments({"a": json.loads(value)}, schema)
+    assert not isinstance(caught.value, jsa._Mismatch)
+
+
+@pytest.mark.parametrize(
+    "lost, value",
+    [
+        ({"const": 9007199254740992}, 9007199254740993),
+        ({"const": 1}, True),
+        ({"const": 1.5}, 2.5),
+        ({"enum": [[1.0], "1"]}, 1),
+        ({"exclusiveMaximum": 3}, 3),
+        ({"maximum": 1.5}, 2),
+        ({"minimum": 1e400}, 5),
+    ],
+)
+def test_one_of_drops_an_alternative_for_a_number_that_does_differ(lost, value):
+    validate_mcp_tool_arguments({"a": value}, _one({"oneOf": [{}, lost]}))
 
 
 def test_any_of_drops_an_alternative_for_its_pattern_or_its_count():
