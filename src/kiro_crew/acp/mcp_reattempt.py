@@ -226,7 +226,7 @@ def reattempt_front_now(handle: Any, names: list[str]) -> None:
     session_id = handle._session_id
     if (report := getattr(handle, "_mcp_report", None)) is not None:
         # The chat waits for these instead of being told they failed (``mcp_problems``).
-        running = getattr(handle._runtime, "_mcp_reattempts", frozenset())
+        running: set[tuple[str, str]] = getattr(handle._runtime, "_mcp_reattempts", set())
         report.reconnecting = lambda name: (session_id, name) in running
     for name in names:
         attempts = handle._mcp_reattempt_counts.get(name, 0)
