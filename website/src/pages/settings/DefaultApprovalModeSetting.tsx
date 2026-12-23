@@ -18,7 +18,7 @@
  * Modes the `approval_modes` policy disables are not offered. A stored one shows
  * no value, with a note naming the blocked mode, so picking Normal stores `off`.
  */
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
@@ -75,6 +75,15 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const config = useQuery<DashboardConfig>({
     queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, refetchOnMount: 'always', refetchOnWindowFocus: 'always',
   })
+  // TanStack's focus refetch listens to `visibilitychange` only, which two windows
+  // side by side never fire: the window's own `focus` reads it again too, as
+  // ChatPane's settings reload does.
+  const { refetch } = config
+  useEffect(() => {
+    const onFocus = () => { void refetch() }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [refetch])
   // Until the first status frame the policy is unknown, not empty: no pick yet.
   const statusKnown = useAppSelector(s => s.dashboard.status != null)
   const policyDisabled = useAppSelector(s => s.dashboard.status?.disabled_approval_modes) ?? []
@@ -98,9 +107,13 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const [refusedFrame, setRefusedFrame] = useState<typeof status | undefined>(undefined)
   const yoloRefused = refusedFrame !== undefined
   const pressPending = useAllChatsPressInFlight()
+  // The stored value a save landed but the disk did not confirm would survive a
+  // power loss. A refused save keeps it; a confirmed one ends it.
+  const [unconfirmed, setUnconfirmed] = useState<string | null>(null)
   const save = useMutation({
     mutationFn: (m: StartMode) => api.updateDashboardConfig({ default_approval_mode: stored(m) }),
-    onSuccess: (_data, m) => {
+    onSuccess: (data, m) => {
+      setUnconfirmed((data as { saved?: boolean } | undefined)?.saved === false ? stored(m) : null)
       qc.setQueryData<DashboardConfig>(['dashboardConfig'], cached =>
         cached ? { ...cached, default_approval_mode: stored(m) as DashboardConfig['default_approval_mode'] } : cached)
       setApplied(null)
@@ -137,6 +150,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       setOnFor(m)
       setDraft(null)
       setApplied({ mode: m, saved: reply?.saved !== false, count: typeof reply?.applied === 'number' ? reply.applied : 0 })
+      // The press saved the default again: a confirmed save ends the unconfirmed one.
+      if (reply?.saved !== false) setUnconfirmed(null)
       // Each chat's picker reads Approve for me from its own capabilities read.
       void qc.invalidateQueries({ queryKey: ['slot-selection-capabilities'] })
     },
@@ -183,6 +198,9 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const pendingPick = save.isPending && save.variables ? save.variables
     : gate.teammate && apply.isPending && apply.variables ? apply.variables : null
   const value = !config.data ? '' : pendingPick ? pendingPick : refused(picked) ? '' : picked
+  // Another stored default seen here ends the unconfirmed notice for good, so
+  // coming back to that mode later does not show it again.
+  if (unconfirmed !== null && !save.isPending && config.data && config.data.default_approval_mode !== unconfirmed) setUnconfirmed(null)
   if (!canSet) {
     // A teammate's access check that failed: say so, with a retry, rather than drop
     // the row without a word. The row stays hidden until the gateway confirms. No
@@ -252,6 +270,12 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
             ? failure(save.error).error
             : saveFailureText(save.error, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config'))}
         />
+      )}
+      {/* No hand-off, for the same New Session Folders draft as the save notice. A
+          report, not a retry: the default is in effect, only the disk did not confirm
+          it. Shown only while the stored default is still that one. */}
+      {unconfirmed !== null && !save.isPending && (
+        <ErrorNotice variant="inline" impact="partial" message={i18nT('settings.chat.defaultApprovalMode.saved_not_synced')} />
       )}
       {loaded && (
         <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2" data-testid="default-approval-mode-changed">
