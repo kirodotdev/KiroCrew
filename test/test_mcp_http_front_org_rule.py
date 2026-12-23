@@ -27,7 +27,7 @@ from mcp_http_front_helpers import (
     start_front,
 )
 
-from kiro_crew.mcp_gateway import http_front, http_per_chat, http_rule, http_session
+from kiro_crew.mcp_gateway import gatewayd, http_front, http_per_chat, http_rule, http_session
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -495,13 +495,19 @@ async def test_a_pending_request_waits_for_the_verdict_and_takes_it() -> None:
     assert await finished(waiting, "the held request") is None
 
 
-def test_only_the_owning_gateway_names_a_verdict() -> None:
+def test_only_the_owning_gateway_names_a_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows: list[tuple[str, ...]] = []
+    monkeypatch.setattr(gatewayd, "_audit_front", lambda *row: rows.append(row))
     grant = _grant()
     http_front._GRANTS["d"] = grant  # type: ignore[assignment]
     frame = {"stub_session_token": STUB, "rule": http_rule.NOT_IN_FORCE}
     assert http_rule.apply_rule(frame, 4242, os.getpid())["type"] == "http-refused"
     assert http_rule.apply_rule(frame, None, os.getpid())["type"] == "http-refused"
     assert http_rule.apply_rule(frame, os.getpid(), 0)["type"] == "http-refused"
+    assert rows == [
+        ("mcp-gateway.http-rule", "denied", f"pid:{peer}", "not the owner")
+        for peer in (4242, None, os.getpid())
+    ]
     bad = {"stub_session_token": STUB, "rule": "serve-everything"}
     assert http_rule.apply_rule(bad, os.getpid(), os.getpid())["type"] == "http-refused"
     assert grant.rule == http_rule.PENDING and not grant.rule_known.is_set()
