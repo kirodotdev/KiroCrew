@@ -9,6 +9,7 @@ so the caller hands in the daemon's running facade.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -83,15 +84,29 @@ def virtual_conn(
 _ASKS_KEPT = 1024
 
 
+def _ask_key(request_id: Any) -> str:
+    """The key of a server's own request id; the server chooses its length, so a long
+    one is kept as its digest."""
+    text = json.dumps(request_id, sort_keys=True)
+    return text if len(text) <= 64 else hashlib.sha256(text.encode()).hexdigest()
+
+
 def note_ask(backend: Any, request_id: Any, stub_uuid: str) -> None:
     """Keep which stub *backend*'s own request *request_id* was handed to."""
     asks = getattr(backend, "_asked_stubs", None)
     if asks is None:
         asks = backend._asked_stubs = {}
-    asks.pop(key := json.dumps(request_id, sort_keys=True), None)
+    asks.pop(key := _ask_key(request_id), None)
     asks[key] = stub_uuid
     while len(asks) > _ASKS_KEPT:
         del asks[next(iter(asks))]
+
+
+def note_answered(backend: Any, request_id: Any) -> None:
+    """The client answered *backend*'s own request *request_id*: no cancel can follow."""
+    asks = getattr(backend, "_asked_stubs", None)
+    if asks:
+        asks.pop(_ask_key(request_id), None)
 
 
 def asked_stub(backend: Any, msg: dict[str, Any]) -> Any:
@@ -104,7 +119,7 @@ def asked_stub(backend: Any, msg: dict[str, Any]) -> Any:
     if msg.get("method") != "notifications/cancelled" or not isinstance(params, dict):
         return None
     asks = getattr(backend, "_asked_stubs", None) or {}
-    return asks.pop(json.dumps(params.get("requestId"), sort_keys=True), None)
+    return asks.pop(_ask_key(params.get("requestId")), None)
 
 
 async def free_start_place(pool: Any, old: Any, stub_uuid: str) -> None:

@@ -417,6 +417,13 @@ async def forward_from_stub(
     if isinstance(msg, dict):
         orig_id = msg.get("id")
         has_method = "method" in msg
+        if not has_method and orig_id is not None:
+            from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+            if runtime_fabric_on():
+                from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415
+
+                connection_fabric.note_answered(self, orig_id)
         if has_method and orig_id is not None:
             fid = self._next_forward_id()
             if method in _REHANDSHAKE_RETRY_METHODS:
