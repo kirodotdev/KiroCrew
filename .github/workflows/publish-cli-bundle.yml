@@ -1,0 +1,216 @@
+name: Publish CLI Bundle (nightly)
+
+# Publish the CLI bundle of the newest published nightly: one archive per Linux
+# CPU type holding a Python and every dependency wheel, and its own signed
+# manifest. Nothing reads them yet. See docs/build/release.md, "The CLI bundle".
+#
+# WHY ITS OWN WORKFLOW AND NOT JOBS IN nightly.yml: nothing here may fail, delay
+# or change a nightly. It starts from what the nightly already published, in its
+# own run and its own concurrency group, so a red build, gate, signature or
+# upload leaves the nightly's run, its queue and its files as they were. It
+# writes only keys whose names contain `bundle`.
+#
+# Most ticks find a bundle for the served version and stop after `resolve`. A
+# tick that lands before the 06:00 UTC nightly finishes takes it on the next one.
+# A nightly replaced in the feed before a tick gets no bundle, on purpose: the
+# lane keeps the channel's newest version installable, not every past one.
+
+on:
+  schedule:
+    - cron: "20 4,10,16,22 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# One publisher at a time: the pointer is last-writer-wins.
+concurrency:
+  group: publish-cli-bundle
+  cancel-in-progress: false
+
+env:
+  CDN_BASE: https://download.crew.kiro.dev
+
+jobs:
+  resolve:
+    name: Find the nightly to bundle
+    # A fork has no release to bundle and no role to publish with.
+    if: github.repository == 'kirodotdev/KiroCrew' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+      needed: ${{ steps.find.outputs.needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the served version and look for its bundles
+        id: find
+        run: |
+          set -euo pipefail
+          version_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$1"; }
+          curl -fsS --proto '=https' --retry 5 --retry-delay 10 -o latest-cli.json "$CDN_BASE/feed/nightly/latest-cli.json"
+          python3 packaging/signing/cli-manifest.py verify --manifest latest-cli.json \
+            --public-key packaging/signing/cli-manifest-public.pem \
+            --expected-channel nightly --artifact-base "$CDN_BASE"
+          VERSION="$(version_of latest-cli.json)"
+          NEEDED=false
+          for TAG in manylinux_2_28_x86_64 manylinux_2_28_aarch64; do
+            HTTP=$(curl -sS --retry 3 --retry-delay 2 -o pointer.json -w '%{http_code}' \
+              "$CDN_BASE/feed/nightly/latest-cli-bundle-$TAG.json") \
+              || { echo "::error::bundle pointer fetch failed (transport)"; exit 1; }
+            case "$HTTP" in
+              200) [ "$(version_of pointer.json)" = "$VERSION" ] || NEEDED=true ;;
+              403|404) NEEDED=true ;;
+              *) echo "::error::bundle pointer fetch returned HTTP $HTTP"; exit 1 ;;
+            esac
+          done
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "needed=$NEEDED" >> "$GITHUB_OUTPUT"
+          echo "Nightly $VERSION: bundle needed: $NEEDED" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build
+    needs: resolve
+    if: needs.resolve.outputs.needed == 'true'
+    uses: ./.github/workflows/build-cli-bundle.yml
+    with:
+      version: ${{ needs.resolve.outputs.version }}
+
+  publish:
+    name: Sign and publish CLI bundle (nightly)
+    needs: [resolve, build]
+    # Not the `kirocrew-runners` group the release publishers wait on: this lane
+    # must not take a runner from them.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The release identity: the role and the manifest key's ARN live here, and its
+    # deployment policy admits only main and release tags.
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      SHA256_X86_64: ${{ needs.build.outputs.sha256_x86_64 }}
+      SHA256_AARCH64: ${{ needs.build.outputs.sha256_aarch64 }}
+      PUBLIC_KEY: packaging/signing/cli-manifest-public.pem
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the gated bundles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-bundle-*
+          path: bundle-dist
+          merge-multiple: true
+
+      # The payload step refuses a bundle whose sha256 is not the one its install
+      # gate passed, and re-verifies the published wheel the manifest names.
+      - name: Check every bundle and write the payloads to sign
+        run: |
+          set -euo pipefail
+          for ARCH in x86_64 aarch64; do
+            TAG="manylinux_2_28_$ARCH"
+            if [ "$ARCH" = x86_64 ]; then WANT="$SHA256_X86_64"; else WANT="$SHA256_AARCH64"; fi
+            [[ "$WANT" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the $ARCH build reported no sha256"; exit 1; }
+            WHEEL="kirocrew-$VERSION-py3-none-$TAG.whl"
+            for FILE in "$WHEEL" "cli-manifest-$TAG.json"; do
+              curl -fsS --proto '=https' --retry 5 --retry-delay 10 -o "$FILE" "$CDN_BASE/cli/nightly/$VERSION/$FILE"
+            done
+            python3 packaging/signing/cli-bundle-manifest.py payload \
+              --wheel-manifest "cli-manifest-$TAG.json" --wheel "$WHEEL" \
+              --bundle "bundle-dist/kirocrew-bundle-$VERSION-$TAG.tar.gz" --bundle-sha256 "$WANT" \
+              --channel nightly --version "$VERSION" --tag "$TAG" --artifact-base "$CDN_BASE" \
+              --public-key "$PUBLIC_KEY" --output "payload-$TAG.json"
+          done
+
+      # Same one paused retry as every other attestation.
+      - name: Attest bundle provenance
+        id: attest_bundle
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: bundle-dist/*.tar.gz
+
+      - name: Pause before retrying bundle provenance
+        if: ${{ steps.attest_bundle.outcome == 'failure' }}
+        run: sleep 45
+
+      - name: Attest bundle provenance (retry)
+        if: ${{ steps.attest_bundle.outcome == 'failure' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: bundle-dist/*.tar.gz
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_SIGNING_ROLE_ARN }}
+          aws-region: us-west-2
+
+      # Both manifests are signed before the first upload, so a signing failure
+      # publishes nothing.
+      - name: Sign the bundle manifests
+        env:
+          KEY_ARN: ${{ vars.CLI_MANIFEST_SIGNING_KEY_ARN }}
+        run: |
+          set -euo pipefail
+          for TAG in manylinux_2_28_x86_64 manylinux_2_28_aarch64; do
+            python3 packaging/signing/cli-bundle-manifest.py kms-sign --payload "payload-$TAG.json" \
+              --key-arn "$KEY_ARN" --public-key "$PUBLIC_KEY" --output "cli-bundle-manifest-$TAG.json"
+          done
+
+      - name: Publish the bundles, then their manifests, then the pointers
+        env:
+          BUCKET: ${{ vars.CLI_DIST_BUCKET }}
+        run: |
+          set -euo pipefail
+          [ -n "$BUCKET" ] || { echo "::error::CLI_DIST_BUCKET is not set"; exit 1; }
+          # publish-cli.yml's immutable write: a versioned key is written once. An
+          # existing key passes only when its bytes are identical.
+          put_immutable() {  # <key> <file>
+            if aws s3api put-object --bucket "$BUCKET" --key "$1" --body "$2" \
+                --if-none-match '*' > /dev/null 2> put_err; then
+              return 0
+            fi
+            grep -q PreconditionFailed put_err || { cat put_err >&2; return 1; }
+            curl -fsS --proto '=https' --retry 3 -o existing "$CDN_BASE/$1"
+            cmp -s existing "$2" && { echo "::notice::$1 already holds these bytes"; return 0; }
+            echo "::error::$1 exists with DIFFERENT content -- refusing to republish an immutable versioned key"
+            return 1
+          }
+          TAGS="manylinux_2_28_x86_64 manylinux_2_28_aarch64"
+          PREFIX="cli/nightly/$VERSION"
+          for TAG in $TAGS; do
+            NAME="kirocrew-bundle-$VERSION-$TAG.tar.gz"
+            put_immutable "$PREFIX/$NAME" "bundle-dist/$NAME"
+          done
+          for TAG in $TAGS; do
+            put_immutable "$PREFIX/cli-bundle-manifest-$TAG.json" "cli-bundle-manifest-$TAG.json"
+          done
+          for TAG in $TAGS; do
+            FEED_KEY="feed/nightly/latest-cli-bundle-$TAG.json"
+            HTTP=$(curl -sS --retry 3 --retry-delay 2 -o current-feed.json -w '%{http_code}' "$CDN_BASE/$FEED_KEY") \
+              || { echo "::error::channel feed fetch failed (transport)"; exit 1; }
+            case "$HTTP" in
+              200) ;;
+              403|404) : > current-feed.json ;;
+              *) echo "::error::channel feed fetch returned HTTP $HTTP"; exit 1 ;;
+            esac
+            VERDICT=$(python3 scripts/check_feed_advance.py --new "$VERSION" --channel nightly \
+              --current-file current-feed.json || true)
+            case "$VERDICT" in
+              advance)
+                aws s3 cp "cli-bundle-manifest-$TAG.json" "s3://$BUCKET/$FEED_KEY" \
+                  --content-type application/json --cache-control no-cache ;;
+              hold) echo "::notice::$FEED_KEY already serves a newer version; pointer NOT moved" ;;
+              *) echo "::error::feed guard returned neither advance nor hold (got: '$VERDICT')"; exit 1 ;;
+            esac
+            echo "- \`$FEED_KEY\`: $VERDICT ($VERSION)" >> "$GITHUB_STEP_SUMMARY"
+          done

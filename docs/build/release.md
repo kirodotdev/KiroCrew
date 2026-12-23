@@ -810,6 +810,45 @@ wheel and `kirocrew kas install`, which stays the fallback and migration path.
   it at the first gateway start (`acp/kas_engine_startup.py`), which reports a
   failure loudly (`kirocrew kas status` and `kirocrew doctor` fail).
 
+### The CLI bundle
+
+A machine that can reach only the download host cannot fetch Python or the
+dependency wheels (#56946). For the newest nightly, `publish-cli-bundle.yml`
+publishes one bundle per Linux CPU type that holds both. Nothing reads it yet.
+
+```
+cli/nightly/<version>/kirocrew-bundle-<version>-<tag>.tar.gz   immutable
+cli/nightly/<version>/cli-bundle-manifest-<tag>.json           immutable
+feed/nightly/latest-cli-bundle-<tag>.json                      pointer, no-cache
+```
+
+`<tag>` is `manylinux_2_28_x86_64` or `manylinux_2_28_aarch64`.
+
+- **It is not part of the nightly.** The lane has its own schedule and starts from
+  the nightly the public feed already serves, so a red bundle build, gate,
+  signature or upload cannot fail, delay or change a release. A version whose
+  bundle failed is tried again on the next tick while the feed still serves it. A
+  nightly replaced in the feed before a tick gets no bundle.
+- **Build.** `build-cli-bundle.yml` runs `packaging/build-cli-bundle.sh` on each CPU
+  type with no secret and no cloud role: Python from
+  `packaging/pins/python-standalone.env`, and every wheel a default install with the
+  `memory-index` extra takes. The same workflow runs on a pull request that changes
+  the build.
+- **Gate.** `packaging/verify-cli-bundle.sh` installs Crew from the bundle in a glibc
+  2.28 container with the network off, and checks that a changed wheel is refused.
+- **Publish.** The `prod` job refuses a bundle whose sha256 is not the one the gate
+  passed, then signs with the CLI manifest key. The manifest is the platform wheel's
+  own signed fields plus `wheel_size`, `bundle_url`, `bundle_sha256` and
+  `bundle_size`, under the schema `kirocrew-cli-bundle-manifest-v1`
+  (`packaging/signing/cli-bundle-manifest.py`).
+- **What the hashes prove.** `requirements.txt` pins every wheel by sha256. Only
+  `usearch` and `numkong` are held to a lock in this repository
+  (`accelerator_locks/memory-index.txt`). The rest are resolved from PyPI when the
+  bundle is built, among files uploaded by the wheel's signed `pub_date` (so
+  newer releases do not change a rebuild), and hashed as downloaded:
+  those hashes prove the bundle did not change afterwards, not that PyPI served a
+  good file.
+
 ## The macOS trust chain
 
 `sign-and-notarize.yml`, four jobs, called with `write_feed: true` by both

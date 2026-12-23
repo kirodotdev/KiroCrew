@@ -109,6 +109,7 @@ on:
       - "PR Merge-Conflict Label"
       - "PR Readiness Self-Heal Sweep"
       - "Production Dependency Vulnerability Gate"
+      - "Publish CLI Bundle (nightly)"
       - "Shard Pin Refresh"
       - "Ship Report"
       - "Test Map"
