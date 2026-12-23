@@ -519,8 +519,8 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
 
     if not (bin_path.exists() and os.access(bin_path, os.X_OK)):
         return _refuse(cfg, name, 3, f"no kirocrew venv at {bin_path} (provision {name} first)")
-    # A Windows .exe is no script; its start is the supervisor's to report.
-    unstartable = None if runtime.IS_WINDOWS else prov.venv_script_problem(bin_path)
+    # On Windows the start is the supervisor's to report.
+    unstartable = None if runtime.IS_WINDOWS else prov.venv_exec_problem(bin_path)
     if unstartable:
         # A restart in 5s meets the same venv, so this is the missing-venv refusal.
         return _refuse(

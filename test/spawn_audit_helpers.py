@@ -1159,12 +1159,11 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # and a module constant. Read-only lookup, never a download, bounded
         # timeout, stdin closed, stderr discarded.
         "pod/provision.py::_uv_found_python",
-        # Asks the OS whether the interpreter named in a pod venv's `kirocrew` script (or
-        # that file, when it is a program) starts: `<interpreter> --version` with an EMPTY
-        # environment. It is the interpreter the boot's unsandboxed exec of that script
-        # runs a moment later, and it gets none of the boot's credentials here. No shell,
-        # stdio on DEVNULL, bounded timeout.
-        "pod/provision.py::venv_script_problem",
+        # Asks the OS whether the pod venv's `kirocrew` can start: the file the boot execs
+        # unsandboxed a moment later, started with a fixed `--version` and an EMPTY
+        # environment, so with none of the boot's credentials, and killed as soon as the
+        # exec has gone through. No shell, stdio on DEVNULL.
+        "pod/provision.py::venv_exec_problem",
         "pod/provision.py::_run",
         # Build-state provenance probes: fixed `git -C <checkout> rev-parse
         # HEAD:<pathspec>` / `rev-parse --git-path <const>` list-argv (no

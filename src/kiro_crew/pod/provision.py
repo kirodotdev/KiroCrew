@@ -326,57 +326,35 @@ def venv_bin_dir(checkout: Path) -> Path:
     return checkout / ".venv" / ("Scripts" if platform_compat.IS_WINDOWS else "bin")
 
 
-#: How long the interpreter of the venv's script may take to say its version.
-_INTERPRETER_START_SECS = 10
-
-#: The errnos that say the interpreter itself cannot start: gone, no program for this
-#: system, not executable, and macOS's "Bad CPU type in executable" (86).
-_INTERPRETER_CANNOT_START = frozenset(
+#: The errnos with which an exec says that the file itself cannot start: it or its
+#: interpreter is gone, no program for this system, not executable, and macOS's "Bad CPU
+#: type in executable" (86). Any other (ENOMEM, EAGAIN) is a host state that may pass.
+_CANNOT_START = frozenset(
     {errno.ENOENT, errno.ENOEXEC, errno.EACCES} | ({86} if sys.platform == "darwin" else set())
 )
 
 
-def venv_script_problem(bin_path: Path) -> str | None:
-    """Why the OS cannot start the venv's ``kirocrew`` script, or None when it can.
+def venv_exec_problem(bin_path: Path) -> str | None:
+    """Why the OS cannot start the venv's ``kirocrew``, or None when it can.
 
-    Asked before the boot writes anything: ``os.execve`` itself fails only after the pod's
-    sign-in is written. The OS is asked by starting the script's interpreter once with
-    ``--version``, so whatever stops it (gone, a folder, no execute bit, another CPU type)
-    is its own answer. A file with a NUL byte is a program, and is itself what is started.
+    Asked before the boot writes anything: its own ``os.execve`` fails only after the pod's
+    sign-in is written. So the same file is started here once and killed at once: ``Popen``
+    raises the exec's own error, and returning at all means that the exec went through.
     """
     if platform_compat.IS_WINDOWS:
         return None
     try:
-        with bin_path.open("rb") as script:
-            head = script.read(4096)
-    except OSError:
-        return None  # not readable is no proof; the exec answers
-    starts = os.fspath(bin_path)
-    if b"\0" not in head:
-        first = head.split(b"\n", 1)[0]
-        # Split as the OS does, on spaces and tabs: a carriage return stays in the name.
-        words = first[2:].replace(b"\t", b" ").split(b" ") if first.startswith(b"#!") else []
-        words = [word for word in words if word]
-        if not words:
-            return "it names no interpreter"
-        starts = os.fsdecode(words[0])
-        if os.sep not in starts:
-            starts = os.path.join(os.curdir, starts)  # the exec searches no PATH
-    try:
-        subprocess.run(
-            [starts, "--version"],
+        with subprocess.Popen(
+            [str(bin_path), "--version"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env={},  # the venv's startup files are worktree code: they get none of the boot's
-            timeout=_INTERPRETER_START_SECS,
-        )
-    except subprocess.TimeoutExpired:
-        return None  # it started
+            env={},  # it is worktree code, and the pod's own environment is not built yet
+        ) as started:
+            started.kill()
     except OSError as exc:
-        # Any other errno (ENOMEM, EAGAIN) is a host state that a restart may clear.
-        if exc.errno in _INTERPRETER_CANNOT_START:
-            return f"{exc.strerror} (errno {exc.errno}) starting {starts!r}"
+        if exc.errno in _CANNOT_START:
+            return f"{exc.strerror} (errno {exc.errno})"
     return None
 
 

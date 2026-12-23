@@ -6,16 +6,17 @@ script: only the ``execve`` itself fails. Such a boot must end in a code
 ``RestartPreventExitStatus`` names, with a refusal note, or systemd re-runs the same
 failure every ``RestartSec=5`` while ``pod status`` / ``pod ls`` name no reason.
 
-The boot reads the script's first line before it writes anything, so a refused boot
-leaves no sign-in record for a pod that never started. The refusal cases use real
-scripts; the venv check's ``os.access`` answers yes for the venv script alone, so no
-case depends on the temp folder allowing execution (a noexec mount).
+The boot starts that file once, and kills it at once, before it writes anything, so a
+refused boot leaves no sign-in record for a pod that never started. The refusal cases use
+real files, so the system itself gives every answer.
 """
 
 from __future__ import annotations
 
 import errno
 import os
+import signal
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -81,9 +82,11 @@ def _boot_refused(c: PodConfig, bin_path: Path) -> None:
         "no-shebang",
         "interpreter-not-executable",
         "interpreter-is-a-folder",
-        "windows-line-ending",
         "interpreter-for-another-cpu",
+        "interpreter-path-too-long",
+        "windows-line-ending",
         "broken-program",
+        "fifo",
     ],
 )
 def test_an_unstartable_venv_is_refused_before_the_sign_in_is_written(
@@ -101,6 +104,11 @@ def test_an_unstartable_venv_is_refused_before_the_sign_in_is_written(
             b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x02\x00\xfe\xfe\x01\x00\x00\x00" + bytes(40)
         )
         interpreter.chmod(0o755)
+    if case == "interpreter-path-too-long":
+        # A working interpreter behind a first line longer than Linux (256) or macOS (512) reads.
+        interpreter = tmp_path.joinpath(*["d" * 150] * 4, "python3")
+        interpreter.parent.mkdir(parents=True)
+        interpreter.symlink_to("/bin/sh")
     scripts = {
         "no-shebang": b"print()\n",
         "windows-line-ending": b"#!/bin/sh\r\n",
@@ -108,6 +116,9 @@ def test_an_unstartable_venv_is_refused_before_the_sign_in_is_written(
     }
     script = scripts.get(case, b"#!%s -s\n" % os.fsencode(interpreter))
     c, bin_path = _pod(tmp_path, monkeypatch, script)
+    if case == "fifo":
+        bin_path.unlink()
+        os.mkfifo(bin_path, 0o755)
     monkeypatch.setattr(os, "execve", lambda *a: pytest.fail("the boot reached the exec"))
     _boot_refused(c, bin_path)
     assert not (c.home_dir("x") / pod_sign_in.RECORD_NAME).exists()
@@ -122,24 +133,30 @@ def test_a_passing_host_problem_in_the_check_is_left_to_the_exec(
     def no_memory(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
         raise OSError(errno.ENOMEM, os.strerror(errno.ENOMEM))
 
-    monkeypatch.setattr(prov.subprocess, "run", no_memory)
-    assert prov.venv_script_problem(bin_path) is None
+    monkeypatch.setattr(prov.subprocess, "Popen", no_memory)
+    assert prov.venv_exec_problem(bin_path) is None
 
 
 @requires_posix_pod_lifecycle
-@pytest.mark.parametrize("program", [False, True], ids=["script", "program"])
-def test_the_check_starts_what_the_exec_starts_and_gives_it_no_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: bool
+def test_the_check_starts_the_file_the_boot_starts_with_no_environment_and_kills_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What starts is worktree code, and the pod's own environment is not built yet."""
-    _, bin_path = _pod(tmp_path, monkeypatch, b"\x7fELF\x00" if program else b"#!/bin/sh -e\n")
+    """The file is worktree code, and the pod's own environment is not built yet."""
+    _, bin_path = _pod(tmp_path, monkeypatch, b"#!/bin/sh\nexec sleep 600\n")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "synthetic-value-of-this-test")
-    given: list[object] = []
-    monkeypatch.setattr(
-        prov.subprocess, "run", lambda argv, **k: given.append((argv, k.get("env")))
-    )
-    assert prov.venv_script_problem(bin_path) is None
-    assert given == [([str(bin_path) if program else "/bin/sh", "--version"], {})]
+    started: list[tuple[object, object, subprocess.Popen]] = []
+    real_popen = subprocess.Popen
+
+    def popen(argv, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        child = real_popen(argv, **kwargs)
+        started.append((argv[0], kwargs.get("env"), child))
+        return child
+
+    monkeypatch.setattr(prov.subprocess, "Popen", popen)
+    assert prov.venv_exec_problem(bin_path) is None
+    [(program, env, child)] = started
+    assert (program, env) == (str(bin_path), {})
+    assert child.returncode == -signal.SIGKILL
 
 
 @requires_posix_pod_lifecycle
