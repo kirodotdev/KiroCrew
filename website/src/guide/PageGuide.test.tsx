@@ -49,13 +49,20 @@ function Page({ steps = STEPS, ui, controls = ['filter', 'export'] }: { steps?: 
   )
 }
 
-function Host({ active = true, dialog = false, ...page }: { active?: boolean; dialog?: boolean } & Parameters<typeof Page>[0]) {
+const DIALOGS = {
+  aria: <div role="dialog" aria-modal="true">A dialog</div>,
+  // `ui/dialog`, as "Search all chats" renders it.
+  radix: <div role="dialog" data-state="open">A dialog</div>,
+  popover: <div data-radix-popper-content-wrapper=""><div role="dialog" data-state="open">A popover</div></div>,
+}
+
+function Host({ active = true, dialog, ...page }: { active?: boolean; dialog?: keyof typeof DIALOGS } & Parameters<typeof Page>[0]) {
   return (
     <>
       <AppGuideHost app={APP} displayName="Ledger Lens" active={active}>
         <div {...guideAppRootProps(APP)}><Page {...page} /></div>
       </AppGuideHost>
-      {dialog && <div role="dialog" aria-modal="true">A dialog</div>}
+      {dialog && DIALOGS[dialog]}
     </>
   )
 }
@@ -143,15 +150,26 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
   })
 
   it.each([
-    ['a modal dialog', (view: ReturnType<typeof render>, on: boolean) => view.rerender(<Host dialog={on} />)],
+    ['a modal dialog', (view: ReturnType<typeof render>, on: boolean) => view.rerender(<Host dialog={on ? 'aria' : undefined} />)],
+    ['a Radix dialog', (view: ReturnType<typeof render>, on: boolean) => view.rerender(<Host dialog={on ? 'radix' : undefined} />)],
     ['the dashboard\'s own guide', (_: ReturnType<typeof render>, on: boolean) => setGuideLayerBusy(on)],
   ])('waits behind %s and comes back at the same step', async (_name, toggle) => {
     const view = render(<Host />)
     await start()
+    fireEvent.click(screen.getByTestId('guide-next'))
+    await tickTracker(2)
     await act(async () => { toggle(view, true) })
     expect(card()).toBeNull()
     expect(screen.queryByTestId('guide-target-outline')).toBeNull()
     await act(async () => { toggle(view, false) })
+    await tickTracker(2)
+    expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[1].text)
+  })
+
+  it('stays over a Radix popover, which is not modal', async () => {
+    const view = render(<Host />)
+    await start()
+    view.rerender(<Host dialog="popover" />)
     await tickTracker(2)
     expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
   })
@@ -286,6 +304,38 @@ describe('the app draws its own look', () => {
     await tickTracker(2)
     expect(onStep).not.toHaveBeenCalled()
     expect(card()).toBeNull()
+  })
+
+  it('ignores a next() kept from a drawing whose control went away, also once it is drawn again', async () => {
+    const got: GuideStepProps[] = []
+    const Keeps = (props: GuideStepProps) => { got.push(props); return <button type="button" onClick={props.next}>Go on</button> }
+    const view = render(<Host ui={{ showStep: Keeps }} />)
+    await start()
+    const late = got[0]
+    view.rerender(<Host ui={{ showStep: Keeps }} controls={['export']} />)
+    await tickTracker(4)
+    expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+    act(() => { late.next(); late.close() })
+    expect(onStep).not.toHaveBeenCalled()
+
+    view.rerender(<Host ui={{ showStep: Keeps }} />)
+    await tickTracker(2)
+    expect(screen.getByText('Go on')).toBeTruthy()
+    act(() => { late.next() })
+    expect(onStep).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Go on'))
+    expect(onStep).toHaveBeenLastCalledWith(1, false)
+  })
+
+  it.each<[string, GuideUi]>([
+    ['card', { showStep: () => <div role="dialog" data-state="open">An app card</div> }],
+    ['highlight', { highlight: () => <div role="dialog" data-state="open">An app ring</div> }],
+  ])('stays shown when the app\'s %s is itself marked as an open dialog', async (_name, ui) => {
+    render(<Host ui={ui} />)
+    await start()
+    await tickTracker(2)
+    expect(card()).toBeTruthy()
+    expect(screen.getByText(/An app (card|ring)/)).toBeTruthy()
   })
 
   it('keeps the keyboard in the panel when the next step is drawn, and leaves it on the page', async () => {

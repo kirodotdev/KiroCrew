@@ -18,6 +18,7 @@ import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandler
 import { AppHighlightLayer, AppStepCard, GuideCaution, GuideFromHead, useAppDrawing } from './appDrawing'
 import { useAppGuideHostValue, useGuideLayerBusy, type AppGuideHostStore } from './appGuideStore'
 import { shownAppTargets } from './appTargets'
+import { modalDialogOpen } from './openModalDialog'
 import type { GuideStepPlan } from './guideActions'
 import { GuideArrow, GuidePanel, clampToViewport, useGuideSurroundings, useOpenModal, type Box } from './GuideLayer'
 import { useGuideStepTracker } from './useGuideStepTracker'
@@ -45,7 +46,8 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
   const layerBusy = useGuideLayerBusy()
   const crewHidden = useLocalCrewHidden()
   const live = !!guide && active && !layerBusy && !crewHidden
-  const modal = useOpenModal(live)
+  // Any page dialog, a Radix one ("Search all chats") included.
+  const modal = useOpenModal(live, modalDialogOpen)
   const shown = live && !modal
 
   const index = guide?.step ?? 0

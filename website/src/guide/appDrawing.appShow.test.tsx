@@ -4,7 +4,7 @@
  * steps (`PageGuide.test.tsx`), reporting through the guide's own calls.
  */
 import { describe, it, expect, afterEach, beforeAll, beforeEach, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -56,37 +56,44 @@ function Bubble(props: GuideStepProps) {
 const Circle = () => <i data-testid="circle" />
 const Broken = () => { throw new Error('bad drawing') }
 
-function Page({ ui, own }: { ui: GuideUi; own: boolean }) {
+function Page({ ui, own, exportShown }: { ui: GuideUi; own: boolean; exportShown: boolean }) {
   useGuideUi(ui)
   return (
     <>
-      <Control id="export" />
+      {exportShown && <Control id="export" />}
       <Control id="filter" />
       {own && <AppGuide steps={[{ target: 'filter', text: 'The page\'s own step.' }]} step={0} onStep={() => {}} />}
     </>
   )
 }
 
+/** Renders the page and starts the agent's guide; the result shows or hides the Export control. */
 async function start(ui: GuideUi, own = false) {
-  render(
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const tree = (exportShown: boolean) => (
     <Provider store={store}>
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[`/apps/${APP}`]}>
           <NavigationLeaveGuardProvider>
             <GuideProvider>
               <GuideLayer />
               <GuideOfferCard guideId="g1" slotKey="slot-A" />
               <AppGuideHost app={APP} displayName="Ledger Lens" active>
-                <div {...guideAppRootProps(APP)}><Page ui={ui} own={own} /></div>
+                <div {...guideAppRootProps(APP)}><Page ui={ui} own={own} exportShown={exportShown} /></div>
               </AppGuideHost>
             </GuideProvider>
           </NavigationLeaveGuardProvider>
         </MemoryRouter>
       </QueryClientProvider>
-    </Provider>,
+    </Provider>
   )
+  const view = render(tree(true))
   fireEvent.click(await screen.findByTestId('guide-start'))
+  // The agent's note is drawn only by its step, never by the page's own
+  // guide; then its control is drawn, by the app or by us.
+  await waitFor(() => expect(screen.getByTestId('guide-step-note')).toBeTruthy(), { timeout: 5000 })
   await waitFor(() => expect(screen.queryByTestId('bubble') ?? screen.queryByTestId('guide-target-outline')).toBeTruthy())
+  return (exportShown: boolean) => view.rerender(tree(exportShown))
 }
 
 beforeAll(async () => { await loadGuideEngine() })
@@ -141,9 +148,29 @@ describe('an agent\'s app.show drawn by the app', () => {
     expect(seen.at(-1)).toMatchObject({ target: 'filter', caution: true })
     expect(screen.getByTestId('guide-step-caution')).toBeTruthy()
     fireEvent.click(screen.getByText('Go on'))
-    await waitFor(() => expect(current.status).toBe('completed'))
+    // Gone once the dashboard has the completed guide, not only the gateway.
+    await waitFor(() => expect(screen.queryByTestId('bubble')).toBeNull())
+    expect(current.status).toBe('completed')
     expect(outcomes).toEqual(['observed', 'observed'])
-    expect(screen.queryByTestId('bubble')).toBeNull()
+  })
+
+  it('ignores a next() kept from a drawing whose control went away, also once it is drawn again', async () => {
+    const setExportShown = await start({ showStep: Bubble })
+    const late = seen.at(-1)!
+    setExportShown(false)
+    await waitFor(() => expect(screen.queryByTestId('bubble')).toBeNull())
+    act(() => { late.next(); late.close() })
+    await tickTracker(2)
+    expect(outcomes).toEqual([])
+
+    setExportShown(true)
+    await screen.findByTestId('bubble')
+    act(() => { late.next() })
+    await tickTracker(2)
+    expect(outcomes).toEqual([])
+    fireEvent.click(screen.getByText('Go on'))
+    await screen.findByTestId('guide-continue')
+    expect(outcomes).toEqual(['observed'])
   })
 
   it.each([['the app\'s own button', 'Stop'], ['our Close', null]])('%s cancels it, never counting the step as done', async (_name, label) => {

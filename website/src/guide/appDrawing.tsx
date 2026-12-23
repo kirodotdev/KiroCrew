@@ -55,11 +55,12 @@ export function useAppDrawing(host: AppGuideHostStore | null, step: AppDrawnStep
   const area = step ? pageAreaBox() : NO_AREA
 
   // The app may hold `next` and `close` from an earlier render, or call them
-  // late (a timer): they act on the step shown when they were given, or do
-  // nothing. Each showing of a step gets its own token, so a step shown again
-  // does not take calls from its earlier showing, and none is current once the
-  // drawing is gone.
-  const key = step ? `${step.source}:${step.step}:${step.target}` : ''
+  // late (a timer): they act only while the app still draws the step they were
+  // given with, or do nothing. Each time the app starts drawing a step it gets
+  // a new token, so a step drawn again does not take calls from its earlier
+  // drawing, and none is current while ours is shown or nothing is.
+  const drawn = highlight || showStep
+  const key = step && drawn ? `${step.source}:${step.step}:${step.target}` : ''
   const token = useMemo(() => ({ key }), [key])
   const now = useRef<{ token: object; step: AppDrawnStep | null } | null>(null)
   useLayoutEffect(() => {
@@ -71,7 +72,7 @@ export function useAppDrawing(host: AppGuideHostStore | null, step: AppDrawnStep
     return { next: () => current()?.next(), close: () => current()?.close() }
   }, [token])
   // Compared by value, so the app's components re-render only on a real change.
-  const data = step && anchor && (highlight || showStep) ? JSON.stringify({
+  const data = step && anchor && drawn ? JSON.stringify({
     ...step,
     rect: { top: anchor.top - area.top, left: anchor.left - area.left, width: anchor.width, height: anchor.height },
   }) : ''
@@ -87,7 +88,11 @@ export function useAppDrawing(host: AppGuideHostStore | null, step: AppDrawnStep
   return { highlight, showStep, step, area, setHighlightBox, setStepBox }
 }
 
-/** The layer an app's `highlight` draws in: over the page area only, never pressed or read out. */
+/**
+ * The layer an app's `highlight` draws in: over the page area only, never
+ * pressed or read out. Part of the guide's own layer, so nothing drawn here
+ * counts as the page's (a dialog, a busy mark, a control found by name).
+ */
 export function AppHighlightLayer({ drawing }: { drawing: AppDrawing }) {
   const { area, setHighlightBox } = drawing
   const [ref] = useState(() => (el: HTMLDivElement | null) => {
@@ -101,6 +106,7 @@ export function AppHighlightLayer({ drawing }: { drawing: AppDrawing }) {
         ref={ref}
         aria-hidden="true"
         data-testid="guide-app-highlight"
+        data-guide-layer=""
         {...guideUntrusted}
         className="pointer-events-none fixed z-[10002]"
         style={{ contain: 'layout paint', top: area.top, left: area.left, width: area.width, height: area.height }}
