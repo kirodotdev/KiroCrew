@@ -2150,10 +2150,10 @@ gateway start). With it off each is main's:
   and on `workflow_run` (`spawn_parts/schemas.py`, `control_parts/schemas.py`,
   `catalog/workflows.py`); `session_create`'s `mcp_servers`, `work_dispatch`'s
   `mcp_servers`, `items` and `retry_unbound` and its batch sentence, and the
-  `work_grant_mcp` tool (`mcp_dashboard_tool_list.with_fabric_schema`);
+  `work_grant_mcp` tool (`fabric_fields_on.listed`);
   `work_ledger_read`'s `summary`, `limit` and `after`, `accept_eval`'s `settle` and
   `close_workers`, their two sentences, and `concurrency_cap`'s bound, 32 off and
-  1,000,000 on (`mcp_work_tool_list._with_fabric`). Off, every description is main's
+  1,000,000 on (`fabric_fields_on.listed`, called from `mcp_work_tool_list`). Off, every description is main's
   text; on, the descriptions of `work_ledger_read`, its `compact`, `accept_eval`, its
   `items` and `work_dispatch` are the trunk's whole text (`fabric_texts.ON_TEXTS`,
   chosen by `fabric_texts.text`), not main's with sentences appended. The argument validators are built at import with these
