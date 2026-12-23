@@ -321,7 +321,70 @@ async def _read_stream_limited(stream: asyncio.StreamReader, limit: int, label: 
         chunks.append(chunk)
 
 
-async def _terminate_process(proc: asyncio.subprocess.Process) -> None:
+# The lines the spawn shim's group anchor reads (``_GROUP_ANCHOR_SCRIPT``), as
+# ``hook_runtime/script_hooks.py`` writes them: an empty probe line, and the line
+# that makes the anchor leave the group alone.
+_GROUP_ANCHOR_PROBE = b"\n"
+_GROUP_ANCHOR_RELEASE = b"release\n"
+
+
+async def _spawn_posix_provider(
+    wrapped_argv: "list[str]", env: "dict[str, str]"
+) -> tuple[asyncio.subprocess.Process, int]:
+    """Start the CLI in a session of its own, with the spawn shim's group anchor.
+
+    The CLI's pid is its group's id. The anchor stays in that group until
+    :func:`_release_group_anchor`, so the id cannot name another group while
+    this read may still signal it. Returns the process and the write end of the
+    anchor's pipe, or ``-1`` when no anchor starts: a gateway that is pid 1
+    would adopt the anchor and leave it a zombie, as in
+    ``hook_runtime/script_hooks.py``. Raises what the spawn raises.
+    """
+    anchor_read: int | None = None
+    group_anchor = -1
+    if os.getpid() != 1:
+        anchor_read, group_anchor = os.pipe()
+    try:
+        proc = await create_subprocess_limited(
+            *wrapped_argv,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+            start_new_session=platform_compat.IS_POSIX,
+            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+            group_anchor_fd=anchor_read,
+        )
+    except BaseException:
+        _release_group_anchor(group_anchor)
+        raise
+    finally:
+        if anchor_read is not None:
+            os.close(anchor_read)
+    return proc, group_anchor
+
+
+def _group_still_anchored(group_anchor: int) -> bool:
+    # Only the anchor reads the pipe, and a pipe with no reader refuses a write,
+    # so the probe lands only while the anchor still holds the group's id.
+    if group_anchor < 0:
+        return False
+    try:
+        os.write(group_anchor, _GROUP_ANCHOR_PROBE)
+    except OSError:
+        return False
+    return True
+
+
+def _release_group_anchor(group_anchor: int) -> None:
+    """Let the anchor leave the CLI's group, after the last signal by the group's id."""
+    if group_anchor < 0:
+        return
+    with contextlib.suppress(OSError):
+        os.write(group_anchor, _GROUP_ANCHOR_RELEASE)
+    os.close(group_anchor)
+
+
+async def _terminate_process(proc: asyncio.subprocess.Process, group_anchor: int = -1) -> None:
     """Kill and reap a provider process tree after timeout, overflow, or cancellation.
 
     The reap is bounded and drains the pipes: this path is reached with the
@@ -329,7 +392,17 @@ async def _terminate_process(proc: asyncio.subprocess.Process) -> None:
     blocked writing into a full pipe -- or a surviving descendant still holding
     the pipes open -- would make a bare ``await proc.wait()`` hang the calling
     task forever.
+
+    Once asyncio has reaped the CLI, ``kill_and_reap`` signals no group, but a
+    child the CLI left holding the pipes is still in the CLI's group. So while
+    *group_anchor* (from :func:`_spawn_posix_provider`) shows the anchor still
+    holds the id, that group is signalled by its id first, whether or not the CLI
+    has exited yet: a CLI that exits between this check and ``kill_and_reap``'s
+    own would otherwise get neither kill.
     """
+    if _group_still_anchored(group_anchor):
+        with contextlib.suppress(OSError, ValueError):
+            platform_compat.kill_process_group(proc.pid, platform_compat.SIGKILL)
     await platform_compat.kill_and_reap(proc)
 
 
@@ -337,10 +410,14 @@ async def _collect_process_output(
     proc: asyncio.subprocess.Process,
     executable: str,
     max_output_bytes: int,
+    group_anchor: int = -1,
 ) -> tuple[bytes, bytes]:
-    """Read both pipes concurrently with hard limits and bounded lifetime."""
+    """Read both pipes concurrently with hard limits and bounded lifetime.
+
+    *group_anchor* is passed to :func:`_terminate_process` on every early end.
+    """
     if proc.stdout is None or proc.stderr is None:
-        await _terminate_process(proc)
+        await _terminate_process(proc, group_anchor)
         raise SourceProviderError(f"{executable} did not expose provider output")
     tasks = [
         asyncio.create_task(_read_stream_limited(proc.stdout, max_output_bytes, "response")),
@@ -355,13 +432,13 @@ async def _collect_process_output(
             raise SourceProviderError(f"{executable} returned invalid provider output")
         return stdout, stderr
     except asyncio.TimeoutError as exc:
-        await _terminate_process(proc)
+        await _terminate_process(proc, group_anchor)
         raise SourceProviderError(f"{executable} timed out reading the pull request") from exc
     except _ProviderOutputTooLarge as exc:
-        await _terminate_process(proc)
+        await _terminate_process(proc, group_anchor)
         raise SourceProviderError(str(exc)) from exc
     except asyncio.CancelledError:
-        await _terminate_process(proc)
+        await _terminate_process(proc, group_anchor)
         raise
     finally:
         for task in tasks:
@@ -858,17 +935,15 @@ async def _run_provider(
                 )
             else:
                 try:
-                    proc = await create_subprocess_limited(
-                        *wrapped_argv,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        env=env,
-                        start_new_session=platform_compat.IS_POSIX,
-                        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-                    )
+                    proc, group_anchor = await _spawn_posix_provider(wrapped_argv, env)
                 except OSError as exc:
                     raise SourceProviderError(f"{executable} could not start") from exc
-                stdout, stderr = await _collect_process_output(proc, executable, max_output_bytes)
+                try:
+                    stdout, stderr = await _collect_process_output(
+                        proc, executable, max_output_bytes, group_anchor
+                    )
+                finally:
+                    _release_group_anchor(group_anchor)
                 returncode = proc.returncode if proc.returncode is not None else -1
         result = parse(returncode, stdout, stderr)
     except asyncio.CancelledError:
