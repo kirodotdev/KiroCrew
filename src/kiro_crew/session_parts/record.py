@@ -204,6 +204,12 @@ class _Session:
     # instead and never reaches this; keeping them separate leaves the replay
     # lease's SID-preservation role (``close_all``) untouched.
     first_turn_history_owed: bool = False
+    # Set by a successful rotation on its successor to the context window its
+    # projection read. The first cold-start replay reads it without clearing;
+    # ``consume_first_turn_history_owed`` clears it when history lands or a reset
+    # drops it. It lives on the session so a context-cap trim or teardown drops
+    # the replay debt with the record.
+    rotation_replay_window: int = 0
     # Set of msg_ts values cancelled (message deleted while processing)
     cancelled: set[str] = field(default_factory=set)
     # Set after context compaction drops the session-start skill index.
@@ -246,6 +252,7 @@ class _Session:
         self.provider = provider
         self.loaded_capabilities = None
         self.provider_switch_replay = False
+        self.rotation_replay_window = 0
         # The replacement is a fresh native session, so an armed RESUMED would make
         # its first turn skip history it needs. FRESH or nothing armed carries over.
         if self.first_turn is FirstTurnState.RESUMED:

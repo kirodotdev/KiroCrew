@@ -1429,6 +1429,7 @@ Restart=always
 RestartSec=10
 LimitNOFILE=65536
 LimitCORE=0
+SyslogLevelPrefix=no
 WorkingDirectory=$HOME
 Environment=HOME=$HOME
 Environment=PATH=$(dirname $KIROCREW_BIN):$HOME/.local/bin:$HOME/.nvm/versions/node/$(node -v 2>/dev/null || echo v20.0.0)/bin:/usr/local/bin:/usr/bin

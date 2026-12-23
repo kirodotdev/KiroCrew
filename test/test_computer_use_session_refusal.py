@@ -34,7 +34,6 @@ from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use import windows_desktop, windows_driver
 from kiro_crew.computer_use.backend import ComputerUseBackend, UnsupportedBackend
-from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
 from kiro_crew.computer_use.types import (
@@ -191,14 +190,14 @@ class TestTheSeamRefusesEveryDesktopTool:
 
 class TestNoRefusalChangesNothing:
     def test_every_backend_without_a_session_fact_answers_none(self) -> None:
-        """The Windows and macOS drivers answer the question, and the native Linux driver
+        """The Windows and macOS drivers answer the question, the upstream driver for the
+        live view (``test_computer_use_cua_backend``), and the native Linux driver
         only while the private desktop is asked for
         (``test_computer_use_private_desktop_wiring``); every other keeps the default."""
         assert MacOSBackend.session_refusal is not ComputerUseBackend.session_refusal
-        for cls in (FakeComputerUseBackend, CuaBackend):
-            assert cls.session_refusal is ComputerUseBackend.session_refusal, cls.__name__
+        assert FakeComputerUseBackend.session_refusal is ComputerUseBackend.session_refusal
         # Only the native Linux driver starts something for a call.
-        for cls in (FakeComputerUseBackend, CuaBackend, MacOSBackend, WindowsBackend):
+        for cls in (FakeComputerUseBackend, MacOSBackend, WindowsBackend):
             default = ComputerUseBackend.session_refusal_for_call
             assert cls.session_refusal_for_call is default, cls.__name__
         assert LinuxBackend(env={"DISPLAY": ":0"}).session_refusal() is None

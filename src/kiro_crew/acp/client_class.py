@@ -1064,6 +1064,12 @@ class AcpClient:
         return False
 
     @property
+    def user_memory_loaded(self) -> frozenset[str]:
+        """The user's own memory files this session's harness loaded: not known here,
+        so none (the claude client overrides it)."""
+        return frozenset()
+
+    @property
     def local_memory_held(self) -> bool | None:
         """Whether the session's envelope left the held ``local`` source out: not
         recorded here, so ``None`` (the claude client overrides it)."""

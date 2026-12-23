@@ -654,9 +654,12 @@ step is required. The fixed install path is what makes all of that durable.
 Updates arrive through the app's updater described above (or **Check for
 updates** on the About page), which hands the package to `dpkg` / `rpm`. That needs root, so expect one
 elevation prompt (`pkexec` or `sudo`) at install time — it is the package
-manager doing the write, not the app. If that install fails, the app says so
-before it quits and shows the `sudo dpkg -i` / `sudo rpm -U` command that
-installs the downloaded package by hand. `sudo apt remove kirocrew` /
+manager doing the write, not the app. If that install fails, the app
+quits without installing and without a message (updates never pop up). The
+`sudo dpkg -i` / `sudo rpm -U` command that installs the downloaded package by
+hand is written to `gateway-launch.log` in the app's log folder
+(`~/.config/kirocrew-desktop/logs/` for the stable app), and the same update is
+offered again at the next launch. `sudo apt remove kirocrew` /
 `sudo dnf remove kirocrew` uninstalls; see
 [Uninstalling](#uninstalling) for what happens to your data.
 
