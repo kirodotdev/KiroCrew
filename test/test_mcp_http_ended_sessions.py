@@ -323,6 +323,21 @@ async def test_past_its_bound_the_file_forgets_the_grants_that_are_gone(gateway,
     assert list(http_front_carry._ENDED) == kept == http_front_carry._read(gateway.path)
 
 
+def test_a_grant_that_comes_while_the_file_is_compacted_keeps_its_mark(tmp_path, monkeypatch):
+    path, mark = tmp_path / "ended", ("a" * 32, "b" * 32)
+    grants: dict[str, Any] = {}
+    http_front_carry._append(path, mark)
+    read = http_front_carry._read
+
+    def read_as_it_comes(at: Path) -> list[tuple[str, str]]:
+        grants["a" * 64] = None
+        return read(at)
+
+    monkeypatch.setattr(http_front_carry, "_read", read_as_it_comes)
+    http_front_carry._compact(path, grants)
+    assert read(path) == [mark]
+
+
 @pytest.mark.asyncio
 async def test_a_live_chat_that_loses_a_mark_to_the_bound_resumes_nothing(gateway, monkeypatch):
     """Its oldest mark goes with others still live: resumed, that session would get no update."""

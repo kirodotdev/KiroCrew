@@ -11,6 +11,7 @@ import io
 import json
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -85,7 +86,7 @@ def test_a_restarted_server_that_never_answers_its_handshake_is_let_go(
 
 
 def test_a_restarted_server_that_closed_its_stdin_is_let_go_by_the_next_request(
-    relay: _Relay,
+    relay: _Relay, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ends: list[Any] = []
 
@@ -102,6 +103,7 @@ def test_a_restarted_server_that_closed_its_stdin_is_let_go_by_the_next_request(
     relay.servers = _Closed(relay.servers)
     relay.send(_call(4, "count"))
     assert "error" in relay.answer(4)
+    monkeypatch.setattr(lazy, "_STOP_GRACE_SECS", 0.0)
     relay.send(_call(5, "count"))
     ends[0]()  # let go by now: its exit is the launcher's own choice
     assert "result" in relay.answer(5)
@@ -182,6 +184,7 @@ def test_a_server_that_outlives_its_kill_is_not_waited_for_twice() -> None:
     backend = lazy._Backend.__new__(lazy._Backend)
     backend.proc = _Unkillable()  # type: ignore[assignment]
     backend._write_lock, backend._writer = lazy.threading.Lock(), None
+    backend.stopped = threading.Event()
     server, _out = _server(None)
     server.running.append(backend)
     server._stop_backend(backend)
@@ -244,3 +247,47 @@ def test_a_huge_handshake_answer_leaves_the_record_small(relay: _Relay, tmp_path
     assert (tmp_path / "k1.json").stat().st_size < 4096
     relay.lazy._record(None, {"icons": "y"})
     assert relay.lazy.disk["lists"] == {}, "another answer may come with other lists"
+
+
+def test_a_call_during_an_idle_stop_starts_the_next_server_once_the_old_one_ended(
+    relay: _Relay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server that holds a fixed port or a lock file would meet its own old process."""
+    relay.open()
+    old = relay.lazy.backend
+    assert old is not None
+    entered, release = threading.Event(), threading.Event()
+    stop, wait = old.stop, getattr(relay.lazy, "_wait_unlocked", None)
+
+    def slow_stop() -> None:
+        entered.set()
+        assert release.wait(FALLBACK_TIMEOUT_SECS)
+        stop()
+
+    seen: list[int] = []
+
+    def waited(event: Any, secs: float | None = None) -> None:
+        seen.append(len(relay.servers))
+        release.set()
+        assert wait is not None
+        wait(event, secs)
+
+    monkeypatch.setattr(old, "stop", slow_stop)
+    stopping = threading.Thread(target=relay.lazy.watch_step)
+    stopping.start()
+    try:
+        assert entered.wait(FALLBACK_TIMEOUT_SECS)
+        monkeypatch.setattr(relay.lazy, "_wait_unlocked", waited, raising=False)
+        relay.send(_call(4, "count"))
+        assert "result" in relay.answer(4)
+    finally:
+        release.set()
+        stopping.join(FALLBACK_TIMEOUT_SECS)
+    assert seen[:1] == [1], "the next server was started beside the one still stopping"
+    assert len(relay.servers) == 2 and relay.exits == []
+
+
+def test_a_call_the_server_was_not_sent_does_not_keep_it_running() -> None:
+    server, _out = _server(_Backend(takes=False))
+    server.from_client(_line(_call(4, "count")))
+    assert server.pinned is False

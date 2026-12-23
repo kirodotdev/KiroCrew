@@ -636,23 +636,25 @@ def names_the_copys_call(backend: Any, msg: dict[str, Any]) -> dict[str, Any]:
     return msg if pending is None else named_by_copy(backend, msg, pending.original_id)
 
 
-def declares_a_secret(server_name: str, stub_argv: list[str]) -> bool:
-    """Whether the server's declared env names a vault secret (or that cannot be read).
+def keeps_its_stub(server_name: str, stub_argv: list[str]) -> bool:
+    """Whether the server's declared env rules out a per-chat copy (or cannot be read).
 
-    Only gatewayd resolves a ``secret://`` value, so such a server keeps its stub.
+    It names a vault secret, which only gatewayd resolves, or opts out of a start at the
+    first call (``KIROCREW_MCP_LAZY=off``): a server that pushes while nobody calls it.
     Blocking (reads the declared-env sidecar): call off the loop.
     """
     try:
+        from kiro_crew.agent_sdk.kas_mcp_sessions import opted_out
         from kiro_crew.mcp_gateway import gatewayd as facade
         from kiro_crew.mcp_gateway import stub as stub_mod
         from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
 
         args = stub_mod._parse_args(stub_argv)
         name = facade.env_sidecar_name(str(args.agent or ""), server_name)
-        pairs = facade._load_env_sidecar(facade._env_sidecar_dir_for_config() / name)
+        pairs = facade._load_env_sidecar(facade._env_sidecar_dir_for_config() / name) or {}
     except (SystemExit, OSError, ValueError, AttributeError):
         return True
-    return any(str(v).startswith(SECRET_URI_PREFIX) for v in (pairs or {}).values())
+    return opted_out(pairs) or any(str(v).startswith(SECRET_URI_PREFIX) for v in pairs.values())
 
 
 def secret_reference_names(env: Mapping[str, str]) -> list[str]:

@@ -2219,7 +2219,8 @@ gateway start). With it off each is main's:
   The items already judged are taken in a new order each call, after the ones with no
   verdict, so a repeated call that runs out of time reaches each of them.
   On, a `pr_checks` bar with no `repo` is `refused` like a relative `file` path: `gh` would
-  take the repository from the shared backend's own folder.
+  take the repository from the shared backend's own folder. So is a Windows `git_commit`
+  `repo` with no drive, which would be read on the server's own.
   On, a code channel's conductor is refused `settle`, whose bars only the gateway reads,
   with nothing evaluated or recorded.
   A ledger-fed reply over its budget also cuts the lists that name what was left out,
@@ -8919,7 +8920,8 @@ tool=<name> age_s=<run time> join_s=<wait>`, with no arguments, request id or
 result; a call that ends inside the wait is settled as any finished call is
 and logs nothing new. On a server that offloads its calls (`offload_calls`, the runtime
 fabric on) the same wait, answers and line cover the calls running whole on the step pool
-(`LoopFabric.finish_at_eof`).
+(`LoopFabric.finish_at_eof`); a call parked past that step takes no further one
+(`LoopFabric.client_gone`).
 
 **The progress heartbeat.** A parked call whose `tools/call` carried a
 `_meta.progressToken` (a string or an integer; `request_progress_token`) gets an

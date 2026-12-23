@@ -55,6 +55,7 @@ async def test_the_tool_never_says_told_when_the_route_did_not_deliver():
     ("reply", "says"),
     [
         ({"error": "Item 'it_0000abcd' is done.", "code": "item_not_open"}, "nothing was granted"),
+        ({"error": "not reachable", "refused": True}, "nothing was granted"),
         ({"error": "timed out", "transport_error": True}, "outcome unknown"),
         ({"error": "500: Internal Server Error", "server_fault": True}, "outcome unknown"),
     ],

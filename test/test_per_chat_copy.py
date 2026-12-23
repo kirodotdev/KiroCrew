@@ -830,11 +830,14 @@ def test_a_declared_env_that_cannot_be_read_counts_as_naming_a_secret() -> None:
     sidecars.mkdir(parents=True, exist_ok=True)
     sidecar = sidecars / env_sidecar_name("a", "browser")
     sidecar.write_text(json.dumps({"A": "1"}), encoding="utf-8")
-    assert per_chat_copy.declares_a_secret("browser", argv) is False
+    assert per_chat_copy.keeps_its_stub("browser", argv) is False
     sidecar.write_text(json.dumps({"A": "secret://vault/a"}), encoding="utf-8")
-    assert per_chat_copy.declares_a_secret("browser", argv) is True
+    assert per_chat_copy.keeps_its_stub("browser", argv) is True
+    # A server that pushes while nobody calls it starts with its session.
+    sidecar.write_text(json.dumps({"KIROCREW_MCP_LAZY": "off"}), encoding="utf-8")
+    assert per_chat_copy.keeps_its_stub("browser", argv) is True
     # A stub entry this daemon cannot read is answered as naming one.
-    assert per_chat_copy.declares_a_secret("browser", argv[:-2]) is True
+    assert per_chat_copy.keeps_its_stub("browser", argv[:-2]) is True
 
 
 @pytest.mark.asyncio

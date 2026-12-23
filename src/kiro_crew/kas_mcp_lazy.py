@@ -591,6 +591,8 @@ class _Backend:
             self.release_slot()
             raise
         self.stopping = False
+        #: Set once its stop is over: the port or file it held is free.
+        self.stopped = threading.Event()
         self.write_broken = False
         self._write_lock = threading.Lock()
         self._writes: queue.SimpleQueue[Any] = queue.SimpleQueue()
@@ -823,13 +825,8 @@ class LazyServer:
                 self.finish(0)
 
     def _error(self, req_id: Any, message: str) -> None:
-        self.send(
-            {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": _JSONRPC_INTERNAL_ERROR, "message": message},
-            }
-        )
+        error = {"code": _JSONRPC_INTERNAL_ERROR, "message": message}
+        self.send({"jsonrpc": "2.0", "id": req_id, "error": error})
 
     # -- the server process ---------------------------------------------------
     def _start(self, slot: int | None = None, taken: bool = False) -> _Backend:
@@ -845,14 +842,18 @@ class LazyServer:
             raise OSError("no thread could be started for it")
         return backend
 
+    def _wait_unlocked(self, event: threading.Event, secs: float | None = None) -> None:
+        """Wait for *event* with the lock released. Holds the lock."""
+        self.lock.release()
+        try:
+            event.wait(secs)
+        finally:
+            self.lock.acquire()
+
     def _await_ready(self, backend: _Backend) -> bool:
         """Wait, lock released, for *backend*'s handshake answer. Holds the lock."""
         if not backend.ready.is_set():
-            self.lock.release()
-            try:
-                backend.ready.wait(_REPLAY_TIMEOUT_SECS)
-            finally:
-                self.lock.acquire()
+            self._wait_unlocked(backend.ready, _REPLAY_TIMEOUT_SECS)
             if not backend.ready.is_set() and "\0replay" in self.owed.values():
                 self._drop(backend)  # it lives and does not answer: the next request restarts it
         return backend.ready.is_set() and backend.ready_ok and self.backend is backend
@@ -881,6 +882,12 @@ class LazyServer:
         if running is not None:
             _release(slot)
             return running if self._await_ready(running) else None
+        if left := [b for b in self.running if b.stopping and not b.stopped.is_set()]:
+            self._wait_unlocked(left[0].stopped)  # what it holds, the next one may need
+            if self.exit_code is None:
+                return self._ensure(slot, taken)
+            _release(slot)
+            return None
         try:
             backend = self._start(slot, taken)
         except OSError as exc:
@@ -910,15 +917,9 @@ class LazyServer:
         if self.initialized_seen:
             backend.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}')
         if self.log_level is not None:
-            self._ask_server(
-                backend,
-                {
-                    "jsonrpc": "2.0",
-                    "method": "logging/setLevel",
-                    "params": {"level": self.log_level},
-                },
-                "\0quiet",
-            )
+            level = {"jsonrpc": "2.0", "method": "logging/setLevel"}
+            level_params = {"params": {"level": self.log_level}}
+            self._ask_server(backend, {**level, **level_params}, "\0quiet")
         self._replay_listen(backend)
         # Every list served from memory is asked again too, the server may have
         # changed its tools while it was stopped: after the request it was started
@@ -1318,11 +1319,11 @@ class LazyServer:
             self.listen = (line, _key(req_id))
             self._write_listen(running, *self.listen)
             return
-        if method not in _STATELESS_REQUESTS:
-            self.pinned = True
         if not running.write(line, lambda: self._unwritten(req_id)):
             self._unwritten(req_id)
             return
+        if method not in _STATELESS_REQUESTS:
+            self.pinned = True
         if self.recheck_due:
             self.recheck_due = False
             self._recheck_lists(running)
@@ -1438,7 +1439,10 @@ class LazyServer:
         self.wake.set()
 
     def _stop_backend(self, backend: _Backend) -> None:
-        backend.stop()
+        try:
+            backend.stop()
+        finally:
+            backend.stopped.set()
         if backend in self.running:
             self.running.remove(backend)
 

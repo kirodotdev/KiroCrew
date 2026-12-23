@@ -398,13 +398,14 @@ async def prepare_per_chat(
     servers among them that are Kiro Crew's own (:func:`_own_servers`). No
     ``launch`` (no server is served per chat) unless the owning gateway sent a
     launch this daemon can reproduce (``per_chat_copy.reproducible``). ``secret``
-    names the servers whose declared env names a vault secret: those keep their stub.
+    names the servers whose declared env keeps them on their stub (``keeps_its_stub``).
     """
     from kiro_crew.mcp_gateway import per_chat_copy
 
     if owner_pid <= 0 or peer_pid != owner_pid:
         return {}
-    out: dict[str, Any] = {"registers": await asyncio.to_thread(_build_registers, frame)}
+    out: dict[str, Any] = {"arrived": next(http_rule.ARRIVALS)}  # before the first await
+    out["registers"] = await asyncio.to_thread(_build_registers, frame)
     out["own"] = await _own_servers(out["registers"])
     if frame.get("ready") is True:
         return out
@@ -429,7 +430,7 @@ async def prepare_per_chat(
             if named is not None and name not in named:
                 continue
             if isinstance(argv, list) and await asyncio.to_thread(
-                per_chat_copy.declares_a_secret, str(name), [str(a) for a in argv]
+                per_chat_copy.keeps_its_stub, str(name), [str(a) for a in argv]
             ):
                 secret.add(str(name))
     out.update(launch=launch, secret=secret)
@@ -505,8 +506,7 @@ def apply_grant(
     rejoin_per_chat = set(frame.get("per_chat_names") or ()) if rejoin else set()
     # Built off the loop by :func:`prepare_per_chat`; a caller that sent no
     # *prepared* (a direct, synchronous one) builds them here.
-    prepared_registers = (prepared or {}).get("registers")
-    built = prepared_registers if prepared_registers is not None else _build_registers(frame)
+    built = (prepared or {}).get("registers") or _build_registers(frame)
     own = frozenset((prepared or {}).get("own", http_rule.CREW_NAMES & set(servers)))
     for name, argv in servers.items():
         if not isinstance(argv, list):
@@ -552,7 +552,7 @@ def apply_grant(
     held = _GRANTS.get(digest)
     if held is not None and held.pid == pid and held.stub_session_token == stub_token:
         # The same grant again (a re-grant this daemon already has): keep its sessions.
-        http_rule.take_from_frame(held, frame)
+        http_rule.take_from_frame(held, frame, (prepared or {}).get("arrived", 0))
         return _granted(frame, served=sorted(held.registers), per_chat=sorted(held.per_chat))
     _drop(digest, "replaced by a new grant")
     grant = _Grant(
@@ -579,7 +579,7 @@ def apply_grant(
     grant.own = own
     grant.rejoined = rejoin
     grant.key = digest
-    http_rule.take_from_frame(grant, frame)
+    http_rule.take_from_frame(grant, frame, (prepared or {}).get("arrived", 0))
     if rejoin and isinstance(frame.get("init_params"), dict):
         # Its engine's own handshake, as this daemon's predecessor took it, whole.
         grant.init_params = frame["init_params"]

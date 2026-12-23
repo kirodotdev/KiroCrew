@@ -78,6 +78,8 @@ from kiro_crew.mcp_gateway.resource_holder import (
 logger = logging.getLogger(__name__)
 
 _LIST_METHODS = ("tools/list", "prompts/list", "resources/list", "resources/templates/list")
+#: The result field each of them lists under.
+_LISTED = ("tools", "prompts", "resources", "resourceTemplates")
 _LIST_CHANGED = {
     "tools/list": "notifications/tools/list_changed",
     "prompts/list": "notifications/prompts/list_changed",
@@ -1018,6 +1020,7 @@ class PerChatCopy:
             and not self.pinned
             and self._starting is None
             and not self._ensuring
+            and (self._late is None or self._late.done())
             and not self._start_lock.locked()
             and not self._owner_of
             and not any(s.outstanding for s in self.sessions.values())
@@ -1062,10 +1065,11 @@ class PerChatCopy:
             result = await asyncio.to_thread(
                 per_chat_record.recorded_list, self.record_key, method, params
             )
-            if method == "tools/list" and result is not None and not result.get("tools"):
+            if result is not None and not any(result.get(k) for k in _LISTED):
                 # Nothing to call, so nothing would ever start the copy and ask again:
-                # an empty list is always the server's own answer.
-                return None
+                # an empty list of a server with no tools is always its own answer.
+                if method == "tools/list" or not await self._declares_tools():
+                    return None
             unsupported = result is None and await asyncio.to_thread(
                 per_chat_record.recorded_unsupported, self.record_key, method, params
             )
@@ -1087,6 +1091,14 @@ class PerChatCopy:
         if method == "initialize":
             result = announced_handshake(result)
         return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
+
+    async def _declares_tools(self) -> bool:
+        """Whether the server's recorded handshake names tools, which a call may start."""
+        params = (self.init_request or {}).get("params")
+        told = await asyncio.to_thread(
+            per_chat_record.recorded_handshake, self.record_key, "initialize", params
+        )
+        return "tools" in ((told or {}).get("capabilities") or {})
 
     async def _running_handshake(self) -> Any:
         """The running server's handshake answer, or ``None``. The daemon keeps it with the

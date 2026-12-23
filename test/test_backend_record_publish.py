@@ -548,3 +548,19 @@ async def test_a_stray_cancel_that_ends_the_heartbeat_leaves_copies_recorded(
     assert len(ticks) == 2
     assert on_disk == [f"- - {UNIT_A}"]
     assert isinstance(outcome, _ProcessStubbed)  # not a refusal
+
+
+@pytest.mark.asyncio
+async def test_a_write_no_thread_could_run_leaves_the_writer_alive(tmp_path: Path) -> None:
+    """At the host's thread limit ``asyncio.to_thread`` raises ``RuntimeError``."""
+    record, fails = tmp_path / "gw.sock.backends", [True]
+
+    def no_thread_once(path: Path, text: str) -> None:
+        if fails and fails.pop():
+            raise RuntimeError("can't start new thread")
+        path.write_text(text, encoding="utf-8")
+
+    async with _writer(record, _pool([(1234, "s")]), no_thread_once):
+        assert await finished(backend_record.publish(), "the write is answered") is False
+        assert await finished(backend_record.publish(), "the next write is answered") is True
+    assert record.read_text(encoding="utf-8") == "1234 s"

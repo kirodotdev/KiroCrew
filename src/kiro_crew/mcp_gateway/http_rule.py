@@ -90,6 +90,7 @@ a daemon that says so; the daemon's pong names it too (:data:`FRONT_RULE_VERSION
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
 from collections.abc import Mapping
@@ -415,19 +416,30 @@ def hand_back_at_turn(provider: Any) -> None:
 # ── gatewayd's half ──
 
 
-def _put(grant: Any, rule: str) -> None:
-    grant.rule = rule
+#: Numbers each frame that can name a verdict as gatewayd reads it, from 1.
+ARRIVALS = itertools.count(1)
+
+
+def _put(grant: Any, rule: str, arrived: int = 0) -> None:
+    grant.rule, grant.rule_arrived = rule, arrived or next(ARRIVALS)
     if rule == PENDING:
         grant.rule_known.clear()
     else:
         grant.rule_known.set()
 
 
-def take_from_frame(grant: Any, frame: Mapping[str, Any]) -> None:
-    """Take the verdict a grant or re-grant frame carries; none leaves the grant PENDING."""
+def take_from_frame(grant: Any, frame: Mapping[str, Any], arrived: int = 0) -> None:
+    """Take the verdict a grant or re-grant frame carries; none leaves the grant PENDING.
+
+    *arrived* is the frame's number in :data:`ARRIVALS` (0: it is read now). A grant is
+    prepared off the loop before it is applied, so a verdict that arrived after the frame
+    may be on the grant already: that one stays.
+    """
     rule = frame.get("rule")
+    if 0 < arrived < getattr(grant, "rule_arrived", 0):
+        return
     if isinstance(rule, str) and rule in VERDICTS:
-        _put(grant, rule)
+        _put(grant, rule, arrived)
 
 
 def apply_rule(frame: Mapping[str, Any], peer_pid: Optional[int], owner_pid: int) -> dict[str, Any]:

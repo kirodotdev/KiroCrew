@@ -131,6 +131,8 @@ class LoopFabric:
         self._lists: set[object] = set()
         #: The parked-ask watch (``mcp_ask_watch``), made with the first parked call.
         self._ask_watch: Any = None
+        #: Set at EOF: a call parked past its whole-call step takes no further step.
+        self.client_gone = False
 
     def _cap(self, cap: int, size: int) -> int:
         """*cap*, or 0 (refused as full) past ``FABRIC_HELD_ARGS_BYTES_MAX`` held bytes."""
@@ -257,6 +259,8 @@ class LoopFabric:
         """The loop's ``_service_deferred`` with the fabric on: the ask watch covers the
         parked asks, a session's offloaded calls run in the order they came, and steps
         are ranked on the pool."""
+        if self.client_gone:
+            deferred = {key: entry for key, entry in deferred.items() if _orders(entry)}
         now = time.monotonic()
         if self._ask_watch is None and deferred:
             # Imported on the first parked call, not before a server lists its tools.

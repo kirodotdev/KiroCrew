@@ -3754,7 +3754,8 @@ server sends the matching `list_changed`, that answer is dropped and the server 
 again at once, so the file that declares the next session holds the new list; `ping` and `logging/setLevel` are
 answered locally; an open `subscriptions/listen` is re-sent to a restarted process
 and does not keep one alive. Any other request starts the server again with the
-recorded handshake replayed. A server that refuses that handshake, never reads it, or
+recorded handshake replayed, once a process still being stopped has ended
+(`_Backend.stopped`): the two may need one port or lock file. A server that refuses that handshake, never reads it, or
 leaves it unanswered for `_REPLAY_TIMEOUT_SECS` is let go (`LazyServer._drop`), and the
 next request starts another. A server stays from its first such request
 (`resources/subscribe` included) until its process is closed, so its state lives as
@@ -3804,7 +3805,7 @@ directory first; with neither it ends only the server's own process
 already a full path: the Python it runs on (`isolated_python_argv`), a Windows
 server command (`windows_child_command`) and a direct `npx`/`uvx` bin.
 `KIROCREW_MCP_LAZY=off` in a declaration's `env` keeps it
-unwrapped. With the runtime fabric on, that hint passes `env.sanitize_spec_env`
+unwrapped, and a stubbed server on its stub (`per_chat_copy.keeps_its_stub`). With the runtime fabric on, that hint passes `env.sanitize_spec_env`
 (`spec_env_launch_hints.SPEC_ENV_LAUNCH_HINTS`): it is in the reserved `KIROCREW_` namespace, but it names no
 caller, and dropped there a declared hint never reached the launcher. Off, it is dropped
 with the rest of the namespace, as on main. The KAS credential withhold keeps only

@@ -31,6 +31,7 @@ import logging
 import os
 import re
 import threading
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -130,7 +131,7 @@ def _append(path: Path, key: tuple[str, str]) -> None:
 
 
 def _compact(
-    path: Path, live: set[str]
+    path: Path, grants: Collection[str]
 ) -> tuple[set[tuple[str, str]], dict[tuple[str, str], None]]:
     """Bring the file under half the bound: ``(what was dropped, what it holds now)``.
 
@@ -143,6 +144,8 @@ def _compact(
 
     with _ENDED_LOCK:
         held = _read(path)
+        # Read after the file: whichever grant an id in it was added for is among them.
+        live = {digest[:32] for digest in list(grants)}
         named = [key for key in held if key[0] in live]
         cut = max(0, len(named) - _ENDED_MAX // 2)
         whole = {g for g, _s in named[:cut]} | {g for g, s in named if s == _WHOLE}
@@ -182,7 +185,7 @@ async def _drop_gone(path: Path) -> None:
     if not front._STATE.get("regrant_done", True):
         return  # the grants of the daemon before are not all back yet
     try:
-        gone, kept = await asyncio.to_thread(_compact, path, {d[:32] for d in front._GRANTS})
+        gone, kept = await asyncio.to_thread(_compact, path, front._GRANTS)
     except OSError:
         logger.warning("http_front: %s could not be rewritten", path, exc_info=True)
         return
