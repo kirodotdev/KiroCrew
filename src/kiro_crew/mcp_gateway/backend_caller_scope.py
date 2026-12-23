@@ -29,6 +29,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Optional, TypeVar
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import call_gate, folder_scope, hazards, tab_tenancy
@@ -383,6 +384,10 @@ async def _prepare_tab(
     if not _still_wanted(self, fid, pending):
         raise _Unwanted()
     mine = tab_tenancy.own_tabs(listing, ctx)
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import tab_tenancy_fabric  # noqa: PLC0415 -- on only
+
+        tab_tenancy_fabric.listed(self, pending, mine)
     current = next((t for t in listing if t.current), None)
     if current is not None and current.context != ctx:
         # Remember where the chat that owns the current tab was, before moving off it.
@@ -391,11 +396,15 @@ async def _prepare_tab(
     name = pending.tool_name
     args = dict(pending.tool_arguments or {})
     if close_tool and name == close_tool:
+        if runtime_fabric_on():
+            await tab_tenancy_fabric.close_departed(self, pending, mine, _tab_call)
         for tab in sorted(mine, key=lambda t: t.index, reverse=True):
             if not _still_wanted(self, fid, pending):
                 raise _Unwanted()
             await _tab_call({"action": "close", "index": tab.index})
         state(self).tab_active.pop(ctx, None)
+        if runtime_fabric_on():
+            tab_tenancy_fabric.closed(self, pending)
         await _answer_locally(
             self, fid, pending, text="### Result\nClosed this chat's browser tabs."
         )
@@ -421,6 +430,8 @@ async def _prepare_tab(
             return _with_arguments(frame, args)
     if not mine:
         await _tab_call({"action": "new", **({"isolatedContext": ctx} if ctx else {})})
+        if runtime_fabric_on():
+            tab_tenancy_fabric.made_first(self, pending)
         state(self).tab_active[ctx] = 0
         return _with_arguments(frame, args) if name == tabs_tool else frame
     if current is None or current.context != ctx:
@@ -500,6 +511,11 @@ def scope_reply(self: Backend, pending: "_PendingRequest", msg: dict[str, Any]) 
     tools = state(self).tab_tools
     if tools is not None and pending.tool_name == tools[0]:
         _note_tab_closed(self, pending, msg)
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import tab_tenancy_fabric  # noqa: PLC0415 -- on only
+
+        tab_tenancy_fabric.called(self, pending, msg)
+        return tab_tenancy_fabric.tell_closed(self, pending, _caller_tabs_only(self, pending, msg))
     return _caller_tabs_only(self, pending, msg)
 
 
@@ -866,6 +882,10 @@ def seed_caller_folder(self: Backend, caller: Optional[CallerContext]) -> None:
 
 async def forget_stub(self: Backend, stub_uuid: str) -> None:
     """Drop *stub_uuid*'s session. Its folder stays served (``_attached_union``)."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import tab_tenancy_fabric  # noqa: PLC0415 -- on only
+
+        tab_tenancy_fabric.session_left(self, state(self).stub_sessions.get(stub_uuid, ""))
     state(self).stub_sessions.pop(stub_uuid, None)
 
 

@@ -43,6 +43,7 @@ async def start_front(
     socket_path: Any,
     pool: Any,
     log: logging.Logger,
+    resolver: Any = None,
 ) -> None:
     """Start Kiro Crew's own servers over loopback HTTP, so a session needs no stub.
 
@@ -69,6 +70,29 @@ async def start_front(
             return False
         return bool(observed_retreat(PoolKey.from_register(register)))
 
+    async def _attested(register: dict[str, Any]) -> bool:
+        # Whether a server under one of Kiro Crew's own names is that server: the
+        # running backend's answer (its launch was checked before its start), else the
+        # same check on the target the daemon would start.
+        from kiro_crew.mcp_gateway import gatewayd as facade  # noqa: PLC0415 -- it imports this
+
+        key = PoolKey.from_register(register)
+        backend = await pool.get(key)
+        if backend is not None and backend.is_alive:
+            return backend.control_plane is True
+        target = await facade._resolve_target_off_loop(resolver, key)
+        if target is None:
+            return False
+        command, args, env, work_dir = target
+        return await asyncio.to_thread(
+            facade._spawns_own_control_plane,
+            key.server_name,
+            command,
+            list(args),
+            env=env,
+            work_dir=work_dir,
+        )
+
     http_front._STATE["stopping"] = False
     backend_record.set_target(backend_record.record_path(socket_path), pool)
     try:
@@ -78,9 +102,26 @@ async def start_front(
             log.info("no http MCP listener handed in; sessions keep their stubs")
         else:
             await http_front_carry.open_ended(http_front_carry.ended_path(socket_path))
-            await http_front.start(handle, handed, _shared_backend_up, _retreated)
+            await http_front.start(handle, handed, _shared_backend_up, _retreated, _attested)
     except Exception:
         log.warning("http MCP endpoint did not start; sessions keep their stubs", exc_info=True)
+
+
+async def drain_for_new_credential(pool: Any) -> tuple[int, int]:
+    """Retire every pooled backend but Kiro Crew's own; ``(idle ended, in use draining)``.
+
+    A backend started with the old credential keeps it, so it is replaced. Kiro Crew's own
+    servers (``Backend.control_plane``, the launch check gatewayd made before the spawn,
+    never the name) are given none and read none, and most waiting calls are theirs: an
+    unanswered question or a long wait would be cut at the drain's deadline.
+    """
+    async with pool._lock:
+        # As ``drain_all_to_bluegreen``: a spawn already running read the old credential,
+        # so ``add`` discards it and it is started again.
+        pool._drain_epoch += 1
+    moved = await pool.drain_matching_to_bluegreen(lambda b: b.control_plane is not True)
+    ended = len(await pool.reap_draining())
+    return ended, max(0, moved - ended)
 
 
 async def begin_stop() -> None:

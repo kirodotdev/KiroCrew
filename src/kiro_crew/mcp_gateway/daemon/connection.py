@@ -1210,6 +1210,18 @@ async def _handle_connection(
                 unsent = unsent or _scope_hooks.never_sent(exc)
                 if is_request and unsent and _scope_hooks.names_one_of(msg.get("id"), cancelled):
                     continue
+                if (
+                    runtime_fabric_on()
+                    and per_chat is not None
+                    and (unsent or not is_request)
+                    and msg.get("method") != "initialize"
+                ):
+                    # A chat's own copy: the front is told, since what the dead one held is
+                    # gone, and it decides whether to send this again (``http_per_chat``).
+                    from kiro_crew.mcp_gateway.http_per_chat import NOT_RUN_PREFIX
+
+                    await _write_json_line(writer, _jsonrpc_error(msg, f"{NOT_RUN_PREFIX}{exc}"))
+                    continue
                 if is_request and (not unsent or msg.get("method") == "ping"):
                     await _write_json_line(
                         writer,

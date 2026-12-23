@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
@@ -87,6 +89,30 @@ async def _take_ahead(grant: _Grant, server: str) -> Optional[_VirtualSession]:
     return session if session is not None and not session.closed else None
 
 
+async def _own_servers(built: Mapping[str, Optional[dict[str, Any]]]) -> frozenset[str]:
+    """The servers in *built* that are Kiro Crew's own: the name and the launch both are.
+
+    The launch is judged as at a spawn (``control_plane._spawns_own_control_plane``). With
+    no probe installed (a front no daemon started) the name decides.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+    from kiro_crew.mcp_gateway import http_rule
+
+    named = {n: r for n, r in built.items() if n in http_rule.CREW_NAMES and r is not None}
+    probe = front._STATE.get("attested")
+    if probe is None:
+        return frozenset(named)
+    answers = await asyncio.gather(*(probe(r) for r in named.values()), return_exceptions=True)
+    for name, answer in zip(named, answers):
+        if answer is not True:
+            logger.warning(
+                "http MCP server %s is not Kiro Crew's own (%s); kept as another server",
+                name,
+                answer if isinstance(answer, BaseException) else "its launch differs",
+            )
+    return frozenset(n for n, answer in zip(named, answers) if answer is True)
+
+
 def _kept_per_chat(register: dict[str, Any]) -> bool:
     """Whether gatewayd keeps this launch one copy per chat.
 
@@ -152,6 +178,91 @@ def _per_chat_keys(
         ),
         launch,
     )
+
+
+#: The longest a grant waits for a person's backend another session is starting. Under
+#: the gateway's own wait for the grant's answer (``http_session._GRANT_TIMEOUT_SECS``).
+START_WAIT_SECS = 5.0
+#: How long the next grants expect the start a session's kept stub makes.
+_EXPECT_SECS = 10.0
+#: How long no grant waits again for a backend that did not come up within one's wait.
+_GIVE_UP_SECS = 60.0
+_POLL_SECS = 0.05
+
+
+class _Start:
+    """A backend a session's stub is starting; no grant waits for it once *late*."""
+
+    def __init__(self, until: float) -> None:
+        self.until = until
+        self.late = False
+
+
+#: launch digest -> its expected start.
+_STARTS: dict[str, _Start] = {}
+
+
+async def _await_starting(register: dict[str, Any]) -> None:
+    """Wait, at most :data:`START_WAIT_SECS`, for the backend another session is starting.
+
+    The first session that finds a person's backend down keeps its stub, and that stub
+    starts it. The sessions behind it wait here for that start, so each is served on the
+    front instead of running a stub for its whole life. Nothing is started from here: a
+    start belongs to a session the organization's rule was asked for.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+    from kiro_crew.mcp_gateway.pool import PoolKey
+
+    if front._backend_up(register) or front._kept_per_chat(register):
+        return
+    try:
+        digest = PoolKey.from_register(register).stable_hash()
+    except (ValueError, KeyError, TypeError):
+        return
+    now = time.monotonic()
+    start = _STARTS.get(digest)
+    if start is None or now >= start.until:
+        for old in [d for d, s in _STARTS.items() if now >= s.until]:
+            del _STARTS[old]
+        _STARTS[digest] = _Start(now + _EXPECT_SECS)
+        return
+    deadline = now + START_WAIT_SECS
+    while not start.late:
+        if front._backend_up(register):
+            return
+        if time.monotonic() >= deadline:
+            start.late, start.until = True, time.monotonic() + _GIVE_UP_SECS
+            return
+        await asyncio.sleep(_POLL_SECS)
+
+
+async def _await_starts(built: Mapping[str, Optional[dict[str, Any]]]) -> None:
+    """:func:`_await_starting` for every server in *built* that is not under a Crew name."""
+    from kiro_crew.mcp_gateway import http_rule
+
+    await asyncio.gather(
+        *(_await_starting(r) for n, r in built.items() if r and n not in http_rule.CREW_NAMES)
+    )
+
+
+def _ready(own: frozenset[str], built: Mapping[str, Optional[dict[str, Any]]]) -> dict[str, Any]:
+    """The answer to a grant frame that only asks (``ready``): what a grant would serve now.
+
+    Another server under one of Kiro Crew's own names is never in it: a grant leaves that
+    one on its stub whether or not its backend is up (``http_front.apply_grant``).
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+    from kiro_crew.mcp_gateway import http_rule
+
+    names = [
+        n
+        for n, r in built.items()
+        if r and (n in own or (n not in http_rule.CREW_NAMES and front._backend_up(r)))
+    ]
+    return {
+        "type": "http-ready",
+        "ready": names if front.room_for_pairs(len(names), background=True) else [],
+    }
 
 
 def _backend_up(register: dict[str, Any]) -> bool:

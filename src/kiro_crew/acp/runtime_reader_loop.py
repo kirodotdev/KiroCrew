@@ -842,6 +842,9 @@ async def _reader_loop(self: AcpRuntime) -> None:
                         # note_frame keeps only those, and skips a method that is not
                         # a string (an unhashable one never reaches a lookup here).
                         http_rule.note_frame(self, msg.method, msg.params)
+                        from kiro_crew.acp import front_upgrade_fabric
+
+                        front_upgrade_fabric.note_call(self, session_id, msg.params)
                         if msg.method in _session_update:
                             # Before the link of a sign-in the call may meet, which the
                             # reader takes later on this same stream.

@@ -157,3 +157,36 @@ async def test_a_full_budget_opens_no_session_and_keeps_a_new_ones_stubs(
     # A session that already holds http entries is granted again whatever is left.
     frame = _frame(servers=("kirocrew-core",))
     assert http_front.apply_grant(frame, os.getpid(), os.getpid())["type"] == "http-granted"
+
+
+@pytest.mark.asyncio
+async def test_a_session_waits_out_a_shortage_that_passes(limit, monkeypatch):
+    """Refused, its engine would never ask for that server again in the chat."""
+    limit(1)  # half a pair
+    looked = asyncio.Event()
+    real = http_front.open_pair
+
+    def open_pair() -> Any:
+        looked.set()
+        return real()
+
+    monkeypatch.setattr(http_front, "open_pair", open_pair)
+    waiting = asyncio.ensure_future(http_front.pair_when_room(asyncio.Event()))
+    await finished(looked.wait(), "the first look")
+    assert not waiting.done()
+    limit(2)
+    for end in await finished(waiting, "the pair once it fits"):
+        end.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["its close", "the bound"])
+async def test_the_wait_for_room_ends_with_the_session_or_its_bound(limit, monkeypatch, ends):
+    limit(1)  # half a pair
+    ended = asyncio.Event()
+    if ends == "its close":
+        ended.set()
+    else:
+        monkeypatch.setattr(http_front_budget, "ROOM_WAIT_SECS", 0.0)
+    with pytest.raises(ConnectionError if ends == "its close" else OSError):
+        await finished(http_front.pair_when_room(ended), "the end of the wait")

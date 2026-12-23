@@ -862,6 +862,10 @@ class AcpSessionProvider(LLMProvider):
 
     steer = _sp_stream.steer
 
+    def forget_refused_steer(self) -> None:
+        """Tell the handle that the last message queued for a refused steer is gone."""
+        self._handle.forget_refused_steer()
+
     @property
     def last_steer_monotonic(self) -> float:
         """Monotonic time of the handle's last steer (0.0 if never steered)."""

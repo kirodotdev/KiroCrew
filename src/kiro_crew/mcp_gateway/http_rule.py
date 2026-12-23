@@ -120,9 +120,11 @@ RULE_WAIT_SECS = 20.0
 #: What a daemon names in its pong and a grant's answer when it holds :func:`held_back`.
 FRONT_RULE_VERSION = 1
 
-#: Kiro Crew's own servers: every one main's rule path serves over its loopback web
-#: entries when the engine refuses its stub (``kas_registry_loopback._is_control_plane``).
-_CONTROL_PLANE = frozenset(KIROCREW_BIN_MCP_SERVERS)
+#: The names of Kiro Crew's own servers: every one main's rule path serves over its loopback
+#: web entries when the engine refuses its stub (``kas_registry_loopback._is_control_plane``).
+#: The gateway's half reads the name alone: a server gatewayd served on the front under one
+#: of them passed its launch check (``http_front_probes._own_servers``).
+CREW_NAMES = frozenset(KIROCREW_BIN_MCP_SERVERS)
 _SEND_TIMEOUT_SECS = 10.0
 
 _REFUSALS: Mapping[str, str] = {
@@ -278,7 +280,7 @@ def forget(runtime: Any, session_id: str) -> None:
 
 def _third_party_on_front(frame: Mapping[str, Any]) -> bool:
     servers = frame.get("servers")
-    return isinstance(servers, Mapping) and any(n not in _CONTROL_PLANE for n in servers)
+    return isinstance(servers, Mapping) and any(n not in CREW_NAMES for n in servers)
 
 
 def _session_key(frame: Mapping[str, Any]) -> str:
@@ -451,11 +453,11 @@ def apply_rule(frame: Mapping[str, Any], peer_pid: Optional[int], owner_pid: int
 async def held_back(grant: Any, server: str) -> Optional[str]:
     """Why *server*'s request on *grant* is not served under the rule, or ``None``.
 
-    Kiro Crew's own servers never wait and are refused only under STOPPED, as main's
-    start stops there. Any other server waits for the session's verdict at most
+    Kiro Crew's own servers (``_Grant.own``: the name and the launch) never wait and are
+    refused only under STOPPED, as main's start stops there. Any other server waits for the session's verdict at most
     :data:`RULE_WAIT_SECS` and is served only under NOT_IN_FORCE.
     """
-    if server in _CONTROL_PLANE:
+    if server in getattr(grant, "own", CREW_NAMES):  # every grant of the front names its own
         return _refusal(server, grant.rule) if grant.rule == STOPPED else None
     if grant.rule == PENDING:
         t0 = time.monotonic()

@@ -1003,6 +1003,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # the operator's agent spec through ``acp/harness/codex.py``. Not sandboxed
         # for the same reason: the relay already runs where codex runs the server.
         "mcp_gateway/stub_fallback.py::_fallback_filtered_child",
+        # The trial start of the direct launch with the runtime fabric on: the same
+        # target command, already vetted as Kiro Crew's own control plane, with
+        # ``--help`` and no session token, to learn whether it starts without the
+        # inherited loader keys. Not sandboxed for the same reason as the two above:
+        # the stub already runs in the session's own sandbox.
+        "mcp_gateway/stub_fallback_fabric.py::startable_env",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
         # runs the command and env the gateway recorded in an owner-only snapshot
