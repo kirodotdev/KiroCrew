@@ -680,11 +680,21 @@ Putting the layers and their limits together:
   `KIROCREW_NO_BROWSER=1` for `kirocrew cloud launch` and
   `kirocrew cloud connect` (which also takes `--no-browser`), and sign in with
   the link `kirocrew token` prints; or ask your administrator to mount `/proc`
-  with `hidepid=2`. A gateway that `kirocrew service install` set up already
-  starts with `--no-open`. The desktop app's sign-in screen still opens the
+  with `hidepid=2` (see the note below). A gateway that `kirocrew service install`
+  set up already starts with `--no-open`. The desktop app's sign-in screen still opens the
   browser when the app window cannot sign in by itself.
   On a managed host, the governance ceiling is what makes these
   non-optional for the agent — see your administrator.
+  With `hidepid`, Kiro Crew can answer a command you run with 403
+  `session_required` while an app's backend is running: it cannot tell your
+  command from the app's. This happens when the login that started your terminal
+  is itself hidden, as the user service manager is on systemd 254 and later. Ask
+  your administrator to add `gid=` to the mount options
+  (`hidepid=2,gid=<group id>`), with a group that only your account is in:
+  members of that group see every process again. After you join the group, sign
+  out and in again and restart the gateway: a running program keeps its old
+  groups. If your user services keep running while you are signed out, restart
+  the computer instead.
 
 - **Either way, the agent is not sandboxed from the whole machine.** If a task
   genuinely must not be able to touch the host, run Kiro Crew in a container or a

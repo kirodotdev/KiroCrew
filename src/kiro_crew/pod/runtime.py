@@ -507,7 +507,14 @@ def resolve_checkout(
     # 2. Ask git. `ref` is the repo hint or the invoking working directory.
     ref = cfg.repo_hint or (cwd or Path.cwd())
     wts = _git_worktrees(ref)
-    hit = wts.get(name) or wts.get(f"feat/{name}")
+    # Basename first, as documented: the map shares one key space between
+    # basenames and branches in listing order, so an earlier worktree whose
+    # BRANCH is *name* would otherwise beat the worktree folder named *name*.
+    # A registration whose folder is gone (deleted, not yet pruned) or cannot be
+    # read is no basename match (os.path.isdir answers False, never raises); the
+    # branch lookups below still see the map as main built it.
+    hit = next((p for p in wts.values() if p.name == name and os.path.isdir(p)), None)
+    hit = hit or wts.get(name) or wts.get(f"feat/{name}")
     if hit is not None:
         return hit
 

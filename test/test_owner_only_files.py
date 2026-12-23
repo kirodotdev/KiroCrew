@@ -1406,15 +1406,21 @@ def test_the_cli_prologue_never_walks_the_data_home() -> None:
     assert not called & {"tighten_data_home", "tighten_stores_to_owner"}
 
 
-@pytest.mark.parametrize("entrypoint", ["start_dashboard", "start_api_server"])
+@pytest.mark.parametrize(
+    ("entrypoint", "kick"),
+    [
+        # Only the dashboard restores chats, so only it holds the walk for them.
+        ("start_dashboard", "_kick_owner_only_sweep(state, after=state.startup_tabs_rebuilt)"),
+        ("start_api_server", "_kick_owner_only_sweep(state)"),
+    ],
+)
 def test_both_gateway_entrypoints_kick_the_sweep_once_the_listener_serves(
-    entrypoint: str,
+    entrypoint: str, kick: str
 ) -> None:
     from kiro_crew.dashboard import server as srv
 
     source = inspect.getsource(getattr(srv, entrypoint))
-    kick = "_kick_owner_only_sweep(state)"
-    assert source.count(kick) == 1
+    assert source.count("_kick_owner_only_sweep(") == source.count(kick) == 1
     assert source.index("await site.start()") < source.index(kick)
 
 

@@ -99,6 +99,7 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         config_denied,
         config_shared,
         host_running,
+        server_listening,
     )
     from kiro_crew.config.paths import data_home
     from kiro_crew.dashboard.slack_shared_access import bot_sender_views
@@ -112,6 +113,7 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         config_applied(),
         config_denied(),
         config_shared(),
+        server_listening,
     )
     for row in connections:
         if row["channel_type"] == "slack":
@@ -448,8 +450,9 @@ async def api_bot_channel_restart(request: web.Request) -> web.Response:
     if row.get("refused"):
         return _refuse(row["refused"], "the shared connection could not be started", 409)
     if row["restart_needed"]:
-        # Its key file is written when it listens (``ServerProcess.replace`` drops
-        # it), so none means the server did not come back: a refused token, say.
+        # The host says it does not listen, or the Bot has no key file (written
+        # when it listens): the server did not come back, on a refused token, say.
+        # A key file an earlier start left does not make it read as back.
         logger.warning("bot channels: %s did not come back for Bot slug %s", server, slug)
         return _refuse("not_listening", "the connection did not come back; check its tokens", 502)
     logger.info("bot channels: restarted %s for Bot slug %s", server, slug)

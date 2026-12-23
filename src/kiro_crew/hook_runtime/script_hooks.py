@@ -490,15 +490,24 @@ async def run_script_hook(
             command=command,
         )
 
+    # The lines the spawn shim's group anchor reads (``_GROUP_ANCHOR_SCRIPT``): an
+    # empty probe line it skips, and the release line that makes it leave. Spelled
+    # here, not imported: importing the shim would run its file from disk in the
+    # gateway. test_script_hooks_gateway_death fails if the release line drifts.
+    anchor_probe = b"\n"
+    anchor_release = b"release\n"
     proc: Any = None
     # The write end of the pipe the spawn shim's group anchor reads (POSIX).
+    # Only this process holds it, so when the gateway dies abruptly the anchor
+    # reads end of file with no release line and kills the hook's group: the
+    # hook's deadline dies with the gateway's event loop, and so does the hook.
     group_anchor = -1
 
     def group_still_anchored() -> bool:
         # Only the anchor reads the pipe, and a pipe with no reader refuses a
         # write, so this one lands only while the anchor still holds the id.
         try:
-            os.write(group_anchor, b"\0")
+            os.write(group_anchor, anchor_probe)
         except OSError:
             return False
         return True
@@ -784,9 +793,14 @@ async def run_script_hook(
             duration_ms=elapsed,
         )
     finally:
-        # After the last signal this run sends by the group's id: the anchor
-        # reads EOF and leaves.
+        # After the last signal this run sends by the group's id: the release
+        # line makes the anchor leave without touching the group, so a child the
+        # hook left running past a clean exit keeps running.
         if group_anchor >= 0:
+            try:
+                os.write(group_anchor, anchor_release)
+            except OSError:
+                pass  # no anchor reads the pipe: nothing to release
             os.close(group_anchor)
 
 

@@ -1,8 +1,8 @@
-name: Fork GPT 6.1 Review
+name: Fork GPT 6.2 Review
 # The Fast Gate run it serves, for rerun_stranded_fork_lanes.py to find it.
-run-name: "Fork GPT 6.1 Review [fast-gate ${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}]"
+run-name: "Fork GPT 6.2 Review [fast-gate ${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}]"
 
-# STAGE 2 (privileged) of the fork AI-review pipeline — the GPT 6.1 reviewer.
+# STAGE 2 (privileged) of the fork AI-review pipeline — the GPT 6.2 reviewer.
 # Triggered by the completion of "Fork AI Review (collect)" (Stage 1). Runs from
 # the DEFAULT branch with secrets + OIDC. It NEVER checks out or executes the
 # fork's code.
@@ -25,7 +25,7 @@ run-name: "Fork GPT 6.1 Review [fast-gate ${{ github.event.workflow_run.id }}-${
 # Mirrors codex-review.yml's contract (model, [GPT-REVIEWED]/[BLOCK-MERGE]
 # markers, fail-closed gate) and its two-pass design (discovery + falsification).
 # codex-review.yml is UNCHANGED and owns same-repo PRs. The fork check-run is
-# named exactly "GPT 6.1 Review" so branch protection is satisfied on either
+# named exactly "GPT 6.2 Review" so branch protection is satisfied on either
 # path. The prompt blocks shared with codex-review.yml live in
 # .github/review-prompts/gpt-*.md so the two lanes cannot drift apart; this
 # lane reads them from the checked-out tree, which is the trusted BASE.
@@ -61,7 +61,7 @@ concurrency:
 
 jobs:
   fork-gpt-review:
-    name: Fork GPT 6.1 Review
+    name: Fork GPT 6.2 Review
     # `kirocrew-runners` larger-runner group, targeted by GROUP not label; see
     # "Larger runners for the review lanes and CodeQL" in
     # docs/ci/ci-and-reviews.md.
@@ -417,10 +417,10 @@ jobs:
         run: |
           set -uo pipefail
           id="$(gh api --method POST "repos/$REPO/check-runs" \
-            -f name="GPT 6.1 Review" -f head_sha="$HEAD" -f status="in_progress" \
+            -f name="GPT 6.2 Review" -f head_sha="$HEAD" -f status="in_progress" \
             -f external_id="gpt-pr-$PR-$WR_RUN_ID-$WR_RUN_ATTEMPT" \
             -f details_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID" \
-            -f "output[title]=GPT 6.1 Review — in progress" \
+            -f "output[title]=GPT 6.2 Review — in progress" \
             -f "output[summary]=Fork review running for $HEAD." \
             -f "output[text]=$(printf 'Lane run: %s/%s/actions/runs/%s\n\n<!-- ai-review-fork-lane run=%s -->' \
               "${GITHUB_SERVER_URL:-}" "$REPO" "${GITHUB_RUN_ID:-}" "${GITHUB_RUN_ID:-}")" \
@@ -1091,7 +1091,7 @@ jobs:
           echo "sandbox cannot read another process's environment (expected)."
           echo "review sandbox fail-closed contract holds: no escalation, no credential read."
 
-      - name: GPT 6.1 review (discovery pass)
+      - name: GPT 6.2 review (discovery pass)
         if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
         id: review
         env:
@@ -1398,10 +1398,10 @@ jobs:
             # neither line-leading nor reliably last. The 4000-byte tail fits
             # a single pipe buffer, so the grep cannot SIGPIPE the tail.
             if tail -c 4000 "$RUNNER_TEMP/codex-pass-1-log.txt" | grep -q "^$REFUSAL_SIGNATURE"; then
-              echo "::warning::GPT 6.1 fork review pass 1 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
+              echo "::warning::GPT 6.2 fork review pass 1 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
               printf ' 1' >> "$RUNNER_TEMP/codex-refused-passes"
             else
-              echo "::warning::GPT 6.1 fork review pass 1 did not complete (exit ${rc}); the verdict will fail closed."
+              echo "::warning::GPT 6.2 fork review pass 1 did not complete (exit ${rc}); the verdict will fail closed."
             fi
             # <pass>:<exit code>, so the verdict can name why the pass failed.
             printf ' 1:%s' "$rc" >> codex-failed-passes
@@ -1469,7 +1469,7 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "signer credentials refreshed; removed from the job env."
 
-      - name: GPT 6.1 review (falsification pass)
+      - name: GPT 6.2 review (falsification pass)
         if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
         id: gpt_pass2
         env:
@@ -1538,10 +1538,10 @@ jobs:
             "$PROMPT" || rc=$?
           if [ "$rc" -ne 0 ] || [ ! -s codex-pass-2.md ]; then
             if tail -c 4000 "$RUNNER_TEMP/codex-pass-2-log.txt" | grep -q "^$REFUSAL_SIGNATURE"; then
-              echo "::warning::GPT 6.1 fork review pass 2 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
+              echo "::warning::GPT 6.2 fork review pass 2 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
               printf ' 2' >> "$RUNNER_TEMP/codex-refused-passes"
             else
-              echo "::warning::GPT 6.1 fork review pass 2 did not complete (exit ${rc}); the verdict will fail closed."
+              echo "::warning::GPT 6.2 fork review pass 2 did not complete (exit ${rc}); the verdict will fail closed."
             fi
             failed_passes="${failed_passes} 2:${rc}"
           fi
@@ -1610,7 +1610,7 @@ jobs:
             }
             # --- end block substantiation ---
             if [ -n "$(drop_unsubstantiated_block_marker codex-review-output.md "$HEAD")" ]; then
-              echo "::warning title=Unsubstantiated BLOCK::GPT 6.1 emitted [BLOCK-MERGE] for $HEAD without a Trigger: line and an Outcome: line, so the BLOCK is treated as PASS."
+              echo "::warning title=Unsubstantiated BLOCK::GPT 6.2 emitted [BLOCK-MERGE] for $HEAD without a Trigger: line and an Outcome: line, so the BLOCK is treated as PASS."
             fi
           fi
           # The refusal classification travels as a step OUTPUT, never by
@@ -2189,7 +2189,7 @@ jobs:
           fi
           {
             echo "$MARKER"
-            echo "## GPT 6.1 Review (fork) — $verdict"
+            echo "## GPT 6.2 Review (fork) — $verdict"
             echo
             echo "_Reviewed \`$HEAD\` via the fork AI-review pipeline; updated in place on each push._"
             echo
@@ -2220,7 +2220,7 @@ jobs:
               echo
               echo "</details>"
             else
-              echo "_No completed GPT verdict for this commit; see the Fork GPT 6.1 Review job logs._"
+              echo "_No completed GPT verdict for this commit; see the Fork GPT 6.2 Review job logs._"
               # REPORTING ONLY. Without this, a review that ran to completion but
               # whose `[GPT-REVIEWED] <sha>` stamp is absent or SHA-corrupted put
               # its entire body in the job logs and posted only the line above --
@@ -2275,7 +2275,7 @@ jobs:
                 # session token has no distinctive prefix.
                 if grep -Eq '(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(AKIA|ASIA)[A-Z2-7]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[A-Za-z0-9/+=]{200,})' codex-review-output.md; then
                   echo
-                  echo "_The captured output matched a credential shape after redaction, so it is withheld; read it in the Fork GPT 6.1 Review job logs._"
+                  echo "_The captured output matched a credential shape after redaction, so it is withheld; read it in the Fork GPT 6.2 Review job logs._"
                 else
                   echo
                   echo "<details>"
@@ -2981,19 +2981,19 @@ jobs:
           if [ "${HUMAN_OVERRIDE:-}" = "true" ]; then
             {
               echo "$MARKER"
-              echo "## GPT 6.1 Review (fork) — ✅ human override accepted"
+              echo "## GPT 6.2 Review (fork) — ✅ human override accepted"
               echo
               echo "_@$OVERRIDE_ACTOR overrode this lane for \`$HEAD\` ([the recorded decision](https://github.com/$REPO/pull/$PR#issuecomment-$OVERRIDE_SOURCE), this commit only); the model review was skipped._"
               echo
               echo "[GPT-OVERRIDE] $HEAD"
             } > "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
             echo "verdict=OVERRIDE" >> "$GITHUB_OUTPUT"
-            guarded_comment_upsert "$MARKER" "[GPT-OVERRIDE]" "Fork GPT 6.1 Review" "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
+            guarded_comment_upsert "$MARKER" "[GPT-OVERRIDE]" "Fork GPT 6.2 Review" "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
             exit 0
           fi
-          guarded_comment_upsert "$MARKER" "[GPT-REVIEWED]" "Fork GPT 6.1 Review" "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
+          guarded_comment_upsert "$MARKER" "[GPT-REVIEWED]" "Fork GPT 6.2 Review" "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
 
-      # Fail-CLOSED finalize of the required "GPT 6.1 Review" check-run, keyed to
+      # Fail-CLOSED finalize of the required "GPT 6.2 Review" check-run, keyed to
       # head_sha; posts a failing check-run if the job died before opening one.
       # Where a withheld verdict goes, so that it outlives the job that computed
       # it. The step above reports a withheld verdict in an annotation, and an
@@ -3079,7 +3079,7 @@ jobs:
           # A run that reached no verdict names why here: its comment is
           # withheld whenever an earlier head's comment exists.
           if [ "$title" = "review incomplete" ] && [ -n "${INCOMPLETE_CAUSE:-}" ]; then
-            summary="GPT 6.1 could not finish reviewing $HEAD: ${INCOMPLETE_CAUSE}. No verdict was published, so this check fails closed. Re-run this lane for a complete review."
+            summary="GPT 6.2 could not finish reviewing $HEAD: ${INCOMPLETE_CAUSE}. No verdict was published, so this check fails closed. Re-run this lane for a complete review."
           fi
           # A refusal is its own terminal state, distinct from a crash. The
           # refused comment body carries no [GPT-REVIEWED] stamp, so the stale-
@@ -3091,7 +3091,7 @@ jobs:
           # a grep of model prose.
           if [ "${REFUSED:-}" = "true" ] && [ "$title" = "review incomplete" ]; then
             conclusion="failure"; title="reviewer refused this diff"
-            summary="GPT 6.1 REFUSED to review $HEAD: the provider declined the request because of the content of the diff itself, and re-runs have not been observed to clear this class of refusal. Failing closed -- a declined review is not an approval. This needs human adjudication: a repository writer can comment '/ai-review override gpt $HEAD <class>: <one-sentence reason>'."
+            summary="GPT 6.2 REFUSED to review $HEAD: the provider declined the request because of the content of the diff itself, and re-runs have not been observed to clear this class of refusal. Failing closed -- a declined review is not an approval. This needs human adjudication: a repository writer can comment '/ai-review override gpt $HEAD <class>: <one-sentence reason>'."
           fi
           # The output file proves a verdict was COMPUTED, never that it reached
           # the PR. A slot still holding another head's verdict, or an earlier
@@ -3127,7 +3127,7 @@ jobs:
             for attempt in 1 2; do
               if gh api --method PATCH "repos/$REPO/check-runs/$1" \
                 -f status="completed" -f conclusion="$2" \
-                -f "output[title]=GPT 6.1 Review — $3" \
+                -f "output[title]=GPT 6.2 Review — $3" \
                 -f "output[summary]=$summary" \
                 -f "output[text]=$lane_text" >/dev/null; then
                 return 0
@@ -3164,13 +3164,13 @@ jobs:
               [ -n "${INCOMPLETE_CAUSE:-}" ] || fb_summary="The fork GPT review job failed before producing a verdict; re-run it."
             fi
             gh api --method POST "repos/$REPO/check-runs" \
-              -f name="GPT 6.1 Review" -f head_sha="$HEAD" \
+              -f name="GPT 6.2 Review" -f head_sha="$HEAD" \
               -f status="completed" -f conclusion="$conclusion" ${ext_args[@]+"${ext_args[@]}"} \
               -f details_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID" \
-              -f "output[title]=GPT 6.1 Review — $fb_title" \
+              -f "output[title]=GPT 6.2 Review — $fb_title" \
               -f "output[summary]=$fb_summary" \
               -f "output[text]=$lane_text" >/dev/null \
-              || echo "::warning::could not post the GPT 6.1 Review check-run for $HEAD"
+              || echo "::warning::could not post the GPT 6.2 Review check-run for $HEAD"
           fi
           # Sweep any still-incomplete run of this name that THIS pull request
           # created (ours, if the PATCH above lost both attempts, or one stranded
@@ -3201,7 +3201,7 @@ jobs:
           # later trigger and is left alone; rows from this run or an older one
           # are still swept, so stranded-run cleanup is unchanged.
           if [ -n "${HEAD:-}" ] && [ -n "${PR:-}" ]; then
-            enc="$(jq -rn '"GPT 6.1 Review" | @uri')"
+            enc="$(jq -rn '"GPT 6.2 Review" | @uri')"
             # No `filter=all` needed: the default can drop only completed rows,
             # never a non-completed one (measured in #10116).
             if ! stranded="$(gh api --method GET \
@@ -3215,7 +3215,7 @@ jobs:
               # a list of check-run ids: building URLs from it completes nothing.
               # Leave every row as it is (PR Readiness reads it as pending) and
               # fail the step so the miss is visible.
-              echo "::error::could not list the incomplete GPT 6.1 Review check-runs for $HEAD (PR #$PR); completed none of them"
+              echo "::error::could not list the incomplete GPT 6.2 Review check-runs for $HEAD (PR #$PR); completed none of them"
               exit 1
             fi
             while IFS=' ' read -r id ext; do
