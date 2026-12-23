@@ -2952,7 +2952,16 @@ read-your-writes should add it deliberately, with its own tests.
   `<agent>/<Event>/<name>` (`hook_stable_name`; never the normalizer's
   `<Trigger>-<n>` default, never all digits, never holding `/`, `\`, `*`, `?`
   or `[`, never shared by two of the spec's documents other than a `PreCompact`,
-  `PostCompact` or `SubagentStop` one, see `with_stable_names`).
+  `PostCompact` or `SubagentStop` one, see `with_stable_names`); an object-form
+  entry a Bot's move or repair wrote for such a document is also the name its old
+  agent knew it by, kept in the entry's `_crewHookName` key (`CARRIED_NAME_KEY`),
+  honoured only on that Bot's worker session and only when the Bot-move ledger's
+  rows for that Bot list the name with the entry's event, command and matcher
+  (`carried_identity`, `mate_restriction_carry.session_hook_names`; every other
+  reader, and every entry the rows do not list, reads by its own number). While the
+  ledger is damaged on disk, or the session's record or its member id cannot be
+  read, such a `preToolUse` entry blocks the turn's tool calls and one on another
+  event does not run. Its old number is not kept.
   Each name is asked once through `vet_and_audit`, so policy and profile
   together, with one audit row per name: an explicit deny of either, or an LTS
   evaluation error on either, refuses, and short of that a permit of either
@@ -4713,9 +4722,14 @@ edition rules included), to the lowest stop that rule may sit at while it is on:
 `security.deny_scope`, without `off`; `parsing.DENY_RULE_MIN_STOPS`, pinned equal
 to it). Any other key or stop, or a value that is not an object, fails the load,
 and a profile carrying it is rejected. Example: `{"deny_rule_min_stop": {"*":
-"trust", "git-publish-push-protected-branch-name": "yolo"}}` keeps every rule's
+"trust", "iac-teardown-terraform-destroy": "yolo"}}` keeps every rule's
 card from being answered by Trust or Approve for me, and that one rule's card
-(a push to a protected branch name) from being answered even by YOLO. Read through `deny_scope.policy_min_stop`, a memory read of the
+from being answered even by YOLO. This minimum is the only thing that holds an
+ordinary rule at `yolo`: a stop the owner saves for one ends at `trust`, and a rule
+held for a person (a disk or home wipe, a refused protected-branch push, a reverse
+shell) sits at `yolo` with no entry
+([2026-12-21](../../decisions/2026-12-21-only-the-class-held-for-a-person-reaches-the-yolo-stop.md)).
+Read through `deny_scope.policy_min_stop`, a memory read of the
 installed ceiling (the higher of the rule's entry and `*`; `normal`, no minimum,
 when it names neither; `yolo` when the ceiling cannot be read). A rule's stop is
 the higher of its saved stop and this minimum, everywhere the stop is read.

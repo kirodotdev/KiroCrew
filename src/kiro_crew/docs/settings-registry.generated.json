@@ -942,6 +942,15 @@
       "guidable": true
     },
     {
+      "id": "chat.default-approval-mode",
+      "label": "Default Approval Mode",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
+      "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+      "configKey": "dashboard.default_approval_mode",
+      "guidable": false
+    },
+    {
       "id": "chat.default-for-new-sessions",
       "label": "Default for New Sessions",
       "tab": "chat",
@@ -1940,6 +1949,14 @@
       "guidable": true
     },
     {
+      "id": "developer.automations-tab",
+      "label": "Automations tab",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.automations-tab",
+      "hint": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
+      "guidable": true
+    },
+    {
       "id": "developer.bot-messaging",
       "label": "Bot messaging",
       "tab": "developer",
@@ -2052,7 +2069,7 @@
       "label": "Let installed Apps chat with your Bots",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.let-installed-apps-chat-with-your-bots",
-      "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
+      "hint": "Through the Crew API, an installed App can use only the Bots you tick on its page and the Bots it made. Turn this switch off to pause installed Apps' Crew API grants.",
       "guidable": true
     },
     {

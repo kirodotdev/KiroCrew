@@ -367,7 +367,7 @@ scrolled out of view, or in a host tab that is not active) reads nothing.
 | `agent` | `string` | unset (sent as `''`) | Agent name sent with each `POST /api/chat`, and shown in the title strip when set. Ignored by `onSend`. |
 | `placeholder` | `string` | localized "Message..." (`appSdk.chatEmbed.message`) | Composer placeholder while the session is idle. While a turn runs the composer shows its own "agent is working" text instead. |
 | `frameless` | `boolean` | `false` | Drops the outer border, rounding, background and title strip, and makes the input row transparent, so a host card can hold the chat flush. |
-| `startAtBottom` | `boolean` | `false` | Opens scrolled to the newest row and stays pinned there as rows arrive, until the user scrolls up; shows a jump-to-bottom button while unpinned. Without it the embed opens at the top and smooth-scrolls to each new message. |
+| `startAtBottom` | `boolean` | `false` | Opens scrolled to the newest row and stays pinned there as rows arrive, until the user scrolls up; shows a jump-to-bottom button while unpinned. Sending a message pins it again so the reply stays in view (Settings > Chat > "Jump to the bottom when you send" turns that off). Without it the embed opens at the top and smooth-scrolls to each new message. |
 | `onSend` | `(message: string, meta?: ChatEmbedSendMeta) => Promise<unknown> \| void` | none | Replaces `POST /api/chat` as the send path. Use it when the app owns its slots: the generic endpoint creates a missing slot with no app ownership and no project. Every send passes `meta` (`{ sendId?: string; files?: string[]; pastes?: PasteBlock[] }`): `sendId` always, `files` and `pastes` when the send has non-image attachments or a collapsed paste. Forward it as `meta` on your own chat POST (see [Attachments](#attachments) and [Long pastes](#long-pastes)); forwarding `meta.sendId` lets the embed prove a send landed even when `onSend` rejects. While a turn runs, a send through `onSend` is labelled Queue, because the embed cannot know what your endpoint does with it. Without `onSend`, the embed's own send steers or queues as the person's busy-send choice says, so do not set `onSend` only to steer. |
 | `aboveComposer` | `ReactNode` | none | Content placed in normal flow directly above the composer, such as a docked quote bar. |
 | `composerMaxHeight` | `number` (px) | `240` | Cap for the composer's auto-grow (see below). |
@@ -4321,7 +4321,9 @@ with its `X-App-Secret` to `POST /api/apps/<name>/token` for the same token, and
 again before it runs out: there is no refresh token.
 
 The token reaches only what your grant made: its own conversations and responses, and
-the Bots the owner ticks on your App's page, read on every request. A turn it starts takes no automatic
+with `bots:chat` or `bots:read`, the Bots the owner ticks on your App's page and, while it
+also holds `bots:create`, the Bots your App made, read on every request. `bots:create`
+alone makes Bots and reaches none of them. A turn it starts takes no automatic
 approval. `ctx.crew_api_token()` returns `""`, and the exchange answers 403, when the
 owner has not turned your App on, your App has no grant (one enabled before level 91
 gets one when the owner turns it off and on), or the grant is paused. Turning your App

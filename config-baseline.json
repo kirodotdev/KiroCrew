@@ -2199,7 +2199,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Deny Rule Override Card",
-      "help": "When a deny rule refuses the agent's shell command in a dashboard session you drive, show a card that lets you allow it once or for the session. Turn this off to refuse every such command at once, with no card and no wait for an answer; session overrides granted earlier stop applying while it is off and apply again if it is turned back on, until that session ends. Read on each request, so no restart is needed.",
+      "help": "When a deny rule refuses the agent's shell command in one of your dashboard sessions, show a card that lets you allow it once or for the session. On Trust, one yes covers that kind of command for the session; a rule held for you asks each time. Turn this off to refuse every such command at once, with no card and no wait for an answer; session overrides granted earlier stop applying while it is off and apply again if it is turned back on, until that session ends. Read on each request, so no restart is needed.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -6594,6 +6594,55 @@
       "defaultValue": null
     },
     {
+      "path": "pods",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Pods",
+      "help": "How the pods 'kirocrew pod up' starts sign in to Kiro.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "sign_in": "host",
+        "host_login_allowed": false
+      }
+    },
+    {
+      "path": "pods.sign_in",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Pod sign-in",
+      "help": "How a pod started with 'kirocrew pod up' signs in to Kiro. 'host' (the default) changes nothing: the pod signs in as before. 'api_key' starts each new pod signed in with the Kiro API key saved for pods, with no per-pod setup. The key is saved by the machine owner through POST /api/pods/sign-in and is never stored here. 'host_login' lets each new pod borrow this computer's Kiro Crew sign-in (access tokens only); the machine owner turns it on first. 'kirocrew pod up --sign-in' overrides this for one pod. Read when a pod boots.",
+      "hasChildren": false,
+      "enumValues": [
+        "host",
+        "api_key",
+        "host_login"
+      ],
+      "defaultValue": "host"
+    },
+    {
+      "path": "pods.host_login_allowed",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Pods may borrow this computer's sign-in",
+      "help": "True once the machine owner chose 'host_login' for pods from their own dashboard request. While true, a pod whose sign-in is 'host_login' borrows this computer's Kiro Crew sign-in without the pod_host_sign_in Feature Preview, and an app may choose 'host_login'. POST /api/pods/sign-in with host_login_allowed false, from the owner, turns it off. Off in an LTS build.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "mcp_gateway",
       "kind": "core",
       "type": "object",
@@ -6749,7 +6798,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Backends",
-      "help": "Max concurrent pooled MCP backends before the pool refuses a new one. The broker raises it to the number of stub_servers when that is higher, so every stubbed server can hold one backend; a lower value does not cap the pool below that. Must be >= the number of distinct (agent x server) backends that can be live at once: each agent keeps its own backend per server, so N concurrent agents with ~S servers each need N*S slots. Bounded by design: idle backends drain after idle_timeout_secs, so steady-state RAM tracks real concurrency, not this ceiling.",
+      "help": "Max concurrent pooled MCP backends before the pool refuses a new one. The broker raises it to the number of stub_servers when that is higher, so every stubbed server can hold one backend; a lower value does not cap the pool below that. When nothing is idle, only each server's newest build counts: older builds still serving chats do not take its slot. Must be >= the number of distinct (agent x server) backends that can be live at once: each agent keeps its own backend per server, so N concurrent agents with ~S servers each need N*S slots. Bounded by design: idle backends drain after idle_timeout_secs, so steady-state RAM tracks real concurrency, not this ceiling.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 64,
@@ -12607,6 +12656,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.automations",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: automations",
+      "help": "Turn on the 'automations' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.background_compaction",
       "kind": "core",
       "type": "boolean",
@@ -13164,7 +13227,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Loop-stall Hard-exit Budget (secs)",
-      "help": "Seconds the gateway's event loop may go silent before it dumps all thread stacks and exits. Leave unset for the automatic default: 25 seconds for desktop/foreground launches and 90 seconds for a managed systemd/launchd service. An explicit value overrides both. Raise it on a host that does heavy subprocess work (long builds, test suites, many child reaps), which can wedge the loop briefly without being genuinely dead. Clamped to 10s..300s. The desktop app's liveness probe kills after about a minute independently, so a value above that only takes effect for a headless gateway — the desktop probe wins first and the stack dump is lost.",
+      "help": "Seconds the gateway's event loop may go silent before it dumps all thread stacks and exits. Leave unset for the automatic default: 25 seconds for desktop/foreground launches and 90 seconds for a managed systemd/launchd service. An explicit value overrides both. Raise it on a host that does heavy subprocess work (long builds, test suites, many child reaps), which can wedge the loop briefly without being genuinely dead. Clamped to 10s..300s. The desktop app waits up to about five minutes before it restarts a silent gateway (about one minute on a Windows source install).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -13241,7 +13304,7 @@
       "sensitive": false,
       "tags": [],
       "label": "All chats mode",
-      "help": "The approval mode the chat picker's All chats pill turned on, or 'off'. Pressing a mode's pill puts every open chat you drive on it, a mode you picked in a chat included, and plain chats you start from the dashboard open on it; pressing the lit pill again turns All chats off, so new chats open on Normal and open chats keep the mode they have. 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'approve_for_me' lets the engine approve the calls it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without asking, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
+      "help": "The approval mode plain chats you start from the dashboard open on, set in Settings > Chat > Sessions > Default Approval Mode; 'off' opens them on Normal. Choosing it changes no open chat; 'Apply to open chats' switched on then puts every open chat you drive on it, a mode you picked in a chat included. 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'approve_for_me' lets the engine approve the calls it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without asking, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
       "hasChildren": false,
       "enumValues": [
         "off",

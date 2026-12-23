@@ -653,6 +653,13 @@ class AcpProvider(LLMProvider):
         return notice
 
     @property
+    def shell_refused_notice(self) -> str:
+        """The part of that notice saying the agent's own file refuses every shell
+        command, else ``""``. Recorded when the session was created, not on a load."""
+        notice = getattr(self._client, "shell_refused_notice", "")
+        return notice if isinstance(notice, str) else ""
+
+    @property
     def zero_tool_ban_notice(self) -> str:
         """The notice that this session's ``"tools": []`` is refused only at the permission
         request, so calls the harness runs without asking still run, else ``""``.

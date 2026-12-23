@@ -15,6 +15,7 @@ import pytest
 
 import kiro_crew.slack.gateway as gw_mod
 from kiro_crew.cron_script_context import DoneError, ReportError
+from kiro_crew.cron_service import run_mode
 
 
 @pytest.mark.parametrize(
@@ -53,12 +54,19 @@ async def test_a_non_text_envelope_message_is_a_clean_finish(monkeypatch, status
     gw._deliver_script_result = AsyncMock()
     monkeypatch.setattr(gw_mod, "sel", MagicMock(name="sel"))
     monkeypatch.setattr(gw_mod, "_await_cron_fire_time_gate", AsyncMock(return_value=(None, False)))
-    monkeypatch.setattr(
-        gw_mod, "run_in_cron_pool", AsyncMock(return_value={"status": status, "message": 42})
-    )
     job = _make_script_job()
+    own: list[bool] = []
+
+    async def _run(*_args, **_kwargs):
+        own.append(run_mode.own_turn(f"cron:{job.id}"))
+        return {"status": status, "message": 42}
+
+    monkeypatch.setattr(gw_mod, "run_in_cron_pool", _run)
 
     result = await gw._cron_run_script(job)
+
+    # What the script starts or sends while it runs is the job's own.
+    assert own == [True] and run_mode.own_turn(f"cron:{job.id}") is False
 
     assert result == "42"
     assert job.last_status == "ok"

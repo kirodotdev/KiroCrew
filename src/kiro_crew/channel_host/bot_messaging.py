@@ -917,7 +917,7 @@ def set_running(chat: BotMessaging | None) -> None:
 #: change it (the channels policy refused it); None otherwise.
 _NOT_STARTED: str | None = None
 #: Its words to the owner.
-POLICY_REFUSED = "bot messaging is blocked by the channels policy"
+POLICY_REFUSED = "bot messaging is turned off by the channels policy"
 
 
 def not_started() -> str | None:

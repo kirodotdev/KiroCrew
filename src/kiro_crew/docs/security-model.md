@@ -71,7 +71,8 @@ calls rather than prompting. Set `agent.approval_mode="interactive"` to make a
 tool call that is not already trusted pause and ask you first. The setting is
 read once when Kiro Crew starts, so a change takes effect at the next restart.
 A Bot's chat and its workers follow the Bot's own **Permissions** mode instead,
-and a Bot with none set opens in Trust, which approves every call.
+and a Bot with none set opens in Trust, which approves every call but the few in
+[What Trust and YOLO ask](#what-trust-and-yolo-ask).
 
 A mode, a Bot's **Permissions** included, decides only the calls that would ask.
 On the Kiro CLI and KAS, a tool the chat's agent pre-approves in its
@@ -82,8 +83,8 @@ browser, memory, artifacts and the rest), `web_fetch`, `web_search`, the
 schedule tools that list, pause, resume and trigger a job or remove one or all
 of them, and the guide and Bot self-service tools; a Bot's own chat also
 pre-approves its work-ledger tools. The browser's `js`, `cdp`, `http_get` and
-`upload` steps still ask on their own card unless the chat trusts all tools or
-YOLO is on ([Browser control](browser-control.md#what-the-agent-can-do-to-a-page)),
+`upload` steps still ask on their own card unless the chat is on Trust or
+YOLO ([Browser control](browser-control.md#what-the-agent-can-do-to-a-page)),
 and a governance policy that covers a pre-approved tool takes its pre-approval
 away. To make Kiro Crew's own tools ask, name one of them in
 `hooks.confirm_tools` (for example `@kirocrew-core/send_message`). From the next
@@ -110,9 +111,9 @@ in **MCP Servers** ([Tool approvals](tool-approvals.md)). A separate ad-hoc
 The YOLO card at the bottom of **Settings → Security** turns it on, for the whole
 gateway or per chat (each local chat's approval picker then offers a red YOLO
 item, with a timer of its own), and its Turn off ends it while each chat keeps its
-own Normal, Reads, Approve for me or Trust. In a dashboard chat you drive, YOLO
-also passes your unlocked deny rules (the denied-command rules that offer an
-override card, described below) unless a rule is set to the YOLO stop; the always-on floors, the credential and
+own Normal, Reads, Approve for me or Trust. YOLO also passes the denied-command
+rules you turned on, except the few held for you ([What Trust and YOLO
+ask](#what-trust-and-yolo-ask)); the always-on floors, the credential and
 self-protection rules, and the rules a governance policy pins still refuse. A YOLO grant is kept across a restart, an
 update, a crash or a reboot, and so are a chat's trust-everything and
 trust-read-only modes; of the ways Kiro Crew exits, only a stop you choose (`kirocrew stop`, Quit in the
@@ -122,11 +123,58 @@ declared auto-approve (`kirocrew gateway --approval yolo`,
 from YOLO and the per-tool grant, trust is scoped to the chat that granted it,
 and it is derived from the **actual command**, not the title the model gave it.
 
-Approval — or its absence — never routes a deny through on its own. The deny and
+Approval never routes a deny through on its own. The deny and
 governance checks run first, so neither a trust decision, a YOLO grant nor the
 `auto` default can pass a blocked action. The way past a denied-command rule is
-its override card, described next: your own click answers it, and so does a
-mode above the rule's scope stop (by default only YOLO).
+its override card, described [below](#denied-command-rules): your own click answers
+it, and so does a mode above the rule's scope stop.
+
+### What Trust and YOLO ask
+
+Trust and YOLO show a card for the same few things in every kind of session: your
+own chats, a conductor and its workers, a Bot's chat and its workers, a turn that a
+loop, a finished sub-agent or a finished background job starts, sub-agents, the steps
+of a workflow, and scheduled jobs.
+
+| Call | Trust | YOLO |
+|---|---|---|
+| An ordinary tool, a browser step, or the first use of an AWS account and role | No card | No card |
+| A [cloud command that cannot be undone](blocked-commands.md#cloud-commands-that-ask-once) | One card, then none for that service (such as all of `aws ec2`) in that session | No card |
+| A command a [denied-command rule](#denied-command-rules) refuses, when the rule has a card | One card, then none for commands of that kind in that session | No card |
+| A call under a limit listed as **Asks you first** on your Bot's Profile | One card, then none for that limit in that session | No card |
+| A command a rule held for you refuses | A card on every call | A card on every call |
+
+**A rule held for you** is one of the denied-command rules against wiping a disk or
+a home folder (`rm -rf` on a path under `/` or `~`, `mkfs`, `dd` onto a device),
+against a `git push` that can reach a protected branch, and against a reverse shell.
+They ship off, like every built-in rule. While one is on, Trust and YOLO never answer
+its card and never remember your answer. Deleting `/` or your home folder itself is
+always refused, with no card.
+
+**What a yes covers under Trust.** The card's button names it: for example **Allow
+for this session: file permission changes** on a denied command, **Allow for this
+session: all aws ec2 commands** on a cloud command. When one call needs a yes for two
+things, the button names both. The yes covers that chat and the sub-agents it starts
+while the chat is on Trust, until the chat ends or Kiro Crew restarts. In Normal the
+card asks again. To
+allow less, open **Always allow** on a cloud command's card and pick the exact
+command: the rest of that service still asks. A conductor's worker is a session of its
+own, so it asks for itself. A rule held for you offers **Allow once** only.
+
+**Where nobody can answer.** A scheduled job has no override card. Under Trust it
+refuses a denied command and tells you; with YOLO on for the whole gateway it runs
+the command, unless the rule is held for you
+([Cron jobs](cron-and-scheduling.md#a-denied-command-rule-refuses-a-run)). A cloud
+command that cannot be undone runs there with no card and is written to the
+security log.
+
+**What neither mode answers.** A password, a one-time code or a payment is always
+your own step. A question that asks you to type or pick something, a sign-in link,
+and an [upload](browser-control.md#what-the-agent-can-do-to-a-page) from a folder
+the strict sandbox hides still wait for you. Neither mode answers for a turn that an
+app, a card on a Bot's Dashboard tab or an unknown sender on a channel started. On a
+turn that a messaging-channel message or a Shared Crew teammate started, a denied
+command stays refused in both modes.
 
 ### Denied-command rules
 
@@ -134,7 +182,7 @@ Kiro Crew ships built-in rules for command shapes such as reading credential
 files into an outbound request, destructive infrastructure and data operations,
 publishing to a protected branch, and the agent minting its own dashboard token.
 **Every built-in rule ships off.** A rule you turn on in **Settings → Security**
-refuses its shape at the gate whatever the approval mode; until then, a
+stops its shape at the gate; until then, a
 prompt-injected agent can run that shape. You can see the full list, turn
 individual rules on and off, move them all with **Set all rules**, and add your own
 patterns, which apply as soon as you add them, in **Settings → Security**. Three
@@ -143,54 +191,68 @@ toggle (the agent restarting, stopping, updating or uninstalling Kiro Crew, and
 a push whose target branch cannot be read), any rule a governance policy pins,
 and your own patterns.
 
-**You can waive most of these rules yourself, one call or one chat at a time.**
-When a denied-command rule refuses a shell command in a dashboard chat you are
-driving, and `agent.deny_override` is on
-(the default), the chat shows a card with **Allow once**, **Allow for this
-session** and **Deny**. An allow runs the gate again with only that one rule
-waived, so any other rule the command breaks still refuses it, and each waiver
-is written to the audit log (the call is refused if that write fails). "Allow
-for this session" keeps the waiver in memory for that chat only; it ends with
-the chat or a gateway restart and never changes your saved rule settings. Your
-own click on the dashboard answers the card. The card also comes up for a call
-one of the chat's sub-agents makes and on the chat's background turns (loop and
-auto-nudge wakes, a sub-agent's completion turn, a work-ledger wake), in the chat
-that started the work.
+**You can waive most of these rules yourself, one call or one chat at a time.** When a
+denied-command rule refuses a shell command in a dashboard chat, and
+`agent.deny_override` is on (the default), the chat shows a card. (With it off there
+is no card, and the rules you turned on refuse in every mode, YOLO included.) Under
+**Choose how to allow** it offers **Allow once** and **Allow for this session**;
+**Reject** keeps the refusal. With the chat on Trust, the card has one button in place
+of that menu, such as **Allow for this session: cloud resource changes**, and the yes covers every
+rule of the same kind, such as every rule on deleting cloud resources (your own
+pattern is a kind of its own). An allow runs the gate again with only the rules it
+covers waived, so any other rule the command breaks still refuses it, and each waiver
+is written to the audit log (the call is refused if that write fails). A session
+answer is kept in memory for that chat only; it ends with the chat or a gateway
+restart and never changes your saved rule settings. Your own click on the dashboard
+answers the card. The card comes up in the chat that started the work: for a turn you
+typed, a conductor's message to its worker, a loop or auto-nudge wake, a sub-agent's
+completion, a finished background job, and a call one of the chat's sub-agents makes.
+A turn that a finished background job starts in a Bot's chat asks nobody, so there a
+refusal stands unless a mode or an earlier session answer allows the call.
 
 **Each rule has a scope stop**, set with its slider in **Settings → Security →
 Denied commands** (open the row; the closed row shows the stop as a chip): Off,
-Normal, Approve for me, Trust or YOLO. The rule applies, and its card shows, in
+Normal, Approve for me or Trust. The rule applies, and its card shows, in
 every mode from Normal up to its stop; Reads counts as Normal. In a mode above
 the stop, no card is shown: each refused call is allowed once, every time, with
 the same second check and audit entry, which names the mode, and a line in the
-chat says which rule stepped aside. A rule you turn on stops at Trust, so by
-default only YOLO skips it; move it to Approve for me to have Trust answer it
-too. **Set all rules** moves every rule that is on and has a stop (a rule you left
-off stays off, unless you pick Off), after telling
-you how many change. Under YOLO a skipped rule covers the chat's sub-agents and
-background turns too. Trust and Approve for me answer only the agent's own call
-on a turn you sent; a sub-agent's call or a background turn under them still
-gets the card. Rules with no card (the always-on floors, the credential and
-self-protection rules, pinned rules) have no stop and keep their switch.
-Nothing is kept for the session, so turning the grant off stops it at
-once. Turning YOLO on while such a card waits on a turn you sent answers it
-with **Allow once**; a card a background turn drew keeps waiting for your click. Only a Trust you turned on yourself counts here, including your own Trust kept
-across a restart: one an app, a cron or a teammate turned on still auto-approves
-ordinary calls but leaves these cards for you until you pick Trust again. A per-command trust rule and the `auto` default never do this. A refusal that never offers a card stays refused under YOLO as well. A chat started by an app, a cron job or a messaging channel gets
-no card, and neither does a call whose exact command text the harness does not
+chat says which rule stepped aside. A rule you turn on stops at Trust, so Trust
+shows its card once per kind and session, and YOLO shows none; move it to Approve
+for me to have Trust answer it with no card. **Set all rules** moves every rule that
+is on and has a slider (a rule you left off stays off, unless you pick Off), after
+telling you how many change.
+
+A rule held for you has a switch in place of the slider, and while it is on its row
+says **Asks even in YOLO**. **Set all rules** reaches it only with Off. Your
+organization's policy can set another rule to ask even in YOLO. Rules with no card
+(the always-on floors, the credential and self-protection rules, pinned rules) have
+no stop and keep their switch, and they refuse under YOLO as well.
+
+What Trust and YOLO answer covers the chat's sub-agents and background turns too.
+Approve for me answers only the agent's own call on a turn you sent. A chat's Trust
+counts whoever turned it on: you, the session that created the chat, or the Bot's
+**Permissions**. A per-command trust rule and the `auto` default never answer these
+cards. An answer a mode gives is not kept, so turning the mode off stops it at once;
+your own session answer on a card lasts until the chat ends. Turning YOLO on while
+such a card waits answers it with **Allow once**, unless the rule asks even in YOLO.
+Turning Trust on leaves it for your click.
+
+A chat started by an app, a cron job or a messaging channel gets no card. Neither
+does a turn that an app, a card on a Bot's Dashboard tab, a messaging channel or a
+Shared Crew teammate started, or a call whose exact command text the harness does not
 hand to Kiro Crew. A cron run's refusal still tells you: you get a notice naming the job,
 the rule and the command, and for a rule with a card you can allow it for that
 job on the Schedule page
 ([Cron jobs](cron-and-scheduling.md#a-denied-command-rule-refuses-a-run)).
-Neither grant answers the card, or the question below, on a turn that reads the
+Neither mode answers the card, or the question below, on a turn that reads the
 end of a workflow run a messaging channel started, or one whose start was not
 recorded: there the card waits for your click.
 
-The same two grants also answer an MCP server's confirm-only question (one that
+The same two modes also answer an MCP server's confirm-only question (one that
 only asks "Approve?", with nothing to fill in) with no card, when it belongs to a
-call the agent made itself and the grant approved; a line in the chat shows what
+call the mode approved in that chat; a line in the chat shows what
 was confirmed. A question that asks you to type or
-pick something, a sign-in link, and a question from a sub-agent's call still wait
+pick something and a sign-in link still wait
 for you. Some refusals are never offered for a waiver: the self-protection and
 credential-exfiltration rules, deleting the root or your home folder itself
 (`rm -rf /`, `rm -rf ~`), a push whose target the protected-branch check
@@ -447,6 +509,34 @@ that should drive the host-versus-container decision at the end.
   host's process namespace, so it is isolated *from certain paths*, not sealed
   off from the machine. Anything that runs as your user — including the agent —
   can reach what your user can reach that the sandbox did not specifically hide.
+  That includes programs that run later outside the sandbox: an external program a
+  hook you configured invokes, and third-party tools installed under your home
+  directory (a credentials helper, a Node.js that a version manager installed). A
+  sandboxed write can replace one of these, and the replacement then runs with your
+  full rights the next time it starts, for example in the next session.
+
+- **On Linux, the permission rule files are sealed one file at a time.**
+  While "Stop the agent from editing its own permission rules" is on,
+  the OS sandbox makes kiro-cli's permission rule files read-only for sessions
+  that start after it was turned on. The Linux
+  sandbox can seal only a file that exists, so when your rules are in
+  `~/.kiro/settings/permissions.json` and there is no `permissions.yaml` next to
+  it, a sandboxed command can create `permissions.yaml`, and the agent engine then
+  reads that file in place of your `permissions.json`. The macOS sandbox refuses
+  the missing name too. Closing it would mean sealing the whole `~/.kiro/settings`
+  folder, which holds other settings an agent writes. When neither file exists,
+  the Linux sandbox first creates an empty `permissions.yaml` (no rules) so it
+  has a file to seal. That file stays after you turn the switch off, and while
+  it exists the engine reads it, not a `permissions.json` you add later, so put
+  new rules in `permissions.yaml`. A rule file that is replaced by a save that
+  renames a new copy over it, as many editors do, is no longer sealed for a
+  session that was already running: that session's commands can change it until
+  its agent starts again. The macOS sandbox is not affected. Also on Linux, if a
+  command in the sandbox leaves `~/.kiro/settings` unreadable, the next launch
+  cannot seal the rule files in it and logs a warning. And if a filesystem is
+  mounted inside `~/.kiro/workspace-roots`, the Linux sandbox leaves that folder
+  writable for its commands and logs a warning; the rule files in
+  `~/.kiro/settings` stay sealed.
 
 - **The audit log's own signing key is reachable from a shell.** The HMAC key
   that signs the Security Event Log is left readable and writable by a sandboxed
@@ -531,10 +621,10 @@ that should drive the host-versus-container decision at the end.
 - **A denied-command rule can be waived by its owner.** Where the override card
   is offered, it lets you allow one refused call, or that rule for the rest of a
   chat, with your own dashboard click. The refusals listed above as never
-  offered keep their refusal. YOLO answers the card for every rule that offers
-  one, and "Trust all tools" for every rule except the few held for your click,
-  so with either grant on, those rules no longer stop a command the agent
-  decides to run.
+  offered keep their refusal. YOLO answers the card for every rule but the few
+  [held for you](#what-trust-and-yolo-ask), and under Trust one yes covers every
+  rule of that kind for the session, so with either mode on, those rules can let a
+  command through that you did not see.
 
 - **On Windows and on macOS's delegated path, Kiro Crew's own credential masks
   do not apply.** When isolation is delegated to kiro-cli's built-in sandbox,
