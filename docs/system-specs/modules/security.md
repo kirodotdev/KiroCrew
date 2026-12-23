@@ -5937,6 +5937,12 @@ session's own `extra_env` carries `enforce` (`session_env`), which also keys it 
 a process of its own (`apply_runtime_env`). The option is written `on` or `off` at
 session open and before each turn (`settle`). A mode change never resets a session a
 turn holds or that waits on a person; the restart waits for idle.
+A Trust or Reads picked on an approval card outranks the person's approve-for-me but
+leaves its key recorded, so a later Approve for me pick is a real mode change: it ends
+that grant on every slot of the session, or is refused with `turn_in_flight` while a turn
+runs. Where a slot the owner does not drive shares the session, the mode is held off
+anyway, so that pick is refused with `approve_for_me_not_owners` and ends no grant; where
+a governance profile binds the agent of a sharing slot, with `mode_disabled_by_policy`.
 
 **KAS spec built-in grant** (`spec-builtin-grant`, the fifth grant row of
 `GATE_TIERS`, after `operator-grants`) — a built-in the KAS session's agent spec

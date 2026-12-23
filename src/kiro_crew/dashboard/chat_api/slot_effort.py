@@ -959,10 +959,11 @@ async def _restart_for_approve_for_me(
     no), and the restart waits for an idle session.
     """
     provider = state.sessions.get_provider(session_key)
-    if provider is None:
-        return True
+    # Asked first: a turn that is still starting has no provider registered yet.
     if _switch_target_busy(state, slot, session_key, provider):
         return False
+    if provider is None:
+        return True
     return bool(await _reset_slot_session(state, slot, session_key, skip_if_busy=True))
 
 
@@ -1082,6 +1083,36 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
+        if enabled and was_on:
+            # A card's Trust or Reads on any slot of the session leaves the key and
+            # outranks it: this pick still has a mode to change, and a failed one
+            # leaves the key off. Where a sharing slot holds the mode off anyway (one the
+            # owner does not drive, or whose agent a profile binds: ``owner_allows``), the
+            # pick could turn nothing on: refused, and the grant stays.
+            sharing = [
+                s for s in list(state._slots.values()) if effective_session_key(s) == session_key
+            ]
+            was_on = not any(mode_scope._holds_trust(s) for s in sharing)
+            if not was_on and not all(approve_for_me_offered_on(s) for s in sharing):
+                undo_pick()
+                return web.json_response(
+                    {
+                        "error": "approve for me is offered only on a chat you drive here",
+                        "code": "approve_for_me_not_owners",
+                    },
+                    status=409,
+                )
+            if not was_on and any(
+                approve_for_me_profile_binds(session_key, getattr(s, "agent", "") or "")
+                for s in sharing
+            ):
+                undo_pick()
+                return _deny_approval_mode(
+                    caller="dashboard:approve_for_me",
+                    operation=f"mode_change:{mode}",
+                    mode=mode,
+                    resource=slot.key,
+                )
         if was_on == enabled:
             # Already so: nothing changes, so a running turn is no reason to refuse.
             # A pick of it is still this chat's own (All chats then leaves it alone).
