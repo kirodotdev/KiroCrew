@@ -286,6 +286,10 @@ async def load_session(
         raise AcpRuntimeError("Runtime not initialized — call spawn() first")
     if not self._can_load_session:
         raise AcpRuntimeError("Backend does not advertise session/load support")
+    if runtime_fabric_on():
+        from kiro_crew.acp import abandoned_load_fabric  # noqa: PLC0415
+
+        await abandoned_load_fabric.wait_closed(self, resume_sid)
     # A Bot chat's load (``current_start_key``) first waits out a close of an
     # abandoned load of this id still in flight, so its teardown cannot end the
     # session this load restores; any other load runs as it does without them.
@@ -814,7 +818,15 @@ async def load_session(
         # triggers MCP re-initialization") — so it gets the same budget.
         capture_start_snapshot(session_key)  # this load's own app snapshot
         request_sent_at = time.time()
-        if harness_state is None and not current_start_key():
+        if (
+            runtime_fabric_on()
+            and self.acp_backend in ACP_BACKENDS_SESSION_EVICTION
+            and harness_state is None
+            and not current_start_key()
+        ):
+            sent = self._send_and_await(restore_method, load_params, timeout=budget)
+            resp = await abandoned_load_fabric.load_or_close(self, resume_sid, session_key, sent)
+        elif harness_state is None and not current_start_key():
             resp = await self._send_and_await(restore_method, load_params, timeout=budget)
         else:
             # A per-session host's load, and a Bot chat's, is kept to its end: a load

@@ -4802,7 +4802,10 @@ resume. Left resident, the engine would keep owning the session and refuse a
 prompt from any other engine ("loaded in another program"); on a shared engine
 that outlives the failed start, that lasted until its last tenant left (a
 1000-worker engine kill, half an hour). An unconfirmed close still unregisters
-locally and is not retried. That close holds only with the runtime fabric on
+locally and is not retried. A load that is stopped or times out before its answer
+is kept to its end and closed the same way (`acp/abandoned_load_fabric.py`): the next
+load of that id on the engine waits for the close, and when the engine does not confirm
+it the chat's next start goes back there. That close holds only with the runtime fabric on
 (`runtime_fabric_on()`); off, as on main, every host's failed load except a sandbox
 rule refusal is only unregistered locally and nothing is sent. Any other host's
 failed load is only unregistered locally, as before. No first prompt is
