@@ -255,6 +255,53 @@ def _macos_current_rss_bytes() -> int | None:
     return int(info.resident_size)
 
 
+#: ``thread_info`` flavor selector for ``thread_basic_info`` (``<mach/thread_info.h>``).
+_MACH_THREAD_BASIC_INFO = 3
+
+#: ``THREAD_BASIC_INFO_COUNT``: user and system time (seconds, microseconds),
+#: then six more ``integer_t`` fields that are not read.
+_MACH_THREAD_BASIC_INFO_COUNT = 10
+
+
+def _macos_thread_cpu_seconds(ident: int) -> float | None:
+    """CPU time of this process's pthread *ident* via Mach ``thread_info``, or None."""
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True)
+        libc.pthread_mach_thread_np.restype = ctypes.c_uint
+        libc.pthread_mach_thread_np.argtypes = [ctypes.c_void_p]
+        libc.thread_info.restype = ctypes.c_int
+        libc.thread_info.argtypes = [
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        info = (ctypes.c_int32 * _MACH_THREAD_BASIC_INFO_COUNT)()
+        count = ctypes.c_uint(_MACH_THREAD_BASIC_INFO_COUNT)
+        # Borrowed from the pthread, not a fresh send right: not deallocated.
+        port = libc.pthread_mach_thread_np(ident)
+        if libc.thread_info(port, _MACH_THREAD_BASIC_INFO, ctypes.byref(info), ctypes.byref(count)):
+            return None
+    except (AttributeError, OSError, ValueError):
+        return None
+    return info[0] + info[2] + (info[1] + info[3]) / 1e6
+
+
+def thread_cpu_seconds(ident: int) -> float | None:
+    """CPU seconds used by the LIVE thread *ident* (``threading.get_ident()``) so far.
+
+    None where the platform has no reader (Windows) or the reading fails.
+    """
+    if IS_MACOS:
+        return _macos_thread_cpu_seconds(ident)
+    if not hasattr(time, "pthread_getcpuclockid"):
+        return None
+    try:
+        return time.clock_gettime(time.pthread_getcpuclockid(ident))
+    except OSError:
+        return None
+
+
 def _windows_memory_counters() -> "_ProcessMemoryCounters | None":
     """psapi ``PROCESS_MEMORY_COUNTERS`` for this process, or None on failure."""
     try:

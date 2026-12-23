@@ -5766,7 +5766,8 @@
       "group_knowledge_instructions": "Knowledge & instructions",
       "group_automation": "Automation",
       "templates_label": "Custom agents",
-      "templates_description": "What a bot is built from. Pick one when you add a bot."
+      "templates_description": "What a bot is built from. Pick one when you add a bot.",
+      "automations_label": "Automations"
     },
     "channelPage": {
       "agent_joining_one": "{{count}} agent joining",
@@ -10567,7 +10568,7 @@
           "section_title": "Safety switches",
           "protect_label": "Stop the agent from editing its own permission rules",
           "protect_desc": "On: the agent's file-editing tools can't change the rules that let tools run without asking you. Off: they can.",
-          "protect_terminal_note": "This does not cover commands the agent runs in a terminal: they can change these rules whether this is on or off.",
+          "protect_terminal_note": "Commands that run outside {{productName}}'s sandbox (sandbox off, macOS sessions delegated to kiro-cli's own sandbox, Windows), or in a chat whose agent started before this was turned on, can still change these rules.",
           "ask_label": "Ask me before running tools set to auto-approve in a tool server's settings",
           "ask_desc": "Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking.",
           "restart_note": "Takes effect after {{productName}} restarts.",
@@ -11659,7 +11660,9 @@
         "kas_auto_background_load_failed": "Couldn't load this switch.",
         "kas_auto_background_save_failed": "Couldn't save the switch. Try again.",
         "conductor_worker_guidance_desc": "A conductor chat follows conductor.md from {{rulesGlobal}} (by default) or the workspace's {{rulesProject}}, and can hand a worker notes from {{global}} (by default) or the workspace's {{project}}, picked per task by description. Files only add notes, never tools or access.",
-        "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work"
+        "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work",
+        "automations": "Automations tab",
+        "automations_desc": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled."
       },
       "kasBundleCard": {
         "installed": "Built-in engine {{version}}",

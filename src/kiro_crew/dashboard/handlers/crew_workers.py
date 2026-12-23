@@ -1041,7 +1041,7 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
 
     # Read when the press arrives, before any await: a Trust press clears the worker's
     # job-wake mark only if no foreign write came since
-    # (``slot_approval.api_chat_slot_approve``).
+    # (``slot_approve.api_chat_slot_approve``).
     early = request.app["state"].get_slot(request.match_info.get("worker", ""))
     early_writes = wake_foreign_writes(early) if early is not None else -1
     refused = await _gate(request, "crew_mode.approve")
