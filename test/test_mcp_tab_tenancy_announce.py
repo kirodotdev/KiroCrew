@@ -401,7 +401,7 @@ async def test_a_browser_on_one_saved_profile_stays_shared(
     """Chrome refuses a second copy on that folder, so a copy per chat would not start."""
     monkeypatch.setattr(hazards, "_sink", hazards.HazardLedger(tmp_path / "h.json"))
     backend, *_ = await _two_chats(tmp_path, None)
-    backend.saved_profile = True
+    caller_scope.note_saved_profile(backend, ["chrome-devtools-mcp", "--no-page-id-routing"])
     caller_scope.note_tools_list(
         backend, backend_pending("tools/list"), {"result": {"tools": _selected_page_tools()}}
     )
@@ -423,4 +423,4 @@ async def test_a_started_backend_knows_its_saved_profile(tmp_path: Path, extra: 
     await backend.process.wait()
     assert backend._stderr_task is not None
     await backend._stderr_task
-    assert backend.saved_profile is (not extra)
+    assert caller_scope.state(backend).saved_profile is (not extra)
