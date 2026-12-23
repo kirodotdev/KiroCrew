@@ -40,8 +40,9 @@ _FULL_CLI = [
     "import sys; from kiro_crew.cli import main; sys.argv = ['kirocrew', 'mcp-core']; main()",
 ]
 #: What a launcher that clears the environment still passes a child: enough to find
-#: Python, this checkout and a throwaway home.
-_KEPT = ("PATH", "PYTHONPATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "LANG")
+#: Python, this checkout and a throwaway home. Windows has no account database to read
+#: the home directory from, so a launcher there passes ``USERPROFILE``.
+_KEPT = ("PATH", "PYTHONPATH", "SYSTEMROOT", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG")
 
 
 def _cfg(fabric: bool) -> KiroCrewConfig:

@@ -38,6 +38,7 @@ from kiro_crew import agent as agent_mod
 from kiro_crew import session_hibernate
 from kiro_crew.acp import engine_native_leave as leave
 from kiro_crew.acp import kas_env_launch, kas_mcp_json_legacy
+from kiro_crew.acp.chat_runtime_sharing_fabric import per_session_fields
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.kas_settings_mcp import excluded_whole, finish_settings_mcp
@@ -430,8 +431,10 @@ async def test_an_engine_that_cannot_take_it_back_leaves_the_refusal_standing(
     await starts.leave_unanswered()
     if why == "dead":
         monkeypatch.setattr(shared.runtime, "is_alive", lambda: False)
-    else:
+    elif "work_dir" in per_session_fields(ACP_BACKEND_KAS):
         monkeypatch.setattr(chat_share_fabric, "project_seal_of", lambda _folder: ("sealed",))
+    else:  # macOS and Windows key the folder itself, so no seal is read there
+        starts.work_dir = "/elsewhere"
 
     provider, share, _ = await starts.start()
 
