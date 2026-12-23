@@ -217,6 +217,24 @@ def _service_account_user_unit() -> str:
     return str(Path(home) / USER_UNIT_SUBDIR / f"{SERVICE_NAME}.service")
 
 
+def _our_unit_file(path: str) -> bool:
+    """Whether *path* is a unit file Kiro Crew wrote: a regular file (not a link,
+    so not a ``systemctl mask``) that carries :data:`MANAGED_MARKER_LINE` or runs
+    ``gateway --no-open``, as :func:`render_unit` writes it. A file that cannot
+    be read is not taken to be ours."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
+    if unit_file_carries_managed_marker(path):
+        return True
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return False
+    return any(
+        line.strip().startswith("ExecStart=") and " gateway --no-open" in line for line in lines
+    )
+
+
 @dataclass(frozen=True)
 class OwnedUnit:
     """A unit Kiro Crew owns in one scope, and what its teardown may touch.
@@ -484,7 +502,7 @@ def _teardown_scope(*, user: bool) -> _ScopeTeardown:
     state = _unit_state(user=user)
     if not state.reachable:
         if user:
-            if _SYSTEMD_BOOTED_DIR.is_dir() and os.path.lexists(_service_account_user_unit()):
+            if _SYSTEMD_BOOTED_DIR.is_dir() and _our_unit_file(_service_account_user_unit()):
                 # The user manager may well run the unit; the file stays, unfinished,
                 # for a shell that reaches it, as in the system scope below.
                 return _ScopeTeardown(

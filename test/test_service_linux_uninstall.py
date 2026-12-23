@@ -7,6 +7,7 @@ unit file in place.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from unittest.mock import MagicMock, patch
@@ -131,6 +132,28 @@ class TestLinuxServiceScopesUninstall:
         assert fragment.exists()
         assert rc == 1
         assert "Warning: user scope: left in place" in capsys.readouterr().out
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks and masks are POSIX")
+    @pytest.mark.parametrize("kind", ["mask", "foreign"])
+    def test_a_mask_or_a_unit_not_ours_keeps_mains_answer(self, tmp_path, monkeypatch, kind):
+        """Only a unit file Kiro Crew wrote makes an unreachable user scope unfinished:
+        a ``systemctl --user mask`` link or an operator's own file answers as on main."""
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setattr(svc_linux, "_SYSTEMD_BOOTED_DIR", tmp_path)
+        fragment = tmp_path / ".config" / "systemd" / "user" / _UNIT
+        fragment.parent.mkdir(parents=True)
+        if kind == "mask":
+            fragment.symlink_to("/dev/null")
+        else:
+            fragment.write_text("[Service]\nExecStart=/opt/other/run\n", encoding="utf-8")
+        run = _fake_systemctl(system=None, user_bus_error=_NO_BUS)
+        with patch("kiro_crew.service.linux.subprocess.run", side_effect=run):
+            report = svc_linux.uninstall()
+
+        assert report.user.startswith("not reachable from this shell")
+        assert "user" not in report.unfinished
+        assert os.path.lexists(fragment)
 
     @pytest.mark.skipif(sys.platform == "win32", reason="a sudo root shell is POSIX")
     def test_a_root_shell_reads_the_sudo_users_unit_file(self, tmp_path, monkeypatch):
