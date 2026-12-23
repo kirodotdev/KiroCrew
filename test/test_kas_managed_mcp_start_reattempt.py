@@ -400,6 +400,8 @@ def test_the_fronts_empty_refusal_is_a_shortage_only_on_a_front_server(granted, 
     [
         "MCP gateway at capacity for rf-echo uid=1: circuit breaker OPEN for server 'rf-echo'",
         "backend gone: exit rc=1",
+        "the MCP server 'rf-flood' did not start: backend gone: exit rc=1",
+        "the MCP server is not accepting requests",
         "Connection closed",
         "spawn /opt/crew/.venv/bin/python EAGAIN",
         "spawn npx EMFILE",

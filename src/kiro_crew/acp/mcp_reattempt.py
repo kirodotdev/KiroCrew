@@ -205,7 +205,8 @@ _FRONT_REFUSED = "Error POSTing to endpoint:"
 #: stub or launcher that ended because its own spawn was refused, and the front holding a
 #: server back because the engine's organization rule did not arrive in time.
 _SHORTAGE = re.compile(
-    r"^MCP gateway at capacity for |^backend gone: |^Connection closed$"
+    r"^MCP gateway at capacity for |^(?:the MCP server '.*' did not start: )?backend gone: "
+    r"|^Connection closed$|^the MCP server is not accepting requests$"
     r"|^spawn .* (?:EAGAIN|EMFILE|ENFILE|ENOMEM)$|named no organization rule for this session within"
 )
 #: :func:`start_reattempt_reason`'s answer for a lost front connection, the one failure
