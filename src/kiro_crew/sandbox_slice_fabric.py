@@ -59,7 +59,7 @@ def _slice_reads(systemctl: str) -> dict[str, str]:
         timeout=10,
     )
     if shown.returncode != 0:
-        return {}
+        raise subprocess.SubprocessError((shown.stderr or "").strip() or "systemctl show failed")
     return dict(row.split("=", 1) for row in shown.stdout.splitlines() if "=" in row)
 
 

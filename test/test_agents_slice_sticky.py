@@ -806,12 +806,15 @@ def test_rf_row_35_a_stop_leaves_what_someone_else_set(monkeypatch, tmp_path):
     assert _stop(manager) == []
 
 
-def test_rf_row_35_a_stop_before_any_write_or_that_fails_is_quiet(monkeypatch, tmp_path, caplog):
+@pytest.mark.parametrize("fails", ["MemoryHigh=", "--property=MemoryHigh"], ids=["write", "read"])
+def test_rf_row_35_a_stop_before_any_write_is_quiet_and_one_that_fails_says_so(
+    monkeypatch, tmp_path, caplog, fails
+):
     manager = _host(monkeypatch, tmp_path)
     _as(monkeypatch, fabric=True)
     assert _stop(manager) == []
     _start(manager)
-    manager.fails = "MemoryHigh="
+    manager.fails = fails
     with caplog.at_level(logging.WARNING, logger=sandbox_slice.logger.name):
         _stop(manager)
     assert "were not given back" in caplog.text
