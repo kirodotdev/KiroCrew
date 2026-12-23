@@ -51,7 +51,8 @@ from typing import Any, Awaitable, Callable
 from kiro_crew import session_ledger, work_ledger
 from kiro_crew.dashboard.chat_utils_injected_rows import SESSION_START_FAILED_KIND
 from kiro_crew.remote_dispatch_mailbox import is_mailbox
-from kiro_crew.turn_class import holds_binding as is_bound
+from kiro_crew.turn_class import binding_on_disk as is_bound
+from kiro_crew.turn_class import bound_or
 
 logger = logging.getLogger(__name__)
 
@@ -230,8 +231,8 @@ async def read_bound(turn: Any) -> None:
         return
     try:
         turn.worker_bound = read.result()
-    except Exception:  # noqa: BLE001 - the hop failed: as an unreadable store
-        turn.worker_bound = False
+    except Exception:  # noqa: BLE001 - the store is unreadable, or the hop failed
+        turn.worker_bound, turn.bound_unread = False, True
 
 
 def auto_resume_on() -> bool:
@@ -286,12 +287,13 @@ def open_item(session_key: str, *, strict: bool = False) -> tuple[str, str, Any]
 
 
 def asks(conductor_key: str, item: Any) -> bool:
-    """Whether *item* holds a ``question`` nobody has answered: a resume would run
+    """Whether *item* holds a ``question`` nobody has answered, or its conductor's ``ask``
+    still waits for the person: a resume would run
     without the answer, and its trace would replace the question. The Board's own rule
     (``answered_since_report``, ``ask_stands``) over the item's events, so a person's
     answer typed into the worker counts and the order settles one second. A tail that
     cannot be read leaves the item's stamps to decide. BLOCKING."""
-    if item.status != "question":
+    if item.status != "question" and not item.ask:
         return False
     from kiro_crew.dashboard.handlers import work_ledger_board as board
 
@@ -301,7 +303,8 @@ def asks(conductor_key: str, item: Any) -> bool:
     except Exception:  # noqa: BLE001 - see the docstring
         logger.debug("worker recovery: no events for %s", item.item_id, exc_info=True)
         events = []
-    return board.ask_stands(item, events) or not board.answered_since_report(item, events)
+    waits = item.status == "question" and not board.answered_since_report(item, events)
+    return waits or board.ask_stands(item, events)
 
 
 def _accepting(item: Any) -> bool:
@@ -494,7 +497,9 @@ class _Recovery:
 
     async def _tell_stop_if_bound(self, name: str, *told: Any) -> None:
         slot = self.state._slots.get(name)
-        if slot is not None and await asyncio.to_thread(is_bound, _session_key(slot)):
+        if slot is not None and await asyncio.to_thread(
+            bound_or, is_bound, _session_key(slot), True
+        ):
             await self._resume(name, *told)
 
     def hold(self, name: str, until: float) -> None:
@@ -573,7 +578,10 @@ class _Recovery:
                     else:
                         # One worker tries the real engine; a signed-out answer parks
                         # it again (``takes_dead_turn``) and the rest keep waiting.
-                        self.canary, self.canary_polls = sorted(self.signed_out)[0], 0
+                        # Each in turn: another harness's sign-in may be back first.
+                        last = self.canary
+                        self.canary = min(self.signed_out, key=lambda name: (name <= last, name))
+                        self.canary_polls = 0
                         slot = getattr(self.state, "_slots", {}).get(self.canary)
                         self.canary_seq = getattr(slot, "_chunk_seq", 0)
                         await self._paced(self._send_signed_out(self.canary))
@@ -676,7 +684,8 @@ class _Recovery:
                 return
             logger.info("worker recovery: throttle hold on %s ended; starting its retry", name)
             try:
-                await _ch._start_next_queued_turn(self.state, slot)
+                free = lambda: not slot.running  # noqa: E731 - asked after the drain's await
+                await _ch._start_next_queued_turn(self.state, slot, before_dispatch=free)
             except Exception:  # held again (``_missed``): kept only while its retry is queued
                 kept = _ch.SYNTHETIC_RECOVERY_KIND in [e.get("kind") for e in slot._queue]
                 raise
@@ -783,14 +792,16 @@ class _Recovery:
 
             def claim() -> bool:  # in the drain, after its await: a Stop before it drops it
                 nonlocal claimed
+                if slot.running:  # a send started the held retry meanwhile: never a second turn
+                    return False
                 if claimed := self._claim(name, picked, slot):
                     slot._last_turn_auth_required = False
                 return claimed
 
             if await _ch._start_next_queued_turn(state, slot, before_dispatch=claim):
                 notes(slot).trace_misses = 0  # it started something
-            elif not claimed and self._claim(name, picked, slot):  # declined: the queue waits
-                slot._last_turn_auth_required = False
+            elif not (claimed or slot.running) and self._claim(name, picked, slot):
+                slot._last_turn_auth_required = False  # declined: the queue waits
             state.push_slots_update()
             return
 
@@ -1207,6 +1218,8 @@ def retries_start(turn: Any, error_text: str) -> bool:
     from kiro_crew.dashboard.chat_runner import _stop_pressed
 
     stop = hasattr(turn, "_session_stop_gen_at_entry") and _stop_pressed(turn)
+    if not stop:
+        notes(turn.slot).stop_turns = None  # a Stop from before this turn is not on it
     why, note = ("stopped", "chat_stopped_error") if stop else ("start_failed", None)
     try:
         task = asyncio.get_running_loop().create_task(
@@ -1295,7 +1308,7 @@ async def hold_instead_of_sleep(
 
     if not runtime_fabric_on():
         return False
-    if not await asyncio.to_thread(is_bound, getattr(turn, "session_key", "")):
+    if not await asyncio.to_thread(bound_or, is_bound, getattr(turn, "session_key", ""), False):
         return False
     from kiro_crew.dashboard import chat_runner
 
@@ -1340,7 +1353,7 @@ async def resume_after_start(state: Any) -> None:
 
     # One classification, off the loop, for both paths below.
     try:
-        flags = await asyncio.to_thread(lambda: [is_bound(key) for _, key in names])
+        flags = await asyncio.to_thread(lambda: [bound_or(is_bound, key, True) for _, key in names])
     except Exception:  # noqa: BLE001 - the hop failed: none read bound, as an unreadable store
         flags = [False] * len(names)  # no stat on the loop; each still gets its transient resume
     bound = [n for n, f in zip(names, flags) if f]

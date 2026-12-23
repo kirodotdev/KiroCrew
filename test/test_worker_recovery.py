@@ -280,8 +280,8 @@ def test_a_sign_out_sends_one_canary_then_resumes_the_rest(monkeypatch) -> None:
     monkeypatch.setattr(rec, "_resume", fake_resume)
     rec.signed_out.update("abc")
     asyncio.run(finished(rec._run(), "rec._run()"))
-    # a twice as the canary (signed out, then fine), then b and c together.
-    assert resumed == ["a", "a", "b", "c"]
+    # a comes back signed out, b is the next canary and fine, then the rest together.
+    assert resumed == ["a", "b", "a", "c"]
     assert not _parked(rec)
 
 

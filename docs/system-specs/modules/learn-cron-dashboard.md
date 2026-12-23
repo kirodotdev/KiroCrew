@@ -729,8 +729,8 @@ restart does, from try 1, since `resume_after_start` then schedules every interr
 bound worker. The throttle hold below is not gated: a turn that had not begun is re-sent in
 both positions. Only a session bound to an open work item (a
 `work_dispatch` worker or a nested conductor: `work_ledger.read_binding`, item open,
-not `done` unless its verdict is `fail`, no `question` still unanswered by the
-Board's rule, no `reason`) is the recovery's, and each report it or the setup failure
+not `done` unless its verdict is `fail`, no `question` still unanswered and no `ask`
+still standing by the Board's rule, no `reason`) is the recovery's, and each report it or the setup failure
 files is judged by that rule again under the item's lock (`_gateway_may_report`), so a
 question or a rebind that landed while it waited for the board stands; every other session keeps its Resume
 button and dead-turn bell exactly as above (except the transient resume of an unbound
@@ -922,7 +922,7 @@ land is a miss (below): it is tried again, and the bell rings from the
   start, past the requeues) keeps its bell; it is not resumed. Both decisions run on
   the gateway's event loop and read no disk: `read_bound` reads the binding off the loop
   first, once per turn, onto `turn.worker_bound` (in `note_turn_failure`, and in the
-  turn's `finally` before the bell). A read not back in `BOUND_READ_SECS` rings the bell
+  turn's `finally` before the bell). A read that fails, or is not back in `BOUND_READ_SECS`, rings the bell
   and resumes nothing (`turn.bound_unread`): the item nobody read may hold a question. A cancellation that comes during that read is held on
   `turn.bound_read_cancel` and raised again at the turn's end, so the turn still releases
   its session (`test_worker_recovery_bound_read.py`).
@@ -950,7 +950,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   sign-out (the first worker's), and the item gets a `progress` trace with a 6 h
   `wake_at`. Every 60 s one parked worker is resumed as a canary: the engine's own
   answer is the test, because no probe of ours reads the credential every backend
-  uses. A canary that fails signed out is parked again; once one does not, every
+  uses. A canary that fails signed out is parked again and the next poll tries the next
+  worker by name, so one harness still signed out holds no other's back; once one does not, every
   parked worker resumes. A poll waits while the canary's turn has not started (its
   resume still to be sent, queued, or admitted but not running), for one poll at
   most, and while its turn runs with no reply streamed yet (the chat's `_chunk_seq`
@@ -1024,7 +1025,7 @@ behind once nothing is held, and a Stop already handled never drops a later entr
 meanwhile has nothing left to run and ends quietly. Past the bound
 the item gets a `blocked` report, `Cause: <WHY>. Automatic resume gave up after <cap>
 tries; sending the step again resumes it. Last error: <the error>`
-(`apply_setup_failure_report`; tried again over about two and a half minutes while the host has no descriptor or disk space for it or the crew log does not take it, on the item first read, `setup_failure_report._RETRY_WAITS`), which wakes the conductor, after the worker's own `blocked`
+(`apply_setup_failure_report`; tried again over about two and a half minutes while the host has no descriptor or disk space for it or the crew log does not take it, on the item first read, `setup_failure_report._RETRY_WAITS`; a binding that reads only after a failed read counts only when its file is older than the failure, and a report newer than the failure is never replaced), which wakes the conductor, after the worker's own `blocked`
 too (`ledger_wake_fabric.is_death_report`): the cause comes first and the
 provider's own words last. That summary (or an earlier build's, which started with
 `GAVE_UP_PREFIX`) counts as every try spent (`tries_spent`) on a `blocked` item, as that report leaves

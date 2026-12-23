@@ -89,9 +89,13 @@ def test_a_slow_canary_that_comes_back_signed_out_rings_no_second_bell(monkeypat
     """Outcome 2 on a busy queue: the canary's turn spans a poll before it is refused. The
     poll waits for its answer; it does not read the silence as the sign-in being back."""
 
+    beside: list[bool] = []
+
     def engine(rec: Any, clock: _Clock, name: str) -> None:
         if len(sent) == 1:
             rec.state._slots[name].running = True  # still running at the next poll
+        elif name == "x":
+            beside.append(rec.state._slots["w"].running)
 
     rec, clock, rung, sent = _harness(monkeypatch, ["w", "x"], engine)
     _sign_out(rec, "w")
@@ -110,7 +114,7 @@ def test_a_slow_canary_that_comes_back_signed_out_rings_no_second_bell(monkeypat
     monkeypatch.setattr(wr.asyncio, "wait_for", waited, raising=False)
     _run(rec)
     assert rung == ["chat_stopped_signed_out"]
-    assert sent[:2] == ["w", "w"], "x was not sent while the canary's answer was out"
+    assert sent[:2] == ["w", "x"] and beside == [False], "x waits for the canary's answer"
 
 
 def test_the_episode_after_a_recovery_starts_with_one_canary(monkeypatch) -> None:
@@ -129,7 +133,7 @@ def test_the_episode_after_a_recovery_starts_with_one_canary(monkeypatch) -> Non
     _sign_out(rec, "a")
     _sign_out(rec, "b")
     _run(rec)
-    assert sent[1:] == ["a", "a", "b"], sent
+    assert sent[1:] == ["a", "b", "a"], sent
 
 
 def test_a_stop_of_the_only_parked_worker_ends_the_sign_out(monkeypatch) -> None:
@@ -172,7 +176,7 @@ def test_a_stop_of_the_canary_in_flight_keeps_the_rest_to_one_canary(monkeypatch
     turn = SimpleNamespace(slot=rec.state._slots["w"], state=rec.state, session_key="w")
     asyncio.run(rec.on_dead_turn(turn, "stopped", "", None))
     _run(rec)
-    assert sent == ["a", "a", "b"] and rung == ["chat_stopped_signed_out"]
+    assert sent == ["a", "b", "a"] and rung == ["chat_stopped_signed_out"]
 
 
 def test_a_canary_whose_chat_closed_ends_the_sign_out(monkeypatch) -> None:
@@ -319,10 +323,11 @@ def test_a_running_probe_turn_with_no_answer_holds_the_others(monkeypatch) -> No
 
 
 def test_a_probe_turn_that_then_fails_signed_out_rings_no_second_bell(monkeypatch) -> None:
-    """(b) That turn then fails signed out: the probe parks again and is sent again alone,
-    the rest stay parked until it is back, and the outage rings one bell."""
+    """(b) That turn then fails signed out: the probe parks again, the next worker is sent
+    alone, the rest stay parked until it is back, and the outage rings one bell."""
     sent, rung = _probe_run(monkeypatch, 2.5, ends="signed_out")
-    assert [name for name, _at in sent] == ["a", "a", "b", "c"], sent
+    assert [name for name, _at in sent] == ["a", "b", "a", "c"], sent
+    assert sent[1][1] < sent[2][1], sent
     assert rung == ["chat_stopped_signed_out"]
 
 
@@ -352,3 +357,17 @@ def test_a_running_probe_that_streams_a_reply_lets_the_others_go_at_the_next_pol
     others = [at for name, at in sent if name != "a"]
     assert len(others) == 2 and max(others) < 2 * wr.SIGN_IN_POLL_SECS, sent
     assert rung == ["chat_stopped_signed_out"]
+
+
+def test_a_worker_still_signed_out_does_not_keep_the_others_waiting(monkeypatch) -> None:
+    """Two harnesses with a sign-in each: only the second one's is back."""
+
+    def engine(rec: Any, clock: _Clock, name: str) -> None:
+        if name == "a" and len(sent) < 5:
+            _sign_out(rec, name)
+
+    rec, _clock, _rung, sent = _harness(monkeypatch, ["a", "b"], engine)
+    _sign_out(rec, "a")
+    _sign_out(rec, "b")
+    _run(rec)
+    assert sent[:2] == ["a", "b"]

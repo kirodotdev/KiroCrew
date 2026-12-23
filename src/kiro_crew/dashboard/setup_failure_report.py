@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 from typing import Any
 
 from kiro_crew import session_ledger, work_ledger
-from kiro_crew.work_ledger import MAX_SUMMARY_CHARS
+from kiro_crew.work_ledger import MAX_SUMMARY_CHARS, _now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +44,9 @@ async def record_setup_failure(state: Any, session_key: str, error_text: str) ->
     report would replace it), the item went to another worker meanwhile, or the record did
     not land. An ``OSError``, and a report undone because the crew log did not take it, is
     tried again after each of :data:`_RETRY_WAITS`, on the item first read: a report lost
-    to it leaves the conductor waiting on a silent worker. Never raises.
+    to it leaves the conductor waiting on a silent worker. A binding that reads only after
+    such a wait is that item's only when it is older than the failure, and a report newer
+    than the failure is never replaced. Never raises.
     """
     # Imported on use: the recorder reaches the work-ledger handlers and the crew log's
     # storage, which a gateway that never fails a worker's start does not load.
@@ -52,7 +56,19 @@ async def record_setup_failure(state: Any, session_key: str, error_text: str) ->
     worker_key = session_ledger.ledger_key(session_key)
 
     owed: list[tuple[str, str]] = []  # the item the failed start was for, read once
+    failed_ns, failed_at = time.time_ns(), work_ledger.parse_stamp(_now_iso())
+    waited = False  # the first read of the binding failed
     undone = False  # the last write committed; "" then means its entry did not land
+
+    def newer(stamp: str | None) -> bool:
+        at = work_ledger.parse_stamp(stamp or "")
+        return at is not None and failed_at is not None and at > failed_at
+
+    def bound_before() -> bool:
+        return os.stat(work_ledger.binding_path(worker_key)).st_mtime_ns < failed_ns
+
+    def settled(conductor_key: str, item: Any) -> bool:
+        return newer(item.last_report_at) or worker_recovery.asks(conductor_key, item)
 
     def apply(conductor_key: str, item_id: str, *, summary: str) -> Any:
         nonlocal undone
@@ -62,15 +78,20 @@ async def record_setup_failure(state: Any, session_key: str, error_text: str) ->
             item_id,
             summary=summary,
             worker_key=worker_key,
-            asks=worker_recovery.asks,
+            asks=settled,
         )
         undone = done is not None
         return done
 
     async def file_once() -> str:
+        nonlocal waited
         if not owed:
+            late, waited = waited, True
             binding = await asyncio.to_thread(work_ledger.read_binding, worker_key, strict=True)
             if binding is None:
+                return ""
+            if late and not await asyncio.to_thread(bound_before):
+                logger.warning("setup failure: %s's item then is not known now", worker_key)
                 return ""
             owed.append(binding)
         conductor_key, item_id = owed[0]
