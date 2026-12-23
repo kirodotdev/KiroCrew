@@ -1485,6 +1485,7 @@ def _run_stdio_dispatch_loop(
                                 _EOF_JOIN_SECS,
                             )
                     if runtime_fabric_on() and fabric is not None:
+                        fabric.client_gone = True
                         _service_deferred()  # starts a call the worker just handed over
                         fabric.finish_at_eof(_deferred, _harvest_step, _EOF_JOIN_SECS)
                     break

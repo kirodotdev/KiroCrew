@@ -8919,7 +8919,8 @@ tool=<name> age_s=<run time> join_s=<wait>`, with no arguments, request id or
 result; a call that ends inside the wait is settled as any finished call is
 and logs nothing new. On a server that offloads its calls (`offload_calls`, the runtime
 fabric on) the same wait, answers and line cover the calls running whole on the step pool
-(`LoopFabric.finish_at_eof`).
+(`LoopFabric.finish_at_eof`); a call parked past that step takes no further one
+(`LoopFabric.client_gone`).
 
 **The progress heartbeat.** A parked call whose `tools/call` carried a
 `_meta.progressToken` (a string or an integer; `request_progress_token`) gets an
