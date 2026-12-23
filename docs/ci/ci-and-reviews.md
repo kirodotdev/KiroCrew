@@ -6125,6 +6125,18 @@ Two subtleties:
   verdict goes green up to two sweep runs plus the lag later than the event made it, never
   earlier.
 
+  The scan walks the open pull requests newest-CREATED first and writes each row as its
+  page is read; the sweep reads the rows as they come. Ordered by `updatedAt`, a pull
+  request updated during the walk jumped ahead of the cursor and was not read in that
+  scan (1-2 a scan, measured 2026-12-23); the creation time never moves, so every pull
+  request open when the walk starts is read once. A stale row is re-fired as it is read,
+  instead of after the whole walk, when the cap below cannot bind: the REST pool has
+  room for the whole `MAX_DISPATCH` above the reserve, read before the walk, and fewer
+  than `EARLY_DISPATCH` (40) rows went early. Every other stale row waits for the
+  oldest-first second pass, which still owns the cap and the reserve and counts the early
+  re-fires against `MAX_DISPATCH`. `EARLY_DISPATCH: "0"` turns early re-fires off.
+  `test_pr_readiness_sweep_early.py` pins it.
+
   Two limits keep the sweep's dispatches from draining that REST budget (#34120). A
   pending or failure re-fire waits while another check-run of a monitored lane is still
   queued or in progress on the head, because the next completion re-opens it; the last
@@ -6147,8 +6159,8 @@ Two subtleties:
   comment (`comments(first: 1, orderBy: {field: UPDATED_AT, direction: DESC})`). The
   sweep classifies a pending from the row's description, and looks for a record only
   when the newest issue comment is newer than the verdict. For exactly those pull
-  requests the scan reads the most recently updated issue comments after its walk, 20
-  pull requests a request, and answers with the newest disposition record changed after
+  requests the scan reads the most recently updated issue comments, 20 pull requests a
+  request, holding their rows until a batch of 20 is full or the walk ends, and answers with the newest disposition record changed after
   the verdict, so the REST comment read runs only for a row without that answer
   (`dispositions_read` not true). A disposition record is
   an issue comment and an edit moves its `updatedAt` as creation does, so a record
