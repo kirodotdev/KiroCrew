@@ -321,7 +321,7 @@ def require_live_engine(client: LLMProvider) -> None:
     """
     if client.is_alive():
         return
-    from kiro_crew.acp.client import AcpProcessDied
+    from kiro_crew.agent_sdk.drivers.acp_vocab import AcpProcessDied
 
     raise AcpProcessDied("the engine died before the prompt was sent")
 
