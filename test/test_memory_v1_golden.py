@@ -503,7 +503,7 @@ EXPECTED_EXTENTS = {
     "[WORKSPACE IDENTITY]": 376,
     "[DOCUMENTATION]": 235,
     "[Memory —": 2077,
-    "[Skills:]": 413,
+    "[Skills:]": 456,
     "[Learned corrections": 374,
 }
 
