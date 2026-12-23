@@ -17069,6 +17069,7 @@
         "import_complete_restart_gateway_one": "İçe aktarma tamamlandı ({{count}} öğe). Tüm değişiklikleri uygulamak için ağ geçidini yeniden başlatın: Ayarlar → Hakkında → Ağ geçidini yeniden başlat.",
         "import_complete_restart_gateway_other": "İçe aktarma tamamlandı ({{count}} öğe). Tüm değişiklikleri uygulamak için ağ geçidini yeniden başlatın: Ayarlar → Hakkında → Ağ geçidini yeniden başlat.",
         "import_configuration": "Yapılandırmayı İçe Aktar",
+        "import_crons_not_imported": "İçe aktarılmayan zamanlanmış görevler: {{names}}.",
         "import_failed": "İçe aktarma başarısız",
         "import_items_refused": "Bazı öğeler içe aktarılamadı ve değiştirilmeden bırakıldı: {{names}}.",
         "import_memory_description": "Dosyadaki belleği ekler. Başka hiçbir şey değişmez ve hiçbir şey kaldırılmaz.",

@@ -695,6 +695,8 @@ paused (`user_paused`, `enabled` false) and a `command` failing `_vet_shell_comm
 dropped, through `_sanitize_imported_crons(..., drop_malformed=False)` — the restore
 keeps its own shape handling (merge skips an unusable store, replace validates it), so
 only the per-job rules apply: the vet, the pause, and the grant and creator rules below.
+When the bundle's store is installed whole (replace, or a merge into a home with none), a
+job the scheduler cannot load is also taken out and named (`unloadable`).
 A hook in the staged `hooks.json` that has a `command` is restored with `enabled` false by
 `portability_vetting._disable_imported_script_hooks`, which parses the file's bytes the
 way the hook store does, keeps every other top-level key (webhook resume contexts) and
@@ -705,7 +707,8 @@ disabled and dropped names, and where to switch each back on (Schedules, Hooks).
 `mcp_cron_vet._command_cron_platform_refusal`) is kept and paused the same way, but the
 sanitizer returns it in a third list, `unrunnable`, audited with that refusal: the restore
 prints it in its own group with the advice to recreate it as a script or message cron, and
-the dashboard import lists it in `unrunnable_crons` instead of `paused_crons`. A merge
+the dashboard import lists it in `unrunnable_crons` instead of `paused_crons`. The jobs the
+dashboard import drops are in `rejected_crons`, which the import card names as an error. A merge
 into a home that already has a `hooks.json` keeps that file, so no bundle hook is named.
 Message-only crons are restored enabled, but never with a carried approval: the import drops
 each job's `owner_approval_mode`, `person_owner_key` and `approval_mode`, and keeps

@@ -15234,6 +15234,7 @@
         "import_apps_missing": "Diese Apps vom anderen Rechner sind hier nicht eingerichtet: {{names}}. Installiere sie erneut oder schalte sie ein; das Archiv enthält keine App-Daten.",
         "import_apps_unlisted": "Apps vom anderen Rechner, die das Archiv nicht auflistet und die deshalb hier nicht geprüft wurden: {{number}}.",
         "import_items_refused": "Einige Elemente konnten nicht importiert werden und blieben unverändert: {{names}}.",
+        "import_crons_not_imported": "Nicht importierte Cron-Jobs: {{names}}.",
         "import_settings_kept": "Diese Installation hat ihre eigenen {{files}} behalten. Um stattdessen die aus dem Archiv zu verwenden, stelle neben „Datei auswählen“ „Zusammenführen“ auf „Ersetzen“ um und importiere erneut. „Ersetzen“ sichert diese Installation zuerst und überschreibt dann ihre Einstellungen mit denen aus dem Archiv.",
         "import_reloading_display_settings": "Import abgeschlossen – die Seite wird neu geladen, um deine Anzeigeeinstellungen zu übernehmen…",
         "import_complete_restart_gateway_one": "Import abgeschlossen ({{count}} Element). Um alle Änderungen zu übernehmen, starte das Gateway neu: Einstellungen → Über → Gateway neu starten.",

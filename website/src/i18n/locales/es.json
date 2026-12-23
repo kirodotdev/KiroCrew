@@ -15620,6 +15620,7 @@
         "import_apps_missing": "Estas apps de la otra máquina no están configuradas aquí: {{names}}. Vuelve a instalarlas o enciéndelas; el archivo no incluye datos de apps.",
         "import_apps_unlisted": "Apps de la otra máquina que el archivo no enumera, por lo que no se comprobaron aquí: {{number}}.",
         "import_items_refused": "Algunos elementos no se pudieron importar y se dejaron sin cambios: {{names}}.",
+        "import_crons_not_imported": "Tareas cron no importadas: {{names}}.",
         "import_settings_kept": "Esta instalación conservó sus propios ajustes: {{files}}. Para usar los del archivo, cambia Combinar a Reemplazar junto a Elegir archivo e importa de nuevo. Reemplazar primero hace una copia de seguridad de esta instalación y después sobrescribe sus ajustes con los del archivo.",
         "import_reloading_display_settings": "Importación completada: recargando para aplicar tus ajustes de visualización…",
         "import_complete_restart_gateway_one": "Importación completa ({{count}} elemento). Para aplicar todos los cambios, reinicia el gateway: Configuración → Acerca de → Reiniciar la pasarela.",

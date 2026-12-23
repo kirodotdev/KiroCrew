@@ -370,6 +370,8 @@ component was being replaced.
 - **Memory**: existing entries win, new keys are added
 - **Crons**: deduplicated by job name. Existing jobs are kept; new jobs are
   imported with fresh IDs. If either cron file has a JSON shape the merger cannot use, the cron merge is skipped.
+  A job in the snapshot that the scheduler cannot load, or that has no name, is left out and reported. A replace,
+  or a merge into an install with no cron file, also leaves out and names a job that cannot load, and restores the rest.
 - **Notifications**: deduplicated by timestamp. On a platform without
   `O_NOFOLLOW` (native Windows), a merge into an existing `notifications.jsonl`
   is skipped with a message and no `✅ notifications` tick; the dashboard import
