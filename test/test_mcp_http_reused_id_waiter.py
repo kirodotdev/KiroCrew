@@ -27,7 +27,7 @@ def _session() -> tuple[http_front._VirtualSession, asyncio.StreamReader, list]:
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
     written: list = []
 
-    async def _write(frame):
+    async def _write(frame, asker=None):
         written.append(frame)
 
     session._write = _write  # type: ignore[method-assign]

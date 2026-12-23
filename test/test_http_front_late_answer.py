@@ -42,7 +42,7 @@ class _Wire:
         self.frames: list[dict[str, Any]] = []
         self.wrote = asyncio.Event()
 
-    async def write(self, frame: dict[str, Any]) -> None:
+    async def write(self, frame: dict[str, Any], asker: Any = None) -> None:
         self.frames.append(frame)
         self.wrote.set()
 

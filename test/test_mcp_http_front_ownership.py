@@ -239,7 +239,7 @@ def _shared() -> tuple[Any, list[dict[str, Any]]]:
     session = http_front._VirtualSession(grant, "srv")
     sent: list[dict[str, Any]] = []
 
-    async def write(frame: dict[str, Any]) -> None:
+    async def write(frame: dict[str, Any], asker: Any = None) -> None:
         sent.append(frame)
 
     session._write = write  # type: ignore[method-assign]
