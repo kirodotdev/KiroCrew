@@ -81,6 +81,36 @@ class TestDispatch:
         assert rc == 0
         assert captured["subnet_id"] == "subnet-0123456789abcdef0"
 
+    def test_launch_passes_instance_type_flag(self, monkeypatch):
+        captured = {}
+
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-east-1"))
+        monkeypatch.setattr(cli_cloud, "discover_local_identity", lambda: {})
+        monkeypatch.setattr(
+            cli_cloud.wizard, "launch", lambda **kwargs: captured.update(kwargs) or 0
+        )
+
+        rc = cli_cloud._cloud_launch(
+            _args(profile="", region="", instance_type=" m8g.12xlarge ", yes=True)
+        )
+        assert rc == 0
+        assert captured["instance_type"] == "m8g.12xlarge"
+        assert captured["size_key"] == ""
+
+    @pytest.mark.parametrize(
+        "extra",
+        [{"instance_type": "m8g.12xlarge", "size": "light"}, {"instance_type": "M8G;rm -rf"}],
+    )
+    def test_launch_refuses_a_bad_instance_type_before_the_wizard(self, monkeypatch, extra):
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-east-1"))
+        monkeypatch.setattr(cli_cloud, "discover_local_identity", lambda: {})
+
+        def _must_not_run(**_kwargs):
+            raise AssertionError("the wizard must not start")
+
+        monkeypatch.setattr(cli_cloud.wizard, "launch", _must_not_run)
+        assert cli_cloud._cloud_launch(_args(profile="", region="", yes=True, **extra)) == 2
+
     def test_dispatch_keyboard_interrupt_returns_130(self, monkeypatch, capsys):
         def raise_interrupt(_args):
             raise KeyboardInterrupt

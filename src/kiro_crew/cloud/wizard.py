@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from kiro_crew.cloud import connect as connect_mod
-from kiro_crew.cloud import ec2, iam, login, sizes, ssm, ui
+from kiro_crew.cloud import ec2, iam, instance_types, login, sizes, ssm, ui
 from kiro_crew.cloud.aws import AWSError
 from kiro_crew.cloud.config import DEFAULT_REGION
 from kiro_crew.cloud.launch_state import LaunchState
@@ -421,6 +421,7 @@ def launch(
     region: str = "",
     *,
     size_key: str = "",
+    instance_type: str = "",
     subnet_id: str = "",
     assume_yes: bool = False,
     force_new: bool = False,
@@ -436,6 +437,11 @@ def launch(
 
     ``skip_login`` (``--no-login``) launches without the Kiro sign-in: a crew on
     another agent harness works without one, so the step is skipped, not failed.
+
+    ``instance_type`` (``--instance-type``) launches a custom EC2 type instead of a
+    size tier, as the dashboard's launch form does: ``instance_types.custom_tier``
+    checks that the Region offers it and that it fits a crew host, and its
+    architecture picks the image. It takes precedence over ``size_key``.
 
     ``login_target`` is the Kiro identity the crew signs in as (see
     :mod:`kiro_crew.cloud.login_target`); ``None`` is Builder ID. An Identity
@@ -554,7 +560,27 @@ def launch(
     if result is None:
         if force_new:
             ui.info("Creating a new cloud stack because --new was supplied.")
-        if size_key:
+        if instance_type:
+            # The dashboard's custom instance type: the same Region-offerings check the
+            # launch engine runs (``instance_types.custom_tier``); its architecture
+            # picks the image, so an --ami is checked against it below like a tier's.
+            try:
+                tier = instance_types.custom_tier(instance_type, profile, region)
+            except ValueError as exc:
+                ui.fail(str(exc))
+                return 1
+            except AWSError as exc:
+                ui.fail(str(exc))
+                if exc.missing_action:
+                    ui.detail(
+                        f"Grant `{exc.missing_action}` (see `kirocrew cloud iam-policy`) and retry."
+                    )
+                return 1
+            ui.ok(
+                f"Instance type: {tier.instance_type}  {tier.arch} · {tier.ram_gb} GB · "
+                f"{tier.vcpu} vCPU · {tier.disk_gb} GB disk"
+            )
+        elif size_key:
             try:
                 tier = sizes.get_tier(size_key)
             except KeyError as exc:
@@ -572,11 +598,16 @@ def launch(
             default_idx = [t.key for t in sizes.interactive_tiers()].index(sizes.DEFAULT_TIER_KEY)
             idx = ui.choose("Instance size", opts, default_index=default_idx)
             tier = sizes.interactive_tiers()[idx]
-        ui.detail(
-            f"~${tier.approx_usd_per_hr:.2f}/hr · "
-            f"~${sizes.monthly_estimate(tier):.0f}/mo if left running "
-            f"({sizes.price_basis(region)})"
-        )
+        if instance_type:
+            # A custom type carries no price (``custom_tier`` sets 0.0): only the tiers
+            # have a display figure, so none is shown rather than a false $0.00.
+            ui.detail("No price shown for a custom instance type; see the EC2 pricing page.")
+        else:
+            ui.detail(
+                f"~${tier.approx_usd_per_hr:.2f}/hr · "
+                f"~${sizes.monthly_estimate(tier):.0f}/mo if left running "
+                f"({sizes.price_basis(region)})"
+            )
         # An image of the other architecture fails only at the Instance resource,
         # after the role exists; refuse it before anything is asked or created.
         if ami_id:
@@ -621,6 +652,7 @@ def launch(
         fixed = [
             f
             for f, v in (
+                ("--instance-type", instance_type),
                 ("--ami", ami_id),
                 ("--extra-packages", extra_packages),
                 ("--ssm-kms-key", ssm_kms_key_arn),
@@ -674,7 +706,11 @@ def launch(
                 tag,
                 profile,
                 region,
-                f"~${tier.approx_usd_per_hr:.2f}/hr ({sizes.price_basis(region)})",
+                (
+                    ""
+                    if instance_type
+                    else f"~${tier.approx_usd_per_hr:.2f}/hr ({sizes.price_basis(region)})"
+                ),
             )
             raise
         except AWSError as exc:

@@ -301,6 +301,18 @@ applies only to a **new** stack; reusing an existing stack warns
 interactively that its network is fixed, and **hard-fails under `--yes`** — a
 script's explicitly requested pin must not be silently ignored.
 
+`launch --instance-type <type>` is the terminal side of the launch form's custom
+instance type: it replaces the size tier with `instance_types.custom_tier(type,
+profile, region)`, the same Region-offerings and 16 GiB check the launch engine
+runs, and that tier's architecture picks the image (so `--ami` is checked against
+it like a tier's). `cli_cloud` refuses a name `validate_name` rejects, or one given
+with `--size`, with rc=2 before the wizard starts; the wizard refuses a type the
+Region does not offer, or one under the memory floor, with rc=1 before the account
+confirmation, and an AWS failure of the offerings read names the missing action
+like any other. A custom tier carries no price, so the wizard says so instead of
+printing the `$0.00` its `approx_usd_per_hr` holds. The type applies to a **new**
+stack only, under the same existing-stack rule as `--ami` below.
+
 `launch --ami <ami-id>` and `launch --extra-packages <names>` customize a
 **new** box only, with the same existing-stack rule as `--subnet` (warn
 interactively, hard-fail under `--yes`). `--ami` fills the template's

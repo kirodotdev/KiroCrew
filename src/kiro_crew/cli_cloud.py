@@ -19,7 +19,7 @@ import sys
 
 from kiro_crew.cloud import aws
 from kiro_crew.cloud import connect as connect_mod
-from kiro_crew.cloud import ec2, iam
+from kiro_crew.cloud import ec2, iam, instance_types
 from kiro_crew.cloud import login as login_mod
 from kiro_crew.cloud import sizes, ssm, ui, wizard
 from kiro_crew.cloud.aws import AWSError, CloudActionDenied
@@ -164,6 +164,16 @@ def _cloud_launch(args: argparse.Namespace) -> int:
         ui.fail(f"Kiro identity target rejected: {exc}")
         return 2
     ami_id = getattr(args, "ami", "") or ""
+    instance_type = (getattr(args, "instance_type", "") or "").strip()
+    if instance_type and (getattr(args, "size", "") or ""):
+        ui.fail("Invalid launch option: --instance-type and --size are alternatives; give one")
+        return 2
+    if instance_type:
+        try:
+            instance_type = instance_types.validate_name(instance_type)
+        except ValueError as exc:
+            ui.fail(f"Invalid launch option: {exc}")
+            return 2
     try:
         if ami_id:
             ami_id = ec2.validate_ami_id(ami_id)
@@ -179,6 +189,7 @@ def _cloud_launch(args: argparse.Namespace) -> int:
         profile=profile,
         region=region,
         size_key=getattr(args, "size", "") or "",
+        instance_type=instance_type,
         subnet_id=getattr(args, "subnet", "") or "",
         assume_yes=getattr(args, "yes", False),
         force_new=getattr(args, "new", False),
