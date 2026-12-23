@@ -905,6 +905,7 @@ class TestFloorFollowsWindowsProfileFolders:
         each file (``is_sensitive_path`` on its resolved path) still refuses the store in it."""
         from kiro_crew import security
         from kiro_crew.dashboard.handlers.knowledge_sources import _probe_local_uri
+        from kiro_crew.knowledge.folder_watcher import FolderWatcher
         from kiro_crew.security import paths, paths_resolver
 
         base = Path(os.path.realpath(tmp_path)) / "other"
@@ -932,6 +933,45 @@ class TestFloorFollowsWindowsProfileFolders:
             # The store itself, and its folder, are refused as a source.
             assert _probe_local_uri(str(store)).sensitive
             assert _probe_local_uri(str(store.parent)).sensitive
+            walked = FolderWatcher(None, None)._walk(str(base), [], set())  # type: ignore[arg-type]
+            assert [Path(path) for path, _ in walked] == [base / "notes.md"]
+        finally:
+            security._home_targets_cache.clear()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="the profile-folder rows are Windows rows")
+    def test_a_sweep_skips_a_held_store_it_reaches_through_a_junction(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The walk goes into a junction below a plain source folder, where a store in the moved
+        folder resolves to a path no rule names: the file is judged by its walked path too."""
+        from kiro_crew import security
+        from kiro_crew.dashboard.handlers.knowledge_sources import _probe_local_uri
+        from kiro_crew.knowledge.folder_watcher import FolderWatcher
+        from kiro_crew.security import paths, paths_resolver
+
+        base = Path(os.path.realpath(tmp_path)) / "base"
+        other = Path(os.path.realpath(tmp_path)) / "other"
+        base.mkdir()
+        store = other / "Local" / "kiro-cli" / "notes.md"
+        store.parent.mkdir(parents=True)
+        store.write_text("token", encoding="utf-8")
+        (other / "Local" / "plain.md").write_text("notes", encoding="utf-8")
+        make_dir_link(base / "drive", other)
+        root = os.path.normcase(os.path.join(base, "drive", "Local", ""))
+        on_drive_of = paths_resolver._on_drive_of
+
+        def elsewhere(path: str, *homes: str) -> bool:
+            held = os.path.normcase(os.path.join(path, "")).startswith(root)
+            return not held and on_drive_of(path, *homes)
+
+        monkeypatch.setattr(paths, "_on_drive_of", elsewhere)
+        self._home(monkeypatch, tmp_path, LOCALAPPDATA=str(base / "drive" / "Local"))
+        try:
+            assert security.profile_folder_held_as_written()
+            assert not paths.is_sensitive_path(str(store))  # no rule names where it resolves
+            assert _probe_local_uri(str(base)).sensitive is False
+            walked = FolderWatcher(None, None)._walk(str(base), [], set())  # type: ignore[arg-type]
+            assert [Path(path).name for path, _ in walked] == ["plain.md"]
         finally:
             security._home_targets_cache.clear()
 
