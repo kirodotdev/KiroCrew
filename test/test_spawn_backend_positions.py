@@ -29,16 +29,22 @@ INTERNAL = "session layer itself"
 #: Every call site of a primitive in ``src/kiro_crew``, by file and enclosing function.
 _POSITIONS: dict[tuple[str, str, str], str] = {
     # Delegated sessions: judged where they are obtained.
-    ("subagent_manager/turn_session.py", "_start_session", "_create_shared_session"): CHECKED,
+    (
+        "subagent_manager/turn_session.py",
+        "_start_session._shared_start",
+        "_create_shared_session",
+    ): CHECKED,
     (
         "subagent_manager/turn_session.py",
         "_start_session._recheck_shared_start",
         "_create_shared_session",
     ): CHECKED,
     ("subagent_manager/turn_session.py", "_start_session._claim", "get_or_create"): CHECKED,
-    ("subagent_manager/turn_session.py", "_start_session._fallback_claim", "get_or_create"): (
-        CHECKED
-    ),
+    (
+        "subagent_manager/turn_session.py",
+        "_start_session._shared_start._fallback_claim",
+        "get_or_create",
+    ): CHECKED,
     ("workflows/shared_nodes.py", "_acquire_step_session", "get_or_create"): CHECKED,
     ("workflows/shared_nodes.py", "_acquire_step_session", "open_task_session"): CHECKED,
     ("workflows/agent_pool.py", "build_pooled_agent_fn._run_unpooled", "get_or_create"): CHECKED,

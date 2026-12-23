@@ -6460,9 +6460,12 @@ Decision + lifecycle:
   wait, every returned process is checked against the parent's current sandbox floor.
   Inheritance is live and memory-only through the parent chain, including later root
   raises for nested runs. A shared session below the floor is shut down and created
-  again. A dedicated start, including a shared-start fallback, releases and reclaims
-  its session so the allocator replaces the looser process. Before releasing a new
-  session it re-arms the fresh or resumed first-turn state, so the recycle drops
+  again through the initial start's recovery: an unavailable runtime falls back to
+  a dedicated process, a request timeout waits for its late session, and a scope
+  admission timeout ends with `start_timeout:`. An adopted late session passes the
+  floor check too. A dedicated start, including a shared-start fallback, releases
+  and reclaims its session so the allocator replaces the looser process. Before
+  releasing a new session it re-arms the fresh or resumed first-turn state, so the recycle drops
   an unprompted start's id without dropping a resumed conversation. The replacement
   repeats the MCP wait and floor check. Immediately before its first prompt, the run checks
   again without an intervening await and fails with a restart message if the floor rose
