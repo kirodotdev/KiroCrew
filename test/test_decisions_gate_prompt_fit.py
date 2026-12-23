@@ -40,7 +40,11 @@ def local_spec(monkeypatch):
         spec = provider_mod.get(spec_id)
         monkeypatch.setattr(gate_mod, "_select_spec", lambda lane, provider: spec)
 
-    monkeypatch.setattr(gate_mod, "_elapsed_ms", lambda started: elapsed[0])
+    monkeypatch.setattr(
+        gate_mod,
+        "_elapsed_ms",
+        lambda started: elapsed[0],  # flake-ok: a fake clock reading, never a real wait
+    )
     _set()
     return _set
 
@@ -57,7 +61,8 @@ def _answer_ms():
 
 
 def _ask(state, **kwargs):
-    return asyncio.run(decide(POINT, state, QUESTIONS, config=_config(timeout_ms=1000), **kwargs))
+    config = _config(timeout_ms=1000)  # flake-ok: every oracle answers at once; no real wait
+    return asyncio.run(decide(POINT, state, QUESTIONS, config=config, **kwargs))
 
 
 def _measure(times=prompt_fit.SAMPLES_NEEDED):
@@ -176,7 +181,12 @@ def test_max_wait_narrows_the_deadline_the_prompt_is_held_against(
     install_impl(_RecordingOracle())
     _measure()
     middling = "word " * 400
-    _time_out_once(install_impl, middling, budget_ms=50, max_wait_s=0.05)
+    _time_out_once(
+        install_impl,
+        middling,
+        budget_ms=50,  # flake-ok: sets the fake elapsed time; the oracle raises at once
+        max_wait_s=0.05,
+    )
     oracle = install_impl(_ExplodingOracle())
     assert _ask(middling, max_wait_s=0.05) is None
     assert oracle.entered is False
@@ -186,9 +196,9 @@ def test_max_wait_narrows_the_deadline_the_prompt_is_held_against(
 
 
 @pytest.fixture(autouse=True)
-def clock(monkeypatch):
+def clock(_floor_monkeypatch):
     now = [1000.0]
-    monkeypatch.setattr(prompt_fit, "_clock", lambda: now[0])
+    _floor_monkeypatch.setattr(prompt_fit, "_clock", lambda: now[0])
     return now
 
 
@@ -301,7 +311,7 @@ class TestCost:
 
     def test_an_answered_probe_keeps_a_timeout_under_a_shorter_budget_than_it_took(self):
         for _ in range(prompt_fit.SAMPLES_NEEDED):
-            self._timeout(1000, budget_secs=1.0)
+            self._timeout(1000)  # the default 1 s budget
         probe = prompt_fit.Call(key=self.KEY, tokens=2000, alone=True, probe=True)
         prompt_fit.note_answer(probe, 9000)
         assert prompt_fit._too_long(self.KEY, 1000, 1000.0) is True
