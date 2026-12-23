@@ -1758,9 +1758,13 @@ async def _acquire_backend(
         _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
         if runtime_fabric_on():
-            from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
+            from kiro_crew.mcp_gateway import (  # noqa: PLC0415 -- on only
+                per_chat_copy,
+                tab_tenancy_fabric,
+            )
 
             per_chat_copy.remember_launch(backend, per_chat)
+            tab_tenancy_fabric.note_launch(backend, [command, *args], [*spawn_env, *_secret_keys])
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
         # Backend and cancelled at shutdown().

@@ -400,15 +400,35 @@ earlier tab of its own, that index moves down by one. A browser server with one 
 `*navigate` tool taking `url`, and no tabs tool of that shape: puppeteer) is
 recorded as `single_page_browser` from its tool list, and the next chat gets its
 own copy through the hazard retreat. Tabs a departed chat left open
-stay until the backend goes. With the runtime fabric on they are closed
+stay until the backend goes. With the runtime fabric on, those the chat opened are closed
 (`mcp_gateway/tab_tenancy_fabric.py`) once none of the chat's connections has been
-attached for 120 s, so a config change or a move to another engine keeps its page. The
-close is the chat's own close call, made through the gate, and touches no other chat's
-tabs. A chat counts as having a tab from its first call on, whoever opened it: the browser
-answers the gateway's first listing by opening a tab in the default context, the first
-chat's. One that called nothing here is not closed for, since a listing would start the
-browser. A default-context tab a listing opened after that context's own chat had left is
-closed with the next chat that leaves. A chat that comes back after its tabs were closed is
+attached for 120 s, so a config change or a move to another engine keeps its page. Nobody
+asks for that close, so it takes only a tab that is certainly the chat's, and each of these
+leaves a tab open:
+
+- a browser the server did not start, or one with a window, where the tab may be a
+  person's. The launch decides (`starts_its_own_browser`): it must be playwright-mcp with
+  `--headless` and only options from a closed list. `--cdp-endpoint`, `--extension`,
+  `--endpoint`, `--config`, a script around the server and an option not on the list each
+  keep every tab of that browser, as does a key Playwright reads (`PLAYWRIGHT_MCP_*`,
+  `PWDEBUG`, `SELENIUM_*`, also under npm's config names). No attach option is looked for by
+  name, so a new one needs no entry. A server that picks headless itself, on a Linux host
+  with no display, is not on the list either;
+- a tab of the default context. The browser opens the first one itself, at the gateway's
+  first listing, and nothing tells it from one a person had open. So the first chat of
+  each browser process leaves its page until the backend goes, as with the fabric off;
+- every tab of a chat where the gateway did not see each one opened. It counts the tabs it
+  makes for the chat and those of the chat's own `new` and `close`; a listing with another
+  number (a popup, a page that closed itself) ends the count (`listed`). One tab gone and
+  another come between two listings is not seen: both are in the chat's own context.
+
+The close is one call at the gate, made for the chat (`close_departed`): each tab is made
+current, checked to be the chat's, and the current one closed, and the chat whose tab the
+browser goes to then is put back on the one it was on. Only the chat's own tab going between
+the check and the close would make that close take its neighbour. It stops
+when the chat is attached again, and with tab tenancy switched off it sends no close. A
+chat with nothing to close is not listed for, since a listing would start the browser. A
+chat that comes back after its tabs were closed is
 told so once, in the answer to its next call. A
 tabs tool offers no way to end a context, so an empty one stays, with its cookies, until
 the backend goes (`test_mcp_tab_close_fabric.py`).

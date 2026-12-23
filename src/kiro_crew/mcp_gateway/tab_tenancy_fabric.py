@@ -1,31 +1,43 @@
-"""Close a chat's own browser tabs once the chat has left a shared browser server.
+"""Close the browser tabs a chat opened once the chat has left a shared browser server.
 
 Fabric-only. ``tab_tenancy`` gives each chat of a shared browser an isolated context of its
 own, and the first chat the browser's default one. On main their tabs stay open until the
 browser ends, so a browser every chat of a gateway shares keeps the pages of each chat that
 ever used it.
 
-A chat has a tab from its first call on, whoever opened it: the gateway lists the tabs
-before the call, and playwright-mcp answers a listing by opening a first tab in the default
-context, so the first chat needs none opened for it. That is why the chats with tabs are
-counted here (:func:`browsing`) and not read off ``CallerScopeState.tab_active``, which
-holds a chat only once the browser moved off its tab.
+Nobody asks for this close, so it may only take a tab that is certainly a chat's. Three
+conditions, each one enough to leave a tab open when it does not hold:
+
+* **The server started the browser, with no window** (:func:`starts_its_own_browser`). One
+  it attached to holds a person's pages, and in one with a window a person can open a tab
+  in any context. This is told from the launch, and only a launch whose every word is known
+  counts: another option, a config file, a script around the server or a key Playwright
+  reads leaves every tab of that browser open.
+* **The tab is in the chat's own isolated context**, which exists only because the gateway
+  named it. The default context is never touched: its first tab comes from the browser
+  itself, at the gateway's first listing, and nothing tells it from one that was there. So
+  the first chat of each browser process leaves its page open, as on main.
+* **The gateway saw the chat open every tab of that context** (:data:`_TabClosing.opened`):
+  it made the tab for the chat, or passed on the chat's own ``new``. A listing gives a tab
+  no name that lasts, only a place, so once one turned up or went unseen (a popup, a page
+  that closed itself) none of them can be told for sure, and all stay.
 
 A chat's connection also ends and comes back while the chat goes on (its MCP set is sent
 again, it moves to another engine), so the tabs are closed only when none of its
-connections has been attached for :data:`CLOSE_AFTER_SECS`. The close is the chat's own
-close call: one turn at the gate, governed and audited as the gateway's other tab calls,
-and it closes the tabs of that chat's context and no other's. A chat that comes back later
-is told with its next answer that its page is gone (:func:`tell_closed`).
+connections has been attached for :data:`CLOSE_AFTER_SECS`. The close takes one turn at the
+gate and is governed and audited as the gateway's other tab calls (:func:`close_departed`). A
+chat that comes back later is told with its next answer that its page is gone
+(:func:`tell_closed`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Sequence
 
 from kiro_crew.mcp_gateway import backend_caller_scope as scope
 from kiro_crew.mcp_gateway import tab_tenancy
@@ -43,18 +55,107 @@ _STATE_ATTR = "_tab_close_state"
 _CLOSING_STUB = "__tab_close__"
 CLOSED_NOTE = (
     "Note from Kiro Crew: this chat had no connection to this browser for over "
-    f"{CLOSE_AFTER_SECS / 60:.0f} minutes, so the browser tabs it had open were closed. "
+    f"{CLOSE_AFTER_SECS / 60:.0f} minutes, so the browser tabs it had opened were closed. "
     "Open the page again if you still need it."
 )
+
+_PACKAGE = "@playwright/mcp"
+#: The playwright-mcp options that leave the browser the server's own, started for it and
+#: reachable by nobody else, without and with a value. ``--headless`` is required besides.
+#: One missing here only leaves tabs open, so add one after reading what it does, never
+#: because it looks harmless.
+_PLAIN_OPTIONS = frozenset(
+    {
+        "--headless",
+        "--isolated",
+        "--sandbox",
+        "--no-sandbox",
+        "--ignore-https-errors",
+        "--block-service-workers",
+        "--ignore-roots",
+        "--no-webmcp",
+    }
+)
+_VALUE_OPTIONS = frozenset(
+    {
+        "--browser",
+        "--executable-path",
+        "--user-data-dir",
+        "--viewport-size",
+        "--user-agent",
+        "--device",
+        "--output-dir",
+        "--image-responses",
+        "--idle-timeout",
+        "--timeout-action",
+        "--timeout-navigation",
+        "--timeout-settle",
+    }
+)
+#: What Playwright reads from the environment, also under npm's config names. Every option
+#: of the server has a form there, and others show a window (``PWDEBUG``) or take the browser
+#: from another host (``SELENIUM_REMOTE_URL``). Only where browsers are installed is let by.
+_ENV_KEY = re.compile(
+    r"(NPM_(PACKAGE_)?CONFIG_)?"
+    r"(PLAYWRIGHT_(?!BROWSERS_PATH$)|SELENIUM_|PW_|PWDEBUG|PWTEST|PWMCP)",
+    re.IGNORECASE,
+)
+
+
+def starts_its_own_browser(argv: Sequence[str], env_keys: Iterable[str]) -> bool:
+    """Whether this launch is a playwright-mcp that starts a browser with no window.
+
+    False for anything not read in full, so a way to attach to a running browser needs no
+    entry here to be refused (``--cdp-endpoint``, ``--extension``, ``--endpoint``,
+    ``--config``, their environment forms, or whatever a later version adds).
+    """
+    if any(_ENV_KEY.match(key) for key in env_keys):
+        return False
+    words = [word.replace("\\", "/") for word in argv]
+    if not words:
+        return False
+    program = words.pop(0).rsplit("/", 1)[-1].lower()
+    program = program.removesuffix(".exe").removesuffix(".cmd")
+    if program == "npx":
+        while words and words[0] in ("-y", "--yes"):
+            words.pop(0)
+        if not words or not (words[0] == _PACKAGE or words[0].startswith(_PACKAGE + "@")):
+            return False
+        words.pop(0)
+    elif program == "node":
+        if not words or not words[0].endswith(f"/{_PACKAGE}/cli.js"):
+            return False
+        words.pop(0)
+    elif program != "playwright-mcp":
+        return False
+    headless = False
+    while words:
+        name, joined, value = words.pop(0).partition("=")
+        if name in _PLAIN_OPTIONS and not joined:
+            headless = headless or name == "--headless"
+        elif name in _VALUE_OPTIONS:
+            if not joined:
+                value = words.pop(0) if words else ""
+            if not value or value.startswith("-"):
+                return False
+        else:
+            return False
+    return headless
 
 
 @dataclass
 class _TabClosing:
-    """Of one browser server: the sessions that may have a tab open, the close timer of
-    each that left, and those whose tabs were closed and who have not been told."""
+    """Of one browser server: what may be closed in it, and when.
 
-    browsing: set[str] = field(default_factory=set)
+    ``opened`` counts, only in a browser that is the server's own (``own_browser``), the
+    tabs the gateway saw a chat open in its isolated context, while those are all it has
+    there. A chat with a tab nobody saw opened has no entry.
+    """
+
+    own_browser: bool = False
+    opened: dict[str, int] = field(default_factory=dict)
     timers: dict[str, asyncio.TimerHandle] = field(default_factory=dict)
+    #: Chats whose tabs were closed while they were away and who have not been told.
     untold: set[str] = field(default_factory=set)
 
 
@@ -63,41 +164,118 @@ def _closing(self: Backend) -> _TabClosing:
     return held
 
 
-def browsing(self: Backend, pending: _PendingRequest) -> None:
-    """The gateway is about to list the tabs for *pending*'s call: its chat has one from now."""
-    if pending.stub_uuid != _CLOSING_STUB:
-        _closing(self).browsing.add(pending.session_key)
+def note_launch(self: Backend, argv: Sequence[str], env_keys: Iterable[str]) -> None:
+    """Keep whether *self* was launched as a server whose browser is its own.
+
+    *env_keys* are the names in its environment, those of resolved secrets included.
+    """
+    if starts_its_own_browser(argv, env_keys):
+        _closing(self).own_browser = True
 
 
-def tabs_to_close(
+def listed(self: Backend, pending: _PendingRequest, mine: list[tab_tenancy.Tab]) -> None:
+    """The server listed *mine* as *pending*'s chat's tabs: another number than was counted
+    means one came or went unseen, and none is certainly the chat's any more."""
+    opened = _closing(self).opened
+    if opened.get(pending.session_key) != len(mine):
+        opened.pop(pending.session_key, None)
+
+
+def made_first(self: Backend, pending: _PendingRequest) -> None:
+    """The gateway opened a tab for *pending*'s chat, whose context had none."""
+    held = _closing(self)
+    if held.own_browser and scope._tab_context(self, pending.session_key):
+        held.opened[pending.session_key] = 1
+
+
+def _tabs_in(reply: dict[str, Any], ctx: str) -> list[tab_tenancy.Tab]:
+    """*ctx*'s tabs in a tab call's *reply*, which may list the tabs twice."""
+    tabs = tab_tenancy.own_tabs(tab_tenancy.parse_tabs(tab_tenancy.result_text(reply)), ctx)
+    return list({tab.index: tab for tab in tabs}.values())
+
+
+def called(self: Backend, pending: _PendingRequest, msg: dict[str, Any]) -> None:
+    """The server answered a call of the chat's: count a tab it opened or closed itself."""
+    tools = scope.state(self).tab_tools
+    result = msg.get("result")
+    held = _closing(self)
+    if tools is None or pending.tool_name != tools[0] or not held.own_browser:
+        return
+    key = pending.session_key
+    ctx = scope._tab_context(self, key)
+    if not ctx or not isinstance(result, dict) or result.get("isError") is True:
+        return
+    count = held.opened.get(key, 0)
+    action = (pending.tool_arguments or {}).get("action")
+    if action == "new" and len(_tabs_in(msg, ctx)) == count + 1:
+        held.opened[key] = count + 1
+    elif action == "close" and count:
+        held.opened[key] = count - 1
+
+
+def _attached(self: Backend, session_key: str) -> bool:
+    sessions = scope.state(self).stub_sessions
+    return any(sessions.get(stub) == session_key for stub in scope._real_stubs(self))
+
+
+async def _back_to_its_tab(
+    self: Backend,
+    reply: dict[str, Any],
+    tab_call: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+) -> None:
+    """After a close, *reply*: the browser made a neighbour current. Where its chat was on
+    another of its tabs, select that one, as its next call finds its own context current
+    and goes to whatever tab that is."""
+    tabs = tab_tenancy.parse_tabs(tab_tenancy.result_text(reply))
+    current = next((tab for tab in tabs if tab.current), None)
+    if current is None:
+        return
+    its = _tabs_in(reply, current.context)
+    saved = scope.state(self).tab_active.get(current.context)
+    if saved is not None and saved < len(its) and its[saved].index != current.index:
+        await tab_call({"action": "select", "index": its[saved].index})
+
+
+async def close_departed(
     self: Backend,
     pending: _PendingRequest,
-    listing: list[tab_tenancy.Tab],
     mine: list[tab_tenancy.Tab],
-) -> list[tab_tenancy.Tab]:
-    """What a close for *pending* closes: its chat's tabs, *mine*.
+    tab_call: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+) -> None:
+    """Close *mine*, the tabs of a chat that left, and end the call made for it.
 
-    When its chat left, also a tab of the default context nobody uses: the one a listing
-    opened in a browser with no tab, after that context's own chat had left.
+    Returns at once for a chat's own close call. Each tab is made current first and the
+    current one closed, so a tab of another chat that goes meanwhile shifts no index onto
+    the wrong one; only this very tab going between those two calls would. It stops where the chat came back or the tabs are not those counted.
     """
-    owner = scope.state(self).default_tab_owner
-    if pending.stub_uuid != _CLOSING_STUB or owner in _closing(self).browsing:
-        return mine
-    return mine + [tab for tab in tab_tenancy.own_tabs(listing, "") if tab not in mine]
+    if pending.stub_uuid != _CLOSING_STUB:
+        return
+    key, held = pending.session_key, _closing(self)
+    ctx = scope._tab_context(self, key)
+    while mine and held.opened.get(key) == len(mine) and not _attached(self, key):
+        now = _tabs_in(await tab_call({"action": "select", "index": mine[-1].index}), ctx)
+        if len(now) != len(mine) or not now[-1].current or _attached(self, key):
+            break
+        after = await tab_call({"action": "close"})
+        mine = now[:-1]
+        held.opened[key] = len(mine)
+        held.untold.add(key)
+        await _back_to_its_tab(self, after, tab_call)
+    if not mine:
+        held.opened.pop(key, None)
+        scope.state(self).tab_active.pop(ctx, None)
+    raise scope._Unwanted()
 
 
-def closed(self: Backend, pending: _PendingRequest, mine: list[tab_tenancy.Tab]) -> None:
-    """The tabs *mine* were closed: by the chat's own call, or because it left."""
+def closed(self: Backend, pending: _PendingRequest) -> None:
+    """The chat closed all its tabs with its own call."""
     held = _closing(self)
-    had = tab_tenancy.own_tabs(mine, scope._tab_context(self, pending.session_key))
-    held.browsing.discard(pending.session_key)
+    held.opened.pop(pending.session_key, None)
     held.untold.discard(pending.session_key)
-    if had and pending.stub_uuid == _CLOSING_STUB:
-        held.untold.add(pending.session_key)
 
 
 def tell_closed(self: Backend, pending: _PendingRequest, msg: dict[str, Any]) -> dict[str, Any]:
-    """*msg*, saying once that the tabs its chat had open were closed while it was away."""
+    """*msg*, saying once that the tabs its chat had opened were closed while it was away."""
     result = msg.get("result")
     untold = _closing(self).untold
     if pending.session_key not in untold or not isinstance(result, dict):
@@ -115,8 +293,8 @@ def session_left(self: Backend, session_key: str) -> None:
     if not session_key or not scope.tab_tenancy_on(self):
         return
     held = _closing(self)
-    if session_key not in held.browsing:
-        return  # it has no tab here, and a listing would start the browser
+    if not held.opened.get(session_key):
+        return  # nothing here may be closed, and a listing would start the browser
     if (earlier := held.timers.pop(session_key, None)) is not None:
         earlier.cancel()
     held.timers[session_key] = asyncio.get_running_loop().call_later(
@@ -131,9 +309,8 @@ def _close_tabs(self: Backend, session_key: str) -> None:
     st = scope.state(self)
     if not self.is_alive or st.call_gate is None or st.tab_tools is None:
         return
-    close_tool = st.tab_tools[1]
-    attached = (st.stub_sessions.get(stub) for stub in scope._real_stubs(self))
-    if not close_tool or session_key in attached:
+    tabs_tool, close_tool = st.tab_tools
+    if not close_tool or not scope.tab_tenancy_on(self) or _attached(self, session_key):
         return
     fid = self._next_forward_id()
     self._pending_requests[fid] = _PendingRequest(
@@ -146,7 +323,10 @@ def _close_tabs(self: Backend, session_key: str) -> None:
         tool_arguments={},
     )
     logger.info("backend pid=%s: closing the tabs of a chat that left", self.pid)
-    params = {"name": close_tool, "arguments": {}}
+    # The call is answered from ``close_departed``. Its frame only lists the tabs: with tab
+    # tenancy switched off while it waits, it goes out as it is, and a close tool's own
+    # frame would end the browser for every chat.
+    params = {"name": tabs_tool, "arguments": {"action": "list"}}
     st.call_gate.submit(
         fid, {"jsonrpc": "2.0", "id": fid, "method": "tools/call", "params": params}
     )
