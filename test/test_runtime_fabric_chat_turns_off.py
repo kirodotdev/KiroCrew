@@ -21,6 +21,7 @@ import types
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -679,3 +680,20 @@ def test_off_the_code_of_a_seam_without_a_harness_is_mains(path, name):
         "changed it, recompute main's digest: run _off_projection on main's file with "
         "the same drop and paste the sha256 into _MAIN_OFF_DIGESTS."
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "record, asked", [("subagent:run-1", False), ("dashboard:chat-1", True), (None, True)]
+)
+async def test_a_history_resume_leaves_a_kept_sub_agents_grant(monkeypatch, record, asked) -> None:
+    """Its parent granted the server with ``spawn_continue``; no work item is behind it."""
+    from kiro_crew.dashboard import chat_resume_fabric
+    from kiro_crew.dashboard.handlers import work_grant_mcp
+
+    dropped: list[Any] = []
+    monkeypatch.setattr(
+        work_grant_mcp, "drop_closed_grant", lambda _name, key: dropped.append(key) or True
+    )
+    await chat_resume_fabric.restore_hop({}, "chat-1", record)
+    assert dropped == ([record] if asked else [])

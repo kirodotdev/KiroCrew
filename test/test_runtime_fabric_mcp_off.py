@@ -717,6 +717,7 @@ async def test_a_stop_for_good_marks_no_chat_with_the_fabric_off(monkeypatch) ->
     calls = await _flip_sharing(orch, monkeypatch)
     assert calls == [("stop",)]
     kas.mark_mcp_config_changed.assert_not_called()
+    orch.sessions.reset_after_turns.assert_not_called()
 
 
 # The gateway's own start keeps one value: an inherited variable is dropped first.
