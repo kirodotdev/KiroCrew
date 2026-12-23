@@ -452,7 +452,6 @@ def test_no_update_path_approves_an_adopted_apps_changed_or_new_tool(
     assert _offered(_MIXED)["staged"] == ["fkp_up", "fkp_host_ls"]
 
 
-
 @pytest.mark.parametrize("route", ["update_app", "register_external_app"])
 def test_an_update_approves_a_new_link_host_and_holds_a_new_tool(
     real_home, tmp_path, pin_trust, route  # noqa: F811 - imported fixture
@@ -482,6 +481,7 @@ def test_an_update_approves_a_new_link_host_and_holds_a_new_tool(
     approved = manager_records._read_approved_grants(_APP) or {}
     assert approved.get("linkPreviewHosts") == ["b.example"]
     assert added not in approved.get("agentTools", [])
+    assert "fkp_host_ls" in _offered(_MIXED)["staged"]
 
 
 def test_the_built_ins_record_is_not_third_party():
