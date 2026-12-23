@@ -1226,6 +1226,61 @@ async def test_a_bad_reply_before_the_tool_is_called_does_not_say_it_ran(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approved")
+@pytest.mark.parametrize("result", [{}, {"content": None}, {"content": ["ok"]}], ids=json.dumps)
+async def test_a_malformed_tool_result_says_the_tool_may_have_run(
+    mcp: tuple[FakeMcp, FakeSeams], rows: list[tuple[str, str]], result: dict[str, Any]
+) -> None:
+    """An app that failed on it and called again would do the write twice."""
+    fake, _seams = mcp
+    fake.result = result
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert (err.value.status, err.value.code) == (502, "connection_bad_reply")
+    assert err.value.message.endswith(_MAY_HAVE_RUN)
+    assert rows == [("error", "connection_bad_reply (outcome unknown)")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+@pytest.mark.parametrize("status", [202, 204, 303])
+async def test_a_tool_call_answered_with_no_result_may_have_run(
+    mcp: tuple[FakeMcp, FakeSeams], rows: list[tuple[str, str]], status: int
+) -> None:
+    fake, _seams = mcp
+    fake.status_for = {"tools/call": status}
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert (err.value.status, err.value.code) == (502, "connection_bad_reply")
+    assert err.value.message.endswith(_MAY_HAVE_RUN)
+    assert rows == [("error", "connection_bad_reply (outcome unknown)")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_malformed_error_beside_a_result_is_not_a_success(
+    mcp: tuple[FakeMcp, FakeSeams], rows: list[tuple[str, str]]
+) -> None:
+    fake, _seams = mcp
+    fake.rewrite = lambda text: text.replace('"result": ', '"error": "failed", "result": ', 1)
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert err.value.code == "connection_bad_reply"
+    assert rows == [("error", "connection_bad_reply (outcome unknown)")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_null_error_beside_a_result_is_no_error(
+    mcp: tuple[FakeMcp, FakeSeams],
+) -> None:
+    """Older JSON-RPC libraries send both members on every answer."""
+    fake, _seams = mcp
+    fake.rewrite = lambda text: text.replace('"result": ', '"error": null, "result": ', 1)
+    assert await _call() == RESULT
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
 async def test_an_internal_error_after_the_tool_was_called_says_it_may_have_run(
     mcp: tuple[FakeMcp, FakeSeams],
     monkeypatch: pytest.MonkeyPatch,

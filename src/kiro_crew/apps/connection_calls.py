@@ -59,7 +59,13 @@ from kiro_crew.apps.connection_call_grants import (
     is_tool_name,
 )
 from kiro_crew.apps.kiro_operations import kiro_app_enabled
-from kiro_crew.apps.mcp_reply import MAX_RESPONSE_BYTES, BadReply, answer_to, read_answer
+from kiro_crew.apps.mcp_reply import (
+    MAX_RESPONSE_BYTES,
+    BadReply,
+    answer_to,
+    read_answer,
+    tool_result,
+)
 from kiro_crew.apps.sent_redaction import remove_sent, sent_removed_text
 from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 
@@ -392,6 +398,9 @@ class _Session:
                         raise _http_error(resp.status)
                     return None
                 if resp.status != 200:
+                    if method == "tools/call" and resp.status < 400:
+                        # Accepted or redirected, not refused.
+                        raise _bad_reply(f"was HTTP {resp.status} with no answer")
                     raise _http_error(resp.status)
                 if method == "initialize" and resp.headers.get("Mcp-Session-Id"):
                     self._headers["Mcp-Session-Id"] = resp.headers["Mcp-Session-Id"]
@@ -457,8 +466,10 @@ class _Session:
 
     async def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         reply = await self._send("tools/call", {"name": tool, "arguments": arguments})
-        result = _result(reply, self._token)
-        return {k: result[k] for k in ("content", "structuredContent", "isError") if k in result}
+        try:
+            return tool_result(_result(reply, self._token))
+        except BadReply as exc:
+            raise _bad_reply(str(exc)) from None
 
 
 def _http_error(status: int) -> ConnectionCallError:
@@ -507,7 +518,7 @@ def _result(reply: Any, token: str) -> dict[str, Any]:
             },
         )
     result = reply.get("result")
-    if not isinstance(result, dict):
+    if error is not None or not isinstance(result, dict):
         raise _bad_reply("held no result")
     return result
 

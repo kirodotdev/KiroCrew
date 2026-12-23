@@ -19205,7 +19205,10 @@ partial, and a tool missing from it is 502 `connection_tool_list_truncated`, nev
 `connection_call_failed` with `upstream: {status, type, message}`; a reply too large, nested too deep, not
 JSON-RPC, or holding a number JSON cannot carry (`NaN`, `Infinity`, or `1e400`, which Python
 reads as infinity) 502 `connection_bad_reply`, from the JSON and the event-stream reader alike
-(`call_json.parse_reply`), or ending with no answer. Another stream message's bad number is passed over; one nested too
+(`call_json.parse_reply`), or ending with no answer (a 2xx or 3xx other than 200 to `tools/call` included). So is a result that is not a
+`CallToolResult` (`mcp_reply.tool_result`): `content` not a list of valid blocks,
+`structuredContent` not an object, `isError` not a boolean. A missing `content` beside
+`structuredContent` is handed on as `[]`. Another stream message's bad number is passed over; one nested too
 deep ends the call, since its id cannot be read. The answer is redacted and written as JSON once
 (`call_json.answer_size`) before `success` is recorded, so a recorded success is one the
 caller can read. Half a surrogate pair in vendor text passes: the route writes it as a

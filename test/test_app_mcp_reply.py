@@ -287,3 +287,67 @@ async def test_a_flood_of_pings_sends_a_bounded_number_of_answers(
             await asyncio.sleep(0)
         assert posts == calls._MAX_ANSWERS == len(tasks)
         assert all(task.cancelled() for task in tasks)
+
+
+_TEXT = {"type": "text", "text": "ok"}
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {},
+        {"isError": False},
+        {"content": None},
+        {"content": "ok"},
+        {"content": {"0": _TEXT}},
+        {"content": None, "structuredContent": {}},
+        {"content": [None]},
+        {"content": ["ok"]},
+        {"content": [_TEXT, [_TEXT]]},
+        {"content": [{"text": "ok"}]},
+        {"content": [{"type": 1}]},
+        {"content": [{"type": "text"}]},
+        {"content": [{"type": "text", "text": None}]},
+        {"content": [{"type": "image", "data": "aGk="}]},
+        {"content": [{"type": "audio", "mimeType": "audio/wav"}]},
+        {"content": [{"type": "resource", "resource": "file:///a"}]},
+        {"content": [{"type": "resource", "resource": {"text": "a"}}]},
+        {"content": [{"type": "resource", "resource": {"uri": "file:///a"}}]},
+        {"content": [{"type": "resource_link", "uri": "file:///a"}]},
+        {"content": [], "structuredContent": None},
+        {"content": [], "structuredContent": [1]},
+        {"content": [], "isError": None},
+        {"content": [], "isError": "false"},
+        {"content": [], "isError": 0},
+    ],
+    ids=json.dumps,
+)
+def test_a_result_that_is_not_a_call_tool_result_is_a_bad_reply(result: dict[str, Any]) -> None:
+    with pytest.raises(mcp_reply.BadReply):
+        mcp_reply.tool_result(result)
+
+
+@pytest.mark.parametrize(
+    ("result", "handed_on"),
+    [
+        ({"content": []}, {"content": []}),
+        ({"content": [_TEXT], "_meta": {"a": 1}}, {"content": [_TEXT]}),
+        ({"structuredContent": {"a": 1}}, {"content": [], "structuredContent": {"a": 1}}),
+        ({"content": [{"type": "later"}]}, {"content": [{"type": "later"}]}),
+        *(
+            ({"content": [block], "isError": True}, {"content": [block], "isError": True})
+            for block in (
+                {"type": "image", "data": "aGk=", "mimeType": "image/png"},
+                {"type": "audio", "data": "aGk=", "mimeType": "audio/wav"},
+                {"type": "resource", "resource": {"uri": "file:///a", "text": "a"}},
+                {"type": "resource", "resource": {"uri": "file:///a", "blob": "aGk="}},
+                {"type": "resource_link", "uri": "file:///a", "name": "a"},
+            )
+        ),
+    ],
+    ids=json.dumps,
+)
+def test_a_valid_result_is_handed_on_with_a_content_list(
+    result: dict[str, Any], handed_on: dict[str, Any]
+) -> None:
+    assert mcp_reply.tool_result(result) == handed_on

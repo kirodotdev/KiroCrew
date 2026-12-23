@@ -116,6 +116,49 @@ async def read_answer(
     raise BadReply("held no answer")
 
 
+#: What MCP requires in each kind of content block; a kind not listed passes with its ``type``.
+_BLOCK_FIELDS: dict[str, dict[str, type]] = {
+    "text": {"text": str},
+    "image": {"data": str, "mimeType": str},
+    "audio": {"data": str, "mimeType": str},
+    "resource": {"resource": dict},
+    "resource_link": {"uri": str, "name": str},
+}
+
+
+def _is_block(block: Any) -> bool:
+    if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+        return False
+    fields = _BLOCK_FIELDS.get(block["type"], {})
+    if not all(isinstance(block.get(name), kind) for name, kind in fields.items()):
+        return False
+    if block["type"] != "resource":
+        return True
+    held = block["resource"]
+    return isinstance(held.get("uri"), str) and any(
+        isinstance(held.get(name), str) for name in ("text", "blob")
+    )
+
+
+def tool_result(result: dict[str, Any]) -> dict[str, Any]:
+    """The ``CallToolResult`` fields of *result*; raises :class:`BadReply` when one is malformed.
+
+    ``content`` is always in the answer. MCP requires it, but servers leave it out beside
+    ``structuredContent`` and MCP's own TypeScript SDK reads that as an empty list, so it is here too.
+    """
+    out = {k: result[k] for k in ("content", "structuredContent", "isError") if k in result}
+    if not isinstance(out.get("structuredContent", {}), dict):
+        raise BadReply("held structured content that is not an object")
+    if not isinstance(out.get("isError", False), bool):
+        raise BadReply("held an error mark that is not true or false")
+    if "structuredContent" in out:
+        out.setdefault("content", [])
+    content = out.get("content")
+    if not isinstance(content, list) or not all(map(_is_block, content)):
+        raise BadReply("held no valid content list")
+    return out
+
+
 def answer_to(request: dict[str, Any]) -> dict[str, Any]:
     """What we answer a server's *request*: a ping is alive, anything else is not offered."""
     reply: dict[str, Any] = {"jsonrpc": "2.0", "id": request["id"]}
@@ -124,4 +167,4 @@ def answer_to(request: dict[str, Any]) -> dict[str, Any]:
     return {**reply, "error": {"code": -32601, "message": "Method not found"}}
 
 
-__all__ = ["MAX_RESPONSE_BYTES", "BadReply", "answer_to", "read_answer"]
+__all__ = ["MAX_RESPONSE_BYTES", "BadReply", "answer_to", "read_answer", "tool_result"]

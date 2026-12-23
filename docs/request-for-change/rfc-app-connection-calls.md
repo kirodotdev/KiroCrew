@@ -343,7 +343,7 @@ is 401, because an app client renews its app token on a 401.
 | Vendor answered a JSON-RPC error | 502 | `connection_call_failed` |
 | Timeout or network error before `tools/call` is sent, or a sign-in that could not be read or renewed right now | 504 / 502 | `connection_unreachable` |
 | Timeout or network error after `tools/call` is sent: the tool may have run | 504 / 502 | `connection_bad_reply` |
-| Reply too large, nested too deep, not JSON-RPC, holding a number JSON cannot carry, or with no answer | 502 | `connection_bad_reply` |
+| Reply too large, nested too deep, not JSON-RPC, holding a number JSON cannot carry, with no answer, or with a malformed `CallToolResult` | 502 | `connection_bad_reply` |
 | More than 8 calls of one app in flight | 429 | `too_many_calls` |
 
 `connection_sign_in_required` carries the hint "Connect it in Settings ›
