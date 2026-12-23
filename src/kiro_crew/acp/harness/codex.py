@@ -225,7 +225,7 @@ _DISABLED_HTTP_URL = "http://127.0.0.1/"
 #: table that turns it on. Codex does not offer the model the tool unless
 #: ``tools.update_plan.enabled`` is set, and answers a call with "unsupported call:
 #: update_plan" (measured on Codex 0.164.0 through codex-acp 2.3.0, and on the Codex
-#: codex-acp 2.13.0 bundles). With it on, the adapter sends each plan the model writes
+#: codex-acp 2.13.0 and 2.15.0 bundle). With it on, the adapter sends each plan the model writes
 #: as the legacy ACP ``plan`` update ``acp.plan_checklist`` reads
 #: (``test/fixtures/acp_frames/codex/plan-checklist-live.jsonl``).
 CODEX_PLAN_TOOL_CONFIG: dict[str, Any] = {"tools": {"update_plan": {"enabled": True}}}

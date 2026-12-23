@@ -76,6 +76,7 @@ logger = logging.getLogger(__name__)
 # module holding the name (:mod:`kiro_crew._facade_mirror`). Owners never import this
 # module. New work goes to the owner of its family:
 #   ``argv_floor_self_python`` -- which Python programs on stdin only store or print
+#   ``argv_floor_self_cli`` -- how the self floors read the product CLI's own leading words
 #   ``argv_floor_self`` -- the product's own subcommand floors and the credential-mint
 #   predicates
 #   ``argv_floor_self_subcommand`` -- one floor predicate per privileged CLI subcommand
@@ -103,6 +104,7 @@ logger = logging.getLogger(__name__)
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.security.argv_floor_self_python",
+    "kiro_crew.security.argv_floor_self_cli",
     "kiro_crew.security.argv_floor_self",
     "kiro_crew.security.argv_floor_self_subcommand",
     "kiro_crew.security.argv_floor_self_service",
@@ -364,7 +366,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _kill_prefix_keeps_anchor,
         _lines_read_as_typed,
         _matches_self_subcommand,
-        _operands_lead_with,
         _powershell_assignment,
         _powershell_tokens,
         _python_stdin_program,
@@ -382,6 +383,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _shell_payload_sources,
         _static_substitution_output,
         reads_quoted_separators,
+    )
+    from kiro_crew.security.argv_floor_self_cli import (  # noqa: F401
+        _WORD_STOP,
+        _assignment_prefix_end,
+        _only_arguments_follow,
+        _operands_lead_with,
+        _quoted_end,
+        _substitution_end,
+        _written_chat_lead,
     )
     from kiro_crew.security.argv_floor_self_python import (  # noqa: F401
         _PYTHON_ACCEPTED_NAMES,

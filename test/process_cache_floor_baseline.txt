@@ -206,7 +206,6 @@ crew_log/session_tree_projection.py::_projection
 crew_log/slot_prime.py::_state
 crew_log/work_relay_feed.py::_thread
 crew_pause.py::_loaded_from
-crewmate_harness.py::_VERDICTS
 crewmate_harness_notice.py::_TASK
 crewmate_prune_migration.py::_removed_cache
 crewmate_worktree.py::_LOCKS

@@ -259,16 +259,23 @@ def _adoption_pending(name: str) -> str | None:
 async def _clear_earlier_memory_consent(name: str) -> str:
     """Remove memory consent an earlier app under *name* left, off the loop; the refusal.
 
-    Only for a new registration (no install record yet): an update keeps its consent.
-    A worker may wait for the consent lock, where the loop could only try it once;
-    ``register_external_app`` then finds nothing left to clear.
+    Only for a new registration (no install record there): an update keeps its consent,
+    and so does a record that is there but does not read, which ``register_external_app``
+    refuses before anything changes. A worker may wait for the consent lock, where the
+    loop could only try it once; ``register_external_app`` then finds nothing left to clear.
     """
 
     def clear() -> None:
-        from kiro_crew.apps.manager import _read_installed
+        from kiro_crew.apps.manager import (
+            INSTALLED_META_FILENAME,
+            _read_installed,
+            _record_absent,
+            app_dir,
+        )
         from kiro_crew.memory_provider.consent import revoke_app
 
-        if _read_installed(name) is None:
+        record = app_dir(name) / INSTALLED_META_FILENAME
+        if _record_absent(record) and _read_installed(name) is None:
             revoke_app(name)
 
     try:
@@ -1568,8 +1575,13 @@ async def install_from_registry(
             # The apps activation check reads the same store, so it is asked off the
             # loop too and its verdict passed in.
             activation_permitted = await asyncio.to_thread(_app_activation_denied, name) is None
-            # Agent-tool provenance scans shipped apps and installed records too.
-            third_party = await asyncio.to_thread(app_agent_tools.is_third_party, name)
+            # Agent-tool provenance scans shipped apps and installed records too, so the
+            # approval state of the record this registration writes is read off the loop.
+            tools = await asyncio.to_thread(
+                lambda: app_agent_tools.tool_approval(
+                    name, manifest_data, repository=persisted_git_url
+                ).resolve()
+            )
             reg_result = register_external_app(
                 name=name,
                 version=version,
@@ -1581,8 +1593,8 @@ async def install_from_registry(
                 start_disabled=start_disabled,
                 version_checked=True,
                 activation_permitted=activation_permitted,
-                third_party=third_party,
                 agent_tools_consent=agent_tools_consent,
+                tools=tools,
             )
             if not reg_result.ok:
                 # A refused registration leaves the prior record as it was, so the

@@ -39,6 +39,13 @@ Environment (all set by the channel host):
   ``channels.posture`` ceiling for the workspace and organization the token signed
   in to. Real Slack refuses to start without its yes.
 * ``CHANNEL_FILE_MAX_BYTES``: cap on one upload or download, default 20 MB.
+* ``CHANNEL_SLACK_RELAY_URL`` / ``CHANNEL_SLACK_RELAY_KEY``: set by the host when
+  the Crew's Slack runs over the Kiro relay (``kiro_crew.channel_host.slack_relay``).
+  With ``CHANNEL_REAL=1``, this server then holds no Slack token and opens no
+  Socket Mode: the gateway's loopback door is its Web API base, takes the key as
+  its token, sends each call on through the relay's shared app, and serves the
+  relayed envelopes as ``events.poll`` (``relay_feed``). Files are off (the relay
+  carries none).
 """
 
 from __future__ import annotations
@@ -92,20 +99,31 @@ INSTRUCTIONS = (
     "parentheses after the id). Names are for memory and addressing and anyone can change "
     "theirs; the ids decide who someone is and which conversation it is. "
     "Threads exist: reply_in_thread with a top-level message id opens a thread under it. "
-    "Reply in the thread a message came from. A thread is about one topic: post news "
+    "Text you write outside a tool call reaches no one on Slack: answer a message with "
+    "reply_in_thread in its thread (its thread id, else its own message id). A thread is about one topic: post news "
     "about another topic in that topic's own thread or the channel, not where you were asked. "
     "Reactions, edits of your own messages, history and threads exist{search}. "
     "Your messages render standard Markdown: **bold**, headings, lists, [text](url) links, "
     "code blocks and pipe tables show as such; <@U…> mentions and <#C…> channel links work "
     "too. A message past 12,000 characters is posted as several messages. "
     "{session}"
-    "A person's attached file shows as a (file) line with its id; download_file saves it "
-    "in your work dir's received/ folder, and upload_file posts a file from your work dir, "
-    "the outbox or the workspace; a file holding a credential is refused. "
+    "{files}"
     "Inbound lines start with (reaction), (button), (stop) or (title) when they are "
     "not a message; (stop) means the person pressed Stop: end the work you are doing. "
     "There are no polls, no scheduled messages and no message deletes here."
 )
+FILES_HELP = (
+    "A person's attached file shows as a (file) line with its id; download_file saves it "
+    "in your work dir's received/ folder, and upload_file posts a file from your work dir, "
+    "the outbox or the workspace; a file holding a credential is refused. "
+)
+#: This Slack reaches the bot through the Kiro relay, which carries no file.
+RELAY_FILES_HELP = (
+    "A person's attached file shows as a (file) line; files cannot be fetched or sent here. "
+)
+#: The host's relay door (``kiro_crew.channel_host.slack_relay``): address and key.
+RELAY_URL_ENV = "CHANNEL_SLACK_RELAY_URL"
+RELAY_KEY_ENV = "CHANNEL_SLACK_RELAY_KEY"
 #: Web API methods sent as a form body; real Slack reads these only that way.
 #: The events shim's side query while a message is held: Stop presses only.
 STOP_QUERY = "message.stop"
@@ -257,6 +275,14 @@ def _vet_base(base: str, real: bool) -> str:
     return base
 
 
+def _vet_relay_base(base: str) -> str:
+    """The relay door's address: the gateway's own, on loopback ``http://`` only."""
+    parsed = urllib.parse.urlsplit(base)
+    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit(f"{RELAY_URL_ENV} must be the gateway's loopback http:// door")
+    return base
+
+
 def _redactor(real: bool) -> Callable[[str], str] | None:
     """Kiro Crew's URL and credential scrub for a bot's text, the built-in posts' one.
 
@@ -336,15 +362,27 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         raise SystemExit(
             f"this server speaks Slack: set channel_type to {CHANNEL_MEMBER!r} in its entry"
         )
-    tokens = {n: env.get(n, "") for n in _TOKEN_NAMES}
-    if env.get("SLACK_ENV_FILE"):
-        tokens.update(read_env_file(Path(env["SLACK_ENV_FILE"])))
-    token = tokens["SLACK_BOT_TOKEN"]
-    if not token:
-        raise SystemExit("SLACK_BOT_TOKEN is not set (env or SLACK_ENV_FILE)")
-    if real and not tokens["SLACK_APP_TOKEN"]:
-        raise SystemExit("CHANNEL_REAL=1 needs SLACK_APP_TOKEN (xapp-, connections:write)")
-    base = _vet_base(env.get("SLACK_API_BASE", ""), real)
+    relay = bool(env.get(RELAY_URL_ENV))
+    if relay and not real:
+        raise SystemExit(f"{RELAY_URL_ENV} is for a real Slack entry (CHANNEL_REAL=1)")
+    if relay:
+        # The relay's shared app holds the Slack token; this server holds only the
+        # door's key, which reaches the channels its bots claim and nothing else.
+        tokens = {n: "" for n in _TOKEN_NAMES}
+        token = env.get(RELAY_KEY_ENV, "")
+        if not token:
+            raise SystemExit(f"{RELAY_KEY_ENV} is not set")
+        base = _vet_relay_base(env[RELAY_URL_ENV])
+    else:
+        tokens = {n: env.get(n, "") for n in _TOKEN_NAMES}
+        if env.get("SLACK_ENV_FILE"):
+            tokens.update(read_env_file(Path(env["SLACK_ENV_FILE"])))
+        token = tokens["SLACK_BOT_TOKEN"]
+        if not token:
+            raise SystemExit("SLACK_BOT_TOKEN is not set (env or SLACK_ENV_FILE)")
+        if real and not tokens["SLACK_APP_TOKEN"]:
+            raise SystemExit("CHANNEL_REAL=1 needs SLACK_APP_TOKEN (xapp-, connections:write)")
+        base = _vet_base(env.get("SLACK_API_BASE", ""), real)
     client = web_client(base, token)
     api = SlackApi(client, web_client(base, token, retries=False))
     try:
@@ -442,8 +480,24 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         own,
         log,
         on_event=lambda event: grants.note(event["data"]),
+        # Over the relay the queue waits for the gateway's workspace gate: the
+        # messages restored just above would otherwise start a turn before it ran.
+        held=relay,
     )
-    if real:
+    if relay:
+        from kirocrew_channel_slack.relay_feed import RelayFeed
+
+        feed = RelayFeed(
+            api.web_call,
+            client,
+            bot_user,
+            state_dir / "socket-journal.jsonl" if state_dir else None,
+            inbox.fetched,
+            log,
+            str(auth.get("team_id") or ""),
+            inbox.admit,
+        )
+    elif real:
         from kirocrew_channel_slack.socket_feed import SocketFeed
 
         feed = SocketFeed(
@@ -463,6 +517,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         async with anyio.create_task_group() as tg:
             if feed is not None:
                 await anyio.to_thread.run_sync(feed.start)
+            if relay:
+                tg.start_soon(feed.pump)
             tg.start_soon(inbox.run)
             try:
                 yield {}
@@ -477,6 +533,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         version="0.1.0",
         instructions=INSTRUCTIONS.format(
             search="" if real else ", and search",
+            files=RELAY_FILES_HELP if relay else FILES_HELP,
             session=(
                 "This is a Slack agent app: set_session_status shows working, waiting or "
                 "idle on the thread, and can rename it. "
@@ -820,6 +877,11 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         else:
             posting.allowed.discard(who[0])
         return {"ok": True}
+
+    if relay:
+        # The relay carries no file: no tool that would always fail.
+        mcp.remove_tool("upload_file")
+        mcp.remove_tool("download_file")
 
     # Pinned SDK: the tool manager holds each registered tool's own argument schema.
     for tool in mcp._tool_manager.list_tools():

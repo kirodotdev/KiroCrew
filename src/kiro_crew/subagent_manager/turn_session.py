@@ -29,7 +29,7 @@ The manager fields this module reads (it writes none): ``_agents``, ``_await_lat
 ``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_get_parent_runtime``,
 ``_global_approval_mode``, ``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``,
 ``_parent_steering_dirs``, ``_provider_label_of``, ``_sessions``, ``_sharing_plan``,
-``_shutting_down``, ``_write_state_off_loop``, ``hook_store``.
+``_shutting_down``, ``_write_state_off_loop``, ``hook_store``, ``spawn_dashboard_state``.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.tool_permission import Evidence, Hit, ParentPolicyAuto
 
 if TYPE_CHECKING:
     from ..subagent import SubagentInfo
@@ -186,18 +187,57 @@ def approval_policy_of(manager: Any, key: str) -> str:
     return "auto" if revoked is not None and not revoked() else ""
 
 
-def parent_auto_starts_spawn(manager: Any, parent_key: str, root_key: str = "") -> bool:
-    """Whether *parent_key*'s ``"auto"`` starts a spawn asked for now with no prompt.
+def parent_auto_starts_spawn(
+    manager: Any, parent_key: str, root_key: str = "", follows: bool | None = False
+) -> bool:
+    """Whether *parent_key*'s ``"auto"`` starts a spawn with no prompt.
 
     Its policy is ``"auto"`` (:func:`approval_policy_of`), and not an ``"auto"`` that
     rests on the chat's own YOLO alone for a spawn a turn that does not follow the
-    chat's mode asked for (``child_deny_override.spawn_not_reached_by_chat_yolo``).
+    chat's mode asked for (*follows* is ``SubagentInfo._deny_follows_chat_mode``;
+    ``child_deny_override.spawn_not_reached_by_chat_yolo``).
     """
     if not parent_key or approval_policy_of(manager, parent_key) != "auto":
         return False
     from kiro_crew.dashboard.child_deny_override import spawn_not_reached_by_chat_yolo
 
-    return not spawn_not_reached_by_chat_yolo(root_key or parent_key)
+    return not spawn_not_reached_by_chat_yolo(root_key or parent_key, follows=follows is True)
+
+
+def mode_answers_with_no_chat(state: Any, info: SubagentInfo) -> bool:
+    """Whether a mode answers now for run *info* and no chat is behind it: the Trust of the
+    scheduled job its spawn tree started from, the one its Bot lends it included, or the
+    gateway's YOLO. Read on each request, so a lowered job or Bot stops it. A chat's own
+    mode is its stored policy's and its approver's to answer."""
+    from kiro_crew.dashboard import answering_mode
+
+    followed = answering_mode.followed_session(info, state)
+    return answering_mode.of_run(state, info, followed).with_no_chat
+
+
+def job_mode_starts(manager: Any, info: SubagentInfo) -> bool:
+    """Whether the spawn *info* starts with no prompt on the mode of the scheduled job behind
+    it (:func:`mode_answers_with_no_chat`), which its parent's stored policy does not carry
+    when the job's Bot lends it."""
+    from kiro_crew.dashboard.deny_override import SPAWN_DASHBOARD_STATE
+
+    state = SPAWN_DASHBOARD_STATE.get() or getattr(manager, "spawn_dashboard_state", None)
+    return bool(info.parent_session_key) and mode_answers_with_no_chat(state, info)
+
+
+class ParentMode(ParentPolicyAuto):
+    """The mode of the parent a run follows: its stored ``"auto"``, else what *answers* says
+    of the scheduled job behind it now (:func:`mode_answers_with_no_chat`)."""
+
+    def __init__(self, parent_policy: str, answers: Callable[[], bool], **held: Any) -> None:
+        super().__init__(parent_policy, **held)
+        self._answers = answers
+
+    async def offer(self, ask: Any) -> Hit | None:
+        hit = await super().offer(ask)
+        if hit is not None or not self._answers():
+            return hit
+        return Hit("parent_policy_auto", Evidence.NONE)
 
 
 async def restore_memory_mode(info: SubagentInfo) -> None:
@@ -240,7 +280,8 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
     parent has ``auto``, and under no session when it does not, since a parent's Trust
     can live on its tab without reaching this policy. Records on *info* the lineage the
     grant's per-request re-check reads (``()`` for a fallback or a grant of the spawn's or
-    the operator's own, ``None`` with no ``"auto"``); a stored ``"auto"`` without one is
+    the operator's own, ``None`` with no ``"auto"``), and the parent's own where such a
+    grant stands beside it (``_parent_auto_lineage``); a stored ``"auto"`` without one is
     not inherited."""
     _sa = _facade()
     sessions = self._manager._sessions
@@ -270,6 +311,14 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
             parent_policy = ""
         else:
             lineage = (*(founder_lineage or ()), *lineage)
+    # The parent's or founder's stored "auto" (the room's Trust) and YOLO are the
+    # owner's grants: a run a non-owner's channel turn reached keeps neither
+    # (``messaging.owner_grants``).
+    withheld = getattr(info, "_owner_grants_withheld", False) is True
+    if withheld and parent_policy == "auto":
+        parent_policy, lineage = "", None
+    info._parent_auto_lineage = (lineage or ()) if parent_policy == "auto" else ()
+    rests_on_owner = parent_policy == "auto"
     # Explicit approval_mode from spawn caller (e.g. Mochi bg agent)
     # A spawn's own or the config's ``auto`` is a session Trust: a policy that denies
     # ``trust`` refuses both, and the child asks instead.
@@ -285,8 +334,8 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
             source="subagent",
             resources=f"subagent_id={info.id}",
         )
-    if not parent_policy and self._manager._is_yolo and self._manager._is_yolo():
-        parent_policy = "auto"
+    if not parent_policy and not withheld and self._manager._is_yolo and self._manager._is_yolo():
+        parent_policy, rests_on_owner = "auto", True
         _sa.sel().log_api_access(
             caller=info.parent_session_key,
             operation="subagent.yolo_policy_fallback",
@@ -336,9 +385,12 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
             resources=f"subagent_id={info.id}",
         )
     # The spawn's own mode or the operator's setting would grant it without the parent.
+    # A channel's spawn keeps its own "auto" only on the room's Trust; the operator's
+    # ``auto_approve_subagent_tools`` is not the owner's grant.
     if info.approval_mode == "auto" or tools_auto:
-        lineage = ()
+        lineage, rests_on_owner = (), not tools_auto
     info._approval_lineage = (lineage or ()) if parent_policy == "auto" else None
+    info._auto_rests_on_owner_grant = rests_on_owner and parent_policy == "auto"
     return parent_policy, ask_key
 
 
@@ -1065,6 +1117,11 @@ async def persist_spawn_records(
             "keep": info.keep,
             "conversation_key": session_key if info.keep else "",
         }
+        # Whether a non-owner's channel turn reached the run (``owner_grants``), in the
+        # write that records its session: a restart resumes only a record naming a
+        # session, so a marked run's record never names one without its mark.
+        if getattr(info, "_owner_grants_withheld", False) is True:
+            state_update["owner_grants_withheld"] = True
         cleanup_cwd = str(getattr(info, "_session_cwd", ""))
         if cleanup_cwd:
             state_update["cwd"] = cleanup_cwd
@@ -1074,8 +1131,8 @@ async def persist_spawn_records(
         # per-agent lock here is what orders it against any other pool
         # writer.
         #
-        # This write is the SINGLE owner of `cwd` and `session_id` on the
-        # spawn path (continuation reads `cwd` back through
+        # This write is the SINGLE owner of `cwd`, `session_id` and
+        # `owner_grants_withheld` on the spawn path (continuation reads `cwd` back through
         # recorded_cwd), so it gets the same ONE bounded retry as the
         # model-provenance write above: an exception or a reported skip
         # (False -- update_state could not read the state) gets a second

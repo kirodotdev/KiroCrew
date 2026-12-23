@@ -96,6 +96,8 @@ The default per-wake execution budget is 30 minutes. Script and command subproce
 
 A `persistent_session` job (the default) has ONE dashboard chat tab, `Cron: <name>`, for its whole life — every run appends to the same conversation rather than opening a new tab per run. Replying in that tab is a normal follow-up turn against the job's accumulated session.
 
+An agent job that a dashboard chat schedules with `cron_add` writes its results into the bell and, by default, this tab, not into that chat; a command job's output goes to the bell. The chat gets a script job's `Done`/`Report` message, and what an agent run sends with `send_message(session="origin")`. A Bot's agent job also reports to the Bot's chat. The `cron_add` reply says where the results go, and that a one-time job removes itself after a run that succeeds, so `cron_list` no longer lists it.
+
 Each run appends a pair of rows so the runs stay distinguishable inside that one tab:
 
 | Row | Header | Content |
@@ -235,9 +237,9 @@ A job picks a tool approval mode, as a chat does. The Schedule page's Approval f
 |---|---|---|
 | Normal | `normal` (or `""`, `default`) | Read-only commands run on their own; every other call its policy does not approve asks on the job's approval card. A job saved with no mode is Normal. |
 | Reads | `trust_reads` (or `reads`) | As Normal, and Kiro Crew's own read-only tools (memory, past chats, skills, the knowledge library) also run without asking, as in a chat on Reads. Changes still ask. Sub-agents the job starts with `spawn_run` run as Normal. |
-| Trust | `trust` (or `auto`, the stored value) | Every call runs without asking. Safety rules and deny rules still apply. |
+| Trust | `trust` (or `auto`, the stored value) | Every call runs without asking, browser scripts and the first use of an AWS account and role included. Sub-agents and workflows the job starts follow it, also after the job's own turn ended, until you change the job's mode. Safety rules and deny rules still apply. |
 
-Approve for me is listed but cannot be picked: KAS approves on your behalf only while you are at the dashboard, and a scheduled run has nobody there. Every writer refuses `approval_mode="approve_for_me"` with the code `job_approve_for_me_unsupported`. YOLO is not a job mode.
+Approve for me is listed but cannot be picked: KAS approves on your behalf only while you are at the dashboard, and a scheduled run has nobody there. Every writer refuses `approval_mode="approve_for_me"` with the code `job_approve_for_me_unsupported`. YOLO is not a job mode, but YOLO turned on for the whole gateway reaches every job you own, whatever its mode; a YOLO turned on in one chat does not.
 
 ```bash
 kirocrew cron add "auto-check" "check pipeline" --every 300 --approval-mode trust
@@ -246,7 +248,7 @@ kirocrew cron update <job-id> --approval-mode trust_reads
 
 Only the owner can turn Reads or Trust on: the MCP tools `cron_add` and `cron_update` refuse `trust_reads`, `trust` and `auto` in any spelling (they still accept `normal` or `""`, which turns them off), so an agent creates the job and the user switches it on the Schedule page or with `kirocrew cron update <job-id> --approval-mode trust`; the refusal names both. An app token is refused the same way. If `cron_update` later changes what a Reads or Trust job does (message, agent, model, schedule, channel or thread), the mode turns off and the user turns it back on there; a rename keeps it. When your organization's policy turns Reads or Trust off for chats, a job cannot pick it, the Schedule page hides it, and a job that already holds it asks for every call until the policy allows it again.
 
-A job a Bot makes with `cron_add` runs on that Bot's worker, so it also follows the Bot's Profile Permissions. When the Bot's Profile was on Trust at the time the job was made and is still on Trust when the job runs, the job's tools run without asking, the same as the Bot's own chats. This holds across a gateway restart. Lower the Bot's Profile and the job asks again from its next tool call. A job made while the Bot was not on Trust keeps asking, even if the Bot's Profile is raised later. Read only (`trust_reads`) does not carry to a job yet. A tool call under a limit the Bot holds for you still asks, and so does a sub-agent the job starts with `spawn_run`. A job a Bot made with an older version gets the Bot's mode once, at the first start of this version, when its record shows that Bot made it from its own chat or worker; any other job keeps asking.
+A job a Bot makes with `cron_add` runs on that Bot's worker, so it also follows the Bot's Profile Permissions. When the Bot's Profile was on Trust at the time the job was made and is still on Trust when the job runs, the job's tools run without asking, the same as the Bot's own chats. This holds across a gateway restart. Lower the Bot's Profile and the job asks again from its next tool call. A job made while the Bot was not on Trust keeps asking, even if the Bot's Profile is raised later. Read only (`trust_reads`) does not carry to a job yet. A sub-agent the job starts with `spawn_run` follows the same rule, on each of its calls. A tool call under a limit the Bot lists as **Asks you first** still asks, unless YOLO is on for the whole gateway. A job a Bot made with an older version gets the Bot's mode once, at the first start of this version, when its record shows that Bot made it from its own chat or worker; any other job keeps asking.
 
 ### A tool call nobody approved
 
@@ -254,7 +256,7 @@ With hook-based approval, a run asks before any call its policy does not approve
 
 ### A denied-command rule refuses a run
 
-A cron run gets no override card, so a denied-command rule you turned on still refuses the call, whatever the job's approval mode. Kiro Crew tells you once per job and rule, in the bell and on the job's own channel when it has one. The notice names the job, the rule and the command.
+A cron run gets no override card, so a denied-command rule you turned on refuses the call, whatever the job's approval mode, Trust included. With YOLO on for the whole gateway, the run and its sub-agents pass the rule with no card, as a chat does, and each pass is written to the audit log; a rule held for you ([What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask)) still refuses. When a rule refuses, Kiro Crew tells you once per job and rule, in the bell and on the job's own channel when it has one. The notice names the job, the rule and the command.
 
 For a rule you may override, the notice links to the job on the Schedule page (**Review in job**). There you can choose **Always allow <rule> for this job**, **Allow once and rerun now** or **Dismiss**. Always allow applies from the job's next run and stays on until you remove it: the job lists it under **Allowed for this job**, each with **Remove**. If anyone changes what the job runs (its prompt, agent, script or command), its allowed rules waive nothing until you allow them again. Only the owner can answer. A rule with no override card (an always-on floor, a rule a governance policy pins, a self-protection or credential rule, deleting the root or home folder itself) stays refused, and its notice says "This rule cannot be allowed for a job."
 
@@ -327,6 +329,8 @@ kirocrew cron update <job-id> --on-tab-close fresh
 ```
 
 It changes only what the tab shows. Nothing is deleted: the job's agent keeps what `persistent_session` gives it, and a reply in the reopened tab still has the earlier runs as context. The earlier messages are not shown in the tab: History lists them as a chat of their own, titled like the tab, which you can open and reply in. It applies to the job's own tab (a persistent job that is not `hide_in_chat`), and only a run reopens the tab fresh, after you closed it yourself: a tab archived automatically because it sat idle comes back with its history. `cron_add`, `cron_update`, the REST routes and `kirocrew cron add`/`update --on-tab-close resume|fresh` take it. On the Schedule page it is the job form's **Reopen the chat tab empty after you close it** switch. A job with no tab of its own (hidden in chat, a new chat per run, or a fresh session every run) cannot change it there.
+
+A reply you type in a job's tab runs under the job's own tool limits, so a tool the job may not use is refused there too. When that refusal comes from the scheduled-job limits, the refused call's row says "This scheduled job's chat has limited permissions. A new chat uses your usual ones." with a **Continue in new chat** button. The button forks the whole tab into a normal dashboard chat and opens it. The offer comes once per turn, only on a turn you typed (not a card's answer), and never for a refusal the job's task rules make, since the new chat would refuse it again. The button shows only in the full dashboard chat or a popout: a chat embedded in another panel cannot fork, so open the same tab in the full dashboard to use it. The refusal itself does not change.
 
 ## Skipping Dates
 
@@ -418,7 +422,7 @@ The field is offered only on such an edition; elsewhere no run waits for a host 
 | Delete an installer's job | Delete button | — | `kirocrew cron remove --managed-by <key>` |
 | Adopt / release | — | — | `kirocrew cron adopt <id> --session-of <slot>` / `--release` |
 
-With the **Kiro Agent background jobs** Feature Preview on, a running agent job's panel on the Schedule page lists the background jobs its run started. A job that can still be stopped has its own **Stop**; in a relayed pane the list is read-only and shows no Stop. The list shows nothing until the run has a job, unless reading it fails, which shows an error instead, and nothing at all while that preview is off. A `spawn_run` sub-agent's card in the Subagents panel shows the same list while the run goes.
+A running agent job's panel on the Schedule page lists the Kiro Agent background jobs its run started. A job that can still be stopped has its own **Stop**; in a relayed pane the list is read-only and shows no Stop. The list shows nothing until the run has a job, unless reading it fails, which shows an error instead. A `spawn_run` sub-agent's card in the Subagents panel shows the same list while the run goes.
 
 `kirocrew cron trigger <id>` exits 0 when the run starts, 75 when the job is already running (try again later), and 1 on any other failure.
 

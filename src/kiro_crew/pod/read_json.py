@@ -78,6 +78,18 @@ def identity(cfg: PodConfig, name: str) -> dict[str, str]:
     return {"unit": unit, "home": str(rt.pod_home(cfg, name))}
 
 
+def sign_in(cfg: PodConfig, name: str) -> dict[str, str | None]:
+    """``sign_in`` and ``sign_in_problem``: the mode pod *name*'s last boot recorded and
+    the reason a ``host_login`` boot left it signed out, each ``None`` when none.
+
+    Read from the boot's record in the pod's home, never from a credential. Never raises.
+    """
+    from kiro_crew.pod.sign_in import _read_record
+
+    mode, problem = _read_record(rt.pod_home(cfg, name))
+    return {"sign_in": mode, "sign_in_problem": problem}
+
+
 def url(name: str, port: int) -> dict[str, Any]:
     """``pod url --json``: the base URL with the parts it is built from."""
     return {"name": name, "port": port, "base_url": f"http://127.0.0.1:{port}"}

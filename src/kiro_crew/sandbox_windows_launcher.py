@@ -38,6 +38,7 @@ if __name__ == "__main__":  # pragma: no cover
     sys.path[:] = [p for p in sys.path if p not in ("", sys.path[0])]
 
 import ctypes  # noqa: E402
+import ipaddress  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
@@ -186,6 +187,9 @@ def load_plan(path):
         isinstance(k, str) and isinstance(v, str) for k, v in set_env.items()
     ):
         raise Refusal("the sandbox plan has a malformed environment table")
+    own_hosts = plan.get("own_hosts", [])
+    if not isinstance(own_hosts, list) or not all(isinstance(h, str) and h for h in own_hosts):
+        raise Refusal("the sandbox plan has a malformed 'own_hosts' list")
     for key in ("hide", "expose", "write", "grant", "program", "ceiling"):
         plan[key] = [_plain(path) for path in plan.get(key, [])]
     for key in ("home", "data_home", "project"):
@@ -205,43 +209,107 @@ def _plain(path):
     return path[4:] if path.startswith("\\\\?\\") else path
 
 
-#: A drive's administrative share on THIS machine: ``\\localhost\C$\x``,
-#: ``\\127.0.0.1\C$\x`` and their ``\\?\UNC\``, ``\\.\UNC\`` and ``\??\UNC\`` forms open
-#: the local ``C:\x`` for a local administrator, and a drive letter mapped to one
-#: resolves to it. The grammar of ``security.paths_resolver``'s fold and no wider (its
-#: comment names the spellings it leaves), which this launcher cannot import; a test
-#: pins the two together.
-_LOOPBACK_ADMIN_SHARE = re.compile(
+#: A drive's administrative share on THIS machine (``\\localhost\C$\x``, ``\\[::1]\C$\x``,
+#: ``\\;LanmanRedirector\localhost\C$\x``, ``\\MYHOST\C$\x`` through one of the machine's
+#: own names or addresses) and its
+#: ``\\?\UNC\``, ``\\.\UNC\`` and ``\??\UNC\`` forms open the local ``C:\x`` for a local
+#: administrator, and a drive letter mapped to one resolves to it. The grammar and host
+#: reading of ``security.paths_resolver``'s fold and no wider (its comment names the
+#: spellings it leaves), which this launcher cannot import; a test pins the two together.
+#: The gateway reads the machine's own names and addresses as that fold does and writes
+#: them to the plan's ``own_hosts``; :func:`fold_own_hosts` adds them here.
+_ADMIN_SHARE = re.compile(
     r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
-    r"(?:localhost|127(?:\.\d{1,3}){3}|::1|0--1\.ipv6-literal\.net)"
-    r"[\\/]([A-Za-z])\$(?=[\\/]|$)",
+    r"(?:;LanmanRedirector[\\/](?:;[^\\/]*[\\/])?)?"
+    r"([^\\/]+)[\\/]([A-Za-z])\$(?=[\\/]|$)",
     re.ASCII | re.IGNORECASE,
 )
+_LOOPBACK_V4_TEXT = re.compile(r"127(?:\.\d{1,3}){3}", re.ASCII)
+_OWN_HOSTS = ()
+
+
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _share_host_key(host):
+    """The host a UNC server name names: an IPv6 address (bare, in brackets or as an
+    ``ipv6-literal.net`` name, not IPv4-mapped) with its zone, a decimal one read as a
+    number, 0 as none, or a plain dotted-decimal IPv4 one, as that address; anything else
+    as its name, its ASCII letters in lower case; one trailing dot is dropped unless the
+    name holds a ``:``."""
+    name = (host[:-1] if host[-1:] == "." and ":" not in host else host).translate(_ASCII_LOWER)
+    if name.endswith(".ipv6-literal.net"):
+        text = name[: -len(".ipv6-literal.net")].replace("-", ":").replace("s", "%")
+    else:
+        text = name[1:-1] if name[:1] == "[" and name[-1:] == "]" else name
+    if ":" in text:
+        addr, _, zone = text.partition("%")
+        try:
+            if zone.isascii() and zone.isdigit():
+                text = f"{addr}%{int(zone)}".removesuffix("%0")
+            ip = ipaddress.IPv6Address(text)
+        except ValueError:
+            return name
+        return name if ip.ipv4_mapped else ip
+    if text == name:
+        try:
+            return ipaddress.IPv4Address(name)
+        except ValueError:
+            pass
+    return name
+
+
+def _local_admin_share(path):
+    """The admin-share prefix of *path* when its host is this machine, else ``None``."""
+    m = _ADMIN_SHARE.match(path)
+    if m is None:
+        return None
+    host = _share_host_key(m[1])
+    if isinstance(host, ipaddress.IPv6Address) and host.scope_id and not host.is_link_local:
+        # With a zone Windows opens this machine's own address, but not the loopback one. A
+        # link-local one keeps its zone: it is this machine's only on the link it names.
+        host = None if host.is_loopback else ipaddress.IPv6Address(int(host))
+    elif host == "localhost" or getattr(host, "is_loopback", False):
+        return m
+    elif _LOOPBACK_V4_TEXT.fullmatch(m[1]):
+        return m
+    return m if host in set(map(_share_host_key, _OWN_HOSTS)) else None
+
+
+def fold_own_hosts(plan):
+    """Fold a share on the plan's ``own_hosts`` (this machine's own names) to its drive too."""
+    global _OWN_HOSTS
+    _OWN_HOSTS = tuple(plan.get("own_hosts", []))
+
+
 _DOT_DOT_SEGMENT = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+_UNC_DEVICE_PREFIX = re.compile(r"(?:[\\/]{2}[?.]|\\\?\?)[\\/]UNC[\\/]", re.ASCII | re.IGNORECASE)
 
 
 def _fold_loopback_admin_share(path, apply_dots=True):
-    r"""*path* with a loopback admin-share prefix folded to its drive.
+    r"""*path* with an admin-share prefix on this machine folded to its drive.
 
     The steps of ``security.paths_resolver._fold_loopback_admin_share`` on Windows:
     ``\\localhost\C$\x`` is judged as ``C:\x``, and a share on another host as written.
     """
     dev = re.match(r"[\\/]{2}[.?][\\/]", path) and not path.startswith("\\\\?\\")
-    if apply_dots and dev and re.search(r"[\\/][\\/]|\.(?:[\\/]|$)", path[3:]):
+    prov = None if dev else re.match(r"(?ai)[\\/]{2};LanmanRedirector[\\/]+[^\\/]+(?=[\\/])", path)
+    if apply_dots and (dev or prov) and re.search(r"[\\/][\\/]|\.(?:[\\/]|$)", path[3:]):
         names: list[str] = []
-        for name in re.split(r"[\\/]+", path[4:]):
+        for name in re.split(r"[\\/]+", path[prov.end() if prov else 4 :]):
             if name == "..":
                 del names[-1:]
             elif name not in ("", "."):
                 names.append(name[:-1] if name[-1:] == "." and name[-2:] != ".." else name)
-        normal = "\\\\.\\" + "\\".join(names)
-        looped = _LOOPBACK_ADMIN_SHARE.match(normal)
+        top = "\\\\" + re.sub(r"[\\/]+", r"\\", prov[0][2:]) + "\\" if prov else "\\\\.\\"
+        normal = top + "\\".join(names)
+        looped = _local_admin_share(normal)
         return _fold_loopback_admin_share(normal, apply_dots=False) if looped else path
-    m = _LOOPBACK_ADMIN_SHARE.match(path)
+    m = _local_admin_share(path)
     if m is None:
         return path
     rest = path[m.end() :]
-    if "unc" in m[0].lower() and _DOT_DOT_SEGMENT.search(rest):
+    if _UNC_DEVICE_PREFIX.match(path) and _DOT_DOT_SEGMENT.search(rest):
         kept: list[str] = []
         for name in re.split(r"[\\/]", rest):
             if name == "..":
@@ -251,7 +319,7 @@ def _fold_loopback_admin_share(path, apply_dots=True):
             elif name not in ("", "."):
                 kept.append(name)
         rest = "\\" + "\\".join(kept)
-    return m[1].upper() + ":" + (rest or "\\")
+    return m[2].upper() + ":" + (rest or "\\")
 
 
 def _is_abs(value):
@@ -1587,6 +1655,7 @@ def _run(args):  # pragma: no cover
     own_temp = None
     try:
         plan = load_plan(args[0])
+        fold_own_hosts(plan)
         advapi32, kernel32 = _win()
         environ = child_environment(plan, dict(os.environ))
         trust_project_for_git(environ, plan.get("project", ""))

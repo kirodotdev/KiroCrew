@@ -2197,6 +2197,77 @@ pub struct CreateArtifactRequest {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CreateBotRequest {
+    #[doc = "The new Bot's name, held to the dashboard's Bot name rules."]
+    pub name: CreateBotRequestName,
+    #[doc = "The name of one of the App's own agents, as its agent file declares it."]
+    pub template: ::std::string::String,
+}
+#[doc = "The new Bot's name, held to the dashboard's Bot name rules."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct CreateBotRequestName(::std::string::String);
+impl ::std::ops::Deref for CreateBotRequestName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<CreateBotRequestName> for ::std::string::String {
+    fn from(value: CreateBotRequestName) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for CreateBotRequestName {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 80usize {
+            return Err("longer than 80 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateBotRequestName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for CreateBotRequestName {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for CreateBotRequestName {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CreateBotRequestName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 #[doc = "`CreateCommentRequest`"]
 #[derive(
     :: serde :: Deserialize,
@@ -4141,6 +4212,9 @@ pub struct GrantApp {
     PartialEq,
 )]
 pub struct GrantBots {
+    #[doc = "With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub app_created_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[doc = "With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
@@ -5055,6 +5129,9 @@ pub struct GrantSelf {
     PartialEq,
 )]
 pub struct GrantSelfBots {
+    #[doc = "With mode selected, the Bots this app created that it may use as well, none of them ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub app_created_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[doc = "Known values: selected, app_created, all. Open set: a later server may send others."]
@@ -7189,6 +7266,20 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub deny_override_family: ::std::option::Option<::std::string::String>,
+    #[doc = "Set when the refused command cannot be undone. The high-risk row's reason."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub deny_override_irreversible: ::std::option::Option<::std::string::String>,
+    #[doc = "Set when an allow covers this one call only."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub deny_override_once_only: ::std::option::Option<::std::string::String>,
     #[doc = "The rule's reason."]
     #[serde(
         default,
@@ -7203,6 +7294,13 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub deny_override_rule: ::std::option::Option<::std::string::String>,
+    #[doc = "Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the rule's family or rule for this one rule, then each other scope it covers, as in session_allow."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub deny_override_session_only: ::std::option::Option<::std::string::String>,
     #[doc = "The id the job gave the request. It can recur; instance names this request."]
     pub id: ::std::string::String,
     pub instance: ::std::string::String,
@@ -7220,6 +7318,13 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub run_task_id: ::std::option::Option<::std::string::String>,
+    #[doc = "Set when an allow covers this kind of call for the rest of the chat's session. Names each scope it covers, one a line, a cloud service as it is and a Bot limit after \"limit:\". Opens with 1 when none is a cloud service."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub session_allow: ::std::option::Option<::std::string::String>,
     #[doc = "Names the high-risk row the call matched, set when a person must confirm it."]
     #[serde(
         default,
@@ -8195,6 +8300,112 @@ pub struct OwnerBotGoals {
     pub slug: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub spend: ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerBotRegister {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub approval_mode: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub description: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub display_name: ::std::option::Option<::std::string::String>,
+    #[doc = "The agent the Bot boots from. Required when the Bot is created."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub kiro_agent: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub model: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub reasoning_effort: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub session_color: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub source: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub triggers: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workspace: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`OwnerBotRegistered`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotRegistered {
+    #[doc = "true when this call made the Bot."]
+    pub created: bool,
+    #[doc = "The new Bot's immutable identity. Only on a create."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub member_id: ::std::option::Option<::std::string::String>,
+    #[doc = "The Bot's config name."]
+    pub name: ::std::string::String,
+    #[doc = "The Bot's slug, the path value of its other Owner routes."]
+    pub slug: ::std::string::String,
+    #[doc = "The create's warnings, as POST /api/agents answers them. Only on a create, when there are any."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub warnings: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -9867,7 +10078,7 @@ pub enum UpdateScheduleSpec {
         timezone: ::std::option::Option<::std::string::String>,
     },
 }
-#[doc = "Filled when token counts are known; otherwise the whole field is null, never 0."]
+#[doc = "Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript)."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,
@@ -9894,7 +10105,7 @@ impl ::std::convert::From<::std::option::Option<UsageInner>> for Usage {
         Self(value)
     }
 }
-#[doc = "Filled when token counts are known; otherwise the whole field is null, never 0."]
+#[doc = "Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript)."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,

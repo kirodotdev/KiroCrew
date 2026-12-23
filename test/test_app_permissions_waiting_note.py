@@ -309,7 +309,12 @@ def test_a_declaration_the_page_offers_none_of_does_not_wait(
     data[section] = value
     manifest_path.write_text(json.dumps(data), encoding="utf-8")
     approved = note_mod._effective_approved_grants(APP, note_mod._read_installed(APP))
-    assert note_mod._widening_entries(APP, approved, grant_source(get_app_manifest(APP)))[family]
+    from kiro_crew.apps.app_agent_tools import tool_approval
+
+    live = get_app_manifest(APP)
+    assert note_mod._widening_entries(
+        APP, approved, grant_source(live), tools=tool_approval(APP, live)
+    )[family]
 
     assert note_mod.waiting_permissions(APP) == {"api": [NEW_API]}
 

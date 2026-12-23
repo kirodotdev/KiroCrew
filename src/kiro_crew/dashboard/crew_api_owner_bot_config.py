@@ -379,7 +379,11 @@ def _bot_twin(twin: Handler, operation: str, step: Step) -> Handler:
         request.match_info["name"] = name
         return await step(request, twin, name, cfg)
 
-    gated = owner_route(_served, operation)
+    return audit_gated(owner_route(_served, operation), twin)
+
+
+def audit_gated(gated: Handler, twin: Handler) -> Handler:
+    """*gated*, answered ``503 audit_unavailable`` while the audit log cannot start."""
 
     async def _logged(request: web.Request) -> web.StreamResponse:
         from kiro_crew.sel import sel, sel_is_warm

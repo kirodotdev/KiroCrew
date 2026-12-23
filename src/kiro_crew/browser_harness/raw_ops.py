@@ -38,6 +38,7 @@ import re
 from typing import Any
 
 from kiro_crew.browser_harness import ops as _ops
+from kiro_crew.browser_harness import url_gate
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -274,13 +275,21 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     # so the name cannot be pointed somewhere else between this check and the socket.
     # A name that did not resolve here goes with no address: the worker looks it up
     # itself and holds its answers to the same rule (``helper_worker._checked_answers``).
+    # An IP literal goes with the address the gate judged it as, so the worker never
+    # dials the host text, which ``http.client`` and the OS resolver can read otherwise.
     # A request urllib sends to a proxy keeps no pin and no worker lookup
     # (``helper_worker._PinnedOpen``): the proxy looks the name up itself, so the
     # inward rule binds it only as far as the proxy's own destination rules.
     check = await ctx.check_host(url)
     if check is not None and check.inward:
         return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
-    pin = {"addresses": list(check.addresses)} if check is not None else {}
+    literal = url_gate.literal_address(url)
+    if check is not None:
+        pin = {"addresses": list(check.addresses)}
+    elif literal is not None:
+        pin = {"addresses": [literal]}
+    else:
+        pin = {}
     headers = _headers(args.get("headers"))
     if isinstance(headers, str):
         return _ops.refusal("bad_headers", headers)

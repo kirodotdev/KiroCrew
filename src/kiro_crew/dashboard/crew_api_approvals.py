@@ -52,7 +52,7 @@ NAMESPACE = "default"
 
 # shortcut: proposals to be confirmed (the Crew API RFC, "Routes outside the 59"). The
 # record keeps this many approvals; past it the oldest answered or expired ones are
-# dropped, never a pending one.
+# dropped, never a pending one or one whose request is in the list a sync is given.
 MAX_RECORDS = 1000
 #: The longest tool name and reason a record keeps.
 TOOL_MAX = 200
@@ -389,6 +389,7 @@ class ApprovalIndex:
         now = int(self._clock())
         waiting = {item.target: item for item in live}
         known: set[Target] = set()
+        settled: list[tuple[dict[str, Any], Any]] = []
         for record in records.values():
             target: Target = (record["origin"], record["slot"], record["instance"])
             known.add(target)
@@ -425,9 +426,25 @@ class ApprovalIndex:
             }
             # The one place a request's ending is watched, whichever surface answers it.
             item.future.add_done_callback(functools.partial(self._ended, approval_id))
-        done = [key for key, record in records.items() if record["state"] != "pending"]
+            if item.future.done():
+                settled.append((records[approval_id], item.future))
+        # The row of a request in *live* is kept even once it has ended: ``record_raised``
+        # returns the row of each prompt it listed, one that ended meanwhile included.
+        done = [
+            key
+            for key, record in records.items()
+            if record["state"] != "pending"
+            and (record["origin"], record["slot"], record["instance"]) not in waiting
+        ]
         for key in done[: max(0, len(records) - MAX_RECORDS)]:
             del records[key]
+        # A done future's callback runs on a later step of the loop, which can come after
+        # the caller's ``store`` took its rows, so a request that ended before its record
+        # was made gets its ending here, as ``_ended`` gives one.
+        for record, future in settled:
+            state, reason = _ending(future)
+            if not self._cut_by_closing(state):
+                _end(record, state=state, expired_reason=reason, decided_at=now)
         return records
 
     def settle(
@@ -527,7 +544,8 @@ async def finish_writes_before_exit(state: Any, wait_secs: float | None, occasio
 #: serves: which job asked, the task run, the card marks, and the request's own id,
 #: instance and time. The tool, its input, its purpose and the session are left out:
 #: the approval row already carries them (``tool``, ``arguments``, ``reason``,
-#: ``conversation``). ``person_only`` is left out too: only a trust grant's sweep reads it.
+#: ``conversation``). ``person_only`` and ``yolo_answers`` are left out too: only a trust
+#: grant's sweep reads them.
 BACKGROUND_REQUEST_FIELDS = (
     "id",
     "instance",
@@ -537,11 +555,15 @@ BACKGROUND_REQUEST_FIELDS = (
     "aws_first_use",
     "soft_confirm",
     "soft_confirm_why",
+    "session_allow",
     "deny_override_rule",
     "deny_override_reason",
     "deny_override_family",
     "deny_override_detail",
     "deny_override_command",
+    "deny_override_irreversible",
+    "deny_override_session_only",
+    "deny_override_once_only",
     "run_task_id",
     "task_index",
 )
@@ -607,13 +629,20 @@ async def record_raised(state: Any, slot_key: str) -> list[tuple[dict[str, Any],
 
     A ``POST /v1/responses`` turn calls this when it reads its own tool prompt, so the
     prompt has its ``apr_`` id when it is raised and the turn can announce it
-    (``crew_api_responses``). Returns, once the records are written, each pending
-    record of a prompt waiting on *slot_key*, with that request's future. Raises when
+    (``crew_api_responses``). Returns, once the records are written, the record of each
+    prompt waiting on *slot_key*, with that request's future. A prompt that waited when
+    this was called keeps its record even when it is answered while the record file is
+    first read, and the record holds that ending when it is first written. Raises when
     the record file cannot be read or written.
     """
     index = gateway_approval_index(state)
+    # Listed before the first read of the file yields the loop: an answer given meanwhile
+    # ends the request, and an ended request is not listed.
+    early = [item for item in live_approvals(state) if item.target[:2] == ("native", slot_key)]
     await index.load()
-    live = live_approvals(state)
+    # Early prompts come first in their own order, each refreshed when still listed.
+    fresh = {item.target: item for item in live_approvals(state)}
+    live = [fresh.pop(item.target, item) for item in early] + list(fresh.values())
     records = index.sync(live, index.observe(live))
     by_target = {(r["origin"], r["slot"], r["instance"]): r for r in records.values()}
     raised = [

@@ -17,6 +17,7 @@
 import { installSessionExpiryHandler } from './sessionExpirySignal'
 import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal, withOutageRead } from './apiError'
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
+import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
 import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
@@ -62,6 +63,7 @@ import { createAgentsEndpoints } from './client/agents'
 import { createChatSlotSettingsEndpoints } from './client/chatSlotSettings'
 import { createFilesEndpoints } from './client/files'
 import { createCronEndpoints } from './client/cron'
+export type { AutomationRow, AutomationStore, AutomationsResponse } from './client/cron'
 import { createHooksEndpoints } from './client/hooks'
 import { createSkillsEndpoints } from './client/skills'
 import { createSteeringEndpoints } from './client/steering'
@@ -405,6 +407,7 @@ export function removeAuthBanner(): void {
   // hand-off. Deliberately after the stale-owner return above: that denial is not
   // disproved by an unrelated success, and re-asking the hub for it loops forever.
   _embeddedHandoffPosted = false
+  noteNotSignedIn(false)
   if (!_sessionExpiredShown) return
   _sessionExpiredShown = false
   const el = document.getElementById('mc-session-expired')
@@ -596,7 +599,9 @@ function showSessionExpiredBanner(lead?: string): void {
   el.id = 'mc-session-expired'
   el.style.cssText = AUTH_BANNER_CSS
   const b = document.createElement('b')
-  b.textContent = lead ?? i18nT('api.client.session_expired')
+  // Raised once the refresh answered: with no refresh cookie at all nothing expired.
+  b.textContent = lead
+    ?? (isNotSignedIn() ? i18nT('api.client.browser_not_signed_in') : i18nT('api.client.session_expired'))
   const input = document.createElement('input')
   input.type = 'text'
   input.placeholder = i18nT('api.client.paste_token_url_or_raw_token')
@@ -1399,18 +1404,25 @@ const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
  * session poll's in its remote-sessions banner, and each hand-off reads the report `apiFailure`
  * pins to the error, so journaling them would only file a dashboard-wide error report on
  * whatever route was open.
- * Named for the routes, not the denials: only the two polls (`crewPeerFolders`,
- * `instanceChatSlots`) use them; `crewPeerGet`, which backs the reads a person starts (opening
- * a crew chat window), keeps `j`. Every other refusal still journals from both polls:
- * `proxy_no_credential` and `proxy_unauthorized` need a person, and `proxy_peer_unreachable`
- * is a crew failing to answer outside a restart the hub runs.
+ * Named for the routes, not the denials: those two polls (`crewPeerFolders`, `instanceChatSlots`)
+ * and the Channels page's crew room polls (`crewPeerRooms`, which also skip the crew's own
+ * `503 channels_unavailable` while it boots, and which `isCrewRoomPollRoutine` keeps polling
+ * through exactly that list) use them; `crewPeerGet`,
+ * which backs the reads a person starts (opening a crew chat window), keeps `j`. Every other
+ * refusal still journals from these polls: `proxy_no_credential` and `proxy_unauthorized` need a
+ * person, and `proxy_peer_unreachable` is a crew failing to answer outside a restart the hub runs.
  */
 const CREW_POLL_ROUTINE: readonly BenignDenial[] = [
   { status: 503, code: 'proxy_peer_not_connected' },
   { status: 503, code: 'proxy_peer_restarting' },
 ]
+const CREW_ROOM_POLL_ROUTINE: readonly BenignDenial[] = [...CREW_POLL_ROUTINE, { status: 503, code: 'channels_unavailable' }]
 const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 const jInstanceChatSlots = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
+const jCrewPeerRooms = (r: Response) => parseJson(r, CREW_ROOM_POLL_ROUTINE)
+/** Whether a crew room poll failed with an answer `jCrewPeerRooms` did not journal: the room polls go on through exactly these. */
+export const isCrewRoomPollRoutine = (e: unknown): boolean =>
+  e instanceof ApiError && !e.authRequired && CREW_ROOM_POLL_ROUTINE.some(b => b.status === e.status && parseErrorCode(e.body) === b.code)
 
 /**
  * `POST /api/auth/mobile-link/status` answering `not_found` for a sign-in link the
@@ -1702,11 +1714,16 @@ installApiTransport({
 // `./kiroUsageTypes`; `KiroAccountModal`, `api/kiroUsage.ts` and
 // `./client/telemetry` read them from this module.
 export type {
+  KiroAddOnCredits,
+  KiroAddOnCreditsPayload,
+  KiroAmounts,
+  KiroAmountsPayload,
   KiroBonusCreditGrant,
   KiroBonusCreditGrantPayload,
+  KiroCreditPool,
+  KiroCreditPoolPayload,
   KiroCreditUsage,
   KiroUsageBar,
-  KiroUsagePackPayload,
   KiroUsagePayload,
   KiroUsageRefreshResponse,
   KiroUsageWindow,
@@ -1738,6 +1755,7 @@ const transport: ClientTransport = {
   jKasLoginRead,
   jCrewPeerFolders,
   jInstanceChatSlots,
+  jCrewPeerRooms,
   jMobileLinkStatus,
   sessionKeyHeader: _sk,
   checkSessionExpired,

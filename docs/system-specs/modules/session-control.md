@@ -134,6 +134,21 @@ session <caller> via <verb>]` envelope so the target's transcript can never
 render it as something the person typed, and channel agents are blocked from it
 outright.
 
+**What a turn sends takes no more of the target's Trust or YOLO than the turn itself
+does.** A turn that follows no chat mode (a Dashboard card's, an app's, a messaging
+channel's, another dashboard user's, or one such text was steered into) hands that on,
+and so does a Slack reply's turn on a scheduled job's session; the owner's own turn in a
+Discord or Telegram direct message does not:
+the turn its message starts, or steers, in the target follows none either
+(`dashboard/outside_text.sender_is_outside`, carried as `session_deliver.Origin.outside_text`).
+`send_to_target` reads it once, before its first await, and `broadcast_to_targets` once for
+the whole audience, so the sender's next turn cannot answer for this one; every arm then
+says it: the started turn, the queue entry (`OUTSIDE_TEXT_META_KEY`), the steer, a steer held
+for a tool boundary, and the queued copy of a steer that could not be delivered. An idle
+chat, a scheduled job and the owner's own turn send as the crew. Only text the calling
+session's turn wrote is read this way (`_TURN_WRITTEN_VIAS`): a workflow script's send
+belongs to its run, whose caller passes `outside_text` itself.
+
 A send from a work-ledger conductor to the worker it bound also hands that
 worker's waiting item back (`work_ledger.read_send_handback` before delivery,
 `stamp_send_handback` after). It writes only when the target's binding resolves
@@ -939,8 +954,11 @@ an ordinary folder the person may rename, move or delete. Agent sync does the
 same for each V2 store it retires (`installed_agents`). Nothing else unlocks a
 home; a config read that finds no Bot never does. Accepted gap: a Bot removed
 by hand-editing `config.json` leaves its home locked. The sidebar draws the subtree
-the same way: no menu, no new-chat control, no rename, no drag, no drop
-(`isMateManaged`). Folders a Bot
+the same way: no write in its menu, no new-chat control, no rename, no drag, no
+drop (`isMateManaged`). The home and every folder inside it other than an empty
+one open a menu, by right-click or ⋯, holding one item that opens the Bot on the
+Bots page (`MateFolderOpenItem`). The item is disabled while no roster row names
+the Bot, and in the IDE's embedded Sessions pane. Folders a Bot
 made before this rule are left where they are. Pinned in
 `test/test_mate_folders.py`.
 
@@ -1320,18 +1338,13 @@ load (`_SECURITY_BOUNDED_FIELDS`) with a SEL `config_bounds_clamped` event.
 else 1-32, `BOT_MAX_WORKERS_MAX` in `config/sections_session.py`) bounds how many
 sessions that run as one Bot, and that a session-control verb opened, are live at
 once.
-While the Bot's `worker_conducts` switch is on, 0 reads as
-`BOT_MAX_WORKERS_CONDUCTING` (4), so a tree of conducting workers is bounded when
-the owner chose no number; a limit the owner set is used as is.
+The Bot's `worker_conducts` switch does not change it: 0 sets no limit while
+the switch is on too
+([decision](../../decisions/2026-12-22-conducting-bot-no-fixed-worker-cap.md)).
 `session_create` (from the Bot's chat, a worker, or any session those opened),
-`session_revive` and `session_fork` ask
-`mate_worker_conducts.effective_worker_cap_refusal` with the execution record the
-new slot will run under, for any record that carries a member id. It is `worker_cap_refusal`
-(`dashboard/state_parts/bot_worker_cap.py`) except for a Bot with no limit whose
-switch is on, or whose caller holds the conducting kit
-(`mate_worker_conducts.holds_conducting_kit`: a conducting worker keeps the bound
-it started under until its next start), which it asks `bot_worker_cap_refusal`
-under the bound. A create past it is
+`session_revive` and `session_fork` ask `worker_cap_refusal`
+(`dashboard/state_parts/bot_worker_cap.py`) with the execution record the
+new slot will run under, for any record that carries a member id. A create past it is
 refused `bot_worker_cap_reached` (409) with nothing minted; a handoff opens nothing
 and is not asked. A slot counts while it is live in `state._slots` and its key is
 one of the Bot's own workers (`members.crewmate_worker_member_id`, unchanged: that
@@ -1423,7 +1436,7 @@ the sid is written to the transcript, which an agent's file tools can edit, so a
 metadata edit cannot forge the gateway-authored lineage the fenced crew log
 records (see `crew-log-emitter.md`).
 
-**Approval posture** — the caller's `_trust` and `_trust_reads` transfer, so a
+**Approval posture** — the caller's `_trust` (a Crew Mode card trust included) and `_trust_reads` transfer, so a
 trusted operator's dispatched worker does not stall on a prompt nobody is
 watching. This is the posture `parent_trusted` already gives a `spawn_run`
 subagent, which reads the parent's stored `"auto"` policy, so the same delegation

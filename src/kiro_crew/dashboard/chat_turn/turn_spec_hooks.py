@@ -114,6 +114,7 @@ if TYPE_CHECKING:
         _credential_tool_hint_for,
         _redact_display_text,
     )
+    from kiro_crew.dashboard.chat_turn.host_refusals import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
     from kiro_crew.dashboard.chat_turn.recipient import (
@@ -127,14 +128,15 @@ if TYPE_CHECKING:
         slack_publication_withheld,
     )
     from kiro_crew.dashboard.chat_turn.session_events import _hold_notice_row
-    from kiro_crew.dashboard.chat_turn.tool_approval import (
-        _SPEC_HOOKS_UNREADABLE_BLOCK,
-        _owed_refusal_reasons,
-        _project_hook_files_unreadable_block,
+    from kiro_crew.dashboard.chat_turn.spec_hook_notices import (
         _spec_confirm_hooks_notice,
         _spec_hooks_run_nowhere_notice,
-        _spec_keys_notice,
         _spec_withheld_hooks_notice,
+    )
+    from kiro_crew.dashboard.chat_turn.tool_approval import (
+        _SPEC_HOOKS_UNREADABLE_BLOCK,
+        _project_hook_files_unreadable_block,
+        _spec_keys_notice,
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _queue_recovery

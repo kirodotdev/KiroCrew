@@ -6,6 +6,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import BotChannelsSection from './BotChannelsSection'
 import { api } from '../../api/client'
+import { ApiError } from '../../api/apiError'
 import type { BotChannelsRead } from '../../api/client/agents'
 import { i18nT } from '../../i18n/t'
 import { setUpdateProgress } from '../../store/dashboardSlice'
@@ -15,7 +16,7 @@ vi.mock('../../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../../api/client')>()
   return {
     ...mod,
-    api: { ...mod.api, botChannels: vi.fn(), saveBotChannel: vi.fn(), removeBotChannel: vi.fn(), restartGateway: vi.fn() },
+    api: { ...mod.api, botChannels: vi.fn(), saveBotChannel: vi.fn(), removeBotChannel: vi.fn(), restartBotChannel: vi.fn(), restartGateway: vi.fn() },
   }
 })
 
@@ -34,6 +35,7 @@ beforeEach(() => {
   vi.mocked(api.botChannels).mockReset()
   vi.mocked(api.saveBotChannel).mockReset()
   vi.mocked(api.removeBotChannel).mockReset()
+  vi.mocked(api.restartBotChannel).mockReset()
   vi.mocked(api.restartGateway).mockReset()
   // Slack v2 needs MCP events on; the off case below turns Slack v2 itself off.
   setPreviewFlag(PREVIEW_MCP_EVENTS, true)
@@ -103,6 +105,43 @@ describe('BotChannelsSection', () => {
     expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
   })
 
+  it('offers no restart for a token-less connection on socket mode, which no restart starts', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED, slack_transport: 'socket' as const, connections: [{
+        ...SAVED.connections[0], restart_needed: true, has_bot_token: false, has_app_token: false, needs_tokens: true,
+      }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const row = await screen.findByTestId('bot-channel-slack')
+    expect(row.textContent).toContain(i18nT('pages.membersPage.bot_channels_status_needs_tokens'))
+    expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
+  })
+
+  it('still offers a restart for a hand-written connection whose tokens come from a file', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED, slack_transport: 'socket' as const, connections: [{
+        ...SAVED.connections[0], managed: false, restart_needed: true, has_bot_token: false, has_app_token: false,
+      }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    expect(await screen.findByTestId('bot-channels-restart')).toBeTruthy()
+  })
+
+  it('over the relay a token-less connection waits for a restart as usual', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED, slack_transport: 'relay' as const, connections: [{
+        ...SAVED.connections[0], restart_needed: true, has_bot_token: false, has_app_token: false, needs_tokens: true,
+      }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const row = await screen.findByTestId('bot-channel-slack')
+    expect(row.textContent).toContain(i18nT('pages.membersPage.bot_channels_status_restart'))
+    expect(await screen.findByTestId('bot-channels-restart')).toBeTruthy()
+  })
+
   it('offers no restart once every connection runs', async () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue({
@@ -111,6 +150,60 @@ describe('BotChannelsSection', () => {
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
     expect(await screen.findByTestId('bot-channel-slack')).toBeTruthy()
     expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
+  })
+
+  it('restarts only this connection while a host runs, not the product', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const live: BotChannelsRead = { ...SAVED, live: true }
+    const running: BotChannelsRead = { ...live, connections: [{ ...SAVED.connections[0], restart_needed: false }] }
+    vi.mocked(api.botChannels).mockResolvedValue(live)
+    vi.mocked(api.restartBotChannel).mockResolvedValue(running)
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const button = await screen.findByTestId('bot-channel-restart-slack')
+    expect(button.textContent).toBe(i18nT('pages.membersPage.bot_channels_restart_connection', { channel: i18nT('pages.membersPage.bot_channels_slack') }))
+    expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
+    expect(screen.getByTestId('bot-channel-slack').textContent).toContain(i18nT('pages.membersPage.bot_channels_status_apply'))
+    expect(screen.getByTestId('bot-channels-group').textContent).toContain(i18nT('pages.membersPage.bot_channels_live_caption'))
+    fireEvent.click(button)
+    await waitFor(() => expect(api.restartBotChannel).toHaveBeenCalledWith('momo', 'momo', 'slack-momo'))
+    await waitFor(() => expect(screen.getByTestId('bot-channel-slack').textContent).toContain(i18nT('pages.membersPage.bot_channels_status_connected')))
+    expect(api.restartGateway).not.toHaveBeenCalled()
+  })
+
+  it('offers a restart for a valid hand-written connection while a host runs', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED,
+      live: true,
+      connections: [{ ...SAVED.connections[0], managed: false, restart_needed: true }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    expect(await screen.findByTestId('bot-channel-restart-slack')).toBeTruthy()
+  })
+
+  it('names the server on each restart button when two connections share a chat app', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const second = { ...SAVED.connections[0], server: 'slack-momo-2', managed: false }
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, live: true, connections: [SAVED.connections[0], second] })
+    vi.mocked(api.restartBotChannel).mockResolvedValue({ ...SAVED, live: true })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const slack = i18nT('pages.membersPage.bot_channels_slack')
+    const buttons = await screen.findAllByTestId('bot-channel-restart-slack')
+    expect(buttons.map((b) => b.textContent)).toEqual(['slack-momo', 'slack-momo-2'].map((server) =>
+      i18nT('pages.membersPage.bot_channels_restart_connection', { channel: `${slack} (${server})` })))
+    fireEvent.click(buttons[1])
+    await waitFor(() => expect(api.restartBotChannel).toHaveBeenCalledWith('momo', 'momo', 'slack-momo-2'))
+  })
+
+  it('keeps the restart button on a row the host last read as denied', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED,
+      live: true,
+      connections: [{ ...SAVED.connections[0], denied: true }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    expect(await screen.findByTestId('bot-channel-restart-slack')).toBeTruthy()
   })
 
   it('shows each saved sender by name with the role a Bot turn reads', async () => {
@@ -173,6 +266,25 @@ describe('BotChannelsSection', () => {
     expect(vi.mocked(api.saveBotChannel).mock.calls[0][2].allow_senders).toEqual(['W0177LYHHB9', 'U0ADA0001'])
   })
 
+  it('says who follows the Trust, and why a * with no channel is refused', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue(SAVED)
+    vi.mocked(api.saveBotChannel).mockRejectedValue(
+      new ApiError(400, 'raw text', JSON.stringify({ error: 'raw text', code: 'everyone_needs_channel' })),
+    )
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    const trustHint = screen.getByText(i18nT('pages.membersPage.bot_channels_senders_trust_hint', {
+      trust: i18nT('components.approvalModePicker.trust_label'),
+    }))
+    expect(trustHint.textContent).toContain('On Trust')
+    fireEvent.change(screen.getByTestId('bot-channel-allow_senders'), { target: { value: 'W0177LYHHB9, *' } })
+    fireEvent.click(screen.getByTestId('bot-channel-save'))
+    await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2].allow_senders).toEqual(['W0177LYHHB9', '*'])
+    expect(await screen.findByText(i18nT('pages.membersPage.bot_channels_err_everyone'))).toBeTruthy()
+  })
+
   it('offers Connect Slack and says a restart is needed', async () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue(EMPTY)
@@ -227,6 +339,22 @@ describe('BotChannelsSection', () => {
     fireEvent.click(screen.getByTestId('bot-channel-remove-confirm'))
     await waitFor(() => expect(api.removeBotChannel).toHaveBeenCalledWith('momo', 'slack', 'momo'))
     expect(await screen.findByTestId('bot-channel-connect-slack')).toBeTruthy()
+  })
+
+  it('says a restart applies a remove the running host did not take, not to try again', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    // A host runs, so the page's own caption is the live one: the restart text
+    // below can only be the refusal's.
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, live: true })
+    vi.mocked(api.removeBotChannel).mockRejectedValue(
+      new ApiError(500, 'raw text', JSON.stringify({ error: 'raw text', code: 'not_applied' })),
+    )
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    fireEvent.click(screen.getByTestId('bot-channel-remove'))
+    fireEvent.click(screen.getByTestId('bot-channel-remove-confirm'))
+    expect(await screen.findByText(i18nT('pages.membersPage.bot_channels_restart_caption'))).toBeTruthy()
+    expect(screen.queryByText(i18nT('pages.membersPage.bot_channels_err_generic'))).toBeNull()
   })
 
   it('edits without resending a token the person left empty', async () => {
@@ -361,5 +489,73 @@ describe('BotChannelsSection', () => {
       create: false,
       allow_conversations: ['C0LISTED', 'G0PRIVATE'],
     })
+  })
+
+  it('over the relay asks for no token and saves once a channel id is listed', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const relay: BotChannelsRead = { ...EMPTY, slack_transport: 'relay' }
+    vi.mocked(api.botChannels).mockResolvedValue(relay)
+    vi.mocked(api.saveBotChannel).mockResolvedValue({ ...SAVED, slack_transport: 'relay' })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-connect-slack'))
+    expect(screen.queryByTestId('bot-channel-bot_token')).toBeNull()
+    expect(screen.queryByTestId('bot-channel-app_token')).toBeNull()
+    expect(screen.queryByTestId('bot-channel-create-app')).toBeNull()
+    // The hint names the rule: at least one channel id, no direct messages.
+    expect(screen.getByTestId('bot-channel-conversations-hint').textContent).toBe(
+      i18nT('pages.membersPage.bot_channels_relay_conversations_hint'),
+    )
+    const save = screen.getByTestId('bot-channel-save') as HTMLButtonElement
+    fireEvent.change(screen.getByTestId('bot-channel-allow_senders'), { target: { value: 'W0177LYHHB9' } })
+    expect(save.disabled).toBe(true)
+    fireEvent.change(screen.getByTestId('bot-channel-allow_conversations'), { target: { value: 'D0DM' } })
+    expect(save.disabled).toBe(true)
+    fireEvent.change(screen.getByTestId('bot-channel-allow_conversations'), { target: { value: 'D0DM, C0MOMO' } })
+    expect(save.disabled).toBe(false)
+    fireEvent.click(save)
+    await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalledWith('momo', 'slack', {
+      member: 'momo',
+      create: true,
+      tokens: {},
+      allow_senders: ['W0177LYHHB9'],
+      allow_conversations: ['D0DM', 'C0MOMO'],
+      owner_id: '',
+    }))
+  })
+
+  it('shows the relay refusal as a channel id rule', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const { ApiError } = await import('../../api/apiError')
+    vi.mocked(api.botChannels).mockResolvedValue({ ...EMPTY, slack_transport: 'relay' })
+    vi.mocked(api.saveBotChannel).mockRejectedValue(
+      new ApiError(400, 'refused', JSON.stringify({ error: 'refused', code: 'relay_needs_channel' })),
+    )
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-connect-slack'))
+    fireEvent.change(screen.getByTestId('bot-channel-allow_senders'), { target: { value: 'W0177LYHHB9' } })
+    fireEvent.change(screen.getByTestId('bot-channel-allow_conversations'), { target: { value: 'C0MOMO' } })
+    fireEvent.click(screen.getByTestId('bot-channel-save'))
+    expect((await screen.findByTestId('bot-channel-save-error')).textContent).toContain(
+      i18nT('pages.membersPage.bot_channels_err_relay_channel'),
+    )
+  })
+
+  it('on socket mode says a token-less connection needs tokens and asks for both', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const bare = { ...SAVED, slack_transport: 'socket' as const, connections: [{
+      ...SAVED.connections[0], restart_needed: false, has_bot_token: false, has_app_token: false, needs_tokens: true,
+      allow_conversations: ['C0MOMO'],
+    }] }
+    vi.mocked(api.botChannels).mockResolvedValue(bare)
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const row = await screen.findByTestId('bot-channel-slack')
+    expect(row.textContent).toContain(i18nT('pages.membersPage.bot_channels_status_needs_tokens'))
+    fireEvent.click(row)
+    const save = screen.getByTestId('bot-channel-save') as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    fireEvent.change(screen.getByTestId('bot-channel-bot_token'), { target: { value: 'xoxb-1' } })
+    expect(save.disabled).toBe(true)
+    fireEvent.change(screen.getByTestId('bot-channel-app_token'), { target: { value: 'xapp-1' } })
+    expect(save.disabled).toBe(false)
   })
 })

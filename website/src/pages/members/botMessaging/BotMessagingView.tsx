@@ -22,7 +22,7 @@ import { reportForError } from '../../../utils/errorReport'
 import type { BotMessagingStatus, Conversation as Channel, ListenMode, Msg } from './botMessagingApi'
 import { REACTION_EMOJI } from './reactionEmoji'
 import {
-  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
+  botMessagingView, isBotMessagingBlocked, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
 } from './useBotMessaging'
 
 /** An action whose failure the surface shows: `run` starts it, `failed` says it failed. */
@@ -456,8 +456,9 @@ export function InfoPanel({ channelId, className = '', onClose }: { channelId: s
             <span className="truncate">{name(id)}</span>
             {isBot(id) && <BotTag />}
             {/* Each Bot's listen mode on its own row, so any Bot here can be set
-                from this drawer, not only the one whose chat it was opened from. */}
-            {isBot(id) && c.kind === 'channel' ? (
+                from this drawer, not only the one whose chat it was opened from.
+                A home channel's members and listen mode are fixed: no controls. */}
+            {isBot(id) && c.kind === 'channel' && !c.homeOf ? (
               <NativeSelect
                 aria-label={`${name(id)}: ${t('pages.botMessaging.listens_to')}`}
                 value={c.listen[id] === 'mentions' ? 'mentions' : 'all'}
@@ -477,7 +478,7 @@ export function InfoPanel({ channelId, className = '', onClose }: { channelId: s
             )}
             {/* No remove until the user list says who the owner is (`me` is ''
                 before it loads): the owner's own row never gets one. */}
-            {c.kind === 'channel' && !!me && id !== me && (
+            {c.kind === 'channel' && !c.homeOf && !!me && id !== me && (
               <Btn
                 aria-label={t('pages.botMessaging.remove_member', { name: name(id) })}
                 title={t('pages.botMessaging.remove_member', { name: name(id) })}
@@ -491,7 +492,7 @@ export function InfoPanel({ channelId, className = '', onClose }: { channelId: s
           </li>
         ))}
       </ul>
-      {c.kind === 'channel' && (
+      {c.kind === 'channel' && !c.homeOf && (
         <div className="flex flex-col gap-1">
           <Btn onClick={() => setAdding(v => !v)} aria-expanded={adding} className="justify-center">
             <Plus className="lucide-inline" aria-hidden="true" />{t('pages.botMessaging.add_member')}
@@ -732,7 +733,7 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
 export function NewChannelDialog({ bot }: { bot: string | null }) {
   const { t } = useTranslation()
   const { newOpen } = useBotMessagingView()
-  const { me, users } = useBotMessagingUsers()
+  const { me, users, name: nameOf, loaded, error: usersError } = useBotMessagingUsers()
   const actions = useBotMessagingActions()
   const [name, setName] = useState('')
   const [picked, setPicked] = useState<string[]>([])
@@ -768,19 +769,34 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       setCreating(false)
     }
   }
-  const pickRow = (kind: 'bot' | 'person') => (
-    <div className="flex flex-wrap gap-1.5">
-      {Object.entries(users).filter(([, w]) => w.kind === kind).map(([id, w]) => {
-        const locked = fixed.includes(id)
-        return (
-          <label key={id} className={`flex items-center gap-1.5 rounded-md border border-border bg-bg-elevated px-2 py-1 text-[13px] ${locked ? 'opacity-70' : 'cursor-pointer'}`}>
-            <Checkbox checked={locked || picked.includes(id)} disabled={locked} onChange={() => toggle(id)} />
-            <Face id={id} size={18} />{w.name}
-          </label>
-        )
-      })}
-    </div>
-  )
+  // A picker label is never bare: under it go the choices, and a line saying
+  // they are loading or that there is no one to add. The members already in
+  // (the owner, the Bot this opened from) show ticked but are not choices.
+  const pickRow = (kind: 'bot' | 'person') => {
+    const choices = Object.entries(users).filter(([, w]) => w.kind === kind)
+    const empty = !loaded || !choices.some(([id]) => !fixed.includes(id))
+    // "No bots yet." only when there are none; beside a member already in, "Nobody else to add."
+    const line = !loaded ? t('pages.botMessaging.new_loading') : kind === 'bot' && choices.length === 0 ? t('pages.botMessaging.new_no_bots') : t('pages.botMessaging.new_no_people')
+    return (
+      <div className="flex flex-wrap gap-1.5">
+        {choices.map(([id]) => {
+          const locked = fixed.includes(id)
+          return (
+            <label key={id} className={`flex items-center gap-1.5 rounded-md border border-border bg-bg-elevated px-2 py-1 text-[13px] ${locked ? 'opacity-70' : 'cursor-pointer'}`}>
+              <Checkbox checked={locked || picked.includes(id)} disabled={locked} onChange={() => toggle(id)} />
+              <Face id={id} size={18} />{nameOf(id)}
+            </label>
+          )
+        })}
+        {empty && <span className="self-center text-[12.5px] text-muted" data-testid={`bot-messaging-new-${kind}-empty`}>{line}</span>}
+      </div>
+    )
+  }
+  // Either list's policy refusal is the dialog's state: it says why, hides the
+  // pickers and turns Create off. Otherwise the Bot list's own failure shows.
+  const readError = useBotMessagingReadError(null)
+  const usersBlocked = isBotMessagingBlocked(readError)
+  const shownError = usersBlocked ? readError : usersError
   return (
     <Modal
       open={newOpen}
@@ -791,7 +807,7 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       footer={(
         <div className="flex justify-end gap-2">
           <Btn onClick={close}>{t('pages.botMessaging.cancel')}</Btn>
-          <Btn primary disabled={!name.trim() || creating} onClick={() => void create()} data-testid="bot-messaging-create">
+          <Btn primary disabled={!name.trim() || creating || usersBlocked || !loaded} onClick={() => void create()} data-testid="bot-messaging-create">
             {t('pages.botMessaging.create')}
           </Btn>
         </div>
@@ -808,8 +824,24 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
           message={error === 'name_taken' ? t('pages.botMessaging.new_name_taken') : error === 'bad_name' ? t('pages.botMessaging.new_name_bad') : error === 'failed' ? t('pages.botMessaging.create_failed') : null}
           testId="bot-messaging-create-error"
         />
-        <div className="flex flex-col gap-1 text-[12.5px] text-muted">{t('pages.botMessaging.new_bots')}{pickRow('bot')}</div>
-        <div className="flex flex-col gap-1 text-[12.5px] text-muted">{t('pages.botMessaging.new_people')}{pickRow('person')}</div>
+        {shownError && (
+          // No hand-off: the half-filled dialog would be lost. Blocking: here the
+          // policy's refusal turns Create off, which is what this dialog is for.
+          <ErrorNotice
+            title={usersBlocked ? t('pages.botMessaging.policy_off_title') : t('pages.botMessaging.new_users_failed')}
+            message={usersBlocked ? t('pages.botMessaging.policy_off_body') : shownError.message || t('pages.botMessaging.new_users_failed')}
+            report={reportForError(shownError)}
+            testId="bot-messaging-new-users-error"
+          />
+        )}
+        {/* A failed refresh keeps the list it had, so what is picked stays in view;
+            with no list, or under the policy, there is nothing to pick. */}
+        {usersBlocked || (usersError && !loaded) ? null : (
+          <>
+            <div className="flex flex-col gap-1 text-[12.5px] text-muted">{t('pages.botMessaging.new_bots')}{pickRow('bot')}</div>
+            <div className="flex flex-col gap-1 text-[12.5px] text-muted">{t('pages.botMessaging.new_people')}{pickRow('person')}</div>
+          </>
+        )}
         <label className="flex items-center gap-2 text-[13px] text-text">
           <Checkbox checked={priv} onChange={e => setPriv(e.target.checked)} />
           <Lock className="lucide-inline" aria-hidden="true" />{t('pages.botMessaging.new_private')}

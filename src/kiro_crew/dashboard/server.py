@@ -524,6 +524,7 @@ if TYPE_CHECKING:
         SubagentManager,
         TaskRunner,
     )
+    from kiro_crew.dashboard.low_battery_notice import LowBatteryNotifier  # noqa: F401
     from kiro_crew.dashboard.ssm_gate import GateRef as SsmGateRef
     from kiro_crew.dashboard.tailnet_direct import DirectGate, GateRef  # noqa: F401
     from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
@@ -779,6 +780,7 @@ async def start_dashboard(
     schedule_memory_preparation: "Callable[[DashboardState], asyncio.Task[None] | None] | None" = None,
     approval_mode: str | None = None,
     headless: bool = False,
+    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
 ) -> tuple[web.AppRunner, DashboardState]:
     """Start the dashboard web server.  Returns ``(runner, state)``.
 
@@ -812,6 +814,7 @@ async def start_dashboard(
         slack_client=slack_client,
         owner_id=owner_id,
     )
+    state.gateway_approval_mode = gateway_approval_mode  # a model's workflow start reads it
     # Before anything can serve a request: until _restore_dashboard_sessions has
     # rebuilt the slot set, a list read here would be missing every tab it has
     # not reached yet.
@@ -907,6 +910,9 @@ async def start_dashboard(
         )
     app["kiro_prerequisite_service"] = kiro_prerequisite_service
     state.kiro_prerequisite_service = app["kiro_prerequisite_service"]
+    from kiro_crew.dashboard import usage_limit_refresh
+
+    usage_limit_refresh.bind(state)  # the usage read a Kiro 402 waits for, before any poll
     # LTS build only: the gate starts open on that sign-in and closes if
     # it is lost. The middleware chain installed below reads it.
     from kiro_crew.dashboard.lts_gate_middleware import (
@@ -1704,10 +1710,6 @@ async def start_dashboard(
         idempotent, so the two paths need no branch between them.
         """
         _clear_override_derived_trust(state, source)
-        # A background job that ran under the grant that just ended stops too.
-        from kiro_crew.dashboard.background_tasks import on_timed_grant_expired
-
-        on_timed_grant_expired(state)
         state.broadcast_ws("yolo_expired", {"source": source})
         state.push_slots_update()
         # Slack notification (prevent GC with background_tasks set)

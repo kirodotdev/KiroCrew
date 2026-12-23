@@ -521,6 +521,20 @@ export type CreateArtifactRequest = {
     tags?: Array<string>;
 };
 
+/**
+ * Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model.
+ */
+export type CreateBotRequest = {
+    /**
+     * The new Bot's name, held to the dashboard's Bot name rules.
+     */
+    name: string;
+    /**
+     * The name of one of the App's own agents, as its agent file declares it.
+     */
+    template: string;
+};
+
 export type CreateCommentRequest = {
     /**
      * Reply to a comment.
@@ -962,6 +976,10 @@ export type Grant = {
  */
 export type GrantBots = {
     /**
+     * With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed).
+     */
+    app_created_ids?: Array<string>;
+    /**
      * With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only).
      */
     ids?: Array<string>;
@@ -1136,6 +1154,10 @@ export type GrantRequestStatus = 'pending' | 'approved' | 'denied' | 'expired';
  */
 export type GrantSelf = {
     bots?: {
+        /**
+         * With mode selected, the Bots this app created that it may use as well, none of them ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed).
+         */
+        app_created_ids?: Array<string>;
         ids?: Array<string>;
         mode?: 'selected' | 'app_created' | 'all';
     };
@@ -1488,6 +1510,14 @@ export type OwnerApproval = {
          */
         deny_override_family?: string;
         /**
+         * Set when the refused command cannot be undone. The high-risk row's reason.
+         */
+        deny_override_irreversible?: string;
+        /**
+         * Set when an allow covers this one call only.
+         */
+        deny_override_once_only?: string;
+        /**
          * The rule's reason.
          */
         deny_override_reason?: string;
@@ -1495,6 +1525,10 @@ export type OwnerApproval = {
          * Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
          */
         deny_override_rule?: string;
+        /**
+         * Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
+         */
+        deny_override_session_only?: string;
         /**
          * The id the job gave the request. It can recur; instance names this request.
          */
@@ -1508,6 +1542,10 @@ export type OwnerApproval = {
          * The task run a task gate belongs to.
          */
         run_task_id?: string;
+        /**
+         * Set when an allow covers this kind of call for the rest of the chat's session. Names each scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when none is a cloud service.
+         */
+        session_allow?: string;
         /**
          * Names the high-risk row the call matched, set when a person must confirm it.
          */
@@ -1811,6 +1849,48 @@ export type OwnerBotGoals = {
     spend?: {
         [key: string]: unknown;
     } | null;
+};
+
+/**
+ * The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
+ */
+export type OwnerBotRegister = {
+    approval_mode?: string;
+    description?: string;
+    display_name?: string;
+    /**
+     * The agent the Bot boots from. Required when the Bot is created.
+     */
+    kiro_agent?: string;
+    model?: string;
+    reasoning_effort?: string;
+    session_color?: string;
+    source?: string;
+    triggers?: string;
+    workspace?: string;
+};
+
+export type OwnerBotRegistered = {
+    /**
+     * true when this call made the Bot.
+     */
+    created: boolean;
+    /**
+     * The new Bot's immutable identity. Only on a create.
+     */
+    member_id?: string;
+    /**
+     * The Bot's config name.
+     */
+    name: string;
+    /**
+     * The Bot's slug, the path value of its other Owner routes.
+     */
+    slug: string;
+    /**
+     * The create's warnings, as POST /api/agents answers them. Only on a create, when there are any.
+     */
+    warnings?: Array<string>;
 };
 
 export type OwnerBotRemoved = {
@@ -2185,7 +2265,7 @@ export type UpdateScheduleSpec = unknown & {
 };
 
 /**
- * Filled when token counts are known; otherwise the whole field is null, never 0.
+ * Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript).
  */
 export type Usage = {
     /**
@@ -2355,7 +2435,7 @@ export type CreateConversationErrors = {
      */
     403: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -2423,7 +2503,7 @@ export type DeleteConversationErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -2555,7 +2635,7 @@ export type UpdateConversationErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -2960,7 +3040,7 @@ export type CreateArtifactErrors = {
      */
     403: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -3311,7 +3391,7 @@ export type CreateArtifactCommentErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -3416,6 +3496,72 @@ export type ListArtifactVersionsResponses = {
 };
 
 export type ListArtifactVersionsResponse = ListArtifactVersionsResponses[keyof ListArtifactVersionsResponses];
+
+export type GetBotMessagingHomeData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's member slug
+         */
+        bot: string;
+    };
+    query?: never;
+    url: '/v1/crew/bot-messaging/bots/{bot}/home';
+};
+
+export type GetBotMessagingHomeErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetBotMessagingHomeError = GetBotMessagingHomeErrors[keyof GetBotMessagingHomeErrors];
+
+export type GetBotMessagingHomeResponses = {
+    /**
+     * The Bot's home channel, made on first open, with the caller among its people
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type GetBotMessagingHomeResponse = GetBotMessagingHomeResponses[keyof GetBotMessagingHomeResponses];
 
 export type CreateBotMessagingChannelData = {
     body: {
@@ -4276,6 +4422,77 @@ export type ListBotsResponses = {
 
 export type ListBotsResponse = ListBotsResponses[keyof ListBotsResponses];
 
+export type CreateBotData = {
+    body: CreateBotRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/bots';
+};
+
+export type CreateBotErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CreateBotError = CreateBotErrors[keyof CreateBotErrors];
+
+export type CreateBotResponses = {
+    /**
+     * The Bot that was created; it joins this grant's app_created range automatically
+     */
+    201: Bot;
+};
+
+export type CreateBotResponse = CreateBotResponses[keyof CreateBotResponses];
+
 export type ListBotGoalsData = {
     body?: never;
     headers?: {
@@ -4454,7 +4671,7 @@ export type CreateBotWakeErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -5881,6 +6098,70 @@ export type UpdateOwnerBotResponses = {
 
 export type UpdateOwnerBotResponse = UpdateOwnerBotResponses[keyof UpdateOwnerBotResponses];
 
+export type CreateOwnerBotData = {
+    body: OwnerBotRegister;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's name. A Bot whose config name or slug is this value is the one registered; a new one is created under this name, which must be a Bot id (1-64 letters, digits, '-' or '_').
+         */
+        slug: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}';
+};
+
+export type CreateOwnerBotErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateOwnerBotError = CreateOwnerBotErrors[keyof CreateOwnerBotErrors];
+
+export type CreateOwnerBotResponses = {
+    /**
+     * The Bot was already there; nothing was written
+     */
+    200: OwnerBotRegistered;
+    /**
+     * Created
+     */
+    201: OwnerBotRegistered;
+};
+
+export type CreateOwnerBotResponse = CreateOwnerBotResponses[keyof CreateOwnerBotResponses];
+
 export type CreateOwnerBotAvatarData = {
     body: OwnerBotAvatarUpload;
     headers?: {
@@ -7152,7 +7433,7 @@ export type CreateScheduleErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -7348,7 +7629,7 @@ export type RunScheduleErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -7539,7 +7820,7 @@ export type CreateWorkflowRunErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -7916,7 +8197,7 @@ export type CreateResponseErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**

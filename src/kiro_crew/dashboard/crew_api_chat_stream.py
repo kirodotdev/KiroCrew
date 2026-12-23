@@ -87,8 +87,8 @@ approval routes give it; how the approval ended arrives as its call's result. Th
 is read from the approval record (``crew_api_approvals.record_raised``) when the first
 reader reaches the item, or at once when the chat's event stream reads it too, so a
 turn with no reader writes no record. Readers stop at an item whose id is being read;
-an approval that ended before it was read, or whose record cannot be written, has no
-item for any reader. Every reader builds the events from the start of the record, so
+an approval that ended before that read began, or whose record cannot be written, has
+no item for any reader. Every reader builds the events from the start of the record, so
 ``sequence_number`` is the same for every reader. ``response_id`` with
 ``starting_after=N`` leaves out the events up to N of that response. A segment's cut
 is applied when the next text of a new segment arrives, so a run given back after a

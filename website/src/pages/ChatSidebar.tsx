@@ -93,7 +93,7 @@ import { useShortcutOrder } from './chat-sidebar/shortcuts'
 import { useFolderDropOps, useSidebarMoveUndo, useSidebarDragHandlers, useNativeSessionDrag } from './chat-sidebar/dnd/useSidebarDrag'
 import { useSidebarReveal } from './chat-sidebar/reveal'
 import { useHoldPinnedHeaderOnCollapse } from './chat-sidebar/stickyCollapse'
-import { useFolderChatCreate, useSessionCreate } from './chat-sidebar/create'
+import { useFolderChatCreate, useSessionCreate, type NewChatNotice } from './chat-sidebar/create'
 export { FOLDER_BODY_INSET_PX, FOLDER_BODY_CLS, BOARD_FOLDER_BODY_CLS, SIDEBAR_TEXT_CONTROL_CLS, STALE_TOGGLE_CLS } from './chat-sidebar/chrome'
 export { connectedChannelLinks } from './chat-sidebar/SessionRow'
 import type { ChatSidebarProps, SidebarScope } from './chat-sidebar/scope'
@@ -214,6 +214,9 @@ function ChatSidebarBody({
   // remoteCrewError below, but lives above the list rather than in the menu,
   // because the plain entries close the menu on select.
   const [newChatError, setNewChatError] = useState('')
+  // The same place's notice for a create that worked but made another type
+  // than its row named (a default folder pinned to a conductor): nothing failed.
+  const [newChatNotice, setNewChatNotice] = useState<NewChatNotice | null>(null)
   // A refused "Refresh PR status": same placement as newChatError, for the same
   // reason (the row closes the menu on select).
   const [prStatusRefreshError, setPrStatusRefreshError] = useState('')
@@ -399,10 +402,11 @@ function ChatSidebarBody({
   const bulkModel = useBulkModelSwitch({ localSlots, slots: bulkSlots })
   const resumeAll = useResumeAll({ localSlots, connected })
 
+  const pendingPinnedSortSave = useRef<Promise<boolean> | null>(null)
   const {
     pinned, pinnedOrder, pinnedRank, reorderPinned, pinAtDrop, pinnedOrderError, setPinnedOrderError,
     orderState: pinnedOrderState,
-  } = usePinnedSessionOrder({ localSlots, sortKey })
+  } = usePinnedSessionOrder({ localSlots, sortKey, pendingPinnedSortSave })
   // While a drag is in flight the row model keeps the filtered list it had when the
   // drag started, so the lanes hold still under the pointer.
   const [dragFrozen, setDragFrozen] = useState(false)
@@ -450,9 +454,23 @@ function ChatSidebarBody({
   // The manual order (sort "Manual"): the unpinned rows' places, the drop that
   // writes them in any sort, and the "Sorted by hand" undo it offers.
   const {
-    manualRank, drawnIndex, drawnOrder, reorderManual, pickSort, manualOrderError, setManualOrderError,
+    manualRank, drawnIndex, drawnOrder, sortedPins, reorderManual, sortPinnedByHand, notePinnedMove, pickSort, manualOrderError, setManualOrderError,
     offer: manualSortOffer, undo: undoManualSort, dismiss: dismissManualSort, bar: manualSortBar,
-  } = useManualSessionOrder({ localSlots, pinned, running: runningSet, unreadFirst, sortKey, setSortKey, frozen: dragFrozen })
+  } = useManualSessionOrder({ localSlots, pinned, running: runningSet, unreadFirst, sortKey, setSortKey, frozen: dragFrozen, pendingPinnedSortSave })
+  // The pinned rows in the order they are drawn: the stored order under Manual,
+  // the sort's otherwise. A pinned move and its insertion line read it.
+  const drawnPinnedOrder = sortKey === 'manual' ? pinnedOrder : sortedPins
+  const drawnPinnedRank = useMemo(() => (sortKey === 'manual' ? pinnedRank : new Map(sortedPins.map((key, index) => [key, index]))),
+    [sortKey, pinnedRank, sortedPins])
+  // Outside Manual, paint the move at once and save the sort before the order.
+  // A failed pin write restores the previous sort; pinned moves offer no Undo.
+  const reorderPinnedShown = useCallback((activeKey: string, overKey: string, shown?: readonly string[]) => {
+    if (sortKey === 'manual') {
+      if (reorderPinned(activeKey, overKey)) notePinnedMove()
+      return
+    }
+    reorderPinned(activeKey, overKey, sortedPins, sortPinnedByHand, shown)
+  }, [sortKey, sortedPins, reorderPinned, sortPinnedByHand, notePinnedMove])
 
   const {
     staleCollapseMs, setStaleCollapseMs, staleExpanded, setStaleExpanded, setStaleRecentlyMoved,
@@ -633,7 +651,7 @@ function ChatSidebarBody({
   const sidebarRows = buildSidebarRows({
     rows: allRows,
     local: {
-      folderOf: slotFolders, pinned, pinnedRank, unread: unreadSet, running: runningSet, recent: recentSet,
+      folderOf: slotFolders, pinned, pinnedRank: drawnPinnedRank, unread: unreadSet, running: runningSet, recent: recentSet,
       searchRanks: searchRanked, manualRank, drawnIndex, openKey: chipOpenSlot ?? null, unreadFirst, unreadOpenKey: unreadSortOpenSlot ?? null,
     },
     filters: {
@@ -939,13 +957,13 @@ function ChatSidebarBody({
   const rowStatusStore = useContext(RowStatusContext)
   const readOpenSlot = useCallback(() => rowStatusStore.get().activeSlot, [rowStatusStore])
   const { pin: pinSession } = sessionActions
-  const pinByDrop = useCallback((key: string, overKey: string, place: 'before' | 'after') => (
+  const pinByDrop = useCallback((key: string, overKey: string, place: 'before' | 'after') => {
     pinAtDrop(key, overKey, place, pinSession)
-  ), [pinAtDrop, pinSession])
+  }, [pinAtDrop, pinSession])
   const {
     handleSidebarDragStart, reportDndActive, handleSidebarDragEnd, handleSidebarDragCancel,
     handleSidebarDragOver,
-  } = useSidebarDragHandlers({ releaseHoverPin, setDragFrozen, hideFolderReorderHint, setActiveDrag, activeDrag, dragFrozen, folderReorderable, folderSortRead, showFolderReorderHint: reorderHintShown, moveFolderByDrag, reorderFolders, searchRanked, pinned, reorderPinned, pinByDrop, reorderManual: reorderManualShown, localSlots, readOpenSlot, onDropSessionRef, moveByDrag, folders, boardFolderCollapsed, updateFolderMutation, clearBoardCollapse })
+  } = useSidebarDragHandlers({ releaseHoverPin, setDragFrozen, hideFolderReorderHint, setActiveDrag, activeDrag, dragFrozen, folderReorderable, folderSortRead, showFolderReorderHint: reorderHintShown, moveFolderByDrag, reorderFolders, searchRanked, pinned, reorderPinned: reorderPinnedShown, pinByDrop, reorderManual: reorderManualShown, localSlots, readOpenSlot, onDropSessionRef, moveByDrag, folders, boardFolderCollapsed, updateFolderMutation, clearBoardCollapse })
   const {
     folderCreateError, setFolderCreateError, createChatInFolder, refuseCreateOffline,
   } = useFolderChatCreate({ folders, mode, dispatch, dropSlotMutation, onOpenSlotInNewTab, onSelectSlot, updateFolderMutation, clearBoardCollapse, connected, setFolderOfflineNotice })
@@ -953,7 +971,7 @@ function ChatSidebarBody({
   const {
     remoteCrewChatPreview,
     createChatMutation, createRemoteChatMutation, createEphemeralChatMutation, createAppSessionMutation,
-  } = useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotInNewTab, onSelectSlot, setRemoteCrewError, setNewChatMenuOpen, onOpenPeerSession })
+  } = useSessionCreate({ setNewChatError, setNewChatNotice, dispatch, mode, onOpenSlotInNewTab, onSelectSlot, setRemoteCrewError, setNewChatMenuOpen, onOpenPeerSession })
   // A conductor-lane member anchor opens on the Members page (see renderSessionRow).
   const navigate = useNavigate()
 
@@ -962,7 +980,7 @@ function ChatSidebarBody({
 
   const {
     startsAutomaticSection, reorderPinnedByKeyboard,
-  } = usePinnedKeyboardReorder({ searchRanked, isPinned: sidebarRows.isPinned, pinnedOrder, slotFolders, reorderPinned })
+  } = usePinnedKeyboardReorder({ searchRanked, isPinned: sidebarRows.isPinned, pinnedOrder: drawnPinnedOrder, sortKey, slotFolders, reorderPinned: reorderPinnedShown, releaseHoverPin })
   const reorderManualByKeyboard = useManualKeyboardReorder({ searchRanked, drawnOrder, slotFolders, reorderManual: reorderManualShown })
 
   // A row whose session belongs to another page (a crew member's own DM thread,
@@ -1002,7 +1020,7 @@ function ChatSidebarBody({
   // that rebuilds `activeDrag` with the same session leaves the rows alone.
   const dragInFlight = !!activeDrag
   const activeDraggedKey = activeDrag?.type === 'session' ? activeDrag.id : null
-  const activeDraggedPinnedIndex = activeDraggedKey !== null ? (pinnedRank.get(activeDraggedKey) ?? -1) : -1
+  const activeDraggedPinnedIndex = activeDraggedKey !== null ? (drawnPinnedRank.get(activeDraggedKey) ?? -1) : -1
   const activeDraggedDrawnIndex = activeDraggedKey !== null ? (drawnIndex.get(activeDraggedKey) ?? -1) : -1
   const manualSort = sortKey === 'manual'
   const tintAgents = rowAgents ?? installedAgents
@@ -1141,7 +1159,7 @@ function ChatSidebarBody({
     historySearchScan, historySearchSemantic, hoverPinRef, ime, installedAgents, instanceSessions, instantCloseId, isFolderFilteredOut,
     isFolderHidden, isMobile, isStaleExempt, keepCrewWorkerShown, lane, laneRowWindow, laneScrollMemory, laneSlots,
     laneSwitchLabel, lineage, listNarrowed, localSlots, missingLanes, modelFilterInverted, modelFilterRows,
-    moveByDrag, moveFolderTo, nativeSessionDrag, navigate, newChatError, newChatMenuOpen, nextLane, prStatusRefreshError,
+    moveByDrag, moveFolderTo, nativeSessionDrag, navigate, newChatError, newChatNotice, newChatMenuOpen, nextLane, prStatusRefreshError,
     onDropSessionRef, onShowSessionInPane, onMenuCloseAutoFocus, onOpenSlotInNewTab, onSelectSlot,
     openHistoryPane, openHitSlot, orderedColumns, paintedSidebarWidth, pinned, pinnedBandCaption, pinnedOrderError, popoverPos, queryClient, rawColumns,
     recentAmountDraft, recentUnitDraft, recentWindowMs, refetchColumns, refetchFolders, refetchTags,
@@ -1153,7 +1171,7 @@ function ChatSidebarBody({
     setDerivedHintCol, setEditingId, setEditName, setEditScope, setFilterSortOpen, setFlatView,
     setFolderActionError, setFolderCleanupOpen, setFolderCleanupRoot, setFolderCloseAllRoot, setFolderOfflineNotice, refuseCreateOffline, setFolderCreateError, setFolderModal, setFoldersShelved,
     setHistoryFilter, setHistoryOpen, setLaneScrollEl, setBroadcastOpen, setManageTagsOpen, setModelFilterExcluded,
-    setNewChatError, setNewChatMenuOpen, setPinnedOrderError, setPrStatusRefreshError, setRecentAmountDraft, setRemoteCrewError, setRenameError,
+    setNewChatError, setNewChatNotice, setNewChatMenuOpen, setPinnedOrderError, setPrStatusRefreshError, setRecentAmountDraft, setRemoteCrewError, setRenameError,
     setSeedError, setSlotFilter, setSortKey: pickSort, setStaleCollapseMs, setStaleExpanded, setToggleSaveFailed,
     manualOrderError, setManualOrderError,
     showAllFolders, shownCrewGroups, shownCrewRowCount, shownCrewRows, sidebarRows, slotFilter, slotFolders, slotSearchActive,

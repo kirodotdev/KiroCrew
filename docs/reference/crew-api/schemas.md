@@ -750,12 +750,12 @@ The `webapp` and `dashboard` kinds are not open to third parties.
 
 ## CreateBotRequest
 
-Create a helper Bot. The prompt and tools come from a template in the manifest that the user consented to; the request cannot carry prompt text or choose a model.
+Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `template` | string | yes | A template name in the manifest's bundle.bot_templates. |
-| `name` | string | no | Display name; the template's name when omitted. |
+| `template` | string | yes | The name of one of the App's own agents, as its agent file declares it. |
+| `name` | string | yes | The new Bot's name, held to the dashboard's Bot name rules. |
 
 ## CreateCommentRequest
 
@@ -1033,6 +1033,7 @@ The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bo
 |---|---|---|---|
 | `mode` | `selected`, `app_created`, `all` | yes | selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). |
 | `ids` | array of string | no | With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). |
+| `app_created_ids` | array of string | no | With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed). |
 
 ## GrantList
 
@@ -1553,6 +1554,33 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `spend` | object or null | no |  |
 | `limits` | object | yes |  |
 
+## OwnerBotRegister
+
+The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kiro_agent` | string | no | The agent the Bot boots from. Required when the Bot is created. |
+| `model` | string | no |  |
+| `reasoning_effort` | string | no |  |
+| `approval_mode` | string | no |  |
+| `display_name` | string | no |  |
+| `description` | string | no |  |
+| `triggers` | string | no |  |
+| `source` | string | no |  |
+| `workspace` | string | no |  |
+| `session_color` | string | no |  |
+
+## OwnerBotRegistered
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `created` | boolean | yes | true when this call made the Bot. |
+| `name` | string | yes | The Bot's config name. |
+| `slug` | string | yes | The Bot's slug, the path value of its other Owner routes. |
+| `member_id` | string | no | The new Bot's immutable identity. Only on a create. |
+| `warnings` | array of string | no | The create's warnings, as POST /api/agents answers them. Only on a create, when there are any. |
+
 ## OwnerBotRemoved
 
 | Field | Type | Required | Description |
@@ -1842,7 +1870,7 @@ Exactly one of these. at cannot be set by an update; delete the schedule and cre
 
 ## Usage
 
-Filled when token counts are known; otherwise the whole field is null, never 0.
+Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript).
 
 | Field | Type | Required | Description |
 |---|---|---|---|

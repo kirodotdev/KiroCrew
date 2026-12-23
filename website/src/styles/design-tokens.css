@@ -80,6 +80,17 @@
     --safe-area-rail-right: max(0px, env(safe-area-inset-right, 0px) - env(safe-area-inset-left, 0px));
   }
 }
+/* iOS held sideways (lib/sideInsetRail.ts marks it): an iPhone reports the same
+   inset on both sides, so extra inset on the right is the Duo inner display's
+   status rail, never a camera cutout. Only the right side splits: on the left,
+   the wide layout's nav rail is controls from top to bottom, so the shell keeps
+   clearing that side whole. */
+@media (orientation: landscape) {
+  html[data-side-inset-rail] {
+    --safe-area-shell-right: min(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+    --safe-area-rail-right: max(0px, env(safe-area-inset-right, 0px) - env(safe-area-inset-left, 0px));
+  }
+}
 html:lang(zh-CN) {
   /* Isolated Simplified aliases for Chinese UI. Not :lang(zh): that also
      matches zh-TW / zh-HK / zh-Hant. Document-level only — :root/--font-body

@@ -24,7 +24,15 @@ names the owner's messages to the model, nothing else.
 
 Tokens live in the vault only, each save's under its own ``<rev>``; the entry holds
 ``secret://`` references, and a read never returns a token, only whether one is
-stored. Pure functions: the route
+stored.
+
+With ``slack.transport: relay`` a Slack entry needs no token: the relay's shared app
+serves every Bot (:mod:`kiro_crew.channel_host.slack_relay`), and the host drops an
+entry's own tokens there anyway. It then needs a channel id instead, since over the
+relay a Bot hears only the channels it lists and no direct message. Such an entry
+holds no token reference, and if the transport goes back to ``socket`` the host does
+not start it (it logs why) and the Bots page shows it needs tokens, until a save
+adds them. Pure functions: the route
 (``dashboard/handlers/bot_channels.py``) does the I/O.
 """
 
@@ -44,12 +52,16 @@ from kiro_crew.channel_host.settings import (
     parse_server,
     valid_name,
 )
+from kiro_crew.channel_host.slack_relay import lacks_own_app, relay_carries
 
 #: ``managed_by`` on an entry this module wrote. An entry without it is a hand-written
 #: one: it is shown as such and never edited or removed from the Bots page.
 MANAGED_BY = "bots_page"
 _TOKEN_MAX = 500
 SECRET_PREFIX = "secret://"
+#: Among a Bot's senders: every person in the conversations the Bot lists, never a
+#: bot. Saved only beside at least one such conversation (:func:`build_entry`).
+EVERYONE = "*"
 
 
 class ChannelRequestError(ValueError):
@@ -138,12 +150,19 @@ def secret_ref(name: str) -> str:
     return f"{SECRET_PREFIX}{name}"
 
 
-def _ids(values: list[Any], shape: re.Pattern[str], field: str, cap: int) -> list[str]:
-    """*values* as trimmed ids of *shape*, each once, or a refusal naming *field*."""
+def _ids(
+    values: list[Any], shape: re.Pattern[str], field: str, cap: int, also: str = ""
+) -> list[str]:
+    """*values* as trimmed ids of *shape*, each once, or a refusal naming *field*.
+
+    *also* is one more value the list may hold as it is (``*`` among the senders).
+    """
     clean: list[str] = []
     seen: set[str] = set()
     for value in values:
-        if not isinstance(value, str) or not shape.match(value.strip()):
+        if not isinstance(value, str) or not (
+            (also and value.strip() == also) or shape.match(value.strip())
+        ):
             raise ChannelRequestError(f"invalid_{field}", f"{field} holds a bad id")
         value = value.strip()
         if value not in seen:
@@ -154,10 +173,26 @@ def _ids(values: list[Any], shape: re.Pattern[str], field: str, cap: int) -> lis
     return clean
 
 
-def parse_request(kind: str, body: dict[str, Any], *, creating: bool) -> dict[str, Any]:
+def relay_listens(conversations: list[str]) -> bool:
+    """Whether *conversations* names a channel the relay carries: any id but a DM's."""
+    return any(relay_carries(c) for c in conversations)
+
+
+def _relay_channel_refusal() -> ChannelRequestError:
+    return ChannelRequestError(
+        "relay_needs_channel",
+        "over the relay a Bot needs at least one channel id; direct messages do not count",
+    )
+
+
+def parse_request(
+    kind: str, body: dict[str, Any], *, creating: bool, relay: bool = False
+) -> dict[str, Any]:
     """Validate a PUT body into ``{tokens, allow_senders, allow_conversations, owner_id}``.
 
-    A token left out keeps the stored one; creating needs every token.
+    A token left out keeps the stored one; creating needs every token, unless
+    *relay* (Slack over the Kiro relay), which needs none and instead refuses a
+    create, or a given list, without a channel id :func:`relay_listens` takes.
     ``allow_conversations`` left out reads as ``None`` (keep the stored list); an
     empty list is every conversation. ``owner_id`` left out reads as ``None`` too
     (keep the stored one); an empty string clears it. Raises :class:`ChannelRequestError` naming
@@ -174,7 +209,7 @@ def parse_request(kind: str, body: dict[str, Any], *, creating: bool) -> dict[st
             raise ChannelRequestError(f"invalid_{field.id}", f"{field.id} must be a string")
         value = value.strip()
         if not value:
-            if creating:
+            if creating and not relay:
                 raise ChannelRequestError(f"missing_{field.id}", f"{field.id} is required")
             continue
         if (
@@ -205,17 +240,23 @@ def parse_request(kind: str, body: dict[str, Any], *, creating: bool) -> dict[st
         ):
             raise ChannelRequestError("invalid_owner_id", "owner_id must be a member id")
         owner_id = owner_id.strip()
+    allow_senders = _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS, EVERYONE)
+    allow_conversations = (
+        None
+        if conversations is None
+        else _ids(conversations, ct.conversation_id, "allow_conversations", MAX_ALLOW_CONVERSATIONS)
+    )
+    # A list left out on an edit keeps the stored one, which build_entry checks.
+    if relay and (
+        (allow_conversations is None and creating)
+        or (allow_conversations is not None and not relay_listens(allow_conversations))
+    ):
+        raise _relay_channel_refusal()
     return {
         "tokens": tokens,
         "owner_id": owner_id,
-        "allow_senders": _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS),
-        "allow_conversations": (
-            None
-            if conversations is None
-            else _ids(
-                conversations, ct.conversation_id, "allow_conversations", MAX_ALLOW_CONVERSATIONS
-            )
-        ),
+        "allow_senders": allow_senders,
+        "allow_conversations": allow_conversations,
     }
 
 
@@ -229,12 +270,15 @@ def build_entry(
     rev: str,
     current: object = None,
     python: str = "",
+    relay: bool = False,
 ) -> dict[str, Any]:
     """The ``channel_servers.servers`` entry for Bot *bot* (slug *slug*) on *kind*.
 
     A token in *request* is referenced under this save's name (:func:`vault_name`
     with *rev*); a token left out keeps the reference *current* (the entry being
-    edited) holds. Validated by the host's own parser, so the host never skips
+    edited) holds; with neither, the save is refused unless *relay*, where the
+    entry holds no reference for it and must list a channel :func:`relay_listens`
+    takes. Validated by the host's own parser, so the host never skips
     what this writes.
     shortcut: the command names the gateway's Python at save time; a moved
     install needs one more save (or a hand edit) until the host resolves it at start.
@@ -250,8 +294,15 @@ def build_entry(
             continue
         kept = current_env.get(field.env)
         if not isinstance(kept, str) or not kept.startswith(SECRET_PREFIX):
+            if relay:
+                continue
             raise ChannelRequestError(f"missing_{field.id}", f"{field.id} is required")
         env[field.env] = kept
+    # A relay save asks for no token, so it keeps the credentials file an entry may
+    # name for Socket Mode; the relay path drops it at start (slack_relay.DIRECT_ENV).
+    env_file = current_env.get("SLACK_ENV_FILE")
+    if relay and isinstance(env_file, str) and env_file:
+        env["SLACK_ENV_FILE"] = env_file
     # The host starts the server with a clean environment, so a gateway run from a
     # source checkout (its packages on PYTHONPATH, not installed) names where the
     # server package lives. Located without importing it: core never imports it.
@@ -302,6 +353,19 @@ def build_entry(
     spec = parse_server(server, entry)
     if spec is None or not spec.bots:
         raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+    # ``*`` is everyone in the Bot's listed conversations, a one-to-one direct
+    # message never among them: with none listed it would name nobody, so it is
+    # refused, checked on the list as kept or sent.
+    saved = spec.bots[0]
+    # Checked on the list as the host reads it (ids stripped), kept or sent.
+    if relay and not relay_listens(list(saved.allow_conversations)):
+        raise _relay_channel_refusal()
+    if EVERYONE in saved.allow_senders and not any(
+        saved.lists_channel(c, ct.name) for c in saved.allow_conversations
+    ):
+        raise ChannelRequestError(
+            "everyone_needs_channel", "* needs at least one channel the Bot listens in"
+        )
     return entry
 
 
@@ -326,13 +390,14 @@ def connections_for(
     Never a token: each secret field reads as ``has_<id>``, true when the entry
     references one. ``restart_needed`` is true until the host runs the entry as it
     is now: no key file for the Bot, or an entry that differs from the one the
-    running host started with (*applied*, ``boot.config_applied``). A respawn of a
-    server rewrites its key file but still runs the start-time entry, and a save
-    made while the gateway was starting is not in that entry, so neither the key
-    file's age nor a clock says anything here. ``valid`` is whether the host takes
-    this bot of the entry. ``denied`` is true for an entry the ``channels`` policy
-    denied when the gateway started (*denied*, ``boot.config_denied``): a restart
-    does not start it, so it never reads as needing one.
+    running host last read (*applied*, ``boot.config_applied``: at its start, and at
+    each ``boot.apply_config`` since). A respawn of a server rewrites its key file
+    but still runs the entry the host read, and an entry written by hand since is
+    not that one, so neither the key file's age nor a clock says anything here.
+    ``valid`` is whether the host takes this bot of the entry. ``denied`` is true
+    for an entry the ``channels`` policy denied at that read (*denied*,
+    ``boot.config_denied``): a restart does not start it, so it never reads as
+    needing one.
     """
     out: list[dict[str, Any]] = []
     for name, raw in sorted(servers.items()):
@@ -374,6 +439,9 @@ def connections_for(
             }
             for field in ct.secrets if ct else ():
                 row[f"has_{field.id}"] = str(env.get(field.env, "")).startswith("secret://")
+            # The host's own test for an entry it skips on Socket Mode (boot.py): a
+            # Bots-page entry with neither both tokens nor a credentials file.
+            row["needs_tokens"] = managed and spec is not None and lacks_own_app(spec)
             out.append(row)
     return out
 

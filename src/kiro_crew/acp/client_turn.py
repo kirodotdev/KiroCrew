@@ -46,6 +46,7 @@ from kiro_crew.acp import (
     pi_steer_turn,
     plan_checklist,
     raw_sdk_tasks,
+    workflow_agent_calls,
 )
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
@@ -70,7 +71,7 @@ from kiro_crew.acp.client_turn_control import format_command_result, parse_slash
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
-from kiro_crew.acp.failure_text_hold import hold_failure_text
+from kiro_crew.acp.failure_text_hold import hold_failure_text, hold_read_receipts
 from kiro_crew.acp.liveness import EVIDENCE_SAMPLING, VERDICT_WORKING, consult_offloaded
 from kiro_crew.acp.oauth_offline import with_google_offline_access
 from kiro_crew.acp.prompt_blocks import (
@@ -499,7 +500,12 @@ async def _prompt_loop(
                 await asyncio.sleep(0)
                 _last_yield = time.monotonic()
 
-            msg = await self._read_message(timeout=min(remaining, _READ_TIMEOUT))
+            msg = await workflow_agent_calls.next_frame(
+                self,
+                lambda wait: self._read_message(timeout=wait),
+                min(remaining, _READ_TIMEOUT),
+                none_is_silence=True,
+            )
             if msg is None:
                 consecutive_empty += 1
                 if consecutive_empty >= _MAX_CONSECUTIVE_EMPTY and not self._is_process_alive():
@@ -918,7 +924,7 @@ async def send_message_stream(
                     self._last_stop_reason = reason
                     self._turn_done.set()
                     return
-                _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
+                pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
             if action == "permission":
                 await self._handle_permission(msg)
             elif action == "elicitation":
@@ -1022,7 +1028,7 @@ async def stream_events(
     _turn_events = self._dispatch_prompt_events(req_id, timeout)
     if self.backend in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
         # A credential failure's text arrives as a reply just before its error.
-        _turn_events = hold_failure_text(_turn_events)
+        _turn_events = hold_failure_text(hold_read_receipts(_turn_events, claude_steer_runs(self)))
     # aclosing(): a consumer that closes this stream early must close the
     # dispatcher too, so its finally records the turn's unanswered steers
     # as orphans before the next _send_prompt settles them.
@@ -1185,7 +1191,7 @@ async def _dispatch_events(
     # turn the agent started do not. Steers accepted into or held for an
     # earlier turn were settled or dropped there.
     self._steers_accepted = []
-    claude_steer_runs(self).reset()
+    claude_steer_runs(self).start_turn(raw_sdk_tasks.track_turn(self))
     self._steers_held = []
     self._held_steers_unanswered = set()
     self._held_steers_unsent = set()
@@ -1193,8 +1199,8 @@ async def _dispatch_events(
         None if extract_agent_from_result or req_id == _AGENT_STARTED_REQUEST_ID else req_id
     )
 
-    # pi's report of a failed model call (``pi_steer_turn.model_error``); pi-acp
-    # still ends that turn ``end_turn``, which then fails with it.
+    # pi's report of a failed model call (``pi_steer_turn.model_error``); the turn fails
+    # with it when pi-acp ends it ``end_turn`` or -32603 (``raise_prompt_error``).
     _pi_model_error: str | None = None
     _prompt_events = self._prompt_loop(req_id, timeout)
     async for action, msg in _prompt_events:
@@ -1308,7 +1314,7 @@ async def _dispatch_events(
             # lock, _turn_done) runs before the error reaches a caller that acts on
             # it at once (a fallback switch), not at deferred generator finalization.
             await _prompt_events.aclose()
-            _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
+            pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
         if action == "permission":
             permission_event = self._build_permission_event(msg)
             if permission_event is None:
@@ -1365,11 +1371,39 @@ async def _dispatch_events(
                 yield _child_event
             if _child_consumed:
                 continue
-            # A cycle result or a running cycle's output of this session's own model
-            # moves the accepted steers on; a child's frame does not (``ClaudeSteerRuns``).
-            claude_steer_runs(self).observe(msg.params, self._session_id or "")
             self._track_usage_update(msg)
             self._note_background_launch(msg)
+            # A call this frame opens is recorded before the report below gives the event
+            # loop or the consumer a turn: the sender of held steers, and ``steer()``,
+            # write nothing while a call is open.
+            tool_event = self._extract_tool_event(msg)
+            if tool_event:
+                self._stale_eligible = False
+                self._prompt_or_tool_seen = True
+                # Arm the tool-stall watchdog: if no further data arrives
+                # within _TOOL_STALL_TIMEOUT, _prompt_loop treats the turn
+                # as dead instead of hanging to the full prompt timeout.
+                self._active_tool_calls.add(tool_event.tool_call_id or "")
+                self._tool_dispatched = True
+                # Record every observed tool_call so PostToolUse can recover
+                # tool_name from _observed_tool_calls (see
+                # _maybe_fire_post_tool_hooks).
+                if tool_event.tool_call_id:
+                    self._observed_tool_calls[tool_event.tool_call_id] = (
+                        tool_event.title or "unknown",
+                        tool_event.tool_kind or "",
+                    )
+            # A cycle result or a running cycle's output of this session's own model
+            # moves the accepted steers on; a child's frame does not (``ClaudeSteerRuns``).
+            # A steer this frame proves read is reported ahead of the frame's own events.
+            _steer_runs = claude_steer_runs(self)
+            _steer_runs.observe(msg.params, self._session_id or "")
+            for _read_steer in await _steer_runs.read(self._steers_accepted):
+                yield AcpEvent(
+                    kind=EVENT_STEER_CONSUMED,
+                    text=_read_steer,
+                    message_id=_steer_runs.proof_text_id,
+                )
             if (_pi_failure := pi_steer_turn.model_error(self, msg)) is not None:
                 _pi_model_error = _pi_failure
                 continue
@@ -1441,23 +1475,7 @@ async def _dispatch_events(
                         tool_interrupted=True,
                     )
                     return
-            tool_event = self._extract_tool_event(msg)
             if tool_event:
-                self._stale_eligible = False
-                self._prompt_or_tool_seen = True
-                # Arm the tool-stall watchdog: if no further data arrives
-                # within _TOOL_STALL_TIMEOUT, _prompt_loop treats the turn
-                # as dead instead of hanging to the full prompt timeout.
-                self._active_tool_calls.add(tool_event.tool_call_id or "")
-                self._tool_dispatched = True
-                # Record every observed tool_call so PostToolUse can recover
-                # tool_name from _observed_tool_calls (see
-                # _maybe_fire_post_tool_hooks).
-                if tool_event.tool_call_id:
-                    self._observed_tool_calls[tool_event.tool_call_id] = (
-                        tool_event.title or "unknown",
-                        tool_event.tool_kind or "",
-                    )
                 # Check for results from previous tool before yielding new tool_call
                 for tr_event in await self._read_new_tool_results():
                     yield tr_event
@@ -1886,7 +1904,7 @@ async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) ->
                 self._last_stop_reason = reason
                 self._turn_done.set()
                 return "".join(output)
-            _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
+            pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
         if action == "permission":
             await self._handle_permission(msg)
         elif action == "elicitation":

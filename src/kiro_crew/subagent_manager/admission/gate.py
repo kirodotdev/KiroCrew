@@ -139,6 +139,7 @@ class _GateMixin(ManagerComponent):
         _card_turn: bool = False,
         _first_run_key: str | None = None,
         _guard_consent: "tuple | None" = None,
+        _owner_grants_withheld: bool = False,
     ) -> "SubagentInfo | PreparedSpawn | ClaimPoint | MemoryReadPoint | None":
         """Spawn a subagent for *task*.
 
@@ -156,7 +157,8 @@ class _GateMixin(ManagerComponent):
         6. Otherwise → rejected
 
         Under a moved Bot's held ``subagent`` limit (``mate_held_rules``) the
-        parent's spawn skips rungs 1-4: it asks on rung 5 or is rejected on 6.
+        parent's spawn skips rungs 1-4: it asks on rung 5 or is rejected on 6. A run
+        a non-owner's channel turn asked for skips 1, 3 and 4 (``messaging.owner_grants``).
 
         When ``approval_mode="auto"`` is set, it has two effects:
         - Skips the spawn approval gate (this method)
@@ -450,26 +452,9 @@ class _GateMixin(ManagerComponent):
         _depth = max(_carried_depth, _proven_depth)
         # The root carried by a retry, continuation or drained row, else the parent's root or key.
         if not (isinstance(_root_session_key, str) and _root_session_key):
-            _parent_record = (
-                next(
-                    (
-                        a
-                        for a in self._manager._agents.values()
-                        if not a.done
-                        and (getattr(a, "conversation_key", "") or f"subagent:{a.id}")
-                        == parent_session_key
-                    ),
-                    self._manager._agents.get(_parent_run_id),
-                )
-                if _parent_run_id
-                else None
-            )
-            _root_session_key = parent_session_key
-            if _parent_record is not None:
-                _root_session_key = (
-                    getattr(_parent_record, "root_session_key", "")
-                    or _parent_record.parent_session_key
-                )
+            from kiro_crew.subagent_manager.admission.start_rungs import lineage_root
+
+            _root_session_key = lineage_root(self._manager, parent_session_key, _parent_run_id)
         # The second half of a claimed dispatch is never refused for depth: its
         # first half already was checked, and a refusal here would return the
         # claimed row to the store as claimable work the caller was told was
@@ -775,21 +760,24 @@ class _GateMixin(ManagerComponent):
                 )
             )
 
-        # --- Persist BEFORE any resource check: write-before-ack. Policy refusals
-        # above (empty task, memory identity, cwd, governance, the parent spec's
-        # allowlist) never reach the
-        # store, so a refused spawn leaves no row; from here on the row exists
-        # and every later exit either starts it, defers it, or marks it failed.
-        # A drained spawn (_from_queue) already has its row. ---
-        # The asking unit, turn and attempt, read once on the first pass and carried
-        # on the row below, so a durable replay after a restart pins the unit that
-        # asked rather than the parent's post-restart one.
-        # The trace origin is pinned on the same first pass. Imported here: this body
-        # runs on the facade's globals.
+        # --- Persist BEFORE any resource check: write-before-ack. Policy refusals above
+        # (empty task, memory identity, cwd, governance, the parent spec's allowlist) never
+        # reach the store, so a refused spawn leaves no row; from here on the row exists and
+        # every later exit starts it, defers it, or marks it failed. A drained spawn
+        # (_from_queue) already has its row. ---
+        # The asking unit, turn and attempt, read once on the first pass and carried on the row
+        # below, so a durable replay after a restart pins the unit that asked rather than the
+        # parent's post-restart one. The trace origin is pinned on the same first pass. Imported
+        # here: this body runs on the facade's globals.
+        from kiro_crew.messaging import owner_grants
         from kiro_crew.subagent_manager.admission.gate_reporting import pin_spawn_origins
 
         _crew_log_asked = pin_spawn_origins(
             self._manager._sessions, agent_id, parent_session_key, _crew_log_asked, _from_queue
+        )
+        # Carried on the row the same way: the owner's grants the run is denied.
+        _owner_grants_withheld = owner_grants.admitted_withheld(
+            self._manager, parent_session_key, _owner_grants_withheld, _from_queue
         )
         queue_params: dict = {
             "task": task,
@@ -827,34 +815,30 @@ class _GateMixin(ManagerComponent):
             "include_memory": include_memory,
             "include_lessons": include_lessons,
             "include_project": include_project,
-            # Queued alongside the context triple, and for the same
-            # reason: the drain re-enters `spawn` from this dict alone, so
-            # a field missing here is a scope the run silently regains.
-            # For the store that means a delegation which happened to hit
-            # the concurrency gate runs against the GLOBAL memory instead
-            # of the crew it was handed to.
+            # Queued alongside the context triple, and for the same reason: the drain re-enters
+            # `spawn` from this dict alone, so a field missing here is a scope the run silently
+            # regains. For the store that means a delegation which happened to hit the concurrency
+            # gate runs against the GLOBAL memory instead of the crew it was handed to.
             "memory_store": memory_store,
             "_execution_context": execution.to_record(),
-            # Deliberately NOT queued: ``_parent_spawn_policy``, nor the parent
-            # Bot's held limits (``_parent_held_spawn``, re-read by the durable
-            # pump off-loop and by the in-memory synchronous drain at the start
-            # ladder below, from ``_parent_live_agent``). The queued entry waits
-            # on capacity, so the wait is unbounded in time, and
-            # the declaration it was admitted under may have been tightened
-            # while it waited. Every drain re-reads it: the durable pump
-            # off-loop before its re-check, the in-memory synchronous drain
-            # through the gate's inline fallback above -- a memo-pinned
-            # directory read (``_PARENT_ALLOWLIST_MEMO``), so a ``scandir``
-            # in the ordinary case, and a full parse only when the memo
-            # declines to pin. What IS queued is where to read it from: the
-            # parent's project directories at accept time, applied on top of
-            # its live ones at every drain.
+            # Deliberately NOT queued: ``_parent_spawn_policy``, nor the parent Bot's held limits
+            # (``_parent_held_spawn``, re-read by the durable pump off-loop and by the in-memory
+            # synchronous drain at the start ladder below, from ``_parent_live_agent``). The queued
+            # entry waits on capacity, so the wait is unbounded in time, and the declaration it was
+            # admitted under may have been tightened while it waited. Every drain re-reads it: the
+            # durable pump off-loop before its re-check, the in-memory synchronous drain through the
+            # gate's inline fallback above -- a memo-pinned directory read
+            # (``_PARENT_ALLOWLIST_MEMO``), so a ``scandir`` in the ordinary case, and a full parse
+            # only when the memo declines to pin. What IS queued is where to read it from: the
+            # parent's project directories at accept time, applied on top of its live ones at every
+            # drain.
             "_parent_project_dirs": _parent_project_dirs,
             "_parent_live_agent": _parent_live_agent,
             "crew": crew,
             "_memory_mode": _memory_mode,
             "_depth": _depth,
             "_root_session_key": _root_session_key,
+            "_owner_grants_withheld": _owner_grants_withheld,
             # Same rule for the asking turn: `spawn_async` re-enters from this
             # dict (prepare -> write -> re-enter), so a follow-up whose asking
             # ordinal was pinned by its watcher would otherwise be re-read from
@@ -1789,7 +1773,8 @@ class _GateMixin(ManagerComponent):
         info._raw_task = task  # unredacted prompt for kiro-cli execution
         info._memory_mode_ready = not bool(conversation_key)
         info._taskq_generation = info._taskq_attempt = taskq_generation
-        info._deny_follows_chat_mode = False if _from_queue else None  # deny_override
+        info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
+        info._owner_grants_withheld = _owner_grants_withheld
         self._manager._agents[agent_id] = info
         # A member that waited in the queue gets the parent turn attempt its
         # ``POST /api/spawn`` named (``carry_spawn_attempt``), before the pending
@@ -1836,22 +1821,9 @@ class _GateMixin(ManagerComponent):
             except RuntimeError:
                 pass  # no running loop (sync/test context)
 
-        # A spawn's own ``approval_mode="auto"`` is a session Trust: a ``permission_mode``
-        # deny of ``trust`` refuses it, and the spawn takes the approval path below.
-        from kiro_crew.approval_mode_policy import session_mode_permitted
-
-        spawn_auto = approval_mode == "auto" and session_mode_permitted("trust")
-        # Check parent session trust (approval_policy="auto") set by dashboard trust toggle.
-        from kiro_crew.subagent_manager.turn_session import parent_auto_starts_spawn
-
-        parent_trusted = parent_auto_starts_spawn(
-            self._manager, parent_session_key, info.root_session_key
-        )
-
         # Shared Crew: each run's runtime starts in its initiator's containment slice.
         from kiro_crew.shared_crew.containment import start_run_task as _start_run_task
 
-        _yolo = bool(self._manager._is_yolo and self._manager._is_yolo())
         _hooks = self._manager._ctx_builder.hooks if self._manager._ctx_builder else None
         # A moved Bot's held ``subagent`` limit, or a planned start on a backend that runs
         # without its agent's guards (``subagent_backend_guards``): no rung below starts
@@ -1869,73 +1841,64 @@ class _GateMixin(ManagerComponent):
         if held_spawn:
             logger.info("Subagent %s asks a person before it starts", agent_id)
 
-        if _yolo and not held_spawn:
-            self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
-            self._manager._log_spawned(info)
-        elif spawn_auto and not held_spawn:
-            self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
-            self._manager._log_spawned(info)
-            sel().log_tool_invocation(
-                session_key=info.parent_session_key,
-                source="subagent",
-                tool_name="spawn_run",
-                outcome="auto_approved_spawn",
-                metadata={"subagent_id": agent_id, "reason": "approval_mode_auto"},
+        # The ladder (YOLO, the spawn's own ``approval_mode="auto"``, a trusted parent,
+        # ``hooks.auto_approve_subagent_spawn``) is shared with a workflow the model starts.
+        from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung
+        from kiro_crew.subagent_manager.turn_session import job_mode_starts
+
+        rung = (
+            ""
+            if held_spawn
+            else admitting_rung(
+                self._manager,
+                parent_session_key,
+                info.root_session_key,
+                approval_mode,
+                # Rungs 1, 3 and 4 are the owner's grants (``messaging.owner_grants``).
+                owner_grants=not _owner_grants_withheld,
+                follows=info._deny_follows_chat_mode is True,
+                job_answers=lambda: job_mode_starts(self._manager, info),
             )
-        elif parent_trusted and not held_spawn:
+        )
+        if rung:
             self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
             self._manager._log_spawned(info)
-            sel().log_tool_invocation(
-                session_key=info.parent_session_key,
-                source="subagent",
-                tool_name="spawn_run",
-                outcome="auto_approved_spawn",
-                metadata={"subagent_id": agent_id, "reason": "parent_trusted"},
-            )
-        elif _hooks:
-            if _hooks.auto_approve_subagent_spawn is True and not held_spawn:
-                self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
-                self._manager._log_spawned(info)
+            if rung != "yolo":
                 sel().log_tool_invocation(
                     session_key=info.parent_session_key,
                     source="subagent",
                     tool_name="spawn_run",
                     outcome="auto_approved_spawn",
-                    metadata={"subagent_id": agent_id, "reason": "tool_calls_gated"},
+                    metadata={"subagent_id": agent_id, "reason": rung},
                 )
-            elif self._manager._on_spawn_approval:
-                info._startup_before_exec = False
-                self._manager._tasks[agent_id] = asyncio.create_task(
-                    self._manager._spawn_with_approval(info, _parent_held_spawn or ())
-                )
-            else:
-                info.done = True
-                info.error = "spawn rejected: no approval mechanism configured"
-                # Registered terminal flip whose announce task arms a loop
-                # cycle later -- arm with the flip.
-                self._manager.arm_report_in_flight(info)
-                self._manager._running_count -= 1
-                self._manager._drain_queue()
-                sel().log_tool_invocation(
-                    session_key=info.parent_session_key,
-                    source="subagent",
-                    tool_name="spawn_run",
-                    outcome="rejected_spawn",
-                    metadata=guards.refused(info, _parent_held_spawn, "no_approval_mechanism"),
-                )
-                # Batch members must still reach the gateway's completion
-                # consumer: this is a REGISTERED rejection
-                # (done=True in _agents), so batch_members_pending() already
-                # counts it as complete — without an announce, a wave whose
-                # final member lands here closes with no event and every held
-                # sibling digest strands forever.
-                self._manager._admission.taskq_settle(info)
-                return self._manager._announce_rejection(info)
         elif self._manager._on_spawn_approval:
             info._startup_before_exec = False
             self._manager._tasks[agent_id] = asyncio.create_task(
                 self._manager._spawn_with_approval(info, _parent_held_spawn or ())
             )
+        elif _hooks:
+            info.done = True
+            info.error = "spawn rejected: no approval mechanism configured"
+            # Registered terminal flip whose announce task arms a loop
+            # cycle later -- arm with the flip.
+            self._manager.arm_report_in_flight(info)
+            self._manager._running_count -= 1
+            self._manager._drain_queue()
+            sel().log_tool_invocation(
+                session_key=info.parent_session_key,
+                source="subagent",
+                tool_name="spawn_run",
+                outcome="rejected_spawn",
+                metadata=guards.refused(info, _parent_held_spawn, "no_approval_mechanism"),
+            )
+            # Batch members must still reach the gateway's completion
+            # consumer: this is a REGISTERED rejection
+            # (done=True in _agents), so batch_members_pending() already
+            # counts it as complete — without an announce, a wave whose
+            # final member lands here closes with no event and every held
+            # sibling digest strands forever.
+            self._manager._admission.taskq_settle(info)
+            return self._manager._announce_rejection(info)
         else:
             info.done = True
             info.error = "spawn rejected: no approval mechanism configured"
@@ -1962,13 +1925,11 @@ class _GateMixin(ManagerComponent):
             # store too, under the generation the claim minted.
             self._manager._admission.taskq_settle(info)
         else:
-            # Registered and handed to a run (or to the approval prompt, which
-            # is part of starting): admitted -> starting. A row the off-loop
-            # pump claimed is ``starting`` already (``claim_and_start`` took
-            # that write as its compare-and-set), and ``advance`` writes
-            # nothing for it; an inline claim writes it here. ``running`` is
-            # written by the run itself at its first stream event addressed to
-            # its session.
+            # Registered and handed to a run (or to the approval prompt, which is part of starting):
+            # admitted -> starting. A row the off-loop pump claimed is ``starting`` already
+            # (``claim_and_start`` took that write as its compare-and-set), and ``advance`` writes
+            # nothing for it; an inline claim writes it here. ``running`` is written by the run
+            # itself at its first stream event addressed to its session.
             self._manager._admission.taskq_mark(info, "starting")
             # Nested: a parent blocked in spawn_sub_agents yields its lane slot
             # for this child (taskq.waits, W3); an event-loop caller awaits the

@@ -810,6 +810,47 @@ def _ephemeral_authority_caveat(persistent: bool, is_agent_job: bool) -> str:
     )
 
 
+def _dashboard_delivery_note(
+    owner_key: str,
+    name: str,
+    *,
+    agent_job: bool,
+    script_job: bool,
+    silent: bool,
+    bot_job: bool,
+    hide_in_chat: bool,
+    persistent_session: bool,
+    new_chat_per_run: bool,
+    one_shot: bool,
+) -> str:
+    """Where a job a dashboard chat schedules shows its results, or ``""``.
+
+    The job runs on its own session, so that chat gets only a script's
+    ``Done``/``Report`` message (``cron_exec.py`` ``_deliver_script_result``). An
+    agent job's result goes to the bell and, by default, the job's own tab
+    (``cron_delivery.py``); a command's or a reminder's goes to the bell. A Bot's
+    agent job also reports to the Bot's chat (``note_cron_result``), and a silent job
+    sends no notification, so neither gets a note.
+    """
+    if not owner_key.startswith("dashboard:") or script_job or silent:
+        return ""
+    if agent_job and bot_job:
+        return ""
+    tab = ""
+    if agent_job and not hide_in_chat:
+        if persistent_session:
+            tab = f'its own chat tab "Cron: {name}" and '
+        elif new_chat_per_run:
+            tab = "a new chat tab for each run and "
+    note = f" On the dashboard, this job's results go to {tab}the bell, not to this chat."
+    if one_shot:
+        note += (
+            " After a run that succeeds, this one-time job removes itself, so cron_list "
+            "no longer lists it."
+        )
+    return note
+
+
 def _withdraw_pending_request(svc: "CronService", job_id: str) -> str:
     """Drop *job_id*'s pending ``cron_secret_request``; an approved grant is untouched."""
     try:
@@ -1210,9 +1251,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # this invocation against the calling session, and a caveat is advice to the
         # caller rather than a decision with an effect (cf. _audit_list_scope).
         #
-        # Every input is read from ``args``, the way persistent_session and
-        # command/script above are, so this site depends on the stored row for
-        # nothing but ``job.id`` -- which the success string already used.
+        # The caveats read every input from ``args``, the way persistent_session and
+        # command/script above are, so they depend on the stored row for nothing
+        # but ``job.id`` -- which the success string already used.
         caveats = _owner_unusable_caveat(svc, owner_key, job.id) + _ephemeral_authority_caveat(
             persistent_session, not (command or script)
         )
@@ -1223,9 +1264,24 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 "does not list it."
             )
         ignored = at_ts and (every or cron_expr)
+        # Like the caveats, from the inputs add_job was given, except the Bot: add_job
+        # captures it from the creator (bind_cron_memory), so it is read from the row
+        # the way note_cron_result reads it.
+        delivery = _dashboard_delivery_note(
+            owner_key,
+            job.name,
+            agent_job=not (command or script or args.get("notify_only") is True),
+            script_job=bool(script),
+            silent=bool(silent),
+            bot_job=bool(getattr(job, "member_id", "")),
+            hide_in_chat=hide_in_chat is True,
+            persistent_session=persistent_session,
+            new_chat_per_run=new_chat_per_run,
+            one_shot=bool(at_ts) and not every and not cron_expr,
+        )
         return (
             f"Added job: {job.id} ({job.name}) [{sched_str}]. "
-            f"Tell the user: scheduled for {sched_str}.{caveats}"
+            f"Tell the user: scheduled for {sched_str}.{delivery}{caveats}"
             + (f" Note: {ONE_SHOT_TIME_IGNORED_WARNING}." if ignored else "")
             + _sub_floor_timeout_note(timeout_secs_val)
             + _never_fires_note(job)
@@ -1860,6 +1916,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _ALERT_AFTER_DEFAULT,
         _AUTO_PAUSE_MAX,
         _AUTO_PAUSE_THRESHOLD,
+        usage_limit_wait,
     )
     from kiro_crew.cron_service.schedule import (  # noqa: F401
         compute_next_run_ts,

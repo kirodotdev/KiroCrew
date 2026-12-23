@@ -115,6 +115,10 @@ async def _cron_run_single(
     # resubmit risks duplicate side effects (in-stream transient
     # errors are stream_and_collect's own retry's job).
     _prompt_dispatched = False
+    # How what follows this run reads the job's mode, once the turn starts.
+    from kiro_crew.cron_service import run_mode
+
+    _noted_mode: Callable[[], str] | None = None
     # Tell the reaper which key to target if this run hangs.
     if self.cron_svc is not None:
         self.cron_svc.register_active_session_key(job.id, session_key)
@@ -326,11 +330,9 @@ async def _cron_run_single(
         await asyncio.to_thread(rebind_cron_session_template, session_key, cron_execution, job.name)
         # The job's own ``auto``, else the grant of the Bot that made it, read
         # against the live Profile (``owner_grant``) and re-read on every request.
-        # The Bot's grant reaches only this turn's own calls: the session's stored
-        # policy and a spawn's ``KIROCREW_APPROVAL_MODE`` keep the job's own mode,
-        # so no child holds a grant the Bot's Profile could not take back.
-        # shortcut: a spawn_run child of a Bot-granted job asks; carry the grant to
-        # children once the Profile change can revoke a cron session's policy.
+        # The session's stored policy and a spawn's ``KIROCREW_APPROVAL_MODE`` keep the
+        # job's own mode, so no child stores a grant the Bot's Profile could not take
+        # back: a child reads the Bot's grant through ``run_mode``, on every request.
         from kiro_crew.cron_service.owner_grant import fire_approval_mode
 
         _fire_execution = cron_execution
@@ -517,6 +519,11 @@ async def _cron_run_single(
         _prompt_dispatched = True
         # This run's session reads the turns its jobs start once its turn ends.
         _jobs_on = _jobs_settle.track(session_key, client)
+
+        # Read from the scheduler's current record of the job, so a switch off Trust
+        # asks at the next call, here and in what this run starts.
+        _run_mode_now = run_mode.JobMode(self.cron_svc, job, _fire_mode)
+
         _turn_kwargs: dict[str, Any] = dict(
             job_name=job.name,
             directive_refusals=_directive_refusals,
@@ -552,9 +559,7 @@ async def _cron_run_single(
                             + f": {job.name}",
                             on_host_decision=cancelled_wait_raises,
                         ),
-                        # Read from the scheduler's current record of the job,
-                        # so a switch off Trust asks at the next call.
-                        holds=lambda: _fire_mode(current_job(self.cron_svc, job)) == "auto",
+                        holds=lambda: _run_mode_now() == "auto",
                     )
                     if _single_mode == "auto"
                     else self._interactive_approval(
@@ -593,6 +598,9 @@ async def _cron_run_single(
         # none either, as the turns their ends start run after the prompt, outside it.
         if job.persistent_session and not job.hide_in_chat and not _jobs_on:
             _live_run = crew_api_chat_stream.open_run(self.dashboard_state, session_key)
+        # The browser tool's own card and what this run starts ask the job's mode.
+        run_mode.begin(session_key, _run_mode_now)
+        _noted_mode = _run_mode_now
         result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
             client,
             full_message,
@@ -1082,6 +1090,14 @@ async def _cron_run_single(
         _exc_for_auth = _rerun_exc if _rerun_exc is not None else _reported_exc
         # From typed data only (``acp_error_needs_sign_in``), never the error's text.
         _auth_expiry = _cron_auth_expiry(job, _exc_for_auth)
+        if (
+            getattr(_exc_for_auth, "install_removed", False) is True
+            and not _prompt_dispatched
+            and job.schedule.kind == "at"
+        ):
+            # The harness could not start on the removed install and no prompt went
+            # out: a one-shot is kept for the restart, not paused or parked.
+            job.run_never_started = True
         _job_owns_failure, _hand_over_streak = _cron_failure_attribution(job, _run_provider)
         await self._cron_single_failure(
             job,
@@ -1101,6 +1117,8 @@ async def _cron_run_single(
         # (deadline, cancel, failure) still tells the owner what was refused.
         from kiro_crew.dashboard import cron_deny_allow as _cron_deny_allow
 
+        if _noted_mode is not None:
+            run_mode.end(session_key, _noted_mode)
         _cron_deny_allow.end_run(job.id)
         _cron_deny_allow.tell_refused_later(self, job, _deny_hits)
         running_bot_turns.end(_bot_turn)  # first, so nothing below can skip it; never raises

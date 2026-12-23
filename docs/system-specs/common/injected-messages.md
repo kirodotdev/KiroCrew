@@ -991,7 +991,22 @@ next turn into the same slot:
   actually leave behind. The rescue requires **two consecutive** eligible passes,
   because one observation cannot tell a stranded loop from a slot whose user turn is
   still running or a loop inside another coroutine's mutation window; a user turn
-  starting clears the loop's candidacy, so any sign of life restarts the clock. A
+  starting clears the loop's candidacy, so any sign of life restarts the clock. An
+  active loop whose dashboard slot has a turn running or admitted (`slot.running`, the
+  state the fire path refuses a busy slot on) is not a candidate at all: that
+  turn's end re-arms it, and a delivered nudge turn's end starts the next full
+  interval from there, so a long turn neither gets an early next fire nor a log
+  line calling the loop stranded. A turn that ends without its stop hook leaves the
+  slot idle, and the two passes count from then. An owed replay (a conductor's
+  boot replay, or a worker's push that a person's message cancelled) stays a
+  candidate on a running slot: its rescue runs the pushed tick at once without
+  touching the deadline, so a work-ledger wake still steers into that turn. So
+  does a structured monitor, whose tick is the controller's probe, an
+  approval-held gated loop naming a pull request, whose tick reads it and settles
+  a merge or close, and a work-ledger patrol whose last tick's board needed a
+  remote report pull: these ticks do their work without starting a turn. That remote mark lives in memory,
+  so a patrol has none until its first tick after a restart. A local patrol waits
+  for the turn's end; the running conductor turn reads the board itself. A
   pass that finds the service lock held defers entirely rather than arm a
   mid-rollback shape. Re-arming targets the loop's **own persisted deadline**, so a
   rescue never fires earlier than the schedule the user set. Deliberately skipped

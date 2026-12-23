@@ -19,8 +19,8 @@ Session control's caller, workspace and create checks are not touched. A grant
 reaches exactly the one Bot it names.
 
 shortcut: one chat per Bot for every conversation of the entry, resolved when the
-host starts; upgrade to one gateway-opened session per conversation and a live
-re-read of grants when the host can start and stop without a restart.
+host reads its entries (at start, and at each ``boot.apply_config``); upgrade to one
+gateway-opened session per conversation.
 """
 
 from __future__ import annotations
@@ -115,10 +115,10 @@ def grant_facades(specs: list[ServerSpec], home: str) -> dict[str, dict[str, dic
 def granted_servers(bot: str) -> dict[str, dict[str, Any]]:
     """``{alias: facade entry}`` for every grant to the Bot named *bot*. Never raises.
 
-    Read from the running host's start-time grants (``boot.host_grants``), never the
-    live config: a grant saved since, or one the policy denied, has no server to
-    answer it, and one removed since still delivers until the restart, so its tools
-    stay with it. Matched by the Bot's exact name. Empty while no host runs.
+    Read from the grants the running host serves (``boot.host_grants``, set at its
+    start and at each ``boot.apply_config``), never the live config: a grant written
+    since, or one the policy denied, has no server to answer it yet. Matched by the
+    Bot's exact name. Empty while no host runs.
     """
     from kiro_crew.channel_host import boot
 
@@ -150,8 +150,32 @@ def with_granted_servers(spec: dict[str, Any], session_key: str) -> dict[str, An
     return {**spec, "mcpServers": {**mounted, **added}, "tools": tools}
 
 
-def bot_chat_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
-    """A Bot's own chat spec: the app servers its owner turned on, then its grants."""
-    from kiro_crew.bot_chat_app_tools import conductor_session_spec
+#: The Slack seat's brief in a Bot's own chat (``slack_chat_brief``). The Slack
+#: line itself (``deliver.event_text``) carries none: bot messaging shares it.
+SLACK_BRIEF = (
+    "This chat also hears Slack: a line that starts with [Channel message, ...] came from "
+    "Slack. Text you write outside a tool call reaches no one on Slack; only this chat shows "
+    "it. Answer such a message with the slack tools: reply_in_thread in the message's "
+    "thread (the thread: id its line names, else the message's own id; a (reaction) "
+    "line names no thread, so its message may be a reply: find its thread before you post). "
+    "Reply when you are asked or can clearly help; otherwise end the turn without posting."
+)
 
-    return with_granted_servers(conductor_session_spec(spec, session_key), session_key)
+
+def slack_chat_brief(bot: str) -> str:
+    """:data:`SLACK_BRIEF` when the Bot named *bot* hears a Slack grant, else ``""``.
+
+    The first Slack grant to a Bot mounts as ``slack`` (:func:`grant_facades`), so
+    that alias answers. Read from the running host's grants, as the mount is.
+    """
+    return SLACK_BRIEF if "slack" in granted_servers(bot) else ""
+
+
+def bot_chat_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
+    """A Bot's own chat spec: the app servers its owner turned on, then its grants,
+    then bot messaging's tools for its home channel."""
+    from kiro_crew.bot_chat_app_tools import conductor_session_spec
+    from kiro_crew.channel_host.bot_messaging_session import home_chat_spec
+
+    granted = with_granted_servers(conductor_session_spec(spec, session_key), session_key)
+    return home_chat_spec(granted, session_key)

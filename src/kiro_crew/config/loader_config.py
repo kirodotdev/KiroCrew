@@ -42,8 +42,10 @@ from kiro_crew.config.loader_credentials import (
     _shadow_checked_env_keys,
     _warned_env_keys,
     adopt_env_owned_keys_from_reexec,
+    drop_unexported_credentials,
     enforce_env_permissions,
     env_path,
+    is_unexported_credential,
     note_env_owned_key,
     parse_env_lines,
     read_env_text,
@@ -111,6 +113,7 @@ from kiro_crew.config.sections import (
     MemoryStoreConfig,
     MessagingConfig,
     MonitoringConfig,
+    PodsConfig,
     PowerConfig,
     PublishConfig,
     ResourceLimitsConfig,
@@ -245,6 +248,10 @@ class KiroCrewConfig:
             "sessions start with.",
         ),
     )
+    pods: PodsConfig = field(
+        default_factory=PodsConfig,
+        metadata=_meta("Pods", "How the pods 'kirocrew pod up' starts sign in to Kiro."),
+    )
     mcp_gateway: McpGatewayConfig = field(
         default_factory=McpGatewayConfig,
         metadata=_meta("MCP Gateway", "Sidecar MCP broker that shares backends across sessions."),
@@ -312,7 +319,10 @@ class KiroCrewConfig:
     )
     power: PowerConfig = field(
         default_factory=PowerConfig,
-        metadata=_meta("Power", "What Knowledge Library sweeps do while on battery."),
+        metadata=_meta(
+            "Power",
+            "What Knowledge Library sweeps do while on battery, and the low-battery note.",
+        ),
     )
     resource_limits: ResourceLimitsConfig = field(
         default_factory=ResourceLimitsConfig,
@@ -878,6 +888,7 @@ class KiroCrewConfig:
             "stt": asdict(self.stt),
             "computer_use": asdict(self.computer_use),
             "aws": asdict(self.aws),
+            "pods": asdict(self.pods),
             "instances": asdict(self.instances),
             "mcp_gateway": asdict(self.mcp_gateway),
             "mcp": asdict(self.mcp),
@@ -1427,6 +1438,7 @@ class KiroCrewConfig:
                 k
                 for k in set(creds) - set(CREDENTIAL_KEYS) - _warned_env_keys
                 if not platform_compat.env_key_allowed(k, ("PATH",))
+                and not is_unexported_credential(k)
             }
             if unknown:
                 _warned_env_keys.update(unknown)
@@ -1451,13 +1463,17 @@ class KiroCrewConfig:
             # until the gateway is stopped and started. Exempt:
             # - a PATH line, which extends the PATH instead;
             # - a ``secret://`` reference, because comparing it would take a
-            #   vault read on this path and its secret may equal the variable.
+            #   vault read on this path and its secret may equal the variable;
+            # - an unexported credential: its own reader opens .env, and the
+            #   process environment's copy is dropped below, so no child
+            #   inherits either value.
             unchecked = {
                 k: v
                 for k, v in creds.items()
                 if v
                 and k not in _shadow_checked_env_keys
                 and not platform_compat.env_key_allowed(k, ("PATH",))
+                and not is_unexported_credential(k)
             }
             _shadow_checked_env_keys.update(unchecked)
             shadowed = {
@@ -1496,7 +1512,7 @@ class KiroCrewConfig:
 
         for key in CREDENTIAL_KEYS:
             val = os.environ.get(key)
-            if val:
+            if val and not is_unexported_credential(key):
                 creds[key] = val
 
         # Propagate credentials into the process environment so spawned children
@@ -1525,8 +1541,11 @@ class KiroCrewConfig:
             # fresh boot (no marker).
             adopt_env_owned_keys_from_reexec()
             scrubbed = bool(os.environ.get("_KIROCREW_CREDS_SCRUBBED"))
+            # Read from .env by their own readers only, and never inherited from
+            # the launch: no helper this process starts gets a copy.
+            drop_unexported_credentials()
             for k, v in creds.items():
-                if not v:
+                if not v or is_unexported_credential(k):
                     continue
                 if scrubbed and (k in CREDENTIAL_KEYS or _JIRA_TOKEN_RE.match(k)):
                     continue
@@ -1554,7 +1573,10 @@ class KiroCrewConfig:
         # Resolve AFTER propagating: a child inherits the ``.env`` line as
         # written, so a ``secret://`` reference reaches os.environ as the
         # reference and the vault secret stays in this process.
-        return resolve_env_credentials(creds, home=ep.parent)
+        # An unexported credential's own reader opens .env; nobody receives it here.
+        return resolve_env_credentials(
+            {k: v for k, v in creds.items() if not is_unexported_credential(k)}, home=ep.parent
+        )
 
     def create_provider_factory(self) -> Callable:
         """Return a factory that creates LLMProvider instances from config.

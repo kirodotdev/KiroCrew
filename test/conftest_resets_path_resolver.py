@@ -1,5 +1,5 @@
-"""Per-test reset of the ``kiro_crew.executors`` path-resolver pool size, and the
-session's ``subprocess_pool`` executor idle window.
+"""Per-test reset of the ``kiro_crew.executors`` path-resolver pool size, the session's
+``subprocess_pool`` executor idle window, and the admin-share fold's own-host answers.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -7,6 +7,8 @@ never collected.
 """
 
 from __future__ import annotations
+
+import sys
 
 import pytest
 from conftest_guards import per_test_guard
@@ -47,3 +49,31 @@ def _path_resolver_pool_keeps_its_import_size(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         executors, "_MAX_PATH_RESOLVE_WORKERS", executors._path_resolve_worker_count()
     )
+
+
+def _forget() -> None:
+    resolver = sys.modules.get("kiro_crew.security.paths_resolver")
+    # A tree without the own-host fold, or a test's stand-in for it, has nothing to clear.
+    clear = getattr(getattr(resolver, "_own_share_hosts", None), "cache_clear", None)
+    if clear is not None:
+        clear()
+    launcher = sys.modules.get("kiro_crew.sandbox_windows_launcher")
+    if hasattr(launcher, "_OWN_HOSTS"):
+        launcher._OWN_HOSTS = ()
+
+
+@per_test_guard
+def _forget_own_share_hosts():
+    """Forget this machine's own share hosts before and after each test.
+
+    ``paths_resolver._own_share_hosts`` reads them once for the life of the process. A
+    test that reaches the admin-share fold while ``sys.platform``,
+    ``socket.gethostname`` or the address readers are patched would otherwise cache
+    the set those patches give for every later test on the worker. A test that runs
+    the launcher's ``fold_own_hosts`` would leave its plan's hosts in ``_OWN_HOSTS``,
+    so that is emptied.
+    Read from ``sys.modules`` so a test that never imports these modules pays nothing.
+    """
+    _forget()
+    yield
+    _forget()
