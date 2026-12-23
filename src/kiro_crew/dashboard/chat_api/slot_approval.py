@@ -1898,6 +1898,11 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     else:
         fut.set_result(resolved)
         resolution = None
+    if card_pick is not None:
+        from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
+
+        # The card's Reads settled the card; its turn sets the mode next.
+        note_mode_pick(state, owner)
     if card_pick is not None and card_owner_set:
         from kiro_crew.dashboard import mode_scope
 

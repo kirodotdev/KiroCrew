@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
@@ -98,12 +98,68 @@ def _kept_before_the_restart(slot) -> chat_trust_restart.HeldMode:
 
 
 @pytest.mark.asyncio
-async def test_a_card_trust_during_the_boot_restore_wins_over_the_kept_mode(tmp_path) -> None:
+@pytest.mark.parametrize("action", ["trust", "trust_reads"])
+async def test_a_card_pick_during_the_boot_restore_wins_over_the_kept_mode(
+    tmp_path, action: str
+) -> None:
     state, slot, _fut = _chat_with_a_card(tmp_path)
-    assert await _press(state, "trust") == 200
+    assert await _press(state, action) == 200
     # The restore reaches this chat, or another one of its session, after the press.
     assert chat_trust_restart._restore_kept(state, slot, _kept_before_the_restart(slot)) is False
-    assert slot._trust is True and slot._trust_reads is False
+    assert slot._trust is (action == "trust")
+
+
+@pytest.mark.asyncio
+async def test_a_slack_card_trust_during_the_boot_restore_wins_over_the_kept_mode(tmp_path) -> None:
+    from kiro_crew.messaging.session_trust import clear_trusted_sessions
+    from kiro_crew.slack import handler
+
+    state, slot, _fut = _chat_with_a_card(tmp_path)
+    card = handler._LinkedApproval(
+        request_id="req-1",
+        session_key=mode_scope._session_of(slot),
+        trust_grantable=True,
+        slot_key=slot.key,
+    )
+    try:
+        with patch.object(handler, "_dashboard_state", state):
+            assert handler._grant_linked_trust(card, MagicMock()) is True
+    finally:
+        clear_trusted_sessions()
+    assert chat_trust_restart._restore_kept(state, slot, _kept_before_the_restart(slot)) is False
+    assert slot._trust is True
+
+
+def test_approve_for_me_turned_off_is_a_pick_the_boot_restore_does_not_undo(monkeypatch):
+    """The kept mode of a chat still being restored never comes back over the owner's off."""
+    from test_kas_approve_for_me import _route_app
+
+    from kiro_crew.dashboard import chat_handlers
+    from kiro_crew.dashboard.chat_api import slot_effort
+
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        slot_effort,
+        "_configured_backend_for_slot",
+        AsyncMock(return_value=next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))),
+    )
+    monkeypatch.setattr(chat_handlers, "_switch_target_busy", lambda *_a: False)
+    monkeypatch.setattr(mode_scope, "after_pick", AsyncMock())
+    slot = _ChatSlot("test")
+    session = chat_handlers.effective_session_key(slot)
+    app = _route_app(slot)
+    state = app["state"]
+    state._approve_for_me_keys = {session}
+
+    async def _run() -> int:
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/slots/test/approve-for-me", json={"enabled": False})
+            return resp.status
+
+    assert asyncio.run(_run()) == 200
+    kept = chat_trust_restart.HeldMode("test", "approve_for_me", session, True)
+    assert chat_trust_restart._restore_kept(state, slot, kept) is False
+    assert state._approve_for_me_keys == set()
 
 
 @pytest.mark.asyncio
@@ -214,7 +270,5 @@ async def test_a_card_reads_is_on_disk_once_the_turn_takes_the_answer(
     await _drive(state, slot)
     # Written while the chat held Reads; a refused write still approves the call.
     assert seen == [True] and slot._trust_reads is True
-    # A pick, so a mode kept from before a restart is not written over it.
-    assert chat_trust_restart._picked_since_boot(state, _kept_before_the_restart(slot)) is True
     client.approve_tool.assert_awaited_once_with("req-cov-1")
     assert _not_saved(state) == ([] if disk_ok else [kept_grants.NOT_SAVED])
