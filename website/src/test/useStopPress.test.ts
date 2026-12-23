@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { useStopPress, type StopPhase } from '../chat-core/stop/useStopPress'
+import { useStopPress, type PressMemo, type SettledPress, type StopOutcome, type StopPhase } from '../chat-core/stop/useStopPress'
 import { sendEmbedStop } from '../app-sdk/embedStopTransport'
 import { FORCE_KILL_ARMING_MS } from '../utils/stopDebounce'
 import { STOP_DECLINED_HINT_MS } from '../hooks/useStopDeclinedHint'
@@ -432,7 +432,7 @@ describe('useStopPress (pressMemo)', () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z')) })
   afterEach(() => { vi.useRealTimers() })
 
-  function surface(memo: { get: () => number | undefined; set: (at: number | undefined) => void }, sendStop: (force: boolean) => Promise<{ kind: 'ok' }>) {
+  function surface(memo: PressMemo, sendStop: (force: boolean) => Promise<StopOutcome>) {
     return renderHook((p: { running: boolean; turn: string }) => useStopPress({
       slotKey: 's1', busy: p.running, sendStop, turnScoped: true, turnKey: p.turn, pressMemo: memo,
     }), { initialProps: { running: true, turn: 'g:1' } })
@@ -451,6 +451,47 @@ describe('useStopPress (pressMemo)', () => {
     act(() => { vi.advanceTimersByTime(FORCE_KILL_ARMING_MS + 1) })
     act(() => second.result.current.onStop())
     expect(sendStop.mock.calls.map(([force]) => force)).toEqual([false, true])
+  })
+
+  it('a refusal answered after a remount reaches the surface now showing the press', async () => {
+    let kept: number | undefined
+    const listeners = new Set<(at: number, settled: SettledPress) => void>()
+    const memo: PressMemo = {
+      get: () => kept,
+      set: (at) => { kept = at },
+      subscribe: (fn) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+      settle: (at, settled) => { for (const fn of [...listeners]) fn(at, settled) },
+    }
+    let answer: (o: StopOutcome) => void = () => {}
+    const sendStop = vi.fn((force: boolean) => force
+      ? Promise.resolve({ kind: 'ok' as const })
+      : new Promise<StopOutcome>((resolve) => { answer = resolve }))
+    const first = surface(memo, sendStop)
+    act(() => first.result.current.onStop())
+    first.unmount()
+    const second = surface(memo, sendStop)
+    expect(second.result.current.stopState).toBe('soft_pending')
+    await act(async () => { answer({ kind: 'refused', error: 'nope', status: 500 }) })
+    expect(second.result.current.stopState).toBe('idle')
+    expect(second.result.current.stopError).not.toBe('')
+    expect(kept).toBeUndefined()
+    // The next press retries the cooperative stop, never the force.
+    act(() => { vi.advanceTimersByTime(FORCE_KILL_ARMING_MS + 1) })
+    act(() => second.result.current.onStop())
+    expect(sendStop.mock.calls.map(([force]) => force)).toEqual([false, false])
+  })
+
+  it('a late refusal of an older press leaves a newer press pending', async () => {
+    let kept: number | undefined = 5
+    const memo: PressMemo = { get: () => kept, set: (at) => { kept = at } }
+    let answer: (o: StopOutcome) => void = () => {}
+    const sendStop = vi.fn(() => new Promise<StopOutcome>((resolve) => { answer = resolve }))
+    const first = surface(memo, sendStop)
+    act(() => first.result.current.onStop())
+    // Another surface records a newer press before this one's refusal lands.
+    kept = (kept ?? 0) + 1_000_000
+    await act(async () => { answer({ kind: 'refused', error: 'nope', status: 500 }) })
+    expect(kept).toBeDefined()
   })
 
   it('forgets the press once the turn ends', async () => {

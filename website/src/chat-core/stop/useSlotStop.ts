@@ -7,7 +7,7 @@ import { useCallback, useMemo } from 'react'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import type { AppDispatch, RootState } from '../../store'
 import { requestStop } from '../../store/chatSlice'
-import { useStopPress, type StopOutcome } from './useStopPress'
+import { useStopPress, type PressMemo, type SettledPress, type StopOutcome } from './useStopPress'
 
 type PaneSlot = RootState['dashboard']['slots'][number] | undefined
 
@@ -16,9 +16,11 @@ type PaneSlot = RootState['dashboard']['slots'][number] | undefined
 // component) over the same turn, and the press must still read as pending
 // there. One entry per slot, dropped when nothing is pending.
 const softPresses = new Map<string, { turn: string | undefined; at: number }>()
+// The surfaces showing each slot's press, told when it is refused or declined.
+const pressListeners = new Map<string, Set<(at: number, settled: SettledPress) => void>>()
 
-/** Test seam: forget every kept press. */
-export function __resetSlotStopPressesForTests() { softPresses.clear() }
+/** Test seam: forget every kept press and listener. */
+export function __resetSlotStopPressesForTests() { softPresses.clear(); pressListeners.clear() }
 registerModuleStateReset(__resetSlotStopPressesForTests)
 
 export function useSlotStop({ slotKey, busy, paneSlot, dispatch }: {
@@ -46,9 +48,16 @@ export function useSlotStop({ slotKey, busy, paneSlot, dispatch }: {
       : { kind: 'refused', ...failure }
   }, [dispatch, slotKey])
   const turnKey = typeof paneSlot?.turn === 'number' ? `${paneSlot.turn_gen ?? ''}:${paneSlot.turn}` : undefined
-  const pressMemo = useMemo(() => ({
+  const pressMemo = useMemo((): PressMemo => ({
     get: () => { const p = softPresses.get(slotKey); return p && p.turn === turnKey ? p.at : undefined },
     set: (at: number | undefined) => { if (at) softPresses.set(slotKey, { turn: turnKey, at }); else softPresses.delete(slotKey) },
+    subscribe: (fn) => {
+      const set = pressListeners.get(slotKey) ?? new Set()
+      pressListeners.set(slotKey, set)
+      set.add(fn)
+      return () => { set.delete(fn); if (!set.size && pressListeners.get(slotKey) === set) pressListeners.delete(slotKey) }
+    },
+    settle: (at, settled) => { for (const fn of [...(pressListeners.get(slotKey) ?? [])]) fn(at, settled) },
   }), [slotKey, turnKey])
   const { stopState: paneStopState, onStop, stopError, stopErrorDetail, dismissStopError } =
     useStopPress({ slotKey, busy, serverStopState: paneSlot?.stop_state, sendStop, turnScoped: true, turnKey, pressMemo })

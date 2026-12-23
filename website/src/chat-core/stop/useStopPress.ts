@@ -42,7 +42,8 @@
  *   a surface that mounts over the same turn (a Bot page switching between its
  *   home channel and its transcript) still reads the press as `soft_pending`
  *   and the next press as the force, not as a second soft press the backend
- *   would escalate silently.
+ *   would escalate silently. A refusal or decline is `settle`d through it, so
+ *   the surface that shows the press when the answer lands drops it too.
  *
  * Both hosts pass `turnScoped`: a WS host also misses a turn boundary when a
  * slow stop reply outlives its turn (#34416). Only the embed reads the decline.
@@ -63,6 +64,18 @@ export type StopOutcome =
   | ({ kind: 'refused' } & StopRefusal)
   /** No answer: the request may have reached the backend and armed the cancel. */
   | { kind: 'lost' }
+
+/** How a soft press was answered, handed to every surface showing that press. */
+export type SettledPress = { kind: 'declined' } | { kind: 'refused'; message: string; detail: string }
+
+/** A slot's soft press kept outside the component (`UseStopPressOptions.pressMemo`). */
+export interface PressMemo {
+  get: () => number | undefined
+  set: (at: number | undefined) => void
+  /** Hears a press answered on another surface; returns the unsubscribe. */
+  subscribe?: (fn: (at: number, settled: SettledPress) => void) => () => void
+  settle?: (at: number, settled: SettledPress) => void
+}
 
 /** What the transport read off a refused stop. `error` is the backend's own
  *  text; `status`, `code` and `authRequired` say which known reason it is. */
@@ -112,7 +125,7 @@ export interface UseStopPressOptions {
   serverStopDeclined?: boolean
   /** The soft press of this slot's turn, kept outside the component: read on
    *  mount, written on a soft press, cleared when nothing is pending. */
-  pressMemo?: { get: () => number | undefined; set: (at: number | undefined) => void }
+  pressMemo?: PressMemo
 }
 
 export function useStopPress({
@@ -154,6 +167,18 @@ export function useStopPress({
       setOptimistic(true)
     }
   }, [slotKey, startOver])
+
+  // A press this surface shows, answered on the surface that sent it (since
+  // unmounted): the answer is this one's too. Keyed by the press, so an answer
+  // to an older press leaves a newer one alone.
+  useEffect(() => pressMemo?.subscribe?.((at, settled) => {
+    if (!at || softStopAtRef.current !== at) return
+    setOptimistic(false)
+    if (settled.kind === 'declined') { setDeclinedAt(Date.now()); return }
+    softStopAtRef.current = 0
+    setError(settled.message)
+    setErrorDetail(settled.detail)
+  }), [pressMemo])
 
   // turnScoped: a new turn starts with no press of its own. A read with no
   // identity (an admission-only reservation) neither changes the turn nor
@@ -199,8 +224,16 @@ export function useStopPress({
   // after a decline is unanswered it may still be the reset.
   const stopDeclined = busy && !isEscalationState(serverStopState) && (declinedAt > 0 || serverStopDeclined)
 
-  const stop = useCallback((force: boolean) => {
+  const stop = useCallback((force: boolean, pressAt = 0) => {
     setError('')
+    // Retires the kept press only while it is still this press, and tells
+    // whichever surface now shows it.
+    const settle = (settled: SettledPress) => {
+      const memo = memoRef.current
+      if (!pressAt || !memo) return
+      if (memo.get() === pressAt) memo.set(undefined)
+      memo.settle?.(pressAt, settled)
+    }
     const sentFor = slotKey
     const seq = ++pressSeqRef.current
     const epoch = turnEpochRef.current
@@ -218,8 +251,8 @@ export function useStopPress({
           // keeps the declined press's time, so a double-tap cannot spend the
           // hatch inside the arming window.
           setOptimistic(false)
-          memoRef.current?.set(undefined)
           setDeclinedAt(Date.now())
+          settle({ kind: 'declined' })
           return
         case 'lost':
           setError(i18nT('components.chatPane.stop_failed_network'))
@@ -228,17 +261,22 @@ export function useStopPress({
         case 'refused': {
           softStopAtRef.current = 0
           setOptimistic(false)
-          memoRef.current?.set(undefined)
           const copy = stopRefusalCopy(outcome)
           setError(copy.message)
           setErrorDetail(copy.detail)
+          settle({ kind: 'refused', ...copy })
         }
       }
     })
   }, [slotKey, sendStop, turnScoped])
 
   const onStop = useCallback(() => {
-    const soft = () => { setOptimistic(true); memoRef.current?.set(softStopAtRef.current || Date.now()); stop(false) }
+    const soft = () => {
+      const at = softStopAtRef.current || Date.now()
+      setOptimistic(true)
+      memoRef.current?.set(at)
+      stop(false, at)
+    }
     handleStopPress(
       // After a decline the press is the hatch: debounced like a second press,
       // but sent as a plain stop.
