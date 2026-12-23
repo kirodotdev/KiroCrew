@@ -348,11 +348,11 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.handlers.taskrunner", "api_taskrunner_start"),
         ("kiro_crew.dashboard.handlers.workflows", "api_workflow_run"),
         ("kiro_crew.dashboard.handlers.workflows", "api_workflow_run_intent"),
-        # B#51: which harness reports a shared kirocrew-core's reply, and the status read
+        # Which harness reports a shared kirocrew-core's reply, and the status read
         # that asks for the report (spawn_receipts_fabric).
         ("kiro_crew.dashboard.messaging_api.run_control", "_flag_collected_inline"),
         ("kiro_crew.subagent_read_collected", "answer_full_read"),
-        # B#51: a long reply's digest is taken in the form KAS sends (spawn_reply_cut_fabric).
+        # A long reply's digest is taken in the form KAS sends (spawn_reply_cut_fabric).
         ("kiro_crew.spawn_call_receipts", "reply_digest"),
         ("kiro_crew.dashboard.messaging_api.spawn", "api_spawn"),
         ("kiro_crew.dashboard.messaging_api.spawn", "api_spawn_continue"),

@@ -185,9 +185,9 @@ async def deliver_mid_session_consent(self: AcpRuntime, params: dict[str, Any], 
     server_name: str = params["serverName"]
     session_id, refusal = lone_holder(self, server_name)
     if runtime_fabric_on() and not session_id:
-        # Chats share one engine by default with the fabric on: when every lease on it
-        # is one person's, a holder whose turn is running gets the link, and a later
-        # link of the same flow stays with the session it went to.
+        # Chats share one engine by default with the fabric on: when every lease on it is
+        # in the gateway's one sharing pool, a chat of that pool gets the link (the
+        # caller's first), and a later link of the same flow stays with it.
         from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric
 
         session_id, refusal = kas_mcp_lazy_sign_in_fabric.turn_holder(
