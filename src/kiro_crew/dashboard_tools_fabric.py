@@ -89,6 +89,19 @@ def dispatch_create_fields(args: dict[str, Any], item_id: str) -> dict[str, Any]
     }
 
 
+def lost_create_note(item_id: str) -> str:
+    """What ``work_dispatch`` says of an item whose create reply was lost: it stays open.
+
+    The gateway may still open the worker, and then binds and seeds it itself
+    (``dispatch_handover_fabric``), which it does for an open item only.
+    """
+    return (
+        f"Item `{item_id}` stays open: if the session was opened, the gateway binds and seeds "
+        "it itself about two minutes later. If the item has no worker after that, close it "
+        "and dispatch again."
+    )
+
+
 def cleanup_decision(step: str, error: str) -> str:
     """The abandoned item's decision, with the step's error (redacted by the caller)."""
     why = f": {error[:1500]}" if error else ""

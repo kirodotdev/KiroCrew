@@ -325,6 +325,8 @@ def test_resource_status_shows_the_learned_cap():
     )
     state["learned_throttle_cap"] = {"cap": None, "agent_in_flight": 0}
     assert any("none (no rate throttle seen)" in line for line in adaptive_summary_lines(state))
+    state["learned_throttle_cap"]["last_throttle_age_secs"] = 900.4  # lifted since
+    assert any("none (last rate throttle 900s ago)" in ln for ln in adaptive_summary_lines(state))
 
 
 def _rate_error():

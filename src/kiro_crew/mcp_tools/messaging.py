@@ -659,7 +659,9 @@ def file_send(name: str, args: dict[str, Any]) -> str:
     # several chats share is ``<workspace>/_default`` and can hold another session's
     # file of that name. Refused before any read; the schema asks for an absolute one.
     # Only with the runtime fabric on: off, no Crew server runs on such a backend.
-    relative = not isinstance(raw_path, str) or not os.path.isabs(os.path.expanduser(raw_path))
+    # ``Path``, not ``os.path.isabs``: on Windows a rooted path with no drive takes this
+    # process's drive, and ``isabs`` accepts one before Python 3.13.
+    relative = not (isinstance(raw_path, str) and Path(os.path.expanduser(raw_path)).is_absolute())
     if relative and runtime_fabric_on():
         return (
             "Error: pass an absolute path. A relative path would resolve against the "

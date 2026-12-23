@@ -20,9 +20,11 @@ from __future__ import annotations
 import contextvars
 import functools
 import json
+import os
 import random
 import subprocess
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from kiro_crew import mcp_work_once, work_verify
@@ -141,7 +143,7 @@ class LedgerEval(DeferredTool):
         while self._queue:
             item, refused, stored = self._queue.pop(0)
             # A held item costs a read too, so it meets the same slice and budget.
-            if not (self._settle and refused is None and self._held(item)):
+            if not (self._settle and self._held(stored)):
                 began = self._clock()
                 result = refused if refused is not None else self._measure(item)
                 if result is None:
@@ -484,9 +486,9 @@ def refuse_relative_path(item: Any, field: str, path: str) -> dict[str, str] | N
     It would be judged against this process's folder, which on a backend several chats
     share is ``<workspace>/_default`` and can hold another session's file of that name.
     """
-    import os
-
-    if field == "path" and not os.path.isabs(os.path.expanduser(path)):
+    # ``Path``, not ``os.path.isabs``: on Windows a rooted path with no drive takes this
+    # process's drive, and ``isabs`` accepts one before Python 3.13.
+    if field == "path" and not Path(os.path.expanduser(path)).is_absolute():
         return {
             "id": str(item.get("id", "")),
             "verdict": "refused",

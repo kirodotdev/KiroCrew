@@ -80,3 +80,18 @@ def test_on_only_a_fail_hands_the_done_back(conductor, verdict):
 
     assert handed == [[ruled]]
     assert [r["id"] for r in out["results"]] == [ruled]
+
+
+def test_on_a_named_settle_keeps_the_fail_of_a_bar_its_screen_refuses(conductor, monkeypatch):
+    from kiro_crew import mcp_work_eval
+
+    file_bar, _handed = conductor
+    retry = _ruled(file_bar, "fail")
+    refusal = {"id": retry, "verdict": "refused", "evidence": "a relative path"}
+    monkeypatch.setattr(mcp_work_eval, "refuse_relative_path", lambda *a: refusal)
+
+    out = _accept_eval({"item_id": retry, "settle": True})
+
+    assert [s["id"] for s in out["skipped"]] == [retry]
+    item = wl.read_work_item(CONDUCTOR, retry)
+    assert item is not None and (item.verdict, item.fails) == ("fail", 1)

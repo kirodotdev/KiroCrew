@@ -10,6 +10,8 @@ runs on such a backend, and a relative path is read as on main.
 
 from __future__ import annotations
 
+from pathlib import PureWindowsPath
+
 import pytest
 
 from kiro_crew.mcp_tools import messaging
@@ -61,3 +63,13 @@ def test_an_absolute_path_is_read_as_before(tmp_path, monkeypatch):
 
     assert reads == [target]
     assert "absolute path" not in out
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_windows_path_with_no_drive_is_refused_as_relative(monkeypatch):
+    """It would take the tool server's drive, not the chat's."""
+    reads = _recording_reads(monkeypatch)
+    monkeypatch.setattr(messaging, "Path", PureWindowsPath)
+    out = messaging.file_send("file_send", {"path": "/reports/result.txt"})
+    assert out.startswith("Error:") and "absolute path" in out
+    assert reads == []

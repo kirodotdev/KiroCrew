@@ -736,6 +736,8 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             if held is not None:
                 reader, writer, stub_uuid, registered, outcome, ready = held
                 payload["stub_uuid"] = stub_uuid
+                capabilities = registered.get("capabilities")
+                queue_aware = isinstance(capabilities, list) and "spawn_queue" in capabilities
             elif stop_event.is_set():
                 return 0
         if outcome in (_ADMIT_TIMEOUT, _ADMIT_CLOSED):

@@ -328,3 +328,15 @@ def test_with_the_fabric_off_a_relative_file_bar_is_judged_as_on_main(
     }
     (only,) = json.loads(mcp_work._accept_eval({}, board))["results"]
     assert only["verdict"] != "refused"
+
+
+def test_a_windows_file_bar_with_no_drive_is_refused_as_relative(monkeypatch):
+    """It would be judged on the tool server's drive, not the chat's."""
+    from pathlib import PureWindowsPath
+
+    from kiro_crew import mcp_work_eval
+
+    monkeypatch.setattr(mcp_work_eval, "Path", PureWindowsPath, raising=False)
+    refused = mcp_work_eval.refuse_relative_path({"id": "it_1"}, "path", "/reports/result.txt")
+    assert refused is not None and refused["verdict"] == "refused"
+    assert mcp_work_eval.refuse_relative_path({"id": "it_1"}, "path", "D:/r.txt") is None
