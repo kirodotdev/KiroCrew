@@ -315,7 +315,12 @@ def test_a_workers_resume_reads_the_channel_mark_of_its_opener() -> None:
 
 
 @pytest.mark.parametrize("pressed", ["before the scan", "during the window's load"])
-def test_a_stop_before_the_start_scan_ends_the_restored_wait(monkeypatch, started, pressed) -> None:
+def test_a_stop_before_the_start_scan_ends_the_restored_wait(
+    monkeypatch,
+    started,
+    saves,  # noqa: F811
+    pressed,
+) -> None:
     """Pressed while no wait is registered yet, the Stop still ends it: the give-up row is
     saved, so neither this start nor the next one resumes the chat."""
     from kiro_crew.dashboard import state as state_mod
@@ -330,7 +335,7 @@ def test_a_stop_before_the_start_scan_ends_the_restored_wait(monkeypatch, starte
         saved.append(slot_arg.messages[-1]["content"])
         return True
 
-    monkeypatch.setattr("kiro_crew.dashboard.chat_persistence.save_slot_off_loop", save)
+    saves.side_effect = save  # a second patch would outlive the fixture's
     monkeypatch.setattr(wr, "is_bound", lambda _key: False)
     real = state_mod.load_window_off_loop
 
