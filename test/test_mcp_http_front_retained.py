@@ -15,7 +15,7 @@ from typing import Any, Iterator
 
 import pytest
 
-from kiro_crew.mcp_gateway import http_front_carry
+from kiro_crew.mcp_gateway import http_front, http_front_carry
 from kiro_crew.mcp_gateway import http_front_events as events
 from kiro_crew.mcp_gateway import http_per_chat, http_rule, per_chat_record
 from kiro_crew.testing.wait import async_wait_until
