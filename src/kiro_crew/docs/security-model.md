@@ -514,10 +514,10 @@ that should drive the host-versus-container decision at the end.
   readable, because Codex needs it, and every command Codex runs inherits that
   access. So a command you approve, or one Trust mode approves for you, can
   read every file Codex reads, including that file. Avoid Trust mode in Codex
-  chats. On macOS and Linux with codex-acp 2.17.0 or later, an approved command
-  runs in Kiro Crew's sandbox alone, with network access. Codex adds no sandbox
-  of its own there, because it cannot start inside Kiro Crew's.
-  `agent.codex_external_sandbox` set to `false` keeps Codex's own sandbox.
+  chats. While `agent.codex_external_sandbox` is on, on macOS and Linux with
+  codex-acp 2.17.0 or later, an approved command runs in Kiro Crew's sandbox
+  alone, with network access. Codex adds no sandbox of its own there, because it
+  cannot start inside Kiro Crew's.
 
 - **On Windows, Codex, OpenCode, Copilot CLI and Strands run behind a credential mask,
   not a sandbox.** They run at Low integrity: they cannot read the credential

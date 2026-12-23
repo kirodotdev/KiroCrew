@@ -199,8 +199,8 @@ def opted_out(monkeypatch):
 
 
 class TestTheOperatorSetting:
-    def test_it_is_on_by_default(self):
-        assert _agent_section_fields({}).codex_external_sandbox is True
+    def test_it_is_off_by_default(self):
+        assert _agent_section_fields({}).codex_external_sandbox is False
 
     def test_only_a_json_true_turns_it_on(self):
         assert _agent_section_fields({"codex_external_sandbox": True}).codex_external_sandbox

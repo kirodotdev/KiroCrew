@@ -475,15 +475,6 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         note="A shared server's backend runs in the global sandbox (outside it on Windows).",
         applies=_written_before_default_sharing,
     ),
-    # With false, Codex keeps its own sandbox, which cannot start inside Kiro Crew's, so
-    # shell commands in a codex chat fail. REPORT-ONLY: the 0.17 builds wrote false on a
-    # new install's first start, but the same bytes may be the owner's own off.
-    SupersededDefault(
-        dotted_key="agent.codex_external_sandbox",
-        old_default=False,
-        new_default=True,
-        changed_in="#57072",
-    ),
     # A stored 7200 cuts a turn at two hours, below the longest turn the shipped
     # budgets produce, so the agent stops mid-work. auto_adopt: a runaway backstop
     # with a single meaning, so un-materializing it overrides no opt-out.

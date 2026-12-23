@@ -665,7 +665,7 @@ class AgentConfig:
         ),
     )
     codex_external_sandbox: bool = field(
-        default=True,
+        default=False,
         metadata=_meta("Codex: run in Kiro Crew's sandbox alone", CODEX_EXTERNAL_SANDBOX_HELP),
     )
     sandbox_allow_no_isolation: bool = field(

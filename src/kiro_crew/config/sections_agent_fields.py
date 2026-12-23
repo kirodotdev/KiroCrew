@@ -117,14 +117,14 @@ KAS_AUTO_BACKGROUND_META = _meta(
 
 #: ``agent.codex_external_sandbox`` help text, kept here for the same line budget.
 CODEX_EXTERNAL_SANDBOX_HELP = (
-    "When true (the default), a codex chat on macOS or Linux with codex-acp 2.17.0 or "
-    "later runs its commands in Kiro Crew's sandbox alone, because Codex's own sandbox "
-    "cannot start inside it. Codex then asks Kiro Crew before commands and patches, "
-    "unless a rule saved in Codex allows them, and cannot open an interactive terminal. "
-    "A CODEX_CONFIG or CODEX_PATH you set yourself keeps Codex's own sandbox. When "
-    "false, Codex keeps its own sandbox, so a command fails until Codex asks to run it "
-    "without that sandbox. Either way, a command that runs can read every file Codex "
-    "reads, including ~/.codex/auth.json. Applies to sessions started after the change."
+    "When true, a codex chat on macOS or Linux with codex-acp 2.17.0 or later runs its "
+    "commands in Kiro Crew's sandbox alone, because Codex's own sandbox cannot start "
+    "inside it. Codex then asks Kiro Crew before commands and patches, unless a rule "
+    "saved in Codex allows them, and cannot open an interactive terminal. A CODEX_CONFIG "
+    "or CODEX_PATH you set yourself keeps Codex's own sandbox. When false (the default), Codex keeps "
+    "its own sandbox, so a command fails until Codex asks to run it without that "
+    "sandbox. Either way, a command that runs can read every file Codex reads, including "
+    "~/.codex/auth.json. Applies to sessions started after the change."
 )
 
 
