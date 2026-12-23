@@ -168,10 +168,12 @@ def test_a_value_equal_to_the_overlays_is_named_as_the_keyed_write_names_it(
 
 
 def test_a_shadowed_mapping_key_with_a_dot_is_named_by_its_parent(tmp_path: Path, capsys) -> None:
-    overlay = {"agent": {"role_models": {"custom.v1": "auto"}}}
+    overlay = {"agent": {"model_context_tokens": {"custom.v1": 200000}}}
     home = _home(tmp_path, "a", overlay)
-    _install(home, {"agent": {"role_models": {"custom.v1": "auto"}, "admit_wait_secs": 60}})
-    assert _named(capsys.readouterr().err) == ["agent.role_models"]
+    _install(
+        home, {"agent": {"model_context_tokens": {"custom.v1": 100000}, "admit_wait_secs": 60}}
+    )
+    assert _named(capsys.readouterr().err) == ["agent.model_context_tokens"]
 
 
 @pytest.mark.parametrize("first", ["agent", "session"])
@@ -309,3 +311,14 @@ def test_control_a_missing_workspace_dir_is_refused_without_a_shadow_line(
     assert raised.value.code == 1
     assert _shadow_lines(capsys.readouterr().err) == []
     assert _stored(home, "agent", "log_level") == "INFO"
+
+
+@pytest.mark.parametrize("section", ["role_models", "role_efforts"])
+def test_an_install_does_not_name_a_role_the_loader_drops(
+    tmp_path: Path, capsys, section: str
+) -> None:
+    value = "claude-x" if section == "role_models" else "high"
+    overlay = {"agent": {section: {"review": value, "background": value}}}
+    home = _home(tmp_path, section, overlay)
+    _install(home, {"agent": {section: {"review": value, "background": value}}})
+    assert _named(capsys.readouterr().err) == [f"agent.{section}.background"]

@@ -44,7 +44,12 @@ from kiro_crew.config.resolution import (
     drop_extra_section_keys,
     overlay_keys_not_in_effect,
 )
-from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
+from kiro_crew.config.sections import (
+    BOT_BACKGROUND_ROLE,
+    ROLE_MODEL_KEYS,
+    _migrate_workspaces,
+    _sanitize_bot_name,
+)
 from kiro_crew.config.sections_dashboard import (
     dashboard_replacing_non_object,
     previews_replacing_non_object,
@@ -500,6 +505,9 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 shadowed = _written_leaves_overlay_decides(
                     [(top, value) for top, value in data.items() if "." not in top]
                 )
+                # A role name the loader drops is refused by the keyed write, so it
+                # is not named here either: `config get` cannot address it.
+                shadowed = {s for s in shadowed if not _is_unread_role_path(s)}
                 _print_overlay_shadowed_keys(sorted({_addressable_key(s) for s in shadowed}))
             # Per top-level key, as the keyed writes judge theirs: for ``--local``
             # the value that loads, merged over config.json. A top-level key with a
@@ -1301,6 +1309,22 @@ def _written_leaves_overlay_decides(
             and not any(path[: len(root)] == root for root in not_in_effect)
         )
     return found
+
+
+def _is_unread_role_path(path: tuple[str, ...]) -> bool:
+    """True for a path at or under a role name ``agent.role_models``/``role_efforts`` drops.
+
+    :func:`~kiro_crew.config.sections_agent_fields.coerce_role_models` and
+    ``coerce_role_efforts`` keep only their known roles, so any other role name is
+    neither loaded nor addressable by ``config get``.
+    """
+    if len(path) < 3 or path[0] != "agent":
+        return False
+    if path[1] == "role_models":
+        return path[2] not in ROLE_MODEL_KEYS
+    if path[1] == "role_efforts":
+        return path[2] not in (*ROLE_MODEL_KEYS, BOT_BACKGROUND_ROLE)
+    return False
 
 
 def _addressable_key(path: tuple[str, ...]) -> str:
