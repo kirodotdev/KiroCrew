@@ -29,6 +29,7 @@ from kiro_crew import shutdown_event
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -94,6 +95,50 @@ def test_retry_unbound_removes_a_finished_batch_too(monkeypatch):
         _close(item_id)
     assert _retry_unbound(gateway)["retried"] == 1
     assert [_items_of(path) for path in _files()] == [set(second)]
+
+
+@pytest.mark.parametrize("how", ["being recorded", "undone in part"])
+def test_a_close_that_may_be_undone_removes_no_batch(monkeypatch, how):
+    """A close stands once its record landed: one still on its way holds the board's lock,
+    and one that could not be put back marks the board dirty."""
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 1)
+    path = wl.item_path(CONDUCTOR, ids[0])
+    before = path.read_bytes()
+
+    async def main() -> tuple[int, int]:
+        if how != "being recorded":
+            _close(ids[0])
+            wl.mark_cache_dirty(CONDUCTOR, "an unrecorded write could not be undone")
+            return await fabric.retry_unbound_as(gateway.state, CONDUCTOR, None, "x", dry_run=True)
+        waits, board_lock = asyncio.Event(), routes._board_lock
+
+        def lock(slot):
+            waits.set()
+            return board_lock(slot)
+
+        async with board_lock(CONDUCTOR):
+            _close(ids[0])
+            monkeypatch.setattr(routes, "_board_lock", lock)
+            asked = asyncio.ensure_future(
+                fabric.retry_unbound_as(gateway.state, CONDUCTOR, None, "x", dry_run=True)
+            )
+            waiting = asyncio.ensure_future(waits.wait())
+            await asyncio.wait({asked, waiting}, return_when=asyncio.FIRST_COMPLETED)
+            waiting.cancel()
+            path.write_bytes(before)
+        return await finished(asked, "the retry")
+
+    asyncio.run(main())
+    assert len(_files()) == 1
+
+
+def test_a_retry_that_queues_nothing_keeps_no_entry_for_its_conductor(monkeypatch):
+    starts = batch._Starts()
+    starts.add(CONDUCTOR, [])
+    assert starts._queued == {}
 
 
 def test_a_batch_with_one_open_item_is_kept_queued_or_not(monkeypatch):
