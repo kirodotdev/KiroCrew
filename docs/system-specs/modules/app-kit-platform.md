@@ -17178,7 +17178,11 @@ directly rather than through the gate.
   one link; otherwise the pointer is unlinked again and the write fails, leaving the safe
   default (no pointer: the gateway boots its own image). A plain `atomic_write` would
   stage beside the target, in the data-home root every sandbox can see, where a same-uid
-  process can `link(2)` the temp before the rename.
+  process can `link(2)` the temp before the rename. On POSIX a staging directory with any
+  group or other bit is refused, never repaired. The refusal says to `chmod 700` or remove
+  it, unless a scratch directory in the data home still reads back wider after its own
+  `chmod 700`: then the volume ignores modes (FAT, exFAT), and it says to move the data
+  home or mount the volume with `umask=077`.
 - **Absent-equivalent document.** `mount(2)` cannot target a path that does not exist, so
   an absent pointer would be an unmasked pointer, and an agent namespace spawned while it
   was absent could *create* one the next boot execs. Before every Linux namespace spawn
