@@ -8,6 +8,7 @@ as one ``blocked`` report, recorded as a worker's own, so the conductor wakes.
 from __future__ import annotations
 
 import asyncio
+import os
 from types import SimpleNamespace
 from typing import Any
 
@@ -276,3 +277,74 @@ def test_a_report_the_crew_log_did_not_take_is_filed_once_it_does(_recorded, mon
     assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == item_id
     assert wl.read_work_item(CONDUCTOR, item_id).status == "blocked"
     assert len(_recorded) == 1
+
+
+LATER_NS = 4_000_000_000_000_000_000  #: a file time past every failure's
+
+
+class _Stamps:
+    """The ledger's clock: each write is stamped with the second it is set to."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from kiro_crew import work_ledger_writes
+
+        self.second = 10
+        for module in (work_ledger_writes, wl, sfr):
+            monkeypatch.setattr(module, "_now_iso", self.now)
+        monkeypatch.setattr("kiro_crew.work_ledger_records._now_iso", self.now)
+
+    def now(self) -> str:
+        return f"2026-12-23T10:00:{self.second:02d}+00:00"
+
+
+@pytest.mark.parametrize("rebound", [False, True])
+def test_a_binding_read_late_is_the_failed_starts_only_when_it_is_older(
+    _recorded, monkeypatch, rebound
+) -> None:
+    first, second = _bound_item(), _new_item()
+    real, failed = wl.read_binding, []
+
+    def read(key: str, *, strict: bool = False) -> Any:
+        if not strict or failed:
+            return real(key, strict=strict)
+        failed.append(key)
+        os.utime(wl.binding_path(WORKER), ns=(1, 1))  # bound long before the failure
+        if rebound:
+            wl.apply_conductor_action(CONDUCTOR, "close", item_id=first, state="abandoned")
+            wl.apply_conductor_action(CONDUCTOR, "bind", item_id=second, worker_session_key=WORKER)
+            os.utime(wl.binding_path(WORKER), ns=(LATER_NS, LATER_NS))
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(wl, "read_binding", read)
+    monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0,))
+    got = asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR))
+    assert got == ("" if rebound else first)
+    assert wl.read_work_item(CONDUCTOR, second).status is None
+
+
+def test_a_report_newer_than_the_failure_is_kept(_recorded, monkeypatch) -> None:
+    from kiro_crew.dashboard.handlers import work_ledger as wlh
+
+    stamps = _Stamps(monkeypatch)
+    item_id = _bound_item()
+    stamps.second = 20
+
+    def resumed(*_a: Any, **_k: Any) -> tuple[str, None]:
+        stamps.second = 30
+        wl.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="at work")
+        return "unit-w", None
+
+    monkeypatch.setattr(wlh, "_acting_unit", resumed)
+    assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == ""
+    assert wl.read_work_item(CONDUCTOR, item_id).summary == "at work"
+
+
+def test_a_resumes_trace_keeps_an_ask_the_person_has_not_answered() -> None:
+    item_id = _bound_item()
+    wl.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="half way")
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert worker_recovery.asks(CONDUCTOR, item) is False
+    wl.apply_ask_record(CONDUCTOR, item_id, what="ship it?")
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item.status == "progress" and worker_recovery.asks(CONDUCTOR, item) is True
+    assert worker_recovery.open_item(WORKER) is None

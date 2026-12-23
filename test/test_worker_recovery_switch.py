@@ -322,7 +322,7 @@ def test_off_a_turn_that_had_not_begun_is_still_resent(monkeypatch, switch) -> N
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
     started: list[str] = []
 
-    async def start_next(_state: Any, slot: Any) -> None:
+    async def start_next(_state: Any, slot: Any, **_kw: Any) -> None:
         started.append(slot.key)
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", start_next)

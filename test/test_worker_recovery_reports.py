@@ -556,7 +556,7 @@ def test_a_lone_worker_whose_traces_never_land_is_dropped_at_the_cap(monkeypatch
 
 def test_a_capped_canary_does_not_hold_the_other_worker(monkeypatch) -> None:
     """Check r4 Y1's shape: a's traces never land, b is fine, the sign-in is back at
-    120 s. As on the trunk: a is dropped at the cap with one bell, and b resumes at 420 s."""
+    120 s. a is dropped at the cap with one bell, and b, tried in its turn, resumes then."""
     rec, clock, rung, names = _missing_fleet(monkeypatch, 2)
     a, b = names
     resumed: dict[str, float] = {}
@@ -572,7 +572,7 @@ def test_a_capped_canary_does_not_hold_the_other_worker(monkeypatch) -> None:
     monkeypatch.setattr(rec, "_resume", engine)
     rec.signed_out.update(names)
     _drive(rec, lambda: clock.mono - 1000 > 3600)
-    assert resumed == {b: 420.0} and a not in rec.signed_out
+    assert resumed == {b: 120.0} and a not in rec.signed_out
     assert rung == ["chat_stopped_error"]
     assert wr.notes(rec.state._slots[a]).trace_misses == wr.max_tries()
 

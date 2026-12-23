@@ -242,6 +242,7 @@ async def deliver(
         provider = state.sessions.get_provider(session_key)
         if provider is None:
             delivery = AT_NEXT_START
+            _spawn(state, _mark_once_started(state.sessions, session_key))
         else:
             provider.mark_mcp_config_changed()
             delivery = AT_TURN_END if provider.has_active_turn() else NOW
@@ -280,6 +281,24 @@ async def deliver(
         reload_mod.BUSY: AT_TURN_END,
         reload_mod.NOT_RUNNING: AT_NEXT_START,
     }.get(outcome, NOT_DELIVERED)
+
+
+#: How long a start under way is followed to its session, and how often it is looked at.
+START_FOLLOW_SECS = 600.0
+_START_LOOK_SECS = 0.2
+
+
+async def _mark_once_started(sessions: Any, session_key: str) -> None:
+    """Mark the session a start under way registers: that start may have read the record
+    before it changed."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + START_FOLLOW_SECS
+    while sessions._has_allocation_reservation(session_key) is True and loop.time() < end:
+        provider = sessions.get_provider(session_key)
+        if provider is not None:
+            provider.mark_mcp_config_changed()
+            return
+        await asyncio.sleep(_START_LOOK_SECS)
 
 
 def _live_worker(state: Any, worker_key: str) -> tuple[Any, str]:
@@ -502,7 +521,8 @@ async def drop_grants(state: Any, worker_key: str) -> None:
 
     Called when its item closes and when a new item binds to it. Best-effort: the
     ledger write already committed, and a record that cannot be read or written keeps
-    the grant until a new item binds to this worker or a History resume or revive.
+    the names until a new item binds to this worker or a History resume or revive. They
+    give nothing then (``worker_mcp_selection._grant_stands``).
     The caller holds the board lock, so only the record is awaited: the reload runs as
     its own task, because it takes the worker's slot lock, and a resume of that worker
     holds the slot lock while it waits for the board (``worker_recovery``'s trace).
@@ -519,7 +539,13 @@ async def drop_grants(state: Any, worker_key: str) -> None:
             from kiro_crew.dashboard.chat_utils import slot_transcript_key
 
             session_key = slot_transcript_key(session_ledger.ledger_key(worker_key))
-        cleared = await asyncio.to_thread(_clear, session_key, slot)
+        for last in (False, True):  # another write on the record first: read it again, once
+            try:
+                cleared = await asyncio.to_thread(_clear, session_key, slot, last)
+                break
+            except Exception:  # noqa: BLE001 - raised to the arm below the second time
+                if last:
+                    raise
         if cleared is not None and slot is not None:
             _spawn(state, _withdraw(state, slot, session_key, cleared))
     except Exception:  # noqa: BLE001 - see the docstring
@@ -564,8 +590,9 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
     return False
 
 
-def _clear(session_key: str, slot: Any) -> str | None:
-    """The worker's backend when grants were dropped, else ``None``. Blocking."""
+def _clear(session_key: str, slot: Any, audit: bool = True) -> str | None:
+    """The worker's backend when grants were dropped, else ``None``; a failure is audited
+    unless its caller tries again. Blocking."""
     from kiro_crew.execution_context import bind_session_execution, read_session_execution
     from kiro_crew.worker_mcp_selection import selection_of
 
@@ -582,6 +609,7 @@ def _clear(session_key: str, slot: Any) -> str | None:
             vouch=False,
         )
     except Exception:  # unreadable, or another writer won: the next bind or revive drops it
-        routes._audit(session_key, OPERATION, "error", f"grants_not_dropped {session_key}")
+        if audit:
+            routes._audit(session_key, OPERATION, "error", f"grants_not_dropped {session_key}")
         raise
     return _slot_backend(slot, execution)[0] if slot is not None else None

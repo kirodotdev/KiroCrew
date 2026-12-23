@@ -117,8 +117,9 @@ async def test_a_resume_whose_drop_write_loses_goes_on(tmp_path, monkeypatch):
     outcome = await resume_slot_from_history(state, name=slot.key, history_key=key)
 
     assert outcome.refusal is None and outcome.slot is not None
-    granted = "slack" in (session_scope(key)[0] or ())
-    assert granted and lost == [key, key]  # read again once: the next revive tries again
+    granted = execution_context.read_session_execution(key).mcp_granted
+    assert granted == ("slack",) and "slack" not in session_scope(key)[0]  # its item closed
+    assert lost == [key, key]  # read again once: the next revive tries again
 
 
 async def test_a_withdrawn_grants_queued_notice_leaves_the_workers_queue(tmp_path, monkeypatch):
@@ -138,3 +139,62 @@ async def test_a_withdrawn_grants_queued_notice_leaves_the_workers_queue(tmp_pat
         "a person's message",
         "[Automation notice] another notice",
     ]
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_a_grant_ends_with_its_item_though_its_names_stay_on_the_record(
+    tmp_path, monkeypatch, linked
+):
+    """The clear lost to another write each time: the closed item's grant gives nothing."""
+    from types import SimpleNamespace
+
+    from work_ledger_helpers import CONDUCTOR, _new_item
+
+    from kiro_crew import crewmate_harness_notice, work_ledger
+    from kiro_crew import worker_mcp_selection as sel
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("worker")
+    if linked:
+        slot.linked_session_key = "slack:C1:1.2"
+    key = slot_history_key(slot)
+    monkeypatch.setattr(crewmate_harness_notice, "bound_state", lambda: state)
+    record = SimpleNamespace(mcp_selection=("docs",), mcp_granted=("slack",), mcp_bare=False)
+    monkeypatch.setattr(sel, "_read_record", lambda _key: record)
+    monkeypatch.setattr(grant, "_live_worker", lambda *_a: (slot, key))
+    tries: list[str] = []
+
+    def loses(*_a):
+        tries.append(key)
+        raise ValueError("another writer won")
+
+    monkeypatch.setattr(grant, "_clear", loses)
+    item_id = _new_item()
+    work_ledger.apply_conductor_action(
+        CONDUCTOR, "bind", item_id=item_id, worker_session_key=slot.key
+    )
+    assert sel.session_scope(key)[0] == ("docs", "slack")
+
+    work_ledger.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+    await grant.drop_grants(state, slot.key)
+
+    assert sel.session_scope(key)[0] == ("docs",) and len(tries) == 2
+    assert sel._grant_stands("subagent:r1") is True  # spawn_continue's: no item
+
+
+async def test_a_grant_during_a_start_marks_the_session_that_start_registers(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    marked = MagicMock()
+    looks = iter([None, None, marked])
+    sessions = SimpleNamespace(
+        _has_allocation_reservation=lambda _key: True, get_provider=lambda _key: next(looks)
+    )
+    monkeypatch.setattr(grant, "_START_LOOK_SECS", 0)
+    await grant._mark_once_started(sessions, "k")
+    marked.mark_mcp_config_changed.assert_called_once_with()
+
+    sessions._has_allocation_reservation = lambda _key: False
+    await grant._mark_once_started(sessions, "k")  # no start under way: its next one reads it

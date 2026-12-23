@@ -31,6 +31,7 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew.dashboard import ws_chunk_scope as chunk_scope
+from kiro_crew.dashboard.chat_utils_injected_rows import TRANSIENT_RETRY_KIND
 from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_WS_FLAG
 
 #: A slot's per-turn frames: its transcript, stream, status line and turn end.
@@ -60,8 +61,37 @@ QUIET_DETAIL_FRAMES = frozenset(
 #: this filter never holds.
 ASK_ROLES = frozenset({"permission", "elicitation"})
 
+#: Attribute of the hub's owner: the bound workers whose turn put a terminal error row on
+#: the wire, until the ``chat_done`` that ends it, which the alert needs too.
+_ERRORED = "_quiet_errored_slots"
+
 #: Socket attribute holding every open slot the socket has watched.
 SEEN_WS_KEY = "_quiet_seen"
+
+
+def _alerts_the_person(owner: Any, msg_type: str, data: dict) -> bool:
+    """A frame every tab needs for its alerts and cards, though it never showed the worker:
+    a sign-in the Connections card draws from its row and that row's updates, a terminal
+    error with the turn end that sounds it, and a turn that ends on a question."""
+    raw = data.get("meta")
+    meta: dict = raw if isinstance(raw, dict) else {}
+    if msg_type in ("chat_message", "chat_message_update") and meta.get("card_owned") is True:
+        return True
+    errored = getattr(owner, _ERRORED, None)
+    if msg_type == "chat_done":
+        if isinstance(errored, set) and data.get("slot") in errored:
+            errored.discard(data.get("slot"))
+            return True
+        return data.get("needs_input") is True
+    if msg_type != "chat_message" or data.get("role") != "error":
+        return False
+    if TRANSIENT_RETRY_KIND in (data.get("kind"), meta.get("kind")):
+        return False  # its turn is queued again: nothing has stopped
+    if not isinstance(errored, set):
+        errored = set()
+        setattr(owner, _ERRORED, errored)
+    errored.add(data.get("slot"))
+    return True
 
 
 def _asks_the_person(msg_type: str, data: dict) -> bool:
@@ -92,7 +122,9 @@ def quiet_slot(owner: Any, msg_type: str, data: object) -> str | None:
         return None
     # A crew-log frame names the slot scope-qualified.
     slot = slot.removeprefix("dashboard:")
-    return slot if slot in bound else None
+    if slot not in bound or _alerts_the_person(owner, msg_type, data):
+        return None
+    return slot
 
 
 def holds_back(ws: Any, slot: str) -> bool:

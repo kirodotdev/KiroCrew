@@ -10777,6 +10777,7 @@
         "mcp_sign_in_elsewhere": "{{server}} 需要登录，登录卡片在聊天“{{chat}}”里。登录完成前，此聊天对 {{server}} 的调用会一直等待。",
         "mcp_sign_in_in_line": "聊天“{{chat}}”中 {{other}} 的登录结束后，{{server}} 的登录会自动开始。",
         "mcp_sign_in_queued": "另一个 MCP 服务器的登录或重新连接结束后，{{server}} 的登录会自动开始。",
+        "mcp_sign_in_unnamed": "{{server}} 需要登录，登录卡片在另一个聊天里。登录完成前，此聊天对 {{server}} 的调用会一直等待。",
         "mcp_sign_in_worker": "工作聊天“{{chat}}”需要登录 {{server}}。请打开该聊天登录。",
         "harness_mode_changed": "此会话已切换到 {{mode}} 模式。",
         "harness_task_completed": "后台任务已完成：{{task}}{{detail}}",

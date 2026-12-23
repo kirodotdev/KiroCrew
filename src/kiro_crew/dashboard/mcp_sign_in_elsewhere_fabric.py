@@ -36,6 +36,7 @@ from kiro_crew.dashboard.gateway_notice import (
     GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE,
     GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE,
     GATEWAY_NOTICE_MCP_SIGN_IN_QUEUED,
+    GATEWAY_NOTICE_MCP_SIGN_IN_UNNAMED,
     GATEWAY_NOTICE_MCP_SIGN_IN_WORKER,
     gateway_notice_meta,
 )
@@ -65,6 +66,10 @@ _TEXTS = {
         "⚠ The sign-in to {server} starts by itself once another MCP server's sign-in or "
         "reconnect ends."
     ),
+    GATEWAY_NOTICE_MCP_SIGN_IN_UNNAMED: (
+        "⚠ {server} needs a sign-in, and its sign-in card is in another chat. "
+        "Calls to {server} from this chat wait until that sign-in is done."
+    ),
     GATEWAY_NOTICE_MCP_SIGN_IN_WORKER: (
         "⚠ The worker chat “{chat}” needs a sign-in to {server}. Open that chat to sign in."
     ),
@@ -82,6 +87,15 @@ def _tell(
     from kiro_crew.dashboard.state import append_and_surface
     from kiro_crew.security import redact
 
+    if holder is not None and slot._app and slot._app != holder._app:
+        # The app that reads this chat may not read the other one: its title stays out.
+        holder = None
+        if token == GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE:
+            token = GATEWAY_NOTICE_MCP_SIGN_IN_UNNAMED
+        elif token == GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE:
+            token = GATEWAY_NOTICE_MCP_SIGN_IN_QUEUED
+        else:
+            return
     args = {
         "server": redact(server),
         "chat": redact(holder.display_title) if holder is not None else "",
@@ -313,10 +327,12 @@ async def _tell_conductor(
     from kiro_crew.dashboard.handlers.work_ledger import _worker_slot
     from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
     from kiro_crew.dashboard.state import load_window_off_loop
+    from kiro_crew.dashboard.work_dispatch_batch import _conductor_slot
 
     binding = await asyncio.to_thread(work_ledger.read_binding, session_ledger.ledger_key(slot.key))
     key = binding[0] if binding is not None else str(slot._created_by or "")
-    conductor = _worker_slot(state, key) if key else None
+    # A channel conductor's tab has another name than the key its board is under.
+    conductor = (_worker_slot(state, key) or _conductor_slot(state, key)) if key else None
     if conductor is None or conductor is slot:
         return None
     await load_window_off_loop(conductor)  # the row below is appended to its messages

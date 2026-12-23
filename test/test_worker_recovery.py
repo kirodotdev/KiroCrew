@@ -282,8 +282,8 @@ def test_a_sign_out_sends_one_canary_then_resumes_the_rest(monkeypatch) -> None:
     monkeypatch.setattr(rec, "_resume", fake_resume)
     rec.signed_out.update("abc")
     asyncio.run(finished(rec._run(), "rec._run()"))
-    # a twice as the canary (signed out, then fine), then b and c together.
-    assert resumed == ["a", "a", "b", "c"]
+    # a comes back signed out, b is the next canary and fine, then the rest together.
+    assert resumed == ["a", "b", "a", "c"]
     assert not _parked(rec)
 
 
@@ -802,7 +802,7 @@ def test_a_stop_during_the_throttle_hold_drops_the_held_retry(monkeypatch) -> No
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
     started: list[str] = []
 
-    async def start_next(state, slot):
+    async def start_next(state, slot, **_kw):
         started.append(slot.key)
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", start_next)
@@ -892,7 +892,7 @@ def test_a_signed_out_release_whose_trace_fails_waits_with_the_signed_out(monkey
     rec.state.push_slots_update = lambda: None
     released: list[str] = []
 
-    async def start_next(_state, slot):
+    async def start_next(_state, slot, **_kw):
         released.append(slot.key)
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", start_next)

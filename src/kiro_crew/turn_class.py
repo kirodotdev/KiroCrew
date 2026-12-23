@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+import os
 import re
 import time
 from typing import Callable
@@ -112,6 +113,26 @@ def holds_binding(session_key: str) -> bool:
     with contextlib.suppress(OSError, work_ledger.WorkLedgerError):
         return work_ledger.binding_path(session_ledger.ledger_key(session_key)).is_file()
     return False
+
+
+def binding_on_disk(session_key: str) -> bool:
+    """:func:`holds_binding` for a caller that must tell no binding from an unreadable
+    store: that one raises ``OSError``."""
+    from kiro_crew import session_ledger, work_ledger
+
+    try:
+        os.stat(work_ledger.binding_path(session_ledger.ledger_key(session_key)))
+    except (FileNotFoundError, work_ledger.WorkLedgerError):
+        return False
+    return True
+
+
+def bound_or(read: Callable[[str], bool], session_key: str, unreadable: bool) -> bool:
+    """*read* of *session_key* (:func:`binding_on_disk`), *unreadable* for a failed one."""
+    try:
+        return read(session_key)
+    except OSError:
+        return unreadable
 
 
 def own_scope(session_key: str, backend_override: str | None = None) -> bool:

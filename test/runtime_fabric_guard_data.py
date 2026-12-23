@@ -782,6 +782,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.ready_worker", "take"),
         ("kiro_crew.dashboard.session_control_parts.session_create", "create_session"),
         ("kiro_crew.dashboard.session_control_parts.session_handoff", "_move_tree_edge"),
+        ("kiro_crew.dashboard.session_control_parts.session_handoff", "handoff_target"),
         ("kiro_crew.dashboard.session_control_parts.session_revive", "revive_session"),
         ("kiro_crew.dashboard.session_control_parts.session_revive", "revive_session._containment"),
         ("kiro_crew.dashboard.session_control_parts.session_revive", "revive_session._final_check"),

@@ -424,3 +424,42 @@ async def test_a_released_workers_key_is_an_ordinary_chats_again(tmp_path):
     assert await quiet_workers.unopened_worker(state, SimpleNamespace(key=WORKER)) is True
     fabric.note_bind(state, "release", WORKER, False)
     assert await quiet_workers.unopened_worker(state, SimpleNamespace(key=WORKER)) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("frames", "heard"),
+    [
+        (
+            [
+                ("chat_message", {"role": "mcp_oauth", "meta": {"card_owned": True}}),
+                ("chat_message_update", {"meta": {"card_owned": True, "completed": True}}),
+                ("chat_done", {}),
+            ],
+            ["chat_message", "chat_message_update"],
+        ),
+        (
+            [("chat_message", {"role": "error", "content": "x"}), ("chat_done", {})] * 2
+            + [("chat_done", {})],
+            ["chat_message", "chat_done"] * 2,
+        ),
+        ([("chat_done", {"needs_input": True})], ["chat_done"]),
+        (
+            [
+                ("chat_message", {"role": "error", "meta": {"kind": "transient_retry"}}),
+                ("chat_message", {"role": "mcp_oauth", "meta": {}}),
+                ("chat_done", {}),
+            ],
+            [],
+        ),
+    ],
+    ids=["a-connections-sign-in", "a-failed-turn", "a-question", "a-retry"],
+)
+async def test_an_unopened_workers_alerts_reach_every_tab(tmp_path, frames, heard):
+    state = _dash_state(tmp_path)
+    quiet_workers.note_bound(state, WORKER)
+    ws = _socket(state)
+    for msg_type, data in frames:
+        state.broadcast_ws(msg_type, {"slot": WORKER, **data})
+    await _settle(state)
+    assert ws.types() == heard

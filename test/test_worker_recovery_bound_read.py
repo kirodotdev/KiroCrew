@@ -124,14 +124,36 @@ async def test_a_cancel_during_the_read_is_held_until_the_answer_is_in(
 
 
 @pytest.mark.asyncio
-async def test_a_read_that_raises_reads_as_a_persons_chat(monkeypatch) -> None:
-    def broken(_key: str) -> bool:
-        raise RuntimeError("no thread")
+async def test_a_failed_read_is_not_read_as_no_binding(monkeypatch) -> None:
+    """The turn ends on its bell: no resume of a worker whose item nobody read."""
+    from kiro_crew import work_ledger
+    from kiro_crew.dashboard import transient_resume
 
-    monkeypatch.setattr(wr, "is_bound", broken)
+    monkeypatch.setattr(transient_resume, "takes_dead_turn", lambda *_a: True)
+    fails: list[type[Exception]] = [PermissionError, FileNotFoundError]
+    path = work_ledger.binding_path(WORKER)
+
+    def stat(_path: object) -> None:
+        raise fails[0]("no")
+
+    monkeypatch.setattr(work_ledger, "binding_path", lambda _key: path)
+    monkeypatch.setattr("kiro_crew.turn_class.os", SimpleNamespace(stat=stat))
     turn = _dead()
     await wr.read_bound(turn)
-    assert turn.worker_bound is False
+    assert wr.takes_dead_turn(turn, "chat_stopped_error") is False
+    fails.pop(0)
+    turn = _dead()
+    await wr.read_bound(turn)  # no file: a chat with no item
+    assert wr.takes_dead_turn(turn, "chat_stopped_error") is True
+
+
+@pytest.mark.asyncio
+async def test_a_stop_before_a_failed_start_does_not_hold_its_retry_back(reads, handed) -> None:
+    turn = _dead(client=None)
+    wr.notes(turn.slot).stop_turns = 0  # a Stop on the idle chat, one message earlier
+    await wr.read_bound(turn)
+    assert wr.retries_start(turn, "MCP timeout") is True
+    assert wr.notes(turn.slot).stop_turns is None
 
 
 @pytest.mark.asyncio

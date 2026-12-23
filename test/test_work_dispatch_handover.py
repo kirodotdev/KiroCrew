@@ -296,3 +296,24 @@ async def test_a_worker_opened_again_keeps_the_dispatchs_harness_and_folder(
         "f-picked",
         False,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_seed_that_could_not_be_saved_is_told_to_its_conductor(
+    cut: _Cut, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item_id, worker = await cut.open()
+
+    def full(*_a: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(batch, "spawn", lambda coro: coro.close())
+    saved = await handover.watch(
+        cut.state, cut.key, _body(item_id), {"target": worker}, fence=None, attested=""
+    )
+    monkeypatch.setattr(batch, "store_specs", full)
+    unsaved = await handover.watch(
+        cut.state, cut.key, _body(item_id), {"target": worker}, fence=None, attested=""
+    )
+    batch.STARTS.done(CONDUCTOR, item_id)
+    assert saved == "" and item_id in unsaved and worker in unsaved
