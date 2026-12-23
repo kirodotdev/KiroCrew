@@ -65,7 +65,8 @@ async def test_a_kas_load_whose_mcp_init_failed_is_closed_and_keeps_its_record(
             return {"modes": {"currentModeId": "kirocrew"}, "models": []}
         return {}
 
-    evict = AsyncMock(return_value=True)
+    # As the real close does, it ends the session's registration too.
+    evict = AsyncMock(side_effect=lambda sid: rt.unregister_session(sid) or True)
     terminate = AsyncMock(return_value=True)
     monkeypatch.setattr(rt, "_send_and_await", _fake_send)
     monkeypatch.setattr(rt, "_kas_custom_agents", _kas_agents)

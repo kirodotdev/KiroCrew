@@ -637,3 +637,35 @@ async def test_a_load_with_no_answer_leaves_no_session_behind(monkeypatch, ends,
     handle = await finished(again, "the second load")
     assert evicted == ["sid-9"] and handle.session_id == "sid-9"
     assert returned == ([] if confirms else [("dashboard:abc", "sid-9")])
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+async def test_a_load_stopped_after_its_answer_leaves_no_session_behind(monkeypatch) -> None:
+    """Nobody holds the session yet, and its grant would last as long as the engine."""
+    provider, _sent, _batch = _session(monkeypatch)
+    runtime = provider._runtime
+    settling = asyncio.Event()
+
+    async def settle(_handle: Any) -> None:
+        settling.set()
+        await asyncio.Event().wait()
+
+    evicted: list[str] = []
+
+    async def evict(session_id: str) -> bool:
+        evicted.append(session_id)
+        runtime.unregister_session(session_id)
+        return True
+
+    monkeypatch.setattr(runtime_session_load.kas_approve_for_me, "settle", settle)
+    monkeypatch.setattr(runtime, "evict_session", evict)
+    monkeypatch.setattr(runtime, "terminate_session", pytest.fail)
+    load = asyncio.create_task(
+        runtime.load_session("", "sid-9", cwd="/w", agent="kirocrew", session_key="dashboard:abc")
+    )
+    await finished(settling.wait(), "the load reached the approval mode")
+    load.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await load
+    assert evicted == ["sid-9"] and "sid-9" not in runtime._session_queues
