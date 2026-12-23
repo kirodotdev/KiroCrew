@@ -599,18 +599,25 @@ class ChatSharePlacement:
         _close_poisoned(runtime, self.joined, failure)
         if failure is not None and not runtime.is_alive():
             setattr(failure, SHARED_ENGINE_DIED, True)
+        gone = not session_id
         try:
             if session_id:
                 try:
                     if getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS:
-                        await runtime.evict_session(session_id)
+                        gone = await runtime.evict_session(session_id) is not False
                     else:
                         await runtime.terminate_session(session_id)
+                        gone = True
                 except Exception:
                     logger.debug(
                         "chat runtime sharing: failed-start eviction failed", exc_info=True
                     )
         finally:
+            if not gone and session_id:
+                # The engine may still hold the session: this chat's next start goes back.
+                from kiro_crew.acp.session_provider_shared import close_after_unconfirmed_close
+
+                close_after_unconfirmed_close(runtime, self.session_key, session_id)
             lease, self.lease = self.lease, None
             if lease is not None:
                 await _kill_stranded(
