@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         effective_session_key,
         first_row_time,
         logger,
+        recent_session_wanted,
         redact_display_content,
         remember_unknown_row_fields,
         session_key_for,
@@ -1047,15 +1048,8 @@ def _prefetch_recent_session(
         # metadata for exactly this reason ("don't create a phantom slot"); this
         # makes the recent-sessions path agree with it.
         return None, None, None, None, False, None
-    has_folder = bool(meta.get("folder_id"))
-    has_pin = bool(meta.get("pinned"))
-    if folders_only and not has_folder and not has_pin:
+    if not recent_session_wanted(meta, session, folders_only=folders_only, cutoff=cutoff):
         return None, None, None, None, False, None
-    if meta.get("closed"):
-        return None, None, None, None, False, None
-    if not has_folder and not has_pin:
-        if cutoff is not None and session.get("modified", 0) < cutoff:
-            return None, None, None, None, False, None
     _seed_session_tree(meta)
     slot_name = _recent_session_slot_name(key) or ""
     member_identity = _member_restore_identity(slot_name)

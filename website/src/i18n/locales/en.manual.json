@@ -1112,7 +1112,13 @@
       "copy_user_id": "Copy user ID",
       "user_id_copied": "Copied",
       "user_id_copy_failed": "Copy failed",
-      "usage_window_not_started": "Starts with your next request"
+      "usage_window_not_started": "Starts with your next request",
+      "see_plans": "See plans on app.kiro.dev",
+      "using_add_on_credits": "Using additional credits",
+      "using_bonus_credits": "Using bonus credits",
+      "usage_limit_reached": "{{name}} reached. You can continue after {{time}}.",
+      "see_add_on_credits": "See additional credits on app.kiro.dev",
+      "other_add_on_credits": "Other additional credits"
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",
@@ -12075,6 +12081,7 @@
         "apply_failed": "Could not change the open chats. Try again.",
         "applied_not_saved_one": "Applied to {{count}} open chat, but {{productName}} could not save the default.",
         "applied_not_saved_other": "Applied to {{count}} open chats, but {{productName}} could not save the default.",
+        "saved_not_synced": "The default changed, but a power loss may undo it.",
         "apply_changed": "Another window changed the default. This page now shows it.",
         "policy_fallback": "Your organization's policy blocks {{mode}}, so new chats start on Normal.",
         "gateway_yolo": "YOLO is on for the whole gateway, so open chats stay on it."
