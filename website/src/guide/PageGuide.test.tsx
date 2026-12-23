@@ -18,6 +18,7 @@ import { PAGE_AREA_LAYER_CLASS } from './pageAreaLayer'
 import { tickTracker } from '../test/GuideLayerTestUtils'
 import { mainStackingClass } from '../utils/terminalFullscreen'
 import { MORE_BELOW_MASK } from '../components/moreBelowMask'
+import { Dialog, DialogContent, DialogTitle } from '../components/ui/dialog'
 import './PageGuide'
 
 const APP = 'ledger-lens'
@@ -178,6 +179,66 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
     await act(async () => { toggle(view, false) })
     await tickTracker(2)
     expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[1].text)
+  })
+
+  describe('never scrolls the page behind an open dialog', () => {
+    const scrolls = () => {
+      const spy = vi.fn()
+      vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(spy)
+      return spy
+    }
+
+    it.each(['aria', 'radix'] as const)('a dialog (%s) open before the guide mounts', async (dialog) => {
+      const scrolled = scrolls()
+      const view = render(<Host dialog={dialog} />)
+      await start()
+      expect(card()).toBeNull()
+      expect(scrolled).not.toHaveBeenCalled()
+      view.rerender(<Host />)
+      await tickTracker(2)
+      expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+      expect(scrolled).toHaveBeenCalledTimes(1)
+    })
+
+    it('a dialog opened while the guide\'s page was hidden', async () => {
+      const view = render(<Host />)
+      await start()
+      view.rerender(<Host active={false} />)
+      view.rerender(<Host active={false} dialog="aria" />)
+      const scrolled = scrolls()
+      view.rerender(<Host dialog="aria" />)
+      await tickTracker(2)
+      expect(card()).toBeNull()
+      expect(scrolled).not.toHaveBeenCalled()
+      view.rerender(<Host />)
+      await tickTracker(2)
+      expect(scrolled).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ['a dialog', () => DIALOGS.aria],
+      // Its portal puts it in the page one commit later, with the guide's own.
+      ['a `ui/dialog`', () => <Dialog open><DialogContent aria-describedby={undefined}><DialogTitle>Sure?</DialogTitle></DialogContent></Dialog>],
+    ])('%s that appears together with the next step', async (_name, dialog) => {
+      let show: (on: boolean) => void = () => {}
+      function Beside() {
+        const [on, setOn] = useState(false)
+        show = setOn
+        return on ? dialog() : null
+      }
+      render(<><Host /><Beside /></>)
+      await start()
+      const scrolled = scrolls()
+      onStep.mockImplementation(() => show(true))
+      fireEvent.click(screen.getByTestId('guide-next'))
+      await tickTracker(2)
+      expect(card()).toBeNull()
+      expect(scrolled).not.toHaveBeenCalled()
+      await act(async () => { show(false) })
+      await tickTracker(2)
+      expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[1].text)
+      expect(scrolled).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('stays over a Radix popover, which is not modal', async () => {

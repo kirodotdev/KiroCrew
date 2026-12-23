@@ -7598,9 +7598,14 @@ until the document reloads.
   with the same words keeps the pair, and the app's components are not drawn again.
 - When the app's card and ours swap in a page's guide, a keyboard that was in the card
   goes to the panel. `GuideLayer` moves no focus for this.
-- One guide at a time: a page's guide hides while `GuideLayer` shows anything, while an
-  `aria-modal` dialog is open and while its page is hidden. It returns `false` from the
-  tracker's `onMissing`, so it never stops looking for a control.
+- One guide at a time: a page's guide hides while `GuideLayer` shows anything, while a
+  modal dialog (an `aria-modal` or a Radix one) is open and while its page is hidden. It
+  reads all three in the render itself, and the tracker asks again before each look at the
+  page (`covered`), so it never scrolls to its control behind a dialog that was open first
+  or that opens together with the step. It returns `false` from the tracker's `onMissing`,
+  so it never stops looking for a control.
+- The page's card takes the keyboard only from where it was when the guide started
+  (`AppGuideHost`), not from a field the person moved to while the guide was loading.
 - That the person starts a page's guide, and that a drawing does not look like an
   approval, are documented rules for the app, not checks.
 

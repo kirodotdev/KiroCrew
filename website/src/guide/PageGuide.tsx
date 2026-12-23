@@ -10,7 +10,7 @@
  * (`pageAreaLayer.tsx`), so whatever the dashboard puts over the page covers
  * it; while covered it leaves Escape and the keyboard alone (`cardCovered`).
  */
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type MutableRefObject, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useReducedMotion } from 'framer-motion'
 import { Btn } from '../components/ui'
@@ -23,11 +23,31 @@ import { AppHighlightLayer, AppStepCard, GuideCaution, GuideFromHead, useAppDraw
 import { useAppGuideHostValue, useGuideLayerBusy, type AppGuideHostStore } from './appGuideStore'
 import { modalDialogOpen } from './openModalDialog'
 import type { GuideStepPlan } from './guideActions'
-import { GuideArrow, GuidePanel, clampToViewport, useGuideSurroundings, useOpenModal } from './GuideLayer'
+import { GuideArrow, GuidePanel, clampToViewport, useGuideSurroundings } from './GuideLayer'
 import { PageAreaLayer } from './pageAreaLayer'
 import { useGuideStepTracker } from './useGuideStepTracker'
 
 const nothingSent = () => false
+
+const watchNothing = () => () => {}
+function watchDialogs(onChange: () => void): () => void {
+  const mo = new MutationObserver(onChange)
+  mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'role', 'data-state'] })
+  return () => mo.disconnect()
+}
+
+/**
+ * Whether any page dialog is open, a Radix one ("Search all chats") included;
+ * false while not *enabled*. Read in the render itself, not an effect later:
+ * the tracker scrolls to the control as soon as it is enabled, so it must not
+ * be enabled for one render behind a dialog that is already open.
+ */
+function useDialogOver(enabled: boolean): boolean {
+  // A new function each render, on purpose. The tracker sets state while it
+  // renders a new step, and in that repeated render React records the value
+  // only for a changed function; with a fixed one the close would go unseen.
+  return useSyncExternalStore(enabled ? watchDialogs : watchNothing, () => enabled && modalDialogOpen())
+}
 
 /**
  * Whether something drawn over the page covers the card: what is drawn at the
@@ -55,7 +75,13 @@ function CardFocus({ panel, wasIn }: { panel: MutableRefObject<HTMLElement | nul
   return null
 }
 
-export default function PageGuide({ host, displayName, active }: { host: AppGuideHostStore; displayName: string; active: boolean }) {
+export default function PageGuide({ host, displayName, active, opener }: {
+  host: AppGuideHostStore
+  displayName: string
+  active: boolean
+  /** Where the keyboard was when the guide was started. */
+  opener: RefObject<Element | null>
+}) {
   const { t } = useTranslation()
   const reduceMotion = !!useReducedMotion()
   const guide = useAppGuideHostValue(host, h => h.guide(), null)
@@ -63,9 +89,8 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
   const layerBusy = useGuideLayerBusy()
   const crewHidden = useLocalCrewHidden()
   const live = !!guide && active && !layerBusy && !crewHidden
-  // Any page dialog, a Radix one ("Search all chats") included.
-  const modal = useOpenModal(live, modalDialogOpen)
-  const shown = live && !modal
+  const dialogOver = useDialogOver(live)
+  const shown = live && !dialogOver
 
   const index = guide?.step ?? 0
   const current = guide?.steps[index] ?? null
@@ -84,6 +109,7 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
     enabled: shown,
     suppressMissing: false,
     reduceMotion,
+    covered: () => modalDialogOpen(),
     onObserved: nothingSent,
     // `false` says nothing was sent, which uses up none of the tracker's
     // attempts: it keeps looking, however late the page draws the control.
@@ -120,16 +146,12 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
   useEscapeLayerAfterHandlers(shown, () => (anotherEscapeOwnerIsOpen() || cardCovered(panelEl.current) ? 'pass' : 'act'), close)
   // In a card cut short the step's text fades while more of it is below.
   const [attachBody, bodyEdges, , attachText] = useScrollEdgesY<HTMLDivElement>()
-  const opener = useRef<Element | null>(null)
   const focused = useRef(false)
-  useEffect(() => {
-    opener.current = document.activeElement
-    return () => {
-      const at = document.activeElement
-      const back = opener.current
-      if ((!at || at === document.body) && back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true })
-    }
-  }, [])
+  useEffect(() => () => {
+    const at = document.activeElement
+    const back = opener.current
+    if ((!at || at === document.body) && back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true })
+  }, [opener])
   const onShown = () => {
     if (focused.current || cardCovered(panelEl.current)) return
     focused.current = true

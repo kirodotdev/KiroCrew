@@ -8,7 +8,7 @@
  * reach the page's own handlers, and a drawing that throws does not take the
  * page down with it.
  */
-import { Component, Suspense, lazy, useEffect, useLayoutEffect, useMemo, type ReactNode } from 'react'
+import { Component, Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AppGuideHostContext, createAppGuideHost, mountAppGuideHost, useAppGuideHostValue, type AppGuideHostStore, type GuidePart } from './appGuideStore'
 import { loadPageGuide } from '../components/unpromptedChunkLoads'
@@ -67,6 +67,10 @@ export default function AppGuideHost({ app, displayName, active, children }: {
   useLayoutEffect(() => { host.setShown(active) }, [host, active])
   useEffect(() => mountAppGuideHost(host), [host])
   const guiding = useAppGuideHostValue(host, h => h.guide() !== null, false)
+  // Noted here, as the guide starts: `PageGuide` may still have to load, and the
+  // person may have moved on to a field by then.
+  const opener = useRef<Element | null>(null)
+  useLayoutEffect(() => { if (guiding) opener.current = document.activeElement }, [guiding])
   return (
     <>
       <AppGuideHostContext.Provider value={host}>{children}</AppGuideHostContext.Provider>
@@ -81,7 +85,7 @@ export default function AppGuideHost({ app, displayName, active, children }: {
             host.guide()?.onStep(null, false)
           }}
         >
-          <Suspense fallback={null}><PageGuide host={host} displayName={displayName} active={active} /></Suspense>
+          <Suspense fallback={null}><PageGuide host={host} displayName={displayName} active={active} opener={opener} /></Suspense>
         </PartBoundary>
       )}
     </>

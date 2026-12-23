@@ -359,22 +359,17 @@ export function namedPickShown(step: GuideStepPlan): string | null {
   return named.length === 1 ? pickNameOf(named[0])?.trim() || null : null
 }
 
-const ariaModalOpen = () => !!openModalDialog()
-
-/**
- * Whether a page modal is open, re-read while *enabled* as the document
- * changes. *isOpen* is the test: an ARIA modal (`openModalDialog`) unless given.
- */
-export function useOpenModal(enabled: boolean, isOpen: () => boolean = ariaModalOpen): boolean {
+/** Whether a page modal is open, re-read while *enabled* as the document changes. */
+function useOpenModal(enabled: boolean): boolean {
   const [open, setOpen] = useState(false)
   useEffect(() => {
     if (!enabled) { setOpen(false); return }
-    const read = () => setOpen(isOpen())
+    const read = () => setOpen(!!openModalDialog())
     read()
     const mo = new MutationObserver(read)
     mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'role', 'data-state'] })
     return () => mo.disconnect()
-  }, [enabled, isOpen])
+  }, [enabled])
   return open
 }
 
