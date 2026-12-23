@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
+import weakref
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -908,11 +909,13 @@ async def test_a_long_turn_holds_only_the_steers_it_still_waits_for(monkeypatch,
         client = _client()
         wire = _Wire(client)
         read: list[str] = []
+        receipts: list[weakref.ref[AcpEvent]] = []
 
         async def _drain() -> None:
             async for event in client.stream_events("first", timeout=default_timeout()):
                 if event.kind == EVENT_STEER_CONSUMED:
                     read.append(event.text)
+                    receipts.append(weakref.ref(event))
 
         task = asyncio.ensure_future(_drain())
         spawned.append(task)
@@ -937,12 +940,7 @@ async def test_a_long_turn_holds_only_the_steers_it_still_waits_for(monkeypatch,
             assert set(held) <= {steer_id}
         await async_wait_until(lambda: proof == "unread" or len(read) == 19)
         gc.collect()
-        receipts = [
-            obj
-            for obj in gc.get_objects()
-            if type(obj) is AcpEvent and obj.kind == EVENT_STEER_CONSUMED
-        ]
-        assert len(receipts) <= 1
+        assert sum(receipt() is not None for receipt in receipts) <= 1
         wire.answer(steer_id)
         await await_until(task, what="the turn")
         steps = range(19, 20) if proof == "unread" else range(20)
