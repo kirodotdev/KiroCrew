@@ -24,9 +24,24 @@ export function openModalDialog(root: Document = document): Element | null {
  *  `data-state="open"` instead. A Radix popover renders the same pair inside
  *  its popper wrapper and is not modal; the guide's own layer never counts. */
 export function modalDialogOpen(root: Document = document): boolean {
-  if (openModalDialog(root)) return true
-  for (const el of root.querySelectorAll('[role="dialog"][data-state="open"]')) {
-    if (!el.closest('[data-radix-popper-content-wrapper]') && !el.closest(GUIDE_LAYER_SELECTOR)) return true
-  }
-  return false
+  return !!openModalDialog(root) || openRadixDialogs(root).length > 0
+}
+
+function openRadixDialogs(root: Document): Element[] {
+  return Array.from(root.querySelectorAll('[role="dialog"][data-state="open"]'))
+    .filter(el => !el.closest('[data-radix-popper-content-wrapper]') && !el.closest(GUIDE_LAYER_SELECTOR))
+}
+
+/**
+ * `modalDialogOpen` for a guide on an app's page: only a dialog that is drawn
+ * counts. An app kept alive off screen keeps its open dialog in the document,
+ * under a `hidden` element, and a page may keep a closed one there undisplayed
+ * or invisible. A dialog fading in, still at opacity 0, does count.
+ */
+export function modalDialogInSight(root: Document = document): boolean {
+  const modal = Array.from(root.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'))
+    .filter(el => !el.closest(GUIDE_LAYER_SELECTOR))
+  return [...modal, ...openRadixDialogs(root)].some(el => (
+    typeof el.checkVisibility === 'function' ? el.checkVisibility({ visibilityProperty: true }) : !el.closest('[hidden]')
+  ))
 }

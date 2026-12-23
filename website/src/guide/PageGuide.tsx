@@ -21,7 +21,7 @@ import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandler
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { AppHighlightLayer, AppStepCard, GuideCaution, GuideFromHead, useAppDrawing } from './appDrawing'
 import { useAppGuideHostValue, useGuideLayerBusy, type AppGuideHostStore } from './appGuideStore'
-import { modalDialogOpen } from './openModalDialog'
+import { modalDialogInSight } from './openModalDialog'
 import type { GuideStepPlan } from './guideActions'
 import { GuideArrow, GuidePanel, clampToViewport, useGuideSurroundings } from './GuideLayer'
 import { PageAreaLayer } from './pageAreaLayer'
@@ -32,13 +32,21 @@ const nothingSent = () => false
 const watchNothing = () => () => {}
 function watchDialogs(onChange: () => void): () => void {
   const mo = new MutationObserver(onChange)
-  mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'role', 'data-state'] })
-  return () => mo.disconnect()
+  mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'role', 'data-state', 'hidden', 'class', 'style'] })
+  // A dialog that fades to invisible turns so when the fade ends, with no
+  // change to the document then.
+  document.addEventListener('transitionend', onChange)
+  document.addEventListener('animationend', onChange)
+  return () => {
+    mo.disconnect()
+    document.removeEventListener('transitionend', onChange)
+    document.removeEventListener('animationend', onChange)
+  }
 }
 
 /**
- * Whether any page dialog is open, a Radix one ("Search all chats") included;
- * false while not *enabled*. Read in the render itself, not an effect later:
+ * Whether any page dialog is open and drawn, a Radix one ("Search all chats")
+ * included; false while not *enabled*. Read in the render itself, not an effect later:
  * the tracker scrolls to the control as soon as it is enabled, so it must not
  * be enabled for one render behind a dialog that is already open.
  */
@@ -46,7 +54,7 @@ function useDialogOver(enabled: boolean): boolean {
   // A new function each render, on purpose. The tracker sets state while it
   // renders a new step, and in that repeated render React records the value
   // only for a changed function; with a fixed one the close would go unseen.
-  return useSyncExternalStore(enabled ? watchDialogs : watchNothing, () => enabled && modalDialogOpen())
+  return useSyncExternalStore(enabled ? watchDialogs : watchNothing, () => enabled && modalDialogInSight())
 }
 
 /**
@@ -109,7 +117,7 @@ export default function PageGuide({ host, displayName, active, opener }: {
     enabled: shown,
     suppressMissing: false,
     reduceMotion,
-    covered: () => modalDialogOpen(),
+    covered: () => modalDialogInSight(),
     onObserved: nothingSent,
     // `false` says nothing was sent, which uses up none of the tracker's
     // attempts: it keeps looking, however late the page draws the control.

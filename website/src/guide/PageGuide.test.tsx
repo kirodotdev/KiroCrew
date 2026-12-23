@@ -241,6 +241,50 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
     })
   })
 
+  describe('does not wait for a dialog nobody can see', () => {
+    beforeEach(() => {
+      // The browser's own rule for the attribute, which happy-dom leaves out.
+      const css = document.createElement('style')
+      css.textContent = '[hidden] { display: none }'
+      document.head.appendChild(css)
+      return () => css.remove()
+    })
+
+    it.each([
+      ['another app\'s page, kept alive under a `hidden` element', (el: HTMLElement, off: boolean) => { el.hidden = off }],
+      ['a part of the page that is not displayed', (el: HTMLElement, off: boolean) => { el.style.display = off ? 'none' : '' }],
+      ['a part of the page made invisible', (el: HTMLElement, off: boolean) => { el.style.visibility = off ? 'hidden' : '' }],
+    ])('%s', async (_name, turn) => {
+      const scrolled = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+      render(<><Host /><div data-testid="around">{DIALOGS.aria}{DIALOGS.radix}</div></>)
+      const around = screen.getByTestId('around')
+      turn(around, true)
+      await start()
+      expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+      expect(scrolled).toHaveBeenCalledTimes(1)
+      // By hand, with no render: only the watch on the document can tell.
+      await act(async () => { turn(around, false) })
+      await tickTracker(2)
+      expect(card()).toBeNull()
+      await act(async () => { turn(around, true) })
+      await tickTracker(2)
+      expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+    })
+
+    it('a dialog that fades to invisible, and says so only when the fade ends', async () => {
+      // A class or style change starts the fade; the dialog is still seen then.
+      let seen = true
+      vi.spyOn(Element.prototype, 'checkVisibility').mockImplementation(() => seen)
+      render(<Host dialog="aria" />)
+      await start()
+      expect(card()).toBeNull()
+      seen = false
+      await act(async () => { screen.getByText('A dialog').dispatchEvent(new Event('transitionend', { bubbles: true })) })
+      await tickTracker(2)
+      expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+    })
+  })
+
   it('stays over a Radix popover, which is not modal', async () => {
     const view = render(<Host />)
     await start()

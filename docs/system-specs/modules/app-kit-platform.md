@@ -7599,7 +7599,9 @@ until the document reloads.
 - When the app's card and ours swap in a page's guide, a keyboard that was in the card
   goes to the panel. `GuideLayer` moves no focus for this.
 - One guide at a time: a page's guide hides while `GuideLayer` shows anything, while a
-  modal dialog (an `aria-modal` or a Radix one) is open and while its page is hidden. It
+  modal dialog (an `aria-modal` or a Radix one) is open and while its page is hidden. A
+  dialog that is not drawn, such as one in another app's page kept alive off screen, does
+  not count (`modalDialogInSight`; `GuideLayer` and `paneVisibility` do count it). It
   reads all three in the render itself, and the tracker asks again before each look at the
   page (`covered`), so it never scrolls to its control behind a dialog that was open first
   or that opens together with the step. It returns `false` from the tracker's `onMissing`,
