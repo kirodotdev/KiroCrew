@@ -171,6 +171,9 @@ def is_start_timeout_failure(error_message: object) -> bool:
 #: under it; KAS reports a failed connect's ``error.message`` whole, so the cause
 #: that names which never reaches the status entry.
 _FETCH_FAILED = "fetch failed"
+#: What KAS reports for a POST the front answered with an error status and no body, as
+#: it does while it cannot open the session (a restarting daemon, no descriptors left).
+_FRONT_REFUSED = "Error POSTing to endpoint:"
 
 
 def is_front_connection_failure(
@@ -180,14 +183,17 @@ def is_front_connection_failure(
 
     A stopping gatewayd closes its keep-alive connections, and a POST the engine
     writes onto one fails with :data:`_FETCH_FAILED`; the next connect waits on the
-    socket the gateway holds and reaches the next daemon. Only for a *server* this
+    socket the gateway holds and reaches the next daemon. A front that cannot open the
+    session yet answers with an empty 503 (:data:`_FRONT_REFUSED`). Only for a *server* this
     session (*stub_session_token*) was granted on the front: an engine-run http
     server's ``fetch failed`` says nothing about gatewayd. The front runs only with
     the Runtime Fabric on; off this is always ``False``.
     """
     if not runtime_fabric_on():
         return False
-    if error_message != _FETCH_FAILED:
+    if not isinstance(error_message, str):
+        return False
+    if error_message != _FETCH_FAILED and error_message.strip() != _FRONT_REFUSED:
         return False
     from kiro_crew.mcp_gateway import http_session  # noqa: PLC0415
 

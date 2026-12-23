@@ -385,6 +385,15 @@ def test_fetch_failed_on_a_front_server_qualifies(granted):
     assert is_front_connection_failure(_FETCH_FAILED, _TOKEN, "kirocrew-cron") is True
 
 
+@pytest.mark.parametrize("error", ["Error POSTing to endpoint: ", "Error POSTing to endpoint:"])
+def test_the_fronts_empty_refusal_qualifies_only_on_a_front_server(granted, error):
+    granted("kirocrew-cron")
+    assert is_front_connection_failure(error, _TOKEN, "kirocrew-cron") is True
+    assert is_front_connection_failure(error, _TOKEN, "github") is False
+    refused = error + '{"error": "unavailable"}'  # a server's own answer says why
+    assert is_front_connection_failure(refused, _TOKEN, "kirocrew-cron") is False
+
+
 @pytest.mark.parametrize(
     ("error", "token", "server"),
     [

@@ -21,6 +21,7 @@ import pytest
 from named_cases_helpers import named_cases
 from session_handle_helpers import bare_session_handle
 
+from kiro_crew.acp import mcp_reattempt
 from kiro_crew.acp.mcp_reattempt import MAX_ATTEMPTS, is_recoverable_auth_failure
 from kiro_crew.acp.mcp_session_report import BUCKET_CAP, NAME_CAP
 from kiro_crew.acp.runtime import AcpRuntime
@@ -186,6 +187,47 @@ def test_a_start_that_ran_out_of_time_is_re_attempted_until_it_connects():
     assert handle._mcp_sign_in_completed == {"aws"}
     handle._reattempt_failed_mcp_servers()
     assert begun == [("s1", "aws")] * 2
+
+
+_FRONT_503 = "Error POSTing to endpoint: "
+
+
+def _served_on_front(monkeypatch, *names: str) -> None:
+    from kiro_crew.mcp_gateway import http_session
+
+    monkeypatch.setattr(
+        http_session, "served_on_front", lambda token, name: token == "tok" and name in names
+    )
+
+
+def test_a_server_the_front_could_not_open_is_connected_again_at_a_turn_start(
+    monkeypatch, runtime_fabric_on
+):
+    """No descriptors left in gatewayd, or a daemon restarting: the engine keeps such a
+    server ``failed`` for the session, so its chat had no tools of it long after."""
+    _served_on_front(monkeypatch, "aws")
+    begun: list = []
+    handle = _handle(begun)
+    handle.stub_session_token = "tok"
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status(_failed(error=_FRONT_503)), offer=False)
+    assert handle._mcp_reattempt_waiting == {"aws"}
+    handle._reattempt_failed_mcp_servers()
+    assert begun == [("s1", "aws")]
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connected"}), offer=False)
+    assert handle._mcp_reattempt_waiting == set()
+
+
+@pytest.mark.parametrize("fabric", [True, False])
+def test_the_same_text_from_a_server_of_its_own_is_not_re_attempted(monkeypatch, fabric):
+    # On, the server is not on the front; off, there is no front.
+    monkeypatch.setattr(mcp_reattempt, "runtime_fabric_on", lambda: fabric)
+    _served_on_front(monkeypatch, *([] if fabric else ["aws"]))
+    handle = _handle([])
+    handle.stub_session_token = "tok"
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status(_failed(error=_FRONT_503)), offer=False)
+    assert handle._mcp_reattempt_waiting == set()
 
 
 def test_a_start_that_never_finishes_in_time_spends_only_the_budget():
