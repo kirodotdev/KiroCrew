@@ -369,7 +369,12 @@ deliberate layout is not reported as a broken control. The note is built from
 the mask that spawn ran under: it names every entry the mask hides directly
 under the home (`~/.aws`, `~/.ssh`, `~/.midway`, ...), because a
 `credential_process` in `~/.aws/config` runs under the same mask and fails if
-it reads any of them. It also declares,
+it reads any of them. OpenCode's own plan gets nothing under `~/.aws` back (on
+Windows a live Codex plan still keeps `~/.aws/config` readable to it) and it runs on
+`AcpClient`, so its message comes from the shared ACP error formatter instead: when
+the AWS SDK found no credential (`host_auth.reports_hidden_aws_profile`), or Bedrock
+refused one, `host_auth.bedrock_auth_remedy` names the mask and the Bedrock API key
+that OpenCode can read from its own `auth.json`. It also declares,
 structurally, whether it offers an in-product sign-in: `AgentInteractiveLogin` is
 a `runtime_checkable` protocol tested with `isinstance`, never a boolean, so a
 harness that has no flow is a shape the type system can see rather than one that
