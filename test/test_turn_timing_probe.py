@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew import turn_timing, turn_timing_fabric, turn_timing_probe
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 #: These lines are the runtime fabric's: its timing points run only with the switch on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -39,7 +39,7 @@ def fresh_probe(monkeypatch):
 async def test_off_nothing_is_created(monkeypatch, fresh_probe, caplog):
     monkeypatch.setattr(turn_timing, "ENABLED", False)
     caplog.set_level(logging.DEBUG, logger="kiro_crew.turn_timing")
-    tasks, threads = len(asyncio.all_tasks()), threading.active_count()
+    tasks, threads = asyncio.all_tasks(), set(threading.enumerate())
 
     turn_timing.ensure("chat-off", "sse")
     turn_timing.lap_start("prep")
@@ -52,8 +52,8 @@ async def test_off_nothing_is_created(monkeypatch, fresh_probe, caplog):
     assert window is None
     assert turn_timing_probe._state == {"task": None, "window": None}
     assert len(turn_timing_probe._samples) == 0
-    assert len(asyncio.all_tasks()) == tasks
-    assert threading.active_count() == threads
+    assert asyncio.all_tasks() <= tasks
+    assert set(threading.enumerate()) <= threads
     assert _records(caplog) == []
 
 
@@ -343,15 +343,18 @@ async def test_after_the_line_a_late_build_writes_nothing(monkeypatch, fresh_pro
 
     def build():
         turn_timing.segment("owner")
-        asyncio.run_coroutine_threadsafe(release.wait(), loop).result()
+        asyncio.run_coroutine_threadsafe(release.wait(), loop).result(FALLBACK_TIMEOUT_SECS)
         turn_timing.segment("recall")  # after the line was written
         return "built"
 
     future = asyncio.ensure_future(asyncio.to_thread(turn_timing.pool_call(build)))
-    await async_wait_until(lambda: "msg.owner" in rec.get("steps", {}))
-    turn_timing.emit("no_visible")
-    release.set()
-    assert await future == "built"
+    try:
+        await async_wait_until(lambda: "msg.owner" in rec.get("steps", {}))
+        turn_timing.emit("no_visible")
+    finally:
+        release.set()
+        built = await await_until(future, what="the build")
+    assert built == "built"
     assert set(rec["steps"]) == {"msg.owner"}
 
 

@@ -307,11 +307,18 @@ async def test_a_live_daemon_answers_401_for_a_grant_revoked_while_its_session_o
 
 
 # -- a stopping daemon: no answer, the connection closed -----------------------------
+#: Who would log a request the stop let go: the front, and aiohttp's own server.
+_FRONT_LOGGERS = ("kiro_crew.mcp_gateway", "aiohttp")
+
+
 @pytest.fixture
 def quiet(caplog):
     caplog.set_level(logging.DEBUG)
     yield caplog
-    loud = [r for r in caplog.records if r.levelno >= logging.WARNING or r.exc_info]
+    # The test's own phase: at teardown ``caplog.records`` holds the teardown's.
+    said = [r for r in caplog.get_records("call") if r.name.startswith(_FRONT_LOGGERS)]
+    assert said, "the front logged nothing at all: this reads the wrong records"
+    loud = [r for r in said if r.levelno >= logging.WARNING or r.exc_info]
     assert loud == [], [r.getMessage() for r in loud]
 
 

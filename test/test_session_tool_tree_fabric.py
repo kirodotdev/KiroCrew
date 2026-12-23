@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -23,56 +24,73 @@ from kiro_crew.acp import liveness
 from kiro_crew.acp import session_tool_tree_fabric as tool_tree
 from kiro_crew.cron_service import run_kill_fabric
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux") or not _process_group_supervisor.can_reap(),
     reason="the pinned terminator needs Linux and a kernel that pins processes with pidfd_open",
 )
 
+#: Every process below lives until the pipe ``hold`` ends, which the test holds open, and
+#: holds the pipe ``alive`` open while it lives. So none outlives the test, however far
+#: the start got, and none is ended by a pid another process may have by then.
+_LIVE = "import os, sys; os.read(int(sys.argv[1]), 1)"
+
 #: A command as ``npm test --watch`` runs one: a child in its own session, which an
 #: engine that ends the command's process group leaves behind.
-_COMMAND = """
-import subprocess, sys, time
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
-                         start_new_session=True)
+_COMMAND = f"""
+import os, subprocess, sys
+pipes = sys.argv[1:3]
+child = subprocess.Popen([sys.executable, "-c", {_LIVE!r}, *pipes],
+                         pass_fds=[int(p) for p in pipes], start_new_session=True)
 print(child.pid, flush=True)
-time.sleep(120)
+os.read(int(pipes[0]), 1)
 """
 
 #: An engine: one command per session id in argv, each named in its environment.
 _ENGINE = """
-import json, os, subprocess, sys, threading, time
-command, out = sys.argv[1], {}
-for sid in sys.argv[2:]:
-    p = subprocess.Popen([sys.executable, "-c", command], stdout=subprocess.PIPE,
+import json, os, subprocess, sys, threading
+command, pipes, out = sys.argv[1], sys.argv[2:4], {}
+for sid in sys.argv[4:]:
+    p = subprocess.Popen([sys.executable, "-c", command, *pipes], stdout=subprocess.PIPE,
+                         pass_fds=[int(p) for p in pipes],
                          env={**os.environ, "KIRO_SESSION_ID": sid})
     out[sid] = [p.pid, int(p.stdout.readline())]
     threading.Thread(target=p.wait, daemon=True).start()
 print(json.dumps(out), flush=True)
-time.sleep(120)
+os.read(int(pipes[0]), 1)
 """
 
 
 @pytest.fixture
 def engine():
     """A real process with a command tree for ``sess-a`` and one for ``sess-b``."""
-    proc = subprocess.Popen(
-        [sys.executable, "-c", _ENGINE, _COMMAND, "sess-a", "sess-b"], stdout=subprocess.PIPE
-    )
-    trees: dict[str, list[int]] = {}
+    (hold, held), (gone, alive) = os.pipe(), os.pipe()
     try:
-        assert proc.stdout is not None
-        trees = json.loads(proc.stdout.readline())
-        yield proc.pid, trees
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-c", _ENGINE, _COMMAND, str(hold), str(alive)]
+                + ["sess-a", "sess-b"],
+                stdout=subprocess.PIPE,
+                pass_fds=[hold, alive],
+            )
+        finally:
+            os.close(hold)
+            os.close(alive)
+        try:
+            assert proc.stdout is not None
+            yield proc.pid, json.loads(proc.stdout.readline())
+        finally:
+            os.close(held)
+            held = -1
+            proc.wait(timeout=FALLBACK_TIMEOUT_SECS)
+            proc.stdout.close()
+            ended, _, _ = select.select([gone], [], [], FALLBACK_TIMEOUT_SECS)
+            assert ended, "a process of the engine's tree is still running"
     finally:
-        for pid in [p for tree in trees.values() for p in tree]:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        proc.kill()
-        proc.wait(timeout=10)
+        os.close(gone)
+        if held >= 0:
+            os.close(held)
 
 
 def _calls(engine_pid: int, session: str, *, since: float = 0.0) -> tool_tree.ShellCalls:

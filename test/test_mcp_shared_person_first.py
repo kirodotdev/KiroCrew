@@ -22,6 +22,7 @@ from mcp_shared_helpers import (  # noqa: F401 -- the autouse fixture registers 
 from test_mcp_shared_stdio_loop import _PING, _answered, _ReadSpy
 
 from kiro_crew.mcp_caller import CallerContext, build_caller_meta
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _call(req_id: int, key: str, origin: str = "") -> dict:
@@ -56,7 +57,7 @@ def test_a_person_call_is_answered_before_queued_worker_calls(monkeypatch, reque
     harness = _LoopHarness(monkeypatch, call_tool)
     try:
         harness.send(_tools_call(301, "slow"))
-        assert started.wait(timeout=5.0)
+        assert started.wait(FALLBACK_TIMEOUT_SECS)
         harness.send(_call(302, "dashboard:worker-1"))
         harness.send(_call(303, "dashboard:worker-2"))
         harness.send(_call(304, "dashboard:person", origin="person"))
@@ -107,7 +108,7 @@ def test_a_conductor_call_goes_after_a_person_and_before_workers(
     harness = _LoopHarness(monkeypatch, call_tool)
     try:
         harness.send(_tools_call(401, "slow"))
-        assert started.wait(timeout=5.0)
+        assert started.wait(FALLBACK_TIMEOUT_SECS)
         harness.send(_call(402, "dashboard:worker-1"))
         harness.send(_call(403, "dashboard:conductor", origin="conductor"))
         harness.send(_call(404, "dashboard:person", origin="person"))

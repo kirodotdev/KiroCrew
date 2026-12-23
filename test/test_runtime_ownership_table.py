@@ -6,6 +6,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 from kiro_crew import runtime_ownership
 from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, table
 from kiro_crew.runtime_ownership_leases import RuntimeOwnership
@@ -39,6 +41,7 @@ def test_on_the_table_is_the_fabrics_one_per_gateway(monkeypatch):
     assert table() is RUNTIME_OWNERSHIP
 
 
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_off_the_kill_gate_and_table_load_no_fabric_module(tmp_path):
     probe = (
         "import sys\n"
@@ -50,7 +53,7 @@ def test_off_the_kill_gate_and_table_load_no_fabric_module(tmp_path):
     )
     env = {"KIROCREW_HOME": str(tmp_path), "KIROCREW_RUNTIME_FABRIC": "0", "PATH": "/usr/bin:/bin"}
     out = subprocess.run(
-        [sys.executable, "-c", probe],
+        [sys.executable, "-B", "-c", probe],
         env={**_WINDOWS_CHILD_KEEP, **env, "PYTHONPATH": os.pathsep.join(sys.path)},
         capture_output=True,
         text=True,

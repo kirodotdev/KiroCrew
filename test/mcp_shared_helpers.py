@@ -19,7 +19,7 @@ import json
 import pytest
 
 import kiro_crew.mcp_shared as mcp_shared
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +32,14 @@ def _framing_undetected(monkeypatch):
     detected a framing, cannot leak it into the next test.
     """
     monkeypatch.setattr(mcp_shared, "_framing", None)
+    yield
+    # A test that failed before its own close: its loop reads EOF before the patches go.
+    for harness in list(_OPEN):
+        harness.close()
+
+
+#: The harnesses no test has closed yet.
+_OPEN: list[_LoopHarness] = []
 
 
 class _LoopHarness:
@@ -82,6 +90,7 @@ class _LoopHarness:
             daemon=True,
         )
         self._thread.start()
+        _OPEN.append(self)
 
     def _record(self, req_id, result, error=None) -> None:
         self.responses.append((req_id, result, error))
@@ -118,6 +127,9 @@ class _LoopHarness:
         return True
 
     def close(self) -> None:
+        if self not in _OPEN:
+            return
+        _OPEN.remove(self)
         self._os.close(self._wfd)
         self._thread.join(timeout=5.0)
 
@@ -141,7 +153,8 @@ def _slow_then_echo():
     def call_tool(name, args):
         if name == "slow":
             started.set()
-            release.wait(timeout=10.0)
+            # A lost-run bound: the call ends when the test says so, never on its own.
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "the test never released the slow call"
         return f"done:{name}"
 
     return call_tool, started, release

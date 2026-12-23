@@ -20,7 +20,7 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import needs_listener_handoff
+from mcp_http_front_helpers import needs_listener_handoff, rpc_answer
 from test_mcp_http_front_rejoin import OLD, TOKEN, _Daemon, _headers, _post
 from test_mcp_http_rejoin_carry import daemon  # noqa: F401 - a fixture
 from test_mcp_http_rejoin_carry import _TOLD, ME, _front, _open, _record
@@ -72,7 +72,7 @@ class _Gateway:
         async with aiohttp.ClientSession() as http:
             url = f"http://127.0.0.1:{self.port}/mcp/time"
             async with http.post(url, json=msg, headers=_headers(sid=sid)) as resp:
-                return await resp.json()
+                return await rpc_answer(resp)
 
     async def delete(self, sid: str, server: str = "time") -> int:
         async with aiohttp.ClientSession() as http:
@@ -233,14 +233,16 @@ async def test_a_session_rebuilt_while_its_delete_is_written_is_ended_by_it(gate
 
     def _slow(path: Path, key: tuple[str, str]) -> None:
         loop.call_soon_threadsafe(writing.set)
-        written.wait(FALLBACK_TIMEOUT_SECS)
+        assert written.wait(FALLBACK_TIMEOUT_SECS), "the write was never let go"
         append(path, key)
 
     monkeypatch.setattr(http_front_carry, "_append", _slow)
     delete = asyncio.ensure_future(gateway.delete(sid))
-    await finished(asyncio.ensure_future(writing.wait()), "the write starting")
-    assert await gateway.call(sid) == 200  # not acknowledged yet
-    written.set()
+    try:
+        await finished(writing.wait(), "the write starting")
+        assert await gateway.call(sid) == 200  # not acknowledged yet
+    finally:
+        written.set()
     assert await finished(delete, "the DELETE") == 200
     assert await gateway.call(sid) == 404
     assert not any(grant.sessions for grant in http_front._GRANTS.values())

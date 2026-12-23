@@ -50,7 +50,7 @@ def test_a_pooled_call_that_outlives_the_join_is_named(monkeypatch, caplog):
 
     def call_tool(name: str, args: dict[str, Any]) -> str:
         started.set()
-        release.wait(FALLBACK_TIMEOUT_SECS)
+        assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
         return name
 
     harness = _LoopHarness(monkeypatch, call_tool, loop_kwargs={"offload_calls": True})

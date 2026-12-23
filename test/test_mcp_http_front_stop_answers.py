@@ -20,8 +20,10 @@ import pytest_asyncio
 from mcp_http_front_helpers import (
     grant_frame,
     needs_listener_handoff,
+    next_message,
     registers_name_only,
     release,
+    rpc_answer,
     start_front,
 )
 
@@ -82,10 +84,9 @@ class _Client:
         async with self.http.post(
             self.url, json={"jsonrpc": "2.0", **msg}, headers=self.headers
         ) as resp:
-            body = await resp.read()
             if "Mcp-Session-Id" in resp.headers:
                 self.headers["Mcp-Session-Id"] = resp.headers["Mcp-Session-Id"]
-            return resp.status, json.loads(body) if body else None
+            return resp.status, await rpc_answer(resp)
 
     async def begin(self) -> None:
         assert (await self.post({"id": 1, "method": "initialize", "params": {}}))[0] == 200
@@ -98,10 +99,7 @@ class _Client:
         )
 
     async def question(self) -> dict[str, Any]:
-        while True:
-            line = await finished(self.stream.content.readline(), "the question")
-            if line.startswith(b"data: "):
-                return json.loads(line[6:])
+        return await next_message(self.stream, "the question")
 
 
 @pytest_asyncio.fixture

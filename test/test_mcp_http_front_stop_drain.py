@@ -18,7 +18,7 @@ from typing import Any, AsyncIterator
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import grant_frame, hold, registers_name_only, release
+from mcp_http_front_helpers import grant_frame, hold, registers_name_only, release, rpc_answer
 
 from kiro_crew.mcp_gateway import http_front, http_rule
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -161,10 +161,7 @@ async def _session(
 async def _held_call(http: aiohttp.ClientSession, d: _Daemon, headers: dict[str, str]) -> Any:
     call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "hold"}}
     async with http.post(_url(d), json=call, headers=headers) as resp:
-        if resp.content_type == "application/json":
-            return await resp.json()
-        data = [ln[5:] for ln in (await resp.text()).splitlines() if ln.startswith("data:")]
-        return json.loads(data[-1])
+        return await rpc_answer(resp)
 
 
 async def _stop_begun(d: _Daemon) -> None:

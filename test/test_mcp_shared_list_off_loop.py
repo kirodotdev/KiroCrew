@@ -30,10 +30,6 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 #: (``test_runtime_fabric_mcp_loop_off``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
-#: How long a test waits for an answer the fix gives at once and the inline loop never
-#: gives while the first list is held.
-_ANSWER_WAIT = 5.0
-
 
 def _list(req_id: int, key: str, origin: str = "") -> dict[str, Any]:
     ctx = CallerContext(session_key=key, from_gateway=True, origin=origin)
@@ -89,7 +85,7 @@ def test_a_second_sessions_list_is_answered_while_the_first_is_still_being_built
         assert lists.held.wait(FALLBACK_TIMEOUT_SECS)
         harness.send(_list(2, "dashboard:w2"))
         harness.send({"jsonrpc": "2.0", "id": 3, "method": "ping"})
-        harness.wait_for(lambda: {2, 3} <= set(_ids(harness)), timeout=_ANSWER_WAIT)
+        harness.wait_for(lambda: {2, 3} <= set(_ids(harness)), timeout=FALLBACK_TIMEOUT_SECS)
         assert 1 not in _ids(harness)
     finally:
         lists.release.set()
@@ -110,7 +106,7 @@ def test_a_persons_list_goes_before_the_workers_lists_queued_ahead_of_it(monkeyp
         # The ping is read after the three lists, so once it is answered all three
         # wait on the one list thread.
         harness.send({"jsonrpc": "2.0", "id": 5, "method": "ping"})
-        harness.wait_for(lambda: 5 in _ids(harness), timeout=_ANSWER_WAIT)
+        harness.wait_for(lambda: 5 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
     finally:
         lists.release.set()
     harness.wait_for(lambda: {1, 2, 3, 4} <= set(_ids(harness)), timeout=FALLBACK_TIMEOUT_SECS)
@@ -131,7 +127,7 @@ def test_a_list_past_the_bound_is_answered_busy_and_a_finished_one_makes_room(mo
         assert lists.held.wait(FALLBACK_TIMEOUT_SECS)
         harness.send(_list(2, "dashboard:w2"))
         harness.send(_list(3, "dashboard:w3"))
-        harness.wait_for(lambda: 3 in _ids(harness), timeout=_ANSWER_WAIT)
+        harness.wait_for(lambda: 3 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
         assert not {1, 2} & set(_ids(harness))
     finally:
         lists.release.set()
@@ -199,7 +195,7 @@ def test_a_queued_list_reads_the_policy_when_it_runs_not_when_it_queued(monkeypa
         assert lists.held.wait(FALLBACK_TIMEOUT_SECS)
         harness.send(_list(2, "dashboard:w2"))
         harness.send({"jsonrpc": "2.0", "id": 3, "method": "ping"})
-        harness.wait_for(lambda: 3 in _ids(harness), timeout=_ANSWER_WAIT)
+        harness.wait_for(lambda: 3 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)
         policy["excluded"] = frozenset({"b"})  # the operator excludes a tool meanwhile
     finally:
         lists.release.set()

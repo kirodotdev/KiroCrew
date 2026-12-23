@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from kiro_crew import kas_mcp_lazy
 from kiro_crew.mcp_gateway import per_chat_record
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _INIT = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "kas"}}
 _INIT_RESULT = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}
@@ -56,20 +57,33 @@ def test_two_threads_writing_one_record_lose_no_update(tmp_path, monkeypatch) ->
 
     monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
     real_write = per_chat_record._write
-    first_in, second_ready, overlap = threading.Event(), threading.Event(), threading.Event()
+    first_in, second_here = threading.Event(), threading.Event()
+    real_lock = per_chat_record._WRITE_LOCK
     writers = []
+
+    class _Lock:
+        """The module's lock; it says when the second writer comes to it."""
+
+        def __enter__(self):
+            if threading.current_thread().name == "two":
+                second_here.set()
+            return real_lock.__enter__()
+
+        def __exit__(self, *exc):
+            return real_lock.__exit__(*exc)
 
     def _write(directory, key, data):
         writers.append(threading.current_thread().name)
         if len(writers) == 1:
             first_in.set()
-            assert second_ready.wait(5), "second_ready was never set"
-            # Negative check, bounded: a second writer arriving now is the overlap.
-            overlap.wait(0.5)  # flake-ok: absence check, never a barrier for success
+            # Held here, its merge done, until the second writer is at the lock, or, with
+            # no lock to come to, past it with the record as it was.
+            assert second_here.wait(FALLBACK_TIMEOUT_SECS), "the second writer never came"
         else:
-            overlap.set()
+            second_here.set()
         real_write(directory, key, data)
 
+    monkeypatch.setattr(per_chat_record, "_WRITE_LOCK", _Lock())
     monkeypatch.setattr(per_chat_record, "_write", _write)
     one = threading.Thread(
         target=per_chat_record.note_list, args=("rk", "tools/list", {}, {"tools": [1]}), name="one"
@@ -80,11 +94,11 @@ def test_two_threads_writing_one_record_lose_no_update(tmp_path, monkeypatch) ->
         name="two",
     )
     one.start()
-    assert first_in.wait(5)
-    second_ready.set()
+    assert first_in.wait(FALLBACK_TIMEOUT_SECS)
     two.start()
-    one.join(10)
-    two.join(10)
+    one.join(FALLBACK_TIMEOUT_SECS)
+    two.join(FALLBACK_TIMEOUT_SECS)
+    assert writers == ["one", "two"]
     assert per_chat_record.recorded_list("rk", "tools/list", {}) == {"tools": [1]}
     assert per_chat_record.recorded_list("rk", "prompts/list", {}) == {"prompts": [2]}
 

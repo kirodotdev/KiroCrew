@@ -21,7 +21,7 @@ from runtime_fabric_fakes import Clock
 
 from kiro_crew import executors
 from kiro_crew.edition_locks import runtime_fabric_on
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("runtime_fabric_on")]
 
@@ -46,7 +46,7 @@ async def test_on_a_timed_out_reserved_admission_logs_mains_warning(monkeypatch,
 
     def held_build() -> str:
         started.set()
-        gate.wait()
+        assert gate.wait(FALLBACK_TIMEOUT_SECS), "the build was never let go"
         return "built"
 
     build = asyncio.ensure_future(executors.run_in_embed_pool(held_build, _admission_held=oldest))
@@ -121,7 +121,7 @@ async def test_on_a_cancelled_reserved_build_gives_its_holder_back():
 
     def held_build() -> str:
         started.set()
-        gate.wait()
+        assert gate.wait(FALLBACK_TIMEOUT_SECS), "the build was never let go"
         return "built"
 
     slot = await executors.acquire_embed_admission(1.0)

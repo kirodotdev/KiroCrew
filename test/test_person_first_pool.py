@@ -53,7 +53,7 @@ def test_background_calls_run_at_the_narrow_width_while_a_person_waits(gate):
         with lock:
             running[0] += 1
             peak[0] = max(peak[0], running[0])
-        release.wait(default_timeout())
+        assert release.wait(default_timeout()), "release was never set"
         with lock:
             running[0] -= 1
         return "done"
@@ -104,7 +104,7 @@ def test_with_no_person_background_runs_at_the_pools_width(gate):
     def work():
         with lock:
             running[0] += 1
-        release.wait(default_timeout())
+        assert release.wait(default_timeout()), "release was never set"
 
     try:
         futures = [_submit(pool, work) for _ in range(6)]
@@ -257,7 +257,7 @@ def test_a_shutdown_that_cancels_cancels_a_held_call_too(gate):
 
     def block():
         busy.set()
-        release.wait(default_timeout())
+        assert release.wait(default_timeout()), "release was never set"
 
     running = _submit(pool, block)
     assert busy.wait(default_timeout())

@@ -26,7 +26,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
 )
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "close_subagent_managers")
 
@@ -36,7 +36,9 @@ _ALL_DEFAULT_LIFTS = tuple(limits_off.OFF_BY_DEFAULT)
 
 @pytest.fixture
 def kas_gateway(monkeypatch):
-    """A gateway on KAS whose chats share, with nothing stored and no guard switch."""
+    """A gateway on KAS whose chats share, with nothing stored and no guard switch, on a
+    host of its own: a pod keeps its memory policy whatever is lifted."""
+    monkeypatch.delenv("KIROCREW_POD", raising=False)
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: backend == ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_stored", lambda dotted_key: False)
@@ -152,7 +154,7 @@ def test_a_thread_started_inside_reads_the_gateways_answer(kas_gateway, backend)
             target=lambda: seen.append(sandbox_slice._desired_slice_memory_high())
         )
         worker.start()
-        worker.join(10)
+        worker.join(FALLBACK_TIMEOUT_SECS)
     assert seen == ["infinity"]
 
 

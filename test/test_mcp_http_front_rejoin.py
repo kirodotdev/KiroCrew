@@ -22,7 +22,13 @@ from typing import Any, Optional
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import grant_frame, registers_name_only, release, start_front
+from mcp_http_front_helpers import (
+    grant_frame,
+    registers_name_only,
+    release,
+    rpc_answer,
+    start_front,
+)
 
 from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_copy, per_chat_record
 from kiro_crew.testing.wait import finished
@@ -183,7 +189,7 @@ async def _post(port: int, headers: dict, server: str = "fetch", msg_id: int = 7
     async with aiohttp.ClientSession() as http:
         url = f"http://127.0.0.1:{port}/mcp/{server}"
         async with http.post(url, json=call, headers=headers) as resp:
-            body = await resp.json() if resp.status == 200 else None
+            body = await rpc_answer(resp) if resp.status == 200 else None
             return resp.status, body, resp.headers.get("Mcp-Session-Id")
 
 

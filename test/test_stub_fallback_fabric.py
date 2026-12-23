@@ -224,6 +224,7 @@ async def test_a_stop_during_the_trial_starts_no_server() -> None:
     assert started == []
 
 
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_the_real_servers_help_loads_the_cli_and_writes_nothing(tmp_path: Path) -> None:
     """The trial's proof: ``--help`` loads the CLI, whose imports hold the servers'."""
     home = tmp_path / "crew"
