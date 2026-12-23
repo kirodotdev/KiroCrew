@@ -385,6 +385,33 @@ def test_fetch_failed_on_a_front_server_qualifies(granted):
     assert is_front_connection_failure(_FETCH_FAILED, _TOKEN, "kirocrew-cron") is True
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        "MCP gateway at capacity for rf-echo uid=1: circuit breaker OPEN for server 'rf-echo'",
+        "backend gone: exit rc=1",
+        "Connection closed",
+        "spawn /opt/crew/.venv/bin/python EAGAIN",
+        "spawn npx EMFILE",
+    ],
+)
+def test_a_start_that_met_a_passing_shortage_qualifies_on_any_path(granted, error, monkeypatch):
+    from kiro_crew.acp import mcp_reattempt
+
+    granted()  # nothing on the front: the server runs as a stub or on its own
+    assert is_front_connection_failure(error, _TOKEN, "github") is True
+    monkeypatch.setattr(mcp_reattempt, "runtime_fabric_on", lambda: False)
+    assert mcp_reattempt.is_front_connection_failure(error, _TOKEN, "github") is False
+
+
+@pytest.mark.parametrize(
+    "error", ["spawn nosuchserver ENOENT", "Error: bad flag", "the server said Connection closed"]
+)
+def test_a_fault_of_the_server_itself_is_left_alone(granted, error):
+    granted()
+    assert is_front_connection_failure(error, _TOKEN, "github") is False
+
+
 @pytest.mark.parametrize("error", ["Error POSTing to endpoint: ", "Error POSTing to endpoint:"])
 def test_the_fronts_empty_refusal_qualifies_only_on_a_front_server(granted, error):
     granted("kirocrew-cron")
@@ -523,7 +550,7 @@ async def test_fetch_failed_on_a_server_not_served_on_the_front_fails_the_start(
     ("error", "why"),
     [
         (_GATEWAY_DEADLINE, "timed out starting"),
-        (_FETCH_FAILED, "lost its front connection starting"),
+        (_FETCH_FAILED, "lost its connection starting"),
     ],
 )
 async def test_the_reattempt_log_line_names_the_rule_that_fired(granted, caplog, error, why):

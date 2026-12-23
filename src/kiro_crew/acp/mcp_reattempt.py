@@ -18,7 +18,8 @@ the one that already failed, and a launcher entry is the same declaration in eve
 chat of its agent (``kas_env_launch.SHARED_SESSION``), so nothing started it for this
 session (``session_handle_mcp._note_mcp_sign_in_status``). Any other start failure
 (a bad command, a crash, a protocol error) is left alone: re-running it costs a
-process spawn and cannot succeed. A
+process spawn and cannot succeed. With the Runtime Fabric on, a start that met a passing
+shortage or lost Crew's HTTP front qualifies (:func:`is_front_connection_failure`). A
 kiro-cli session is not re-attempted: that engine exposes no client request that
 re-initializes one server, so the session's MCP report names a credential failure
 for a restart instead.
@@ -176,6 +177,15 @@ _FETCH_FAILED = "fetch failed"
 _FRONT_REFUSED = "Error POSTing to endpoint:"
 
 
+#: How a start that ran into a passing shortage reads: gatewayd refusing a start while
+#: its breaker is open, its server gone before the handshake, a spawn the host refused,
+#: and a stub or launcher that ended because its own spawn was refused.
+_SHORTAGE = re.compile(
+    r"^MCP gateway at capacity for |^backend gone: |^Connection closed$"
+    r"|^spawn .* (?:EAGAIN|EMFILE|ENFILE|ENOMEM)$"
+)
+
+
 def is_front_connection_failure(
     error_message: object, stub_session_token: str, server: str
 ) -> bool:
@@ -188,11 +198,17 @@ def is_front_connection_failure(
     session (*stub_session_token*) was granted on the front: an engine-run http
     server's ``fetch failed`` says nothing about gatewayd. The front runs only with
     the Runtime Fabric on; off this is always ``False``.
+
+    A start that met a passing shortage (:data:`_SHORTAGE`) counts too, on whichever
+    path the server runs: one shared engine's death moves dozens of chats at once, so
+    the shortage that killed it would take the server from all of them for good.
     """
     if not runtime_fabric_on():
         return False
     if not isinstance(error_message, str):
         return False
+    if _SHORTAGE.search(error_message) is not None:
+        return True
     if error_message != _FETCH_FAILED and error_message.strip() != _FRONT_REFUSED:
         return False
     from kiro_crew.mcp_gateway import http_session  # noqa: PLC0415
@@ -208,7 +224,7 @@ def start_reattempt_reason(error_message: object, handle: Any, server: str) -> s
         return ""
     token = getattr(handle, "stub_session_token", "") or ""
     if is_front_connection_failure(error_message, token, server):
-        return "lost its front connection starting"
+        return "lost its connection starting"
     return ""
 
 

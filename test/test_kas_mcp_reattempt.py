@@ -303,7 +303,7 @@ def test_a_kept_failure_past_a_full_set_of_names_seen_starting_is_counted_and_lo
     with caplog.at_level("WARNING", logger="kiro_crew.acp.session_handle"):
         for _ in range(2):
             handle._note_mcp_sign_in_status(
-                _status(*started, _failed(error="Connection closed")), offer=False
+                _status(*started, _failed(error="unknown option --stdoi")), offer=False
             )
     assert handle._mcp_reattempt_waiting == set()
     assert handle._mcp_sign_in_dropped == 1

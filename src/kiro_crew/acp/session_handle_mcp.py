@@ -17,7 +17,7 @@ Instance fields written: ``_mcp_launches``, ``_mcp_network_servers``, ``_mcp_net
 ``_mcp_sign_in_wanted``, ``_oauth_emitted_servers``, ``_pending_oauth_requests``.
 
 Instance fields read: ``_mcp_report``, ``_queue``, ``_runtime``, ``_session_id``,
-``_session_key``, ``_watchdog``.
+``_session_key``, ``_watchdog``, ``stub_session_token``.
 
 The lists cover the ``self``-first functions only; ``_take_asked_sign_ins`` takes the
 handle as ``handle`` and writes fields through it too.
