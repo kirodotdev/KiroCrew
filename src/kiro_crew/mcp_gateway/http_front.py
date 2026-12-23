@@ -398,7 +398,7 @@ async def prepare_per_chat(
     servers among them that are Kiro Crew's own (:func:`_own_servers`). No
     ``launch`` (no server is served per chat) unless the owning gateway sent a
     launch this daemon can reproduce (``per_chat_copy.reproducible``). ``secret``
-    names the servers whose declared env names a vault secret: those keep their stub.
+    names the servers whose declared env keeps them on their stub (``keeps_its_stub``).
     """
     from kiro_crew.mcp_gateway import per_chat_copy
 
@@ -430,7 +430,7 @@ async def prepare_per_chat(
             if named is not None and name not in named:
                 continue
             if isinstance(argv, list) and await asyncio.to_thread(
-                per_chat_copy.declares_a_secret, str(name), [str(a) for a in argv]
+                per_chat_copy.keeps_its_stub, str(name), [str(a) for a in argv]
             ):
                 secret.add(str(name))
     out.update(launch=launch, secret=secret)

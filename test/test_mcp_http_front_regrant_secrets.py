@@ -35,14 +35,14 @@ LAUNCH = {
 
 @pytest.fixture
 def asked(monkeypatch):
-    """The servers ``declares_a_secret`` was asked about, in order."""
+    """The servers ``keeps_its_stub`` was asked about, in order."""
     names: list[str] = []
 
     def declares(name: str, argv: list[str]) -> bool:
         names.append(name)
         return name in SECRET
 
-    monkeypatch.setattr(per_chat_copy, "declares_a_secret", declares)
+    monkeypatch.setattr(per_chat_copy, "keeps_its_stub", declares)
     monkeypatch.setattr(per_chat_copy, "reproducible", lambda launch: True)
     monkeypatch.setattr(http_front, "http_port", lambda: 1)
     registers_name_only(monkeypatch)
