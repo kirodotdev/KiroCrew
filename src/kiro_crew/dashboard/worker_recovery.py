@@ -1396,6 +1396,9 @@ ORPHAN_SUMMARY = (
 )
 
 
+#: How long an orphan report waits for the event loop to say who is live; past it the
+#: report is a miss and is tried again.
+LIVE_READ_SECS = 30.0
 #: The summary for a worker whose session is open but never got its seed.
 UNSEEDED_SUMMARY = (
     "The worker's session was open after the Kiro Crew gateway restarted, but its "
@@ -1501,10 +1504,15 @@ async def _tell_orphan(state: Any, worker: str, owes: tuple[str, str], summary: 
     worker that came back meanwhile keeps its own report."""
     from kiro_crew.dashboard.memory_guard_report import record_gateway_report
 
-    live = _live_keys(state)
+    loop = asyncio.get_running_loop()
     moved = []
 
+    async def live_now() -> set[str]:
+        return _live_keys(state)
+
     def apply(conductor_key: str, item_id: str, *, summary: str) -> Any:
+        # In a thread, under the lock: the slots are read now, on the loop that owns them.
+        live = asyncio.run_coroutine_threadsafe(live_now(), loop).result(LIVE_READ_SECS)
         if _orphan(worker, live) != owes:
             moved.append(item_id)
             return None
