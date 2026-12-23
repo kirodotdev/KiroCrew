@@ -11126,6 +11126,7 @@
       },
       "compactionCard": {
         "after_turn": "Bağlam {{pct}} düzeyinde, {{limit}} otomatik sıkıştırma eşiğini aştı — bu tur bittiğinde sohbet özetlenecek",
+        "after_turn_rotation": "Bağlam {{pct}} düzeyinde, {{limit}} otomatik sıkıştırma eşiğini aştı — bu tur bittiğinde sohbet sıkıştırılacak",
         "no_summary": "Tamamlandı — gösterilecek özet yok",
         "summary_hint": "Özet katlandı — okumak için genişletin",
         "title": "Bağlam sıkıştırıldı"
@@ -18700,6 +18701,11 @@
         "compact_is_the_original_view_comfortable_and_ful": "Sıkışık, özgün görünümdür. Rahat ve Tam daha fazla ekran alanı kullanır.",
         "compact_session_cards": "Yalnızca başlıklı oturum kartları",
         "compact_session_cards_desc": "Kenar çubuğunda yalnızca oturum başlıklarını gösterir. Meta veriler, etkinlik önizlemeleri ve bağlı kaynak etiketleri gizlenir.",
+        "compaction_method": "Sıkıştırma yöntemi",
+        "compaction_method_desc": "Soft, oturumu yeniden başlatmadan önce yeni mesajları bekletir ve sohbetin sürecini paylaşan alt ajanları en fazla 10 dakika bekler, ardından hâlâ çalışanları durdurur.",
+        "compaction_method_hint": "Otomatik sıkıştırma eşiğinde hangi yöntemin çalışacağını belirler. Soft özet için hiçbir çağrı yapmaz ve yalnızca pano sohbetlerinde çalışır; diğer yerlerde Native çalışır. DeepSeek'te Native oturumu özet olmadan yeniden başlatır.",
+        "compaction_method_native": "Native (varsayılan)",
+        "compaction_method_soft": "Soft — oturumu döndür, son turları koru",
         "compaction_wait_budget": "Sıkıştırma süre sınırı (saniye)",
         "compaction_wait_budget_clamped": "{{stored}} kaydedildi. {{requested}} izin verilen aralığın ({{min}} ile {{max}} arası) dışında.",
         "compaction_wait_budget_hint": "Bir sıkıştırmanın çalışabileceği en uzun süre: varsayılan için 0 (300 sn) veya 60 ile 3.600 sn arası. Süre aşılırsa oturum yeniden başlar veya elle başlatılan sıkıştırma zaman aşımına uğrar.",
@@ -18762,6 +18768,7 @@
         "failed_to_load_title_instructions": "Başlık talimatları yüklenemedi. Yeniden denemek için sayfayı yeniden yükleyin.",
         "failed_to_save_auto_compact_threshold": "Otomatik sıkıştırma eşiği kaydedilemedi",
         "failed_to_save_chat_setting": "Bu sohbet ayarı kaydedilemedi. Tarayıcı depolama alanında yer açın (diğer sekmelerin veya uygulamaların site verilerini temizleyin), ardından yeniden deneyin.",
+        "failed_to_save_compaction_method": "Sıkıştırma yöntemi kaydedilemedi",
         "failed_to_save_compaction_wait_budget": "Sıkıştırma bekleme bütçesi kaydedilemedi",
         "failed_to_save_completion_keep_characters": "Tamamlama saklama karakter sayısı kaydedilemedi",
         "failed_to_save_completion_keep_mode": "Tamamlama saklama modu kaydedilemedi",

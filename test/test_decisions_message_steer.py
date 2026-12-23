@@ -248,7 +248,7 @@ class TestTheRunningTurnIsSpentOutOfTheConsentedCeiling:
 
     def test_the_message_excerpt_is_capped(self, answer):
         asked = answer(ms.CHOICE_STEER)
-        asyncio.run(ms.steer_or_queue("x" * (ms.MAX_MESSAGE_CHARS + 500)))
+        asyncio.run(ms.steer_or_queue("x " * (ms.MAX_MESSAGE_CHARS // 2 + 250)))
         assert len(asked[0]["state"]["message"]) == ms.MAX_MESSAGE_CHARS
 
 

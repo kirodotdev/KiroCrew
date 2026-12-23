@@ -10509,6 +10509,7 @@
       },
       "compactionCard": {
         "after_turn": "Kontext bei {{pct}}, über dem Schwellenwert für automatische Verdichtung von {{limit}} – der Chat wird nach diesem Durchlauf zusammengefasst",
+        "after_turn_rotation": "Kontext bei {{pct}}, über dem Schwellenwert für automatische Verdichtung von {{limit}} – der Chat wird nach diesem Durchlauf verdichtet",
         "no_summary": "Fertig – keine Zusammenfassung vorhanden",
         "summary_hint": "Zusammenfassung eingeklappt – zum Lesen aufklappen",
         "title": "Kontext komprimiert"
@@ -17395,6 +17396,12 @@
         "turn_time_limit": "Zeitlimit pro Durchlauf (Sekunden)",
         "turn_time_limit_hint": "Höchstdauer eines Durchlaufs: 300 bis 86.400 s, Standard 14.400 s (4 h). Ein gestoppter Durchlauf behält bereits gespeicherte Arbeit; setz ihn fort, um weiterzumachen.",
         "failed_to_save_compaction_wait_budget": "Wartezeit für Verdichtung konnte nicht gespeichert werden",
+        "compaction_method": "Verdichtungsmethode",
+        "compaction_method_desc": "Bevor Soft die Sitzung neu startet, hält es neue Nachrichten zurück und wartet bis zu 10 Minuten auf Unteragenten, die den Prozess des Chats teilen, danach stoppt es alle, die noch laufen.",
+        "compaction_method_hint": "Was beim Schwellenwert für automatische Verdichtung läuft. Soft fordert keine Zusammenfassung an und läuft nur in Dashboard-Chats; anderswo läuft Native. Bei DeepSeek startet Native die Sitzung ohne Zusammenfassung neu.",
+        "compaction_method_native": "Native (Standard)",
+        "compaction_method_soft": "Soft – Sitzung rotieren, letzte Durchläufe behalten",
+        "failed_to_save_compaction_method": "Verdichtungsmethode konnte nicht gespeichert werden",
         "failed_to_save_turn_time_limit": "Zeitlimit pro Durchlauf konnte nicht gespeichert werden",
         "kiro_account_hidden_model_link": "Kiro-Modelle verwalten",
         "kiro_account_hidden_model_row": "Über deine app.kiro.dev-Einstellungen ausgeblendet",

@@ -431,6 +431,12 @@ the input a `PreToolUse` for it would have got. When the `PreToolUse` payload ha
 `tool_input`, the `PostToolUse` payload has none either. A call a KAS sub-agent makes
 carries it only when that call asked for permission.
 
+On `PostToolUse`, a skill load on KAS (`disclose_context`) that asked for permission
+also gets `tool_input.name`, the skill's name, beside the call's own `id`
+(`skill::<name>`), as the engine's own hooks are told, so a skill-usage hook written
+for `kiro-cli chat --agent-engine v3` reads it here too. A load the agent ran without
+asking keeps only its `id`: its `tool_call` frame does not name the tool.
+
 In a dashboard chat, Kiro Crew can send a prompt again, unchanged, when an
 attempt the prompt hooks already ran for did not finish the turn: it failed, was
 refused, or stopped early. The hooks fire again for the re-send, and that

@@ -738,16 +738,19 @@ class LLMProvider(ABC):
         default only knows the ``_client`` shape, so an override is how a provider
         with a different one keeps its abort push.
 
-        Scope note carried from the wire: the frame names a PROCESS, so aborting
-        it cancels in-flight tool calls for every session on that process. At a
-        runtime cap of 1 the process has one tenant and the two scopes coincide.
-        """
+        Scope note carried from the wire: the frame names a PROCESS. The client's
+        ``session_identity_token`` rides with it, so on a process that serves
+        several sessions gatewayd skips the stubs of other sessions; a stub with
+        no token is still cancelled, as before. A hard Stop adds the tokens of the
+        session's shared sub-agents, or aborts the whole process when it cannot
+        name them all (``turn_stop._send_abort_for_session``)."""
         client = getattr(self, "_client", None)
         if client is None:
             return None
         return RuntimeAbortTarget.build(
             getattr(client, "_pid", None),
             getattr(client, "_mcp_gateway_socket", None),
+            getattr(client, "session_identity_token", ""),
         )
 
     def billing_stats(self) -> object | None:

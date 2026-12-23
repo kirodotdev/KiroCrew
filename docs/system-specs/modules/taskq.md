@@ -1189,7 +1189,11 @@ backslash in it and writes every other byte as it is), `statfs`
 (`f_fstypename`, `MNT_LOCAL`; macOS) or — Windows having no mount table — the
 volume ROOT's drive type (`platform_compat.path_volume_is_remote`, which reports
 a UNC path and a mapped network drive alike as remote and asks about the root
-alone, so a disconnected drive costs no SMB round trip). A network mount gets
+alone, so a disconnected drive costs no SMB round trip). On Linux only a type in
+`_LINUX_LOCAL_FS_TYPES` is local (`overlay`, a container's own root, included), a type
+in `NETWORK_FS_TYPES` is a network one, and every other type, an unlisted
+`fuse.<subtype>` included, is unknown. Unknown takes
+`DELETE` and a warning here too. A network mount gets
 `journal_mode=DELETE` and a warning in `TaskStore.warnings`. `sqlite_wal.enable_wal`
 asks the same detector for the other WAL stores, which move a file out of WAL on a
 positive network answer only (memory-skills-hooks, "No WAL on a network

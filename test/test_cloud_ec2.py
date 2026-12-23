@@ -457,6 +457,14 @@ class TestTemplate:
         service = unit.split("[Service]", 1)[1].split("[Install]", 1)[0]
         assert "LimitCORE=0" in [line.strip() for line in service.splitlines()]
 
+    def test_gateway_unit_turns_the_journal_level_prefix_off(self):
+        """With the prefix on, a logged line that starts with ``<N>`` sets its own
+        journal priority. The gateway never writes that prefix itself."""
+        text = ec2.load_template()
+        unit = text.split("cat > /etc/systemd/system/kirocrew.service <<UNIT", 1)[1]
+        service = unit.split("[Service]", 1)[1].split("[Install]", 1)[0]
+        assert "SyslogLevelPrefix=no" in [line.strip() for line in service.splitlines()]
+
     def test_instance_enforces_imdsv2(self):
         text = ec2.load_template()
         assert "MetadataOptions" in text
