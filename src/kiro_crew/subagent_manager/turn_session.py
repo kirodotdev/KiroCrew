@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.chat_sandbox_floor import below_floor, inherit_floor, restore_saved_floor
-from kiro_crew.subagent_manager.process_state import forget_run_process
+from kiro_crew.subagent_manager.process_state import forget_run_pid
 
 if TYPE_CHECKING:
     from ..subagent import SubagentInfo
@@ -680,8 +680,12 @@ async def _start_session(
                     exc,
                 )
                 # A dedicated start owns no part of the old shared process's RSS
-                # or startup clock. Reset before the first pricing/admission await.
-                forget_run_process(info)
+                # or startup clock. Reset before the first pricing/admission await,
+                # generation first: an off-loop RSS sweep rechecks it before it writes.
+                info._rss_generation = getattr(info, "_rss_generation", 0) + 1
+                forget_run_pid(info)
+                info._rss_samples = 0
+                info.last_rss_gb = 0.0
                 info._session_sharing = False
                 info._shared_slot_reserved = False
                 info._shared_provider = None

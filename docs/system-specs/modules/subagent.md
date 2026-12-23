@@ -6469,9 +6469,9 @@ Decision + lifecycle:
   a dedicated process, a request timeout waits for its late session, and a scope
   admission timeout ends with `start_timeout:`. An adopted late session passes the
   floor check too. Before a dedicated fallback waits for pricing or admission,
-  `forget_run_process`, shared with cancel recovery, advances its RSS generation
-  before clearing the shared PID, RSS sample count and last reading; the peak
-  remains a high-water mark. The fallback starts fresh execution and queue-wait
+  it advances the run's RSS generation, clears the shared PID (`forget_run_pid`,
+  shared with cancel recovery), the RSS sample count and the last reading; the
+  peak remains a high-water mark. The fallback starts fresh execution and queue-wait
   clocks. A dedicated start, including a
   shared-start fallback, releases
   and reclaims its session so the allocator replaces the looser process. Before

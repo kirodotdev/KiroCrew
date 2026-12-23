@@ -83,8 +83,7 @@ class CancellationCoordinator(ManagerComponent):
         recovery_key = f"{info.id}:recovery"
 
         async def _resume() -> None:
-            from kiro_crew.subagent_manager import recovery_reasons
-            from kiro_crew.subagent_manager.process_state import forget_run_process
+            from kiro_crew.subagent_manager import process_state, recovery_reasons
 
             try:
                 # Explicit handshake: wait for the original task's finally
@@ -174,7 +173,7 @@ class CancellationCoordinator(ManagerComponent):
                     # it earlier would make the original teardown treat a
                     # shared runtime as a dedicated session and reset the
                     # wrong lifecycle boundary.
-                    forget_run_process(info)
+                    process_state.forget_run_pid(info)
                     info._session_sharing = False
                     info._shared_provider = None
                 if reason == "backend_failover":
@@ -211,13 +210,18 @@ class CancellationCoordinator(ManagerComponent):
                 # so re-arm the token or the respawned run's finally would no-op
                 # and leave `_running_count` permanently inflated.
                 info._slot_released = False
-                if reason not in ("context_overflow", "backend_failover"):
-                    # Clock fields precede PID retirement, as on the early reset
-                    # above; the replacement stamps its own start before awaiting.
-                    info._startup_deadline_stamp = None
-                    info._exec_started = None
-                    info._exec_started_mono = None
-                    forget_run_process(info)
+                # The respawn is a NEW process: the dead one's RSS readings must
+                # not make the spawn guard treat it as settled (a ~zero gap for
+                # the sweep before it is measured). Its peak stays -- a high-water
+                # mark for the run, and the conservative direction -- but the
+                # sample count and the last reading start over so the fresh
+                # process is priced as warming until the reaper has seen it.
+                # Generation FIRST: a sweep whose off-loop read is in flight
+                # re-checks it after reading, so it must already have moved
+                # before the readings below are cleared.
+                info._rss_generation += 1
+                info._rss_samples = 0
+                info.last_rss_gb = 0.0
                 self._manager._tasks[info.id] = asyncio.create_task(self._manager._run(info))
                 try:
                     await self._manager._fire_event("subagent_recovering", info, {"attempt": 1})

@@ -294,6 +294,7 @@ DELIVERY_ROUTING_MODULES: tuple[str, ...] = (
     "subagent_manager/terminal.py",
     "subagent_manager/waves.py",
     "subagent_manager/cancellation.py",
+    "subagent_manager/process_state.py",
     "slack/gateway_runtime/subagent_wiring.py",
     "slack/gateway_runtime/subagent_report.py",
     "slack/gateway_runtime/subagent_injection.py",

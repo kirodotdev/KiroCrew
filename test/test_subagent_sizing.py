@@ -1193,10 +1193,7 @@ class TestSettledRuntimeReading:
         mgr._agents[info.id] = info
         mgr._running_count = 1
         gen_before = info._rss_generation
-        # The replacement, rather than its retired predecessor, owns the new PID.
-        from kiro_crew.testing.ids import UNALLOCATABLE_PID
-
-        mgr._run = AsyncMock(side_effect=lambda run: setattr(run, "_pid", UNALLOCATABLE_PID))
+        mgr._run = AsyncMock()
 
         async def _arm() -> None:
             mgr._schedule_cancel_recovery(info)
