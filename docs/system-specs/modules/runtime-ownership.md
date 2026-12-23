@@ -1651,7 +1651,8 @@ recover.
   it waits for the engine's last tenant; the engine takes no new session from the force end
   on. There is no process group or cgroup per chat, because the engine starts the tool
   processes itself. On macOS and Windows the command tree is not signalled either: neither
-  can pin a process against pid reuse.
+  can pin a process against pid reuse. The run then says so: its kill failure reads that the
+  command could not be read and may still be running.
 - **Some of a Windows tree whose root exited is kept, not ended.** The next gateway ends
   the descendants an `AcpRuntime` recorded, by exact identity, but not an `AcpClient` tree,
   a descendant created after the last recorded pass, a token-less row, or a process the
