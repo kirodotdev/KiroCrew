@@ -477,6 +477,33 @@ def test_error_writing_last_store_removes_earlier_databases(stage, monkeypatch):
     assert not list(stage.iterdir())
 
 
+def test_more_history_days_than_one_local_read_returns_are_all_restored(stage):
+    """A home prunes old days and the account keeps their records: a year-old Crew restores."""
+    from datetime import date, timedelta
+
+    from kiro_crew.memory import MemoryStore
+
+    days = [
+        (date(2025, 1, 1) + timedelta(days=n)).isoformat()
+        for n in range(MemoryStore._HISTORY_SNAPSHOT_MAX_ENTRIES + 2)
+    ]
+    with RestoreStores(stage) as writer:
+        writer.add(_fact())
+        for day in days:
+            row = _doc("history")
+            row["id"] = records.remote_id("global", "doc:history." + day, 0)
+            row["title"] = day
+            row["content"] = row["summary"] = f"Activity on {day}.\n"
+            row["metadata"]["crew.id"] = "doc:history." + day
+            row["metadata"]["crew.created_at"] = day + "T00:00:00.000Z"
+            writer.add(row)
+
+    history = stage / "workspace" / "memory" / "history"
+    assert sorted(path.stem for path in history.iterdir()) == days
+    assert (history / f"{days[0]}.md").read_text(encoding="utf-8") == f"Activity on {days[0]}.\n"
+    assert (stage / "memory.db").is_file(), "the facts beside the history are restored too"
+
+
 @pytest.mark.parametrize("name", ["../2026-01-01", "2026-02-30", "2026-01-01/abc"])
 def test_history_never_uses_an_arbitrary_title_as_a_path(stage, name):
     row = _doc("history")

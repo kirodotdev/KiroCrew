@@ -34,7 +34,6 @@ from kiro_crew.memory import (
     PREFERENCES_FILE,
     PROJECTS_FILE,
     WORKSPACE_DIR_NAME,
-    MemoryStore,
 )
 from kiro_crew.memory_cloud_sync import kinds, records
 from kiro_crew.memory_cloud_sync.restore_episode import Episode, episode_from_record
@@ -436,16 +435,16 @@ def insert_rows(db: sqlite3.Connection, member: str | None, items: dict) -> None
 
 
 def global_documents(items: dict) -> list[_Document]:
-    """The Global store's Markdown documents, checked against the native reader's limits."""
-    docs = [item for item in items.values() if isinstance(item, _Document)]
-    days = [doc for doc in docs if doc.filename.startswith("history/")]
-    _require(
-        len(days) <= MemoryStore._HISTORY_SNAPSHOT_MAX_ENTRIES
-        and sum(len(doc.content.encode("utf-8")) for doc in days)
-        <= MemoryStore._HISTORY_SNAPSHOT_MAX_BYTES,
-        "Global history exceeds the native reader limits",
-    )
-    return docs
+    """The Global store's Markdown documents: the two anchors and every history day.
+
+    The number of days is not held to the window one local read returns
+    (``MemoryStore._HISTORY_SNAPSHOT_MAX_ENTRIES``). A home prunes its old days and
+    the account keeps the records of them, so a Crew synced for more than a year has
+    more days in its snapshot than that window; refusing them refused the whole
+    restore. The snapshot's own size and each record's bounds still apply, and the
+    restored home prunes by ``memory.history_max_days`` as any home does.
+    """
+    return [item for item in items.values() if isinstance(item, _Document)]
 
 
 def member_anchors(items: dict) -> dict[str, _Document | str]:
