@@ -949,9 +949,12 @@ class DependencyCoordinator:
             self._append_event(task_id, EVENT_FAILED, {**signal.to_dict(), "reason": reason})
         with self._lock:
             self._rowless.discard(task_id)
-            for sched in self._scopes.values():
+            for scope in list(self._scopes):
+                sched = self._scopes[scope]
                 sched.waiters.pop(task_id, None)
                 sched.in_flight.pop(task_id, None)
+                if not sched.waiters and not sched.in_flight:
+                    del self._scopes[scope]
         return Verdict(
             outcome=OUTCOME_TERMINAL, state=state, scope=signal.dependency_scope, reason=reason
         )

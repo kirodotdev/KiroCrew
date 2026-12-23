@@ -1,10 +1,10 @@
 "use strict";
 
 // The desktop agent's seams in the rest of the shell: the tray menu's
-// owner-agnostic extra items, the microphone prompt the panel never raises,
-// the local-dashboard gate admitting the panel, the preload bridge, and the
-// main.js composition (after the registrar, before the first window, released
-// at quit).
+// owner-agnostic extra items, the menu bar item's face, the microphone prompt
+// the panel never raises, the local-dashboard gate admitting the panel, the
+// preload bridge, and the main.js composition (after the registrar, before
+// the first window, released at quit).
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
@@ -15,13 +15,15 @@ const { trayMenuTemplate, createCloseHideWiring } = require("../close-hide-notic
 const { createPermissionRequestHandler } = require("../permission-handler");
 const { desktopAgentTrayItems } = require("../runtime/desktop-agent/tray-items");
 const { harness: registrarHarness } = require("./ipc-registrar-test-helpers");
-const { BOUNDED, loadPreload } = require("./desktop-agent-test-helpers");
+const { BOUNDED, fakeTray, harness, loadPreload } = require("./desktop-agent-test-helpers");
+const { SUGGESTED_HOTKEY } = require("../runtime/desktop-agent/hotkey");
 
 const ROOT = path.join(__dirname, "..");
 // Line endings normalized: a checkout with core.autocrlf reads "\r\n".
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8").split("\r\n").join("\n");
 const OWNER_FILES = [
-  "index.js", "hotkey.js", "panel-window.js", "tray-items.js", "ipc.js", "mic-owner.js", "run-stop.js", "ask-app.js",
+  "index.js", "hotkey.js", "panel-window.js", "tray-items.js", "tray-face.js", "ipc.js", "mic-owner.js", "run-stop.js",
+  "ask-app.js",
 ];
 
 // --- tray -------------------------------------------------------------------
@@ -120,6 +122,73 @@ test("the desktop agent's tray items: none while off, Ask with its chord, Stop d
   assert.equal(running[0].registerAccelerator, false);
 });
 
+// --- the menu bar face and the tray's Ask ------------------------------------
+
+/** The agent turned on, its panel shown by a press and loaded. */
+async function shownPanel() {
+  const h = harness();
+  await h.invoke("desktop-agent:set-config", h.dashboard(), { enabled: true, hotkey: SUGGESTED_HOTKEY });
+  h.globalShortcut.registered.get(SUGGESTED_HOTKEY)();
+  const win = h.panel();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  return { h, win, wc: win.webContents };
+}
+
+/** What the panel's document heard, its window's hide and show notices left out. */
+const channels = (wc) => wc.sent.map(([channel]) => channel).filter((channel) => !["desktop-agent:panel-hidden", "desktop-agent:panel-shown"].includes(channel));
+const focuses = (win) => win.calls.filter(([name]) => name === "focus").length;
+const report = async (h, wc, state) => assert.equal(await h.invoke("desktop-agent:state", wc, state), true);
+
+test("the tray's Ask with an unread ending summons, as the shortcut does", BOUNDED, async () => {
+  const { h, win, wc } = await shownPanel();
+  await report(h, wc, { live: true, listening: false, tray: "rest" });
+  await report(h, wc, { live: false, listening: false, tray: "done" });
+  win.hide();
+  const before = focuses(win);
+  h.agent.trayItems()[0].click();
+  assert.deepEqual(channels(wc), ["desktop-agent:shortcut", "desktop-agent:shortcut"]);
+  assert.equal(focuses(win), before + 1);
+  assert.deepEqual(h.trayFaces(), ["rest", "done"]);
+});
+
+test("the owner keeps the panel's last face and puts it on a tray made again", BOUNDED, async () => {
+  const { h, wc } = await shownPanel();
+  await report(h, wc, { live: false, listening: false, tray: "done" });
+  assert.equal(h.menuBar.tray.tips.at(-1), "Kiro Crew: Done");
+  // The person turns the icon off and on: the tray rebuilds its menu from
+  // the owner's items, and the new item takes the face.
+  h.menuBar.tray = null;
+  h.agent.trayItems();
+  h.menuBar.tray = fakeTray();
+  h.agent.trayItems();
+  assert.deepEqual(h.trayFaces(), ["done"]);
+  assert.deepEqual(h.menuBar.tray.tips, ["Kiro Crew: Done"]);
+  h.agent.trayItems();
+  assert.deepEqual(h.trayFaces(), ["done"], "the same face again changes nothing");
+});
+
+test("with the agent off and nothing live the face is rest; a lost panel's face goes with it", BOUNDED, async () => {
+  const { h, win, wc } = await shownPanel();
+  await report(h, wc, { live: false, listening: false, tray: "notdone" });
+  await h.invoke("desktop-agent:set-config", h.dashboard(), { enabled: false });
+  await h.invoke("desktop-agent:set-config", h.dashboard(), { enabled: true });
+  assert.deepEqual(h.trayFaces(), ["rest", "notdone", "rest", "notdone"], "off is rest, on again the panel's face");
+  // A document that kept a face the shell does not expect during a run (any
+  // face from the list is taken) loses it with the document.
+  await report(h, wc, { live: true, listening: false, tray: "done" });
+  h.gateway.hold();
+  const shown = h.trayFaces().length;
+  wc.emit("render-process-gone", {}, { reason: "crashed" });
+  assert.deepEqual(h.trayFaces().slice(shown), ["rest"], "the lost panel's face is gone while its run's stop is on its way");
+  h.agent.trayItems()[0].click();
+  const stop = await h.gateway.next();
+  stop.respond({ body: { run: { state: "stopped", reason: "person", target_app: "" } } });
+  await h.agent.whenStopSettled();
+  assert.equal(h.trayFaces().at(-1), "rest");
+  assert.notEqual(h.panel(), win, "Ask made a new panel for the one that died");
+});
+
 // --- the microphone prompt ----------------------------------------------------
 
 const APP = { getURL: () => "http://localhost:5476/desktop-agent" };
@@ -208,16 +277,25 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 
 const API_METHODS = [
   "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "reportState", "hidePanel",
-  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onStopOtherVoice", "claimMic", "setPanelSize",
+  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "onStopOtherVoice", "claimMic",
+  "setPanelSize",
 ];
 
 test("the preload exposes desktopAgentAPI with exactly the contract's methods, on macOS for a local gateway only", () => {
   const { api } = loadPreload();
-  assert.deepEqual(Object.keys(api).sort(), [...API_METHODS].sort());
+  assert.deepEqual(Object.keys(api).sort(), [...API_METHODS, "pinsPanelOrigin"].sort());
   assert.equal(loadPreload({ remote: true }).api, undefined);
   assert.equal(loadPreload({ remote: undefined }).api, undefined, "an unanswered check is remote");
   assert.equal(loadPreload({ platform: "linux" }).api, undefined);
   assert.equal(loadPreload({ platform: "win32" }).api, undefined);
+});
+
+test("the preload declares the pinned origin this shell keeps, as a literal true", () => {
+  // The two halves ship together: panel-window.js keeps the top-left corner
+  // (desktop-agent-island.test.js), and the page places its face at the left
+  // edge only when the preload says so. An older shell has no such line, so
+  // the page keeps the centered growth that shell's window has.
+  assert.strictEqual(loadPreload().api.pinsPanelOrigin, true);
 });
 
 test("the preload's calls carry only what the contract names", BOUNDED, async () => {
@@ -230,6 +308,9 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
   // The state answers what the main process answers: true once it applied it.
   assert.equal(await api.reportState({ live: 1, listening: true, extra: "x" }), "answer:desktop-agent:state");
   await api.reportState(undefined);
+  // The face goes on as a string; the main process reads it from its closed list.
+  await api.reportState({ live: true, listening: false, tray: "done" });
+  await api.reportState({ live: true, tray: 3 });
   api.hidePanel("extra");
   await api.getMicStatus("extra");
   await api.askMic("extra");
@@ -248,6 +329,8 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
     ["invoke", "desktop-agent:set-config", null],
     ["invoke", "desktop-agent:state", { live: false, listening: true }],
     ["invoke", "desktop-agent:state", { live: false, listening: false }],
+    ["invoke", "desktop-agent:state", { live: true, listening: false, tray: "done" }],
+    ["invoke", "desktop-agent:state", { live: true, listening: false }],
     ["send", "desktop-agent:hide"],
     ["invoke", "desktop-agent:mic-status"],
     ["invoke", "desktop-agent:ask-mic"],
@@ -292,11 +375,12 @@ test("a summon never reaches a shortcut subscriber, nor a shortcut a summon subs
   assert.deepEqual(heard, ["summon", "shortcut"]);
 });
 
-test("shell stop, panel hidden and stop-other-voice subscribe, carry no payload, and unsubscribe", () => {
+test("shell stop, panel hidden, panel shown and stop-other-voice subscribe, carry no payload, and unsubscribe", () => {
   const { api, emit, listening } = loadPreload();
   for (const [method, channel] of [
     ["onShellStop", "desktop-agent:shell-stop"],
     ["onPanelHidden", "desktop-agent:panel-hidden"],
+    ["onPanelShown", "desktop-agent:panel-shown"],
     ["onStopOtherVoice", "desktop-agent:stop-other-voice"],
   ]) {
     const heard = [];
@@ -360,6 +444,8 @@ test("main.js composes the owner after the registrar and before the first window
   assert.match(initCall, /getGatewayOwnership: \(\) => gateway\.getGatewayOwnership\(\),/);
   assert.match(initCall, /ownsLocalListener: \(\) => gateway\.ownsLocalListener\(\),/);
   assert.match(initCall, /reservations: shellShortcutReservations,/);
+  assert.match(main, /const \{ createTrayFace \} = require\("\.\/runtime\/desktop-agent\/tray-face"\);/);
+  assert.match(initCall, /trayFace: createTrayFace\(\{\s*getTray: \(\) => windows\.getTray\(\),\s*nativeImage: electron\.nativeImage,\s*dir: __dirname,\s*platform: process\.platform,\s*appName: app\.name,/);
   assert.match(main, /trayExtraItems: \(\) => desktopAgent\?\.trayItems\(\) \|\| \[\],/);
   const quit = main.slice(main.indexOf('app.on("will-quit"'));
   assert.match(quit.slice(0, quit.indexOf("});")), /desktopAgent\?\.dispose\(\);/);

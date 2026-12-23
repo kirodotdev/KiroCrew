@@ -1112,7 +1112,13 @@
       "copy_user_id": "Copy user ID",
       "user_id_copied": "Copied",
       "user_id_copy_failed": "Copy failed",
-      "usage_window_not_started": "Starts with your next request"
+      "usage_window_not_started": "Starts with your next request",
+      "see_plans": "See plans on app.kiro.dev",
+      "using_add_on_credits": "Using additional credits",
+      "using_bonus_credits": "Using bonus credits",
+      "usage_limit_reached": "{{name}} reached. You can continue after {{time}}.",
+      "see_add_on_credits": "See additional credits on app.kiro.dev",
+      "other_add_on_credits": "Other additional credits"
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",
@@ -1792,9 +1798,12 @@
       "comments_load_failed": "Couldn't load comments."
     },
     "computerUseLive": {
+      "agent_screenshot": "Agent's screenshot {{time}}",
+      "last_live_picture": "Last live picture {{time}}",
       "live_view_off": "Live view is off",
-      "not_updating": "Not updating",
       "reason_another_window": "Paused: waiting for another chat's window",
+      "allow_screenshots_in_settings": "Allow screenshots in Settings",
+      "turn_on_computer_use_in_settings": "Turn on Computer Use in Settings",
       "turn_on_in_settings": "Turn on in Settings"
     },
     "computerUseLiveView": {
@@ -1804,7 +1813,6 @@
       "no_picture_yet": "No picture yet.",
       "password_windows_never_shown": "Windows with a password field are never shown.",
       "read_only": "Read-only",
-      "updated": "updated",
       "view_full_screen": "View full screen"
     },
     "contextBar": {
@@ -5124,6 +5132,7 @@
       "switch_to_remote_crew": "Switch to remote crew {{n}}",
       "walk_back_mru_history": "Walk back MRU history",
       "stop_speaking": "Stop speaking",
+      "submit_all_comments": "Submit all comments",
       "toggle_focus_mode": "Toggle focus mode",
       "jump_to_chat_letters": "Jump to chat 10 and beyond (hold the modifier to see each chat’s letter; on macOS, not while a text field is focused)",
       "toggle_left_sidebar": "Toggle left sidebar",
@@ -9895,6 +9904,12 @@
         "message_font_size_desc": "Font size for the conversation, in every session: message text, code, tables, suggested replies and the message input. The Compact content width grows to match. Sidebar, session list and the rest of the interface are unaffected.",
         "kiro_account_hidden_model_link": "Manage Kiro models",
         "kiro_account_hidden_model_row": "Hidden through your app.kiro.dev settings",
+        "compaction_method": "Compaction Method",
+        "compaction_method_desc": "Before Soft restarts the session, it holds new messages and waits up to 10 minutes for sub-agents that share the chat's process, then stops any still running.",
+        "compaction_method_hint": "What runs at the Auto-Compact Threshold. Soft makes no summary call and runs in dashboard chats only; elsewhere, Native runs. On DeepSeek, Native restarts without a summary.",
+        "compaction_method_native": "Native (Default)",
+        "compaction_method_soft": "Soft — rotate session, keep recent turns",
+        "failed_to_save_compaction_method": "Failed to save compaction method",
         "kiro_harness_fallback_body": "On a Kiro harness, your app.kiro.dev fallbacks run first. The fallbacks below run only if the turn still fails.",
         "kiro_harness_fallback_link": "Manage Kiro fallbacks",
         "kiro_harness_fallback_title": "Kiro harness fallbacks apply first",
@@ -12088,6 +12103,7 @@
         "apply_failed": "Could not change the open chats. Try again.",
         "applied_not_saved_one": "Applied to {{count}} open chat, but {{productName}} could not save the default.",
         "applied_not_saved_other": "Applied to {{count}} open chats, but {{productName}} could not save the default.",
+        "saved_not_synced": "The default changed, but a power loss may undo it.",
         "apply_changed": "Another window changed the default. This page now shows it.",
         "policy_fallback": "Your organization's policy blocks {{mode}}, so new chats start on Normal.",
         "gateway_yolo": "YOLO is on for the whole gateway, so open chats stay on it."

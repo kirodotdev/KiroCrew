@@ -28,6 +28,23 @@ LAUNCHD_LABEL = "dev.kirocrew.gateway"  # launchd Label
 _AUTH_ENV_VAR = "KIRO_API_KEY"
 
 
+def _has_control_character(value: str) -> bool:
+    """True when *value* holds a C0 control character or DEL."""
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def inheritable_path_entry(entry: str) -> bool:
+    """True when an inherited ``PATH`` entry may be written into a service definition.
+
+    The entry must be absolute: a relative one names a directory relative to the
+    working directory of whichever process searches it, so a checkout's
+    ``node_modules/.bin`` could shadow a configured tool. It must hold no control
+    character either: no service definition can carry one, and the renderers
+    refuse the whole value.
+    """
+    return entry.startswith("/") and not _has_control_character(entry)
+
+
 def systemd_quote(value: str) -> str:
     """Double-quote a value for a systemd unit token.
 
@@ -39,7 +56,7 @@ def systemd_quote(value: str) -> str:
     Control characters are rejected rather than escaped: a newline would end
     the physical value and let the remainder be parsed as fresh unit directives.
     """
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+    if _has_control_character(value):
         raise ValueError(
             "refusing to render a systemd unit value containing a control "
             "character (possible unit-file injection): " + repr(value)
@@ -548,11 +565,16 @@ def service_path(home: str) -> str:
     No entry names a versioned install tree, the rule ``ExecStart`` follows
     (:func:`_persistable_path_entry`): the next update replaces that tree.
 
+    An installer entry that is not absolute, or that holds a control character,
+    is dropped (:func:`inheritable_path_entry`), as the cutover's ``PATH`` drops it.
+
     The installer's ``$PATH`` is split on the host's ``os.pathsep``: on Windows
     a ``:`` split cuts ``C:\\x;C:\\y`` into ``\\x;C``, a UNC-looking piece.
     """
     env_path = [
-        _persistable_path_entry(p, home) for p in os.environ.get("PATH", "").split(os.pathsep) if p
+        _persistable_path_entry(p, home)
+        for p in os.environ.get("PATH", "").split(os.pathsep)
+        if inheritable_path_entry(p)
     ]
     required = [f"{home}/.local/bin"]
     linux, darwin = sys.platform.startswith("linux"), sys.platform == "darwin"
