@@ -7894,7 +7894,13 @@ traversable. The policy is every file under the data home `0600` and every direc
   thread kicked by both dashboard entrypoints after the listener serves
   (`_kick_owner_only_sweep`), never on the boot path: its cost grows with the user's
   history. Nothing waits for it, and the process shutdown flag ends it at the next
-  entry. It touches only a fixed list of Kiro Crew's own stores
+  entry. On the dashboard gateway the walk starts once the saved chats are back
+  (`startup_tabs_rebuilt`), not beside their restore. A restore that fails or is
+  cancelled midway sets that event too. Whatever else keeps it unset, such as a restore
+  that hangs, is waited for at most `saved_chats_gate.RESTORE_WAIT_SECS` (300 s). So
+  the sweep can start up to 300 s after the listener serves, and a file mode that needs
+  repair stays as it is until then; every start that stays up that long runs the sweep.
+  The gateway with no dashboard restores no chats and starts it at once. It touches only a fixed list of Kiro Crew's own stores
   (`STARTUP_SWEEP_STORES`: transcripts, agent and member state, artifacts, memory,
   knowledge and research stores, the meetings store, logs, audit and security-event logs,
   notifications, configuration), named relative to the data home, and never walks the
@@ -9804,15 +9810,16 @@ are specified in [platform-compat](../common/platform-compat.md#windows-session-
 ### Codex external sandbox routing
 
 Codex sessions keep Crew's existing OS credential mask, read-only governance seals
-and namespace-escape filter. The harness enables the adapter's host-managed mode
-and writes `mode=external-sandbox` before prompting only when the adapter
-advertises it and the operator turned `agent.codex_external_sandbox` on (off by
-default, read only in `permission_value_for`); otherwise the session keeps the
-required `mode=read-only`. The mode uses Codex `externalSandbox` with `untrusted` approvals, so
-privileged commands and edits still route through the host gate without trying to
-mount a second sandbox inside Crew's seccomp boundary, while commands Codex counts
-as safe do not reach the gate. In both modes an approved command inherits Codex's
-read access, including its own sign-in file `~/.codex/auth.json`, which the mask
+and namespace-escape filter. On macOS and Linux the harness lets codex-acp 2.17.0 or
+later offer its host-managed mode, and Crew writes `mode=external-sandbox` before
+prompting while `agent.codex_external_sandbox` is on; otherwise the session keeps the
+required `mode=read-only`. The mode uses Codex `externalSandbox` with `untrusted`
+approvals, so commands and patches route through the host gate, unless a rule saved in
+Codex allows them, without trying to mount a second sandbox inside Crew's. Text typed
+into a terminal session would not ask, so the mode is offered only together with
+`features.unified_exec_tty: false`. See
+[acp-client](acp-client.md#codex-under-crews-os-sandbox). In both modes an approved
+command inherits Codex's read access, including its own sign-in file `~/.codex/auth.json`, which the mask
 leaves readable (`adapter_own_leaves`); the user docs advise against Trust mode in
 codex chats. Passive reads keep their
 existing mask-based compensation. This mode delegates filesystem and network

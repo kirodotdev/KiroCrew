@@ -1936,6 +1936,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         never_fires,
     )
     from kiro_crew.loopback_http import (  # noqa: F401
+        gateway_socket_kwargs,
         loopback_urlopen,
     )
     from kiro_crew.mcp_instructions import CRON as _INSTRUCTIONS  # noqa: F401

@@ -11,6 +11,7 @@ routes go here.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import re
 from collections.abc import Iterable
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 import kiro_crew.dashboard.handlers as _h
 from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
+from kiro_crew.dashboard.crew_tool_data import line_without_tool_data, rows_without_tool_data
 from kiro_crew.dashboard.handlers._shared import (
     SESSION_SEARCH_TEXT_FIELDS,
     guard_owner_surface_routes,
@@ -778,7 +780,7 @@ async def api_session_detail(request: web.Request) -> web.Response:
                 # for and not the transcript's size.
                 guarded = await asyncio.to_thread(log.derive_recent, key, tail, REPLAY_ROLES)
             else:
-                guarded = await asyncio.to_thread(log.derive_messages, key)
+                guarded = rows_without_tool_data(await asyncio.to_thread(log.derive_messages, key))
         except TranscriptBusy:
             # Before TranscriptWithheld: Busy is its subclass, and a busy lock is
             # "cannot vouch right now", not a refusal.
@@ -805,7 +807,7 @@ async def api_session_detail(request: web.Request) -> web.Response:
                 request_app, "session_detail", f"session={key}", _NOT_TRANSCRIPT_OWNER
             )
         _audit_app_allow(request_app, "session_detail", f"session={key}")
-        return web.json_response(messages)
+        return web.json_response(rows_without_tool_data(messages))
     # read_messages() opens and parses the transcript on a cache miss, which for
     # the multi-MB sessions a long-lived store accumulates is 100-300 ms of
     # blocking file IO — on the event loop, stalling every other request. Off the
@@ -815,7 +817,7 @@ async def api_session_detail(request: web.Request) -> web.Response:
         messages = await asyncio.to_thread(state.conversation_log.read_messages, key)
     except UnicodeDecodeError:
         return _detail_corpus_unreadable(key)
-    return web.json_response(messages)
+    return web.json_response(rows_without_tool_data(messages))
 
 
 def _detail_corpus_unreadable(key: str) -> web.Response:
@@ -957,20 +959,24 @@ async def api_session_archive_read(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid archive name"}, status=400)
 
     def _read_capped(p: Path, limit: int = 250_000) -> str:
-        with p.open(encoding="utf-8") as f:
-            data = f.read(limit)
+        # What the owner's Crew API alone reads of a row is taken out before the rows are
+        # counted. It is a small part of a row, so twice the limit is enough to read.
+        with p.open(encoding="utf-8", errors="surrogateescape") as f:
+            data = f.read(2 * limit)
+        data = "".join(line_without_tool_data(line) for line in io.StringIO(data))[:limit]
         # Truncate at last newline to keep NDJSON valid.
         if len(data) == limit:
             nl = data.rfind("\n")
             if nl > 0:
                 data = data[: nl + 1]
+        data.encode("utf-8")  # Raises for damage in what is served, not past it.
         return data
 
     try:
         raw = await asyncio.to_thread(_read_capped, resolved)
     except FileNotFoundError:
         return web.json_response({"error": "not found"}, status=404)
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, UnicodeError) as exc:
         logger.warning("Failed to read archive %s: %s", name, exc)
         return web.json_response({"error": "unreadable archive"}, status=422)
     # Archives contain LLM output; redact credentials and exfiltration URLs before serving.

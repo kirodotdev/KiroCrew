@@ -258,6 +258,11 @@ async def wake_first_bot(ref: str) -> None:
                 print(r.status, await r.json())  # 202 {"status": "started"} or "queued"
 ```
 
+The gateway's internal secret is not a credential for a backend. A call that carries it
+(`X-Internal-Secret`) and names no session answers `403 app_token_required` on every path
+outside `/api/apps/<name>/`, for a read as for a write. Your own paths need the app token
+too: use the one above for every call.
+
 ### Kiro calls
 
 Level 12. Your app can call Kiro BFF operations as the signed-in person without ever

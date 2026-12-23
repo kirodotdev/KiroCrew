@@ -702,7 +702,7 @@ async def _grant_refusal_now(
         else ""
     )
     if stop == local_authorization.STOP_WRITTEN:
-        # This process wrote a pause or revoke since that check: the record tells which.
+        # A pause or revoke was written or read since that check: the record tells which.
         refused = await _refusal_now(slot, job, grant, parsed)
     if stop and refused is None:
         # A stop still being written, or a written one the record reads active again:

@@ -39,6 +39,7 @@ const {
   postShutdown,
   probePortBinding,
 } = require("./gateway-stop");
+const { gatewayFetch } = require("./gateway-socket");
 const {
   windowsGatewayExecutablePaths,
   windowsProcessCommand,
@@ -625,7 +626,11 @@ function createGatewaySupervisor({
     isInstallingUpdate: () => installingUpdate,
     getGatewayProcess: () => gatewayProcess,
     getSecret: () => readInternalSecret(BACKEND_URL),
-    fetchFn, log: glog,
+    // Over TCP a Linux gateway can fail to identify this app and refuse all three asks.
+    fetchFn: (url, init) => gatewayFetch(url, init, {
+      home: KIROCREW_HOME, fetchFn, httpMod: http, fsMod: fs, pathMod: path, platform: processObj.platform,
+    }),
+    log: glog,
   });
 
   function sendStatus(message) {

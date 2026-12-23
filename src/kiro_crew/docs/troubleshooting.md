@@ -52,31 +52,48 @@ too.
 
 ## Common Issues
 
-### Codex replies in chat, but shell commands fail under WSL
+### Codex replies in chat, but shell commands fail
 
 Codex can reply in chat even when shell commands fail. Look for this notice:
 
-> Shell commands, git included, cannot run inside Codex's own sandbox in this codex chat: Kiro Crew keeps Codex in its read-only mode, whose own sandbox cannot start inside Kiro Crew's sandbox.
+> Shell commands fail in this Codex chat until Codex asks to run them outside its own sandbox. Avoid Trust mode in Codex chats: a command that runs can read every file Codex reads, including ~/.codex/auth.json.
 
-A command may report `bwrap: Failed to make / …: Operation not permitted`
-when Codex tries to start its own sandbox inside Crew's Linux sandbox. Codex
+A command may report `bwrap: Failed to make / …: Operation not permitted` on
+Linux, or `sandbox-exec: sandbox_apply: Operation not permitted` on macOS. Codex
 may then ask to run the command outside its own sandbox; Crew asks you first,
 and the command still runs inside Crew's sandbox. A command you approve can read
 every file Codex reads, including `~/.codex/auth.json`, so avoid Trust mode in
 Codex chats.
 
-Run `kirocrew doctor` in the Ubuntu environment where the gateway runs. Check
-the `codex-acp:` row for the adapter Crew actually finds. Crew checks
-`CODEX_ACP_BIN`, project-local `node_modules`, mise, then `PATH`.
-`command -v codex-acp` checks only `PATH` and can report a different copy.
+`agent.codex_external_sandbox` fixes it on macOS and Linux. It is off by default. In
+Settings it is called "Codex: use codex-acp's external-sandbox mode", and you turn it on from
+a terminal:
 
-If the row points under `/mnt/c/`, Crew may be picking up the Windows npm
+1. Run `kirocrew doctor` where the gateway runs (under WSL, in Ubuntu). Its `codex-acp:`
+   row shows the copy that Crew uses. Crew checks `CODEX_ACP_BIN`, project-local
+   `node_modules`, mise, then `PATH`. `command -v codex-acp` checks only `PATH` and can
+   report a different copy.
+2. Update that copy to 2.17.0 or later. For a global npm copy, run
+   `npm i -g @agentclientprotocol/codex-acp@2`. If the row shows no version, Crew cannot
+   read it and keeps `read-only`. This happens when `codex-acp` only starts the real one, as
+   pnpm's global command and the shims of asdf and mise do. Set `CODEX_ACP_BIN` to
+   `dist/index.js` in the package folder, in the gateway's own environment and not in
+   `agent.env`. The path is
+   `$(npm root -g)/@agentclientprotocol/codex-acp/dist/index.js` for a global npm copy, and
+   `$(pnpm root -g)/@agentclientprotocol/codex-acp/dist/index.js` for a pnpm one.
+3. Run `kirocrew config get agent.codex_external_sandbox`. If it says `False`, run
+   `kirocrew config set agent.codex_external_sandbox true`. This needs no restart.
+4. Unset `CODEX_CONFIG` and `CODEX_PATH` in the gateway's environment and in `agent.env`, if
+   you set them.
+5. If you updated codex-acp or changed the gateway's environment, restart the gateway with
+   `kirocrew restart`, or however you run it. Until then a new chat can get a Codex process
+   that started before the change.
+6. Start a new chat. A chat that is already open can keep its old Codex process.
+
+Under WSL, if the row points under `/mnt/c/`, Crew may be picking up the Windows npm
 installation. Run `npm i -g @agentclientprotocol/codex-acp@2` in Ubuntu, then
-run `kirocrew doctor` again and verify that the row shows a Linux path.
-
-If the Linux adapter still shows the notice, keep Crew's sandbox enabled
-and use another backend for tasks that need shell commands. Track
-[external sandbox support in codex-acp](https://github.com/agentclientprotocol/codex-acp/pull/732).
+run `kirocrew doctor` again and verify that the row shows a Linux path. Then go on with
+step 3.
 
 ### Claude models missing on Windows when using a proxy
 

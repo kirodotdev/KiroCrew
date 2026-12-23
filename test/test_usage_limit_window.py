@@ -104,6 +104,16 @@ class TestIsKiroLimit:
         assert not is_kiro_limit(frame, ACP_BACKEND_KAS)
 
 
+@pytest.mark.parametrize(
+    ("sentence", "limit"),
+    [("You've reached your weekly limit.", True), ("You have reached the limit.", False)],
+)
+def test_a_reason_the_engine_does_not_know_is_read_from_its_text_alone(sentence, limit):
+    # KAS forwards such a refusal untyped: no errorType, the service's sentence in details.
+    frame = {"code": -32603, "message": "Internal error", "data": {"details": sentence}}
+    assert is_kiro_limit(frame, ACP_BACKEND_KAS) is limit
+
+
 class TestRaisePath:
     @pytest.mark.parametrize("sentence", _SENTENCES)
     @pytest.mark.parametrize("make", [kas_402_error, window_402_error], ids=["kas", "reason"])

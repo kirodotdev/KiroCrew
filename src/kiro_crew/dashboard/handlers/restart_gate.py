@@ -44,9 +44,10 @@ from aiohttp import web
 
 from kiro_crew import platform_compat, restart_pending
 from kiro_crew.config.loader import launched_as_managed_service
-from kiro_crew.dashboard.handlers.updates_apply import _start_gateway_restart
+from kiro_crew.dashboard.handlers.updates_apply import _cron_claims_now, _start_gateway_restart
 from kiro_crew.dashboard.handlers.updates_step_up import _loopback_peer
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.restart_admission import with_cron_claims
 from kiro_crew.service.gateway_identity import service_identity
 
 logger = logging.getLogger(__name__)
@@ -182,13 +183,16 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
         if admission.admitted:
             _arm_commit_hold(state)
         reason = admission.reason
-        census = admission.census or probe(quiet_window_secs=0.0)
+        census = admission.census or with_cron_claims(
+            probe(quiet_window_secs=0.0), _cron_claims_now(state)
+        )
         idle = admission.admitted
     else:
         # Same judgment as the commit ask and admit_restart: the explicit restart
         # is a person's act, so only running work refuses it. The typing window
-        # and the settle after busy work gate the unattended paths.
-        census = probe(quiet_window_secs=0.0)
+        # and the settle after busy work gate the unattended paths. A claimed cron
+        # run counts as background work, as admit_restart counts it.
+        census = with_cron_claims(probe(quiet_window_secs=0.0), _cron_claims_now(state))
         idle = census.busy == 0
     turns = census.turns
     background = census.background + census.queued_messages + census.pending_approvals

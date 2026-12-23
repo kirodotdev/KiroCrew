@@ -744,7 +744,8 @@ async def test_the_boot_wires_the_restart_fence_and_census_onto_the_dashboard_st
     orch._cfg.dashboard.url = "http://127.0.0.1:5476"
     sessions = _Sessions()
     orch.sessions = sessions
-    orch.cron_svc = MagicMock()
+    # No claimed cron run: a bare mock's count would read as one (admit_restart counts them).
+    orch.cron_svc = MagicMock(claimed_job_ids=MagicMock(return_value=frozenset()))
     orch.subagent_mgr = None
     orch.task_runner = None
     orch.slack = None
