@@ -2,21 +2,24 @@
 
 Two controls on this machine decide it, before the Kiro service is asked anything:
 
-* the owner's setting ``memory.cloud_sync_enabled`` (on unless the owner turns it off);
+* the owner's setting ``memory.cloud_sync_enabled`` (off until the owner turns it on);
 * the installed security policy's ``capabilities.memory_cloud_sync`` row, which an
   administrator sets in ``security_policy.json`` and nothing in the data home can lift.
 
 :func:`refusal` is the one answer. Every entry point that would send a request for
-this feature asks it first: a sync round, launch source discovery and the destination
-worker, and the terminal restore. A refused entry
+this feature asks it first: a sync round, launch source discovery and the terminal
+restore. A refused entry
 point signs nothing and sends nothing, so no registration, upload, listing or
 download leaves the machine. The Kiro account's own memory sync switch is a third,
 separate control: the service applies it, and only once a request is made.
 
-One entry point asks the policy alone (:func:`policy_forbids`): deleting this
-instance's memory from the account at the owner's request (:mod:`.erase`). It sends
-record ids and no memory, and an owner who turned the setting off may still delete
-the copy the account holds.
+Two entry points ask the policy alone (:func:`policy_forbids`). Deleting this
+instance's memory from the account at the owner's request (:mod:`.erase`) sends
+record ids and no memory, and an owner whose setting is off may still delete the copy
+the account holds. The one load a new Crew takes at creation
+(:mod:`.launch_import`) was chosen by its owner in the creation wizard, on a Crew
+whose own setting is on; the new home's setting is off, is not asked and is not
+changed, so the new Crew sends nothing afterwards until its owner turns it on.
 
 :func:`host_can_restore` is the other thing every restore entry point asks before
 it offers or lists anything: whether this host can publish a restored home at all.
@@ -63,8 +66,8 @@ def refusal(*, audit_tool: str = "") -> str:
     """Why nothing may be sent or fetched, or ``""``. Blocking: reads the configuration.
 
     The policy is asked first, so a forbidden Crew says so whatever its setting holds.
-    A configuration file that cannot be read answers :data:`UNREADABLE`: the loader
-    then serves defaults, and the default is on, which the owner may have turned off.
+    A configuration file that cannot be read answers :data:`UNREADABLE`: the owner's
+    choice is not known, and nothing is sent on a default.
     """
     if policy_forbids(audit_tool=audit_tool):
         return OFF_POLICY

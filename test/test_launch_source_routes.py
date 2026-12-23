@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from member_memory_helpers import make_request
+from memory_cloud_sync_helpers import sync_on_home  # noqa: F401 -- fixture
 
 from kiro_crew.dashboard import instance_pane_route_class, route_access, server_internal_paths
 from kiro_crew.dashboard.handlers import launch_sources as routes
@@ -12,6 +13,12 @@ from kiro_crew.dashboard.instance_pane_allow_data import PANE_ALLOW_ROUTES
 from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
 from kiro_crew.dashboard.token_auth import internal_path_matches
 from kiro_crew.memory_cloud_sync import launch_sources
+
+
+@pytest.fixture(autouse=True)
+def _the_owner_turned_sync_on(sync_on_home):  # noqa: F811 -- the imported fixture
+    """Account memory sync is off by default; these tests are of a home that has it on."""
+
 
 SOURCE = "c" * 32
 LIST = "/api/memory/cloud-restore/instances"

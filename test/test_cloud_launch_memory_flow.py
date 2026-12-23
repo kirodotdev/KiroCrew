@@ -4,11 +4,18 @@ import json
 
 import pytest
 from cloud_handler_test_host import pin_posix_host
+from memory_cloud_sync_helpers import sync_on_home  # noqa: F401 -- fixture
 from test_cloud_handlers import FakeEngine, FakeHandle, _body, _req, _state
 
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.dashboard import handlers_cloud as hc
 from kiro_crew.memory_cloud_sync import launch_sources
+
+
+@pytest.fixture(autouse=True)
+def _the_owner_turned_sync_on(sync_on_home):  # noqa: F811 -- the imported fixture
+    """Account memory sync is off by default; these tests are of a home that has it on."""
+
 
 SOURCE = "1" * 32
 OWNER = "2" * 64

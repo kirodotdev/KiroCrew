@@ -625,14 +625,14 @@ class MemoryConfig:
         ),
     )
     cloud_sync_enabled: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Sync Memory to the Kiro Account",
             "Copy this Crew's saved memory to the signed-in Kiro account, where Kiro "
-            "Files shows it and a new Crew can load it. Off: nothing is sent to the "
-            "account's memory or fetched from it, and what is already there stays "
-            "until it is deleted in Kiro Files. The account and its organization "
-            "have a memory sync switch of their own, in Kiro.",
+            "Files shows it and a new Crew can load it. Off, the default: nothing is "
+            "sent to the account's memory or fetched from it, and what is already "
+            "there stays until it is deleted in Kiro Files. The account and its "
+            "organization have a memory sync switch of their own, in Kiro.",
         ),
     )
     persistence_enabled: bool = field(

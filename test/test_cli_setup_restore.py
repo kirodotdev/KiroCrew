@@ -28,6 +28,8 @@ def setup(tmp_path, monkeypatch):
     home = tmp_path / "signed-in"
     home.mkdir(mode=0o700)
     monkeypatch.setenv("KIROCREW_HOME", str(home))
+    # The owner of this home turned account memory sync on; it is off by default.
+    (home / "config.json").write_text('{"memory": {"cloud_sync_enabled": true}}', encoding="utf-8")
     terminal = SimpleNamespace(isatty=lambda: True)
     monkeypatch.setattr(
         picker, "sys", SimpleNamespace(stdin=terminal, stdout=SimpleNamespace(isatty=lambda: True))
@@ -102,7 +104,11 @@ def test_actual_setup_dispatch_picks_before_setup_writes(setup, monkeypatch, cap
     shown = capsys.readouterr().out
     assert "2. Workstation" in shown and "Restored 7 memory records" in shown
     assert "id-2" not in shown and str(setup.target) not in shown
-    assert setup.target.is_dir() and not list(setup.home.iterdir())
+    assert setup.target.is_dir()
+    # The signed-in home holds its owner's config and the loader's records of it; the
+    # command wrote no memory, sync state or agent setup there.
+    written = {path.name for path in setup.home.iterdir()}
+    assert not written & {"memory.db", "memory_cloud_sync", "memory_stores", "workspace", "kiro"}
 
 
 @pytest.mark.parametrize(
@@ -393,7 +399,6 @@ def test_sync_turned_off_while_the_picker_is_open_starts_no_download(
     from kiro_crew.apps import kiro_calls
     from kiro_crew.memory_cloud_sync import records, restore_remote
 
-    (setup.home / "config.json").write_text("{}", encoding="utf-8")
     monkeypatch.setitem(sys.modules, "kiro_crew.memory_cloud_sync.restore", real_restore)
     login = restore_remote.RestoreRemote()
     login._signed = kiro_calls.SignedCall(

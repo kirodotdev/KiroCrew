@@ -2,7 +2,7 @@
 
 ``memory_cloud_sync.service.gateway_visit`` is called from the gateway's memory repair
 loop every visit. A round runs when one is due, this Crew's own controls allow it (the
-owner's setting, on by default, and the installed security policy) and Crew holds a
+owner's setting, off by default, and the installed security policy) and Crew holds a
 Kiro sign-in. It covers the stores that are one person's own memory, keeps the
 instance's identity and its state for the account they were made with, and must not
 keep calling a service that said to stop.
@@ -40,6 +40,7 @@ from kiro_crew.testing.clock import ManualClock
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     write_member_home(tmp_path, "alice", "bob")
+    turn_sync_setting(tmp_path, True)  # the owner's choice; it is off by default
     forget_declared_stores(monkeypatch)
     return tmp_path
 
@@ -84,10 +85,26 @@ def _visit() -> bool:
     return asyncio.run(service.gateway_visit(ORCHESTRATOR))
 
 
-def test_a_round_runs_by_default_once_crew_is_signed_in(rounds, home) -> None:
+def test_no_round_sends_anything_by_default(rounds, home, monkeypatch) -> None:
+    """A home that never chose: no sign-in is read, nothing is registered or uploaded."""
     from kiro_crew.config.loader import KiroCrewConfig
 
-    # Nothing in this home names the setting or a policy: the default is on.
+    write_member_home(home, "alice", "bob")  # the config as a home has it before any choice
+    forget_declared_stores(monkeypatch)
+    assert KiroCrewConfig.load().memory.cloud_sync_enabled is False
+    _no_sign_in_is_read(monkeypatch)
+
+    assert _visit() is True
+
+    status = service.read_status()
+    assert status["stopped"] == control.OFF_SETTING and status["sign_in"] == ""
+    _nothing_left_the_machine(rounds, home)
+
+
+def test_a_round_runs_once_the_owner_turned_sync_on_and_crew_is_signed_in(rounds, home) -> None:
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    # The fixture's home holds the owner's choice; no policy names the row.
     assert KiroCrewConfig.load().memory.cloud_sync_enabled is True
     assert _visit() is True
 
@@ -219,7 +236,7 @@ def test_turning_sync_off_between_two_uploads_of_a_round_sends_nothing_after_it(
 
 
 def test_settings_that_cannot_be_read_send_nothing(rounds, home, monkeypatch) -> None:
-    """The loader then serves defaults, and the default is on: the owner's choice is unknown."""
+    """The loader then serves defaults: the owner's choice is unknown, and nothing is sent on one."""
     from kiro_crew.config import loader
 
     loader.config_path().write_text("{ not json", encoding="utf-8")

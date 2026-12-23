@@ -19788,6 +19788,8 @@
         "memory_snapshot_source": "최신 메모리 스냅샷을 가져올 Crew",
         "memory_snapshot_none": "스냅샷 없이 시작",
         "memory_snapshot_unavailable": "이 Kiro 계정의 메모리 스냅샷 목록을 가져올 수 없습니다. 스냅샷 없이도 시작할 수 있습니다.",
+        "memory_snapshot_sync_off": "이 크루에서는 Kiro 계정과의 메모리 동기화가 꺼져 있어 스냅샷을 나열할 수 없습니다. 설정 → 메모리에서 켜거나 스냅샷 없이 시작하세요.",
+        "memory_snapshot_once": "새 크루는 이 스냅샷을 한 번만 불러옵니다. 새 크루의 메모리 동기화는 그곳에서 켤 때까지 꺼진 상태로 유지됩니다.",
         "add_choice_setup": "새 Crew 설정",
         "add_choice_setup_desc": "내 AWS 계정에서 클라우드 Crew를 시작해요. 먼저 AWS 액세스를 확인해요.",
         "add_choice_connect": "가지고 있는 머신 연결",

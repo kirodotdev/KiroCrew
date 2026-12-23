@@ -38,6 +38,10 @@ export function useLaunchMemorySource(available: boolean) {
           message={t('pages.settings.remoteCrewPanel.memory_snapshot_unavailable')}
           actions={<Btn type="button" onClick={() => void sources.refetch()}>{t('components.onboardingFlow.load_memory_retry')}</Btn>}
         />
+      ) : sources.data?.reason === 'sync_off' ? (
+        // This Crew's own setting is off (the default): it asks the account nothing,
+        // so there is nothing to retry until the owner turns it on.
+        <p role="status">{t('pages.settings.remoteCrewPanel.memory_snapshot_sync_off')}</p>
       ) : instances.length ? (
         <div className="flex flex-col gap-1 text-sm">
           {t('pages.settings.remoteCrewPanel.memory_snapshot_source')}
@@ -52,6 +56,9 @@ export function useLaunchMemorySource(available: boolean) {
             value={selected}
             onChange={setChoice}
           />
+          {selected && (
+            <p className="text-[12px] text-muted">{t('pages.settings.remoteCrewPanel.memory_snapshot_once')}</p>
+          )}
         </div>
       ) : (
         <div role="status">

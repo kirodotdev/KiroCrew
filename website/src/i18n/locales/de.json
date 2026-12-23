@@ -20257,6 +20257,8 @@
         "memory_snapshot_source": "Neuesten Speicher-Snapshot verwenden von",
         "memory_snapshot_none": "Ohne Snapshot starten",
         "memory_snapshot_unavailable": "Die Speicher-Snapshots für dieses Kiro-Konto konnten nicht aufgelistet werden. Du kannst auch ohne Snapshot starten.",
+        "memory_snapshot_sync_off": "Die Speichersynchronisierung mit dem Kiro-Konto ist auf dieser Crew aus, deshalb kann sie keine Snapshots auflisten. Schalte sie unter Einstellungen → Speicher ein oder starte ohne Snapshot.",
+        "memory_snapshot_once": "Die neue Crew lädt diesen Snapshot einmal. Die eigene Speichersynchronisierung der neuen Crew bleibt aus, bis du sie dort einschaltest.",
         "add_choice_setup": "Neue Crew einrichten",
         "add_choice_setup_desc": "Starte eine Cloud-Crew in deinem eigenen AWS-Konto. Prüft zuerst den AWS-Zugriff.",
         "add_choice_connect": "Einen vorhandenen Rechner verbinden",

@@ -20078,6 +20078,8 @@
         "memory_snapshot_source": "En son bellek anlık görüntüsü kullanılacak Crew",
         "memory_snapshot_none": "Anlık görüntü olmadan başlat",
         "memory_snapshot_unavailable": "Bu Kiro hesabının bellek anlık görüntüleri listelenemedi. Anlık görüntü olmadan da başlatabilirsiniz.",
+        "memory_snapshot_sync_off": "Bu ekipte Kiro hesabıyla bellek eşitleme kapalı, bu yüzden anlık görüntüleri listeleyemiyor. Ayarlar → Bellek bölümünden aç veya anlık görüntü olmadan başlat.",
+        "memory_snapshot_once": "Yeni ekip bu anlık görüntüyü bir kez yükler. Kendi bellek eşitlemesi, sen orada açana kadar kapalı kalır.",
         "add_choice_setup": "Yeni bir ekip kurun",
         "add_choice_setup_desc": "Kendi AWS hesabınızda bir bulut ekibi başlatın. Önce AWS erişimi denetlenir.",
         "add_crew": "Ekip ekle",

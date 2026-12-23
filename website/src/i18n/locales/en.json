@@ -9531,6 +9531,8 @@
         "memory_snapshot_source": "Use the latest memory snapshot from",
         "memory_snapshot_none": "Start without a snapshot",
         "memory_snapshot_unavailable": "Couldn’t list memory snapshots for this Kiro account. You can still launch without one.",
+        "memory_snapshot_sync_off": "Memory sync to the Kiro account is off on this Crew, so it cannot list snapshots. Turn it on in Settings → Memory, or launch without a snapshot.",
+        "memory_snapshot_once": "The new Crew loads this snapshot once. Its own memory sync stays off until you turn it on there.",
         "add_choice_setup": "Set up a new Crew",
         "add_choice_setup_desc": "Launch a cloud Crew in your own AWS account. Checks AWS access first.",
         "add_choice_connect": "Connect a machine you have",

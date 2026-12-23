@@ -317,9 +317,20 @@ def turn_sync_setting(home: Path, on: bool) -> None:
 
     path = loader.config_path()
     assert path.is_relative_to(home)
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     document.setdefault("memory", {})["cloud_sync_enabled"] = on
     path.write_text(json.dumps(document), encoding="utf-8")
+    loader._invalidate_config_cache()
+
+
+@pytest.fixture
+def sync_on_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home whose owner turned account memory sync on; it is off by default."""
+    home = tmp_path / "sync-on-home"
+    home.mkdir(mode=0o700)
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    turn_sync_setting(home, True)
+    return home
 
 
 def install_sync_policy(monkeypatch: pytest.MonkeyPatch, enabled: bool | None) -> None:

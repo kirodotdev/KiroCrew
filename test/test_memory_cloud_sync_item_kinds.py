@@ -121,6 +121,12 @@ def _read_in_fresh_crew(home: Path) -> list:
 @pytest.fixture
 def home(env, monkeypatch):  # noqa: F811 -- the imported fixture
     """A signed-in home whose Global store and Alice's private store hold every kind."""
+    from pathlib import Path as _Path
+
+    from memory_cloud_sync_helpers import turn_sync_setting
+
+    # The owner's choice; account memory sync is off by default.
+    turn_sync_setting(_Path(os.environ["KIROCREW_HOME"]), True)
     from kiro_crew.context import ContextBuilder
     from kiro_crew.learn import Lesson, LessonStore
     from kiro_crew.memory import MemoryStore

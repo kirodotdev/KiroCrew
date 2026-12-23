@@ -22,7 +22,7 @@ import aiohttp
 from kiro_crew import __version__
 from kiro_crew.apps import kiro_calls
 from kiro_crew.http_proxy import resolve_proxy
-from kiro_crew.memory_cloud_sync import cloud, records
+from kiro_crew.memory_cloud_sync import cloud, control, records
 from kiro_crew.memory_cloud_sync.instance import MAX_NAME_CHARS
 from kiro_crew.memory_cloud_sync.restore_snapshot import MAX_SNAPSHOT_BYTES
 
@@ -203,6 +203,18 @@ class RestoreRemote:
     _token_type: str
     #: The name a request the security policy refuses is written under.
     audit_tool: str = ""
+    #: The owner chose this one load when they set this Crew up (the creation wizard).
+    #: Its requests ask the security policy alone, not ``memory.cloud_sync_enabled``:
+    #: that setting says whether this Crew keeps exchanging memory with the account,
+    #: and it is off in a new home.
+    chosen_load: bool = False
+
+    async def _allowed(self, operation: str) -> None:
+        """Ask this Crew's own controls before *operation* is sent; raise when they refuse."""
+        if not self.chosen_load:
+            await cloud.still_allowed(operation, audit_tool=self.audit_tool)
+        elif await asyncio.to_thread(control.policy_forbids, audit_tool=self.audit_tool):
+            raise cloud.SyncRefused(operation, control.OFF_POLICY)
 
     @classmethod
     async def from_login(cls) -> RestoreRemote:
@@ -233,7 +245,7 @@ class RestoreRemote:
         return remote
 
     async def _bff(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
-        await cloud.still_allowed(operation, audit_tool=self.audit_tool)
+        await self._allowed(operation)
         try:
             return await kiro_calls.call_kiro_as_crew(operation, payload, signed=self._signed)
         except kiro_calls.KiroCallError as exc:
@@ -323,9 +335,9 @@ class RestoreRemote:
                     "User-Agent": _CLIENT,
                 },
             ) as http:
-                await cloud.still_allowed("FilesSession", audit_tool=self.audit_tool)
+                await self._allowed("FilesSession")
                 session = await _files_session(http, self._origin, self._signed, self._token_type)
-                await cloud.still_allowed("FilesDownload", audit_tool=self.audit_tool)
+                await self._allowed("FilesDownload")
                 async with http.get(
                     url,
                     headers={

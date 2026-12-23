@@ -10,12 +10,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 from member_memory_helpers import forget_declared_stores, write_member_home
-from memory_cloud_sync_helpers import refuse_sync
+from memory_cloud_sync_helpers import refuse_sync, sync_on_home, turn_sync_setting  # noqa: F401
 
 from kiro_crew.apps import kiro_calls
 from kiro_crew.apps.rpc_cbor import cbor_decode, cbor_encode
 from kiro_crew.memory_cloud_sync import cloud, records
 from kiro_crew.memory_cloud_sync import restore_remote as remote
+
+
+@pytest.fixture(autouse=True)
+def _the_owner_turned_sync_on(sync_on_home):  # noqa: F811 -- the imported fixture
+    """Account memory sync is off by default; these tests are of a home that has it on."""
+
 
 pytestmark = pytest.mark.asyncio
 ID = "a" * 32
@@ -552,6 +558,7 @@ def home(tmp_path, monkeypatch):
     """A home whose setting a test can turn off while a restore is under way."""
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     write_member_home(tmp_path)
+    turn_sync_setting(tmp_path, True)
     forget_declared_stores(monkeypatch)
     return tmp_path
 

@@ -19788,6 +19788,8 @@
         "memory_snapshot_source": "最新のメモリスナップショットの取得元",
         "memory_snapshot_none": "スナップショットなしで開始",
         "memory_snapshot_unavailable": "この Kiro アカウントのメモリスナップショットを取得できませんでした。スナップショットなしでも起動できます。",
+        "memory_snapshot_sync_off": "このクルーでは Kiro アカウントへのメモリ同期がオフのため、スナップショットを一覧できません。設定 → メモリでオンにするか、スナップショットなしで起動してください。",
+        "memory_snapshot_once": "新しいクルーはこのスナップショットを一度だけ読み込みます。新しいクルー自身のメモリ同期は、そちらでオンにするまでオフのままです。",
         "add_choice_setup": "新しい Crew をセットアップ",
         "add_choice_setup_desc": "自分の AWS アカウントでクラウド Crew を起動します。最初に AWS へのアクセスを確認します。",
         "add_choice_connect": "手持ちのマシンを接続",
