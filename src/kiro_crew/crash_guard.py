@@ -291,8 +291,8 @@ def _task_lines(context: dict) -> list[str]:
         task = context.get("future") or context.get("task")
         if task is None:
             return []
-        # Masked before the cut: a credential cut short at the cap no longer has
-        # the shape a mask looks for, so its first characters would stay.
+        # Masked before the cut: a credential cut short at the cap has lost the
+        # shape a mask looks for, so its first characters would stay.
         task_repr = _mask(repr(task))
         if task_repr is None:
             task_repr = _WITHHELD
