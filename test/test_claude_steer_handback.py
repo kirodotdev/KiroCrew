@@ -99,6 +99,8 @@ async def test_a_steer_without_a_receipt_is_queued_once(
     async with _Tasks() as spawned:
         chat = _Chat(tmp_path)
         turn = await _start(chat.client, spawned)
+        # Before the hand-off Claude has not started a steer, so a Workflow changes nothing.
+        chat.client._raw_sdk.turn_workflows.ran = end != "stopped-after-hand-off"
         ids = [await chat.steer(sender, text) for text in texts]
         if end == "failed":
             _cancel_answers(chat.client, chat.wire, ids)
