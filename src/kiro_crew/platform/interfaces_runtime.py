@@ -222,6 +222,18 @@ class RemoteProvisioner:
     #: list. The built-in EC2 lane leaves it empty: nothing in a configuration file chooses
     #: what its credential reaches.
     confirm_before_launch: str = ""
+    #: What this lane's hosts offer ``ctx.hosts.pod``: ``()`` nothing, ``("run",)`` commands
+    #: only, ``("run", "forward")`` commands and loopback port forwards. Read from the
+    #: descriptor, so an app learns it without anything being called; the engine's optional
+    #: ``pod_transport`` method hands out the object (``platform/interfaces_pods.py``).
+    pod_transport: Tuple[str, ...] = ()
+    #: Whether a machine this lane creates is billed to the owner (their own cloud account).
+    #: A plain fact for an app's dialog; nothing in core acts on it. ``False`` for a lane that
+    #: does not say.
+    billed_to_owner: bool = False
+    #: A few words that name the lane where ``label`` does not fit (a rail, a chip), or ``""``
+    #: to use ``label``. Edition-owned copy, like ``label``.
+    short_label: str = ""
 
 
 @dataclass(frozen=True)

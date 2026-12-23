@@ -28,11 +28,12 @@ import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from kiro_crew import github_runner, platform_compat, terminal_safe
 from kiro_crew.cloud import aws
@@ -141,12 +142,14 @@ def run_command(
     *,
     run_as: str = "ec2-user",
     total_wait: int = _CMD_TOTAL_WAIT,
+    poll_secs: float = _CMD_POLL_INTERVAL,
 ) -> CommandResult:
     """Run a shell ``command`` on the instance via SSM and return its output.
 
     Uses ``AWS-RunShellScript``; wraps the command in ``sudo -u <run_as> -i`` so
     it runs as the KiroCrew user with a login shell (PATH, home). Blocks until
-    the invocation completes or ``total_wait`` elapses.
+    the invocation completes or ``total_wait`` elapses, reading the invocation every
+    *poll_secs* (at least one second).
 
     ``run_as`` is charset-validated (Unix username shape) even though every
     caller uses the default today — this is the SSM command chokepoint, so the
@@ -155,21 +158,7 @@ def run_command(
     if not _USERNAME_RE.match(run_as):
         raise aws.AWSError(f"invalid run_as user: {run_as!r}", action="ssm:SendCommand")
     wrapped = _wrap_remote_command(command, run_as)
-    send = aws.checked_json(
-        [
-            "ssm",
-            "send-command",
-            "--instance-ids",
-            instance_id,
-            "--document-name",
-            "AWS-RunShellScript",
-            "--parameters",
-            f"commands={_json_str_list([wrapped])}",
-        ],
-        profile,
-        region,
-        action="ssm:SendCommand",
-    )
+    send = _send_command(instance_id, wrapped, profile, region)
     command_id = ""
     if isinstance(send, dict):
         command_id = send.get("Command", {}).get("CommandId", "")
@@ -177,7 +166,7 @@ def run_command(
         raise aws.AWSError("ssm send-command returned no CommandId", action="ssm:SendCommand")
 
     deadline = total_wait
-    waited = 0
+    waited = 0.0
     while True:
         rc, out, err = aws.run_aws(
             [
@@ -214,8 +203,9 @@ def run_command(
         # "InvocationDoesNotExist" briefly after send — keep polling.
         if waited >= deadline:
             return CommandResult(status="TimedOut", stdout="", stderr=err, exit_code=-1)
-        _sleep(_CMD_POLL_INTERVAL)
-        waited += _CMD_POLL_INTERVAL
+        interval = max(1.0, float(poll_secs))
+        _sleep(interval)
+        waited += interval
 
 
 def build_port_forward_argv(
@@ -1570,6 +1560,50 @@ def _install_error(argv: list[str], err: str) -> str:
     command = " ".join(argv)
     detail = err.strip().splitlines()[-1] if err.strip() else "installer returned non-zero"
     return f"`{command}` failed: {detail}"
+
+
+#: The longest ``--parameters`` value passed on a Windows command line. Windows refuses
+#: a command line over 32,767 characters, and a pod verb's script (the host job inside
+#: it) is longer; above this the parameters go in a file the CLI reads (``file://``).
+#: Linux and macOS take an argument this long, so they pass it inline as before.
+INLINE_PARAMETERS_MAX = 8000
+#: Whether this gateway's command line is the short Windows one.
+SHORT_COMMAND_LINE = os.name == "nt"
+
+
+def _send_command(instance_id: str, wrapped: str, profile: str, region: str) -> Any:
+    """``ssm send-command`` of *wrapped*, its parameters inline or, when too long for a
+    Windows command line, from a file.
+
+    The file is this user's alone (``mkstemp`` in a folder of its own), shown to the
+    sandboxed CLI and deleted once the call returns.
+    """
+    base = [
+        "ssm",
+        "send-command",
+        "--instance-ids",
+        instance_id,
+        "--document-name",
+        "AWS-RunShellScript",
+        "--parameters",
+    ]
+    inline = f"commands={_json_str_list([wrapped])}"
+    if not SHORT_COMMAND_LINE or len(inline) <= INLINE_PARAMETERS_MAX:
+        return aws.checked_json([*base, inline], profile, region, action="ssm:SendCommand")
+    folder = tempfile.mkdtemp(prefix="kchp-ssm-")
+    try:
+        fd, path = tempfile.mkstemp(suffix=".json", dir=folder)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"commands": [wrapped]}, handle)
+        return aws.checked_json(
+            [*base, "file://" + path],
+            profile,
+            region,
+            action="ssm:SendCommand",
+            visible_dirs=(folder,),
+        )
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _json_str_list(items: list[str]) -> str:

@@ -384,6 +384,8 @@ def test_a_launch_runs_the_owners_launch_stamped_with_the_app_and_an_expiry(
         "forget_allowed_at",
         "live",
         "error",
+        "pods",
+        "pods_offered",
     }
     [row] = rows
     assert row["operation"] == "hosts.launch" and row["outcome"] == "allowed"
@@ -467,6 +469,9 @@ def test_the_limits_come_from_the_owners_config(granted, rows, state, tmp_path) 
         "lifetime_hours": 2,
         "sizes": ["light", "light-x86"],
         "live": 0,
+        "max_pods_per_host": 3,
+        "max_bundle_bytes": 64 * 1024 * 1024,
+        "max_pod_phase_secs": 1800,
     }
 
 
@@ -930,7 +935,11 @@ def test_providers_say_profile_is_an_aws_profile_on_every_lane(
         "kiro_crew.platform.provisioner_listing.offered_provisioners", lambda: [ec2_row, other]
     )
     aws_profile = {"kind": "aws_profile"}
-    assert _run(_sdk(state).providers()) == [
+    answer = _run(_sdk(state).providers())
+    # The lane rows also carry the lane row keys (``hosts_sdk.lane_row``); this test is
+    # about ``profile``.
+    picked = ("id", "kind", "label", "profile")
+    assert [{k: row[k] for k in picked} for row in answer] == [
         {"id": "aws_ec2", "kind": "aws_ec2", "label": "EC2", "profile": aws_profile},
         {"id": "other", "kind": "other", "label": "other", "profile": aws_profile},
     ]
@@ -941,6 +950,28 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
     rows.clear()
     answer = _run(_sdk(state).overview())
     assert set(answer) == {"providers", "limits", "hosts"}
+    # The merged shapes: the lane row with its profile, and the pod limits.
+    assert set(answer["providers"][0]) == {
+        "id",
+        "kind",
+        "label",
+        "short_label",
+        "pods",
+        "carries_pods",
+        "bills",
+        "sizes",
+        "default_size",
+        "profile",
+    }
+    assert set(answer["limits"]) == {
+        "max_live_per_app",
+        "lifetime_hours",
+        "sizes",
+        "live",
+        "max_pods_per_host",
+        "max_bundle_bytes",
+        "max_pod_phase_secs",
+    }
     assert answer["providers"] == _run(_sdk(state).providers())
     assert answer["limits"] == _run(_sdk(state).limits())
     assert answer["hosts"] == _run(_sdk(state).list())
@@ -1774,3 +1805,14 @@ def test_a_launch_whose_worker_still_runs_is_left_to_its_rollback(
     # The ask is kept for a later pass, should that rollback not confirm.
     assert state.cloud_launch_store.get(job.id).removal_requested_at > 0
     assert hosts.host_view(out)["removing"] is True
+
+
+def test_providers_offer_no_size_while_the_limits_cannot_be_read(
+    granted, rows, limits, state
+) -> None:
+    limits["cfg"] = None
+    answer = _run(_sdk(state).providers())
+    assert answer and all(r["sizes"] == [] and r["default_size"] == "" for r in answer)
+    # overview() reads the lanes through the same helper, and still answers.
+    view = _run(_sdk(state).overview())
+    assert view["providers"] == answer and view["limits"]["sizes"] == []

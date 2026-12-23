@@ -43,6 +43,7 @@ from kiro_crew.cloud.launch_failure_log import clip_words, failure_log_text, scr
 # The job's state model lives in ``launch_job_model``; every name is served here too,
 # so callers and tests keep this module's path.
 from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
+    _COMMIT_ID_RE,
     _STEP_LABELS,
     AWAITING_SIGNIN,
     CANCELLED,
@@ -64,7 +65,9 @@ from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
     LaunchJob,
     LaunchStep,
     SigninPrompt,
+    _commits_field,
     _count_field,
+    _names_field,
     _time_field,
     default_steps,
     new_tag,

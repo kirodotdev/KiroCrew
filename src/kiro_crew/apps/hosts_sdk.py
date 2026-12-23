@@ -42,6 +42,10 @@ the caller (``app:<name>``) and source ``app_context``: operation ``hosts.provid
 naming the job id, lane and size, never a profile, key or token. The sweep writes
 ``hosts.expire`` with source ``app_hosts_sweep``.
 
+Level 109 adds pods on those hosts: :meth:`AppHostsSDK.pod`, :meth:`~AppHostsSDK.pod_api`,
+:meth:`~AppHostsSDK.pod_open` and :meth:`~AppHostsSDK.pod_close`, whose work is in
+``apps/host_pods_sdk.py``.
+
 It is gateway-only: an app's agent tools reach it through the app's own route in the
 gateway. It adds no route and no MCP tool, and nothing here names an app.
 """
@@ -202,6 +206,9 @@ class _Row:
         #: Set when the caller was cancelled while the work ran on: the work's own end
         #: then fills in and writes the row, so it says what happened.
         self.deferred = False
+        #: The owner's profile name a failure on this row must not show the app (a pod
+        #: call sets it once it reads the host's profile; ``host_pods_sdk._hidden``).
+        self.hide: str = ""
 
 
 def _audit(app_name: str, row: _Row, source: str = _SOURCE) -> None:
@@ -316,6 +323,36 @@ def offered_lanes() -> list[Any]:
             continue
         rows.append(row)
     return rows
+
+
+def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
+    """What an app reads of one lane to draw a launch dialog for it, knowing nothing else.
+
+    Plain descriptor data (``RemoteProvisioner``), no behaviour: ``id``, ``kind``,
+    ``label``; ``short_label`` (``label`` when the lane gives none); ``pods`` (``False``, or
+    ``{"send", "open"}``: ``host_pods_sdk.pods_offered``) and ``carries_pods``, whether it is
+    not ``False``; ``bills``, whether a machine of the lane is billed to the owner
+    (``billed_to_owner``, ``False`` for a lane that does not say); ``sizes``, the owner's
+    ``app_hosts.sizes`` in the owner's order, and ``default_size``, the first of them (``""``
+    for none). Every key is one the lanes in this repository fill.
+    """
+    from kiro_crew.apps.host_pods_sdk import pods_offered
+    from kiro_crew.platform.interfaces_pods import pod_parts
+
+    pods = pods_offered(pod_parts(getattr(lane, "pod_transport", ())))
+    sizes = list(allowed_sizes)
+    label = str(getattr(lane, "label", "") or lane.id)
+    return {
+        "id": lane.id,
+        "kind": lane.kind,
+        "label": label,
+        "short_label": str(getattr(lane, "short_label", "") or "") or label,
+        "pods": pods,
+        "carries_pods": pods is not False,
+        "bills": getattr(lane, "billed_to_owner", False) is True,
+        "sizes": sizes,
+        "default_size": sizes[0] if sizes else "",
+    }
 
 
 def is_gone(job: Any) -> bool:
@@ -435,7 +472,16 @@ def host_view(job: Any) -> dict[str, Any]:
         "error_detail": error_detail,
         "error_source": error_source,
         "forget_allowed_at": forget_allowed_at(job),
+        "pods": builtins.list(job.app_pods),
+        "pods_offered": _pods_offered(job.provider_id),
     }
+
+
+def _pods_offered(provider_id: str) -> Any:
+    """What lane *provider_id* offers pods (``host_pods_sdk.pods_offered``). Blocking."""
+    from kiro_crew.apps.host_pods_sdk import lane_pod_parts, pods_offered
+
+    return pods_offered(lane_pod_parts(provider_id))
 
 
 def _job_id(value: Any, row: _Row) -> str:
@@ -582,9 +628,15 @@ class AppHostsSDK:
 
     async def _providers(self) -> builtins.list[dict[str, Any]]:
         rows = await asyncio.to_thread(offered_lanes)
-        return [provider_view(r) for r in rows]
+        cfg = await asyncio.to_thread(_limits)
+        # Limits that cannot be read offer no size, as ``limits()`` says.
+        sizes = builtins.list(cfg.sizes) if cfg is not None else []
+        return [{**lane_row(r, sizes), "profile": provider_view(r)["profile"]} for r in rows]
 
     async def _limits(self, jobs: Sequence[Any]) -> dict[str, Any]:
+        from kiro_crew.apps.host_pods_sdk import MAX_POD_PHASE_SECS, MAX_PODS_PER_HOST
+        from kiro_crew.cloud.host_pod_bundle import MAX_BUNDLE_BYTES
+
         cfg = await asyncio.to_thread(_limits)
         # Limits that cannot be read allow no launch (``limits_unreadable``): say so.
         return {
@@ -592,6 +644,9 @@ class AppHostsSDK:
             "lifetime_hours": cfg.lifetime_hours if cfg is not None else 0,
             "sizes": builtins.list(cfg.sizes) if cfg is not None else [],
             "live": sum(1 for j in jobs if counts_against_limit(j, self._app_name)),
+            "max_pods_per_host": MAX_PODS_PER_HOST,
+            "max_bundle_bytes": MAX_BUNDLE_BYTES,
+            "max_pod_phase_secs": MAX_POD_PHASE_SECS,
         }
 
     async def _hosts(self, jobs: Sequence[Any]) -> builtins.list[dict[str, Any]]:
@@ -599,7 +654,8 @@ class AppHostsSDK:
         return [await asyncio.to_thread(host_view, j) for j in mine]
 
     async def providers(self) -> builtins.list[dict[str, Any]]:
-        """The lanes this app may launch on, each as :func:`provider_view` shows it."""
+        """The lanes this app may launch on, each as :func:`lane_row` shows it, with its
+        ``profile`` (:func:`provider_view`)."""
         row = _Row(_OP_PROVIDERS)
         try:
             await self._granted(row)
@@ -920,6 +976,65 @@ class AppHostsSDK:
         finally:
             await self._finish(row)
 
+    # ── pods on the app's hosts (level 109, ``apps/host_pods_sdk.py``) ──
+
+    async def pod(
+        self,
+        job_id: str,
+        verb: str,
+        name: str,
+        *,
+        checkout: str = "",
+        commit: str = "",
+        lines: int = 50,
+        fetch_bases: bool = False,
+    ) -> dict[str, Any]:
+        """Run *verb* (``up``, ``status``, ``restart``, ``down``, ``logs``) for pod *name*.
+
+        ``up`` takes *checkout* (an absolute path to a checkout of the public repository)
+        and *commit* (its ``HEAD``, 40 hex), sends the commits public ``main`` lacks to host
+        *job_id*, and starts ``kirocrew pod up`` there; poll ``status`` for its phase.
+        *fetch_bases* (off by default, for the owner to agree to) lets a partial-clone
+        checkout fetch the earlier file versions a small bundle needs from the public
+        repository first.
+        """
+        from kiro_crew.apps import host_pods_sdk
+
+        return await host_pods_sdk.pod(
+            self,
+            job_id,
+            verb,
+            name,
+            checkout=checkout,
+            commit=commit,
+            lines=lines,
+            fetch_bases=fetch_bases,
+        )
+
+    async def pod_api(
+        self, job_id: str, name: str, method: str, path: str, body: Optional[str] = None
+    ) -> dict[str, Any]:
+        """One GET or HEAD to pod *name*'s API on host *job_id*: ``{"status", "body"}``."""
+        from kiro_crew.apps import host_pods_sdk
+
+        return await host_pods_sdk.pod_api(self, job_id, name, method, path, body)
+
+    async def pod_open(self, job_id: str, name: str, *, request: Any) -> dict[str, Any]:
+        """Open pod *name* for the machine owner's own dashboard *request*.
+
+        Returns ``{"url", "local_port", "expires_at"}``: a ``127.0.0.1`` URL with the pod's
+        sign-in token, for that one response only.
+        """
+        from kiro_crew.apps import host_pods_sdk
+
+        return await host_pods_sdk.pod_open(self, job_id, name, request=request)
+
+    async def pod_close(self, job_id: str, name: str) -> dict[str, Any]:
+        """Close the forward :meth:`pod_open` opened: ``{"closed": bool}``."""
+        from kiro_crew.apps import host_pods_sdk
+
+        return await host_pods_sdk.pod_close(self, job_id, name)
+
 
 def _already_running(active: Any, app_name: str) -> str:
     """Why *app_name* must wait, in words for an app: whose launch runs and what to do."""
@@ -1018,13 +1133,14 @@ async def _update_job(state: Any, job: Any, change: Any) -> Any:
 
 
 async def _mark_removed(state: Any, job: Any) -> Any:
-    """Record that the lane confirmed *job*'s host gone."""
+    """Record that the lane confirmed *job*'s host gone, and forget its pods with it."""
 
     def change(j: Any) -> None:
         if not j.removed_at:
             j.removed_at = time.time()
         j.removal_requested_at = j.removal_requested_at or j.removed_at
         j.removal_retry_at = 0.0
+        j.app_pods = []
         j.removal_checks = 0
         j.removal_error = j.removal_error_detail = ""
 
@@ -1167,6 +1283,7 @@ async def remove_host(state: Any, job: Any, row: _Row) -> Any:
     a failed teardown leaves it live, counts a failure with a bounded backoff and raises
     :class:`AppHostFailed`. Raises :class:`AppHostRefused` too.
     """
+    from kiro_crew.apps.host_pods_sdk import close_job_forwards
     from kiro_crew.cloud import launch_job as lj
     from kiro_crew.dashboard.cloud_launch_start import cancel_launch
 
@@ -1176,7 +1293,8 @@ async def remove_host(state: Any, job: Any, row: _Row) -> Any:
     if not job.terminal:
         # A launch still running: cancel it. Its rollback deletes the stack by its id, and
         # the job then reads as gone; one whose rollback does not confirm stays live, and
-        # the sweep removes it on a later pass (by the id, or not at all).
+        # the sweep removes it on a later pass (by the id, or not at all). A pod needs a
+        # finished host, so there is no forward to close until the launch is done.
         asked = await _mark_requested(state, job)
         if asked is None:
             return job
@@ -1193,7 +1311,12 @@ async def remove_host(state: Any, job: Any, row: _Row) -> Any:
         # that rollback decides. The ask is kept, so a rollback that does not confirm is
         # removed by a later pass.
         return await _mark_requested(state, job) or job
-    if is_gone(job) or not job.tag:
+    if is_gone(job):
+        # A launch that ended leaving nothing (a failed one the app still reads): no
+        # machine to delete and no pod, so neither a forward nor a teardown is tried.
+        return await _mark_removed(state, job)
+    await close_job_forwards(state, job.id)
+    if not job.tag:
         return await _mark_removed(state, job)
     if not deletes_by_id(job):
         # Nothing is deleted, or read, by name: a name proves nothing about this host (it
@@ -1495,6 +1618,7 @@ __all__ = [
     "note_owner_removal",
     "tearing_down",
     "host_view",
+    "lane_row",
     "is_gone",
     "is_live",
     "offered_lanes",

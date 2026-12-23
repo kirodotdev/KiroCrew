@@ -480,3 +480,14 @@ class RealLaunchEngine:
         """
         ec2.destroy(tag, profile, region, wait=False, stack_id=stack_id)
         return bool(ec2.wait_for_delete(tag, profile, region, **ec2.by_id(stack_id)))
+
+    def pod_transport(self, *, instance_id: str, tag: str, profile: str, region: str) -> Any:
+        """The ``PodTransport`` ``ctx.hosts.pod`` uses on a host this lane launched.
+
+        Run Command and Session Manager forwards to *instance_id* (``ec2_pod_transport``);
+        *tag* is unused here, since the built-in lane reaches a host by its instance.
+        """
+        from kiro_crew.cloud.ec2_pod_transport import Ec2PodTransport
+
+        del tag
+        return Ec2PodTransport(instance_id, profile, region)

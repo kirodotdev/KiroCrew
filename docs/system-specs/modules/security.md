@@ -964,6 +964,32 @@ on an AWS-profile lane the host's `profile` reads `""` and the name is replaced 
 `<profile>` in the error text the app reads. Every call writes one
 Security Event Log row as `app:<name>` that never carries the profile.
 
+Level 109 lets that app run a pod of a commit on such a host (`apps/host_pods_sdk.py`),
+on any lane that hands out a pod transport (`platform/interfaces_pods.py`: `run` a script,
+`forward` a loopback port). The host runs a fixed program (`cloud/host_pod_job.py`) with a
+verb from a closed list and arguments matched to fixed patterns, so no command line from
+the app reaches it. Core treats every lane as one whose script text and output others may
+read (the built-in lane's Run Command keeps both in the account's command history), so no
+script carries a secret or a byte of the code: the commits travel over the lane's forward
+to a receiver on the host's loopback that keeps only the stream of the size and SHA-256 it
+was started for. The host fetches the rest from the checkout's own upstream, whose URL the
+gateway reads from the checkout's git config (never from the app) and accepts only as
+`https://host/path` with no userinfo, `ssh://[user@]host/path` or `user@host:path`, so no
+credential or option-like value reaches the host's command line; an app sees it as host and
+path only. Core bounds every call into a lane with its own timeout and fails the
+call `host_failed` whatever the lane raises.
+Reads are `GET` or `HEAD` through the host's own `kirocrew pod api`, the credential
+routes refused first and the answer redacted. A pod's sign-in token reaches only the
+machine owner's own dashboard request (`pods_sdk.host_owner_refusal`), through a forward
+whose local end is `127.0.0.1`. The token crosses a port forward only, never a script or its
+output: the host's handout is started with the SHA-256 of a one-time
+secret and mints the token only for the connection that sends that secret. On a host
+booted with systemd the job never starts a unit unless lingering is on, so a job cannot be
+stopped half-way by the end of the command's login; elsewhere it runs as a detached process
+of its own that stops itself at its deadline. A host without `base64`, `gunzip` or `git`, or
+without a Python 3.7 or later, runs nothing (`no_tools`, `no_python`). The app acts only on
+a pod recorded on its own host's launch job.
+
 ### Member memory boundaries
 
 Cold subagent continuation restores app ownership from the canonical

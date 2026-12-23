@@ -58,6 +58,7 @@ from kiro_crew.dashboard.urls import (  # noqa: F401
     parse_dashboard_url,
     resolve_dashboard_host,
     should_canonicalize_host,
+    untagged_pod_link_origin,
 )
 from kiro_crew.shared_crew import access
 from kiro_crew.shared_crew.contracts import SSM_GUEST_REQUEST_KEY, SSM_REQUEST_KEY, SsmGuest
@@ -535,6 +536,9 @@ def check_origin(
     origin_base = "/".join(origin.split("/")[:3]) if "://" in origin else ""
     if origin_base in allowed:
         return True
+    if untagged_pod_link_origin(origin_base) in allowed:
+        # A tag of this pod's own link (``urls.untagged_pod_link_origin``).
+        return True
     # Same-origin loopback fallback: allow a loopback Origin when it
     # matches the request's own Host, i.e. a genuine same-origin request. This
     # is what the multi-instance embedded iframe produces — it is served at
@@ -655,7 +659,10 @@ def check_host(request: web.Request) -> bool:
     if not host:
         return False
     allowed = {_canonical_host(h) for h in build_allowed_hosts(allowed_origins)}
-    return host in allowed
+    # A tag of this pod's own link names its port too (``urls.untagged_pod_link_origin``).
+    return (
+        host in allowed or untagged_pod_link_origin(f"http://{host}{parts[1]}") in allowed_origins
+    )
 
 
 def withdraw_refused_origins(app: web.Application, loop: asyncio.AbstractEventLoop) -> None:

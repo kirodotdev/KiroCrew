@@ -749,6 +749,20 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # Same classification as l0_probe: a CLI entry point driving an
         # in-process aiohttp sweep with asyncio.run.
         "connections/l1_smoke.py::main",
+        # NOT a gateway spawn: `cloud/host_pod_job.py` is never imported here. Its source
+        # is shipped in a Run Command and runs ON a host an app launched (`ctx.hosts.pod`),
+        # as that host's own user, where it spawns fixed argvs only: `git` against its own
+        # clone of the public repository, `systemctl`/`systemd-run --user`, `journalctl`,
+        # `loginctl show-user`, `sudo -n loginctl enable-linger` and the host's
+        # `kirocrew pod` verbs. Every variable part is checked against a fixed pattern by the gateway
+        # (`cloud/host_pod_scripts.py`) and again by the job, and no shell is used.
+        "cloud/host_pod_job.py::run",
+        # The same program starting ITSELF (`sys.executable` and its own file, with a verb
+        # and arguments it checked) as a detached job on a host not booted with systemd.
+        "cloud/host_pod_job.py::launch",
+        # The same program reading a detached job's start time on a host without
+        # `/proc` (macOS): `ps -o lstart= -o stat= -p <pid>`, the pid an int it wrote.
+        "cloud/host_pod_job.py::_ps_start",
         "cloud/source.py::_git_tracked_files",
         # `check-attr filter` over the same tracked list: reads attributes, runs
         # no driver, fixed argv, the hardened env. Same classification.
@@ -1121,7 +1135,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # subprocess, so the AcpClient sandbox chokepoint does not apply and a
         # resource ceiling adds nothing to a fixed caffeinate/systemd-inhibit.
         "power.py::_spawn_posix_inhibitor",
-        "pod/cli.py::_logs",
+        # `pod logs`'s journal read, run by `_logs` under `--expect-checkout`'s lock.
+        "pod/cli.py::_logs_of",
         # `kirocrew pod create/up --env KIROCREW_KAS_ENGINE_DIR=<root>` asks the pod
         # checkout's own venv python (provision.venv_bin_dir, the interpreter
         # provision.py::_run built) to run the literal _ENGINE_PROBE through the

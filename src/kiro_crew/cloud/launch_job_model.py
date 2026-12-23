@@ -8,6 +8,7 @@ The status and step-state constants, :class:`SigninPrompt`, :class:`LaunchStep`,
 
 from __future__ import annotations
 
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -57,6 +58,10 @@ def new_tag() -> str:
     keep that from happening, and every name built from the tag stays inside its limit.
     """
     return f"kc-{secrets.token_hex(8)}"
+
+
+#: A commit id as ``app_pod_tips`` keeps it.
+_COMMIT_ID_RE = re.compile(r"[0-9a-f]{40}\Z")
 
 
 #: Prefix of ``job.error`` when the persisted identity target could not be read.
@@ -214,6 +219,9 @@ class LaunchJob:
     # tries the next one (a bounded backoff, ``hosts_sdk.removal_backoff_secs``).
     removal_failures: int = 0
     removal_retry_at: float = 0.0
+    # The pods the app started on this host through ``ctx.hosts.pod`` (their names); the
+    # app may act only on a pod named here (``apps/host_pods_sdk.py``).
+    app_pods: list = field(default_factory=list)
     # Why the last removal failed: one line, and the whole text, both redacted; "" once
     # the lane confirms the host gone (``hosts_sdk._mark_failed`` / ``_mark_removed``).
     removal_error: str = ""
@@ -222,6 +230,10 @@ class LaunchJob:
     # has had; 0 when none is waiting. While it is above 0, ``removal_retry_at`` is when
     # the next check is due (``hosts_sdk.confirm_check_delay``).
     removal_checks: int = 0
+    #: The commits the gateway shipped to this host for ``ctx.hosts.pod``, newest last
+    #: (``apps/host_pods_sdk.py``). A hint only: each is checked on the host before an
+    #: ``up`` leaves it out of a bundle.
+    app_pod_tips: list = field(default_factory=list)
 
     @property
     def terminal(self) -> bool:
@@ -303,9 +315,11 @@ class LaunchJob:
             "removal_requested_at": self.removal_requested_at,
             "removal_failures": self.removal_failures,
             "removal_retry_at": self.removal_retry_at,
+            "app_pods": list(self.app_pods),
             "removal_error": self.removal_error,
             "removal_error_detail": self.removal_error_detail,
             "removal_checks": self.removal_checks,
+            "app_pod_tips": list(self.app_pod_tips),
         }
 
     @classmethod
@@ -368,10 +382,26 @@ class LaunchJob:
             removal_requested_at=_time_field(d.get("removal_requested_at")),
             removal_failures=_count_field(d.get("removal_failures")),
             removal_retry_at=_time_field(d.get("removal_retry_at")),
+            app_pods=_names_field(d.get("app_pods")),
             removal_error=str(d.get("removal_error") or ""),
             removal_error_detail=str(d.get("removal_error_detail") or ""),
             removal_checks=_count_field(d.get("removal_checks")),
+            app_pod_tips=_commits_field(d.get("app_pod_tips")),
         )
+
+
+def _commits_field(value: object) -> list:
+    """A stored list of commit ids, keeping only 40 lowercase hex; ``[]`` for anything else."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str) and _COMMIT_ID_RE.match(v)]
+
+
+def _names_field(value: object) -> list:
+    """A stored list of pod names, keeping only strings; ``[]`` for anything else."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str) and v]
 
 
 def _time_field(value: object) -> float:
