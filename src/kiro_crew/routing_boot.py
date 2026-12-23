@@ -24,12 +24,7 @@ def loop_drives_query() -> AutoNudgeLoopDrives:
 
 def gateway_runtime(gateway: Any) -> Runtime:
     """The runtime port for handlers running in *gateway*."""
-
-    def admission_open() -> bool:
-        sessions = getattr(gateway, "sessions", None)
-        return getattr(sessions, "admission_closed", False) is not True
-
-    return Runtime(loop_drives=loop_drives_query(), admission_open=admission_open)
+    return Runtime(loop_drives=loop_drives_query())
 
 
 def deadline_clock() -> tuple[DeadlineClock, DueFanout]:

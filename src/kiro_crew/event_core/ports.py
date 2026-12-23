@@ -34,10 +34,6 @@ class RuntimePort(Protocol):
 
     def loop_drives(self, session_key: str) -> bool: ...
 
-    def admission_open(self) -> bool: ...
-
-    def now(self) -> float: ...
-
 
 @runtime_checkable
 class Handler(Protocol):

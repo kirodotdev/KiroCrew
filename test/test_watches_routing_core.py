@@ -182,7 +182,7 @@ async def test_the_runtime_loop_drives_query_is_per_watch_aware_under_on(
     patrol = await _patrol(svc)
     patrol.waiting_on_person = True
     query = AutoNudgeLoopDrives(lambda: svc, mode=lambda: routing_core.mode("watches"))
-    runtime = Runtime(loop_drives=query, admission_open=lambda: True)
+    runtime = Runtime(loop_drives=query)
     assert isinstance(query, LoopDrivesQuery) and isinstance(svc._watches, LoopDrivesQuery)
     assert runtime.loop_drives(SLOT) is False
     if core == "on":

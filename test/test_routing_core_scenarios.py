@@ -101,7 +101,6 @@ async def test_momo_waits_on_six_things_and_cancelling_the_pr_watch_keeps_the_re
 
     runtime = Runtime(
         loop_drives=AutoNudgeLoopDrives(lambda: svc, mode=lambda: routing_core.mode("watches")),
-        admission_open=lambda: True,
     )
     checkins: list[tuple[str, bool]] = []
     slack: list[str] = []

@@ -120,16 +120,10 @@ class ShadowReading:
 
 
 class NullRuntime:
-    """A runtime port that reports no loop, open admission and wall time."""
+    """A runtime port that reports no loop."""
 
     def loop_drives(self, session_key: str) -> bool:
         return False
-
-    def admission_open(self) -> bool:
-        return True
-
-    def now(self) -> float:
-        return time.time()
 
 
 class EventRouter:
