@@ -100,7 +100,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const refused = (m: StartMode) => m !== 'normal' && policyDisabled.includes(m)
   // A stored mode the policy disables shows no value (the note under the row names
   // it), so picking Normal is a real change and stores `off`.
-  const value = save.isPending && save.variables ? save.variables : refused(current) ? '' : current
+  // No config yet means an unknown default, not Normal.
+  const value = !config.data ? '' : save.isPending && save.variables ? save.variables : refused(current) ? '' : current
   const options = OPTIONS.filter(m => !refused(m))
   const loaded = config.isSuccess
 

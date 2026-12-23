@@ -70,6 +70,15 @@ beforeEach(() => {
 })
 
 describe('DefaultApprovalModeSetting', () => {
+  it('shows no mode while the first dashboard config read is pending', () => {
+    server.mode = 'trust'
+    server.hold = true
+    renderSetting()
+    const el = screen.getByRole('combobox', { name: 'Default Approval Mode' }) as HTMLSelectElement
+    expect(el).toBeDisabled()
+    expect(el.selectedOptions[0].textContent).toBe('—')
+  })
+
   it('shows Normal while All chats is off, and offers the four modes', async () => {
     renderSetting()
     const el = await select()
