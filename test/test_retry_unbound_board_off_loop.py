@@ -25,7 +25,7 @@ def board_threads(monkeypatch, tmp_path: Path) -> list[int]:
 
     monkeypatch.setattr(work_ledger, "conductor_dir", board)
     monkeypatch.setattr(work_ledger, "list_work_items", lambda key: [])
-    monkeypatch.setattr(batch, "stored_specs", lambda board, closed: {})
+    monkeypatch.setattr(batch, "stored_specs", lambda board, closed, unreadable: {})
     return seen
 
 
