@@ -53,6 +53,7 @@ next turn (``crewmate_approval.seed_for_turn``).
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import os
@@ -90,6 +91,8 @@ _EXPECTED_ATTR = "_chat_trust_expected"
 #: The sessions an explicit pick touched since boot (:func:`note_mode_pick`).
 _PICKS_ATTR = "_chat_trust_picks"
 _ALL_SESSIONS = "*"
+#: Done once :func:`arm` has read the record, or this boot's restore ended without it.
+_READ_ATTR = "_chat_trust_read"
 #: The record this boot took (:func:`arm`), for the picks made before it is restored.
 _HELD_ATTR = "_chat_trust_held"
 #: Set once this boot's restore has run (:func:`restore_or_report`).
@@ -467,11 +470,38 @@ def _chats_body(held: frozenset[HeldMode]) -> dict[str, Any] | None:
 def expect_record(state: Any) -> None:
     """Mark *state* as one whose boot keeps the chats record. Call before it serves."""
     setattr(state, _EXPECTED_ATTR, True)
+    setattr(state, _READ_ATTR, concurrent.futures.Future())
+
+
+def _read_pending(state: Any) -> bool:
+    """Whether this boot has yet to read the record (:func:`arm`), and still may."""
+    return (
+        getattr(state, _EXPECTED_ATTR, False) is True
+        and not hasattr(state, _HELD_ATTR)
+        and not getattr(state, _ENDED_ATTR, False)
+    )
+
+
+def _end_read(state: Any) -> None:
+    """Let the picks that wait on the record's read go on. Any thread, any number of times."""
+    read = getattr(state, _READ_ATTR, None)
+    if isinstance(read, concurrent.futures.Future):
+        try:
+            read.set_result(None)
+        except concurrent.futures.InvalidStateError:
+            pass
 
 
 def end_restore(state: Any) -> None:
-    """Mark this boot's session restore as over, however it ended."""
+    """Mark this boot's session restore as over, however it ended.
+
+    One that ended before :func:`arm` read the record leaves its removal to this, when a
+    pick waits on it.
+    """
     setattr(state, _ENDED_ATTR, True)
+    if getattr(state, _WRITER_ATTR, None) is None and getattr(state, _PICKS_ATTR, None):
+        _start_removal(state, _remove_unread, state)
+    _end_read(state)
 
 
 def restore_running(state: Any) -> bool:
@@ -763,13 +793,14 @@ def arm(state: Any) -> tuple[HeldMode, ...]:
     writer = _Writer(written=frozenset(signed), pending=frozenset(signed))
     setattr(state, _WRITER_ATTR, writer)
     if getattr(state, _PICKS_ATTR, None):
-        # A pick came before the writer did, so this record is one it overrode.
+        # A pick came before the writer did, so this record is one it overrode. The
+        # other chats' modes still come back: the restore skips only what was picked.
         with writer.commit:
             writer.pending = frozenset()
             writer.gen += 1
         _remove_overridden(writer, writer.written)
-        held = tuple(entry for entry in held if entry not in signed)
     setattr(state, _HELD_ATTR, held)
+    _end_read(state)
     return held
 
 
@@ -797,7 +828,7 @@ def _remove_overridden(writer: _Writer, record: frozenset[HeldMode]) -> None:
 
 
 def _remove_unread(state: Any) -> None:
-    """Remove the record a pick overrode before :func:`arm` read it; from then it is arm's."""
+    """Remove the record a pick overrode when no :func:`arm` read it; else it is arm's."""
     if getattr(state, _WRITER_ATTR, None) is None:
         kept_grants.remove_record(kept_grants.CHATS_RECORD)
 
@@ -815,8 +846,19 @@ def _start_removal(state: Any, remove: Callable[..., Any], *args: Any) -> None:
 async def overridden_record_removed(state: Any) -> None:
     """Wait until the record a pick overrode is off the disk. Await before answering a pick.
 
-    Yields only while a removal runs. Never raises for a failed one.
+    Yields only while a removal runs, or while the boot has yet to read the record a pick
+    overrode: it removes it then. A boot that never gets there holds the answer for as long
+    as it may hold the session list, at most. Never raises for a failed removal.
     """
+    read = getattr(state, _READ_ATTR, None)
+    waits = _read_pending(state) and bool(getattr(state, _PICKS_ATTR, None))
+    if waits and isinstance(read, concurrent.futures.Future):
+        done = asyncio.wrap_future(read)
+        await asyncio.wait({done}, timeout=_SLOT_LIST_PARTIAL_DEADLINE_S)
+        if getattr(state, _WRITER_ATTR, None) is not None:
+            await asyncio.wait({done})  # read just now: arm is removing it
+        elif _read_pending(state):
+            _start_removal(state, _remove_unread, state)
     removal = getattr(state, _REMOVAL_ATTR, None)
     if isinstance(removal, asyncio.Future) and not removal.done():
         await asyncio.wait({removal})
@@ -858,7 +900,7 @@ def note_mode_pick(state: Any, slot: Any, *, session: str = "") -> None:
                         overridden = writer.written
                 if overridden is not None:
                     _start_removal(state, _remove_overridden, writer, overridden)
-            else:
+            elif not _read_pending(state):
                 _start_removal(state, _remove_unread, state)
             _stop_following(state)
             if slot is not None:

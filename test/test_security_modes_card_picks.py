@@ -396,6 +396,8 @@ PICKS = (
     # Trust on the chat's Slack card; Approve for me turned off, which ends no other mode.
     *itertools.product(("person",), CHAIN, ("slack trust", "approve for me off")),
 )
+#: The ones the gateway takes before it has read the kept modes (``save_widening``).
+EARLY_PICKS = tuple(p for p in PICKS if p[2] not in ("trust", "trust_reads"))
 #: Kept modes for the cases with an All chats press.
 MIXED = (
     ("trust", "", ""),
@@ -485,9 +487,51 @@ def play(tmp_path, monkeypatch):
         if who == "person":
             mode_scope.note_own_pick(state, slot, True)
 
-    async def _play(modes, order, picks, *, built=None) -> list[dict[str, str]]:
+    waits = asyncio.Event()
+    removed = chat_trust_restart.overridden_record_removed
+
+    async def _removed(state) -> None:
+        waits.set()
+        await removed(state)
+
+    monkeypatch.setattr(chat_trust_restart, "overridden_record_removed", _removed)
+    verdict = chat_trust_restart.kept_grants.VERDICT_KEPT
+    monkeypatch.setattr(chat_trust_restart.kept_grants, "boot_verdict", lambda: verdict)
+    monkeypatch.setattr(chat_trust_restart, "record_acknowledged", lambda _state: True)
+
+    async def _read(held, early, when, seen) -> tuple:
+        """The boot reads the record; the *early* picks come before or during that."""
+        loop, answers = asyncio.get_running_loop(), []
+
+        async def _press() -> None:
+            for pick in early:
+                waits.clear()
+                answers.append(asyncio.create_task(_pick(*pick)))
+                blocked = asyncio.create_task(waits.wait())
+                await asyncio.wait({answers[-1], blocked}, return_when=asyncio.FIRST_COMPLETED)
+                blocked.cancel()
+                seen.append(_shown())
+
+        def _body(name, *_a) -> dict:
+            if name != chat_trust_restart.kept_grants.CHATS_RECORD:
+                return {}  # a pick reads the chats' YOLO record
+            if when == "during":
+                asyncio.run_coroutine_threadsafe(_press(), loop).result(30)
+            return chat_trust_restart._chats_body(frozenset(held)) or {}
+
+        monkeypatch.setattr(chat_trust_restart.kept_grants, "read_record", _body)
+        if when == "before":
+            await _press()
+        read = await asyncio.to_thread(chat_trust_restart.arm, state)
+        await asyncio.gather(*answers)
+        # The cases give the record's order; the file holds it sorted.
+        order = [entry.key for entry in held]
+        return tuple(sorted(read, key=lambda entry: order.index(entry.key)))
+
+    async def _play(modes, order, picks, *, built=None, read="") -> list[dict[str, str]]:
         """The modes after each pick and at the end. *built*: how many chats are back when
-        each pick comes; None: all come after the restore."""
+        each pick comes; None: all come after the restore. *read*: the picks at the lowest
+        count come "before" or "during" the boot's read of the kept modes."""
         for name in [n for n in vars(state) if n.startswith("_chat_trust_")]:
             delattr(state, name)
         state._slots.clear()
@@ -501,22 +545,27 @@ def play(tmp_path, monkeypatch):
             for key in order
             if modes[key]
         )
-        state._chat_trust_held = held
+        if not read:
+            state._chat_trust_held = held
         state.begin_slot_list_rebuild()
         chat_trust_restart.expect_record(state)
         seen: list[dict[str, str]] = []
 
         async def _make_picks(count: int | None) -> None:
             for pick, when in zip(picks, built or itertools.repeat(None)):
-                if when == count:
+                if when == count and when != early:
                     await _pick(*pick)
                     seen.append(_shown())
 
+        early = min(built) if read else 0
         for count, key in enumerate(CHAIN, 1):
             slot = state._slots[key] = _ChatSlot(key)
             if key in CREATOR:
                 slot._created_by = CREATOR[key]
                 slot._posture_inherited = True
+            if count == early:
+                first = [pick for pick, when in zip(picks, built) if when == early]
+                held = await _read(held, first, read, seen)
             await _make_picks(count)
         await chat_trust_restart._restore(state, held)
         setattr(state, chat_trust_restart._RESTORED_ATTR, True)
@@ -558,6 +607,17 @@ async def test_one_pick_in_the_window_ends_no_wider_than_after_it(play, who, bui
             if pick[0] == who and CHAIN.index(pick[1]) < built:
                 window = await play(case, CHAIN, (pick,), built=(built,))
                 assert _wider(window, await play(case, CHAIN, (pick,))) == [], (case, pick)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["before", "during"])
+async def test_one_pick_before_the_boot_read_the_modes_ends_no_wider(play, read) -> None:
+    for modes in itertools.product(("", "approve_for_me", "trust_reads", "trust"), repeat=3):
+        case = dict(zip(CHAIN, modes))
+        for pick, built in itertools.product(EARLY_PICKS, (1, 3)):
+            if CHAIN.index(pick[1]) < built:
+                window = await play(case, CHAIN, (pick,), built=(built,), read=read)
+                assert _wider(window, await play(case, CHAIN, (pick,))) == [], (case, pick, built)
 
 
 @pytest.mark.asyncio
