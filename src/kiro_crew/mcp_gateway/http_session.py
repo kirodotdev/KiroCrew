@@ -495,7 +495,9 @@ _UNREVOKED: dict[str, str] = {}
 _MAX_UNREVOKED = 65536
 
 
-def note_http_session(runtime: Any, session_id: str, stub_session_token: str) -> None:
+def note_http_session(
+    runtime: Any, session_id: str, stub_session_token: str, sent_at: float | None = None
+) -> None:
     """Remember *session_id*'s stub token on *runtime*, to revoke its grant at its end.
 
     With the runtime fabric off no grant is minted, so nothing is noted and a session's
@@ -506,7 +508,7 @@ def note_http_session(runtime: Any, session_id: str, stub_session_token: str) ->
     tokens[session_id] = stub_session_token
     # The session's verdict under the organization's sandbox rule, from the frames
     # its start received, goes to gatewayd with the grant's stub token.
-    http_rule.bind(runtime, session_id, stub_session_token)
+    http_rule.bind(runtime, session_id, stub_session_token, sent_at)
 
 
 def revoke_http_session(runtime: Any, session_id: str) -> None:

@@ -973,7 +973,7 @@ async def load_session(
     if runtime_fabric_on():
         from kiro_crew.mcp_gateway.http_session import note_http_session  # noqa: PLC0415
 
-        note_http_session(self, getattr(handle, "session_id", ""), stub_token)
+        note_http_session(self, getattr(handle, "session_id", ""), stub_token, request_sent_at)
     handle.mcp_projection_fingerprint = mcp_fingerprint
     handle.kas_memory_mode = sent_kas_memory_mode
     # A load that replayed turns restored a conversation the engine holds.

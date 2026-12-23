@@ -1510,7 +1510,7 @@ async def _finish_create_session(
     # The token this session's stubs carry, so a later claim (warm-pool
     # rekey) can name THIS session instead of every session on the runtime.
     handle.stub_session_token = stub_token
-    note_http_start(self, handle, stub_token)
+    note_http_start(self, handle, stub_token, request_sent_at)
     # The set the request carried, for a live MCP re-inject; "" on an adoption.
     handle.mcp_projection_fingerprint = mcp_fingerprint
     # A later load of this session then replaces its loopback record, not adds one.

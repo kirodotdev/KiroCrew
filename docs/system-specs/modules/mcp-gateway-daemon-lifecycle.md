@@ -277,7 +277,9 @@ front refused meanwhile. A reload just before a turn gets no such second chance:
 turn runs without those servers. So `create_session` and `load_session` name the verdict
 with no thread hop after the engine's answer (the watchdog settings come from the adopted
 config, `config.live.snapshot`), since a busy default pool held it past that limit
-(`test_kas_front_reattempt_paths.py`). A server that declares `waitForReady` never goes on the front
+(`test_kas_front_reattempt_paths.py`). How long the engine may have waited is counted from
+the start's request (`http_rule._outlasted_wait`), never from its grant: composing the
+request can take longer than that by itself, and the engine asks for no server before it. A server that declares `waitForReady` never goes on the front
 (`http_session.serve_over_http` keeps its stub): KAS answers `session/new`, and sends
 both frames, only once such a server is ready, so its handshake would wait for a verdict
 that waits for it.

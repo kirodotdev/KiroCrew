@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
@@ -187,3 +189,60 @@ async def test_the_rule_reaches_the_grant_while_the_thread_pool_is_full(front, m
         release.set()
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), FALLBACK_TIMEOUT_SECS)
     assert task.result().session_id == sid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_waited", [False, True], ids=["composing", "engine"])
+@pytest.mark.parametrize("resume", [False, True], ids=["create", "load"])
+async def test_only_time_the_engine_waited_hands_its_servers_back(
+    front, monkeypatch, resume, engine_waited
+):
+    """A start slow to compose lost its servers though the engine never waited for them.
+
+    The grant is taken before the request is composed. The front drops a server only when
+    the engine's own request for it outlasts the wait.
+    """
+    rt, _, _ = _make_runtime()
+    rt._acp_backend = ACP_BACKEND_KAS
+    rt._can_load_session = True
+    rt._mcp_gateway_socket = "/sock"
+    sid = "sid-slow-load" if resume else "sid-slow-new"
+    late = http_rule.RULE_WAIT_SECS + 10.0
+    clock = {"mono": 1000.0, "wall": 5000.0}
+    monkeypatch.setattr(
+        http_rule,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock["mono"], time=lambda: clock["wall"]),
+    )
+    monkeypatch.setattr(http_rule, "_third_party_on_front", lambda frame: True)
+
+    async def fake_send(method, params, timeout=None):
+        if method not in (METHOD_SESSION_LOAD, METHOD_SESSION_NEW):
+            return {}
+        for granted in http_session._GRANTED.values():
+            granted.granted_at = clock["mono"] - late
+        clock["wall"] = time.time() + (late if engine_waited else 0.0)
+        http_rule.note_frame(rt, http_rule.GOVERNANCE, {"sessionId": sid, "isEnterprise": False})
+        if method == METHOD_SESSION_LOAD:
+            return {"modes": {"currentModeId": "kirocrew"}, "models": []}
+        return {"sessionId": sid}
+
+    async def no_barrier(self, required, timeout, **_kw):
+        return None
+
+    async def taken(*_a):
+        return True
+
+    monkeypatch.setattr(rt, "_send_and_await", fake_send)
+    monkeypatch.setattr(http_rule, "_send_rule", taken)
+    monkeypatch.setattr(AcpSessionHandle, "wait_mcp_ready", no_barrier)
+    if resume:
+        handle = await rt.load_session(
+            "", sid, cwd="/work", agent="kirocrew", session_key="dashboard:chat-1"
+        )
+    else:
+        handle = await rt.create_session(
+            cwd="/work", agent="kirocrew", session_key="dashboard:chat-1"
+        )
+    rule = http_session._GRANTED[handle.stub_session_token].frame["rule"]
+    assert rule == (http_rule.HAND_BACK if engine_waited else http_rule.NOT_IN_FORCE)

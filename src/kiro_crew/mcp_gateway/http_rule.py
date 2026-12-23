@@ -252,18 +252,34 @@ def note_frame(runtime: Any, method: Any, params: Any) -> None:
         _decide(runtime, session_id)
 
 
-def bind(runtime: Any, session_id: str, stub_session_token: str) -> None:
-    """Join *session_id* to its grant and give gatewayd the session's verdict."""
+def _outlasted_wait(granted_at: float, sent_at: float | None) -> bool:
+    """Whether the engine may have waited for the verdict past :data:`RULE_WAIT_SECS`.
+
+    It asks for a server only once the start's request is out (*sent_at*, wall time), and
+    the grant (*granted_at*, monotonic) can be much older: composing the request waits on
+    busy pools. A wall clock set back meanwhile leaves the grant's age to decide.
+    """
+    if time.monotonic() - granted_at <= RULE_WAIT_SECS:
+        return False
+    return sent_at is None or not 0 <= time.time() - sent_at <= RULE_WAIT_SECS
+
+
+def bind(
+    runtime: Any, session_id: str, stub_session_token: str, sent_at: float | None = None
+) -> None:
+    """Join *session_id* to its grant and give gatewayd the session's verdict.
+
+    *sent_at*: when its start's request went to the engine (``time.time()``).
+    """
     from kiro_crew.mcp_gateway.http_session import _GRANTED
 
     granted = _GRANTED.get(stub_session_token)
     if not session_id:
         return
     if granted is not None:
-        granted.start_outlasted_rule_wait = (
-            time.monotonic() - granted.granted_at > RULE_WAIT_SECS
-            and _third_party_on_front(granted.frame)
-        )
+        granted.start_outlasted_rule_wait = _outlasted_wait(
+            granted.granted_at, sent_at
+        ) and _third_party_on_front(granted.frame)
     elif stub_session_token not in _table(runtime, _CHATS_ATTR):
         return
     _table(runtime, _BOUND_ATTR)[session_id] = stub_session_token
