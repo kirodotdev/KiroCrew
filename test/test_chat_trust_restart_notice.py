@@ -113,6 +113,12 @@ async def _booted_with_mode(home: Path, mode: str):
     return state
 
 
+async def _locked_press(state, mode: str) -> None:
+    """A press as the route makes it: under the All chats lock."""
+    async with mode_scope._all_chats_lock(state):
+        await mode_scope._press_all_chats(state, mode, None, None)
+
+
 async def _restore_and_report(state, held) -> None:
     """The boot's restore, and the report it starts, both run to the end."""
     await chat_trust_restart.restore_or_report(state, held)
@@ -483,6 +489,10 @@ class TestARecordItCannotTrustKeepsNothing:
                 state = _make_state(home / "sessions")
                 with pytest.raises((asyncio.CancelledError, RuntimeError)):
                     await srv._restore_dashboard_sessions(state, _cfg())
+        applying = mode_scope.held_press_task(state)
+        assert (applying is None) is (ends == "crash")
+        if applying is not None:
+            await await_until(applying, what="held All chats press")
         slot = state.get_slot(KEY)
         assert slot._trust is False
         assert slot._trust_reads is (ends != "crash")
@@ -495,6 +505,37 @@ class TestARecordItCannotTrustKeepsNothing:
             after = await _boot(home)
             assert after.get_slot(KEY)._trust is False
             await _settle(after)
+
+    @pytest.mark.asyncio
+    async def test_a_chat_restart_that_never_returns_does_not_hold_the_start(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_restore = chat_trust_restart.restore_or_report
+        stuck = asyncio.Event()
+
+        async def _never(*_a, **_k) -> bool:
+            stuck.set()
+            await asyncio.Event().wait()
+            return True
+
+        async def _press_first(state, held):
+            await mode_scope._press_all_chats(state, "approve_for_me", None, None)
+            await real_restore(state, held)
+
+        monkeypatch.setattr(mode_scope, "approve_for_me_on", _never)
+        monkeypatch.setattr(chat_trust_restart, "restore_or_report", _press_first)
+        state = await _boot(home)
+        await await_until(asyncio.ensure_future(stuck.wait()), what="the chat restart")
+        assert state.owed_slot_keys_known.is_set()
+        assert state.restore_progress is None
+        # A press made meanwhile waits its turn, and comes after the stuck one.
+        later = asyncio.ensure_future(_locked_press(state, "trust_reads"))
+        await asyncio.sleep(0)
+        assert not later.done()
+        mode_scope.held_press_task(state).cancel()
+        await await_until(later, what="the later press")
+        assert state.get_slot(KEY)._trust_reads is True
+        await _settle(state)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("before_restore", ["flush", "mode_change"])

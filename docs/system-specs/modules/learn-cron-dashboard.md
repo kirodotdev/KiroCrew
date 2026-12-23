@@ -3381,7 +3381,7 @@ The owners, lowest layer first:
   come back, all at once after the last chat (`chat_trust_restart.restore_or_report`).
   An All chats press made before then is answered at once and only lowers a chat; it
   reaches every chat right after that step, except one picked since the press
-  (`mode_scope.apply_held_press`).
+  (`mode_scope.apply_held_press`, in a task the boot does not wait for).
   A mode picked before that wins, and is never raised by an older kept one.
 - `state_parts/slots_diff.py` — the coalesced slot list as row deltas for
   `slot_diff.1` sockets: the per-view base (`DiffBase`), the delta and its full-frame

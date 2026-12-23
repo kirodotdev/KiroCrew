@@ -698,6 +698,7 @@ async def apply_all_chats(
 _WAITING_ATTR = "_all_chats_waiting"
 _ARRIVING_ATTR = "_all_chats_arriving"
 _SETTLED_ATTR = "_all_chats_settled"
+_APPLYING_ATTR = "_all_chats_applying"
 #: Set in the task of a press while it lowers chats: those writes are its own, no newer pick.
 _PRESS_WRITES: ContextVar[bool] = ContextVar("all_chats_press_writes", default=False)
 
@@ -822,6 +823,27 @@ async def _hold_press(
         await apply_all_chats(state, mode, plan=more, may_raise=False)
     finally:
         _PRESS_WRITES.reset(own)
+
+
+def start_held_press(state: DashboardState) -> None:
+    """Start :func:`apply_held_press`; the boot does not wait for it.
+
+    Approve for me may restart a chat, and closing one has no overall time limit. A press
+    made meanwhile still comes after this one: it takes its place, or waits for the lock.
+    """
+    if not _open_presses(state):
+        end_press_wait(state)
+        return
+    task = asyncio.create_task(apply_held_press(state), name="held-all-chats-press")
+    setattr(state, _APPLYING_ATTR, task)
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+
+
+def held_press_task(state: Any) -> "asyncio.Task[None] | None":
+    """The task :func:`start_held_press` started on *state*, if any."""
+    task = getattr(state, _APPLYING_ATTR, None)
+    return task if isinstance(task, asyncio.Task) else None
 
 
 async def apply_held_press(state: DashboardState) -> None:
