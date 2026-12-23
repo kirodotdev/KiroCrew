@@ -43,7 +43,7 @@ from kiro_crew.mcp_gateway import (
 )
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.messaging.link import telemetry_channel_of
-from kiro_crew.providers import chat_share, chat_share_fabric
+from kiro_crew.providers import chat_share_fabric
 
 _GIB = 1024**3
 
@@ -163,8 +163,8 @@ def _engine_key(monkeypatch, session_key: str) -> Any:
     )
     with monkeypatch.context() as m:
         m.setattr("kiro_crew.config.live.snapshot", lambda: cfg)
-        m.setattr(chat_share, "kas_chat_sharing_ready", lambda *a, **k: True)
-        m.setattr(chat_share, "agent_spawns_native_subagents", lambda *a, **k: False)
+        m.setattr(chat_share_fabric, "kas_chat_sharing_ready", lambda *a, **k: True)
+        m.setattr(chat_share_fabric, "agent_spawns_native_subagents", lambda *a, **k: False)
         placement = asyncio.run(
             chat_share_fabric.resolve_chat_share(
                 _KeyedProvider(session_key),
@@ -197,7 +197,7 @@ def test_rf_row_41_a_worker_or_cron_with_no_creator_on_record_joins_the_pool(
 def test_rf_row_41_off_a_worker_shares_with_no_other_session(monkeypatch):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     key = "dashboard:chat-9-1790000009"
-    assert chat_runtime_sharing.share_principal_of(key) == key
+    assert chat_runtime_sharing.share_tree_root_of(key) == key
 
 
 # Row 47: a worker another session opened carries no person's name.
