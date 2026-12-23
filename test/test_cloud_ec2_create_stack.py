@@ -137,6 +137,23 @@ def test_a_lost_answer_keeps_no_id_and_deletes_or_reads_nothing_by_name(
     # The stack may exist, so the launch is not marked as having created nothing.
     assert getattr(raised.value, "created_nothing", False) is False
     assert reported == [] and fake.deleted == 0 and fake.deployed == ["subnet-0c"]
+    assert fake.cleaned == 1, "a stack that did start fails without it, and rolls back"
+
+
+def test_another_launchs_source_archive_is_never_replaced(
+    fake: _FakeAws, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[bool] = []
+
+    def _taken(*_a: Any, new_only: bool = False) -> tuple[str, str]:
+        asked.append(new_only)
+        raise source_mod.SourceKeyTaken("taken", action="s3:PutObject")
+
+    monkeypatch.setattr(source_mod, "upload_source", _taken)
+    with pytest.raises(ec2.TagInUse) as raised:
+        _create(fake, [])
+    assert asked == [True] and raised.value.created_nothing is True
+    assert fake.deployed == [] and fake.cleaned == 0
 
 
 def _refusal(code: str) -> tuple[int, str, str]:

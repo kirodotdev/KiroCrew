@@ -1610,8 +1610,37 @@ def delete_instance_boundary(profile: str = "", region: str = "") -> dict:
     return {"removed": False, "arn": arn, "error": (err or "").strip()}
 
 
-def upload_source(tag: str, profile: str = "", region: str = "") -> tuple[str, str]:
-    """Build + upload the source tarball for ``tag``. Returns (bucket, key)."""
+#: S3's answers to a conditional upload when the key already exists, or another upload to it
+#: is running.
+_KEY_TAKEN_CODES = frozenset({"PreconditionFailed", "ConditionalRequestConflict"})
+
+
+class SourceKeyTaken(aws.AWSError):
+    """Another launch's archive is already under this launch's key; it was kept."""
+
+
+def _archive_digest(bucket: str, key: str, account: str, profile: str, region: str) -> str:
+    """The SHA-256 S3 keeps for *key*, in base64; ``""`` when it cannot be read."""
+    head = ["s3api", "head-object", "--bucket", bucket, "--key", key]
+    head += ["--checksum-mode", "ENABLED", "--expected-bucket-owner", account]
+    try:
+        answer = aws.checked_json(head, profile, region, action="s3:GetObject")
+    except aws.AWSError as exc:
+        logger.info("could not read the source archive already at %s: %s", key, exc)
+        return ""
+    return str(answer.get("ChecksumSHA256") or "") if isinstance(answer, dict) else ""
+
+
+def upload_source(
+    tag: str, profile: str = "", region: str = "", *, new_only: bool = False
+) -> tuple[str, str]:
+    """Build + upload the source tarball for ``tag``. Returns (bucket, key).
+
+    ``new_only`` is for a launch with a fresh tag: S3 keeps an archive already under the
+    key. One with other bytes is another launch's, and raises :class:`SourceKeyTaken`. One
+    with this launch's bytes is this upload: the CLI sends again when an answer is lost,
+    and the second send meets the first.
+    """
     bucket = ensure_bucket(profile, region)
     key = f"{tag}/{SOURCE_KEY_NAME}"
     # Pin the upload to OUR account too: ensure_bucket's head/create pins the
@@ -1664,13 +1693,25 @@ def upload_source(tag: str, profile: str = "", region: str = "") -> tuple[str, s
             "--expected-bucket-owner",
             account,
         ]
-        aws.checked(
-            put,
-            profile,
-            region,
-            action="s3:PutObject",
-            timeout=300,
-        )
+        condition = ["--if-none-match", "*"] if new_only else []
+        try:
+            aws.checked([*put, *condition], profile, region, action="s3:PutObject", timeout=300)
+        except aws.AWSError as exc:
+            # An AWS CLI from before S3's conditional writes refuses the option and sends
+            # nothing. The launch goes on without it: its tag is 64 random bits.
+            if condition and "Unknown options: --if-none-match" in exc.stderr:
+                logger.info("this AWS CLI has no conditional upload; update it to get one")
+                aws.checked(put, profile, region, action="s3:PutObject", timeout=300)
+            elif condition and aws.service_error_code(exc.stderr) in _KEY_TAKEN_CODES:
+                stored = _archive_digest(bucket, key, account, profile, region)
+                if not stored:
+                    raise
+                if stored != staged.sha256:
+                    raise SourceKeyTaken(
+                        f"another launch's source is already at {key}", action="s3:PutObject"
+                    ) from exc
+            else:
+                raise
     finally:
         try:
             staged.path.unlink()

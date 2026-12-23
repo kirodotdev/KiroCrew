@@ -1182,7 +1182,12 @@ def deploy(
         # access needed). Fall back to a git clone only if source shipping is off.
         source_bucket = source_key = ""
         if ship_source:
-            source_bucket, source_key = source_mod.upload_source(tag, profile, region)
+            try:
+                source_bucket, source_key = source_mod.upload_source(
+                    tag, profile, region, **({"new_only": True} if create_only else {})
+                )
+            except source_mod.SourceKeyTaken as exc:
+                raise TagInUse(tag) from exc
     except Exception as exc:
         raise _created_nothing(exc)
 
@@ -1290,6 +1295,8 @@ def deploy(
                 # raises here, so no create runs while the deleted id is on record.
                 on_stack_id("")
         if picked is None:
+            # Also when the create's answer was lost: without the source a stack that did
+            # start fails and rolls back, instead of running with no record that names it.
             _cleanup_uploaded_source()
             error = ec2_failure.deploy_error(
                 rc=rc,
@@ -1400,10 +1407,13 @@ CREATE_REJECTED_CODES = frozenset(
 
 
 class TagInUse(RuntimeError):
-    """A fresh launch's tag names a stack that already exists; nothing was changed."""
+    """A fresh launch's tag names a stack or source archive that already exists.
+
+    Nothing was changed.
+    """
 
     def __init__(self, tag: str) -> None:
-        super().__init__(f"a stack named {stack_name(tag)} already exists; launch again")
+        super().__init__(f"the name {stack_name(tag)} is already in use; launch again")
 
 
 def _created_nothing(exc: BaseException) -> BaseException:
