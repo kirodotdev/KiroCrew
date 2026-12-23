@@ -1,9 +1,10 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, useId } from 'react'
 import { MessageSquare, MessageSquarePlus, X, Pencil, Check, Send } from 'lucide-react'
 import { SendBtn } from './ui'
 import TruncatedText from './TruncatedText'
 import { offlineProps } from '../utils/offline'
 import { useImeGuard } from '../hooks/useImeGuard'
+import { useSubmitCommentsChord } from './submitCommentsShortcut'
 
 import { i18nT } from '../i18n/t'
 import { fmtNumber } from '../i18n/format'
@@ -150,12 +151,40 @@ function CommentRow({ comment, number, onEdit, onRemove, onEditingChange, draftK
  *  revealed when the user clicks that toggle, so the default view stays a
  *  single (comment) input box rather than two competing inputs. Its value is
  *  passed to `onSubmitAll` alongside the comments only when it was opened, and
- *  it collapses again after submit. */
+ *  it collapses again after submit. A send the host refuses, or that is not
+ *  delivered, hands the instruction back. */
 /** Unsent "Add instruction" text per document, in memory for this page's
  *  lifetime only: never persisted to storage or sent anywhere. The key names
  *  the chat as well as the document (see `MarkdownPanel`), so one chat's draft
  *  never shows in another. */
-const extraPromptDrafts = new Map<string, { text: string; open: boolean }>()
+const extraPromptDrafts = new Map<string, {
+  text: string
+  open: boolean
+  /** Set on an instruction handed back after a send that did not go out: the
+   *  comments of that send. It belongs to them, and goes when they are gone. */
+  sent?: ReadonlySet<string>
+}>()
+
+/** How often a document's instruction box was opened or closed, in any list
+ *  showing it. A send closes the box, so a toggle after it means the user has
+ *  taken the instruction up again. Keyed like `extraPromptDrafts`; a list
+ *  with no key shares with nobody. */
+const instructionToggles = new Map<string, number>()
+/** The lists on screen for a document, each ready to take back an instruction
+ *  that was not sent. A send can outlive the list that started it (the panel
+ *  goes full screen and mounts another), so it hands back by document. */
+const instructionTakers = new Map<string, Set<(note: string, sent: ReadonlySet<string>) => void>>()
+
+/** Hands `note` back to the document's list after a send that did not go
+ *  out, unless the user has toggled the box since `mark` (and so opened it
+ *  again, typed or not). With no list on screen, a keyed draft waits for the
+ *  next one. */
+function handInstructionBack(key: string, kept: boolean, mark: number, note: string, sent: ReadonlySet<string>): void {
+  if ((instructionToggles.get(key) ?? 0) !== mark) return
+  const takers = instructionTakers.get(key)
+  if (takers?.size) for (const take of takers) take(note, sent)
+  else if (kept) extraPromptDrafts.set(key, { text: note, open: true, sent })
+}
 
 /** The instruction-draft key for a document a side-panel tab shows: the tab's
  *  chat-scoped identity (slot + tab id) and the gateway-local path. No tab
@@ -164,8 +193,12 @@ export function instructionDraftKeyFor(tabKey: string | undefined, filePath: str
   return tabKey ? `local:${tabKey}:${filePath}` : undefined
 }
 
-function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPrompt, connected = true, connecting = false, onEditingChange, draftKey }: {
-  comments: InlineComment[]; onEdit: (id: string, text: string) => void; onRemove: (id: string) => void; onSubmitAll: (extraPrompt?: string) => void; enableExtraPrompt?: boolean
+function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPrompt, connected = true, connecting = false, submitting = false, onEditingChange, draftKey, shortcut = false }: {
+  comments: InlineComment[]; onEdit: (id: string, text: string) => void; onRemove: (id: string) => void; onSubmitAll: (extraPrompt?: string) => void | boolean | Promise<void | boolean>; enableExtraPrompt?: boolean
+  /** This list is the one on screen, so the Submit All chord is its to answer
+   *  (`useSubmitCommentsChord`). Off for a list in a background tab, which
+   *  the user cannot see. */
+  shortcut?: boolean
   /** Keeps the typed instruction across an unmount (the panel withholding the
    *  tab for a moment, say), keyed by the document it belongs to. */
   draftKey?: string
@@ -177,19 +210,23 @@ function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPromp
   connected?: boolean
   /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
   connecting?: boolean
+  submitting?: boolean
 }) {
   const kept = draftKey !== undefined ? extraPromptDrafts.get(draftKey) : undefined
   const [extraPrompt, setExtraPrompt] = useState(kept?.text ?? '')
   const [showExtraPrompt, setShowExtraPrompt] = useState(kept?.open ?? false)
+  // The comments a handed-back instruction was sent with, until the user edits
+  // the instruction or sends it again.
+  const [handedBackFor, setHandedBackFor] = useState<ReadonlySet<string> | null>(kept?.sent ?? null)
   // Kept only while the box is open with text and comments to send it with:
   // closing the box or removing every comment is a discard, and Submit All
   // empties it.
   const keep = showExtraPrompt && extraPrompt !== '' && comments.length > 0
   useEffect(() => {
     if (draftKey === undefined) return
-    if (keep) extraPromptDrafts.set(draftKey, { text: extraPrompt, open: true })
+    if (keep) extraPromptDrafts.set(draftKey, { text: extraPrompt, open: true, ...(handedBackFor ? { sent: handedBackFor } : {}) })
     else extraPromptDrafts.delete(draftKey)
-  }, [draftKey, keep, extraPrompt])
+  }, [draftKey, keep, extraPrompt, handedBackFor])
   // An edit kept for a comment that is no longer pending (sent, or removed
   // while the list was away) has nothing to return to.
   const pendingIds = comments.map(c => c.id).join('\n')
@@ -201,12 +238,66 @@ function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPromp
     }
   }, [draftKey, pendingIds])
   const extraPromptRef = useRef<HTMLTextAreaElement>(null)
-  // Focus the textarea when the toggle reveals it.
-  useEffect(() => { if (showExtraPrompt) extraPromptRef.current?.focus() }, [showExtraPrompt])
+  // Focus the textarea when the toggle reveals it. A handed-back instruction
+  // opens without taking the focus, so Enter on Submit All still retries.
+  const handedBack = useRef(false)
+  useEffect(() => {
+    if (!showExtraPrompt) return
+    if (handedBack.current) handedBack.current = false
+    else extraPromptRef.current?.focus()
+  }, [showExtraPrompt])
+  const ownKey = useId()
+  const shareKey = draftKey ?? ownKey
+  const countToggle = () => { instructionToggles.set(shareKey, (instructionToggles.get(shareKey) ?? 0) + 1) }
+  useEffect(() => {
+    const take = (note: string, sent: ReadonlySet<string>) => {
+      handedBack.current = true
+      setExtraPrompt(note)
+      setShowExtraPrompt(true)
+      setHandedBackFor(sent)
+    }
+    const takers = instructionTakers.get(shareKey) ?? new Set()
+    instructionTakers.set(shareKey, takers.add(take))
+    return () => {
+      takers.delete(take)
+      if (takers.size === 0) instructionTakers.delete(shareKey)
+      if (shareKey === ownKey) instructionToggles.delete(shareKey)
+    }
+  }, [shareKey, ownKey])
+  // A handed-back instruction goes with the last comment it was sent with.
+  useEffect(() => {
+    if (!handedBackFor || pendingIds.split('\n').some(id => handedBackFor.has(id))) return
+    setExtraPrompt('')
+    setShowExtraPrompt(false)
+    setHandedBackFor(null)
+  }, [handedBackFor, pendingIds])
+  const submit = () => {
+    const note = enableExtraPrompt && showExtraPrompt ? extraPrompt : undefined
+    setExtraPrompt('')
+    setShowExtraPrompt(false)
+    setHandedBackFor(null)
+    let verdict: void | boolean | Promise<void | boolean>
+    try { verdict = onSubmitAll(note) } catch { verdict = false }
+    if (!note) return
+    const mark = instructionToggles.get(shareKey) ?? 0
+    const sent = new Set(comments.map(c => c.id))
+    void Promise.resolve(verdict).catch(() => false).then(delivered => {
+      if (delivered === false) handInstructionBack(shareKey, draftKey !== undefined, mark, note, sent)
+    })
+  }
+  // The chord presses the button itself, so it sends what a click sends (the
+  // open instruction included) and a button that is off refuses it the same way.
+  const listRef = useRef<HTMLDivElement>(null)
+  const submitRef = useRef<HTMLButtonElement>(null)
+  const chord = useSubmitCommentsChord(shortcut && comments.length > 0, { root: listRef, submit: submitRef, instruction: extraPromptRef }, connected && !submitting)
   if (comments.length === 0) return null
   return (
-    <div className="border-t border-border bg-chrome px-3 py-2">
+    <div ref={listRef} className="border-t border-border bg-chrome px-3 py-2">
       <div className="flex items-center justify-between mb-2">
+        {/* The hint is a line of its own under the count and the toggle. `w-0
+            min-w-full` keeps it out of the row's width, so it cannot wrap the
+            controls in a language where it is the longest text here. */}
+        <div className="flex flex-col min-w-0">
         <div className="flex items-center gap-2">
           <span className="text-[13px] font-semibold text-text">{i18nT('components.commentOverlay.comments_pending', { count: comments.length })}</span>
           {enableExtraPrompt && (
@@ -215,12 +306,15 @@ function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPromp
               aria-label={i18nT('components.commentOverlay.toggle_additional_prompt')}
               title={i18nT('components.commentOverlay.overall_instruction_hint')}
               aria-pressed={showExtraPrompt}
-              onClick={() => setShowExtraPrompt(v => !v)}
+              onClick={() => { handedBack.current = false; countToggle(); setShowExtraPrompt(v => !v) }}
               className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-medium border cursor-pointer transition-all ${showExtraPrompt ? 'border-accent text-accent bg-accent-subtle' : 'border-border text-muted hover:text-text hover:border-border-strong'}`}
             ><MessageSquarePlus className="lucide-inline" /> {i18nT('components.commentOverlay.add_instruction')}</button>
           )}
         </div>
-        <SendBtn disabled={!connected} {...offlineProps(connected, i18nT('utils.offline.submit_comments'), i18nT('components.commentOverlay.submit_all'), connecting)} onClick={() => { onSubmitAll(enableExtraPrompt && showExtraPrompt ? extraPrompt : undefined); setExtraPrompt(''); setShowExtraPrompt(false) }}>{i18nT('components.commentOverlay.submit_all')} <Send className="lucide-inline" /></SendBtn>
+        {chord.hint && <span className="w-0 min-w-full truncate text-[11px] leading-[14px] text-muted">{chord.hint}</span>}
+        </div>
+        {/* `aria-disabled` after the offline props: online they report it false, which would hide the busy state. */}
+        <SendBtn ref={submitRef} disabled={!connected} busy={submitting} aria-keyshortcuts={chord.ariaKeyshortcuts} {...offlineProps(connected, i18nT('utils.offline.submit_comments'), i18nT('components.commentOverlay.submit_all'), connecting)} aria-disabled={!connected || submitting} onClick={submit}>{i18nT('components.commentOverlay.submit_all')} <Send className="lucide-inline" /></SendBtn>
       </div>
       <div className="space-y-1.5 max-h-[200px] overflow-y-auto">
         {comments.map((c, i) => <CommentRow key={c.id} comment={c} number={i + 1} onEdit={onEdit} onRemove={onRemove} onEditingChange={onEditingChange} draftKey={draftKey} />)}
@@ -231,7 +325,7 @@ function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPromp
           aria-label={i18nT('components.commentOverlay.additional_prompt')}
           placeholder={i18nT('components.commentOverlay.optional_overall_feedback_or_an_extra_instructio')}
           value={extraPrompt}
-          onChange={e => setExtraPrompt(e.target.value)}
+          onChange={e => { setHandedBackFor(null); setExtraPrompt(e.target.value) }}
           rows={2}
           className="mt-2 w-full bg-bg-elevated border border-border rounded-md px-2.5 py-1.5 text-text text-[13px] font-body outline-hidden resize-none focus-ring leading-[18px]"
         />

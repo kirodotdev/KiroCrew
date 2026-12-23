@@ -127,6 +127,7 @@ components:
       - grant_request_already_resolved
       - resync_required
       - payload_too_large
+      - unsupported_media_type
       - capability_unavailable
       - entitlement_not_requested
       - entitlement_not_held
@@ -1248,6 +1249,11 @@ components:
                 the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an
                 OwnerApproval) and the chat stream''s Response its `crew.stop_reason`. False to an app credential:
                 only the machine owner''s routes give them.'
+            chat_create:
+              type: boolean
+              description: Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared
+                Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose
+                create is 403 owner_only (amendment, 2026-12-23, proposed).
         agents:
           type: object
           additionalProperties:
