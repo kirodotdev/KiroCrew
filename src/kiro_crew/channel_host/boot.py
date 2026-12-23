@@ -782,9 +782,18 @@ async def _start_channel_host(
         comes back by its own retry (after a chat app outage, say) starts with no apply."""
         while True:
             async with applying:
-                await pay(
-                    {b.crew_bot: b.session for s in running.values() for b in s.bots if b.crew_bot}
-                )
+                try:
+                    await pay(
+                        {
+                            b.crew_bot: b.session
+                            for s in running.values()
+                            for b in s.bots
+                            if b.crew_bot
+                        }
+                    )
+                except Exception:  # noqa: BLE001 - one chat's failed reload must not end the payer
+                    logger.warning("channel host: an owed chat reload failed", exc_info=True)
+                    continue
                 down = {
                     name: server
                     for name, s in running.items()

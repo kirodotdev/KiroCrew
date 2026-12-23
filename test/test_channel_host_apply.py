@@ -24,7 +24,7 @@ import pytest
 
 from kiro_crew.channel_host import boot, host, settings
 from kiro_crew.config.loader_config import KiroCrewConfig
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 OWNER = "W0OWNER11"
 OTHER = "U0OTHER22"
@@ -550,7 +550,7 @@ class TestApplyConfig:
 
         async def reload(orch: Any, session_key: str) -> None:
             began.set()
-            await may_end.wait()
+            await await_until(may_end, timeout=FALLBACK_TIMEOUT_SECS, what="the reload's release")
             reloaded.append(session_key)
 
         monkeypatch.setattr(boot, "_reload_chat", reload)
@@ -561,13 +561,38 @@ class TestApplyConfig:
             h.save({"slack-momo": _entry([OWNER]), "slack-scout": scout})
             await boot.apply_config()
             h.up("slack-momo")
-            await async_wait_until(began.is_set, timeout=FALLBACK_TIMEOUT_SECS)
+            await await_until(began, timeout=FALLBACK_TIMEOUT_SECS, what="a chat reload to begin")
             # Scout's server comes up while Momo's chat reloads.
             h.up("slack-scout")
             may_end.set()
             await async_wait_until(
                 lambda: reloaded == ["dashboard:chat-Momo", "dashboard:chat-Scout"],
                 timeout=FALLBACK_TIMEOUT_SECS,
+            )
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_chat_reload_that_fails_does_not_end_the_payer(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        reloaded: list[str] = []
+
+        async def reload(orch: Any, session_key: str) -> None:
+            if session_key == "dashboard:chat-Momo":
+                raise OSError("the chat could not be reloaded")
+            reloaded.append(session_key)
+
+        monkeypatch.setattr(boot, "_reload_chat", reload)
+        scout = _entry([OWNER])
+        scout["bots"]["momo"]["bot"] = "Scout"
+        async with _running_host(monkeypatch, tmp_path, {}) as h:
+            h.down.update({"slack-momo", "slack-scout"})
+            h.save({"slack-momo": _entry([OWNER]), "slack-scout": scout})
+            await boot.apply_config()
+            # Momo's reload fails when its server comes up; Scout's is still paid.
+            h.up("slack-momo")
+            h.up("slack-scout")
+            await async_wait_until(
+                lambda: reloaded == ["dashboard:chat-Scout"], timeout=FALLBACK_TIMEOUT_SECS
             )
 
     @pytest.mark.asyncio
