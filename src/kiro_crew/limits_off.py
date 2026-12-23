@@ -33,6 +33,8 @@ import sys
 import threading
 from typing import Final, Iterator
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 #: The sub-agent memory floor, lane share and the macOS memory-pressure hold.
 MEMORY_GATE: Final = "memory_gate"
 #: The work ledger's store cap on a conductor's open items
@@ -98,18 +100,20 @@ PARENT_PLACES: Final = "parent_places"
 #: :data:`PARENT_PLACES` is here as well: with chats sharing processes, a ninth
 #: sub-agent past main's bound of 8 has no shared process to go to and starts an
 #: engine of its own, so a 64-way fan-out was 57 engines.
-OFF_BY_DEFAULT: Final = frozenset(
-    {
-        MEMORY_GATE,
-        TASK_STEPS,
-        LEDGER_ITEMS,
-        SESSIONS_PER_CREATOR,
-        LIVE_SLOTS,
-        HOST_MEMORY,
-        PARENT_PLACES,
-        START_PLACES,
-    }
+#:
+#: Two sets, by what happens to main's code for the limit once the fabric is the only
+#: path. DELETED: it only sizes memory for one process a session, so it goes with
+#: ``edition_locks.limit_lifted``, which main's code asks and which is then always True.
+#: That needs the owner's word first that a backend whose chats do not share (Kiro CLI,
+#: Claude, Codex) and Windows go without it: today both still run on it. One reader of
+#: :data:`HOST_MEMORY` is no engine's and stays whatever is decided: the xdist worker cap.
+DELETED_AT_GRADUATION: Final = frozenset({MEMORY_GATE, HOST_MEMORY, TASK_STEPS, PARENT_PLACES})
+#: KEPT: a count the owner can set or that bounds a runaway loop where chats do not share
+#: (the first three), or the fabric's own limit there.
+KEPT_AT_GRADUATION: Final = frozenset(
+    {SESSIONS_PER_CREATOR, LIVE_SLOTS, LEDGER_ITEMS, START_PLACES}
 )
+OFF_BY_DEFAULT: Final = DELETED_AT_GRADUATION | KEPT_AT_GRADUATION
 
 #: What a lifted count limit reads as: larger than anything a host can run.
 UNLIMITED: Final = 1_000_000
@@ -135,8 +139,6 @@ def arriving(backend: str | None, refusal: str = "") -> Iterator[None]:
     gateway's answer. It can only take a lift away, never add one the gateway does not
     make. With the runtime fabric off nothing is set: every limit reads as main's.
     """
-    from kiro_crew.edition_locks import runtime_fabric_on
-
     arrival = [backend, refusal]
     token = _ARRIVING.set(arrival if runtime_fabric_on() else None)
     try:
@@ -174,8 +176,6 @@ def _default_backend() -> str | None:
     thread (a check made from inside the config load) or fails, which keeps the
     limits on. With the runtime fabric off: ``None``, read from nothing.
     """
-    from kiro_crew.edition_locks import runtime_fabric_on
-
     if not runtime_fabric_on() or getattr(_reentry, "active", False):
         return None
     _reentry.active = True
@@ -228,8 +228,6 @@ def _backend_refusal(backend: str, unknown_ready: bool = True, pin: str = "") ->
     cost hundreds of megabytes; a refused gateway still runs that way. With the
     runtime fabric off: ``None``, read from nothing.
     """
-    from kiro_crew.edition_locks import runtime_fabric_on
-
     if not runtime_fabric_on() or getattr(_reentry, "active", False):
         return None
     _reentry.active = True
@@ -274,8 +272,6 @@ def refused_by_structure(backend: str, unknown_ready: bool = True, pin: str = ""
 
 
 def _refused_by_structure() -> bool:
-    from kiro_crew.edition_locks import runtime_fabric_on
-
     if not runtime_fabric_on():
         return False
     backend = _default_backend()
@@ -300,8 +296,6 @@ def unless_unshared(dotted_key: str | None, value: int, unshared: int) -> int:
 def _shares() -> bool:
     """Whether chats share processes here: never with the runtime fabric off, whatever
     ``chat_runtime_sharing`` holds (``chat_runtime_sharing_enabled`` follows the fabric)."""
-    from kiro_crew.edition_locks import runtime_fabric_on
-
     if not runtime_fabric_on():
         return False
     backend = _default_backend()
@@ -353,7 +347,6 @@ def _stored(dotted_key: str) -> bool:
     try:
         from kiro_crew.config import live
         from kiro_crew.config.loader_pipeline import read_config_document
-        from kiro_crew.edition_locks import runtime_fabric_on
 
         if (snap := live.snapshot() if runtime_fabric_on() else None) is not None:
             loaded: object = snap
@@ -393,8 +386,6 @@ def lifted(name: str) -> bool:
     limits, and so does the runtime fabric off. :data:`HOST_MEMORY` stays in force on
     Windows.
     """
-    from kiro_crew.edition_locks import runtime_fabric_on
-
     if not runtime_fabric_on() or (name == HOST_MEMORY and not HOST_MEMORY_LIFTS):
         return False
     return _shares() or (name in COUNT_LIFTS and _refused_by_structure())

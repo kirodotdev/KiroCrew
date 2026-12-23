@@ -158,11 +158,10 @@ def test_a_thread_started_inside_reads_the_gateways_answer(kas_gateway, backend)
 
 @pytest.mark.parametrize("backend", NON_KAS)
 def test_the_gateway_wide_readers_ignore_the_arrival(kas_gateway, backend):
-    from kiro_crew import agent_budget, resource_status
+    from kiro_crew import agent_budget
 
     with limits_off.arriving(backend):
         assert agent_budget._memory_lifted() is True
-        assert resource_status._host_memory_lifted() is True
         assert limits_off.gateway_lifted(limits_off.HOST_MEMORY) is True
         assert not limits_off.lifted(limits_off.HOST_MEMORY)
 

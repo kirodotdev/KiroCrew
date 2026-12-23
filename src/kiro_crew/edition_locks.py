@@ -344,6 +344,19 @@ def runtime_fabric_on(document: Any = None) -> bool:
     return isinstance(previews, Mapping) and previews.get(RUNTIME_FABRIC) is True
 
 
+def limit_lifted(name: str, *, gateway: bool = False) -> bool:
+    """Whether the runtime fabric lifts main's limit *name* (``limits_off``) for the session
+    arriving here, or with *gateway* for the whole gateway. The one place main's code asks.
+
+    Off, False, with none of our modules loaded. What becomes of each limit once the fabric
+    is the only path: ``limits_off.DELETED_AT_GRADUATION`` and ``KEPT_AT_GRADUATION``."""
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew import limits_off  # noqa: PLC0415 - off loads none of our modules
+
+    return limits_off.gateway_lifted(name) if gateway else limits_off.lifted(name)
+
+
 def runtime_fabric_gate() -> ModuleType | None:
     """The fabric's tool-gate module, ``kiro_crew.hooks_fabric``, imported on first use
     while the switch is on; None off, so an off process loads none of our modules."""

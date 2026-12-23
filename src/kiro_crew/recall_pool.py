@@ -206,13 +206,10 @@ class RecallPool:
     def _free_memory_mb_now(self) -> Callable[[], float] | None:
         """The free-memory reading a spawn checks: none while memory limits are lifted
         (``limits_off.HOST_MEMORY``, runtime fabric on only)."""
-        from kiro_crew.edition_locks import runtime_fabric_on
+        from kiro_crew.edition_locks import limit_lifted
 
-        if runtime_fabric_on():
-            from kiro_crew import limits_off  # noqa: PLC0415 -- on only
-
-            if limits_off.lifted(limits_off.HOST_MEMORY):
-                return lambda: 0.0
+        if limit_lifted("host_memory"):
+            return lambda: 0.0
         return self._free_memory_mb
 
     def _fail(self, slot: _Slot, why: str) -> ChildUnavailable:

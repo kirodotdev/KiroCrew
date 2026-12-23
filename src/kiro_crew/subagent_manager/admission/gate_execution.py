@@ -155,14 +155,10 @@ def floor_lifted(self: _GateMixin, floor_gb: float | None) -> bool:
     prices from (``KiroCrewConfig.load()``), so a value the operator set wherever that
     load reads it keeps the floor, and ``None`` (an unreadable config) keeps it too.
     Never with the runtime fabric off."""
-    from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.edition_locks import limit_lifted
 
-    if not runtime_fabric_on():
+    if not limit_lifted("memory_gate"):
         return False
     from kiro_crew import limits_off  # noqa: PLC0415 -- on only
 
-    return (
-        floor_gb is not None
-        and limits_off.lifted(limits_off.MEMORY_GATE)
-        and floor_gb == limits_off._default("agent.spawn_min_memory_gb")
-    )
+    return floor_gb is not None and floor_gb == limits_off._default("agent.spawn_min_memory_gb")

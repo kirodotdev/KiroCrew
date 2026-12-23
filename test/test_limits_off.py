@@ -90,6 +90,32 @@ def test_off_every_limit_reads_as_main(monkeypatch):
     assert AgentBudget(read_free=lambda: 0).enabled is False
 
 
+def test_mains_code_asks_one_entry_for_named_limits_and_off_reads_nothing(monkeypatch):
+    """``edition_locks.limit_lifted``: off, False without asking ``limits_off``; on, its
+    answer. Each name main's code passes is a limit with a mark for graduation."""
+    import re
+
+    import kiro_crew
+    from kiro_crew.edition_locks import limit_lifted
+
+    monkeypatch.setattr(limits_off, "_default_backend", lambda: "kas")
+    monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: True)
+    with limits_off.arriving("claude"):
+        assert limit_lifted(limits_off.HOST_MEMORY) is False
+        assert limit_lifted(limits_off.HOST_MEMORY, gateway=True) is True
+    src = Path(kiro_crew.__file__).parent
+    asked = {
+        name
+        for path in src.rglob("*.py")
+        for name in re.findall(r'\blimit_lifted\("(\w+)"', path.read_text(encoding="utf-8"))
+    }
+    assert asked and asked <= limits_off.OFF_BY_DEFAULT
+    assert not limits_off.DELETED_AT_GRADUATION & limits_off.KEPT_AT_GRADUATION
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    monkeypatch.setattr(limits_off, "lifted", None)
+    assert not any(limit_lifted(name) for name in asked)
+
+
 def test_a_disabled_budget_records_nothing(monkeypatch):
     """Off the budget's ``note_*`` writers return at once: no parent link, no throttle
     hold, no timer, no park mark."""

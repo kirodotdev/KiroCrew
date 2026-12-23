@@ -290,13 +290,12 @@ def _clamp_parallel_steps(
     (``limits_off.TASK_STEPS``) an explicit request is the cap and ``0`` asks for no cap
     of its own: the agent budget admits each step.
     """
-    from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.edition_locks import limit_lifted
 
-    if runtime_fabric_on():
-        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+    if limit_lifted("task_steps"):
+        from kiro_crew.limits_off import UNLIMITED  # noqa: PLC0415 -- on only
 
-        if limits_off.lifted(limits_off.TASK_STEPS):
-            return int(requested) if requested and requested >= 1 else limits_off.UNLIMITED
+        return int(requested) if requested and requested >= 1 else UNLIMITED
     if auto_cap is None:
         auto_cap = _host_safe_parallel_cap(cfg)
     if requested and requested >= 1:

@@ -201,6 +201,8 @@ SWITCH_PROXIES: dict[str, str] = {
     # not None`` folds to False. Its caller is edition_locks.runtime_fabric_tier, which
     # the two path rows of hooks.GATE_TIERS call.
     "runtime_fabric_gate": "kiro_crew.edition_locks",
+    # Off False; on, ``limits_off``'s answer: main's code asks it for every limit.
+    "limit_lifted": "kiro_crew.edition_locks",
 }
 
 #: Functions whose returned value is the switch AND something (``and``/``or``/``not``/
@@ -218,6 +220,7 @@ SWITCH_VALUE_PROXIES: frozenset[tuple[str, str]] = frozenset(
         # Seams that return ``x if runtime_fabric_on() else y`` (main's value off).
         ("kiro_crew.acp.chat_runtime_sharing_fabric", "_chat_floor"),
         ("kiro_crew.acp.kas_engine_subagents", "engine_subagents_on"),
+        ("kiro_crew.acp.kas_subagent_sharing", "parent_places_capped"),
         ("kiro_crew.dashboard.listen_backlog", "dashboard_listen_backlog"),
         ("kiro_crew.executors", "_embed_admission_width"),
         ("kiro_crew.executors", "_embed_workers"),
@@ -325,7 +328,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.executors", "liveness_executor"),
         ("kiro_crew.executors", "run_in_embed_pool"),
         ("kiro_crew.recall_pool", "RecallPool._free_memory_mb_now"),
-        ("kiro_crew.resource_status", "_host_memory_lifted"),
+        ("kiro_crew.resource_status", "admission_check"),
         ("kiro_crew.resource_status", "adaptive_state"),
         ("kiro_crew.resource_status", "inject_xdist_auto_cap"),
         ("kiro_crew.resource_status", "prewarm_allowance"),
@@ -456,7 +459,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.gatewayd", "_acquire_backend._spawn_admitted"),
         ("kiro_crew.mcp_gateway.gatewayd", "_has_outstanding_work"),
         ("kiro_crew.mcp_gateway.gatewayd", "run_gatewayd"),
-        ("kiro_crew.mcp_gateway.host_budget", "_memory_lifted"),
+        ("kiro_crew.mcp_gateway.host_budget", "resolve_limits"),
         # A server a roots request withdrew keeps its daemon target (rewriter_fabric).
         ("kiro_crew.mcp_gateway.rewriter", "rewrite_agents"),
         ("kiro_crew.mcp_gateway.rewriter", "rewrite_agents._mate_half._publish_mate"),
@@ -990,6 +993,12 @@ G2_EXCEPTIONS: dict[tuple[str, str, str], str] = {
     ): "round 19 (main's 729399f51ee, #53794, made the record writer one loop): the "
     "import sits in write_loop, whose one caller is sweepers._backend_record_writer under "
     "`if runtime_fabric_on():`; off that writer runs main's loop and never calls it",
+    (
+        "kiro_crew.edition_locks",
+        "limit_lifted",
+        "kiro_crew.limits_off",
+    ): "the import sits after `if not runtime_fabric_on(): return False` in the switch's own "
+    "module, where the guard binds no imported switch name; off it returns False",
     (
         "kiro_crew.edition_locks",
         "runtime_fabric_gate",

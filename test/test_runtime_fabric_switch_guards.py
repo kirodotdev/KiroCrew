@@ -266,6 +266,9 @@ def test_every_switch_proxy_in_the_tree_is_listed() -> None:
             e, v = _switch_returners(g.module_of(rel), src, DATA.SWITCH_PROXIES)
             exact.update(e)
             valued |= v
+    # On it answers more than the switch; off it is False, as the fold reads it
+    # (``test_mains_code_asks_one_entry_for_named_limits_and_off_reads_nothing``).
+    exact["limit_lifted"] = "kiro_crew.edition_locks"
     assert exact == DATA.SWITCH_PROXIES, _red([f"{exact=}"])
     assert valued == DATA.SWITCH_VALUE_PROXIES, _red([f"{valued=}"])
 
