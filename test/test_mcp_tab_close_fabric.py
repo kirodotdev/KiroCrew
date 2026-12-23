@@ -331,6 +331,31 @@ async def test_rf_row_59_the_close_leaves_every_other_chat_on_its_tab(
 
 
 @pytest.mark.asyncio
+async def test_rf_row_59_a_crashed_tab_of_another_chat_stops_no_close(
+    tmp_path, monkeypatch, leave_at_once
+):
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
+    backend, browser = await _browsing(tmp_path)
+    c = ("stub-c", "dashboard:chat-c")
+    await _calls(backend, browser, *c)
+    await _calls(backend, browser, "stub-b", B, "browser_tabs", action="new")
+    await _calls(backend, browser, *c, "browser_tabs", action="new")
+    caller_scope.state(backend).tab_active[tab_tenancy.context_name(c[1])] = 0
+    real, failed = caller_scope._internal_call, []
+
+    async def crashes(self: Any, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        index = arguments.get("index")
+        if arguments["action"] == "select" and browser.tabs[index] != B_TAB:
+            failed.append(index)
+            raise RuntimeError("Target crashed")
+        return await real(self, tool, arguments)
+
+    monkeypatch.setattr(caller_scope, "_internal_call", crashes)
+    await _leaves(backend, browser, "stub-b")
+    assert failed and B_TAB not in browser.tabs
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("back_at", ["queued", "select"])
 async def test_rf_row_59_a_chat_back_before_its_close_runs_keeps_its_page(
     tmp_path, monkeypatch, leave_at_once, back_at
@@ -397,7 +422,7 @@ async def test_rf_row_59_a_spawn_notes_whose_browser_it_is(monkeypatch, secret):
     await gw._acquire_backend(pool, key, lambda _k: (LAUNCH[0], LAUNCH[1:], {"A": "1"}, "/tmp"))
     assert tab_tenancy_fabric._closing(backend).own_browser is not bool(secret)
     await _drain_task(backend._stdout_task)
-    await pool.shutdown_all(timeout=0.1)
+    await pool.shutdown_all()
 
 
 @pytest.mark.parametrize(

@@ -233,7 +233,10 @@ async def _back_to_its_tab(
     its = _tabs_in(reply, current.context)
     saved = scope.state(self).tab_active.get(current.context)
     if saved is not None and saved < len(its) and its[saved].index != current.index:
-        await tab_call({"action": "select", "index": its[saved].index})
+        try:
+            await tab_call({"action": "select", "index": its[saved].index})
+        except Exception:  # noqa: BLE001 - a crashed tab; its chat's next call meets it anyway
+            logger.debug("backend pid=%s: a chat's tab was not selected", self.pid, exc_info=True)
 
 
 async def close_departed(
@@ -246,7 +249,8 @@ async def close_departed(
 
     Returns at once for a chat's own close call. Each tab is made current first and the
     current one closed, so a tab of another chat that goes meanwhile shifts no index onto
-    the wrong one; only this very tab going between those two calls would. It stops where the chat came back or the tabs are not those counted.
+    the wrong one; only this very tab going between those two calls would. It stops where
+    the chat came back or the tabs are not those counted.
     """
     if pending.stub_uuid != _CLOSING_STUB:
         return
