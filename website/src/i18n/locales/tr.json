@@ -22864,7 +22864,7 @@
       },
       "defaultApprovalMode": {
         "label": "Varsayılan Onay Modu",
-        "description": "Yeni sohbetler bu modda başlar. “Açık sohbetlere uygula” herkesin açık sohbetlerini de değiştirir, elle ayarlananları da. Bot, uygulama, zamanlanmış ve Slack sohbetleri kendi modunu korur. Benim için onayla kullanamayan sohbetler Normal kullanır.",
+        "description": "Yeni sohbetler bu modda başlar. “Açık sohbetlere uygula” tüm açık sohbetleri değiştirir, senin ya da diğer kişilerin elle ayarladıkları da dahil. Bot, uygulama, zamanlanmış ve Slack sohbetleri değişmez. Benim için onayla kullanamayan sohbetler Normal olur.",
         "apply_to_open_chats": "Açık sohbetlere uygula",
         "apply_failed": "Açık sohbetler değiştirilemedi. Yeniden dene.",
         "applied_not_saved_one": "{{count}} açık sohbete uygulandı, ancak {{productName}} varsayılanı kaydedemedi.",

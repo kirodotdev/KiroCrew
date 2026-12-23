@@ -22374,7 +22374,7 @@
       },
       "defaultApprovalMode": {
         "label": "Modalità di approvazione predefinita",
-        "description": "Le nuove chat partono in questa modalità. «Applica alle chat aperte» cambia anche le chat aperte di tutti, anche quelle impostate a mano. Le chat di Bot, delle app, programmate e di Slack mantengono la loro modalità. Le chat che non possono usare Approva per me usano Normale.",
+        "description": "Le nuove chat partono in questa modalità. «Applica alle chat aperte» cambia tutte le chat aperte, anche quelle impostate a mano da te o da altre persone. Le chat di Bot, delle app, programmate e di Slack non cambiano. Le chat che non possono usare Approva per me passano a Normale.",
         "apply_to_open_chats": "Applica alle chat aperte",
         "apply_failed": "Impossibile cambiare le chat aperte. Riprova.",
         "applied_not_saved_one": "Applicato a {{count}} chat aperta, ma {{productName}} non è riuscito a salvare la modalità predefinita.",

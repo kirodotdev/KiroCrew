@@ -12077,7 +12077,7 @@
       },
       "defaultApprovalMode": {
         "label": "Default Approval Mode",
-        "description": "New chats start on this mode. Apply to open chats also changes everyone's open chats, even ones set by hand. Bot, app, scheduled and Slack chats keep their mode. Chats that can't use Approve for me use Normal.",
+        "description": "New chats start on this mode. Apply to open chats changes all open chats, even ones you or other people set by hand. Bot, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.",
         "apply_to_open_chats": "Apply to open chats",
         "apply_failed": "Could not change the open chats. Try again.",
         "applied_not_saved_one": "Applied to {{count}} open chat, but {{productName}} could not save the default.",
