@@ -404,6 +404,7 @@ import pytest  # noqa: E402 -- the children above run without the suite
 from launch_import_snapshot import ROWS, Remote, _jsonl  # noqa: E402
 
 from kiro_crew.memory_cloud_sync import records  # noqa: E402
+from kiro_crew.testing.wait import default_timeout  # noqa: E402
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the worker runs on Linux")
 
@@ -488,8 +489,14 @@ class Box:
         from unittest.mock import AsyncMock
 
         from kiro_crew.memory_cloud_sync import launch_import, restore
+        from kiro_crew.shared_crew import preview
 
         monkeypatch.setattr(restore, "_login", AsyncMock(return_value=self.remote))
+        # On the box the worker is a new process, and it reads whether this home is a
+        # personal one at its own start. This process keeps the answer an earlier test
+        # of the same pytest worker took of another home; it is never reset between tests.
+        monkeypatch.setattr(preview, "_boot_stored", None)
+        monkeypatch.setattr(preview, "_boot_personal", False)
         launch_import._import(SOURCE, OWNER)
         return json.loads((self.home / "memory_cloud_sync/launch-import.json").read_bytes())
 
@@ -616,29 +623,6 @@ def test_the_imported_home_keeps_the_provisioned_state_and_holds_the_imported_me
     assert facts["config"]["endorsed_is_disk"] and facts["config"]["served"] == config_after
     assert facts["config"]["agents"] == ["alice", "default"]
     assert facts["config"]["stores"] == ["default", store]
-    # In a private mount namespace seal the config and the sync state read-only,
-    # as the Linux sandbox does. Read with the same resolver a gateway uses.
-    child_code = "from kiro_crew.config.loader import KiroCrewConfig, config_path; import json; print(json.dumps([str(config_path()), sorted(KiroCrewConfig.load().agents)]))"
-    probe = subprocess.run(
-        [
-            "unshare",
-            "-Urnm",
-            "--propagation",
-            "private",
-            "sh",
-            "-ec",
-            'for path in "$KIROCREW_HOME/config.json" "$KIROCREW_HOME/memory_cloud_sync"; do mount --no-mtab --bind "$path" "$path"; mount --no-mtab -o remount,bind,ro "$path"; done; exec "$@"',
-            "sh",
-            sys.executable,
-            "-c",
-            child_code,
-        ],
-        check=True,
-        capture_output=True,
-        encoding="utf-8",
-        env={**os.environ, "HOME": str(box.user)},
-    )
-    assert json.loads(probe.stdout) == [facts["config_path"], facts["config"]["agents"]]
     # B.6 -- the imported values, distinct per store, and a rebuilt index.
     reads = {(row["metadata"]["crew.store"], row["metadata"]["crew.id"]): row for row in ROWS}
     assert len(facts["reads"]) == len(ROWS)
@@ -690,6 +674,55 @@ def test_the_imported_home_keeps_the_provisioned_state_and_holds_the_imported_me
     for secret in box.secrets():
         if secret in logged:
             pytest.fail("credential present in captured output", pytrace=False)
+
+
+def _private_mount_namespace_refusal() -> str:
+    """Why this host cannot make a private mount namespace as this user, or ``""``."""
+    try:
+        probe = subprocess.run(
+            ["unshare", "-Urnm", "--propagation", "private", "true"],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    except OSError as exc:
+        return type(exc).__name__
+    return "" if probe.returncode == 0 else (probe.stderr.strip() or "unshare failed")
+
+
+def test_the_imported_config_loads_from_a_home_sealed_read_only(tmp_path, monkeypatch):
+    refusal = _private_mount_namespace_refusal()
+    if refusal:
+        # A runner that denies unprivileged user namespaces (AppArmor on the CI fleet).
+        pytest.skip(f"this host cannot make a private mount namespace: {refusal}")
+    box = Box(tmp_path, monkeypatch, register=True)
+    box.install(monkeypatch)
+    facts = box.verify(rows=False)
+    assert facts["config"]["agents"] == ["alice", "default"]
+    # In a private mount namespace seal the config and the sync state read-only,
+    # as the Linux sandbox does. Read with the same resolver a gateway uses.
+    child_code = "from kiro_crew.config.loader import KiroCrewConfig, config_path; import json; print(json.dumps([str(config_path()), sorted(KiroCrewConfig.load().agents)]))"
+    probe = subprocess.run(
+        [
+            "unshare",
+            "-Urnm",
+            "--propagation",
+            "private",
+            "sh",
+            "-ec",
+            'for path in "$KIROCREW_HOME/config.json" "$KIROCREW_HOME/memory_cloud_sync"; do mount --no-mtab --bind "$path" "$path"; mount --no-mtab -o remount,bind,ro "$path"; done; exec "$@"',
+            "sh",
+            sys.executable,
+            "-c",
+            child_code,
+        ],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+        env={**os.environ, "HOME": str(box.user)},
+    )
+    assert json.loads(probe.stdout) == [facts["config_path"], facts["config"]["agents"]]
 
 
 @pytest.mark.parametrize(

@@ -201,13 +201,19 @@ def test_create_route_through_provisioner_to_readable_destination(
     if backup_at_activation:
         backup.write_bytes(b"preserve this backup")
     called = []
+    # The job never carries the worker's own refusal; a failed run names it here.
+    refusals = []
 
     def ssm(instance_id, script, profile, region, **opts):
         called.append(instance_id)
         assert instance_id == TARGET["instance_id"] and f"{SOURCE}:{OWNER}" in script
         # A separate destination worker has its own event loop and its own gateway lock.
         with ThreadPoolExecutor(1) as remote:
-            remote.submit(box.install, monkeypatch).result()
+            try:
+                remote.submit(box.install, monkeypatch).result()
+            except Exception as exc:
+                refusals.append(f"{type(exc).__name__}: {exc}")
+                raise
         return SimpleNamespace(ok=True, stdout=transport._DONE)
 
     monkeypatch.setattr(transport.ssm, "run_command", ssm)
@@ -231,9 +237,10 @@ def test_create_route_through_provisioner_to_readable_destination(
         assert backup.read_bytes() == b"preserve this backup"
         assert job.status == lj.FAILED and job.import_step.state == lj.STEP_FAILED
         assert "Could not confirm memory import" in job.error
+        assert refusals == ["LoadRefused: not_empty"]
         assert not (box.home / "memory_cloud_sync/launch-import.json").exists()
         return
-    assert job.status == lj.DONE and job.import_step.state == lj.STEP_DONE, job.error
+    assert job.status == lj.DONE and job.import_step.state == lj.STEP_DONE, (job.error, refusals)
     config = box.verify(rows=True)["config"]
     assert config["agents"] == ["alice", "default", "mate"]
     store = config["served"]["agents"]["mate"]["memory_store"]
