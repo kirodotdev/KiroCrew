@@ -819,6 +819,26 @@ class TestTheWorkersFollowTheirCreator:
         assert worker._trust is True
         assert _turned_off_rows(state) == []
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("picked", [False, True])
+    async def test_a_mode_picked_during_the_restore_is_not_handed_to_the_workers_again(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, picked: bool
+    ) -> None:
+        # The lead came back early. The owner set it to Normal and an app, which may not
+        # raise a worker, set the same mode again before the restore ended.
+        state = await _boot(home)
+        lead, worker = _lead_and_worker(state, monkeypatch)
+        held = (chat_trust_restart.HeldMode(KEY, "trust_reads", slot_history_key(lead), True),)
+        await chat_trust_restart.restore_chat(state, held, KEY)
+        assert lead._trust_reads is True and worker._trust_reads is False
+        if picked:
+            chat_trust_restart.note_mode_pick(state, lead)
+
+        await _restore_and_report(state, held)
+        await _settle(state)
+        assert lead._trust_reads is True
+        assert worker._trust_reads is (not picked)
+
     def test_an_inherited_worker_is_recorded_as_not_kept(self) -> None:
         # It follows its creator again, so its own mode is not recorded as kept.
         slot = SimpleNamespace(_posture_inherited=True)

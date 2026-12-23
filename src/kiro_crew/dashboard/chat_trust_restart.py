@@ -902,6 +902,12 @@ def _undo_restore(
     _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:refused")
 
 
+def _picked_since_boot(state: Any, entry: HeldMode) -> bool:
+    """Whether a mode was picked for *entry*'s session, or for every chat, since the boot."""
+    picked: set[str] = getattr(state, _PICKS_ATTR, set())
+    return _ALL_SESSIONS in picked or entry.session in picked
+
+
 def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     """Give restored *slot* back its kept mode, as the picker writes it. Returns success.
 
@@ -921,8 +927,7 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     if entry.mode != "normal" and not session_mode_permitted(entry.mode):
         _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:policy")
         return False
-    picked: set[str] = getattr(state, _PICKS_ATTR, set())
-    if _ALL_SESSIONS in picked or entry.session in picked:
+    if _picked_since_boot(state, entry):
         _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:picked_since_boot")
         return False
     sharing = [s for s in list(state._slots.values()) if effective_session_key(s) == entry.session]
@@ -969,8 +974,7 @@ def _keep_for_late_sharers(state: Any, slot: Any, entry: HeldMode) -> None:
     """Give *slot*'s kept mode to the chats of its session that were rebuilt after it."""
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-    picked: set[str] = getattr(state, _PICKS_ATTR, set())
-    if _ALL_SESSIONS in picked or entry.session in picked:
+    if _picked_since_boot(state, entry):
         return
     holds = (_held_mode(slot), slot._mode_own_pick)
     if any(
@@ -982,9 +986,15 @@ def _keep_for_late_sharers(state: Any, slot: Any, entry: HeldMode) -> None:
 
 
 def _hand_to_workers(state: Any, entry: HeldMode) -> None:
-    """Hand *entry*'s mode to its chat's inheriting workers, while the chat holds it."""
+    """Hand *entry*'s mode to its chat's inheriting workers, while the chat holds it.
+
+    Not once a mode was picked since the boot, even the same one: that pick handed on
+    what it may, and an app's pick may not raise a worker.
+    """
     from kiro_crew.dashboard.chat_handlers import _apply_inherited_postures
 
+    if _picked_since_boot(state, entry):
+        return
     slot = state.get_slot(entry.key)
     if slot is None or entry.mode in _QUIET_MODES or _held_mode(slot) != entry.mode:
         return

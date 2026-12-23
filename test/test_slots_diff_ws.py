@@ -3,7 +3,8 @@
 End to end through ``api_ws``: a tab that declares ``slot_diff.1`` gets a numbered
 full list on the first coalesced push and ``slots_diff`` frames after it, a tab that
 declares only ``slot_patch`` keeps getting full lists, a ``slots_resync`` message is
-answered with the held list to that tab alone, and an app token that declares the
+answered with the held list to that tab alone (with a push when the tab holds no
+numbered list), and an app token that declares the
 capability is served as if it had not.
 
 The coalescing window is patched to zero, so each push broadcasts at once and a
@@ -145,9 +146,12 @@ async def test_a_diff_tab_gets_deltas_and_a_patch_tab_full_lists(e2e_state):
         await diff_tab.send_json({"type": "slots_resync"})
         answer = await _next_slot_frame(diff_tab)
         assert answer["type"] == "slots" and answer["slotsSeq"] == delta["data"]["seq"]
-        # A resync from a tab without the capability is ignored: the next frame
-        # either tab gets is the next push's.
+        # A tab without the capability is answered with a push, so a tab whose connect
+        # snapshot failed gets a list on an idle gateway too.
         await patch_tab.send_json({"type": "slots_resync"})
+        answer = await _next_slot_frame(patch_tab)
+        assert answer["type"] == "slots" and "slotsSeq" not in answer
+        assert (await _next_slot_frame(diff_tab))["type"] == "slots_diff"
         await diff_tab.send_json({"type": "slots_resync"})
         assert (await _next_slot_frame(diff_tab))["type"] == "slots"
         _push_and_fence(e2e_state)
