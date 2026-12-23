@@ -39,7 +39,8 @@ from kiro_crew.config.sections import (
     DecisionProviderConfig,
     DecisionsConfig,
 )
-from kiro_crew.decisions import gate, local_models
+from kiro_crew.credential_cut import MARK
+from kiro_crew.decisions import gate, local_models, prompt_budget
 from kiro_crew.decisions import provider as provider_mod
 from kiro_crew.decisions.types import Answer, Box, Choice, ImageAsset, Noul
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -522,6 +523,79 @@ def test_a_long_page_sends_a_pick_laya_accepts(seam, tmp_path):
     assert result["ok"] is True and result["ref"] == "e2"
     choice = seam.provider.calls[0]["questions"][0]
     assert len(choice.options) == 100
+
+
+def _pick_state(seam, tmp_path) -> tuple[dict, list]:
+    seam.provider.calls.clear()
+    _run("click", {"target": "add the red kettle to the cart"}, _ctx(_LongPage(), tmp=tmp_path))
+    return seam.provider.calls[0]["state"], seam.provider.calls[0]["questions"]
+
+
+def test_a_long_page_pick_cuts_its_options_and_keeps_its_whole_outline(seam, tmp_path, monkeypatch):
+    whole, untrimmed = _pick_state(seam, tmp_path)
+    monkeypatch.setattr(prompt_budget, "prompt_room", lambda **kwargs: 1500)
+    state, questions = _pick_state(seam, tmp_path)
+    assert state["page"] == whole["page"]
+    assert 0 < len(questions[0].options) < len(untrimmed[0].options)
+    assert set(questions[0].options) == set(state["pick_options"])
+    assert [q.id for q in questions[1:]] == ["present", "error_shown", "not_found", "bot_check"]
+
+
+def _check_state(seam, tmp_path) -> tuple[dict, list]:
+    seam.provider.calls.clear()
+    _run("click", {"ref": "e1"}, _ctx(_LongPage(), tmp=tmp_path))
+    return seam.provider.calls[-1]["state"], seam.provider.calls[-1]["questions"]
+
+
+def test_a_long_outline_check_cuts_both_outlines_to_the_room(seam, tmp_path, monkeypatch):
+    seam.write(browser_images=False)
+    whole, _ = _check_state(seam, tmp_path)
+    monkeypatch.setattr(prompt_budget, "prompt_room", lambda **kwargs: 600)
+    state, questions = _check_state(seam, tmp_path)
+    for key in ("before_page", "after_page"):
+        assert len(state[key]) < len(whole[key])
+        assert whole[key].startswith(state[key].removesuffix(MARK))
+    assert prompt_budget.prompt_size(state, questions) <= 600
+
+
+@pytest.mark.parametrize("seen, band", [(0.02, "unsure"), (0.95, "yes")], ids=["no", "yes"])
+def test_a_cut_outline_check_keeps_only_a_yes_it_read(seam, tmp_path, monkeypatch, seen, band):
+    def _answers(qs):
+        out = _clear_answers(qs)
+        for qid in ("as_expected", "error_shown"):
+            if qid in out:
+                out[qid] = Answer(id=qid, value=seen, p=0.95)
+        return out
+
+    seam.write(browser_images=False)
+    seam.provider = FakeProvider(_answers)
+    whole = _run("click", {"ref": "e1"}, _ctx(_LongPage(), tmp=tmp_path))["verify"]
+    assert whole["as_expected"] == whole["error_shown"] == ("yes" if band == "yes" else "no")
+    monkeypatch.setattr(prompt_budget, "prompt_room", lambda **kwargs: 600)
+    cut = _run("click", {"ref": "e1"}, _ctx(_LongPage(), tmp=tmp_path))["verify"]
+    assert cut == {**whole, "as_expected": band, "error_shown": band}
+
+
+def test_an_outline_check_that_fits_is_untouched(seam, tmp_path, monkeypatch):
+    seam.write(browser_images=False)
+    whole, _ = _check_state(seam, tmp_path)
+    monkeypatch.setattr(prompt_budget, "prompt_room", lambda **kwargs: 10**9)
+    assert _check_state(seam, tmp_path)[0] == whole
+
+
+def test_a_ladder_that_halves_past_its_floor_ends_on_it():
+    from kiro_crew.browser_harness import decide as bdecide
+
+    assert bdecide.outline_rungs(1594) == [1594, 797, bdecide.MIN_OUTLINE_CHARS]
+    assert bdecide.outline_rungs(1000) == [1000, 500]
+    assert bdecide.pick_rungs(100) == [100, 50, 25, 12, bdecide.MIN_OPTIONS]
+    assert bdecide.pick_rungs(8) == [8]
+
+
+def test_a_page_that_fits_keeps_its_whole_outline(seam, tmp_path, monkeypatch):
+    whole, _ = _pick_state(seam, tmp_path)
+    monkeypatch.setattr(prompt_budget, "prompt_room", lambda **kwargs: 10**9)
+    assert _pick_state(seam, tmp_path)[0] == whole
 
 
 @pytest.mark.parametrize(

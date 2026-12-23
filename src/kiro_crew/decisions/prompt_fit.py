@@ -160,7 +160,7 @@ def begin(
     try:
         if spec is None or not spec.local or not math.isfinite(budget_secs):
             return None
-        key = (str(getattr(provider, "endpoint", "") or ""), str(model or ""))
+        key = _key(provider, model)
         tokens = prompt_tokens(render())
         with _lock:
             budget_ms = budget_secs * 1000.0
@@ -235,6 +235,60 @@ def note_timeout(call: Call | object | None, budget_secs: float, waited_ms: floa
     with _lock:
         window = _timeouts.setdefault(call.key, deque(maxlen=SAMPLES_KEPT))
         window.append((call.tokens, budget_ms, _clock()))
+
+
+#: Share of a call's budget a point plans its prompt to fill. The rest absorbs
+#: the spread between a typical answer and a slow one: on the 8-vCPU machine the
+#: module docstring names, a 2B model's p95 was 1.0 to 1.3 times its p50 on the
+#: same prompt, and 0.75 times 1.3 stays under the budget.
+ROOM_SHARE = 0.75
+
+
+def _key(provider: Any, model: str) -> tuple[str, str]:
+    return (str(getattr(provider, "endpoint", "") or ""), str(model or ""))
+
+
+def token_room(spec: Any, provider: Any, model: str, budget_secs: float) -> int | None:
+    """The most tokens a prompt to *spec* is predicted to answer in, or ``None``.
+
+    ``None`` when *spec* is not the local one or its cost is not measured yet.
+    The prediction is :func:`begin`'s, held to :data:`ROOM_SHARE` of
+    *budget_secs*. It is raised to :data:`MIN_SAMPLE_TOKENS` when a prompt that
+    size is still predicted inside the whole budget, because a smaller request is
+    never sampled and the fit could not learn that the model got faster.
+    Never raises.
+    """
+    try:
+        if spec is None or not spec.local or not math.isfinite(budget_secs) or budget_secs <= 0:
+            return None
+        with _lock:
+            window = _samples.get(_key(provider, model))
+            if window is None or len(window) < SAMPLES_NEEDED:
+                return None
+            fixed, per_token = _fit(window)
+        if not per_token > 0:
+            return None
+        budget_ms = budget_secs * 1000.0
+        room = max(0, int((ROOM_SHARE * budget_ms - fixed) / per_token))
+        if room < MIN_SAMPLE_TOKENS and fixed + MIN_SAMPLE_TOKENS * per_token < budget_ms:
+            return MIN_SAMPLE_TOKENS
+        return room
+    except Exception:
+        return None
+
+
+def typical_ms(spec: Any, provider: Any, model: str) -> float | None:
+    """The median time of the measured answers from *spec*, or ``None``. Never raises."""
+    try:
+        if spec is None or not spec.local:
+            return None
+        with _lock:
+            window = _samples.get(_key(provider, model))
+            if window is None or len(window) < SAMPLES_NEEDED:
+                return None
+            return float(statistics.median(ms for _, ms, _ in window))
+    except Exception:
+        return None
 
 
 def reset() -> None:
