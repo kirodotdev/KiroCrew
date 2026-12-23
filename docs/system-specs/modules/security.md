@@ -525,6 +525,85 @@ A per-server share that restarts the broker resets open chats even with
 **Restart open chats to use it** unchecked: subscribed stubs cannot reconnect.
 The reset defers busy chats until their turn ends and reports `sessions_reset`.
 
+kiro-cli's permission rule files are read-only on both of Kiro Crew's launchers while
+the owner's `mcp.protect_kiro_permission_rules` switch is on
+(`sandbox_permission_rules`; the switch is described under "kiro-cli's tool
+auto-approve rules" below). Each spawn reads the same gate the file tools read
+(`security.paths._permission_rule_rows`) once (`fenced_leaves`; on Linux before the
+pre-spawn passes record the identities the launcher pins, since loading the config can
+rewrite `config.json`), and the Linux create step below and `permission_rule_targets`
+both take that one reading, so the names a
+spawn creates and the names it seals never come from two values of the switch. A session
+that is already running keeps the sandbox it started with (and so does a chat that joins
+such a process under ACP runtime sharing). While the gate returns the leaves,
+`permission_rule_targets` names `permissions.yaml` and `permissions.json` in `settings` and
+the whole `workspace-roots` folder under each kiro home the registry's targets use
+(`$HOME/.kiro`, the resolved kiro home and an accepted `KIRO_HOME` as written; a
+spelling whose `..` parts, collapsed as text, would name another directory, as after a
+link, is kept only as its resolved path). A relative `KIRO_HOME` is anchored to the
+gateway's working directory, and dropped when the gateway has none. Residual: under a
+relative `KIRO_HOME` (unsupported), the engine child, which starts in the chat's
+workspace, may read a workspace-relative copy of the rule files, which stays unsealed
+for the shell as it already is for the file tools. `permission_rule_targets` also names
+each one's resolved path, except an existing path the spelling does not reach (a
+dangling link whose stored target goes through a missing folder and then `..` resolves,
+as text, onto an existing path; that path is not sealed, and on Linux, until the next
+launch, a command that creates the missing folder can write through the link), or one a lookup
+cannot reach (a path through a regular file).
+A rule file name that exists as something other than a regular
+file (a folder, or a link to a folder or a device), a `workspace-roots` that exists
+as something other than a folder (a file, or a link to one), and a name, or the target
+of its link, whose path runs through a regular file (for example a stale link into a
+moved dotfiles tree), is left out with a warning on both launchers,
+so its target is not made read-only and a sandboxed shell can still replace that name. A config read that cannot establish the owner's choice keeps
+the seal on, as it keeps the file-tool fence on. They ride the kiro agents tree's host field, so each is
+sealed with its parents guarded against rename, and an operator write exception that
+holds one is ignored with a `SECURITY:` warning, as for the registry. With the switch
+off the list is empty and the sandbox is as it was. Seatbelt denies the paths it keeps,
+whether or not they exist. The Linux launcher seals a name that exists, so
+`materialize_permission_rules` first creates an absent `workspace-roots` (0o700), and,
+when neither rule file name exists in `settings`, a `permissions.yaml` there holding
+`rules: []` (the bytes kiro-cli writes before its first saved rule, so it adds no rule;
+0o600, exclusive, through the registry's `_publish_empty_ceiling`; `settings` is
+created 0o700 when absent). The file stays after the switch is turned off. The engine
+reads `permissions.yaml` before `permissions.json`, so a `permissions.json` the person
+writes by hand next to it later is not read until they move its rules into
+`permissions.yaml` or delete that file; the engine's own rule writer already picks the existing
+`permissions.yaml`. Like the registry's, that step never refuses a spawn: a
+name it cannot create is logged and left unsealed for that spawn. A name that is a link
+to a missing target (one whose lookup ends in ENOENT, not one whose path runs through a
+file, which is left out above) is left as it is, so on Linux it stays unsealed until
+its target exists (Seatbelt denies creating the target). Also on Linux, a sandboxed
+command can take the search permission off `settings`; the next launch then cannot read
+the rule files' kind there, leaves them out with the wrong-kind warning, and that
+spawn's commands can write them. Also on Linux, a `workspace-roots` folder with a
+filesystem mounted below it is left out with a warning, since the launcher's per-folder
+seal cannot cover a mount it inherits locked; that spawn's commands can change it (the
+file-edit tools stay refused), and the rule files in `settings` stay sealed. Residual, Linux only:
+when `permissions.json` exists in `settings` and `permissions.yaml` does not, the
+launcher seals the json and creates nothing (a placeholder `permissions.yaml`, even an
+empty one, would take the place of the person's json: the KAS engine's rule reader takes
+the first of the two names that exists, whatever it holds, unlike the first-non-blank
+choice of kiro-cli's workspace trust reader that `kiro_cli_workspace_trust._policy_path`
+ports), so a sandboxed shell can still create `permissions.yaml`, and the
+engine then reads it in place of `permissions.json`. Closing that would need a seal of
+the whole `settings` folder, which other in-sandbox settings writes need, or a move of
+the person's file; neither is made. Seatbelt denies the absent name, so macOS has no
+such gap. Also Linux only: each sealed name is a per-file bind, and, as for the keystone
+config files below, the kernel detaches a file bind whose target is renamed over from
+another mount namespace, so after a rule file is replaced by a rename outside the sandbox
+(an editor that saves by rename, for example) a sandbox that was already running can
+write that name until it respawns. No endorsed copy stands behind these files.
+Seatbelt's deny is by path, so a rename does not lift it. kiro-cli's own
+writer saves a rule to these files only for a `user` or `workspace` consent scope,
+which Kiro Crew's permission answer never carries; an `allow_always` answer keeps its
+rule in the engine's memory for that session, as before, so the seal changes no
+answer. A sandboxed write gets `Read-only file system` (Linux) or
+`Operation not permitted` (macOS); the person edits the files in their own editor or
+turns the switch off. Not covered: wherever Kiro Crew applies no sandbox of its own
+(`agent.sandbox` `off`, a macOS spawn delegated to kiro-cli's internal sandbox, and
+Windows), where the file-tool refusal is the only fence.
+
 A project's own MCP files are sealed under the same decision
 (`project_mcp_files`): kiro-cli and KAS read `<folder>/.kiro/settings/mcp.json`
 when a session starts in that folder on a spec with `includeMcpJson`, and Claude
@@ -4657,7 +4736,7 @@ The owner turns it on or off in Settings → Security → Safety switches (see "
 safety switches" below).
 
 **kiro-cli's tool auto-approve rules (`permissions.yaml` / `permissions.json`): the agent's
-file-edit tools cannot write them once the owner opts in.** The engine behind the `kiro` and
+file-edit tools cannot write them once the owner opts in, and neither can a sandboxed shell (with the residuals named under the sandbox's kiro-cli files).** The engine behind the `kiro` and
 `kas` harnesses reads permission rules from these two file names in two places under its user
 directory: `~/.kiro/settings/` (the user's rules) and `~/.kiro/workspace-roots/<bucket>/` (one
 folder per workspace, which also records that workspace's trust answer). A rule with
@@ -4677,9 +4756,16 @@ The leaves stay in `_KIRO_CLI_WRITE_TIER_LEAVES`, which re-anchors a leaf under 
 only when the leaf is in the list being built, so a `KIRO_HOME` move and a symlink below
 `$HOME` are covered while it is on, and nothing is added while it is off. Reads are unchanged (`kiro_cli_workspace_trust` reads the
 workspace file). Every other file in `settings` stays writable. The fence is the same tier as
-the registry leaf and has the same reach. The writers that keep working write with their own
-file calls and never ask the gate: the engine saving a rule the user chose, and the user's own
-editor. Kiro Crew itself writes none of these files. `push_policy` never masks these leaves'
+the registry leaf and has the same reach. While it is on, the OS sandbox seals the same
+leaves read-only on both launchers (`sandbox_permission_rules`, under the sandbox's
+kiro-cli files above), so a sandboxed shell write is refused too, except in the cases named
+there; with it off neither
+layer adds anything. The writers that keep working write with their own
+file calls and never ask the gate: the user's own editor, and the engine saving a rule the user
+chose outside Kiro Crew's sandbox (inside it, Kiro Crew's permission answer never asks the
+engine to save one, so the seal refuses no save it makes). Kiro Crew itself writes none of these
+files, except the empty `permissions.yaml` and the `workspace-roots` folder the Linux seal creates
+(above). `push_policy` never masks these leaves'
 parents, whatever the setting. A refusal from the hook gate (`modification of write-protected
 config path`) gets the existing `deny_guidance.DENY_CLASS_TRUST_ROOT` guidance (say what needs
 changing and let the user edit it); the edit gate's refusal keeps the classification it has on
@@ -4711,8 +4797,13 @@ every dashboard session already reads; that view holds saved values, so each row
 the inverse toggle "Ask me before running tools set to auto-approve in a tool server's settings"
 (on means the key is `false`), so on is the stricter position for both. What each switch covers is exactly what the
 paragraphs above state, and the card's help text says the same: the protect fence refuses
-the agent's file-edit tools only (a shell command can still write the rule files, which have
-no OS sandbox seal; that caveat is a line of its own under the protect toggle), and turning
+the agent's file-edit tools, and while it is on Kiro Crew's OS sandbox also seals the rule
+files for a sandboxed shell (Linux and macOS). The caveat, a line of its own under the
+protect toggle, names where a command can still change them: "Commands that run outside
+Kiro Crew's sandbox (sandbox off, macOS sessions delegated to kiro-cli's own sandbox,
+Windows), or in a chat whose agent started before this was turned on, can still change
+these rules.", the places listed under the sandbox's kiro-cli files above, and a session
+that keeps the sandbox it started with. Turning
 `mcp.honour_auto_approve` off drops only `autoApprove`
 lists on MCP server entries, so a kiro-cli permission rule with `effect: allow`, and an
 "Always allow" tool grant made on the MCP Servers page or an approval card, still runs

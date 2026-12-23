@@ -18243,7 +18243,7 @@
           "section_title": "安全开关",
           "protect_label": "禁止智能体编辑自己的权限规则",
           "protect_desc": "开启：智能体的文件编辑工具无法修改让工具无需询问你即可运行的规则。关闭：可以修改。",
-          "protect_terminal_note": "这不包括智能体在终端中运行的命令：无论此开关开启还是关闭，这些命令都能修改这些规则。",
+          "protect_terminal_note": "在 {{productName}} 沙箱之外运行的命令（沙箱关闭时、macOS 会话交由 kiro-cli 自身沙箱处理时、Windows 上）仍可修改这些规则；开启此项前智能体就已启动的聊天中，命令同样可以修改。",
           "ask_label": "运行在工具服务器设置中设为自动批准的工具前先询问我",
           "ask_desc": "你在审批卡片上或在“MCP 服务器”中设为“始终允许”的工具，仍会直接运行，不询问你。",
           "restart_note": "重启 {{productName}} 后生效。",
