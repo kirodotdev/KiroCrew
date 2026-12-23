@@ -16384,6 +16384,13 @@ the service. A 401 or 403 renews the sign-in once (`rejected_access_token`) and 
 once, rebuilding the URL from the renewed sign-in, since it may name another region;
 nothing else is retried.
 
+**Crew's own calls.** `kiro_calls.call_kiro_as_crew(operation, payload)` sends an
+operation Crew's own code names through the same bounded CBOR transport with no app grant,
+in-flight cap or app audit row. It signs once or uses the credential pinned by the caller.
+A refusal never replays the body under a fresh login. Memory cloud sync and restore use
+this path
+([memory-skills-hooks](memory-skills-hooks.md#memory-cloud-sync-memory_cloud_sync)).
+
 **Errors.** `{"error": <message>, "code": <code>, "upstream": <upstream error or null>}`, the
 gateway's error contract (`test_error_code_contract.py`); `upstream` is `{status, type, message}`
 when the upstream answered an error. No status is 401, because an app client renews its app token on a 401.
@@ -16411,7 +16418,7 @@ Writers: `apps/kiro_operations.py`, `apps/kiro_calls.py`, `apps/routes_kiro.py`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`, `website/src/pages/appDetailPageStagedGrants.ts`.
-Tests: `test/test_app_kiro_calls.py`.
+Tests: `test/test_app_kiro_calls.py`; Crew's own call: `test/test_memory_cloud_sync_cloud.py`.
 
 ## 48. An app's own appearance-pack library (seam level 21)
 

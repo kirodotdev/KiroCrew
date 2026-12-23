@@ -444,6 +444,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Crew memory.",
     ),
     (
+        "Saved memory sent to the Kiro account",
+        "memory_cloud_sync/records.py",
+        "`outbound`: every saved lesson, fact, preference and episode a memory cloud "
+        "sync pass sends passes the shared credential + exfiltration-URL chain "
+        "(`migration.redact_model_written`) before it is put to the signed-in "
+        "person's Kiro account.",
+    ),
+    (
         "Recall queries sent to a memory provider",
         "memory_provider/recall.py",
         "An agent's `memory_recall` query passes the shared credential + "
@@ -1467,5 +1475,12 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "policy (`redact_via_context`) as one text, read with lines above the asked "
         "window so a key is seen whole; a key the read cut is withheld, and a "
         "redaction that fails shows nothing.",
+    ),
+    (
+        "Crew instance labels in the restore picker",
+        "memory_cloud_sync/restore_remote.py",
+        "`safe_label`: the owner terminal's picker and the dashboard's first-run list show "
+        "a cloud-provided instance label only when its characters are safe to print and "
+        "redact_and_truncate leaves the bounded label unchanged.",
     ),
 )

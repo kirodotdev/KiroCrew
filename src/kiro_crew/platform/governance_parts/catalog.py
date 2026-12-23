@@ -225,6 +225,21 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
         CAPABILITY, capability_default=True, scope_matchers={"agents": "identifier"}
     ),
     "capabilities.memory_writes": ScopeSpec(CAPABILITY, capability_default=True),
+    # Copying Crew's saved memory to the signed-in Kiro account, and loading it from
+    # there into a new home (``memory_cloud_sync``): memory text leaves the machine.
+    # Default True: the policy permits it unless it says otherwise; the owner's own
+    # setting, off by default, is what turns sync on. A policy sets
+    # ``{"capabilities": {"memory_cloud_sync": {"enabled": false}}}`` to forbid it,
+    # and then no request of the feature is made: no registration, upload, listing
+    # or download. Asked by ``memory_cloud_sync.control.refusal`` at every entry
+    # point that would send one (the sync round, the first-run list and load, the
+    # start that publishes a staged load, the terminal restore) and by the two
+    # write paths of ``memory.cloud_sync_enabled`` (the dashboard PATCH and
+    # ``kirocrew config set``), which refuse an enabling write so a forbidden host
+    # does not store ``true`` behind a switch that does nothing. Writing ``false``
+    # stays allowed. POLICY LAYER ONLY: a round is process-wide and carries no
+    # session. Data row only; CONTRACT_VERSION and the evaluator are untouched.
+    "capabilities.memory_cloud_sync": ScopeSpec(CAPABILITY, capability_default=True),
     # Web browsing (the ``browser`` MCP tool driving the agent's browser) is a
     # governable egress surface: an enterprise policy that denies it must stop
     # the agent browsing through the tool, not only through the shell

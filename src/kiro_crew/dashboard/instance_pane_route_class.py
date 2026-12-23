@@ -328,6 +328,19 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/relay-viewer/crews"),
         ("POST", "/api/relay-viewer/browser-open"),
         ("POST", "/api/relay-viewer/crews/seen"),
+        # The first-run memory load reads the account's Crew instances and one
+        # instance's memory with the remote's own Kiro sign-in. That is the machine
+        # owner's act; a capability holder must not start it or read the list.
+        ("GET", "/api/memory/cloud-restore/instances"),
+        # Deletes the remote's memory from its owner's Kiro account, with the
+        # remote's own sign-in, and asks a crew the remote reaches to do the same.
+        # The machine owner's act, never a capability holder's.
+        ("POST", "/api/memory/cloud-sync/erase"),
+        ("POST", "/api/instances/{id}/memory-erase"),
+        # What the remote's sync held back, and deleting the held removals on the
+        # remote's machine: its owner's answer, never a capability holder's.
+        ("GET", "/api/memory/cloud-sync/held"),
+        ("POST", "/api/memory/cloud-sync/held/apply"),
         # Re-sends a Tailscale invite, a sibling of the invite mint above.
         ("POST", "/api/shared-crew/tailscale/invites/{invite_id}/resend"),
         # The invite list, which carries each pending invite's own join link.

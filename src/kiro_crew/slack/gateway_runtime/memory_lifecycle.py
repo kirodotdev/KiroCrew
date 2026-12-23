@@ -567,10 +567,12 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
     """Run one paced repair loop across already-open V1 and V2 stores.
 
     Each visit also gives Dreaming (``memory.dream``) its turn; with the flag off
-    that reads the flag and nothing else.
+    that reads the flag and nothing else. Memory cloud sync
+    (``memory_cloud_sync.service``) gets its turn too and runs a round when one is due.
     """
     from kiro_crew import memory_dream
     from kiro_crew.executors import memory_background_executor
+    from kiro_crew.memory_cloud_sync import service as memory_cloud_sync
 
     def start_graph_build() -> None:
         # The memory graph's layout of each store with memories, open in this
@@ -663,6 +665,13 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
             raise
         except Exception:
             logger.warning("Dreaming visit deferred", exc_info=True)
+        try:
+            await memory_cloud_sync.gateway_visit(self)
+        except asyncio.CancelledError:
+            self._memory_repair_stop.set()
+            raise
+        except Exception:
+            logger.warning("Memory cloud sync visit deferred", exc_info=True)
         await asyncio.sleep(30)
 
 

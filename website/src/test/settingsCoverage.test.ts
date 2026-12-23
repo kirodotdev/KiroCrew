@@ -106,6 +106,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'PostureDisclosure.tsx': "read-only disclosure rows for SecurityPanel's posture section (manual entry security.live-security-posture)",
   'PromptInstructionsEditor.tsx': "the shared prompt-instructions composite; each page that mounts it is mapped and its row is indexed from that `<PromptInstructionsEditor>` use (chat.optimize-prompt-instructions, chat.title-instructions), so the editor has no tab of its own",
   'AboutPanelUpdateChanges.tsx': "read-only list of the changes an available update brings, under About > Updates; zero controls",
+  'useLaunchMemorySource.tsx': 'one-time snapshot selection for a new Crew, not a saved setting',
   'RemoteCrewWindowsNotice.tsx': "the Remote Crew Set-up tab's Windows-gateway notice in place of the AWS checklist; text and a guide link, zero controls",
   'ReportProblemCard.tsx': 'feedback action card, no settings',
   'SettingsSearch.tsx': 'the settings search box itself — indexing it would be self-referential',
@@ -339,12 +340,19 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'choice (2 radios), Identity Center start-URL/region and subnet ID fields — per-launch ' +
       'arguments sent with the launch request, not persistent settings',
   },
+  'useLaunchMemorySource.tsx': { counts: { SimpleSelect: 1 }, reason: 'one-time source for this launch only' },
   'RemoteCrewPanelCustomType.tsx': {
     counts: { input: 2 },
     reason:
       'the launch form\'s custom instance type: the filter box over the runtime-fetched list ' +
       'and one radio rendered per offered type -- a per-launch argument sent with the launch ' +
       'request, not a persistent setting',
+  },
+  'RemoteCrewPanelRemoveMemory.tsx': {
+    counts: { input: 1 },
+    reason:
+      'Remove\'s keep-or-delete choice about a crew\'s memory in the Kiro account: one radio ' +
+      'rendered per option, an argument of that one Remove, not a persistent setting',
   },
   'RemoteCrewPanelCrewRow.tsx': {
     counts: { Toggle: 1 },

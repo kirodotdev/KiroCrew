@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 _JEV_ROUTE_MODEL = "auto:jev"
 
@@ -40,6 +41,94 @@ def settings_value_error(key: str, value: object) -> str | None:
     chat picker's Auto (decision model) entry, which no backend serves as a model id.
     """
     return _value_error(key.split("."), value)
+
+
+_NOT_WRITTEN = "   Not writing config — the setting would have no effect."
+
+
+def policy_refusal(turned_on: set[str], *, opens_tailnet: bool) -> str | None:
+    """What to print when the installed security policy refuses this write, or None.
+
+    Three settings can be pinned off by the administrator's policy: the anonymous
+    beacon, tailnet dashboard access and account memory sync. Only the enable
+    direction is refused (tightest-wins), matching each one's dashboard PATCH 403 and
+    its other chokepoints: storing ``true`` on a pinned host would be a promise the
+    control does not keep. *turned_on* is every dotted key the write stores ``true``
+    at: the key itself, or the leaves of an object written at a key above it, which
+    is the same write. The caller asks before the local/base split, so ``--local``
+    (whose overlay outranks the base file) is covered too. Each refusal is audited
+    under this command's own tool name, so the trail says which control refused.
+    *opens_tailnet* is the caller's answer to whether any of those keys is one of the
+    settings that open the dashboard to the tailnet (``TAILNET_OPENING_PATHS``).
+    """
+    if "telemetry.beacon_enabled" in turned_on:
+        from kiro_crew import beacon
+
+        if beacon.is_governance_pinned_off(audit_tool="config_set_cli"):
+            return (
+                "❌ The anonymous beacon is pinned OFF by your "
+                f"administrator's security policy (capabilities.telemetry).\n{_NOT_WRITTEN}"
+            )
+    if opens_tailnet:
+        from kiro_crew.dashboard import tailnet
+
+        if tailnet.is_governance_pinned_off(audit_tool="config_set_cli_tailnet"):
+            return (
+                "❌ Tailnet dashboard access is pinned OFF by your "
+                f"administrator's security policy (capabilities.tailnet_origin).\n{_NOT_WRITTEN}"
+            )
+    from kiro_crew.memory_cloud_sync import control
+
+    # The sync round refuses on its own.
+    if control.SETTING in turned_on and control.policy_forbids(
+        audit_tool="config_set_cli_memory_cloud_sync"
+    ):
+        return (
+            "❌ Memory sync with the Kiro account is turned OFF by your "
+            f"administrator's security policy ({control.SCOPE}).\n{_NOT_WRITTEN}"
+        )
+    return None
+
+
+#: The model pins ``config set`` holds to their Settings PATCH spec's type, length
+#: bound and pattern, with the ids each takes. The installer copies
+#: ``knowledge.extraction_model`` into the knowledge agent's spec as written
+#: (kirodotdev/KiroCrew#30336), and the decision gate scrubs a wake judge pin
+#: outside the bare-id grammar from every judge decision. The other model pins keep
+#: taking any id: one no catalog claims, such as a regional Bedrock profile,
+#: reaches the wire unchanged.
+_CHECKED_MODEL_PINS = {
+    "knowledge.extraction_model": "a bare id, or provider/model",
+    "decisions.nudge_wake.llm_model": "a bare id the decision gate accepts",
+}
+
+
+def _model_pin_error(key: str, value: object) -> str | None:
+    """Why Settings would refuse this write of a pin in ``_CHECKED_MODEL_PINS``, or None.
+
+    The pin is checked whether it is set by its dotted key or inside an object
+    written at a key above it (``knowledge``, ``decisions.nudge_wake``). Its type is
+    checked before this, in both forms (``_checked_leaves`` in ``cli_config`` for a
+    leaf); a ``null`` inside an object passes, as it does on a stored leaf.
+    """
+    for pin, takes in _CHECKED_MODEL_PINS.items():
+        if pin != key and not pin.startswith(key + "."):
+            continue
+        leaf = value
+        if pin != key:
+            for name in pin[len(key) + 1 :].split("."):
+                leaf = leaf.get(name) if isinstance(leaf, dict) else None
+        if not isinstance(leaf, str):
+            continue
+        # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.
+        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+
+        spec = _EDITABLE_CONFIG[pin]
+        if len(leaf) > spec["max_len"]:
+            return f"must be at most {spec['max_len']} characters"
+        if not re.fullmatch(spec["pattern"], leaf):
+            return f"{leaf!r} is not a model id Settings accepts ({takes})"
+    return None
 
 
 def _value_error(parts: list[str], value: object) -> str | None:

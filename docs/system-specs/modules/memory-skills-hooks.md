@@ -8444,6 +8444,408 @@ P8 precision, and P2 paraphrases only with `llm_probes`. The set is
 `memory_provider_bench/` (READONLY crew-home leaf); routes are in
 `dashboard/handlers/memory_provider_bench.py` (see `security.md`).
 
+## Memory cloud sync (`memory_cloud_sync/`)
+
+A background pass copies the saved memory of this Crew instance (one data home) up to
+the signed-in person's Kiro account, where Kiro Files shows it and a new Crew instance
+can load it. Crew keeps recording and reading memory in its local stores exactly as
+without it: no prompt builder, recall route or writer reads the cloud. One change
+comes down: a memory the person deleted in Kiro Files is deleted here. `memory.provider`
+is a separate choice (which memory answers); a store a provider replaces is not sent.
+
+**Three controls, two of them on this machine** (`control.py`). Sync is off by default:
+memory text leaves the machine, so the owner turns it on. It runs only while all three
+allow it:
+
+| Control | Who sets it | Where it is read |
+|---|---|---|
+| `memory.cloud_sync_enabled` (default `false`) | the owner: the **Sync memory to the Kiro account** switch on Settings → Memory (its Settings tab), `kirocrew config set`, or `config.json` | `control.refusal`, before any request |
+| `capabilities.memory_cloud_sync` in `security_policy.json` | an administrator; nothing in the data home lifts it. An LTS build keeps it off until a policy names it (`BASELINE_CONTROLS`) | `control.policy_forbids` (policy layer only), before any request |
+| the account's and organization's memory sync | the person or their organization, in Kiro | the Kiro service, when a request arrives (`disabled`) |
+
+`control.refusal` is the one answer for the first two (`sync_forbidden`, `sync_off`, or
+`settings_unreadable` when the configuration cannot be read, since the loader would serve the
+default, which is on). Every entry point that would send a request asks it first, and a
+refused one reads no sign-in, signs nothing and sends nothing: no registration, upload,
+listing or download.
+
+| Entry point | When refused |
+|---|---|
+| a sync round (`service._run_round`) | `status.json` records `stopped: <code>`; the wait ends at the first visit after the control allows it again |
+| launch source discovery and authorization (`launch_sources`) | the list is empty; a submitted selection is refused before provisioning |
+| the destination launch worker | the launch card reports a failed import |
+| `kirocrew setup --restore-memory` | exits with the reason before it lists anything |
+
+A refusal by the policy at one of these is written to the security event log; a permit is
+not, because a round runs every few minutes. The two write paths of the setting (the
+dashboard's `PATCH /api/config/kirocrew` and `kirocrew config set`) refuse to store `true`
+under a policy that forbids sync, so a forbidden Crew never shows a switch that is on and
+does nothing; `false` is always accepted. Turning sync off stops the exchange. It deletes
+nothing: what the account already holds stays until the person deletes it in Kiro Files.
+
+**The switch on the Memory page** (`MemoryCloudSyncSetting.tsx`). Settings → Memory, on its
+Settings tab, shows the owner's setting as one switch, saved through
+`PATCH /api/config/kirocrew` for `memory.cloud_sync_enabled` alone. The switch shows this
+Crew's setting only: the sign-in and the account's own switch are answered by the Kiro
+service, which the page does not ask, so the tip beside the label names that second
+switch. The switch can be pressed only when both reads have answered and the policy
+permits sync (`memory_cloud_sync_permitted: true` on `GET /api/dashboard/config`), so a
+forbidden Crew never sends a write, however slowly the policy answers. Until then it is
+disabled and marked busy with its ordinary description: the policy line is not shown before
+the policy has answered. A read that fails, or a policy answer that is not a boolean, keeps
+the switch disabled with the card's load notice and a retry. Under a policy that forbids
+sync (`false`) the switch is off and disabled with the policy line. A refused or failed
+save shows the card's save notice and leaves the switch at the saved value.
+Settings → Advanced lists the key with a link to this switch, not a second control.
+
+**What is sent** (`kinds.py`). The kinds of item are defined once, and a kind is sent only
+when both ways back exist for it: a delete made in Kiro Files can be applied to it here, and
+a restore can rebuild it in a new home. The pass's reader (`local.StoreLocal.items`), the
+record builder (`records.put_input`), the local delete and the restore decode all ask
+`kinds` what an item is; none holds a list of its own. A table that names an operation no
+module implements, or implements one no kind names, stops the import (`kinds.handlers`).
+
+| Kind | Item ids | Delete from Kiro Files, applied here | Restore | Sent |
+|---|---|---|---|---|
+| lesson | `lesson:lesson.<slug>` (`rule`, `finding`) | the provider's delete | the semantic row | yes |
+| fact | `fact:<built-in key>` (`fact`, `preference`; `user.`, `pref.`, `project.`) | the provider's delete | the semantic row | yes |
+| episode | `episode:<id>` | the provider's delete | the episodic row; needs its recall-validity record | yes |
+| document | `doc:preferences`, `doc:projects`, Global and private stores | the store's document writer leaves the blank form | the Markdown file | yes |
+| history day | `doc:history.<day>` | the store's history writer empties the day | the day's file or history row | yes |
+| file lesson | `lesson:jsonl.<digest>` | the provider's delete | none: a restored home has no lessons file, and the id is a digest of the row | no |
+| custom fact | `fact:<other key>` | the provider's delete | none: the key's namespace is this home's own configuration | no |
+
+An item of no listed kind is not sent. An item of a sent kind that lacks what its restore
+needs (an episode without its recall-validity record) is held (`unrestorable`), not sent.
+`put_input` refuses an unsent kind by itself (`unsupported_kind`), so no caller can send one.
+Not sent either: raw sessions, embeddings and indexes, or review proposals. Incognito and
+Temporary sessions save no memory, so they add nothing.
+`test_memory_cloud_sync_item_kinds.py` takes one item of every kind the stores list through
+a round, a delete in the account and a restore, and fails on a listed item no kind names.
+
+**Where.** One cloud namespace per instance, `CREW-<instance id>`
+(`records.namespace_for_instance`), holding every store of the instance. A record
+names its store (`records.store_label`): `global`, or `member:<member id>` for a
+crewmate's private Memory V2 store; the store directory name is minted per machine and
+never sent, and a named V1 store has no owner to name and is not sent. The namespace
+`CREW-INSTANCES` holds one record per instance (id, name, host, Crew version, last
+sync), written when a pass changed something, the name changed, or a day passed. Kiro's
+own agents keep their memory in the namespace `KNOWLEDGE`, so they do not read these
+records. The instance id (`instance.py`, 32 hex digits) is minted once, the first time
+a round runs with a sign-in, and kept in `instance.json` in the state directory; its name is
+the host name. A record there that cannot be read fails the round: a second id would
+start a second copy of the instance's memory in the account.
+
+**The service.** Four operations of the Kiro BFF (`cloud.CloudMemory`), sent as the
+signed-in person through `apps/kiro_calls.call_kiro_as_crew` (the vault's Kiro sign-in,
+the profile region's origin, rpc-v2-cbor; an operation Crew's own code names, so no app
+grant is read): `PutMemory` (an upsert by record id), `DeleteMemory`,
+`ListMemoryChanges` (read for the ids it lists, never for content) and `GetMemory`
+(to check liveness or read the registration’s server-derived owner proof). Every failure is a `CloudError` whose
+`kind` the pass acts on (`sign_in`, `disabled`, `forbidden`, `throttled`, `unavailable`
+stop the pass; `conflict`, `gone`, `not_found`, `invalid` are handled per call); it
+carries no upstream message, which can echo memory text.
+
+**A record** (`records.py`). The item's text is the record's content; its title and
+scopes ride in the record's own fields. The metadata carries `crew.sync: "1"`, the
+kind, the store label, the item's id in that store, its reserved `crew.*` meta, the
+value JSON the store holds for a lesson or a fact (`crew.value`) and the row's own
+timestamps, so a reader can rebuild the row. Every item is sent with credentials and
+exfiltration URLs redacted (`migration.redact_model_written`, the value included),
+whoever wrote it; the local item keeps its text. The item's id travels as written, so an
+item whose id that redaction would change (a credential in a fact key) is held
+(`credential_in_id`) and not sent. An item past the service's bounds, or
+read shortened past its kind's cap, is held by name (`held`) and never sent short. The
+record id is `crew-<40 hex of SHA-256("<store>\0<item id>")>-<generation>`.
+
+**State** (`state.py`, `memory_cloud_sync/<namespace>.json` under the data home). The
+listing cursor, the sign-in generation, and one row per cloud record: `live` (sent, and
+paired with a local item), `dead` (deleted; the cloud never takes the id again) or
+`held` (a local item that cannot be sent as it is). A `live` row keeps the digest of
+the item as it was sent (`records.fingerprint`: kind, text, scopes, title, negative
+clause, category, value type, tags, importance and the stored value; never ids, times
+or provenance), and a pass sends an item whose digest moved. Rows hold ids and digests,
+never text. The directory is READONLY in every sandbox mode, pre-created empty and
+withheld from a foreign harness: a row decides which local item a listed removal
+deletes and which cloud record a missing local item deletes. A state file that is
+there and cannot be read fails the round. `restore.json` there records the one-time load
+into this home, if any ([below](#creation-time-import)).
+
+**One pass** (`engine.sync_instance`):
+
+| Step | Rule |
+|---|---|
+| Read | every saved item of every sent store once, each with its digest |
+| Pull removals | every record id listed as removed since the cursor deletes the paired local item, changed here or not: the person deleted it. When they are most of what was sent, none is applied (the hold below). Nothing else comes down; a listed write is this instance's own write coming back |
+| Listing from the start | the first listing, or one after the cloud dropped the cursor (`gone`), names no removal, and a record just sent may not be in it yet. Each sent record it does not name is asked for by id (`GetMemory`, 200 a pass), and only one answered as deleted is taken as removed. The cursor is kept once every such record was asked for |
+| Push | an item with no row, or whose digest moved, is sent. A missing item deletes a cloud record only when its included store confirms the SQLite tombstone. An excluded/unreadable store or a missing file is not proof of deletion |
+| `conflict` on a put | `GetMemory` decides. Live: another write landed at the same time, sent again next pass. Deleted, and the item was paired with it: the person's delete, noted as a pending removal that the next pull applies with the others, under the same hold. Deleted, and the state holds an earlier dead generation Crew itself removed: the item goes out under the next generation. Deleted, and the state knows nothing of the id (it was lost): the item is held (`deleted_in_cloud`), neither sent nor deleted |
+| A delete the store refuses | the item and its pairing stay, so it is not sent again as a new record |
+| A document or history day with nothing in it | is not sent. The pass notes it as vacant (`LocalItem.vacant`), so a removal the cloud lists for it is settled with nothing to delete, and text saved there later is a new memory under the next generation |
+
+Removals come first, so an item the person deleted is not sent back as a change. A
+memory the person deleted and Crew later learns again is a new local item and is sent
+again, under the next generation. A pass that would delete at least 20 records and
+more than half of what it has sent holds those deletions (`deletions_held`) and logs a
+warning: a store that was replaced or restored looks like that. The same bounds hold the
+removals a pass takes down: when the account names at least 20 sent records as removed
+and they are more than half of what was sent, the pass deletes no local item, keeps each
+pairing (`pending_cloud_removal`) and reports the count (`removals_held`, with a
+warning), so a wrong or compromised listing cannot empty the stores in one pass. After a
+listing from the start, Crew saves the cursor and the IDs it still needs to check. No
+automatic local delete runs until the whole batch has been checked. Held
+items are not sent back. A Crew that has sent fewer than 20 records is under the bound
+and applies every removal at once. A pass makes at most
+500 cloud writes, 0.2 s apart; the rest wait (`pending`). The state is saved after the
+pull, every 50 steps, and before any failure is raised, off the event loop.
+
+**What the owner does about held removals.** The round records the count in
+`status.json` (`pass.removals_held`). Settings → Memory shows it under the **Sync memory
+to the Kiro account** switch (`MemoryCloudSyncSetting.tsx`), whatever the switch says,
+with one button, **Delete them on this machine**:
+
+| Route | What it does |
+|---|---|
+| `GET /api/memory/cloud-sync/held` | answers `removals` and `deletions`, the two counts the last pass held; no memory |
+| `POST /api/memory/cloud-sync/held/apply` | `service.apply_held_removals`: under the lock rounds hold, deletes the local item of every kept pairing (`engine.apply_held_removals`), settles the pairings and lowers the recorded count. It asks the Kiro service nothing, so it needs no sign-in and does not ask the sync setting. A Shared Crew is refused. Audited as `memory.cloud_sync.held.apply` |
+
+Both admit the machine owner's own dashboard session only (`owner_browser_refusal`), as
+the erase route does, and a relayed pane never reaches them. Until the owner presses the
+button the removals stay held; they are also applied by a later pass once they are no
+longer most of what was sent, and an item the owner deletes on the Crew settles its own.
+Deletions held on the way up (`deletions_held`) have no action: the count is in the same
+answer and in `status.json`, and the page does not show it.
+
+**The one local write** (`local.py`). A pass reads the index rows through
+`BuiltinMemoryProvider` (`StoreLocal`, one per store; `InstanceLocal` over them), each
+store's lesson and fact values in one query, and the Markdown layer (the two documents and
+the history days) through the store's own guarded reader. It never adds local memory. Its
+one write is the delete of an item the person deleted in Kiro Files, done the way the
+item's kind says: an index row by its id through the provider's `delete`, as the owner's
+item route does; a document through the store's own document writer, which leaves the
+blank form a store with nothing saved holds; a history day through the store's history
+writer, which empties the day.
+
+**When a round runs** (`service.gateway_visit`, called from the gateway's memory repair
+loop after Dreaming). A round runs every 300 s, 900 s after `throttled` or
+`unavailable`, and 3,600 s after `sign_in`, `disabled` or `forbidden` (a sign-in made
+since ends that wait). A round opens each crewmate's private store it sends
+(`ContextBuilder.ensure_store`). Nothing runs in a Shared Crew (the stores hold several
+people's memory and the sign-in is one person's), for a store a provider replaces
+(`builtin_background_allowed`), while the boot migration runs, while this Crew's own
+controls refuse it (above), or while Crew's vault holds no Kiro sign-in. Creation import stops the gateway before changing the destination stores. `status.json` in the
+state directory records the round: the
+instance, the pass's counts or its error kind, `stopped`, and `next_round_at`.
+
+**One account per home.** Before uploading items for a new home, Crew conditionally
+creates its registry record, reads it as the same sign-in identity and persists KMS's
+`kms.crewOwnerBinding`. On subsequent rounds it requires the same server-derived tenant
+and person proof before sending. A missing/mismatched record, unsupported server or
+ambiguous legacy home stops the round. A 401/403 never replays a memory under another
+sign-in.
+
+**Which sign-in a round is** (`cloud.identity_pin`). One definition, used for the
+unfinished registration (`instance.load_or_create`) and for every request of a pass
+(`UploadSession.call`): the vault's sign-in generation, the endpoint, and the signed headers
+that name the identity provider, the profile and the token type. The access token is no
+part of it. A sign-in renews its token many times and stays the same identity, so a renewed
+token finishes a registration the service first refused and carries on a pass that outlives
+it: each request is signed again and its pin compared before it is sent. A new sign-in, a
+profile choice, another provider or another endpoint is a different identity and is refused
+(`account_unverified`) with nothing sent. The generation is read under the vault's sign-out
+lock before and after signing, so a credential is never paired with another sign-in's
+generation.
+
+**A registration that never finished** (`instance.begin_again`). The pin protects an instance
+that has an owner. A sign-out and sign-in made before the service finished the registration
+is a new generation, the same person's included, and nothing on this machine proves the two
+sign-ins are one owner. That record has no owner binding, and a round sends items only after
+the owner proof, so no memory was uploaded under its ID. The round discards it and registers
+a new instance ID under the current sign-in: the old ID is never reused, never finished under
+another identity and never sent again, and what the status kept about its registry record is
+dropped before the record is replaced. A registry record the first sign-in already wrote stays
+in that account as an instance with no memory, which its owner can delete in Kiro Files. A
+record with an owner, a record that names no sign-in, and a record beside a namespace's sync
+state (an item pass ran) are never replaced. A restored home
+has a new instance ID. Its first upload verifies the source's owner before registering
+the destination and confirms the destination's proof before sending items.
+
+A change listing retains at most 200,000 validated Crew record IDs across writes and removals, with at most 1,000 entries per page. An invalid or oversized page leaves the saved cursor unchanged.
+
+Structured facts project their text from the scrubbed native value. Their fingerprint includes the projection version, so the next successful upload pass refreshes older records without changing their IDs.
+
+### Deleting an instance's memory from the account (`erase.py`)
+
+Remove on a connected Crew's row (Settings → Remote Crew) asks what to do with that Crew's
+memory in the Kiro account. **Keep its memory in my Kiro account** is the default and
+changes nothing in the account. **Delete its memory from my Kiro account** deletes the
+memory records of that Crew's instance namespace (`CREW-<instance id>`) before the row is
+removed. The result is what deleting each of those memories in Kiro Files gives:
+
+- The registration in `CREW-INSTANCES` is not touched. The instance stays listed in Kiro
+  Files, with no memory.
+- The erase does not directly change the local memory stores or instance record. Remove does not stop the Crew. To its next pass the
+  deleted records are deletions the person made in the account (`engine._Pass.pull`).
+  They are every record the Crew sent, so the hold on removals that are most of what was
+  sent (`MASS_DELETE_MIN`) keeps them when there are 20 or more: the memory stays on the
+  Crew's machine and is not sent back (`removals_held`), until its owner deletes it there
+  from Settings → Memory. A Crew that sent fewer deletes
+  the local item paired with each one. The note under the choice says both before the
+  owner confirms: the Crew deletes this memory on its own machine at its next sync, and
+  with 20 or more memories it first waits for the owner to confirm there. Memory the Crew saves afterwards is sent as new
+  records while its sync stays on.
+
+**The Crew deletes its own memory.** It knows its instance ID and holds its own Kiro
+sign-in, so no credential and no memory crosses the connection between the two machines.
+
+| Step | Where | What it does |
+|---|---|---|
+| the browser | `RemoteCrewPanelRemoveMemory.tsx` (`eraseCrewMemory`) | repeats the hub request while the answer is `more`; stops when a step leaves no fewer records than the one before, or after `MAX_ERASE_STEPS` |
+| the hub | `POST /api/instances/{id}/memory-erase` (`dashboard/instance_memory_erase.py`) | asks the Crew for one step over the existing connection (`SshTunnelManager.proxy_request`, an empty JSON body); reads only `state`, `deleted`, `remaining` and a known `reason` from the reply |
+| the Crew | `POST /api/memory/cloud-sync/erase` (`handlers/memory_cloud_erase.py`) | runs `erase.erase_step` and audits the outcome |
+
+`erase_step` holds the lock rounds hold (`service.store_lock`), pages through live
+records with `ListMemories`, and deletes at most 50 in one step. Before the first
+bulk delete, the Crew records the selected pairings locally. A round between steps or
+after a lost reply holds confirmed removals from that selection for the owner. A
+selection alone never authorizes a local delete. To report completion the final step
+must see an empty live listing; later writes are still possible.
+
+**Who may run it.** Both routes admit the machine owner's own dashboard session only
+(`owner_browser_refusal`: no internal caller, app token, relayed pane or teammate), and the
+hub route also passes the instances owner gate. The browser's chat proxy to a Crew does not
+reach the Crew's route. On the Crew:
+
+| Check | Outcome when it fails |
+|---|---|
+| `control.policy_forbids`, before anything is read and before each request | `stopped: sync_forbidden`, written to the security event log as `memory_cloud_erase` |
+| a Kiro sign-in in the vault | `stopped: sign_in` |
+| the registration of this home's instance, read with the pinned sign-in, carries the owner binding this home recorded | `stopped: account_unverified`. Every account has a namespace of the same name, so another account's is never listed or emptied |
+| the same sign-in identity for every request of the step | `stopped: account_unverified` |
+
+The owner's setting `memory.cloud_sync_enabled` is not asked: it says whether this Crew
+sends its memory up, and an owner who turned it off may still delete the copy the account
+holds. The erase session sends `GetMemory`, `ListMemories` and `DeleteMemory` and
+refuses `PutMemory`. A home that never finished a registration sent no memory, so its
+answer is `done`.
+
+**What the owner sees.** While the Crew deletes, the row shows a pending line and the choice
+is locked. A step that stops, a Crew that does not answer (`unreachable`) and one whose
+version has no erase (`unsupported`) leave the row listed: the notice names the cause, says
+what was confirmed, and directs the owner to Kiro Files when the result is unknown. The choice goes back to keeping, and Remove takes the Crew
+off the list only on another click.
+
+### One-time restore to a fresh home
+
+From the signed-in owner's interactive terminal, run `kirocrew setup --restore-memory recovered-crew`.
+Choose the source by number (duplicate labels also show the instance IDs). The destination is an
+**absent sibling** named `recovered-crew` beside the current private data home. It must have a
+real parent directory the owner controls. Even an empty existing directory is refused. After
+success, set `KIROCREW_HOME` to the absolute path of that new home before running normal setup.
+Keep the old home untouched. Credentials and agent settings are not copied. In the new home,
+sign in to the same account to sync. Never use `setup --clean` for a restore. The terminal installer publishes closed
+databases into a home no gateway has opened. Agent shells, workload identities and Shared
+Crew cannot restore. No HTTP route accepts a file, URL or token. The command's first act is
+the host check (`control.host_can_restore`): on a host that cannot publish a restored home it
+exits with that reason before it inspects a home, reads a sign-in or lists a backup. Once
+the signed-in home's policy is installed it asks this Crew's own controls
+(`control.refusal`) and exits with the reason, naming `memory.cloud_sync_enabled` or
+`capabilities.memory_cloud_sync`, before anything is listed.
+
+The picker pages `ListMemories` on `CREW-INSTANCES` at 100 rows per request. With a pinned
+personal login it checks the selected registration by ID and exchanges the Kiro credential
+at the fixed regional Files `POST /v1/session` endpoint. `GET
+/v1/me/crew-memory-snapshots/<instanceId>` is sent under that Files session **and** carries
+the same Kiro login in the session refresh's own headers (`X-Kiro-Token`, `TokenType`,
+`X-Kiro-Profile-Arn`; never `X-Kiro-Idp`). Files verifies that the token is the session's own
+person and asks the Crew policy owner (the Kiro web portal) with it on every read, so the
+account, organization and personal-consent decision is made there, per download, and Crew
+copies none of it. A `403` from Files is that refusal (`forbidden`): the restore stops,
+nothing is staged or published, and the request is not replayed under another login. `404`
+is no such registration or no published snapshot; `503` and `400` are `unavailable`. Neither
+call follows redirects, and the Kiro token goes only to the pinned BFF and Files origins. Only the
+verified `us-east-1` Files edge is configured. Unsupported regions and token types fail closed.
+The download must be raw `application/x-ndjson`, at most 64 MiB. There is no production offline
+or alternate-origin option.
+
+The loader verifies UTF-8 JSONL, the v1 header, source ID, UUIDv7 version, count, active status,
+cloud/local IDs, stores, metadata, and local projections. A duplicate, malformed or unsupported
+row rejects the **whole** copy; the loader never skips it. Limits: 20,000 rows, 128 member
+stores, 200 listing pages. It builds native databases and minimal config in private, same-filesystem
+staging. The default points to Global V1. Each private member ID represented by a memory record gets its own V2 database and
+minimal roster entry. Empty members and the source default are not in the snapshot; no display-name matching or local-store merges. Before publishing, the
+loader compares the source's current owner binding, every live ID and revision, and asks
+`ListMemoryChanges(from=header.version, to=latest)` for the exact same view with no changes.
+This catches a retired row even when Files still holds the old snapshot. It is not a source
+lease: a deletion after its page has been read can race the final local publish, and subsequent
+deletions in the source do not propagate to this independent instance. A single atomic
+no-replace directory rename publishes the closed databases, config and fresh bound identity.
+The POSIX owner/mode checks and filesystem support for exclusive rename are required. A failed
+validation publishes nothing; a hard process kill may leave private `.crew-restore-*` staging.
+
+**Coverage.** Global and member SQLite facts, preferences, rules and findings preserve their
+local keys, raw value JSON, content, local timestamps and represented provenance. Episodes
+can carry their native IDs, tags, importance, and separate conversation/session identifiers.
+The exporter includes the current native recall-validity sidecar and V2 filter axes. The installer refuses episodes without a supported native recall-validity sidecar;
+`status: active` in the KMS envelope does not prove local recall eligibility. Global
+`preferences.md`, `projects.md`, and dated Markdown history summaries can be rebuilt from
+their documented IDs. Every history day of the snapshot is restored, including days the
+source home has since pruned: their number is not held to the 366-day window of one
+local read, and the restored home prunes by `memory.history_max_days` as any home does.
+A private store's two manual anchors are restored under that member alone and its daily history is restored to its native SQLite history and search tables. Content that exceeds native limits, independent cloud summaries,
+custom semantic key namespaces, unrepresentable metadata and legacy JSONL-only lessons are
+refused; a pass sends none of these (`kinds.py`, above), so a snapshot of a home this
+version synced holds none. An ordinary snapshot is a copy of the represented active memories, **not a complete
+backup of a Crew home**. The exporter omits named V1 stores, empty
+member rosters, draft/retired history, raw sessions, and indexes. A v1 semantic row does not
+prove that all source validity, recall facets and revision history were exported; absent
+fields cannot be recovered. Explicit metadata the loader cannot reproduce is refused. Edited
+or sanitized credential-like text stays as exported; it is not reconstructed from the source.
+
+### Creation-time import
+
+In **Settings → Remote Crew → Add Crew → Set up a new Crew**, a new EC2 Crew with personal Kiro
+sign-in can start with the latest memory snapshot from a Crew on the same account. The wizard
+lists sources with `GET /api/memory/cloud-restore/instances?for_launch=1`, including the
+launching Crew if registered. Launch sends only the optional source ID
+(`memory_source_instance_id`); starting without a snapshot omits the field. The wizard does not
+submit a restore to the launching Crew.
+
+The parent rechecks the selection and resolves its registered owner. After sign-in on the fresh instance, SSM stops the gateway and runs the worker as the service user. The worker checks the local policy, personal-home status and the source registration using the destination’s own sign-in. No credentials travel over SSM.
+
+**Which setting decides.** Nothing is sent or fetched unless the owner turned `memory.cloud_sync_enabled` on or chose a source in this wizard:
+
+| Step | Asks |
+|---|---|
+| the wizard's source list and the launch's recheck, on the launching Crew | the launching Crew's own setting and policy (`control.refusal`). With the setting off the list is empty with reason `sync_off`, and the wizard says sync is off for this Crew |
+| the one load, on the new Crew | the security policy only (`launch_sources._destination_refusal`, `RestoreRemote.chosen_load`). The selection reaches the worker from the launch over the root-owned SSM pipe, and that choice is the owner's opt-in for this load. The new home's own setting is off, is not asked and is not changed |
+| afterwards, on the new Crew | its own setting, as any Crew. It stays off, so the new Crew registers nothing and sends nothing until its owner turns sync on there |
+| `kirocrew setup --restore-memory` | the setting and the policy of the home that runs it; it is refused while the setting is off |
+
+The worker holds the POSIX gateway directory lock. It refuses saved memory, private stores, unrecognized backups, pending restores and roster conflicts. It validates the snapshot in private sibling storage before replacing the empty stores, removes derived indexes and old sync checkpoints, and merges the roster through the config endorsement writer. The provisioned engine, admission policy and vault stay in place. The last write is a private receipt. The worker checks its contents and the installed stores; the launch card requires the worker’s marker and an active service. A failed install is not retried or rolled back: delete the Crew and launch again.
+
+A refusal during eligibility or snapshot validation does not publish memory, config or a receipt. A real policy denial still appends the normal security audit event. The first eligible gateway heartbeat can back up even an empty store, so eligibility checks the database and seeded documents inside a hot backup; its presence alone does not prove somebody saved memory. A member store that is still present always refuses import.
+
+Once the owner turns sync on in the new Crew, its first sync registers a new identity and verifies the source owner again. If the gateway registered between provisioning and import, that separate empty registration remains in the account. The import neither forces registration nor deletes an existing registration. Launches without a selection follow the ordinary startup path.
+
+**Offline acceptance (repository root; no login, socket or cloud service).**
+
+```sh
+# Generate synthetic JSONL, run the real installer, and read through the native provider
+# in a new process. The temporary home under this checkout is discarded on exit.
+PYTHONDONTWRITEBYTECODE=1 python test/test_memory_cloud_sync_restore.py
+# Optional: test an actual KMS-generated *synthetic* file; the test prints its content.
+PYTHONDONTWRITEBYTECODE=1 python test/test_memory_cloud_sync_restore.py /absolute/path/to/synthetic.jsonl
+# Check isolation, invalid/truncated input, late deletes and no-clobber publication.
+python -m pytest -n0 -q test/test_memory_cloud_sync_restore*.py test/test_cli_setup_restore.py
+```
+
+The built-in smoke expects `Pacific time` for Global, `Central time` for member `mate` under
+the same key and a scoped rule owned only by `mate`. Only the download and freshness calls
+are fakes. The installer does not publish its downloaded JSONL. The wire tests separately
+exercise the BFF paging, registration proof, Files exchange, the credential headers of the
+snapshot request and a Files policy refusal without a real credential.
+
 ## Skills (`skills.py`)
 
 Markdown files at `~/.kiro/crew/skills/{name}/SKILL.md` with optional YAML frontmatter (`name`, `description`, `always`).

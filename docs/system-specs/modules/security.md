@@ -8529,7 +8529,23 @@ store, `_memory_write_gate`, the retired restore and the seed refuse with 409
 withheld from a foreign harness), bound to the app version. Memory moves keep their
 state and id ledger in `memory_provider_migrations/` (READONLY in every sandbox mode and pre-created empty,
 withheld from a foreign harness): a rollback deletes every id its ledger marks inserted,
-so a writable ledger would let an agent pick provider items for Crew to delete. Planning,
+so a writable ledger would let an agent pick provider items for Crew to delete. Memory
+cloud sync keeps its state and the instance's id in `memory_cloud_sync/` on the same terms
+(READONLY in every sandbox mode, pre-created empty, withheld from a foreign harness): a row
+pairs a local item with a cloud record, a pass deletes the item of a record the owner
+deleted in Kiro Files and the record of an item with a confirmed local tombstone, so a writable state would let
+an agent pick memory for a pass to delete, on this machine or in the owner's account. What
+leaves the machine goes to the signed-in person's own Kiro account, redacted of credentials,
+and only when three controls allow it: the owner's setting `memory.cloud_sync_enabled` (off
+until the owner turns it on), the
+security policy's `capabilities.memory_cloud_sync` (read before any request is signed, so a
+Crew that turned it off or was forbidden sends nothing), and the Kiro service's own memory
+sync switch for the account and its organization.
+Deleting an instance's memory from the account when its owner removes that Crew from another Crew's list is run by the Crew being removed, with its own sign-in, for the machine owner's browser session only; the policy alone can forbid it, and no credential or memory crosses the connection ([memory-skills-hooks](memory-skills-hooks.md#deleting-an-instances-memory-from-the-account-erasepy)).
+The home pins the server-derived tenant/owner proof. Account changes do not rebind it. A
+Files snapshot can be imported in the owner terminal into a new home, or while creating a new EC2 Crew in the wizard. The source catalog and the launch selection both require the machine owner's browser session (`handlers/launch_sources.owner_browser_refusal`). Internal callers, app tokens, relayed panes and teammates cannot select a source. No dashboard or agent RPC accepts import
+bytes, destination paths, or credentials
+([memory-skills-hooks](memory-skills-hooks.md#memory-cloud-sync-memory_cloud_sync)). Planning,
 running, resuming or rolling back a move, and an import, are the owner's alone. A Shared Crew refuses external providers. Provider calls are
 gateway-only: the backend is reached on loopback with the v1 and v2 proxy signatures and
 only while the health watch reports it healthy. The `/apps/<name>/api/...` proxy refuses

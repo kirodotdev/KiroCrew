@@ -441,6 +441,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         history_max_days=section.read("history_max_days", _safe_nonnegative_int),
         backup_enabled=section.read("backup_enabled", _safe_bool),
         backup_keep=section.read("backup_keep", _safe_int, 1, None),
+        cloud_sync_enabled=section.read("cloud_sync_enabled", _safe_bool),
         persistence_enabled=section.read("persistence_enabled", _safe_bool),
         writes_enabled=section.read("writes_enabled", _safe_bool),
         lesson_extraction_enabled=section.read("lesson_extraction_enabled", _safe_bool),

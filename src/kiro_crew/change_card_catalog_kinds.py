@@ -240,6 +240,9 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     # On, an agent may pin memories to its chat and onto the workers it starts
     # (``pinned_memory``), and each pin is sent again after every compaction.
     "memory.pinned_memory": ("off", "enforce"),
+    # On, this Crew's saved memory is copied to the person's Kiro account and
+    # fetched from it; off, nothing leaves this machine for the account.
+    "memory.cloud_sync_enabled": (False, True),
     # Fair admission on holds each person to their limit; off lets one person
     # take the whole host.
     "dashboard.shared_crew.admission_enabled": (True, False),

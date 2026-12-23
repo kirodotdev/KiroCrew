@@ -272,3 +272,39 @@ describe('every other launch card is as before', () => {
     expect(localStorage.getItem(LAUNCH_DISMISSED_KEY)).toBeNull()
   })
 })
+
+describe('launch card after registration', () => {
+  const label = 'Import memory into the new Crew'
+  const error = 'Could not confirm memory import on the new Crew. Its memory may be incomplete. Delete this Crew and set up a new one.'
+
+  it.each(['active', 'pending', 'failed', 'done'] as const)('shows the %s memory import state', async state => {
+    const inProgress = state === 'active' || state === 'pending'
+    useJob(job({
+      status: inProgress ? 'running' : state, error: state === 'failed' ? error : '',
+      steps: [...STEPS_DONE, { key: 'memory_import', label, state, detail: state === 'failed' ? error : '' }],
+    }))
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(userEvent.setup())
+    const step = (await screen.findByText(label)).closest('li')!
+    expect(screen.queryByTestId('signin-prompt')).toBeNull()
+    expect(screen.queryByText(/Getting your sign-in code/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /cancel setup|stop the sign-in|start sign-in/i })).toBeNull()
+    if (inProgress) expect(screen.getByText('Setting up')).toBeInTheDocument()
+    else if (state === 'failed') {
+      expect(screen.getByText('Launch failed')).toBeInTheDocument()
+      expect(step).toHaveTextContent(error)
+      expect(screen.queryByText(doneLine)).toBeNull()
+    } else expect(screen.getByText(doneLine)).toBeInTheDocument()
+  })
+
+  it('keeps the code prompt and keep-crew action while retrying sign-in', async () => {
+    useJob(job({ status: 'running', signin_detected: false,
+      steps: STEPS_DONE.map(s => s.key === 'signin' ? { ...s, state: 'active', detail: '' } : s),
+    }))
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(userEvent.setup())
+    expect(await screen.findByText(/Getting your sign-in code/)).toBeInTheDocument()
+    expect(screen.getByTestId('signin-prompt')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /stop the sign-in.*keep the crew/i })).toBeEnabled()
+  })
+})

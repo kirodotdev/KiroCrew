@@ -3645,7 +3645,10 @@ chokepoints — **policy layer only**, see below), `capabilities.tailnet_origin`
 **policy layer only**, see below), and
 `capabilities.social_share` (the dashboard's "Share as image" entry — read
 through `GET /api/dashboard/config`, every layer honoured, every decision
-audited; see below), and `capabilities.feature_videos_download` (fetching the
+audited; see below), and `capabilities.memory_cloud_sync` (copying Crew's saved
+memory to the signed-in Kiro account and loading it from there — every entry
+point that would send a request plus both write paths of the setting, **policy
+layer only**; see below), and `capabilities.feature_videos_download` (fetching the
 signed feature-video manifest and its media from the vendor CDN — three
 chokepoints, every layer honoured; see below), and `capabilities.decisions` (the
 Jev decision seam's paid external egress — the consent PUT plus the gate's own
@@ -4112,6 +4115,51 @@ Every place an origin becomes trusted, and what decides it:
 In an LTS build `dashboard_origins` is an exact-origin allow list. Deny mode is refused at load (`parsing.ALLOW_ONLY_IN_LTS`). Each entry must be a literal lower-case ASCII `scheme://host[:port]`: an entry with a wildcard (`* ? [ ]`), non-ASCII (write the `xn--` form), a path or trailing `/`, userinfo, or a written-out default port is refused at load, naming the key and the entry (`parsing._refuse_inexact_origin_entries`). So is an entry a browser would serialize differently (`parsing._browser_serialized_origin`, the WHATWG host rules): an IPv6 literal not in its shortest hex form (`[2001:0db8::0:1]`, `[::ffff:192.0.2.1]`), an IPv4 host not in four decimal parts (`10.1`), or a port above 65535. The error names the spelling to write instead (`[2001:db8::1]`, `[::ffff:c000:201]`, `10.0.0.1`). Matching is exact set membership on the origin as a browser sends it (`matching._browser_origin`: lower-case, default port dropped), with no IDNA conversion, IP rewriting or glob. An approved origin, the tunnel URL included, is stored in `allowed_origins` in that same form (`urls.stored_origin`: `urls.origin_policy_item`, the item the policy was asked), so a configured `https://Crew.Example.com:443` is trusted as the `https://crew.example.com` a browser sends, and `check_origin` compares a non-loopback `Origin` by exact membership in that set. Six review rounds found spellings that slipped past a matcher; exact membership leaves nothing to normalise. An `oss` build keeps the glob matcher and both modes (`matching._origin_form`); there an item that is not `scheme://host[:port]` is refused while a policy governs the key.
 
 The tunnel half of "Bind address and tunnel" stays an edition lock (`edition_locks.UNKEYED_LOCKS["tunnel"]`). The bind address is decided when the gateway binds. A live refresh that refuses the address the primary listener's bind asked (IPv6 zone included, which the bound socket's name drops), asked once that listener's address is published and never for another listener on the same runner, restarts the gateway through the in-app restart once the gateway is idle (`bind_refresh.restart_if_bind_refused`, a post-install hook, for either server entry point; both wire `restart_admission`), so the new process binds what the ceiling permits. The floor is never asked; the first ask is a pure read and only a refusal is audited; an evaluation error refuses. One restart task per gateway waits on the event loop, not for a later poll (polling stops for good once the ceiling names no source). While an update step or another restart owns the process, or the shared quiescence census (`quiescence`, typing window and settle included) does not read quiescent, it keeps serving and checks again on a backoff that starts at 10 s and doubles to a 60 s cap; it never forces the restart, so a gateway that never goes idle keeps serving the refused address until it does (decision 2026-11-25). Each check first asks again as a pure read and stops if the address is permitted by then; a restart that is still declined goes back to the backoff. When, once idle, the restart cannot run (no usable launcher or interpreter, or an update that declined to restart), the gateway stops with status 77 (`BIND_REFUSED_EXIT_CODE`) rather than keep listening there; a supervisor's relaunch binds the permitted address once the install can start. A refresh that widens the bind address waits for the next start. A refresh that widens `dashboard_origins` adds no origin until the next start either; one that narrows it applies at once (above). `capabilities.tailnet_origin` is asked at each derivation, recovery attempt and publish, the tunnel URL at each connect, and `capabilities.computer_use` at each dispatch, so a refresh applies to those from the next ask. Each acting ask writes the answer it enforced to SEL (`governance_decision`, critical on an evaluation error); a pure read such as the status card does not. No profile is read: the questions are answered from the installed ceiling alone.
+
+### Memory sync with the Kiro account — `capabilities.memory_cloud_sync`
+
+A background pass copies Crew's saved memory to the signed-in person's Kiro account, and a
+new Crew can load it from there once
+([memory-skills-hooks](memory-skills-hooks.md#memory-cloud-sync-memory_cloud_sync)). Memory
+text leaves the machine, so a managed fleet must be able to forbid it from the trust root,
+where neither the app nor its agent can lift it. Governed by the
+`capabilities.memory_cloud_sync` `SCOPE_CATALOG` capability row (`capability_default=True`,
+data-only shape, no `CONTRACT_VERSION` or evaluator change). An LTS build keeps it off until
+a policy names it (`BASELINE_CONTROLS`).
+
+**One answer, asked before any request.** `memory_cloud_sync.control.refusal` reads the row
+through `edition_locks.policy_permits` (the row is in `POLICY_ONLY_SCOPES`) and then the
+owner's own setting `memory.cloud_sync_enabled`. Every entry point of the feature asks it
+before it signs or sends anything: the sync round, launch source discovery, and `kirocrew setup --restore-memory`. The setting is off by default. The destination worker of a creation-time load asks the policy alone (`launch_sources._destination_refusal`): the owner chose that one load in the creation wizard, and the new home's own setting stays off. A forbidden
+entry point makes no registration, upload, listing or download request. The answer fails
+closed: a policy that cannot be evaluated reads as forbidden, and a configuration that
+cannot be read is not taken as on.
+
+**Both write paths of the setting refuse an enabling write.** `PATCH /api/config/kirocrew`
+answers 403 and `kirocrew config set memory.cloud_sync_enabled true` exits 1 without
+writing, so a forbidden host never stores `true` behind a switch that does nothing. Writing
+`false` stays allowed at both (tightest-wins).
+
+**The dashboard reads the answer to draw its switch.** `GET /api/dashboard/config` reports
+the row as the read-only `memory_cloud_sync_permitted`, named apart from the owner's
+setting. `false` makes the Settings → Memory switch show off, disabled, with the policy
+line, so the page does not offer a write the PATCH would refuse; the switch stays disabled
+until this answer has been read. A setting.change card may propose the key, and one that
+turns it on is ranked `widen` (`_SETTING_ORDER`), so it asks for an acknowledgement and is
+applied through the same PATCH. Presentation only: the
+read is not audited, and every entry point above still asks `control` itself.
+
+**Policy layer only, refusals audited.** A round is process-wide and carries no session, so
+no profile is read. An entry point that acts on a refusal writes it to SEL under its own
+tool name (`memory_cloud_sync_round`, `memory_cloud_restore_launch`, `memory_restore_cli`,
+or the name of the setting write path). A permit
+is not written: a round runs every five minutes.
+
+**One entry point asks the policy and not the setting.** Deleting an instance's memory from
+the account at its owner's request (`memory_cloud_sync/erase.py`) calls
+`control.policy_forbids` before it reads a sign-in and before each request, and writes a
+refusal under `memory_cloud_erase`. It sends record IDs and no memory, and the owner's
+setting says only whether this Crew sends its memory up.
 
 ### Hosted feature-video media — `capabilities.feature_videos_download`
 

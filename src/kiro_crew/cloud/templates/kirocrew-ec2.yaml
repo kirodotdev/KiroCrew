@@ -108,6 +108,10 @@ Parameters:
     Default: ""
     AllowedPattern: "^$|^[0-9a-f]{64}$"
     Description: SHA-256 of DashboardWheelUrl; the launcher fills it from the release's signed manifest.
+  ImportMemoryRoster:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
   DashboardPort:
     Type: Number
     Default: 5476
@@ -708,6 +712,17 @@ Resources:
           # sudo's secure_path can put node 18 first: see "Source fetch" above.
           export PATH="/usr/local/bin:\$PATH"
           cd "$RUN_HOME"
+          # The imported roster supplies every member. Consume the ordinary one-time
+          # seed step before install.sh or the first gateway boot can create one.
+          if [ "${ImportMemoryRoster}" = true ]; then
+            (
+              umask 077
+              mkdir -p .kiro/crew
+              set -C
+              test -f .kiro/crew/mate_member_created.json ||
+                printf '%s\n' '{"version":1,"created":false}' > .kiro/crew/mate_member_created.json
+            )
+          fi
           rm -rf kirocrew && mkdir kirocrew
           if [ -n "${SourceBucket}" ]; then
             echo "downloading source from s3://${SourceBucket}/${SourceKey}"

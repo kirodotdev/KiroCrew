@@ -29,6 +29,7 @@ import MemoryRetiredCard from './MemoryRetiredCard'
 import MemoryBackupsCard from './MemoryBackupsCard'
 import MemoryFailuresCard from './MemoryFailuresCard'
 import { lessonDedupedText } from './lessonDedupedText'
+import MemoryCloudSyncSetting from './MemoryCloudSyncSetting'
 import MemberMemoryPanel from './MemberMemoryPanel'
 import MemoryPageShell, { type MemoryPageTab } from './memoryPage/MemoryPageShell'
 import MemoryList from './memoryPage/MemoryList'
@@ -1031,6 +1032,8 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
                 </div>
               </div>
             )}
+            {/* Global memory only: account sync is one setting of this Crew, not of a bot's store. */}
+            <MemoryCloudSyncSetting />
             {/* No hand-off, for the same unsaved drafts as the notice below. */}
             <ErrorNotice
               className="basis-full"

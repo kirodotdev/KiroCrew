@@ -150,6 +150,14 @@ def register_ledger_sweep_parser(sub: _Commands) -> None:
 def register_setup_parser(sub: _Commands) -> None:
     setup_parser = cli_help.add_command(sub, "setup")
     setup_parser.add_argument(
+        "--restore-memory",
+        metavar="NEW_HOME_NAME",
+        help=(
+            "Choose a cloud memory backup in the signed-in owner's terminal. Restore only, "
+            "into a new directory beside the current data home. Give a name, not a path."
+        ),
+    )
+    setup_parser.add_argument(
         "--agent-only",
         action="store_true",
         help="Only install the agent config, skip the interactive wizard steps",

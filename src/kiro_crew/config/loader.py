@@ -999,6 +999,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         env_without_workspace_fallback,
         fallback_workspace_root,
         materialize_workspace_dir,
+        memory_cloud_sync_dir,
         memory_provider_bench_dir,
         memory_provider_consent_path,
         memory_provider_migrations_dir,

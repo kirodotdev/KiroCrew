@@ -649,6 +649,22 @@ def memory_provider_migrations_dir() -> Path:
     return config_dir() / "memory_provider_migrations"
 
 
+def memory_cloud_sync_dir() -> Path:
+    """Return the directory holding the memory cloud sync state.
+
+    ``instance.json`` (this data home's instance id and name), one ``<namespace>.json``
+    (the listing cursor and, per cloud record, the local item paired with it and a
+    content digest; never memory text), ``status.json`` (when the next round is due
+    and what the last one did, in counts) and ``launch-import.json`` (the one-time import from
+    another instance, if any: its source, owner, destination and count). A row decides which local item a removal the
+    owner made in Kiro Files deletes and which cloud record a missing local item
+    deletes, so a writable copy would let an agent have a pass delete memory of its
+    choosing: READONLY in the sandbox, written only by the gateway's sync pass.
+    Respects ``KIROCREW_HOME``.
+    """
+    return config_dir() / "memory_cloud_sync"
+
+
 def memory_provider_bench_dir() -> Path:
     """Return the directory holding provider benchmark runs and own-memory eval sets.
 

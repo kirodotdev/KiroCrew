@@ -911,6 +911,7 @@ _CREW_SECRET_LEAVES: list[str] = [
     # services open their captured store directly. Global V1 retains its existing
     # file access behavior. See docs/system-specs/modules/security.md.
     MEMORY_STORES_DIR_NAME,
+    "memory_cloud_sync",
     *credential_masks.declared_crew_leaves(installed=False),  # built-ins' credentialMasks
 ]
 

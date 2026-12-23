@@ -336,6 +336,7 @@ POLICY_ONLY_SCOPES = frozenset(
         "bind_address",
         "capabilities.computer_use",
         "capabilities.keep_screen_awake",
+        "capabilities.memory_cloud_sync",
         "capabilities.milestones",
         "capabilities.tailnet_origin",
         "dashboard_origins",

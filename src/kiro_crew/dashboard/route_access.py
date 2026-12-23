@@ -204,6 +204,27 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/memory/copy-jobs/start"): RouteAccess("memory.copy_jobs.start", UNSTABLE),
     ("POST", "/api/memory/copy-jobs/undo"): RouteAccess("memory.copy_jobs.undo", UNSTABLE),
+    # The machine owner's own browser session only (owner_browser_refusal in
+    # handlers/launch_sources.py): no internal, app, relayed or teammate caller.
+    # The list reads the account's instance records with the vault's Kiro sign-in and
+    # writes nothing.
+    ("GET", "/api/memory/cloud-restore/instances"): RouteAccess(
+        "memory.cloud_restore.list", UNSTABLE
+    ),
+    # The same gate (handlers/memory_cloud_erase.py). Deletes records of this Crew's
+    # own instance from the account with the vault's Kiro sign-in, one bounded step
+    # a request; changes nothing on this machine.
+    ("POST", "/api/memory/cloud-sync/erase"): RouteAccess("memory.cloud_sync.erase", UNSTABLE),
+    # The same gate (handlers/memory_cloud_held.py). The read answers two counts; the
+    # apply deletes on this machine the memories whose removal a pass held, and asks
+    # the Kiro service nothing.
+    ("GET", "/api/memory/cloud-sync/held"): RouteAccess("memory.cloud_sync.held", UNSTABLE),
+    ("POST", "/api/memory/cloud-sync/held/apply"): RouteAccess(
+        "memory.cloud_sync.held.apply", UNSTABLE
+    ),
+    # The same gate, then the instances owner gate (dashboard/instance_memory_erase.py).
+    # Asks a connected crew for one step of that erase; deletes nothing itself.
+    ("POST", "/api/instances/{id}/memory-erase"): RouteAccess("instances.memory_erase", UNSTABLE),
     # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     # Owner dashboard only, lane-checked; removes only a failed launch that left
     # nothing behind (dashboard/handlers_cloud_launch_close.py).

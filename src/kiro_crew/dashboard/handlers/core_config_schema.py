@@ -661,6 +661,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Memory → Repeated failures: the opt-in weekly bell note
     # (dashboard/repeated_failures_notice.py). Default OFF in MemoryConfig.
     "memory.repeated_failures_notice": {"type": "bool"},
+    # Settings -> Memory's account sync switch (MemoryCloudSyncSetting.tsx). The PATCH
+    # refuses `true` with a 403 under a security policy that forbids account sync
+    # (core_config_patch.py); `false` is always writable. Default ON in MemoryConfig.
+    "memory.cloud_sync_enabled": {"type": "bool"},
     # Pinned memory (``pinned_memory.py``): curated so a setting.change card can
     # turn it on or off, as the Settings -> Memory switch already can (the
     # Advanced row links to that switch). ``resettable`` keeps the reset it had as

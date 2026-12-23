@@ -86,6 +86,7 @@ import { readPersistedString, usePersistedString } from '../../hooks/usePersiste
 import { readCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../../utils/companySignIn'
 import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
 import { useSelectInstance } from '../../hooks/useSelectInstance'
+import { useLaunchMemorySource } from './useLaunchMemorySource'
 import { RemoteCrewWindowsNotice } from './RemoteCrewWindowsNotice'
 import { copyToClipboard } from '../../utils/clipboard'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
@@ -102,7 +103,7 @@ import {
 } from './InstanceFormFields'
 import {
   isInProgress, CLOUD_PROFILE_KEY, CLOUD_REGION_KEY, CLOUD_SIZE_KEY, CLOUD_PROVISIONER_KEY,
-  DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
+  DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, signinRetryInFlight, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
   type SigninNotice, cancelledRowShown,
   LAUNCH_CARD_SHOWN_MS, launchCardClosable, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
   readLaunchesClosedBefore, writeLaunchesClosedBefore,
@@ -111,6 +112,7 @@ import {
   ProvisionerCard, SettingUpRow, LaunchProgressCard,
 } from './RemoteCrewPanelLaunch'
 import { CREW_SWITCH_HINT_ID, CrewRow } from './RemoteCrewPanelCrewRow'
+import { RemoveMemoryChoiceField, useRemoveMemory } from './RemoteCrewPanelRemoveMemory'
 import { LaunchFormCard, PrereqCard } from './RemoteCrewPanelSetupCards'
 import { AddCrewModal, CrewSection, RemoteCrewSettingsSection, type AddCrewMode } from './RemoteCrewPanelSections'
 export { TurnUrlField } from './RemoteCrewPanelCrewRow'
@@ -315,7 +317,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const identityOk =
     !identityResolving && (identityMode === 'builder_id' || (identityStartUrlOk && identityRegionOk))
   const loginTargetBody = identityMode === 'identity_center'
-    ? { login_target: { license: 'pro', start_url: identityStartUrl.trim(), region: identityRegion.trim() } }
+    ? { login_target: { license: 'pro' as const, start_url: identityStartUrl.trim(), region: identityRegion.trim() } }
     : {}
   /** A failed copy, pinned to the checklist row whose button was pressed. */
   const [copyErr, setCopyErr] = useState<{ target: 'command' | 'policy'; message: string } | null>(null)
@@ -324,6 +326,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const [activeLaunchId, setActiveLaunchId] = useState<string | null>(null)
   const [confirmDeleteTag, setConfirmDeleteTag] = useState<string | null>(null)
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
+  // What Remove does with the crew's memory in the Kiro account.
+  const removeMemory = useRemoveMemory()
   // Only one crew is editable at a time: two open forms on the same list would
   // let the user save conflicting ports without ever seeing the clash.
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -674,7 +678,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       if (!j.instance_id || seen.has(j.instance_id)) continue
       seen.add(j.instance_id)
       const live = launchStatusQuery.data?.id === j.id ? launchStatusQuery.data : j
-      if (needsSignin(live) || (!isTerminal(live) && isRegistered(live))) m.set(j.instance_id, live)
+      if (needsSignin(live) || signinRetryInFlight(live)) m.set(j.instance_id, live)
     }
     return m
   }, [launches, launchStatusQuery.data])
@@ -821,7 +825,9 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     onSettled: reloadInstances,
   })
   const removeMutation = useMutation({
-    mutationFn: async (id: string) => { await api.disconnectInstance(id).catch(() => {}); await api.removeInstance(id) },
+    // The crew deletes its own memory over the connection, so that runs before
+    // the disconnect. An erase that stops throws, and the crew stays listed.
+    mutationFn: async (id: string) => { await removeMemory.run(id); await api.disconnectInstance(id).catch(() => {}); await api.removeInstance(id) },
     onMutate: () => setActionErr(null),
     onSuccess: (_r, id) => {
       dispatch(removeWarm(id))
@@ -830,7 +836,9 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       setDiagReport(null)
       setConfirmRemoveId(null)
     },
-    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.remove_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })),
+    onError: (e, id) => {
+      if (!removeMemory.stopped(e)) setActionErr(i18nT('pages.settings.instancesPanel.remove_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) }))
+    },
     onSettled: reloadInstances,
   })
   const diagnoseMutation = useMutation({
@@ -986,7 +994,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // registered provisioner's form owns its own inputs, and the core cannot read
   // them. The built-in call site passes the panel's own profile/region/size.
   const launchMutation = useMutation({
-    mutationFn: (body: { provider_id?: string; profile: string; region: string; size_key: string; subnet_id?: string; instance_type?: string }) =>
+    mutationFn: (body: Parameters<typeof api.cloudLaunch>[0]) =>
       api.cloudLaunch(body),
     onMutate: () => { setActionErr(null); setSubnetErr(null) },
     onSuccess: job => {
@@ -1167,6 +1175,9 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     return () => clearTimeout(t)
   }, [cardTimerId, cardDoneAt, dismissLaunch])
 
+  const memory = useLaunchMemorySource(tab === 'setup' && !disabled && !notOwner && !noDrawableLane
+    && (selectedProvisioner?.id ?? BUILTIN_PROVISIONER_ID) === BUILTIN_PROVISIONER_ID
+    && !launcherNeedsPosix && signinOnLaunch)
   // What the built-in Launch sends. It names the lane that is on screen: the
   // built-in form draws EVERY `aws_ec2`-kind row, and an edition may register a
   // second one behind a different engine; omitting the id would let the server
@@ -1177,6 +1188,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     profile,
     region: region.trim(),
     size_key: sizeKey,
+    ...memory.launchFields,
     ...(subnetId.trim() ? { subnet_id: subnetId.trim() } : {}),
     ...(launchCustomType ? { instance_type: launchCustomType } : {}),
     ...(signinOnLaunch ? loginTargetBody : { skip_signin: true }),
@@ -1417,6 +1429,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           </p>
         )}
 
+        {memory.picker}
         {noDrawableLane ? (
           <Card>
             <div className="text-[13px] text-muted">{i18nT('pages.settings.remoteCrewPanel.provisioner_none_drawable')}</div>
@@ -1595,7 +1608,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
                   onStart={(tag, coords) => startMutation.mutate({ tag, coords })}
                   onDelete={(tag, coords) => deleteMutation.mutate({ tag, coords })}
                   onRequestDelete={tag => setConfirmDeleteTag(tag)}
-                  onRequestRemove={id => setConfirmRemoveId(id)}
+                  onRequestRemove={id => { removeMemory.reset(); setConfirmRemoveId(id) }}
+                  removeMemory={confirmRemoveId === inst.id ? <RemoveMemoryChoiceField crewId={inst.id} {...removeMemory.field} /> : null}
                   editing={editingId === inst.id}
                   blocked={editBlockedId === inst.id}
                   onEdit={id => {

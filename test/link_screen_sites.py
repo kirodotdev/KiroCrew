@@ -145,6 +145,7 @@ DECLARED_SITES = frozenset(
         ),
         ("cli_commands_secrets.py", "_handle_secrets_authorize"),
         ("cli_server_update.py", "_untracked_collisions._all_removed_below"),
+        ("cli_setup_restore.py", "_destination"),
         ("cloud/source.py", "_staging_dir"),
         ("config/loader_locations.py", "_workspace_blocker_message"),
         ("config/loader_locations.py", "materialize_workspace_dir"),

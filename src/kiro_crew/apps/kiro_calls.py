@@ -19,6 +19,11 @@ The order is fixed, and a refusal at any step sends nothing upstream:
 5. encode, send with no redirect and a :data:`TIMEOUT_S` bound, decode at most
    :data:`MAX_RESPONSE_BYTES`, answer.
 
+Crew's own features call the BFF through :func:`call_kiro_as_crew`: the same
+upstream, encoding and bounds, without replaying a payload after a refusal. The
+operation is fixed in Crew's code, so
+no app grant is read.
+
 **Upstream seam.** Which credential and which fixed endpoint a call uses is one
 :class:`Upstream` (:data:`KIRO_UPSTREAM`). It answers a :class:`SignedCall`: the
 base URL and the headers that carry the credential. Nothing outside the upstream
@@ -120,6 +125,10 @@ class KiroCallError(Exception):
     def body(self) -> dict[str, Any]:
         """``{"error": <message>, "code": <code>, "upstream": <upstream error or None>}``."""
         return {"error": self.message, "code": self.code, "upstream": self.upstream}
+
+
+class ReplyTooLarge(KiroCallError):
+    """The response body exceeded the transport byte limit."""
 
 
 @dataclass(frozen=True)
@@ -329,12 +338,12 @@ async def _post(url: str, body: bytes, signed: SignedCall) -> _Reply:
             ) as resp:
                 declared = resp.content_length
                 if declared is not None and declared > MAX_RESPONSE_BYTES:
-                    raise KiroCallError(502, "kiro_bad_reply", "The Kiro reply is too large.")
+                    raise ReplyTooLarge(502, "kiro_bad_reply", "The Kiro reply is too large.")
                 raw = bytearray()
                 async for chunk in resp.content.iter_chunked(_CHUNK):
                     raw += chunk
                     if len(raw) > MAX_RESPONSE_BYTES:
-                        raise KiroCallError(502, "kiro_bad_reply", "The Kiro reply is too large.")
+                        raise ReplyTooLarge(502, "kiro_bad_reply", "The Kiro reply is too large.")
                 return _Reply(resp.status, resp.headers.get("smithy-protocol", ""), bytes(raw))
     except asyncio.TimeoutError:
         raise KiroCallError(504, "kiro_unreachable", "Kiro did not answer in time.") from None
@@ -383,6 +392,54 @@ def _output(reply: _Reply, sent: tuple[str, ...]) -> dict[str, Any]:
         message or f"Kiro answered HTTP {reply.status}.",
         upstream={"status": reply.status, "type": _short(error_type, sent), "message": message},
     )
+
+
+async def _exchange(
+    target: Upstream, operation: str, body: bytes
+) -> tuple[_Reply, tuple[str, ...]]:
+    """Send *body* signed, once more with a renewed sign-in when the first is refused.
+
+    Answers the reply and every credential value sent, for the reply's redaction.
+    """
+    signed = await target.sign()
+    reply = await _post(_url(signed, target, operation), body, signed)
+    sent: tuple[str, ...] = (signed.rejected,)
+    if reply.status in (401, 403):
+        # The renewed sign-in may name another profile, so the URL is rebuilt.
+        signed = await target.sign(rejected=signed)
+        reply = await _post(_url(signed, target, operation), body, signed)
+        sent += (signed.rejected,)
+    return reply, sent
+
+
+async def call_kiro_as_crew(
+    operation: str,
+    payload: Any,
+    *,
+    signed: SignedCall | None = None,
+    upstream: Upstream | None = None,
+) -> dict[str, Any]:
+    """Call *operation* for one of Crew's own features; the upstream's output map, as JSON.
+
+    The caller is Crew's code and names a fixed operation, so no app grant applies and
+    no app audit row is written; the caller logs its own outcome. Raises
+    :class:`KiroCallError` exactly as :func:`call_kiro_operation` does for the same
+    upstream answer.
+    """
+    if not is_operation_name(operation):
+        raise KiroCallError(400, "unknown_operation", "This is not a Kiro operation name.")
+    try:
+        body = cbor_encode(check_input(payload))
+    except (ValueError, TypeError, UnicodeEncodeError):
+        raise KiroCallError(
+            400, "invalid_json", "The input holds a value Kiro cannot take."
+        ) from None
+    target = upstream if upstream is not None else KIRO_UPSTREAM
+    # First-party memory operations bind their data to one account. A refusal
+    # must not cause this payload to be retried under another login.
+    credential = signed if signed is not None else await target.sign()
+    reply = await _post(_url(credential, target, operation), body, credential)
+    return jsonable(_output(reply, (credential.rejected,)))
 
 
 def audit_kiro_call(app: str, operation: str, caller: str, outcome: str, error: str = "") -> None:
@@ -450,14 +507,7 @@ async def call_kiro_operation(
     status: int | str = "-"
     try:
         target = upstream if upstream is not None else KIRO_UPSTREAM
-        signed = await target.sign()
-        reply = await _post(_url(signed, target, operation), body, signed)
-        sent: tuple[str, ...] = (signed.rejected,)
-        if reply.status in (401, 403):
-            # The renewed sign-in may name another profile, so the URL is rebuilt.
-            signed = await target.sign(rejected=signed)
-            reply = await _post(_url(signed, target, operation), body, signed)
-            sent += (signed.rejected,)
+        reply, sent = await _exchange(target, operation, body)
         status = reply.status
         output = jsonable(_output(reply, sent))
     except KiroCallError as exc:
@@ -497,6 +547,7 @@ __all__ = [
     "SignedCall",
     "Upstream",
     "audit_kiro_call",
+    "call_kiro_as_crew",
     "call_kiro_operation",
     "check_input",
     "jsonable",

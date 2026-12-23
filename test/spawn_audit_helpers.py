@@ -17,6 +17,8 @@ from spawn_audit_desktop_spawns import BENIGN_DESKTOP_SPAWNS
 
 BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
     {
+        # asyncio.run drives the stopped gateway import in-process.
+        "memory_cloud_sync/launch_import.py::_import",
         # boxd lifecycle: resolved operator CLI, fixed machine verbs, validated
         # generated names, saved snapshot/CPU and retention duration; no shell or
         # agent cwd, stdin DEVNULL. Needs the host login.
@@ -40,6 +42,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # carrying nothing (off Windows its end-of-file ends the child); stdout and
         # stderr are DEVNULL. No agent or model text reaches argv, env or cwd.
         "memory_graph_layout.py::spawn_rebuild",
+        # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run``, which drives
+        # the owner terminal's restore in-process.
+        "memory_cloud_sync/restore.py::list_instances",
+        "memory_cloud_sync/restore.py::restore_instance",
         # `kirocrew eval run --suite tasks` (rfc-builtin-eval.md §3-§5). Every argv
         # below is built by the runner from fixed strings, the suite's case files
         # and paths the runner created; none comes from the agent or the model.

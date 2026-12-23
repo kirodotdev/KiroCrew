@@ -3826,6 +3826,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Ask the agent in a chat to pin a memory. The agent then sees that memory for the whole chat."
   },
   {
+    "id": "memory.sync-memory-to-the-kiro-account",
+    "label": "Sync memory to the Kiro account",
+    "labelKey": "pages.overview.memoryTab.account_sync",
+    "hint": "Your Kiro account and its organization have their own memory sync switch, in Kiro.",
+    "tab": "memory",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "focus": "settings"
+    },
+    "configKey": "memory.cloud_sync_enabled"
+  },
+  {
     "id": "memory.weekly-note-in-the-bell",
     "label": "Weekly note in the bell",
     "labelKey": "pages.overview.memoryFailuresCard.notice_label",

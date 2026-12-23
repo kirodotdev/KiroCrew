@@ -265,6 +265,8 @@ def _start_progress_poller(
 class RealLaunchEngine:
     """Drives a launch against the user's AWS account via the ``cloud/`` engine."""
 
+    _fresh_target: tuple[str, str, str, str] | None = None
+
     def preflight(self, profile: str, region: str) -> None:
         reach = iam.reachability_check(profile, region)
         if not reach.get("reachable"):
@@ -288,10 +290,12 @@ class RealLaunchEngine:
         region: str,
         subnet_id: str = "",
         instance_type: str = "",
+        defer_first_crewmate: bool = False,
         on_network_fallback: Optional[Callable[[str], None]] = None,
         on_progress: Optional[Callable[[str], None]] = None,
         cancelled: Optional[Callable[[], bool]] = None,
     ) -> str:
+        self._fresh_target = None
         # A custom type is checked against the Region's offerings again here: the
         # job may have waited, and its architecture picks the AMI.
         tier = (
@@ -316,6 +320,7 @@ class RealLaunchEngine:
                 profile=profile,
                 region=region,
                 subnet_id=subnet_id,
+                defer_first_crewmate=defer_first_crewmate,
                 on_network_fallback=on_network_fallback,
                 cancelled=cancelled,
                 proc_sink=sink,
@@ -325,6 +330,13 @@ class RealLaunchEngine:
                 unwatch()
             if halt is not None:
                 halt()
+        # Import is a creation capability, not an arbitrary RunCommand primitive.
+        # A reused stack or a recovered job cannot prove fresh provision here.
+        self._fresh_target = (
+            (result.instance_id, tag, profile, region)
+            if getattr(result, "reused", None) is False
+            else None
+        )
         return result.instance_id
 
     def resume_provision(
@@ -368,6 +380,23 @@ class RealLaunchEngine:
         login_target: KiroLoginTarget | None = None,
     ) -> _RealSigninHandle:
         return _RealSigninHandle(instance_id, profile, region, login_target)
+
+    def import_memory(
+        self,
+        *,
+        instance_id: str,
+        tag: str,
+        profile: str,
+        region: str,
+        source_id: str,
+        owner_binding: str,
+    ) -> None:
+        from kiro_crew.cloud import launch_memory_import
+
+        if self._fresh_target != (instance_id, tag, profile, region):
+            raise RuntimeError(launch_memory_import.FAILURE)
+        self._fresh_target = None  # A timeout must not authorize a second dispatch.
+        launch_memory_import.send(instance_id, profile, region, source_id, owner_binding)
 
     def register(self, *, instance_id: str, tag: str, profile: str, region: str) -> None:
         # remote_port stays at register_instance's own default, which matches
