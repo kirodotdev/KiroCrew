@@ -16,6 +16,7 @@ anything, patched at the OS calls so the real code paths run.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import stat
@@ -66,6 +67,15 @@ def _ignore_mode_changes(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     # replaced os.chmod is not in: keep the platform's real mechanism selected.
     monkeypatch.setattr(oof, "_file_chmod_supported", lambda **_k: True)
     return calls
+
+
+def _refuse_mode_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(os, "chmod", refuse)
+    monkeypatch.setattr(os, "fchmod", refuse)
+    monkeypatch.setattr(oof, "_file_chmod_supported", lambda **_k: True)
 
 
 def _messages(caplog: pytest.LogCaptureFixture, logger_name: str, needle: str) -> list[str]:
@@ -214,6 +224,7 @@ def test_the_sweep_does_not_count_a_mode_change_the_mount_ignored(
     assert (_mode(sessions), _mode(transcript)) == (0o755, 0o644)
     assert report.tightened == 0
     assert report.errors == 2
+    assert report.mode_kept == 2
     assert report.complete, "an ignored chmod does not end the walk"
 
 
@@ -256,13 +267,38 @@ def test_a_startup_sweep_that_stops_early_still_reports_what_it_could_not_tighte
         report = oof.tighten_data_home(tmp_path)
 
     assert not report.complete, "the test did not exercise an early stop"
+    assert report.mode_kept >= 1
     assert report.errors >= 1, "the sweep stopped before it tried any entry"
     assert report.tightened == 0
     assert _messages(caplog, oof.logger.name, "Removed group/other access") == []
     assert len(_messages(caplog, oof.logger.name, "stopped early (entry budget of")) == 1
     assert _messages(caplog, oof.logger.name, "SECURITY: Owner-only sweep") == [
         "SECURITY: Owner-only sweep of the data home could not tighten "
-        f"{report.errors} entr(ies); they keep their current permissions"
+        f"{report.mode_kept} entr(ies); they keep their current permissions"
+    ]
+
+
+def test_a_startup_sweep_reports_refused_changes_when_its_entry_budget_runs_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    sessions, _ = _loose_store(tmp_path)
+    sessions.chmod(0o700)  # Reach the transcripts without needing to narrow the directory.
+    for name in ("b.jsonl", "c.jsonl"):
+        (sessions / name).write_text("{}\n", encoding="utf-8")
+        (sessions / name).chmod(0o644)
+    _refuse_mode_changes(monkeypatch)
+    monkeypatch.setattr(oof, "STARTUP_SWEEP_MAX_ENTRIES", len(oof.STARTUP_SWEEP_ROOTS) + 3)
+
+    with caplog.at_level(logging.WARNING, logger=oof.logger.name):
+        report = oof.tighten_data_home(tmp_path)
+
+    assert not report.complete
+    assert report.mode_kept >= 1
+    assert report.tightened == 0
+    assert len(_messages(caplog, oof.logger.name, "stopped early (entry budget of")) == 1
+    assert _messages(caplog, oof.logger.name, "SECURITY:") == [
+        "SECURITY: Owner-only sweep of the data home could not tighten "
+        f"{report.mode_kept} entr(ies); they keep their current permissions"
     ]
 
 
@@ -275,6 +311,28 @@ def test_a_startup_sweep_that_could_not_open_the_home_names_no_entry_count(
 
     assert (report.visited, report.errors, report.complete) == (0, 1, False)
     assert len(_messages(caplog, oof.logger.name, "stopped early (cannot open the root")) == 1
+    assert _messages(caplog, oof.logger.name, "could not tighten") == []
+
+
+def test_a_home_listing_failure_does_not_count_as_a_failed_mode_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    for name in oof.STARTUP_SWEEP_ROOTS:
+        (tmp_path / name).mkdir(mode=0o700)
+    real_scandir = os.scandir
+
+    def refusing_scandir(target: object = ".") -> object:
+        if isinstance(target, int):
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+        return real_scandir(target)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "scandir", refusing_scandir)
+    with caplog.at_level(logging.WARNING, logger=oof.logger.name):
+        report = oof.tighten_data_home(tmp_path)
+
+    assert report.visited >= len(oof.STARTUP_SWEEP_ROOTS)
+    assert (report.errors, report.mode_kept, report.tightened) == (1, 0, 0)
+    assert len(_messages(caplog, oof.logger.name, "stopped early (cannot list the data home)")) == 1
     assert _messages(caplog, oof.logger.name, "could not tighten") == []
 
 
@@ -307,6 +365,44 @@ def test_a_file_whose_mode_the_mount_kept_is_not_reported_tightened(
 
     assert len(calls) == 1, "the test did not reach the chmod"
     assert _mode(planted) == 0o644
+
+
+@pytest.mark.parametrize("afterwards", ["removed", "replaced"])
+def test_a_file_that_is_gone_at_the_read_back_is_not_reported_as_keeping_its_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    afterwards: str,
+) -> None:
+    """A log rolled over, or a sidecar removed, between the by-name chmod and its read-back."""
+    planted = tmp_path / "audit.log"
+    planted.write_text("x", encoding="utf-8")
+    planted.chmod(0o644)
+    real_chmod = os.chmod
+
+    def _chmod_then_lose_the_name(
+        path: str, mode: int, *, dir_fd: int | None = None, **_k: object
+    ) -> None:
+        real_chmod(path, mode, dir_fd=dir_fd)  # Linux has no no-follow chmod
+        if afterwards == "replaced":
+            # Renamed over while both exist, so the new file cannot reuse the inode.
+            successor = tmp_path / "audit.log.next"
+            successor.write_text("y", encoding="utf-8")
+            os.replace(successor, planted)
+        else:
+            planted.unlink()
+
+    monkeypatch.setattr(oof, "_proc_fd_chmod_available", lambda: False)
+    monkeypatch.setattr(oof, "_file_chmod_supported", lambda **_k: True)
+    monkeypatch.setattr(os, "chmod", _chmod_then_lose_the_name)
+
+    with caplog.at_level(logging.INFO, logger=oof.logger.name):
+        report = oof.tighten_data_home(tmp_path)
+
+    assert report.complete, report
+    assert (report.tightened, report.mode_kept, report.errors) == (0, 0, 0)
+    assert _messages(caplog, oof.logger.name, "could not tighten") == []
+    assert _messages(caplog, oof.logger.name, "Removed group/other access") == []
 
 
 def test_the_by_name_mechanism_reports_a_mode_change_that_took_effect(
