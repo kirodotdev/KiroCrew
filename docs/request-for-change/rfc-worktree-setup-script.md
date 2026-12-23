@@ -32,7 +32,7 @@ This RFC adds that, as an opt-in the repository declares in
 `.kiro/worktree-setup.json`. The script runs only after the owner approved those
 exact bytes for that repository, and the approval covers every later worktree of the
 same repository. The gateway runs a copy of the bytes it checked, in the background,
-in a fixed sandbox tier with a bounded timeout and output cap, and never holds the
+in sandbox mode `standard` with a bounded timeout and output cap, and never holds the
 create route or the first turn. A failure shows its exit status and last lines in
 the chat that works in that worktree. A repository without the file costs one
 no-follow open that fails.
@@ -175,15 +175,26 @@ The repository ships `.kiro/worktree-setup.json` at its root, next to the
 
 The manifest and the script are opened by a no-follow walk from the worktree root,
 one component at a time (`pinned_fs_dirs.open_pinned_descendant_dir`, the walk
-`crewmate_worktree._claim_folder` already uses), so a link at any level is refused.
-Each file is read once from its descriptor. The digest is a SHA-256 over the
+`crewmate_worktree._claim_folder` already uses), and the file itself is opened with
+`O_NOFOLLOW` under the last directory descriptor, so a link at any level is refused.
+Each file is read once from its descriptor. On a host that cannot pin a walk
+(Windows), the helper checks by `lstat` and then opens by name, so it refuses a
+planted link but not a swap race; Windows runs setup only under the unsandboxed
+opt-in (section 4.5). The digest is a SHA-256 over the
 manifest bytes and the script bytes.
 
 The gateway then writes those same script bytes to a read-only file in a
 gateway-owned folder, `<data_home>/worktree-setup/<id>/`, and runs that copy with
 the worktree as its working directory. The agent can change the worktree while the
 setup waits in the queue; it cannot change what runs. The status record keeps the
-digest of what ran. Files the script itself calls (`package.json` scripts, a
+digest of what ran.
+
+`worktree-setup` is a new crew-home leaf, and a leaf the sandbox lists in none of
+`_CREW_HIDDEN_LEAVES`, `_CREW_READONLY_LEAVES` and `_CREW_SANDBOX_VISIBLE_LEAVES`
+(`src/kiro_crew/sandbox_leaves.py`) is writable from a sandboxed shell. So PR 2 adds
+it to `_CREW_READONLY_LEAVES`: the script can still run its own copy, and neither the
+agent nor the script can change the copy, the log or the status record. A test pins
+that a sandboxed process cannot write under it. Files the script itself calls (`package.json` scripts, a
 `Makefile`) are read from the worktree and are not in the digest. Section 7 says why
 that is acceptable.
 
@@ -196,14 +207,18 @@ path's success point. It returns at once; the run goes to a small executor, at m
 | Path | Called after | Notice goes to |
 |---|---|---|
 | Follow-up card | `_create_worktree_sync` answered 200, new or reused | the dashboard chat the card opens on the worktree |
-| Code channel | `create_or_adopt_worktree` returned a worktree, made or adopted | the owner's dashboard bell, never the channel |
+| Code channel | `create_or_adopt_worktree` returned a worktree it made or reused | the owner's dashboard bell, never the channel |
 | Bot worktree | `ensure` returned a worktree | the worker's dashboard chat |
 | `isolate: "worktree"` | `prepare_run_worktree` returned | the parent session's chat, plus the run's `spawn_status` and completion event |
 
-`schedule` is called on reuse too, and runs only when no status record exists for
-that worktree path and digest. So a tree whose first setup was lost to a crash or a
-failed bind gets its setup on the next reuse, and a tree already set up is never set
-up again. The follow-up card sends its prompt and the first turn starts while setup
+`schedule` is called on reuse too, and runs only when that worktree path has no
+record that setup ran to an end (an exit code or a timeout) for that digest. A skip
+(not approved, no sandbox, refused by policy) and an `interrupted` run are not such a
+record. So a tree whose first setup was lost to a crash or a failed bind gets its
+setup on the next reuse, a skipped tree runs once the reason is gone, and a tree set
+up once is not set up again. A code channel that adopts a worktree the owner made by
+hand (`adopt_confirmed_worktree` in `git_ops.py`) does not call `schedule`: that
+tree is the owner's, as in section 2. The follow-up card sends its prompt and the first turn starts while setup
 runs.
 
 ### 4.4 Platforms
@@ -218,15 +233,20 @@ refused when the worktree path or the copy's path holds `&`, `^`, `%`, `|`, `<` 
 
 ### 4.5 Sandbox, environment, governance
 
-- **One fixed tier.** Every setup spawns through `sandboxed_spawn_argv` in mode
-  `standard`, the mode script hooks use, whatever path or session asked. None of the
-  four create functions carries a session, and a run's session does not exist yet,
-  so the tier is not taken from one. Network is whatever `standard` allows on that
-  host.
+- **One requested tier.** Every setup spawns through `sandboxed_spawn_argv` asking
+  for mode `standard`, the mode script hooks use, whatever path or session asked.
+  None of the four create functions carries a session, and a run's session does not
+  exist yet, so the tier is not taken from one. A governed policy floor can raise
+  it (`_clamp_sandbox_mode_to_floor` in `sandbox_spawn.py`), so `schedule` captures
+  the caller's context (`contextvars.copy_context`, as `run_script_hook` does) and
+  the executor runs the spawn in it. Network is whatever the resulting tier allows.
 - **No sandbox, no run.** Where the host has no sandbox backend, which is every
   Windows host today, setup is skipped with "skipped: no sandbox" unless the owner
   set `agent.sandbox_allow_unsandboxed_exec`, the same opt-in `_run_git` honours.
-- **Environment.** The scrubbed environment script hooks get, plus:
+  The opt-in does not apply under a policy floor that mandates a sandbox.
+- **Environment.** The allowlisted environment script hooks get
+  (`_HOOK_BASE_ENV_KEYS` in `script_hooks.py`), so what `npm` or `uv` finds there is
+  what a script hook finds today, plus:
 
 | Variable | Value |
 |---|---|
@@ -236,9 +256,14 @@ refused when the worktree path or the copy's path holds `&`, `^`, `%`, `|`, `<` 
 | `KIROCREW_WORKTREE_BASE` | the commit it was made at |
 | `KIROCREW_WORKTREE_KIND` | `followup`, `channel`, `bot` or `run` |
 
-- **Governance.** The `capabilities.script_hooks` gate is asked as for a script hook
-  with no session key (policy-only resolution), event `WorktreeSetup`, hook id
-  `worktree-setup`. A refusal records "skipped: refused by policy".
+- **Governance.** The runner asks `capabilities.script_hooks` the way
+  `run_script_hook` does, with no session key (policy-only resolution): the
+  capability check, then `event_refusal` with event `WorktreeSetup`, then
+  `hook_refusal` with hook id `worktree-setup` and the copy's path as the command. A
+  policy that lists only other events, hooks or commands therefore refuses it, which
+  fails closed. A policy with no `capabilities.script_hooks` key leaves it
+  ungoverned, as it leaves script hooks. A refusal records "skipped: refused by
+  policy".
 - **Timeout.** The process tree is killed through `platform_compat`, as for a
   script hook.
 
@@ -253,7 +278,7 @@ last 40 lines.
 | Where | Running | Succeeded | Failed |
 |---|---|---|---|
 | Notice target (section 4.3) | "Setting up worktree..." chip | chip clears | notice: exit code (or "timed out after N s"), last 40 lines, Open log, Run again |
-| The agent's next turn in that worktree | one context line: setup is running | nothing | the exit code and the last 20 lines, inline |
+| The agent's next turn in that worktree | one context line: setup is running | nothing | the exit code and the last 20 lines, inline, marked as untrusted tool output |
 | `spawn_status` / completion event of an isolated run | `worktree_setup: running` | `exit 0` | exit code and last 20 lines |
 
 A failed setup never removes the worktree or blocks the chat. The worktree stays
@@ -279,6 +304,8 @@ floor:
   it was given in is removed. Same bytes in another repository still ask.
 - **Only the owner's own yes counts.** kiro-cli's workspace trust does not, and
   neither does the folder's KAS hooks `on`.
+- **One digest per repository**, on purpose: a repository whose branches carry two
+  versions of the script asks again when the version changes.
 - **Turn off** drops the repository's entry. An unreadable store fails closed.
 - **Cap.** 1000 repositories, as `_MAX_FOLDERS`; a full record refuses a new
   approval rather than drop an old one.
@@ -294,6 +321,7 @@ script text and three answers:
 | Always for these bytes | the repository's entry with this digest |
 | Not now | nothing; asks again for the next new digest |
 
+Run once and Always both start setup in the worktree the notice came from.
 The card's answer carries a nonce minted with that card and bound to the digest and
 path, and is accepted only through `is_owner_dashboard_request`. A plain `PUT` with
 the right body and no live card is refused. The limit the existing consent route
@@ -322,6 +350,7 @@ defence, and the card shows the bytes in full for that reason.
 | A non-owner causes a worktree (code channel) | The notice and card go to the owner's dashboard, never the channel |
 | A script that never ends, or floods output | Timeout, then the process tree is killed; 1 MiB cap |
 | `post-checkout` sneaks back in | Unchanged: every add still passes `_git_no_repo_code()` |
+| The script plants a hook in the repository's shared `.git/hooks` | It can do what the agent's own sandboxed shell can do in that worktree, no more. A planted hook would run on the person's own later git commands outside Kiro Crew; that is the bound the agent has today, and the card says the script runs with the agent's reach |
 
 ## 8. Invariants and tests
 
@@ -339,6 +368,8 @@ defence, and the card shows the bytes in full for that reason.
   is set up on its next reuse.
 - No sandbox backend and no opt-in: "skipped: no sandbox".
 - A card answer without a live nonce is refused.
+- A sandboxed process cannot write under `<data_home>/worktree-setup/`.
+- A skipped tree runs after approval; an adopted hand-made tree never runs.
 
 ## 9. Alternatives
 
@@ -374,8 +405,10 @@ Each PR stays under about 300 lines of code; tests are extra.
 | PR | Content |
 |---|---|
 | 1 | Manifest parse, size caps, no-follow reader, digest. No caller |
-| 2 | Runner: gateway-owned copy, `sandboxed_spawn_argv` in `standard`, Windows mapping and refusals, timeout, log drain, status record, executor, startup reconcile, pruning. No caller |
-| 3 | Consent record kind keyed by common dir, one-shot grant, owner-gated route with card nonce |
-| 4 | `schedule` at the four success points and the status in `spawn_status`, plus the agent context line |
-| 5 | Dashboard: running chip, failure notice, Review card, Run again |
-| 6 | User docs: a `src/kiro_crew/docs` page (quote the env values) and the feature map row |
+| 2 | Runner core: gateway-owned copy, `worktree-setup` in `_CREW_READONLY_LEAVES`, spawn through `sandboxed_spawn_argv` with the captured context, governance checks, timeout, log drain, status record. No caller |
+| 3 | Runner edges: executor, Windows mapping and refusals, startup reconcile, pruning |
+| 4 | Consent record kind keyed by common dir, one-shot grant, owner-gated route with card nonce |
+| 5 | `schedule` at the four success points and the status in `spawn_status`, plus the agent context line |
+| 6 | Dashboard: running chip and failure notice with Run again |
+| 7 | Dashboard: Review card |
+| 8 | User docs: a `src/kiro_crew/docs` page (quote the env values) and the feature map row |
