@@ -15316,7 +15316,8 @@ wrong-key or unknown-tier records refuse open and start. Transcript edits,
 compaction and vouch withdrawal leave floors intact. An open that asks for no
 floor on a live slot reads no record and takes no lock: it answers as before level 105.
 
-SDK opens of one chat serialize disk judgment and slot publication (`open_lock`). A creating open reserves
+SDK opens of one chat serialize disk judgment and slot publication (`open_lock`),
+and a start reads the chat's floor under the same lock. A creating open reserves
 its keys until publication, writes off-loop without publishing its cache, then
 checks that no slot, process or saved owner changed and no delete window is open.
 If another creator won, it undoes only its new record and retries ownership and
@@ -15354,7 +15355,9 @@ The dashboard appends the typed diagnostic, localized through the
 `chat_below_sandbox_floor` notice, without recording a runtime failure or
 triggering recovery. A turn an app started with
 `chat_slots.send` ends the same way: its task finishes and the row carries the code. The chat
-channels show the same sentence, because the exception is an `UnknownMemoryStore`,
+channels show the same sentence. A steer into a running turn is not written to such
+a process either (`steer_retract.takes_steer`): it is queued and refused as its own
+turn. The channels can show the sentence because the exception is an `UnknownMemoryStore`,
 the start refusal they already show as worded and never charge to the session.
 
 History-route deletion retires unowned floors off-loop, holding every alias's

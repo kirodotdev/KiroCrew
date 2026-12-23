@@ -755,6 +755,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
         if (known_event := getattr(state, "owed_slot_keys_known", None)) is not None:
             known_event.set()
         # After the keys, which a new chat waits for, and before any tab is published.
+        # With no tab too: an archived chat opened later is linked by its cached floor.
         await asyncio.to_thread(warm_saved_floors)
         if not keys:
             enumerated = True

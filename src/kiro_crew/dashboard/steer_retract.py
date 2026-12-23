@@ -45,6 +45,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.chat_sandbox_floor import ChatBelowSandboxFloor, refuse_below_floor
 from kiro_crew.dashboard import responsive_chat
 from kiro_crew.dashboard.chat_delivery import (
     CHAT_BANNER_META_KEY,
@@ -66,6 +67,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     REQUEUED_STEER_ROW_MID_META,
     TEXT_INJECTED_META_KEY,
 )
+from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -535,6 +537,21 @@ def _withdraw_offer(state: "DashboardState", slot: "_ChatSlot", record: SteerRet
     _patch_row_meta(state, slot, record.mid, {STEER_RETRACTABLE_META: False})
 
 
+def takes_steer(slot: "_ChatSlot", client: Any) -> bool:
+    """Whether *client* can take a steer for *slot* now.
+
+    A process below the chat's sandbox floor takes none. The text is queued, and the
+    turn it becomes is refused with the reason.
+    """
+    if client is None or not getattr(client, "supports_steer", False):
+        return False
+    try:
+        refuse_below_floor(client, effective_session_key(slot))
+    except ChatBelowSandboxFloor:
+        return False
+    return True
+
+
 async def _send_again(slot: "_ChatSlot", messages: list[str]) -> None:
     """Resend steers a clear dropped besides the one taken back, in their order.
 
@@ -547,6 +564,8 @@ async def _send_again(slot: "_ChatSlot", messages: list[str]) -> None:
     for message in messages:
         if message not in slot._pending_steers or getattr(slot, "_acp_client", None) is not client:
             continue
+        if not takes_steer(slot, client):
+            return  # still pending, so the turn's teardown queues them
         wire = responsive_chat.turn_state(slot).steers.get(message, message)
         slot._steer_rpc_in_flight.add(message)
         try:

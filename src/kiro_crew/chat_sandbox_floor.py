@@ -189,16 +189,17 @@ def _cache_floor(key: str, floor: str) -> None:
 
 def warm_saved_floors() -> None:
     """Read valid records before boot restores slots. Blocking; starts recheck bad records."""
-    with _WRITE_LOCK:
-        for path in floor_path("").parent.glob("*.floor.json"):
-            try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-                key = raw.get("session_key") if isinstance(raw, dict) else None
-                if not isinstance(key, str) or floor_path(key) != path:
-                    raise ValueError("sandbox floor key does not match its file")
+    for path in floor_path("").parent.glob("*.floor.json"):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            key = raw.get("session_key") if isinstance(raw, dict) else None
+            if not isinstance(key, str) or floor_path(key) != path:
+                raise ValueError("sandbox floor key does not match its file")
+            # Taken per record: every start waits for this lock.
+            with _WRITE_LOCK:
                 _cache_floor(_key(key), read_floor(key))
-            except (OSError, ValueError, RecursionError):
-                logger.warning("Cannot warm sandbox floor %s", path, exc_info=True)
+        except (OSError, ValueError, RecursionError):
+            logger.warning("Cannot warm sandbox floor %s", path, exc_info=True)
 
 
 def save_floor(
@@ -272,7 +273,7 @@ def _sources(session_key: str) -> set[str]:
 
 
 def open_lock(session_key: str) -> asyncio.Lock:
-    """The lock every SDK open of this chat takes."""
+    """The lock every SDK open of this chat takes, and every start's read of its floor."""
     return _OPEN_LOCKS.setdefault(_key(session_key), asyncio.Lock())
 
 
@@ -304,20 +305,21 @@ async def restore_saved_floor(session_key: str) -> None:
 
     key = _key(session_key)
     try:
-        while True:
-            sources = _sources(session_key)
-            saved = await asyncio.to_thread(read, sources)
-            if _sources(session_key) == sources:
-                break
-        # Only the links that exist now count, not those of a slot that left the session.
-        inherited = strictest(*saved.values())
-        with _CACHE_LOCK:
-            if inherited:
-                _FLOORS[key] = inherited
-            else:
-                _FLOORS.pop(key, None)
-        if inherited and not saved[key]:
-            await asyncio.to_thread(save_floor, session_key, "", sources)
+        async with open_lock(session_key):
+            while True:
+                sources = _sources(session_key)
+                saved = await asyncio.to_thread(read, sources)
+                if _sources(session_key) == sources:
+                    break
+            # Only the links that exist now count, not those of a slot that left the session.
+            inherited = strictest(*saved.values())
+            with _CACHE_LOCK:
+                if inherited:
+                    _FLOORS[key] = inherited
+                else:
+                    _FLOORS.pop(key, None)
+            if inherited and not saved[key]:
+                await asyncio.to_thread(save_floor, session_key, "", sources)
     except OSError as exc:
         raise UnknownMemoryStore(f"{exc}; the session was not started") from exc
 
@@ -376,9 +378,17 @@ def forget_floor(session_key: str, *, live_keys: Iterable[str]) -> None:
 
 
 def _unlink_floor(key: str, *, expected: str | None = None) -> None:
+    from kiro_crew import atomic_write
+
+    path = floor_path(key)
     with _WRITE_LOCK:
         try:
-            floor_path(key).unlink(missing_ok=True)
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            else:
+                atomic_write.fsync_dir(path.parent)
             with _CACHE_LOCK:
                 if expected is None or _FLOORS.get(key) == expected:
                     _FLOORS.pop(key, None)
@@ -411,7 +421,9 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
                 if other_spelling(stem):
                     return
             except OSError:
-                pass  # a damaged record goes with its chat
+                # A damaged record names no chat, so another spelling's may be its own.
+                if saved_in_another_case(log, stem):
+                    return
             _unlink_floor(_key(stem))
 
     async def retire() -> None:

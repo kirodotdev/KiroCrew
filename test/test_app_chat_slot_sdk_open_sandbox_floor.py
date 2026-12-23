@@ -1137,6 +1137,12 @@ async def test_a_key_in_another_letter_case_cannot_shed_the_floor(tmp_path, monk
     if damaged:
         with pytest.raises(ValueError, match="the session was not started"):
             await started_tier(SESSION)
+        # Nothing says whose it is, so it stays while the other chat's transcript does.
+        transcript = state.conversation_log._path(f"dashboard:{other}")
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.write_text("{}\n")
+        await chat_sandbox_floor.retire_floors(state, [SESSION])
+        assert _path().read_bytes() == before
         return
     assert await started_tier(SESSION) == "strict"
     # Deleting a chat of that spelling leaves the floor to the chat it was made for.

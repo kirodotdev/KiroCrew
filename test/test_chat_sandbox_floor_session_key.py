@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import weakref
 
 import pytest
@@ -178,8 +179,6 @@ async def test_a_link_to_a_live_looser_session_refuses_it(tmp_path, monkeypatch)
 
 @pytest.mark.asyncio
 async def test_the_saved_floor_is_read_off_loop_before_the_warm_pool(tmp_path, monkeypatch):
-    import threading
-
     state = _make_state(tmp_path)
     share_store(monkeypatch, state)
     await _strict_record(state, "dashboard:pooled")
@@ -495,8 +494,6 @@ async def test_a_teardown_keeps_the_floor_of_a_conversation_still_in_use(monkeyp
 
 @pytest.mark.asyncio
 async def test_link_after_restore_before_factory_keeps_warmed_floor(tmp_path, monkeypatch):
-    import threading
-
     from kiro_crew import execution_context
     from kiro_crew.dashboard import chat_persistence
     from kiro_crew.dashboard.transcript_binding import bind_transcript
@@ -533,6 +530,59 @@ async def test_link_after_restore_before_factory_keeps_warmed_floor(tmp_path, mo
         manager.release(target)
         await manager.close_all()
     assert provider.sandbox_mode == "strict"
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_read_no_record_keeps_a_floor_saved_meanwhile(tmp_path, monkeypatch):
+    from kiro_crew import sandbox
+    from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
+
+    monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+    state = _make_state(tmp_path)
+    state.sessions.get_provider.return_value = None
+    share_store(monkeypatch, state)
+    name = "floor-app-1"
+    key = f"dashboard:{name}"
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    read = chat_sandbox_floor.read_floor
+    first = True
+
+    def parked(asked):
+        nonlocal first
+        saved = read(asked)
+        if first:
+            first = False
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(30), "floor read never released"
+        return saved
+
+    monkeypatch.setattr(chat_sandbox_floor, "read_floor", parked)
+    start = asyncio.create_task(started_tier(key))
+    try:
+        await await_until(entered)
+        opened = asyncio.create_task(ChatSlotSDK("floor-app").open(state, name, sandbox="strict"))
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+        await await_until(start)
+        await await_until(opened)
+    assert chat_sandbox_floor.floor_for(key) == "strict"
+    assert await started_tier(key) == "strict"
+
+
+@pytest.mark.parametrize("applied, taken", [("", False), ("strict", True)])
+def test_a_steer_reaches_no_process_below_the_floor(tmp_path, applied, taken):
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.steer_retract import takes_steer
+
+    slot = _make_state(tmp_path).get_or_create_slot(name="steered")
+    client = SimpleNamespace(supports_steer=True, sandbox_mode="auto", sandbox_level=applied)
+    assert takes_steer(slot, client)
+    chat_sandbox_floor.note_floor("dashboard:steered", "strict")
+    assert takes_steer(slot, client) is taken
+    assert not takes_steer(slot, None)
 
 
 @pytest.mark.asyncio
@@ -821,8 +871,6 @@ async def test_try_acquire_refuses_only_a_chat_floor_raise(monkeypatch, floor):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["save", "restore"])
 async def test_a_disk_refresh_preserves_a_floor_noted_during_io(tmp_path, monkeypatch, operation):
-    import threading
-
     from kiro_crew.dashboard.transcript_binding import bind_transcript
 
     state = _make_state(tmp_path)
