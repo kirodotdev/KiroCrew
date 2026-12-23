@@ -5,7 +5,7 @@ author: CTTY, with Kiro Crew
 created: 2026-12-23
 last-audited: 2026-12-23
 audited-at: 4ecc3158e0
-doc-pr: null
+doc-pr: 57673
 implementation-prs: []
 tracking-issues: []
 supersedes: []
