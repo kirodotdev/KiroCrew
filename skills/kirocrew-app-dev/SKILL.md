@@ -816,7 +816,7 @@ grouping come for free and stay consistent with the main chat.
   bordered card, title strip and input-row border so the embed sits flush inside
   your own card, and `startAtBottom` to jump to the newest turn immediately and
   stay pinned there (released when the user scrolls up more than 40px, re-pinned
-  when they return). Do NOT reach for `!important` overrides on the embed's
+  when they return or send a message). Do NOT reach for `!important` overrides on the embed's
   Tailwind classes or hand-roll a scroll keeper: those couple you to host DOM
   internals the repo has never promised.
 - Permission cards render inside ChatEmbed and route Approve, Reject, and Trust

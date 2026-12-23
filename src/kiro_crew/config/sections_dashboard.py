@@ -778,11 +778,11 @@ class DashboardConfig:
         default=ALL_CHATS_OFF,
         metadata=_meta(
             "All chats mode",
-            "The approval mode the chat picker's All chats pill turned on, or 'off'. "
-            "Pressing a mode's pill puts every open chat you drive on it, a mode you "
-            "picked in a chat included, and plain chats you start from the dashboard "
-            "open on it; pressing the lit pill again turns All chats off, so new chats "
-            "open on Normal and open chats keep the mode they have. 'normal' asks "
+            "The approval mode plain chats you start from the dashboard open on, set in "
+            "Settings > Chat > Sessions > Default Approval Mode; 'off' opens them on "
+            "Normal. Choosing it changes no open chat; 'Apply to open chats' switched on then puts "
+            "every open chat you drive on it, a mode you picked in a chat included. "
+            "'normal' asks "
             "before each tool; 'trust_reads' runs read-only tools and read-only shell "
             "commands without asking; 'approve_for_me' lets the engine approve the "
             "calls it judges safe, where the chat can hold it, and is 'normal' "
