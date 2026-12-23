@@ -165,8 +165,8 @@ async def test_the_rule_reaches_the_grant_while_the_thread_pool_is_full(front, m
 
     real_bind = http_rule.bind
 
-    def bind(runtime, session_id, stub):
-        real_bind(runtime, session_id, stub)
+    def bind(runtime, session_id, stub, *sent_at):
+        real_bind(runtime, session_id, stub, *sent_at)
         if session_id == sid:
             bound.set()
 
@@ -183,6 +183,7 @@ async def test_the_rule_reaches_the_grant_while_the_thread_pool_is_full(front, m
     else:
         start = rt.create_session(cwd="/work", agent="kirocrew", session_key="dashboard:chat-1")
     task = asyncio.create_task(start)
+    task.add_done_callback(lambda _task: bound.set())  # a failed start fails here at once
     try:
         await asyncio.wait_for(bound.wait(), FALLBACK_TIMEOUT_SECS)
     finally:
