@@ -515,8 +515,9 @@ async def test_link_after_restore_before_factory_keeps_warmed_floor(tmp_path, mo
 
     def parked(key):
         result = read(key)
-        loop.call_soon_threadsafe(entered.set)
-        assert release.wait(10), "identity read never released"
+        if key == target:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(10), "identity read never released"
         return result
 
     monkeypatch.setattr(execution_context, "read_session_execution", parked)

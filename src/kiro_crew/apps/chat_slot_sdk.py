@@ -574,7 +574,7 @@ class ChatSlotSDK:
             nonlocal created_floor
             with floors._WRITE_LOCK:
                 saved = floors.read_floor(own_key)
-                if not saved and floors.case_aliases(own_key):
+                if not saved and floors.case_alias_floor(own_key):
                     raise ChatSlotRefused(
                         f"a chat with a sandbox floor has the key {key!r} up to letter case"
                     )
@@ -920,7 +920,8 @@ class ChatSlotSDK:
         session_key = effective_session_key(slot)
         provider_for = getattr(getattr(state, "sessions", None), "get_provider", None)
         provider = provider_for(session_key) if callable(provider_for) else None
-        if provider is not None:
+        # An exited process is the turn's to replace; its claim checks the new one.
+        if provider is not None and provider.is_process_alive():
             refuse_below_floor(provider, session_key)
         meta = _with_usable_send_id(meta)
         if getattr(slot, "window_pending", False) is True:

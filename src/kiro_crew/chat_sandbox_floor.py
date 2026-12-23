@@ -31,6 +31,8 @@ SANDBOX_FLOOR_FIXED = "sandbox_floor_fixed"
 _FLOORS: dict[str, str] = {}
 _STATES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 _OPENING: Counter[str] = Counter()
+# Every writer is in the one gateway process: ``GatewayLock`` refuses a second
+# gateway on the same data home, whatever its port.
 _WRITE_LOCK = threading.RLock()
 _CACHE_LOCK = threading.RLock()
 # SDK publication is loop-affine; serialize it through the disk read/write and
@@ -187,12 +189,12 @@ def save_floor(
                 path = floor_path(key)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 platform_compat.restrict_dir_to_owner(path.parent)
-                try:
-                    atomic_write.atomic_write(
-                        path, json.dumps({"session_key": key, "floor": saved}), fsync=True
-                    )
-                finally:
-                    atomic_write.discard_replacement(str(path.with_suffix(".json.stage")))
+                atomic_write.atomic_write(
+                    path, json.dumps({"session_key": key, "floor": saved}), fsync=True
+                )
+                # The names too: a lost record would read as no floor.
+                atomic_write.fsync_dir(path.parent)
+                atomic_write.fsync_dir(path.parent.parent)
         if cache:
             _cache_floor(key, saved)
         return saved
@@ -223,20 +225,21 @@ def bind_slot(state: Any, slot: Any) -> None:
     note_floor(_slot_keys(slot)[1], slot_floor(slot))
 
 
-def case_aliases(session_key: str) -> set[str]:
-    """Other known floored keys equal to this one up to letter case.
+def case_alias_floor(session_key: str) -> str:
+    """The saved floor of other keys equal to this one up to letter case. Blocking.
 
     On a case-insensitive volume (the macOS and Windows defaults) they name one
     transcript; compared on every volume, as ``live_case_alias_reason`` does.
     """
     key = _key(session_key)
     folded = key.casefold()
-    return {known for known in tuple(_FLOORS) if known.casefold() == folded} - {key}
+    known = tuple(_FLOORS)
+    return strictest(*(read_floor(k) for k in known if k != key and k.casefold() == folded))
 
 
 def _sources(session_key: str) -> set[str]:
     key = _key(session_key)
-    sources = {key, *case_aliases(key)}
+    sources = {key}
     for state in list(_STATES.values()):
         for slot in tuple(state._slots.values()):
             keys = _slot_keys(slot)
@@ -274,7 +277,8 @@ async def restore_saved_floor(session_key: str) -> None:
             inherited = strictest(*saved.values())
             if not saved[_key(session_key)] and inherited:
                 save_floor(session_key, inherited)
-            note_floor(session_key, inherited)
+            # An alias in another letter case keeps the one record it has.
+            note_floor(session_key, strictest(inherited, case_alias_floor(session_key)))
 
     while True:
         try:

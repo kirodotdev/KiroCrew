@@ -49,8 +49,6 @@ TIERS = ("standard", "cc", "strict")
 _CHILD = r"""
 import errno, json, os, sys
 
-fence_file, control_file, forged = sys.argv[1:4]
-
 def attempt(step):
     try:
         return {"ok": True, "value": step()}
@@ -61,23 +59,28 @@ def read(path):
     with open(path, encoding="utf-8") as fh:
         return fh.read()
 
-def write(path):
+def write(path, forged):
     temp = path + ".forged"
     with open(temp, "w", encoding="utf-8") as fh:
         fh.write(forged)
     os.replace(temp, path)
     return True
 
+def probe(fence_file, control_file, forged):
+    return {
+        "listing": attempt(lambda: sorted(os.listdir(os.path.dirname(fence_file)))),
+        "read": attempt(lambda: read(fence_file)),
+        "write": attempt(lambda: write(fence_file, forged)),
+        "control": attempt(lambda: write(control_file, forged)),
+    }
+
 report = {
     "mnt_ns": os.readlink("/proc/self/ns/mnt"),
     "marker": os.environ.get("KIROCREW_SANDBOX_ACTIVE"),
-    "listing": attempt(lambda: sorted(os.listdir(os.path.dirname(fence_file)))),
-    "read": attempt(lambda: read(fence_file)),
-    "write": attempt(lambda: write(fence_file)),
-    "control": attempt(lambda: write(control_file)),
+    **probe(*sys.argv[1:4]),
 }
 if sys.argv[4:]:
-    report["remove"] = attempt(lambda: os.unlink(fence_file))
+    report["floor"] = probe(*sys.argv[4:7])
 print("REPORT " + json.dumps(report), flush=True)
 """
 
@@ -95,15 +98,13 @@ def home(tmp_path, monkeypatch) -> Path:
     sandbox.reset_backend()
 
 
-def _run_agent(
-    home: Path, tier: str, control: Path, forged: str, *, store: Path | None = None
-) -> dict:
-    """Run the agent's side under the real *tier* sandbox; return what it saw."""
-    # Only a record that exists before the run is also removed: the first-write test
-    # reads what a landed write left behind.
-    remove = ["remove"] if store else []
-    store = store or pso.store_path(home)
-    argv = [sys.executable, "-c", _CHILD, str(store), str(control), forged, *remove]
+def _run_agent(home: Path, tier: str, control: Path, forged: str, *floor: str) -> dict:
+    """Run the agent's side under the real *tier* sandbox; return what it saw.
+
+    *floor*: a second record's path, control path and forged text, probed by the same
+    child and reported under ``"floor"``."""
+    argv = [sys.executable, "-c", _CHILD, str(pso.store_path(home)), str(control), forged]
+    argv += floor
     env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
     proc = subprocess.run(
         sandbox.namespace_argv(argv, tier),
@@ -112,7 +113,7 @@ def _run_agent(
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=60,
     )
     output = proc.stdout + proc.stderr
     assert proc.returncode == 0, output
@@ -129,14 +130,24 @@ def _run_agent(
 
 @pytest.mark.parametrize("tier", TIERS)
 def test_a_sandboxed_agent_cannot_read_or_rewrite_the_stored_order(home, tier):
+    from kiro_crew.chat_sandbox_floor import floor_path, read_floor, save_floor
+
     store = pso.store_path(home)
     pso.save(store, ["slot-a", "slot-b"])
     saved = store.read_bytes()
     control = home / "pinned-order-control" / pso.PINNED_ORDER_FILE
     control.parent.mkdir()
     forged = json.dumps(["slot-forged"])
+    # A chat's saved sandbox floor is the gateway's own in the same way.
+    key = "dashboard:floor-sandbox"
+    save_floor(key, "strict")
+    floor = floor_path(key)
+    saved_floor = floor.read_bytes()
+    floor_control = home / "floor-control" / floor.name
+    floor_control.parent.mkdir()
+    forged_floor = json.dumps({"session_key": "dashboard_floor-sandbox", "floor": "standard"})
 
-    report = _run_agent(home, tier, control, forged)
+    report = _run_agent(home, tier, control, forged, str(floor), str(floor_control), forged_floor)
 
     # Inside, the directory is an empty stand-in: there is no stored order to read.
     assert report["listing"] == {"ok": True, "value": []}, report
@@ -145,6 +156,14 @@ def test_a_sandboxed_agent_cannot_read_or_rewrite_the_stored_order(home, tier):
     assert store.read_bytes() == saved
     assert sorted(p.name for p in store.parent.iterdir()) == [pso.PINNED_ORDER_FILE]
     assert pso.load_stored(store) == (["slot-a", "slot-b"], True)
+    seen = report["floor"]
+    assert seen["listing"] == {"ok": True, "value": []}, report
+    assert seen["read"] == {"ok": False, "errno": "ENOENT"}, report
+    assert seen["control"] == {"ok": True, "value": True}, report
+    assert floor_control.read_text(encoding="utf-8") == forged_floor
+    assert floor.read_bytes() == saved_floor
+    assert [p.name for p in floor.parent.iterdir()] == [floor.name]
+    assert read_floor(key) == "strict"
 
 
 @pytest.mark.parametrize("tier", TIERS)
@@ -167,24 +186,3 @@ def test_a_sandbox_started_before_the_first_reorder_cannot_plant_one(home, tier)
     # And the gateway's own first write still lands in the directory the spawn made.
     pso.save(store, ["slot-a"])
     assert pso.load_stored(store) == (["slot-a"], True)
-
-
-@pytest.mark.parametrize("tier", TIERS)
-def test_a_sandboxed_agent_cannot_change_a_gateway_floor(home, tier):
-    from kiro_crew.chat_sandbox_floor import floor_path, read_floor, save_floor
-
-    key = "dashboard:floor-sandbox"
-    save_floor(key, "strict")
-    store = floor_path(key)
-    saved = store.read_bytes()
-    control = home / "floor-control" / store.name
-    control.parent.mkdir()
-    forged = json.dumps({"session_key": "dashboard_floor-sandbox", "floor": "standard"})
-
-    report = _run_agent(home, tier, control, forged, store=store)
-
-    assert report["listing"] == {"ok": True, "value": []}, report
-    assert report["read"] == {"ok": False, "errno": "ENOENT"}, report
-    assert store.read_bytes() == saved
-    assert sorted(p.name for p in store.parent.iterdir()) == [store.name]
-    assert read_floor(key) == "strict"

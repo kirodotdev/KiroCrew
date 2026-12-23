@@ -536,6 +536,30 @@ def test_a_sent_turn_runs_under_the_unattended_turn_cap(runner):
     assert capped == [slot] and len(runner.calls) == 1
 
 
+@pytest.mark.parametrize("alive", [True, False])
+def test_send_refuses_a_looser_process_only_while_it_lives(runner, alive):
+    from kiro_crew import chat_sandbox_floor as floors
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    slot = _Slot()
+    state = _State(slot)
+    provider = SimpleNamespace(
+        sandbox_mode="auto", sandbox_level="", is_process_alive=lambda: alive
+    )
+    state.sessions.get_provider = lambda key: provider
+    floors.note_floor(effective_session_key(slot), "strict")
+
+    async def _go():
+        if alive:
+            with pytest.raises(floors.ChatBelowSandboxFloor, match="Open a new chat"):
+                _sdk().send(state, slot, "hi")
+        else:
+            await _sdk().send(state, slot, "hi")
+
+    _run(_go())
+    assert len(runner.calls) == len(slot.rows) == (0 if alive else 1)
+
+
 def test_send_defaults_to_the_cautious_provenance_and_can_skip_the_user_row(runner):
     slot = _Slot()
 

@@ -397,25 +397,6 @@ async def test_failed_write_publishes_nothing(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("requested", ["standard", "strict"])
-async def test_a_save_removes_unpublished_stage_leftovers(tmp_path, monkeypatch, requested):
-    from kiro_crew import atomic_write
-
-    _state(tmp_path, monkeypatch)
-    staged = _path().with_suffix(".json.stage")
-    atomic_write.atomic_write(
-        staged, json.dumps({"session_key": transcript_stem(SESSION), "floor": "cc"}), fsync=True
-    )
-    monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
-    await asyncio.to_thread(chat_sandbox_floor.warm_saved_floors)
-    assert chat_sandbox_floor.floor_for(SESSION) == ""
-    await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, requested)
-    assert chat_sandbox_floor.read_floor(SESSION) == requested
-    assert chat_sandbox_floor.floor_for(SESSION) == requested
-    assert not staged.exists()
-
-
-@pytest.mark.asyncio
 async def test_concurrent_raises_are_serialized_off_loop(tmp_path, monkeypatch):
     from kiro_crew import atomic_write
 
@@ -1159,7 +1140,11 @@ async def test_a_key_in_another_letter_case_cannot_shed_the_floor(tmp_path, monk
         with pytest.raises(ChatSlotRefused, match="up to letter case"):
             await ChatSlotSDK(APP).open(state, KEY, sandbox=requested)
     assert state.get_slot(KEY) is None and not _path().exists()
+    # A start under that spelling is held to the floor and saves no record of its own.
     assert await started_tier(SESSION) == "strict"
+    assert not _path().exists()
+    with pytest.raises(ChatSlotRefused, match="up to letter case"):
+        await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
 
 
 @pytest.mark.asyncio
@@ -1171,3 +1156,21 @@ async def test_an_explicit_off_on_a_live_slot_still_reads_the_record(tmp_path, m
     _path().write_text("{not json")
     with pytest.raises(OSError, match="sandbox floor"):
         await sdk.open(state, KEY, sandbox="off")
+
+
+@pytest.mark.asyncio
+async def test_a_floor_whose_name_cannot_be_synced_creates_no_chat(tmp_path, monkeypatch):
+    from kiro_crew import atomic_write
+
+    state = _state(tmp_path, monkeypatch)
+    sync = atomic_write.fsync_dir
+
+    def fail(path, *args, **kwargs):
+        if path == _path().parent:
+            raise OSError("directory sync failed")
+        return sync(path, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_write, "fsync_dir", fail)
+    with pytest.raises(OSError, match="directory sync failed"):
+        await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
+    assert state.get_slot(KEY) is None and not _path().exists()

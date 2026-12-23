@@ -15301,13 +15301,15 @@ this an existing chat. Its saved floor must already cover the request; otherwise
 No record means no floor. Legacy keys never create records. No HTTP route takes a
 floor, and the SDK cannot change an established floor. A key that equals a floored
 chat's key up to letter case is refused by `open` and starts at that floor
-(`case_aliases`), because on macOS and Windows both name one transcript.
+without a record of its own (`case_alias_floor`), because on macOS and Windows both
+name one transcript.
 
 Records live in `vouched-executions/<sha256>.floor.json`, separate from execution
 vouches; the digest and payload name the canonical session-key stem. This existing
 directory is hidden from sandboxes and refused by agent file tools. `save_floor`
-creates an absent record with an atomic fsync write, or checks an existing record
-without overwriting it. Missing records add no floor; unreadable, malformed,
+creates an absent record with an atomic write, synced with its directory, or checks
+an existing record without overwriting it. A process lock is enough: `GatewayLock`
+refuses a second gateway on the same data home. Missing records add no floor; unreadable, malformed,
 wrong-key or unknown-tier records refuse open and start. Transcript edits,
 compaction and vouch withdrawal leave floors intact. An open that asks for no
 floor on a live slot reads no record and takes no lock: it answers as before level 105.
@@ -15367,7 +15369,8 @@ normalized tier, `off` for an explicit off exit, or empty before launch, after
 exit, for an unsupported provider, delegation, nested passthrough, no backend or
 a native Windows credential-mask launch. Status performs no IO or config reads.
 An app requiring actual confinement checks this value; a floor is a request,
-not proof that the host applied it. Changing config cannot relabel a process.
+not proof that the host applied it. The value describes the process running at that
+moment: one started later, where the operator allows unsandboxed runs, is read again. Changing config cannot relabel a process.
 `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
