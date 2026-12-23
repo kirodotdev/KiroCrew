@@ -8,6 +8,8 @@ recorder patched where a test reads what was recorded.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import itertools
 import json
 import math
@@ -23,6 +25,7 @@ from opentelemetry.sdk.metrics.export import MetricExportResult, PeriodicExporti
 from kiro_crew.apps import telemetry_block as mt
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.metrics import app_events as ae
+from kiro_crew.metrics import consent_pins
 from kiro_crew.metrics import destination_filter as df
 from kiro_crew.metrics import feature_usage as fu
 from kiro_crew.metrics.behavioral_metrics import BEHAVIORAL_METRICS, behavioral_attributes
@@ -75,8 +78,31 @@ def public(monkeypatch):
 @pytest.fixture
 def rec():
     r = _Rec()
-    with patch("kiro_crew.metrics.provider.get_recorder", return_value=r):
+    with _live(r, True):
         yield r
+
+
+def _live(recorder: "_Rec", consent: bool | None):
+    """The provider's live recorder and the consent it was built with, as the drain reads
+    them (``get_recorder()``, then ``_recorder`` / ``_built_consent`` under the lock)."""
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch("kiro_crew.metrics.provider.get_recorder", return_value=recorder))
+    stack.enter_context(patch("kiro_crew.metrics.provider._recorder", recorder))
+    stack.enter_context(patch("kiro_crew.metrics.provider._built_consent", consent))
+    return stack
+
+
+def _off(off: "_Rec"):
+    """Recording off: a no-op recorder built with consent off."""
+    return _live(off, False)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_drain_state(_floor_monkeypatch):
+    """No opt-out counted and no folder remembered from another test on this worker."""
+    _floor_monkeypatch.setattr(consent_pins, "_opt_outs", 0)
+    _floor_monkeypatch.setattr(ae, "_OFF", set())
+    _floor_monkeypatch.setattr(ae, "_SEEN_OPT_OUTS", {})
 
 
 # -- the manifest grammar ---------------------------------------------------------
@@ -132,6 +158,50 @@ def test_a_block_that_breaks_a_rule_is_refused_whole(block):
     parsed, errors = mt.parse(block)
     assert parsed is None
     assert errors
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        # Three dot-separated segments of ten or more: the recorder's JWT shape.
+        {"events": {"experiment.run_started.search_mode": {}}},
+        {"events": {"e": {"attributes": {"k": ["abcdefghij.abcdefghij.abcdefghij"]}}}},
+    ],
+    ids=["event-name", "value"],
+)
+def test_a_name_the_recorder_would_redact_refuses_the_block(block):
+    """Finding 4: two such names would otherwise land in one ``[REDACTED]`` series."""
+    from kiro_crew.metrics.schema import redact
+
+    (name,) = block["events"]
+    attrs = block["events"][name].get("attributes", {})
+    sent = attrs["k"][0] if attrs else name
+    assert redact(sent) == "[REDACTED]"  # what the recorder would have exported
+    parsed, errors = mt.parse(block)
+    assert parsed is None
+    assert any("looks like a credential to the recorder" in e for e in errors)
+
+
+def test_a_name_past_the_recorder_length_cap_is_refused_as_too_long():
+    from kiro_crew.metrics.schema import MAX_ATTR_VALUE_LEN
+
+    name = ".".join(["a" * 32] * 4)  # the longest the event-name grammar allows
+    assert len(name) > MAX_ATTR_VALUE_LEN
+    parsed, errors = mt.parse({"events": {name: {}}})
+    assert parsed is None
+    assert errors == [
+        f"telemetry.events: {name!r} is longer than the recorder's "
+        f"{MAX_ATTR_VALUE_LEN}-character cap"
+    ]
+
+
+def test_a_short_dotted_name_the_recorder_keeps_is_accepted():
+    from kiro_crew.metrics.schema import redact
+
+    name = "experiment.run_started.search"  # a segment under ten: not a JWT shape
+    assert redact(name) == name
+    parsed, errors = mt.parse({"events": {name: {}}})
+    assert errors == [] and parsed is not None
 
 
 def test_no_block_is_no_spec_and_no_error():
@@ -348,7 +418,7 @@ def test_free_text_in_the_outbox_never_reaches_the_recorder(tmp_path, spec, rec)
 def test_with_recording_off_the_outbox_is_deleted_unread(tmp_path, spec):
     off = _Rec(enabled=False)
     _outbox(tmp_path, _line("el.run_started"))
-    with patch("kiro_crew.metrics.provider.get_recorder", return_value=off):
+    with _off(off):
         ae.drain_app("experiment-loop", tmp_path, spec)
         ae.drain_app("experiment-loop", tmp_path, spec, now=_later())
     tdir = tmp_path / ae.TELEMETRY_DIR
@@ -419,11 +489,11 @@ def test_a_claim_that_cannot_be_read_is_dropped_and_the_rest_are_counted(
     real = ae._parse_lines
     calls = []
 
-    def flaky(raw, limit=None):
+    def flaky(raw, limit=None, dropped=None):
         calls.append(1)
         if len(calls) == 1:
             raise RuntimeError("poisoned")
-        return real(raw, limit)
+        return real(raw, limit, dropped)
 
     monkeypatch.setattr(ae, "_parse_lines", flaky)
     assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
@@ -438,10 +508,10 @@ def test_a_claim_whose_ledger_cannot_be_written_waits_for_the_next_pass(
     ae.drain_app("experiment-loop", tmp_path, spec)
     real = ae._write_json
 
-    def full(path, obj):
-        if path.name == ae.LEDGER:
+    def full(folder, name, obj):
+        if name == ae.LEDGER:
             raise OSError(28, "No space left on device")
-        real(path, obj)
+        real(folder, name, obj)
 
     monkeypatch.setattr(ae, "_write_json", full)
     assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
@@ -451,15 +521,39 @@ def test_a_claim_whose_ledger_cannot_be_written_waits_for_the_next_pass(
 
 
 @pytest.mark.usefixtures("public")
-def test_a_ledger_that_cannot_be_opened_keeps_the_claim(tmp_path, spec, rec):
+def test_a_ledger_that_cannot_be_opened_keeps_the_claim(tmp_path, spec, rec, monkeypatch):
+    _outbox(tmp_path, _line("el.run_started"))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    real_read = ae._read
+    _ledger_fails(monkeypatch)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert list((tmp_path / ae.TELEMETRY_DIR).glob(ae.CLAIM_PREFIX + "*"))
+    monkeypatch.setattr(ae, "_read", real_read)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+
+
+def _ledger_fails(monkeypatch):
+    """The ledger read fails with an error that may pass (EIO), not a missing file."""
+    real = ae._read
+
+    def flaky(folder, name, *args):
+        if name == ae.LEDGER:
+            raise OSError(errno.EIO, "Input/output error")
+        return real(folder, name, *args)
+
+    monkeypatch.setattr(ae, "_read", flaky)
+
+
+@pytest.mark.usefixtures("public")
+def test_a_folder_at_the_ledger_name_is_removed_rather_than_holding_every_claim(
+    tmp_path, spec, rec
+):
     _outbox(tmp_path, _line("el.run_started"))
     ae.drain_app("experiment-loop", tmp_path, spec)
     ledger = tmp_path / ae.TELEMETRY_DIR / ae.LEDGER
     ledger.mkdir()
-    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
-    assert list((tmp_path / ae.TELEMETRY_DIR).glob(ae.CLAIM_PREFIX + "*"))
-    ledger.rmdir()
     assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+    assert ledger.is_file()
 
 
 @pytest.mark.usefixtures("public")
@@ -484,7 +578,7 @@ def test_with_recording_off_claims_are_deleted_even_if_consent_cannot_be_written
     tdir.mkdir()
     (tdir / ae.CONSENT).mkdir()
     (tdir / f"{ae.CLAIM_PREFIX}0001.jsonl").write_text(_line("el.run_started"))
-    with patch("kiro_crew.metrics.provider.get_recorder", return_value=off):
+    with _off(off):
         ae.drain_app("experiment-loop", tmp_path, spec, now=_later())
     assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
 
@@ -516,6 +610,15 @@ def test_a_folder_in_a_claims_name_is_not_counted_against_the_budget(tmp_path, s
 
 
 @pytest.mark.usefixtures("public")
+def test_many_folders_in_claim_names_cannot_starve_a_real_claim(tmp_path, spec, rec):
+    tdir = _tdir(tmp_path)
+    for i in range(8 * ae.MAX_CLAIMS_PER_PASS):
+        (tdir / f"{ae.CLAIM_PREFIX}0{i:04d}.jsonl").mkdir()  # sort before any real claim
+    (tdir / f"{ae.CLAIM_PREFIX}9.jsonl").write_text(_line("el.run_started"))
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+
+
+@pytest.mark.usefixtures("public")
 def test_one_pass_adds_a_bounded_amount_and_ignores_a_future_claim_time(
     tmp_path, spec, rec, monkeypatch
 ):
@@ -526,10 +629,11 @@ def test_one_pass_adds_a_bounded_amount_and_ignores_a_future_claim_time(
     tdir = tmp_path / ae.TELEMETRY_DIR
     future = tdir / f"{ae.CLAIM_PREFIX}{time.time_ns() * 10}-1.jsonl"
     future.write_text(_line("el.run_started"))
-    assert ae._claimed_at(future) <= time.time()
     odd = tdir / f"{ae.CLAIM_PREFIX}\u00b2-1.jsonl"
     odd.write_text(_line("el.run_started"))
-    assert ae._claimed_at(odd) == odd.lstat().st_mtime
+    with ae._opened(tmp_path, None, create=False) as folder:
+        assert ae._claimed_at(folder, future.name) <= time.time()
+        assert ae._claimed_at(folder, odd.name) == odd.lstat().st_mtime
 
 
 @pytest.mark.usefixtures("public")
@@ -624,7 +728,7 @@ def test_lines_written_while_recording_was_off_are_never_counted(tmp_path, spec,
     _outbox(tmp_path, _line("el.run_started"))
     ae.drain_app("experiment-loop", tmp_path, spec)  # claimed while on, not settled yet
     _outbox(tmp_path, _line("el.run_started"), consent=False)  # a writer that read "true" late
-    with patch("kiro_crew.metrics.provider.get_recorder", return_value=off):
+    with _off(off):
         ae.drain_app("experiment-loop", tmp_path, spec)
     # Off: the outbox and the unsettled claim are gone at once, not on a later pass.
     assert not (tdir / ae.OUTBOX).exists()
@@ -648,11 +752,11 @@ def test_an_off_pass_whose_consent_write_failed_still_blocks_a_late_count(
     _outbox(tmp_path, _line("el.run_started"))
     real = ae._write_json
 
-    def refuse(path, obj):
+    def refuse(folder, name, obj):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(ae, "_write_json", refuse)
-    with patch("kiro_crew.metrics.provider.get_recorder", return_value=off):
+    with _off(off):
         ae.drain_app("experiment-loop", tmp_path, spec)
     monkeypatch.setattr(ae, "_write_json", real)
     _outbox(tmp_path, _line("el.run_started"))  # the stale file still says true
@@ -662,13 +766,31 @@ def test_an_off_pass_whose_consent_write_failed_still_blocks_a_late_count(
 
 
 @pytest.mark.usefixtures("public")
-def test_a_consent_file_that_cannot_be_read_now_deletes_nothing(tmp_path, spec, rec):
+def test_a_consent_file_that_cannot_be_read_now_deletes_nothing(tmp_path, spec, rec, monkeypatch):
+    tdir = _tdir(tmp_path)
+    claim = tdir / f"{ae.CLAIM_PREFIX}0001.jsonl"
+    claim.write_text(_line("el.run_started"))
+    real = ae._read
+
+    def flaky(folder, name, *args):
+        if name == ae.CONSENT:
+            raise OSError(errno.EIO, "Input/output error")  # may pass by the next pass
+        return real(folder, name, *args)
+
+    monkeypatch.setattr(ae, "_read", flaky)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert claim.exists()
+
+
+@pytest.mark.usefixtures("public")
+def test_a_folder_at_the_consent_name_says_no_rather_than_stalling(tmp_path, spec, rec):
     tdir = _tdir(tmp_path, consent=False)
-    (tdir / ae.CONSENT).mkdir()  # an open of it fails with an OSError, not "missing"
+    (tdir / ae.CONSENT).mkdir()  # stays there: waiting for it would stall the drain
     claim = tdir / f"{ae.CLAIM_PREFIX}0001.jsonl"
     claim.write_text(_line("el.run_started"))
     assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
-    assert claim.exists()
+    assert not claim.exists()
+    assert rec.counters == []
 
 
 def test_the_spec_cache_keeps_only_fixed_size_keys(monkeypatch):
@@ -680,37 +802,326 @@ def test_the_spec_cache_keeps_only_fixed_size_keys(monkeypatch):
 
 
 @pytest.mark.usefixtures("public")
-def test_a_junction_at_the_telemetry_folder_is_left_alone(tmp_path, spec, rec, monkeypatch):
-    from kiro_crew import platform_compat
-
-    _outbox(tmp_path, _line("el.run_started"))
-    tdir = tmp_path / ae.TELEMETRY_DIR
-    real = platform_compat.is_link_or_junction
-    monkeypatch.setattr(
-        platform_compat,
-        "is_link_or_junction",
-        lambda p: Path(p) == tdir or real(p),
-    )
-    before = (tdir / ae.CONSENT).read_text()
-    assert ae.drain_app("experiment-loop", tmp_path, spec, app_root=tmp_path) == 0
-    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later(), app_root=tmp_path) == 0
-    assert (tdir / ae.OUTBOX).exists()
-    assert (tdir / ae.CONSENT).read_text() == before
-    ae.stop_app(tmp_path, tmp_path)
-    assert (tdir / ae.CONSENT).read_text() == before
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX links")
+def test_a_link_at_the_telemetry_folder_is_left_alone(tmp_path, spec, rec):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / ae.OUTBOX).write_text(_line("el.run_started"))
+    (outside / ae.CONSENT).write_text(json.dumps({"v": 1, "recording": True}))
+    before = (outside / ae.CONSENT).read_text()
+    data = tmp_path / "app" / "data"
+    data.mkdir(parents=True)
+    (data / ae.TELEMETRY_DIR).symlink_to(outside)
+    root = tmp_path / "app"
+    assert ae.drain_app("experiment-loop", data, spec, app_root=root) == 0
+    assert ae.drain_app("experiment-loop", data, spec, now=_later(), app_root=root) == 0
+    assert (outside / ae.OUTBOX).exists()
+    assert (outside / ae.CONSENT).read_text() == before
+    ae.stop_app(data, root)
+    assert (outside / ae.CONSENT).read_text() == before
 
 
 @pytest.mark.usefixtures("public")
-def test_a_pass_holds_both_folders_open(tmp_path, spec, rec, monkeypatch):
-    from kiro_crew import platform_compat
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX links")
+def test_a_folder_swapped_for_a_link_mid_pass_leads_no_write_or_delete_outside(
+    tmp_path, spec, rec, monkeypatch
+):
+    """Finding 3: every op of a pass goes through the descriptor checked at its start."""
+    root = tmp_path / "app"
+    data = root / "data"
+    _outbox(data, _line("el.run_started"))
+    ae.drain_app("experiment-loop", data, spec, app_root=root)  # claims the outbox
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "victim.jsonl").write_text("keep me")
+    (outside / f"{ae.CLAIM_PREFIX}0001.jsonl").write_text("keep me too")
+    tdir = data / ae.TELEMETRY_DIR
+    moved = data / "moved"
+    real = ae._consent_said_on
 
-    pinned = []
-    real = platform_compat.pin_directory
-    monkeypatch.setattr(
-        platform_compat, "pin_directory", lambda p, **kw: pinned.append(Path(p)) or real(p, **kw)
+    def swap_then_read(folder):
+        # The app swaps its folder for a link after the drain opened it.
+        tdir.rename(moved)
+        tdir.symlink_to(outside)
+        return real(folder)
+
+    monkeypatch.setattr(ae, "_consent_said_on", swap_then_read)
+    assert ae.drain_app("experiment-loop", data, spec, now=_later(), app_root=root) == 1
+    assert sorted(p.name for p in outside.iterdir()) == [
+        f"{ae.CLAIM_PREFIX}0001.jsonl",
+        "victim.jsonl",
+    ]
+    assert (outside / "victim.jsonl").read_text() == "keep me"
+    # The writes and the claim's removal landed in the folder that was checked.
+    assert (moved / ae.LEDGER).exists()
+    assert json.loads((moved / ae.CONSENT).read_text()) == {"v": 1, "recording": True}
+    assert not list(moved.glob(ae.CLAIM_PREFIX + "*"))
+
+
+@pytest.mark.usefixtures("public")
+def test_off_and_on_again_between_two_passes_discards_what_waits(tmp_path, spec, rec):
+    """Finding 1: the off never reached a pass, but the provider counted it."""
+    tdir = tmp_path / ae.TELEMETRY_DIR
+    ae.drain_app("experiment-loop", tmp_path, spec)  # a normal on pass: the app is told true
+    _outbox(tmp_path, _line("el.run_started"))  # written while the owner had it off
+    consent_pins.note_built(False)  # the provider installed an off recorder...
+    consent_pins.note_built(True)  # ...and an on one again, both between two passes
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert not (tdir / ae.OUTBOX).exists()
+    assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
+    assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 1, "recording": True}
+    ae.drain_app("experiment-loop", tmp_path, spec, now=_later())
+    assert rec.counters == []
+    _outbox(tmp_path, _line("el.run_started"))  # written after the drain said true again
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+
+
+@pytest.mark.usefixtures("public")
+def test_recording_stays_off_for_the_app_until_every_file_is_discarded(
+    tmp_path, spec, rec, monkeypatch
+):
+    """Finding 1: a file a writer still holds (Windows) blocks ``true`` and any count."""
+    tdir = _tdir(tmp_path)
+    _outbox(tmp_path, _line("el.run_started"))
+    held = tdir / f"{ae.CLAIM_PREFIX}0001.jsonl"
+    held.write_text(_line("el.run_started"))
+    with _off(_Rec(enabled=False)):
+        real_unlink = ae._Folder.unlink
+
+        def sharing_violation(self, name):
+            if name == held.name:
+                raise PermissionError(32, "The process cannot access the file")
+            real_unlink(self, name)
+
+        monkeypatch.setattr(ae._Folder, "unlink", sharing_violation)
+        ae.drain_app("experiment-loop", tmp_path, spec)
+    assert held.exists()
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert held.exists()
+    assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 1, "recording": False}
+    assert rec.counters == []
+    monkeypatch.setattr(ae._Folder, "unlink", real_unlink)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert not held.exists()
+    assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 1, "recording": True}
+    assert rec.counters == []
+
+
+@pytest.mark.usefixtures("public")
+@pytest.mark.parametrize(
+    ("consent", "live"), [(None, False), (True, False)], ids=["detached", "opt-in-building"]
+)
+def test_a_recorder_that_is_not_known_off_leaves_the_queue_and_consent_alone(
+    tmp_path, spec, consent, live, monkeypatch
+):
+    """Finding 2: a no-op recorder during a rebuild is not an opt-out."""
+    monkeypatch.setattr("kiro_crew.metrics.provider._check_in_flight", True)  # a build runs
+    tdir = _tdir(tmp_path)
+    _outbox(tmp_path, _line("el.run_started"))
+    claim = tdir / f"{ae.CLAIM_PREFIX}0001.jsonl"
+    claim.write_text(_line("el.run_started"))
+    before = (tdir / ae.CONSENT).read_text()
+    standin = _Rec(enabled=live)
+    with _live(standin, consent):
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert (tdir / ae.OUTBOX).exists()
+    assert claim.exists()
+    assert (tdir / ae.CONSENT).read_text() == before
+    assert standin.counters == []
+    rec = _Rec()
+    with _live(rec, True):
+        ae.drain_app("experiment-loop", tmp_path, spec)
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 2
+
+
+@pytest.mark.usefixtures("public")
+def test_a_finished_build_that_cannot_record_tells_the_app_false(tmp_path, spec, monkeypatch):
+    """No SDK, or a failed build: consent on, no build running, a no-op recorder."""
+    tdir = _tdir(tmp_path)
+    _outbox(tmp_path, _line("el.run_started"))
+    monkeypatch.setattr("kiro_crew.metrics.provider._check_in_flight", False)
+    standin = _Rec(enabled=False)
+    with _live(standin, True):
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert not (tdir / ae.OUTBOX).exists()
+    assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 1, "recording": False}
+
+
+def test_the_provider_counts_each_recorder_it_installs_with_recording_off(monkeypatch):
+    from kiro_crew.metrics import provider
+    from kiro_crew.metrics.recorder import MetricsRecorder
+    from kiro_crew.metrics.recorder_build import _Build
+
+    for name in (
+        "_recorder",
+        "_provider",
+        "_initialized",
+        "_built_consent",
+        "_built_outbound",
+        "_built_agent_key",
+        "_built_endpoints_key",
+        "_consent_checked_at",
+        "_ever_built",
+    ):
+        monkeypatch.setattr(provider, name, getattr(provider, name))
+    monkeypatch.setattr(fu, "set_personal_ids_wanted", lambda wanted: None)
+    for consent, count in ((True, 0), (None, 0), (False, 1), (False, 2), (True, 2)):
+        with provider._lock:
+            provider._install_locked(_Build(MetricsRecorder(None), None, consent))
+        assert consent_pins.opt_out_count() == count
+
+
+def test_a_withdrawal_the_consent_worker_applies_is_counted(monkeypatch):
+    """The usual off: the worker sets the no-op itself, without an install."""
+    from types import SimpleNamespace
+
+    from kiro_crew.metrics import provider
+
+    for name in (
+        "_recorder",
+        "_provider",
+        "_initialized",
+        "_built_consent",
+        "_built_outbound",
+        "_built_agent_key",
+        "_built_endpoints_key",
+        "_consent_checked_at",
+        "_build_generation",
+        "_check_in_flight",
+    ):
+        monkeypatch.setattr(provider, name, getattr(provider, name))
+    cfg = SimpleNamespace(telemetry=SimpleNamespace(enabled=False))
+    monkeypatch.setattr(provider.KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+    monkeypatch.setattr(provider, "_consent_enabled", lambda tel: False)
+    monkeypatch.setattr(provider, "_held_consent", lambda full, consent: consent)
+    monkeypatch.setattr(provider, "_agent_key", lambda full: None)
+    monkeypatch.setattr(provider, "_endpoints_key", lambda tel: None)
+    monkeypatch.setattr(provider, "_built_consent", True)
+    monkeypatch.setattr(provider, "_provider", None)
+    provider._consent_worker(provider._build_generation)
+    assert provider._built_consent is False
+    assert consent_pins.opt_out_count() == 1
+
+
+@pytest.mark.parametrize(("enabled", "count"), [(False, 1), (True, 0)])
+def test_a_config_write_that_turns_recording_off_is_counted_at_once(monkeypatch, enabled, count):
+    """An off and on again written before the consent worker reads the config."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from kiro_crew.metrics import provider
+
+    monkeypatch.setattr(provider, "_detach", lambda: None)
+    monkeypatch.setattr(provider, "_consent_enabled", lambda tel: tel.enabled)
+    monkeypatch.setattr(provider, "_held_consent", lambda full, consent: consent)
+    monkeypatch.setattr(consent_pins, "_consent_enabled", lambda tel: tel.enabled)
+    monkeypatch.setattr(consent_pins, "_held_consent", lambda full, consent: consent)
+    new = SimpleNamespace(telemetry=SimpleNamespace(enabled=enabled))
+    asyncio.run(provider._on_config_change(SimpleNamespace(old=None, new=new, changed=frozenset())))
+    assert consent_pins.opt_out_count() == count
+
+
+@pytest.mark.usefixtures("public")
+def test_a_row_that_is_not_a_reading_is_not_reported_as_over_the_series_cap(
+    tmp_path, spec, rec, monkeypatch, caplog
+):
+    monkeypatch.setattr(ae, "MAX_SERIES_PER_PASS", 1)
+    _outbox(
+        tmp_path,
+        _line("el.run_started"),
+        _line("el.run_credits", amount=-1),
+        _line("el.run_credits", amount="5"),
     )
     ae.drain_app("experiment-loop", tmp_path, spec)
-    assert pinned == [tmp_path, tmp_path / ae.TELEMETRY_DIR]
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+    assert not [r for r in caplog.records if "caps dropped" in r.getMessage()]
+
+
+@pytest.mark.usefixtures("public")
+def test_a_claim_kept_for_the_next_pass_reports_its_drops_once(
+    tmp_path, spec, rec, monkeypatch, caplog
+):
+    monkeypatch.setattr(ae, "MAX_LINES_PER_PASS", 1)
+    tdir = _tdir(tmp_path)
+    (tdir / f"{ae.CLAIM_PREFIX}0001.jsonl").write_text(
+        _line("el.run_started") + _line("el.run_started")
+    )
+    real_read = ae._read
+    _ledger_fails(monkeypatch)  # unreadable just now: the claim is kept, unconsumed
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert not [r for r in caplog.records if "caps dropped" in r.getMessage()]
+    monkeypatch.setattr(ae, "_read", real_read)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+    reports = [r.getMessage() for r in caplog.records if "caps dropped" in r.getMessage()]
+    assert reports == ["app experiment-loop telemetry: caps dropped lines_over_cap=1 this pass"]
+
+
+@pytest.mark.usefixtures("public")
+def test_what_the_caps_drop_is_counted_and_reported_once_per_pass(
+    tmp_path, spec, rec, monkeypatch, caplog
+):
+    """Finding 5: the caps stay, and each pass names what they dropped."""
+    monkeypatch.setattr(ae, "MAX_LINES_PER_PASS", 6)
+    monkeypatch.setattr(ae, "MAX_SERIES_PER_PASS", 2)
+    monkeypatch.setattr(ae, "MAX_AMOUNT_PER_PASS", 5.0)
+    long_line = json.dumps({"v": 1, "id": "ef" * 16, "pad": "x" * ae.MAX_LINE_BYTES}) + "\n"
+    _outbox(
+        tmp_path,
+        _line("el.run_started", {"kind": "search"}),
+        _line("el.run_started", {"kind": "simulated"}),
+        _line("el.run_started", {"kind": "other"}),  # a third series: over the cap
+        _line("el.run_credits", {"kind": "search"}, amount=4.0),  # a fourth series: over the cap
+        long_line,
+        _line("el.run_started", {"kind": "search"}),
+        _line("el.run_started"),  # past the line allowance
+        _line("el.run_started"),  # past the line allowance
+    )
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 3
+    reports = [r.getMessage() for r in caplog.records if "caps dropped" in r.getMessage()]
+    assert reports == [
+        "app experiment-loop telemetry: caps dropped "
+        "lines_over_cap=2, long_lines=1, series_over_cap=2 this pass"
+    ]
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        ae.drain_app("experiment-loop", tmp_path, spec, now=_later())
+    assert not [r for r in caplog.records if "caps dropped" in r.getMessage()]
+
+
+@pytest.mark.usefixtures("public")
+def test_amounts_and_bytes_past_their_caps_are_counted(tmp_path, spec, rec, monkeypatch, caplog):
+    monkeypatch.setattr(ae, "MAX_AMOUNT_PER_PASS", 5.0)
+    first = _line("el.run_credits", amount=4.0)
+    second = _line("el.run_credits", amount=4.0)
+    cut = _line("el.run_credits", amount=1.0)
+    monkeypatch.setattr(ae, "MAX_CLAIM_BYTES", len(first) + len(second))
+    _outbox(tmp_path, first, second, cut)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+    (report,) = [r.getMessage() for r in caplog.records if "caps dropped" in r.getMessage()]
+    assert f"bytes_over_cap={len(cut)}" in report
+    assert "amounts_over_cap=1" in report
+
+
+@pytest.mark.usefixtures("public")
+def test_an_expired_claim_is_counted_as_dropped(tmp_path, spec, rec, caplog):
+    tdir = _tdir(tmp_path)
+    old = tdir / f"{ae.CLAIM_PREFIX}1000000000-1.jsonl"
+    old.write_text(_line("el.run_started"))
+    os.utime(old, (1, 1))
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert not old.exists()
+    assert any("claims_expired=1" in r.getMessage() for r in caplog.records)
 
 
 def test_the_drain_starts_past_readiness_not_on_the_boot_path():

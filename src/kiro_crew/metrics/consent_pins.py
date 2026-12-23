@@ -216,3 +216,42 @@ def _held_consent(full_cfg: object, consent: bool) -> Optional[bool]:
     if consent and env_pin() is None and _config_unreadable(full_cfg):
         return None
     return consent
+
+
+# How many recorders this process has installed with recording consent off. The
+# provider counts each install (:func:`note_built`); the app-event drain
+# (``metrics.app_events``) compares the count between its passes, so an owner who
+# turns recording off and back on between two passes still has what apps queued
+# meanwhile discarded, however briefly the off recorder lived.
+_opt_outs = 0
+#: The provider's worker threads and the config watcher's loop thread both count.
+_opt_outs_lock = threading.Lock()
+
+
+def note_built(consent: Optional[bool]) -> None:
+    """Count a recorder install (or a config write) whose consent is a confirmed off."""
+    global _opt_outs
+    if consent is False:
+        with _opt_outs_lock:
+            _opt_outs += 1
+
+
+def note_change(change: object) -> None:
+    """Count a config write the watcher applies when it turns recording off.
+
+    The consent worker reads the config only after the watcher's detach, so an off
+    and on again written before that read would never install an off recorder; the
+    written off is counted here instead. Never raises.
+    """
+    new = getattr(change, "new", None)
+    if new is None:
+        return
+    try:
+        note_built(_held_consent(new, _consent_enabled(getattr(new, "telemetry", None))))
+    except Exception:
+        logger.debug("config change not checked for a recording opt-out", exc_info=True)
+
+
+def opt_out_count() -> int:
+    """How many recorders this process has installed with recording off, so far."""
+    return _opt_outs

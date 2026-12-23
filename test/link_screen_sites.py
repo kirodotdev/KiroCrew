@@ -229,7 +229,6 @@ DECLARED_SITES = frozenset(
         ("memory_undecodable.py", "_undecodable"),
         ("messaging/outbound_files.py", "read_admitted_file"),
         ("messaging/outbound_files.py", "session_scratch_root"),
-        ("metrics/app_events.py", "_telemetry_dir"),
         ("node_modules_txn.py", "_gone"),
         ("pinned_fs_dirs.py", "open_pinned_descendant_dir"),
         ("pinned_fs_primitives.py", "is_reparse_point"),

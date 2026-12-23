@@ -1572,6 +1572,7 @@ def _install_locked(built: _Build) -> None:
     _built_outbound = built.outbound
     _built_agent_key = built.agent_key
     _built_endpoints_key = built.endpoints_key
+    consent_pins.note_built(built.consent)  # the app-event drain's opt-out count
     from kiro_crew.metrics.feature_usage import set_personal_ids_wanted
 
     set_personal_ids_wanted(built.personal_ids)
@@ -1658,11 +1659,11 @@ def _consent_worker(generation: int) -> None:
             else:
                 logger.info("telemetry consent changed on disk; rebuilding recorder")
             doomed = _take_provider_locked()
-            # Serve a no-op from here on: withdrawal is complete at this point, and
-            # an opt-in has nothing to serve until the build lands.
+            # A no-op from here: withdrawal is done, and an opt-in has nothing to serve yet.
             _recorder = MetricsRecorder(None)
             _initialized = True
             _built_consent = consent
+            consent_pins.note_built(consent)  # a withdrawal, for the app-event drain's count
             rebuild_generation = _build_generation
 
         # Outside the lock: a provider shutdown joins its reader threads.
@@ -1975,7 +1976,7 @@ async def _on_config_change(change: object) -> None:
     thread. If it cannot start, await an executor flush to keep the event loop
     free, though the settings write must then wait for completion.
     """
-    del change  # any telemetry.* change rebuilds; nothing to inspect
+    consent_pins.note_change(change)  # any change rebuilds; a write of off also counts as one
     doomed = _detach()
     if doomed is not None and not _provider_flush.flush_in_background(
         doomed, _flush_detached_provider

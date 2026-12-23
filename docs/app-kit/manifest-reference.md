@@ -2620,7 +2620,9 @@ wherever it sends its own usage data, under the same switch
 ```
 
 - An event name is up to four dot-separated lowercase parts (`run_started`,
-  `el.run_started`). At most 64 events.
+  `el.run_started`). At most 64 events. A name or value the recorder would hide as
+  credential-shaped is refused: three parts of ten or more characters each
+  (`experiment.run_started.search_mode`) is one; shorten a part or drop a dot.
 - An attribute is a list of values, the name of a list under `lists`, or `"bool"`
   (`true` / `false`). A value is a short lowercase identifier: letters, digits, `_`,
   `.` and `-`, at most 32 characters and with no run of 12 hex digits, so it cannot
@@ -2646,7 +2648,8 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   block.
 - The gateway reads the outbox about once a minute and counts each `id` once, at most
   5,000 lines and 500 distinct event-and-attribute shapes per app per pass: lines past
-  either cap are dropped, not kept for later. A line over 4 KiB, a line that is not this
+  either cap are dropped, not kept for later, and the gateway log names what each cap
+  dropped once per app per pass. A line over 4 KiB, a line that is not this
   shape and an undeclared event are dropped, and an amount over 1,000,000 adds nothing, as does any amount past
   1,000,000 in all for one app in one pass. A value
   you did not declare is counted as `other`, an attribute you declared but did not send
@@ -2655,8 +2658,8 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   `{"v": 1, "recording": true}` and was written in the last few minutes. Kiro Crew writes
   that file on each pass, about once a minute, and it reads
   `false` while the person has usage data off; the gateway then deletes the outbox
-  unread, and when usage data comes back on it deletes what waits once more before it
-  writes `true`. A host without this feature writes no such file, so your app writes nothing.
+  unread, and when usage data comes back on (even between two passes) it deletes what
+  waits once more before it writes `true`. A host without this feature writes no such file, so your app writes nothing.
   Keep the outbox small: stop appending past a few MiB.
 - Only an app with a public id (a store or registry install, or a personal app's
   `personal.<id>` while the build sends those) is counted, and only a destination that

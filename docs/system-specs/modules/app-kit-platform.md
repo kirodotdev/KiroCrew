@@ -18890,7 +18890,9 @@ recorder lives. So the seam is generic, declared and file-based.
 **Declared.** The manifest's `telemetry` block (`apps/telemetry_block.py`, kept in
 `AppManifest.extra` and checked by `validate()`) lists every event, every attribute and every
 value. Values are short lowercase identifiers with bounded counts, and the keys Kiro Crew
-sets are reserved. A block that breaks a rule is refused whole.
+sets are reserved. An event name or value the recorder's attribute guard would rewrite
+(`metrics.schema.validate_attrs`) is refused, so two names cannot collapse into one `[REDACTED]`
+series. A block that breaks a rule is refused whole.
 
 **Two generic names.** `metrics/app_events.py` records `kirocrew.app.event` (one per event)
 and `kirocrew.app.amount` (adds a number, with the declared `unit`), both behavioral
@@ -18914,22 +18916,27 @@ instruments' series); one odd row (an amount out of range, JSON nested too deep)
 alone, and a claim it
 cannot read is deleted, not retried; one whose ledger cannot be opened or written waits for
 the next pass, at most `MAX_CLAIM_AGE_S`, and no new claim is made while many wait (a torn
-ledger is replaced). The shape cap counts exported series (event and folded attributes), and
+ledger is replaced). What each cap drops is counted and logged once per app per pass. The shape cap counts exported series (event and folded attributes), and
 a pass whose app-label refresh fails counts nothing, so its claims wait. A claim settles from the time in its name, since a rename keeps the old mtime, and
-the folder's identity is checked again before each write or delete. The data and telemetry
-folders are held open for the pass (`platform_compat.pin_directory`), which refuses a link or a
-Windows junction at either name and, on Windows, stops either from being renamed or deleted
-meanwhile (a full descriptor-pinned walk on POSIX is a possible follow-up). The
-drain makes the telemetry folder of an enabled app with a valid block, and refuses a data or
-telemetry folder that is a link or a junction or resolves outside the app's own folder, so the
-gateway never writes or deletes elsewhere. A destination that hides names drops a point whose
+the drain opens the app folder, its data folder and the telemetry folder one through the
+other (`platform_compat.PinnedDirectory`), refusing a link or a Windows junction at each name,
+and holds them for the pass. On POSIX every read, write, rename and delete is relative to the
+telemetry folder's descriptor (`atomic_write_at`, `dir_fd=`), so a folder swapped for a link
+after the check leads nowhere else; on Windows the held handles stop the folders from being
+renamed or deleted meanwhile, so their paths stay the ones checked. The drain makes the
+telemetry folder of an enabled app with a valid block, relative to the held data folder, so
+the gateway never writes or deletes elsewhere. A destination that hides names drops a point whose
 `Entity` the recorder's attribute guard replaced (`destination_filter.REDACTED_PREFIX`), since
 no namespace is left to classify it. The block is part of `AppManifest.signing_payload` when present.
 
-**Consent.** While the recorder is off the drain counts nothing and deletes the outbox and
-every claim at once, unread and settled or not; the first pass after it comes back on deletes
-what waits too, before it writes `true`, so nothing written while the app was told `false`
-is counted later. Each pass writes the app's consent file (`consent.json` in its telemetry folder)
+**Consent.** Consent is what the live recorder was built with (`provider._built_consent`):
+while the recorder is rebuilt (a config change detaches it and a no-op stands in) a pass
+changes nothing. While the owner has recording off the drain counts nothing and deletes the
+outbox and every claim at once, unread and settled or not; the first pass after it comes back
+on deletes what waits too, before it writes `true`, so nothing written while the app was told
+`false` is counted later. An off that fell wholly between two passes is caught by the
+provider's count of recorders it installed with recording off and of config writes that
+turned it off (`consent_pins.opt_out_count`), and `true` is written only after every file is gone. Each pass writes the app's consent file (`consent.json` in its telemetry folder)
 with the recorder's state, so the
 app's writers stop. A disabled app, or one whose block is refused, is told `false`
 (`stop_app`) and is not drained. A host without this section writes no consent file, so an app that
@@ -18939,6 +18946,7 @@ declared values; it reaches no other metric and no other app.
 
 Writers: `apps/telemetry_block.py`, `apps/manifest.py` (`validate`), `metrics/app_events.py`,
 `metrics/behavioral_metrics.py`, `metrics/product_metrics.py`, `metrics/destination_filter.py`,
+`metrics/consent_pins.py` (`note_built` and `note_change`, from `provider`),
 `slack/gateway_runtime/service_boot.py`. Tests: `test/metrics/test_app_events.py`. App
 authors: `docs/app-kit/manifest-reference.md` § Telemetry.
 

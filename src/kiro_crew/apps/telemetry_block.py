@@ -24,12 +24,16 @@ The grammar is narrow on purpose, because declared values leave the machine:
 * the counts are bounded (events, attributes per event, values per attribute, all
   values together), so one app cannot grow the exported series without limit;
 * a key Kiro Crew sets itself (``app``, ``event``, ``unit``, ``entity_version``) may
-  not be declared.
+  not be declared;
+* an event name or a value the recorder's attribute guard would rewrite
+  (``metrics.schema.validate_attrs``: a credential shape such as three dot-separated
+  segments of ten or more characters, or a value past its length cap) is refused,
+  so two declared names cannot collapse into one ``[REDACTED]`` series.
 
 A block that breaks any rule is refused whole: :func:`parse` returns no spec and
 the errors, ``AppManifest.validate`` reports them, and the app counts nothing.
-Standard library only; nothing imports this module when a manifest without the
-block loads.
+Nothing imports this module when a manifest without the block loads, and the
+recorder's guard is imported only once a block has passed every other rule.
 """
 
 from __future__ import annotations
@@ -184,7 +188,48 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
         errors.append(f"telemetry: more than {MAX_TOTAL_VALUES} values in all")
     if errors:
         return None, errors
+    errors.extend(_rewritten(events))
+    if errors:
+        return None, errors
     return TelemetrySpec(events=events), []
+
+
+def _rewritten(events: dict[str, EventSpec]) -> list[str]:
+    """Why a declared event name or value would not reach a destination as declared.
+
+    The recorder passes every attribute through ``metrics.schema.validate_attrs``,
+    which turns a credential-shaped string into ``[REDACTED]`` and cuts a long one.
+    A name or value it would change is refused here, at validation, instead of being
+    recorded as a series nobody declared.
+    """
+    from kiro_crew.metrics.schema import MAX_ATTR_VALUE_LEN, validate_attrs
+
+    verdicts: dict[str, str | None] = {}  # shared lists and ``other`` repeat: judge each once
+
+    def why(text: str) -> str | None:
+        if text not in verdicts:
+            # The recorder's own guard (MetricsRecorder._guard), on one attribute.
+            if validate_attrs({"value": text})["value"] == text:
+                verdicts[text] = None
+            elif len(text) > MAX_ATTR_VALUE_LEN:
+                verdicts[text] = f"is longer than the recorder's {MAX_ATTR_VALUE_LEN}-character cap"
+            else:
+                verdicts[text] = (
+                    "looks like a credential to the recorder, which would export it as [REDACTED]"
+                )
+        return verdicts[text]
+
+    errors: list[str] = []
+    for name, declared in events.items():
+        reason = why(name)
+        if reason:
+            errors.append(f"telemetry.events: {name!r} {reason}")
+        for key, values in declared.attributes.items():
+            for value in sorted(values):
+                reason = why(value)
+                if reason:
+                    errors.append(f"telemetry.events.{name}.attributes.{key}: {value!r} {reason}")
+    return errors
 
 
 def errors(block: Any) -> list[str]:
