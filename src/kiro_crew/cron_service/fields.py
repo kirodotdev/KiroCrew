@@ -1065,11 +1065,13 @@ def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
 
     async def _approve(event: Any) -> bool:
         from kiro_crew.mate_held_rules import current_held
-        from kiro_crew.person_ask import held_past_trust
+        from kiro_crew.person_ask import answered_by_mode, held_past_trust
 
-        # A call under a Bot limit held for a person always goes to the person; a
-        # plan approval held for nothing else is approved as any other call.
+        # A call under a Bot limit held for a person always goes to the person; a plan
+        # approval and a first AWS use, held for nothing else, are approved as any other
+        # call is.
         if still() and not held_past_trust(current_held()):
+            answered_by_mode(event, "trust")
             return True
         return bool(await fallback(event))
 

@@ -2209,17 +2209,17 @@ one fixture per wire (`kas/mcp-elicitation.jsonl`, synthesized, and
 `codex/mcp-elicitation-live.jsonl`, live off codex-acp 2.15.0)
 so a change to either parser shows up as an event diff.
 
-**Only a live YOLO or "Trust all tools" answers an elicitation, and only a
+**Only a live YOLO or Trust answers an elicitation, and only a
 confirm-only one.** Hooks and every other grant answer Crew's OWN tool gate, never
 an elicitation. The dashboard runner accepts, with empty content and no card (`_accept_by_grant`: one transcript line names the grant and the server's question), a
 form with no fields (the server asking "approve?") that
 `dashboard/grant_answers.elicitation_answered_by` covers: its `tool_call_id` names a
-call of the agent's own that a live YOLO or Trust approved on this turn
-(`note_grant_approved_call`, at the trust/YOLO rung of `chat_turn/tool_approval.py`,
-never for a call carrying `sub_session_id` or `native_child_call`, and only on a
-backend whose transport sets `child_calls_marked`), on a chat the owner drives from
-the dashboard, a turn the owner sent there, no card turn, and a live YOLO that
-reaches the chat or the chat's own Trust. The owner turned that grant on to stop
+call, the agent's own or a sub-agent's, that a live YOLO or Trust approved on this turn
+(`note_grant_approved_call`, at the trust/YOLO rung of `chat_turn/tool_approval.py`),
+the turn follows the chat's mode (`deny_override.turn_follows_chat_mode`: a conductor's
+send, a cron delivery, a loop or a job's wake as well as the owner's own; never one a
+Dashboard card, an app or a channel opened), and a live YOLO still reaches the chat or
+the chat is on Trust, whoever turned it on. The owner turned that mode on to stop
 being asked, and a confirm-only ask has nothing to fill in. A form that asks for
 values, a URL ask and KAS's `user_input` (always a field) wait for a person. The SEL
 row's `reason` names the grant that answered (`answered_by_` and then `yolo` or
@@ -5003,12 +5003,27 @@ with background jobs on read such a turn. Design record:
   methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
   so its answer resolves off the session queue and a poll during a turn takes none
   of that turn's frames.
+- **A wake turn takes the chat's Trust and YOLO.** A turn KAS starts when a job ends
+  is answered by the chat's Trust (a Crew Mode card trust included) and a YOLO that
+  reaches the chat, as any other turn of that chat is: an owner's chat, a conductor's
+  worker, a Bot's chat and a Bot's worker alike. A wake
+  takes neither in a chat where a Dashboard card's, an app's or an untrusted channel
+  sender's turn ran while a job of that session is left (`_wake_card_wrote`, dropped as
+  an ordinary turn opens with none: `end_outside_mark`), or that someone
+  other than the owner and its verified creator wrote in while the Shared Crew preview
+  is on (`dashboard/background_tasks.wake_takes_no_grant`, `wake_withholds_grants`;
+  `running_wake_takes_no_grant` for every check that reads the slot: Trust,
+  `yolo_reaches`, the browser's script card, a workflow step's mode and what its
+  sub-agents inherit). A chat's own YOLO reaches a wake as it reaches the chat's other
+  background turns (`turn_follows_chat_mode`). What each mode asks is the same table as
+  on any other turn ([security](security.md), "What Trust and YOLO ask, in every kind of
+  session"), deny-rule overrides included; keystone and ceiling refusals stay.
 - **A Bot's wake turn asks nobody.** Other people write in a Bot's thread, and only a
-  typed message names who may answer its turn's cards. A turn KAS starts for a job in
-  a Bot's chat, or a typed turn whose stream reads one KAS queued before its prompt
-  (`note_typed_turn`, `dashboard/background_tasks.wake_asks_nobody`), takes no Trust or YOLO
-  (`wake_follows_chat_mode`), and each permission card or MCP elicitation it would
-  raise is declined unasked with the host cause `bot_wake_no_asker`: no card is
+  typed message names who may answer its turn's cards. A card that no grant answered
+  in a turn KAS starts for a job in a Bot's chat, or in a typed turn whose stream reads
+  one KAS queued before its prompt (`note_typed_turn`,
+  `dashboard/background_tasks.wake_asks_nobody`), and each MCP elicitation it would
+  raise, is declined unasked with the host cause `bot_wake_no_asker`: no card is
   mirrored, relayed or waited on, the chat gets `WAKE_DECLINE_NOTICE`, and so does the
   Bot's linked Slack thread. A call the Bot runs without a card runs as before.
 

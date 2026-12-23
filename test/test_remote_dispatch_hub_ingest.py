@@ -1579,12 +1579,14 @@ def test_the_create_asks_for_trust_only_from_a_trust_or_yolo_conductor(
     asyncio.run(go())
 
 
-def test_a_crew_mode_card_trust_is_not_carried(recorded, peer):
+def test_a_crew_mode_card_trust_is_carried_as_any_trust_is(recorded, peer):
+    """ "Trust this crew member" starts its workers trusted, on this machine and a peer."""
+
     async def go() -> None:
         state = _trust_state(peer, trust=True)
         helpers._SLOTS[CONDUCTOR]._trust_card_scoped = True
         await _bound_with(peer, state)
-        assert "trust" not in _create_body(peer)["work_item"]
+        assert _create_body(peer)["work_item"]["trust"] is True
 
     asyncio.run(go())
 

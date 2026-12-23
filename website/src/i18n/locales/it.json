@@ -2541,8 +2541,8 @@
       "trust_label": "Fiducia",
       "chat_mode_hint": "modalità chat",
       "trust_scope_tooltip": "Attendibile grazie a un'autorizzazione dell'app per questa chat; scade da sola. Scegli Normale in questo menu per terminarla ora; l'app può concederla di nuovo finché non la disattivi nell'app.",
-      "yolo_desc": "Approva tutto in questa chat senza scheda, comprese le regole di blocco che hai attivato.",
-      "yolo_unlocked_deny_rules": "Solo due cose rifiutano ancora: le regole che hai messo sul livello YOLO e i limiti fissi (eliminare / o la tua cartella home, e l’autoprotezione di {{productName}}).",
+      "yolo_desc": "Approva in questa chat senza scheda, compresa la maggior parte delle regole di blocco che hai attivato.",
+      "yolo_unlocked_deny_rules": "Solo due cose fermano ancora un comando: le regole contrassegnate con “Chiede anche in YOLO” che hai attivato e i limiti fissi (eliminare / o la tua cartella home, e l’autoprotezione di {{productName}}).",
       "yolo_expiration_timed": "Turns itself off after {{duration}}, then asks again.",
       "yolo_expiration_until_shutdown": "Resta attivo finché non arresti {{productName}} — nessuna scadenza a tempo. Un riavvio lo mantiene.",
       "yolo_label": "YOLO",
@@ -2572,7 +2572,7 @@
       "mode_not_saved": "Non è stato possibile salvare la modalità, quindi non è cambiata. Riprova.",
       "pick_superseded": "Una scelta di modalità più recente in questa chat ha sostituito questa.",
       "yolo_confirm_title": "Attivare YOLO?",
-      "yolo_approves_everything": "YOLO approva tutto senza scheda, comprese le regole di blocco che hai attivato."
+      "yolo_approves_everything": "YOLO approva senza scheda, compresa la maggior parte delle regole di blocco che hai attivato."
     },
     "appstore": {
       "appListRow": {
@@ -3092,6 +3092,9 @@
       "add_files_options": "Aggiungi file e opzioni",
       "agent": "Agente: {{name}}",
       "allow_once": "Consenti una volta",
+      "allow_session": "Consenti in questa sessione",
+      "scope_commands": "tutti i comandi {{command}}",
+      "allow_session_for": "Consenti in questa sessione: {{scopes}}",
       "approve": "Approva",
       "approve_all": "Approva tutto",
       "approve_sub_agent": "Approva il sotto-agente: {{name}}",
@@ -6468,6 +6471,7 @@
       "trust_this_command": "Fidati di <mono/>",
       "trust_this_command_channel": "Fidati di <mono/> per @{{role}} — fino al riavvio di {{productName}}",
       "trust_unavailable": "L’opzione Considera attendibile non è disponibile per questa richiesta. Consentila una volta o rifiutala.",
+      "trust_not_needed": "Non serve: consentirlo copre già la sessione.",
       "duration_label": "Per quanto",
       "duration_hour": "1 ora",
       "duration_hour_until": "Fino alle {{time}}",
@@ -8337,6 +8341,16 @@
       "rule_label": "Regola: {{rule}}",
       "override": "Scegli come consentire",
       "allow_once": "Consenti una volta — esegui questo comando una sola volta",
+      "scope": {
+        "cloud": "modifiche alle risorse cloud",
+        "permissions": "modifiche ai permessi dei file",
+        "wipe": "cancellazione di file",
+        "download_run": "scaricare ed eseguire script",
+        "database": "eliminazioni nei database",
+        "file_upload": "invio di file fuori da questo computer",
+        "discard_changes": "scartare modifiche al codice",
+        "rule": "ciò che questa regola blocca"
+      },
       "session": {
         "git_publish": "Consenti in questa sessione: questa regola smette di bloccare i push che potrebbero finire direttamente sul tuo branch principale, finché non chiudi questa chat (Opzioni della sessione → Chiudi la sessione) o {{productName}} si riavvia",
         "self_protection": "Consenti in questa sessione: questa regola smette di bloccare i comandi che potrebbero prendere il controllo di {{productName}} stesso, per esempio arrestarlo, riavviarlo o aggiornarlo, finché non chiudi questa chat (Opzioni della sessione → Chiudi la sessione) o {{productName}} si riavvia",
@@ -8832,6 +8846,7 @@
     },
     "softConfirm": {
       "high_risk": "Rischio alto: questo comando cloud non si può annullare. Consenti una volta lascia passare solo questa chiamata.",
+      "high_risk_session": "Rischio alto: questo comando cloud non si può annullare.",
       "manage_link": "Scegli nelle Impostazioni quali comandi cloud chiedono prima",
       "always_allow": "Consenti sempre",
       "always_failed": "Impossibile salvare questo consenso. Non è stato approvato nulla.",
@@ -8878,7 +8893,7 @@
       "reason_other": "In pausa"
     },
     "yoloMigrationNotice": {
-      "message": "Il tuo vecchio YOLO ora è Fiducia su tutte le chat, senza il timer di 6 ore. Fiducia chiede ancora per regole trattenute, eliminazioni nel cloud, schede dei sub-agenti e regole di blocco che hai attivato. Il nuovo YOLO si trova in Impostazioni > Sicurezza e approva tutto.",
+      "message": "Il tuo vecchio YOLO ora è Fiducia su tutte le chat, senza il timer di 6 ore. Fiducia chiede una volta per sessione per le eliminazioni nel cloud e la maggior parte delle regole di blocco. Il nuovo YOLO si trova in Impostazioni > Sicurezza e chiede solo per poche regole di blocco.",
       "message_normal": "YOLO è stato spostato in Impostazioni > Sicurezza, dove è disattivato. Il criterio della tua organizzazione non consente Fiducia, quindi le tue chat restano su Normale e chiedono prima di ogni strumento.",
       "dismiss_failed": "Impossibile salvare che hai chiuso questo avviso, quindi potrebbe ricomparire."
     },
@@ -12439,7 +12454,7 @@
         "send": "Invia risposta",
         "sent": "Inviato.",
         "queued": "In coda. Viene inviato quando l’agente finisce il passo attuale.",
-        "reply_not_approval": "Le risposte vanno nella chat. Usa Approva o Rifiuta qui sopra.",
+        "reply_not_approval": "Le risposte vanno nella chat. Per decidere, usa i pulsanti qui sopra.",
         "reply_keys": "Invio per inviare · Maiusc+Invio per andare a capo · Esc per chiudere",
         "send_failed": "Impossibile inviare la risposta.",
         "decide_on_conductor": "Decidi sulla scheda di approvazione del direttore.",
@@ -19406,7 +19421,7 @@
         },
         "softConfirm": {
           "section_title": "Comandi cloud irreversibili",
-          "desc": "Nelle modalità Normale e Fiducia, {{productName}} chiede una volta prima di eseguire un comando CLI cloud che non si può annullare. YOLO non chiede mai. I job cron, l'esecutore di attività e i flussi di lavoro li eseguono senza chiedere e registrano ognuno.",
+          "desc": "In modalità Normale, {{productName}} chiede prima di ogni comando CLI cloud che non si può annullare. In Fiducia, un sì vale per quel servizio (ad esempio aws ec2) per tutta la sessione. YOLO, i job cron, l’esecutore di attività e i flussi di lavoro non chiedono mai.",
           "more_verbs": "+{{number}} altri",
           "off_title": "Disattivati da te",
           "all_title": "Tutti i comandi",
@@ -21492,7 +21507,7 @@
       "no_crewmate_match": "Nessun Bot corrisponde",
       "profile_about": "Informazioni",
       "held_limits_heading": "Prima chiede a te",
-      "held_limits_lead": "Questi limiti erano nelle impostazioni di questo Bot quando {{productName}} lo ha portato al nuovo formato, e lì non si possono applicare così come sono scritti. Al loro posto, ti chiede prima di qualsiasi azione che coprono, anche quando altrimenti andrebbe avanti da solo.",
+      "held_limits_lead": "Questi limiti erano nelle impostazioni di questo Bot quando {{productName}} lo ha portato al nuovo formato, e lì non si possono applicare così come sono scritti. Al loro posto, ti chiede prima di qualsiasi azione che coprono: una volta per sessione in Fiducia, mai in YOLO.",
       "held_limits_kiro_cli": "Gira su Kiro CLI, quindi legge ancora i file nella propria cartella senza chiedertelo.",
       "held_limits_cap_shell": "Chiede prima di eseguire comandi",
       "held_limits_cap_fs_read": "Chiede prima di leggere i file",
