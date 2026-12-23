@@ -240,8 +240,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.fabric_fields", "tool_off"),
         # The driver's re-send relay: None off, so TurnDriver._drive iterates main's events.
         ("kiro_crew.messaging.dispatch_recovery", "resent"),
-        # Off sites that load no fabric module (rf/rw-gw-mem2): each reads the switch and
-        # runs main's line off.
+        # Off sites that load no fabric module (rf/rw-gw-mem2): main's line runs off.
         ("kiro_crew.acp.kas_agents", "to_client_custom_agent"),
         ("kiro_crew.agent_materialization.conductor_agents", "_conductor_shipped_grants"),
         ("kiro_crew.agent_materialization.conductor_agents", "_conductor_spec"),
@@ -348,8 +347,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.handlers.taskrunner", "api_taskrunner_start"),
         ("kiro_crew.dashboard.handlers.workflows", "api_workflow_run"),
         ("kiro_crew.dashboard.handlers.workflows", "api_workflow_run_intent"),
-        # B#51: which harness reports a shared kirocrew-core's reply, and the status read
-        # that asks for the report (spawn_receipts_fabric).
+        # B#51: which harness reports a shared core's reply, and its read (spawn_receipts_fabric).
         ("kiro_crew.dashboard.messaging_api.run_control", "_flag_collected_inline"),
         ("kiro_crew.subagent_read_collected", "answer_full_read"),
         # B#51: a long reply's digest is taken in the form KAS sends (spawn_reply_cut_fabric).
@@ -786,8 +784,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_summary", "generate_session_summary"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_posttoken_transient"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_session_not_found"),
-        # A dead shared engine's chats: the retry row, the wave they come back in, their
-        # streak rows, their workflow runs, and the engine folder they hold.
+        # A dead shared engine's chats: retry row, wave, streak rows, runs, engine folder.
         ("kiro_crew.acp.kas_bundle", "remove_version"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_retryable"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_process_died"),
@@ -866,20 +863,17 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # Main's holder rule runs first, and alone off; on, an engine one person's chats
         # share also names the holder that called (kas_mcp_lazy_sign_in_fabric).
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "deliver_mid_session_consent"),
-        # On, an app view's call is noted, so the sign-in it meets is shown in its chat
-        # (kas_mcp_open_calls_fabric.note_view_call).
+        # On, an app view's sign-in shows in its chat (kas_mcp_open_calls_fabric.note_view_call).
         ("kiro_crew.acp.kas_mcp_apps", "AppChannel.send_for_answer"),
         # On, a shown sign-in's end without success also closes that engine to new chats
         # (kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in); off, main's end alone.
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "settle_mid_session_sign_in"),
-        # On, a sign-in that finds the engine's one slot taken waits in line and starts when
-        # it is free (kas_mcp_sign_in_line_fabric); off, main's refusal alone.
+        # On, a sign-in waits for the engine's slot (kas_mcp_sign_in_line_fabric); off, refused.
         ("kiro_crew.acp.runtime_host_requests", "_run_mcp_reattempt"),
         ("kiro_crew.acp.runtime_host_requests", "_run_mcp_sign_in"),
         ("kiro_crew.acp.runtime_host_requests", "begin_mcp_sign_in"),
         ("kiro_crew.acp.runtime_host_requests", "mcp_sign_in_holds"),
-        # On, chats that wait for a sign-in another chat shows get a row that names it
-        # (mcp_sign_in_elsewhere_fabric), and a failed card names a new chat.
+        # On, waiting chats get a row naming the chat with the card (mcp_sign_in_elsewhere_fabric).
         ("kiro_crew.dashboard.chat_turn.mcp_session", "_mark_mcp_oauth_completed"),
         ("kiro_crew.dashboard.chat_turn.mcp_session", "_publish_session_mcp_report"),
         ("kiro_crew.dashboard.chat_turn.mcp_session", "_show_mcp_oauth_request"),
