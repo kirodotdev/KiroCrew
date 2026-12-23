@@ -1355,7 +1355,10 @@ the app reads that header for the child it spawned
 (`gateway-stall-deadline.js`) and waits until the deadline has passed by 15 s.
 Only a probe that timed out waits: a refused connection or a 5xx does not. After
 thirty missed probes, about five minutes, the app restarts the gateway anyway.
-Without a readable deadline for that child the six probes decide alone.
+Without a readable deadline for that child the six probes decide alone. That is
+always so on a Windows source install: the app starts the virtual environment's
+`kirocrew.exe`, which runs the gateway as a child of its own, so the pid in the
+header is not the one the app knows.
 
 ### Restart gateway in Settings → About
 
@@ -2002,7 +2005,14 @@ clear the quarantine flag.
 
 ### The nested Ask app (`Contents/Applications/`)
 
-The macOS app carries a second, small app, Ask Kiro Crew, at
+**No build ships it now.** The owner decided on 2026-12-22 that Kiro Crew must not install
+a second app that the person was not told about. `website/electron/package.json` has no
+`beforePack` hook and no `mac.extraFiles` entry for it, and
+`website/electron/test/ask-app-packaging.test.js` fails when either comes back. Both
+signing lanes accept an app without `Contents/Applications`. The rest of this section
+describes the build as it was, for the day the app is offered with the person's consent.
+
+The macOS app carried a second, small app, Ask Kiro Crew, at
 `Contents/Applications/Ask <display name>.app` (Ask Kiro Crew Nightly, Ask Kiro Crew
 LTS), which shows the desktop agent's panel
 ([computer-use → The Ask app](../system-specs/modules/computer-use.md#the-desktop-agent-macos)).

@@ -97,6 +97,8 @@ def test_each_prompt_keeps_its_own_output_and_host_boundaries(name: str) -> None
     _require(
         rules,
         r"Push a feature branch by naming it explicitly",
+        # A repository reviewed through another tool uses that tool, not git push.
+        r"another review tool that uploads them itself, use that tool instead and do not `git push`",
         # A protected-branch push is asked, not refused: once the user says yes
         # the agent runs it, so the gate's approval card can confirm it.
         r"protected branch \(such as main or mainline\) needs the user's yes",

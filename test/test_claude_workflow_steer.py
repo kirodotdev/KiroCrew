@@ -621,6 +621,20 @@ def test_every_activity_kind_is_a_call_or_claudes_own() -> None:
             id="a-subagents-call",
         ),
         pytest.param(
+            _frame({"sessionUpdate": "agent_message_chunk"}), True, set(), id="claudes-own-text"
+        ),
+        pytest.param(
+            _frame(
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "_meta": {"claudeCode": {"parentToolUseId": "toolu_a"}},
+                }
+            ),
+            False,
+            set(),
+            id="a-subagents-text",
+        ),
+        pytest.param(
             JsonRpcMessage(id=5, method="elicitation/create", params={"sessionId": "s1"}),
             True,
             set(),

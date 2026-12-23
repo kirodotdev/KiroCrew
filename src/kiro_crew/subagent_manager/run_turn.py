@@ -417,8 +417,8 @@ async def _run_inner_impl(
         from kiro_crew.context_assembly import aws_access
 
         message = aws_access.subagent_line() + message
-    # A spec field the claude session does not apply is named the same way.
-    notice = await _session.spec_builtin_tools_notice(
+    # What the agent's own file takes from this session is named the same way.
+    notice = await _session.session_start_notice(
         client, info, session_key, fresh=is_new and not _resumed
     )
     message = notice + message

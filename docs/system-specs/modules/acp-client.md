@@ -3919,7 +3919,10 @@ spec the same way kiro-cli v2 does where the wire allows it:
   whole sends no rule and gets no line. The `deniedCommands` sentences of
   `spec_hooks.spec_keys_notice` then leave off "a command only they name is not
   refused" and "Any other command runs without a refusal" (`shell_refused_mark` on
-  the deny records, read by `kas_tool_view.deny_sentences` too). Not covered: a
+  the deny records, read by `kas_tool_view.deny_sentences` too). The start step
+  also returns that line alone (`SessionExtras.shell_refused_notice`), and a sub-agent
+  run puts it, and no other part of the notice, in its first prompt and on its
+  result (`turn_session.session_start_notice`). Not covered: a workflow step, and a
   worker whose rule comes from a layer other than its Bot's own file.
 - `toolsSettings.subagent` becomes `subagent` rules
   (`kas_permissions.tools_settings_to_permissions`), the capability whose
@@ -4241,7 +4244,10 @@ spec the same way kiro-cli v2 does where the wire allows it:
   same order and each matched by an entry of its own, and the agent declares no
   hook on another event. The policy's `hooks` list judges a hook by its agent's
   name, so it must also let each of the agent's hooks run under the agent's own
-  numbered or stable name (`hook_event_governance.hook_refusal_without_audit`).
+  numbered or stable name (`hook_event_governance.hook_refusal_without_audit`),
+  never one an entry's `_crewHookName` key holds: only a Bot's worker, as the
+  session agent, is known by those, from its Bot-move ledger rows
+  (`kas_target_hooks.session_hooks`, see crew-mode's move section).
   A refusal, or an answer that cannot be had, leaves the agent out, at
   projection and at each claim-time re-check; with no `hooks` list and the
   capability on, every name is permitted. These checks write no decision row

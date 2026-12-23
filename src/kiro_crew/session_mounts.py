@@ -279,6 +279,15 @@ def from_record(raw: object) -> SessionWorkspace:
     return SessionWorkspace(roots=tuple(roots), workdir=workdir)
 
 
+def roots_still_given(workspace: SessionWorkspace, roots: Iterable[str]) -> list[str]:
+    """The roots of *workspace* that are among *roots*, the folders its grant gives now;
+    ``[]`` when none of those holds its working directory, so the grant does not give
+    it now."""
+    now = set(roots)
+    still = [r for r in workspace.roots if r in now]
+    return still if any(_within(workspace.workdir, r) for r in still) else []
+
+
 def recheck(workspace: SessionWorkspace, roots: Sequence[str]) -> SessionWorkspace:
     """*workspace* admitted again for one turn, with its working directory pinned now.
     Blocking.
@@ -290,9 +299,8 @@ def recheck(workspace: SessionWorkspace, roots: Sequence[str]) -> SessionWorkspa
     the grant dropped. A dropped root that does not hold the working directory
     changes nothing for this conversation.
     """
-    now = set(checked_roots(roots)) if roots else set()
-    still = [r for r in workspace.roots if r in now]
-    if not any(_within(workspace.workdir, r) for r in still):
+    still = roots_still_given(workspace, checked_roots(roots) if roots else ())
+    if not still:
         raise _refuse(
             "workspace_not_granted", "this grant does not give the conversation's folder now"
         )
