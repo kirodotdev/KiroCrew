@@ -541,7 +541,23 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     # An unparseable store refuses every write, and the app cron cleanup
     # below and in the dashboard's startup hooks writes to it, so the
     # gateway could not start. create() moves it aside instead.
-    from kiro_crew.dashboard import crew_api_schedule_runs, goal_reminder, stale_wake
+
+    # The predicates import their module at their first call, never here: this
+    # runs on the boot path (no-new-work-on-gateway-boot-path).
+    def _is_stale_wake(job: CronJob) -> bool:
+        from kiro_crew.dashboard import stale_wake
+
+        return bool(stale_wake.is_stale_wake_job(job))
+
+    def _is_checkin(job: CronJob) -> bool:
+        from kiro_crew.dashboard import goal_reminder
+
+        return bool(goal_reminder.is_reminder_job(job))
+
+    def _is_crew_api_schedule(job: CronJob) -> bool:
+        from kiro_crew.dashboard import crew_api_schedule_runs
+
+        return bool(crew_api_schedule_runs.is_schedule_job(job))
 
     async def _fire_stale_wake(job: CronJob) -> str | None:
         return await _fire_managed(job, is_stale_wake=True)
@@ -553,9 +569,9 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     # registry knows only these callables, the router only the registry.
     _cron_registry = cron_handlers.cron_registry(
         # Read through each module at call time, as the branches always did.
-        is_stale_wake=lambda job: stale_wake.is_stale_wake_job(job),
-        is_checkin=lambda job: goal_reminder.is_reminder_job(job),
-        is_crew_api_schedule=lambda job: crew_api_schedule_runs.is_schedule_job(job),
+        is_stale_wake=_is_stale_wake,
+        is_checkin=_is_checkin,
+        is_crew_api_schedule=_is_crew_api_schedule,
         stale_wake=_fire_stale_wake,
         checkin=_fire_checkin,
         crew_api_schedule=_fire_crew_api_schedule,

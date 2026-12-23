@@ -336,8 +336,11 @@ def _preflight_watch_reading(reading: dict[str, Any], watch_id: str) -> dict[str
                 subject = loop.get("watch") or {}
                 if isinstance(subject, dict):
                     identity = watches.prompt_watch_id(subject.get("kind", ""), False)
-        if watch_id in (identity, row.get("monitor_id")) or (
-            isinstance(loop, dict) and watch_id == loop.get("id")
+        # A watch identity matches as the gateway matches it (a short PR id names
+        # the same watch as its URL form); a loop or monitor id matches exactly.
+        if (identity and watches.same_watch(watch_id, identity)) or (
+            watch_id == row.get("monitor_id")
+            or (isinstance(loop, dict) and watch_id == loop.get("id"))
         ):
             return row
     return None

@@ -596,3 +596,37 @@ async def test_a_retirement_that_fails_part_way_names_every_watch_for_rollback(s
     with pytest.raises(_NudgeRetireFailed) as caught:
         await _retire_slot_nudge_loop(SLOT)
     assert {row.id for row in caught.value.loop} == {first.id, second.id}
+
+
+def test_preflight_matches_a_short_pr_id_to_its_url_form():
+    reading = {
+        "watches": [
+            {"monitor_id": "m-1", "monitor": {"kind": "github_pull_request", "target": PR_A}},
+            {"monitor_id": "m-2", "monitor": {"kind": "github_pull_request", "target": PR_B}},
+        ]
+    }
+    row = monitor._preflight_watch_reading(reading, "pr:acme/widgets#1")
+    assert row is not None and row["monitor_id"] == "m-1"
+    assert monitor._preflight_watch_reading(reading, "m-2")["monitor_id"] == "m-2"
+    assert monitor._preflight_watch_reading(reading, "pr:acme/widgets#9") is None
+
+
+@pytest.mark.asyncio
+async def test_an_update_cannot_give_a_watch_a_siblings_identity(svc, monkeypatch):
+    _mode(monkeypatch, "on")
+    await svc.start()
+    prompt = await svc.add(
+        slot_key=SLOT, message="check", idle_secs=1800, max_cycles=48, replace_existing=False
+    )
+    ledger = await svc.add(
+        slot_key=SLOT,
+        message="patrol",
+        idle_secs=1800,
+        max_cycles=48,
+        watch="work-ledger",
+        replace_existing=False,
+    )
+    assert watches.watch_identity(ledger) == watches.WORK_LEDGER_WATCH
+    with pytest.raises(MonitorUpdateConflict):
+        await svc.update(prompt.id, watch="work-ledger")
+    assert watches.watch_identity(svc.get_by_id(prompt.id)) == watches.PROMPT_WATCH

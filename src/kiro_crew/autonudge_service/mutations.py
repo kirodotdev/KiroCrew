@@ -809,6 +809,10 @@ async def _update_unserialized(
             # Per-watch identity on: a resume is an inactive-to-active move, so it
             # meets the same slot capacity an arm does, here under the same lock.
             watches.refuse_resume_over_capacity(self, loop)
+        if str(watch or "").strip():
+            # Re-pointing a prompt loop's subject changes its watch identity; refused,
+            # before anything is written, when a sibling already holds that identity.
+            watches.refuse_identity_collision(self, loop, str(watch).strip())
         # Keep typed nested values intact. ``asdict`` recursively converts
         # MonitorState to a plain dict, which is not a valid rollback value.
         previous = {item.name: getattr(loop, item.name) for item in fields(loop)}

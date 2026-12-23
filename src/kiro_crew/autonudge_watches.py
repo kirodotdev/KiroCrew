@@ -458,6 +458,26 @@ def drop_held(svc: Any, slot_key: str) -> list[dict[str, Any]]:
     return dropped
 
 
+def refuse_identity_collision(svc: Any, loop: Any, watch: str) -> None:
+    """Raise when giving *loop* the subject *watch* would make it answer to a sibling's id.
+
+    Only under ``on``; off, a slot holds one row. A named stop or update picks the
+    first row with an id, so two rows sharing one would let it pick the wrong watch.
+    """
+    from kiro_crew.autonudge_service.model import MonitorUpdateConflict
+
+    if not watches_on(svc):
+        return
+    wanted = prompt_watch_id(watch, bool(getattr(loop, "default_patrol", False)))
+    if same_watch(wanted, watch_identity(loop)):
+        return
+    for row in find_all(svc, loop.slot_key):
+        if row is not loop and same_watch(watch_identity(row), wanted):
+            raise MonitorUpdateConflict(
+                f"this session already has a {wanted!r} watch; stop or update that one"
+            )
+
+
 def refuse_resume_over_capacity(svc: AutoNudgeService, loop: Any) -> None:
     """Raise when resuming *loop* would push its slot past ``MAX_WATCHES_PER_SLOT``.
 
