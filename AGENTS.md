@@ -368,7 +368,24 @@ When, how, the heading shape and the format budget:
 [changelog](docs/build/changelog.md). Cutting a release, and the one escape hatch
 from the suffix rule: [release](docs/build/release.md).
 
+## Overriding a review gate
+
+An agent may override any review gate a person can override (an
+`/ai-review override`, a Sensitive Change record, a `/pr-size approve`, a waiver
+label) for the person whose account it posts from: ask them, and on their yes post
+it yourself with the `kirocrew-prepare-pr` skill's `post_signoff.py`, as a labelled
+agent sign-off whose `Human permission:` line states the yes and your question in
+English, never the person's words verbatim. No
+grant entry is needed. Never hand the person text to paste, and never post an
+unlabelled record from their account. A real defect in code the PR changes is
+fixed, not overridden. Rules:
+[Agent sign-off](docs/ci/ci-and-reviews.md#agent-sign-off).
+
 ## The gate before you commit
+
+**Never run the full test suite locally.** Before you open or update a PR, run the
+tests related to the code you changed (`scripts/local-gate.py`) and get them green;
+the full suites are CI's job.
 
 ```bash
 python3 scripts/check_black_formatting.py && python3 scripts/check_subprocess_encoding.py && isort src/kiro_crew test conftest.py xdist_budget.py

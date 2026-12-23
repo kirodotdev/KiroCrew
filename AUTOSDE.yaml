@@ -2366,3 +2366,35 @@ custom-rules:
       `test_one_git_call_runs_its_hook_scan_under_the_sandbox`);
       tests in `test_git_config_hooks.py` and `test_worktree_create.py`;
       tests that run plain git.
+  - id: an-agent-record-quotes-the-persons-permission
+    blocking: true
+    file-patterns:
+      - ".github/scripts/agent_signoff.py"
+      - ".github/scripts/sensitive_change_review.py"
+      - ".github/scripts/pr_size.py"
+      - ".github/workflows/ai-review-human-override.yml"
+      - ".github/workflows/pr-size-override.yml"
+      - ".github/workflows/sensitive-change-review*.yml"
+      - "src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/**"
+    rule: |
+      An AI agent may override or sign off any review gate a person can
+      override, for the person whose account it posts from: it asks the person,
+      and on their yes posts a labelled agent sign-off itself (`post_signoff.py`)
+      whose `Human permission:` line states the yes and the question in
+      English, never the person's words verbatim. No grant
+      entry is required. Recorded decision:
+      docs/decisions/2026-12-22-every-agent-sign-off-quotes-the-persons-permission.md.
+
+      - FLAG a change that lets an agent sign-off count without the label or
+        the `Human permission:` line, or that reads a malformed
+        sign-off as the person's own record.
+      - FLAG a new comment-driven override or approval command that does not
+        judge an agent sign-off through `agent_signoff.py`.
+      - FLAG skill text that tells an agent to post an override or a waiver
+        from a person's account without the sign-off, or to hand the person
+        text to paste instead of asking and posting it on their yes.
+      - FLAG a change that brings back a required grant entry for agent
+        sign-off.
+
+      Allowed (do NOT flag): a person's own record with no marker, judged as
+      before; the fork and lane `all` refusals.
