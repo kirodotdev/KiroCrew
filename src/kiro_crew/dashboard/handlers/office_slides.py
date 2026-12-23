@@ -285,7 +285,12 @@ def _verified(manifest: object, key: bytes) -> bool:
     if not isinstance(manifest, dict) or not isinstance(manifest.get("sig"), str):
         return False
     expected = hmac.new(key, _canonical(manifest), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, manifest["sig"])
+    # Bytes, not ``str``: ``compare_digest`` raises ``TypeError`` on a non-ASCII
+    # ``str``, and ``sig`` is untrusted text (``surrogatepass``: JSON escapes can
+    # spell a lone surrogate). Such a signature is an ordinary mismatch.
+    return hmac.compare_digest(
+        expected.encode("ascii"), manifest["sig"].encode("utf-8", "surrogatepass")
+    )
 
 
 def _read_regular_nofollow(path: Path, max_bytes: int) -> bytes | None:
