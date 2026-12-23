@@ -5450,6 +5450,9 @@
       "custom_answer": "Benutzerdefinierte Antwort",
       "dismiss": "Schließen",
       "dismiss_hint": "Das Verwerfen der Frage beendet das Warten des Agenten auf eine Antwort.",
+      "dismiss_hint_short": "Schließen: Der Agent macht ohne deine Antwort weiter.",
+      "dismiss_hint_short_all_one": "Schließen: Der Agent überspringt {{n}} Frage und macht weiter.",
+      "dismiss_hint_short_all_other": "Schließen: Der Agent überspringt alle {{n}} Fragen und macht weiter.",
       "dismiss_question_without_answering": "Frage ohne Antwort schließen",
       "n_still_unanswered": "{{count}} noch unbeantwortet",
       "next": "Weiter",
@@ -23566,10 +23569,17 @@
       "voice_setup": "Richte die Spracheingabe in den Einstellungen ein",
       "take_heard_words": "„{{words}}“ senden",
       "not_sent": "Nicht gesendet",
+      "not_sent_dropped": "Nicht gesendet. Wird in wenigen Sekunden verworfen, wenn du nicht auf Senden klickst.",
+      "kept_goes": "Wird in {{time}} verworfen",
+      "allow_at_end": "Zum Erlauben ans Ende scrollen",
+      "card_needs_ok": "Braucht dein OK",
+      "card_has_question": "Hat eine Frage",
+      "answer_not_sent": "Deine Antwort kam nicht an. Antworte noch einmal.",
       "stop_listening": "Zuhören beenden",
       "stop_voice": "Vorlesen stoppen",
       "listening_ended": "Zuhören beendet",
-      "status_speaking": "Wird vorgelesen"
+      "status_speaking": "Wird vorgelesen",
+      "voice_failed": "Spracheingabe fehlgeschlagen"
     },
     "step": {
       "an_app": "einer App",

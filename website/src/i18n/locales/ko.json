@@ -5350,6 +5350,8 @@
       "custom_answer": "직접 입력한 답변",
       "dismiss": "무시",
       "dismiss_hint": "질문을 닫으면 에이전트가 답변 대기를 중단합니다.",
+      "dismiss_hint_short": "무시하면 에이전트가 답변 없이 계속 진행합니다.",
+      "dismiss_hint_short_all_other": "무시하면 에이전트가 질문 {{n}}개를 모두 건너뛰고 계속 진행합니다.",
       "dismiss_question_without_answering": "답변하지 않고 질문 무시",
       "n_still_unanswered": "미응답 {{count}}개",
       "next": "다음",
@@ -23034,10 +23036,17 @@
       "voice_setup": "설정에서 음성 입력을 설정하세요",
       "take_heard_words": "‘{{words}}’ 보내기",
       "not_sent": "전송 안 됨",
+      "not_sent_dropped": "전송되지 않았습니다. 보내기를 누르지 않으면 몇 초 후 삭제됩니다.",
+      "kept_goes": "{{time}} 후 삭제됨",
+      "allow_at_end": "허용하려면 끝까지 스크롤하세요",
+      "card_needs_ok": "허용 필요",
+      "card_has_question": "질문 있음",
+      "answer_not_sent": "답변을 보내지 못했습니다. 다시 답변해 주세요.",
       "stop_listening": "듣기 중지",
       "stop_voice": "읽어 주기 중지",
       "listening_ended": "듣기가 중지됨",
-      "status_speaking": "읽어 주는 중"
+      "status_speaking": "읽어 주는 중",
+      "voice_failed": "음성 입력 실패"
     },
     "step": {
       "an_app": "앱",

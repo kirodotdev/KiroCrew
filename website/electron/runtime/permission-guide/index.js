@@ -340,8 +340,8 @@ function init({
       readFrame: () => guideWindow.readFrame(),
       readState,
       onState: (state) => tell(asker, state),
-      onFrame: (frame) => guideWindow.place(guideBounds(frame, workAreaOf(frame))),
-      onFallback: () => guideWindow.place(fallbackBounds(workAreaUnderPointer())),
+      onFrame: (frame) => guideWindow.place(guideBounds(frame, workAreaOf(frame), guideWindow.size())),
+      onFallback: () => guideWindow.place(fallbackBounds(workAreaUnderPointer(), guideWindow.size())),
       onEnd: (reason) => {
         if (session === current) {
           session = null;

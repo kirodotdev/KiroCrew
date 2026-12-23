@@ -106,6 +106,16 @@ describe('DesktopAgentCard: where it shows', () => {
     const permissions = await screen.findByTestId('permissions-card')
     expect(within(screen.getByTestId('desktop-agent-card')).getByTestId('permissions-card')).toBe(permissions)
   })
+
+  it('keeps the Permissions card in its full layout: the compact one is the panel\'s', async () => {
+    installBridge()
+    installGrantBridge({ accessibility: 'missing', screen_recording: 'granted' })
+    renderCard()
+    const permissions = await screen.findByTestId('permissions-card')
+    expect(permissions).not.toHaveAttribute('data-compact')
+    expect(within(permissions).getByTestId('permissions-row-accessibility')).not.toHaveClass('min-h-7.5')
+    expect(within(permissions).getByTestId('permissions-allow-accessibility')).not.toHaveClass('rounded-full')
+  })
 })
 
 describe('DesktopAgentCard: each step', () => {
