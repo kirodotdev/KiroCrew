@@ -44,7 +44,12 @@ from kiro_crew.config.resolution import (
     drop_extra_section_keys,
     overlay_keys_not_in_effect,
 )
-from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
+from kiro_crew.config.sections import (
+    BOT_BACKGROUND_ROLE,
+    ROLE_MODEL_KEYS,
+    _migrate_workspaces,
+    _sanitize_bot_name,
+)
 from kiro_crew.config.sections_dashboard import (
     dashboard_replacing_non_object,
     previews_replacing_non_object,
@@ -494,6 +499,16 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     print(f"⚠  {warning}", file=sys.stderr)
             else:
                 print(f"✅ Config loaded from {file_path}")
+                # The keyed base write's rule picks the keys to name, with each
+                # top-level key of the document as a written key and one read of the
+                # overlay for all of them. A key with a literal dot names no section.
+                shadowed = _written_leaves_overlay_decides(
+                    [(top, value) for top, value in data.items() if "." not in top]
+                )
+                # A role name the loader drops is refused by the keyed write, so it
+                # is not named here either: `config get` cannot address it.
+                shadowed = {s for s in shadowed if not _is_unread_role_path(s)}
+                _print_overlay_shadowed_keys(sorted({_addressable_key(s) for s in shadowed}))
             # Per top-level key, as the keyed writes judge theirs: for ``--local``
             # the value that loads, merged over config.json. A top-level key with a
             # literal dot names no section the loader reads, so it moves nothing.
@@ -716,7 +731,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)}")
-                shadowed = _written_leaves_overlay_decides(key, parsed)
+                shadowed = _written_leaves_overlay_decides([(key, parsed)])
                 if shadowed:
                     _print_overlay_shadowed_keys(sorted({_addressable_key(s) for s in shadowed}))
                 _print_restart_hint([(key, base_before[0], parsed)], base=True)
@@ -1265,26 +1280,51 @@ def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
     return out
 
 
-def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, ...]]:
-    """The overlay key paths that decide a leaf a base ``config set <key> <value>`` wrote.
+def _written_leaves_overlay_decides(
+    writes: list[tuple[str, object]],
+) -> set[tuple[str, ...]]:
+    """The overlay key paths that decide a leaf the base writes in *writes* stored.
 
+    Each write is a ``(key, value)`` pair: the one pair of a ``config set <key> <value>``,
+    or, for a ``--file`` document, one pair per top-level key that holds no literal dot.
     :func:`_overlay_shadowing_keys` over :func:`_written_leaf_paths`, less an empty
     object written where the overlay holds an object: the deep merge keeps the
     overlay's keys over it, so the write still clears every other key there. Less
     also a path at or under an unmodelled overlay key no reader takes
     (:func:`kiro_crew.config.resolution.overlay_keys_not_in_effect`); a modelled
     field of a record the loader builds no record for stays listed. The overlay
-    is read once, so each judgement is of the same document.
+    is read once for all the writes, so each judgement is of the same document.
     """
     overlay = _read_overlay()
-    depth = len(key.split("."))
     not_in_effect = overlay_keys_not_in_effect(overlay, KiroCrewConfig, _read_base())
-    return {
-        path
-        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value), overlay)
-        if not (_leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict))
-        and not any(path[: len(root)] == root for root in not_in_effect)
-    }
+    found: set[tuple[str, ...]] = set()
+    for key, value in writes:
+        depth = len(key.split("."))
+        found.update(
+            path
+            for path in _overlay_shadowing_keys(_written_leaf_paths(key, value), overlay)
+            if not (
+                _leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict)
+            )
+            and not any(path[: len(root)] == root for root in not_in_effect)
+        )
+    return found
+
+
+def _is_unread_role_path(path: tuple[str, ...]) -> bool:
+    """True for a path at or under a role name ``agent.role_models``/``role_efforts`` drops.
+
+    :func:`~kiro_crew.config.sections_agent_fields.coerce_role_models` and
+    ``coerce_role_efforts`` keep only their known roles, so any other role name is
+    neither loaded nor addressable by ``config get``.
+    """
+    if len(path) < 3 or path[0] != "agent":
+        return False
+    if path[1] == "role_models":
+        return path[2] not in ROLE_MODEL_KEYS
+    if path[1] == "role_efforts":
+        return path[2] not in (*ROLE_MODEL_KEYS, BOT_BACKGROUND_ROLE)
+    return False
 
 
 def _addressable_key(path: tuple[str, ...]) -> str:
