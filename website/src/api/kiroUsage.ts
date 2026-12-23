@@ -249,7 +249,8 @@ function parseBonusCredits(raw: KiroUsagePayload['bonus_credits']): KiroCreditUs
           !grant
           || typeof grant.name !== 'string'
           || !grant.name
-          || grant.name.length > MAX_KIRO_BONUS_GRANT_NAME_CHARS
+          // Counted in code points, as the gateway caps it.
+          || [...grant.name].length > MAX_KIRO_BONUS_GRANT_NAME_CHARS
           || typeof grant.used !== 'number'
           || !Number.isFinite(grant.used)
           || grant.used < 0

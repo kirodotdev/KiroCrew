@@ -65,6 +65,12 @@ describe('windowToWaitFor', () => {
 })
 
 describe('extraCreditsInUse', () => {
+  it('counts a bonus whose name is as long as the gateway allows, emoji included', () => {
+    const bonus = (length: number) => ({ name: 'x'.repeat(length - 1) + '\u{1F381}', used: 0, total: 5 })
+    expect(extraCreditsInUse(read({ windows: [SPENT_5H], bonus_credits: [bonus(100)] }))).toBe('bonus')
+    expect(extraCreditsInUse(read({ windows: [SPENT_5H], bonus_credits: [bonus(101)] }))).toBeUndefined()
+  })
+
   it('uses bonus credits before add-on credits', () => {
     const add_on_credits = { left: 5, total: 10 }
     expect(extraCreditsInUse(read({ windows: [WEEK], add_on_credits, bonus_credits: [{ name: 'B', used: 0, total: 5 }] }))).toBe('bonus')
