@@ -6,8 +6,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CancelledError, QueryClient, QueryObserver } from '@tanstack/react-query'
 
-import { refreshKasWorkflowReads } from '../../../hooks/websocket/kasWorkflows'
-import { KAS_STATE_KEY, kasRecipesKey, kasStepTranscriptKey, kasStepTranscriptPrefix, readKasAgain } from './useKasWorkflows'
+import { refreshKasWorkflowReads } from './kasWorkflows'
+import { KAS_STATE_KEY, kasRecipesKey, kasStepTranscriptKey, kasStepTranscriptPrefix, readKasAgain } from '../../components/workflows/kas/useKasWorkflows'
 
 const PLAN = kasStepTranscriptKey('wf-1', 'plan')
 const BUILD = kasStepTranscriptKey('wf-1', 'build')
