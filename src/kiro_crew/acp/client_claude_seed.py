@@ -109,6 +109,15 @@ def _seed_folder_entry(folder: Path, name: str, pin: int) -> tuple[str, dict[str
     return os.path.join(folder, name), {}
 
 
+def _seed_folder_still_named(folder: Path, pin: int) -> bool:
+    """Whether *folder*'s name still holds the folder *pin* is open on; no link followed."""
+    try:
+        named, held = os.lstat(folder), os.fstat(pin)
+    except OSError:
+        return False
+    return (named.st_dev, named.st_ino) == (held.st_dev, held.st_ino)
+
+
 @contextmanager
 def _seed_folder_held(folder: Path, pin: int) -> Iterator[None]:
     """Hold *folder* still for the seed's create when the seed write keeps no pin on it.
@@ -1129,7 +1138,40 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
                     self._log_declined_share(local_settings)
                 return
             with os.fdopen(fd, "wb") as handle:
+                made_seed = os.fstat(fd)
                 handle.write(payload.encode("utf-8"))
+        if (
+            seed_dir >= 0
+            and pinned_parent_replace_supported()
+            and not _seed_folder_still_named(local_settings.parent, seed_dir)
+        ):
+            # Another folder took the name after the pin, so the write sits where the
+            # session does not read: recording it would call whatever the name now
+            # holds Crew's own. Take it back through the pin and claim nothing.
+            if reseed_aside is not None:
+                # ``_retract_reseed`` through the pin: only this write's own bytes go,
+                # and the earlier seed returns without replacing anything.
+                mine = (len(payload.encode("utf-8")), seed_provenance.digest(payload))
+                taken = self._claim_pathname_if_ours(local_settings, mine, parent_fd=seed_dir)
+                if taken is not None:
+                    pinned_fs.unlink_verified(seed_dir, taken[0].name, taken[1])
+                    pins = {"src_dir_fd": seed_dir, "dst_dir_fd": seed_dir}
+                    with suppress(NotImplementedError):
+                        platform_compat.rename_noreplace(
+                            reseed_aside[0].name, local_settings.name, **pins
+                        )
+                reseed_aside = None
+                self._claude_settings_authored = False
+                self._claude_settings_written = None
+                # Teardown hands an owner's holder back; the handler below, an adoption's.
+                self._claude_settings_claim_unrevoked = not adopted
+            else:
+                pinned_fs.unlink_verified(
+                    seed_dir, local_settings.name, (made_seed.st_dev, made_seed.st_ino)
+                )
+            self._permission_surface_share_validated = False
+            self._invalidate_session_mcp_projection()
+            raise OSError(f"{local_settings.parent} was replaced during the seed write")
     except BaseException:
         if reseed_aside is not None:
             # The re-seed did not complete: whatever the pathname holds, take

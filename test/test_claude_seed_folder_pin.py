@@ -3,9 +3,9 @@
 The seed is ``<work_dir>/.claude/settings.local.json`` and the work dir is often a
 checked-out project. The write refuses a ``.claude`` that is a link, then pins the folder
 and creates, re-seeds and moves the seed aside through that pin. So a ``.claude`` swapped
-for a link after the check cannot send any of the three somewhere else: each still lands
-in the folder that was pinned. Where the platform has no ``dir_fd`` the pin holds the
-folder's path still instead (Windows refuses the swap itself), and the calls go by path.
+for a link after the check cannot send any of the three somewhere else: each stays in
+the pinned folder, is taken back there, and Crew claims nothing at the swapped name. With
+no ``dir_fd`` the calls go by path under a pin that refuses the swap or the link itself.
 """
 
 from __future__ import annotations
@@ -69,18 +69,13 @@ def _swap_for_a_link(folder: Path, outside: Path) -> Path:
     return moved
 
 
-def _wrote(client: AcpClient) -> bool:
-    """Run the seed write; False when it refused the folder.
-
-    Through a descriptor the write lands whatever the name now holds. Without one
-    (Windows) a swap that got in before the write's own pin is refused instead.
-    """
+def _refused(client: AcpClient) -> bool:
+    """Run the seed write; whether it refused the folder with ``OSError``."""
     try:
         client._write_claude_local_settings()
     except OSError:
-        assert not client_claude_seed.pinned_parent_replace_supported()
-        return False
-    return True
+        return True
+    return False
 
 
 def _mode(folder: Path) -> str:
@@ -89,7 +84,7 @@ def _mode(folder: Path) -> str:
 
 @requires_symlinks
 @pytest.mark.parametrize("folder_is_there", [True, False], ids=["folder_there", "folder_missing"])
-def test_a_folder_swapped_before_the_create_keeps_the_seed_in_the_pinned_folder(
+def test_a_folder_swapped_before_the_create_leaves_no_seed_and_no_claim(
     tmp_path, monkeypatch, folder_is_there
 ):
     work, outside = tmp_path / "work", _outside(tmp_path)
@@ -106,16 +101,18 @@ def test_a_folder_swapped_before_the_create_keeps_the_seed_in_the_pinned_folder(
         return real_held(path, owner)
 
     monkeypatch.setattr(seed_provenance, "held_by_another", swap_after_the_folder_step)
-    wrote = _wrote(client)
 
+    # The create stays in the pinned folder and is taken back, or (no ``dir_fd``) the
+    # write's own pin refuses the link: either way nothing is left and nothing claimed.
+    assert _refused(client)
     assert os.listdir(outside) == []
-    if wrote:
-        assert _mode(pinned[0]) == "default"
+    assert not (pinned[0] / _SEED).exists()
+    assert client._claude_settings_authored is False
 
 
 @requires_symlinks
 @pytest.mark.parametrize("swap", ["before_the_move_aside", "after_the_move_aside"])
-def test_a_folder_swapped_during_a_reseed_keeps_it_in_the_pinned_folder(
+def test_a_folder_swapped_during_a_reseed_is_taken_back_and_not_claimed(
     tmp_path, monkeypatch, swap
 ):
     work = tmp_path / "work"
@@ -131,10 +128,10 @@ def test_a_folder_swapped_during_a_reseed_keeps_it_in_the_pinned_folder(
     real_claim = ClaudeAcpClient._claim_pathname_if_ours
 
     def swap_around_the_move_aside(path, expectation, **pin):
-        if swap == "before_the_move_aside":
+        if swap == "before_the_move_aside" and not pinned:
             pinned.append(_swap_for_a_link(folder, outside))
         claimed = real_claim(path, expectation, **pin)
-        if swap == "after_the_move_aside":
+        if swap == "after_the_move_aside" and not pinned:
             pinned.append(_swap_for_a_link(folder, outside))
         return claimed
 
@@ -142,11 +139,17 @@ def test_a_folder_swapped_during_a_reseed_keeps_it_in_the_pinned_folder(
         ClaudeAcpClient, "_claim_pathname_if_ours", staticmethod(swap_around_the_move_aside)
     )
     client._permission_mode = "acceptEdits"
-    client._write_claude_local_settings()
+    refused = _refused(client)
 
     assert os.listdir(outside) == [_SEED]
     assert (outside / _SEED).read_bytes() == held
-    assert _mode(pinned[0]) == "acceptEdits"
+    # Only a swap that happened is refused: the re-seed stayed in the pinned folder
+    # and is taken back there, and Crew claims nothing at the name.
+    assert refused == (pinned[0] != folder)
+    assert client._claude_settings_authored is not refused
+    left = b"".join(entry.read_bytes() for entry in pinned[0].iterdir())
+    assert (b'"acceptEdits"' in left) is not refused
+    assert (b'"default"' in left) is refused  # the earlier seed, at its name or aside
 
 
 @requires_symlinks

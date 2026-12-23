@@ -1652,7 +1652,9 @@ and creates the seed, re-seeds it and moves it aside through that one pin: relat
 to the folder's descriptor on Linux and macOS, and by path on Windows, where the pin
 refuses a rename or delete of the folder while it is held. A `.claude` swapped for
 a link after the check is refused at the pin or, once pinned, cannot move any of the
-three anywhere else (`test/test_claude_seed_folder_pin.py`).
+three anywhere else. Before the write is recorded, the name is compared with the
+pinned folder: when it holds something else, the write is taken back through the pin
+and Crew claims nothing at the name (`test/test_claude_seed_folder_pin.py`).
 
 The launch tail (`acp.launch.launch`) also merges `extra_env` into the child
 environment, which is how a
