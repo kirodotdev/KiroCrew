@@ -433,7 +433,12 @@ starts the real agent in the lease and passes its messages back and forth.
   whole gateway. As everywhere in Kiro Crew, Trust asks once a session for the calls it
   still asks about, and YOLO asks only for the class held for a person. The sessions and
   sub-agents the chat starts in the lease follow it. In a shared folder, each turn
-  follows its sender's settings. Neither mode widens what the lease can reach (§5.5).
+  follows its sender's settings. Neither mode widens what the lease can reach (§5.5), and
+  a policy file that forbids one still does.
+- **With the computer off.** Trust carries on. A YOLO with an end time still ends on time,
+  because the runner keeps its own clock. One without an end time goes on until the
+  computer is back. While the computer is connected, turning either off reaches the
+  runner at once.
 - **Who applies them.** The harness's permission requests go to the person's chat while
   it is connected. Otherwise the lease's gateway decides, under the same mode and the
   person's own security and admission policies, denied commands and profiles, copied in
@@ -485,7 +490,7 @@ memory of its own (§5.9). Every other gateway keeps the queue as it is today.
 on the server's card sends the sign-ins this computer already has for its harnesses. The
 server seals them per member and harness, never returns a value, and uses them only for
 that sender's own turns. Turning the switch off deletes them. If a sign-in expires, the
-person signs in again on their computer and the new one is shared.
+chat offers to sign in again and shares the new one.
 
 | Harness | What is shared |
 | --- | --- |
@@ -733,8 +738,6 @@ that a real harness picks up its own conversation.
   other than Claude Code, Kiro and DeepSeek (§5.6). A Kiro or DeepSeek chat's are
   answered, except those only that computer can decide, such as a tool with one of the
   person's own hooks.
-- YOLO in the lease's own gateway. It applies while the person's computer is connected.
-  With the computer off, and in sessions opened inside a lease, only Trust applies.
 - Reading or writing the person's memory from a runner chat while their computer is off.
 - Keeping an unread result longer than a read one (§2.3).
 - A time limit on shared transcripts.
