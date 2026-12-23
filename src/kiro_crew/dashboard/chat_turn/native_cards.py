@@ -19,7 +19,8 @@ Claude Code's own background Agent outlives a turn the same way. Its card is mar
 ``agent_tool`` when it is drawn, from its row's type (``AgentCardRow``), and
 ``background`` when a turn's end finds it still running (``running_agent_ids``). Claude can
 give an Agent that ended new work under the same id, which draws its card again. Unlike a
-Workflow it goes on after a Stop, so only a lost session closes its card."""
+Workflow it goes on after a Stop of a turn that a person's message started. Its own end
+closes its card, or a lost session does."""
 
 from __future__ import annotations
 
