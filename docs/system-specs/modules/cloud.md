@@ -1557,17 +1557,18 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   so its upload goes out with `--if-none-match` (`upload_source(new_only=True)`) and an
   archive already there is kept. S3's SHA-256 of it tells whose it is: the same bytes
   are this launch's own upload, which the CLI sent twice, and other bytes end the launch
-  as `TagInUse`. An AWS CLI from before that option uploads without it. The template
-  travels in the call, so it stays under CloudFormation's 51,200 bytes
-  (`test_cloud_ec2_create_stack.py`). A resumed provision uses `resume_provision`, never
-  `deploy`, and the CLI's own `cloud launch` keeps updating a stack it names. A new
-  built-in EC2 job is written `tag_unchecked`, and `run_launch` writes it false through
-  `on_tag_checked` before the create runs. A job a restart stopped mid-provision while
-  it is still true (`launch_job.stopped_before_tag_check`) is ended before anything else
-  reads it, by `run_launch` on resume and by `reap_orphans`: failed (cancelled when a
-  cancel was recorded) with `created_nothing` and no tag, so no resume, cancel rollback
-  or app removal reaches a stack by that name, since no create can have run. A record
-  written before the field existed reads false and resumes as before.
+  as `TagInUse`. An AWS CLI from before that option uploads nothing: the launch fails,
+  with `created_nothing`, and says to update the CLI. The template travels in the call,
+  so it stays under CloudFormation's 51,200 bytes (`test_cloud_ec2_create_stack.py`). A
+  resumed provision uses `resume_provision`, never `deploy`, and the CLI's own `cloud
+  launch` keeps updating a stack it names. A new built-in EC2 job is written
+  `tag_unchecked`, and `run_launch` writes it false through `on_tag_checked` before the
+  create runs. A job a restart stopped mid-provision while it is still true
+  (`launch_job.stopped_before_tag_check`) is ended before anything else reads it, by
+  `run_launch` on resume and by `reap_orphans`: failed (cancelled when a cancel was
+  recorded) with `created_nothing` and no tag, so no resume, cancel rollback or app
+  removal reaches a stack by that name, since no create can have run. A record written
+  before the field existed reads false and resumes as before.
 * **A launch worker that cannot start.** `_start_worker` registers the job's cancel and
   skip events and adopts it before `Thread.start()`. When the start raises (the process is
   out of threads) it releases both events and `LaunchJobStore.disown`s the job, so the

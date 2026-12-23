@@ -1698,11 +1698,16 @@ def upload_source(
             aws.checked([*put, *condition], profile, region, action="s3:PutObject", timeout=300)
         except aws.AWSError as exc:
             # An AWS CLI from before S3's conditional writes refuses the option and sends
-            # nothing. The launch goes on without it: its tag is 64 random bits.
+            # nothing. Without it the upload could replace another launch's archive.
             if condition and "Unknown options: --if-none-match" in exc.stderr:
-                logger.info("this AWS CLI has no conditional upload; update it to get one")
-                aws.checked(put, profile, region, action="s3:PutObject", timeout=300)
-            elif condition and aws.service_error_code(exc.stderr) in _KEY_TAKEN_CODES:
+                raise aws.AWSError(
+                    "this AWS CLI is too old to upload the source safely (it does not know "
+                    "`s3api put-object --if-none-match`): update the AWS CLI and launch again",
+                    action="s3:PutObject",
+                    returncode=exc.returncode,
+                    stderr=exc.stderr,
+                ) from exc
+            if condition and aws.service_error_code(exc.stderr) in _KEY_TAKEN_CODES:
                 stored = _archive_digest(bucket, key, account, profile, region)
                 if not stored:
                     raise

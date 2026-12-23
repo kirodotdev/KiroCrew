@@ -1130,8 +1130,10 @@ class TestUploadDelete:
         assert _ACCT in cp["args"]
         assert not fake_tar.exists()  # cleaned up
 
-    @pytest.mark.parametrize("old_cli", [False, True])
-    def test_a_fresh_launchs_upload_never_replaces_an_archive(self, monkeypatch, tmp_path, old_cli):
+    @pytest.mark.parametrize("new_only", [False, True])
+    def test_an_old_cli_uploads_nothing_for_a_fresh_launch_and_says_to_update(
+        self, monkeypatch, tmp_path, new_only
+    ):
         monkeypatch.setattr(source, "ensure_bucket", lambda *a: _BUCKET)
         fake_tar = tmp_path / "src.tar.gz"
         fake_tar.write_bytes(b"x")
@@ -1142,14 +1144,19 @@ class TestUploadDelete:
 
         def _run(argv, *a, **k):
             sent.append(argv[-2:] == ["--if-none-match", "*"])
-            if old_cli and sent[-1]:
+            if sent[-1]:
                 return 252, "", "\nUnknown options: --if-none-match, *\n"
             return 0, "{}", ""
 
         monkeypatch.setattr(aws, "run_aws", _run)
-        source.upload_source("kc-1", "dev", "us-east-1", new_only=True)
-        # A CLI that lacks the option sent nothing, so the upload runs once without it.
-        assert sent == ([True, False] if old_cli else [True])
+        if new_only:
+            with pytest.raises(aws.AWSError, match="update the AWS CLI") as raised:
+                source.upload_source("kc-1", "dev", "us-east-1", new_only=True)
+            assert not isinstance(raised.value, source.SourceKeyTaken)
+        else:
+            # `kirocrew cloud launch` updates by name: no condition, any CLI.
+            source.upload_source("kc-1", "dev", "us-east-1")
+        assert sent == [new_only], "never a second upload without the condition"
         assert not fake_tar.exists()
 
     @pytest.mark.parametrize("code", ["PreconditionFailed", "ConditionalRequestConflict"])
