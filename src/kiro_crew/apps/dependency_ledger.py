@@ -66,6 +66,11 @@ def capability_dep_key(dep_type: str, dep_id: str) -> str:
     return f"{CAPABILITY_KEY_PREFIX}/{dep_type}/{dep_id}"
 
 
+def capability_dep_id(dep_key: str) -> str:
+    """The manager's id in *dep_key*; the id itself may hold a "/" (``acme/tools``)."""
+    return dep_key.split("/", 2)[-1]
+
+
 def capability_dep_type(dep_type: str) -> str:
     """Ledger ``type`` value for a capability dependency (``capability.<type>``)."""
     return f"{CAPABILITY_KEY_PREFIX}.{dep_type}"
@@ -154,20 +159,28 @@ class LedgerEntry:
     #: ``"capability.mcp"`` | ``"capability.skills"`` | ``"capability.agents"``
     #: (legacy ledgers may carry the pre-rename ``"aim.*"`` spelling).
     type: str = ""
+    #: Was it on the machine before an app installed it? ``None``: not known, the
+    #: row is from a build that does not write this key.
+    preexisting: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "installedBy": self.installedBy,
             "installedAt": self.installedAt,
             "type": self.type,
         }
+        if self.preexisting is not None:
+            data["preexisting"] = self.preexisting
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> LedgerEntry:
+        preexisting = data.get("preexisting")
         return cls(
             installedBy=list(data.get("installedBy", [])),
             installedAt=str(data.get("installedAt", "")),
             type=str(data.get("type", "")),
+            preexisting=preexisting if isinstance(preexisting, bool) else None,
         )
 
 
@@ -220,18 +233,25 @@ def _write_ledger_unlocked(data: dict[str, Any]) -> None:
     atomic_write(path, json.dumps(data, indent=2) + "\n")
 
 
-def _read_ledger() -> dict[str, Any]:
+def _read_ledger(*, strict: bool = False) -> dict[str, Any]:
     """Read the ledger file with a shared lock."""
     with _locked_ledger(exclusive=False):
-        return _read_ledger_unlocked()
+        return _read_ledger_unlocked(strict=strict)
 
 
-def record_install(dep_key: str, app_name: str, dep_type: str) -> bool:
+def record_install(
+    dep_key: str, app_name: str, dep_type: str, *, preexisting: bool | None = None
+) -> bool:
     """Record that an app installed a dependency; True once it is written.
 
     If the dependency is already in the ledger (installed by another app),
     appends the current app to ``installedBy`` (no duplicates). A ledger that
     cannot be read is left as it is, records nothing and returns False.
+
+    *preexisting* says whether the dependency was there before this install. ``False``
+    always lands on the row: the app's install created it, whatever an earlier owner
+    found. ``True`` lands only on a new row, because on an owned one the dependency
+    may be there thanks to that owner.
     """
     with _locked_ledger():
         try:
@@ -249,12 +269,10 @@ def record_install(dep_key: str, app_name: str, dep_type: str) -> bool:
             if app_name not in installed_by:
                 installed_by.append(app_name)
                 entry["installedBy"] = installed_by
+            if preexisting is False:
+                entry["preexisting"] = False
         else:
-            ledger[key] = {
-                "installedBy": [app_name],
-                "installedAt": _now_iso(),
-                "type": dep_type,
-            }
+            ledger[key] = LedgerEntry([app_name], _now_iso(), dep_type, preexisting).to_dict()
         _write_ledger_unlocked(ledger)
     logger.debug("Ledger: recorded %s install of %s", app_name, dep_key)
     return True
@@ -282,13 +300,14 @@ def record_uninstall(dep_key: str, app_name: str) -> None:
     logger.debug("Ledger: recorded %s uninstall of %s", app_name, dep_key)
 
 
-def get_entry(dep_key: str) -> LedgerEntry | None:
-    """Get a single dependency's ledger entry, or None.
+def get_entry(dep_key: str, *, strict: bool = False) -> LedgerEntry | None:
+    """Get a single dependency's ledger entry, or None (*strict*: an unreadable
+    ledger raises its ``OSError`` instead of reading as no entry).
 
     Falls back to the pre-rename key spelling so entries written by an older
     build remain visible.
     """
-    ledger = _read_ledger()
+    ledger = _read_ledger(strict=strict)
     raw = ledger.get(_resolve_key(ledger, dep_key))
     if not raw:
         return None
@@ -337,8 +356,9 @@ def classify_and_clean_for_uninstall(
       EXCEPT uncleanable types (see :data:`CAPABILITY_UNCLEANABLE_TYPES`), which
       only lose this app's ownership — dropping the row for a dependency no
       cleanup op can remove would orphan the installed package untraceably.
-    - Shared deps have the current app removed from ``installedBy``.
-    - User-installed deps are untouched.
+    - Shared deps, and deps that were there before this app, have the current app
+      removed from ``installedBy``.
+    - Other user-installed deps are untouched.
 
     Returns the same classification dict as :func:`classify_for_uninstall`. A
     ledger that cannot be read is left as it is and every dep classifies as
@@ -378,14 +398,13 @@ def classify_and_clean_for_uninstall(
                 continue
             ledger.pop(dep_key, None)
 
-        # Update ledger for shared deps (remove this app's reference)
-        for dep in result["shared"]:
+        # Update ledger for deps that stay installed (remove this app's reference)
+        for dep in result["shared"] + result["userInstalled"]:
             dep_key = _resolve_key(ledger, dep["id"])
             entry = ledger.get(dep_key)
-            if entry:
-                installed_by = entry.get("installedBy", [])
-                if app_name in installed_by:
-                    installed_by.remove(app_name)
+            if entry and app_name in entry.get("installedBy", []):
+                installed_by = entry["installedBy"]
+                installed_by.remove(app_name)
                 if not installed_by:
                     del ledger[dep_key]
                 else:
@@ -393,6 +412,18 @@ def classify_and_clean_for_uninstall(
 
         _write_ledger_unlocked(ledger)
     return result
+
+
+def _was_there_before(dep_key: str, entry: LedgerEntry) -> bool:
+    """True when removing *entry*'s dependency could take something the person had.
+
+    A row that does not say is removable, except under an id holding a "/": builds
+    that write no ``preexisting`` never uninstall such an id, so the row may record a
+    dependency the person installed. Uncleanable types reach no uninstall op.
+    """
+    if entry.preexisting is None:
+        return "/" in capability_dep_id(dep_key) and not _is_uncleanable(entry.type)
+    return entry.preexisting
 
 
 def _classify_deps(
@@ -429,6 +460,12 @@ def _classify_deps(
                 "type": entry.type,
                 "usedBy": others,
                 "reason": f"Also used by {', '.join(others)}",
+            })
+        elif _was_there_before(dep_key, entry):
+            user_installed.append({
+                "id": dep_key,
+                "type": entry.type,
+                "reason": "May have been installed before this app",
             })
         else:
             removable.append({

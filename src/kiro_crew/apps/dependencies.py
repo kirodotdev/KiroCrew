@@ -22,8 +22,10 @@ from typing import Any
 from kiro_crew.apps.dependency_ledger import (
     CAPABILITY_DEP_TYPES,
     CAPABILITY_UNCLEANABLE_TYPES,
+    capability_dep_id,
     capability_dep_key,
     capability_dep_type,
+    get_entry,
     record_install,
     record_uninstall,
 )
@@ -115,6 +117,26 @@ def _capability_manager() -> Any:
     return mgr
 
 
+def _fold(value: Any) -> str:
+    return value.strip().casefold() if isinstance(value, str) else ""
+
+
+async def _listed_ids(mgr: Any, dep_type: str) -> frozenset[str] | None:
+    """Every id the manager's installed rows answer to, or ``None`` when unknown."""
+    try:
+        rows = await (mgr.list_mcp() if dep_type == "mcp" else mgr.list_skills())
+        if not isinstance(rows, list):
+            raise TypeError(f"expected a list, got {type(rows).__name__}")
+        named = [
+            {_fold(row.get(k)) for k in ("server_id", "key", "name", "package")} - {""}
+            for row in rows
+        ]
+    except Exception as exc:
+        logger.warning("Cannot list installed %s: %s", dep_type, exc)
+        return None
+    return frozenset().union(*named) if all(named) else None
+
+
 async def _capability_install(mgr: Any, dep_type: str, dep_id: str) -> tuple[bool, str]:
     """Install one dependency through the seam. Returns (ok, message)."""
     if dep_type == "mcp":
@@ -143,7 +165,9 @@ async def resolve_dependencies(
 ) -> DependencyResult:
     """Resolve and install app dependencies. Non-blocking — failures don't prevent install.
 
-    For ``managedBy="gateway"`` entries: installs via the ``CapabilityManager`` seam.
+    For ``managedBy="gateway"`` entries: installs via the ``CapabilityManager`` seam,
+    and records whether the dependency was listed before the app's first install (one
+    whose listing failed counts as listed, so uninstall leaves it).
     For ``managedBy="app"`` entries: only checks existence (no install).
     For ``commands``: checks ``shutil.which()`` and reports missing.
     For ``optionalCommands``: same probe, reported in ``missing_optional`` so an
@@ -164,6 +188,8 @@ async def resolve_dependencies(
         # type added there without a matching field would silently resolve to no
         # entries, so default defensively rather than raising mid-install.
         entries = getattr(deps.capabilities, dep_type, [])
+        listed: frozenset[str] | None = None
+        listing_read = False
         for entry in entries:
             dep_id = _get_dep_id(entry)
             if not dep_id:
@@ -197,8 +223,19 @@ async def resolve_dependencies(
                 )
                 continue
 
+            # Read once, before the first install, so the app's own install of one
+            # id never makes its next one look like it was already there.
+            if not listing_read:
+                listed = await _listed_ids(mgr, dep_type)
+                listing_read = True
+            preexisting = listed is None or _fold(dep_id) in listed
+
             # Gateway manages — install through the edition's capability manager
             try:
+                if not preexisting:
+                    # Raises when the ledger cannot be read: installed unrecorded, the
+                    # dependency would pass for the person's own next time.
+                    await asyncio.to_thread(get_entry, dep_key, strict=True)
                 ok, message = await _capability_install(mgr, dep_type, dep_id)
             except Exception as exc:
                 result.failed.append(dep_key)
@@ -207,7 +244,11 @@ async def resolve_dependencies(
             if ok:
                 # The ledger write takes a blocking file lock: keep it off the loop.
                 if await asyncio.to_thread(
-                    record_install, dep_key, app_name, capability_dep_type(dep_type)
+                    record_install,
+                    dep_key,
+                    app_name,
+                    capability_dep_type(dep_type),
+                    preexisting=preexisting,
                 ):
                     result.installed.append(dep_key)
                     logger.info("Installed dependency %s for app %s", dep_key, app_name)
@@ -293,10 +334,15 @@ async def clean_dependencies(
             logger.info("Cannot uninstall %s: %s", dep_id, _CAPABILITY_UNAVAILABLE)
             continue
 
-        # dep_id is the full ledger key ("capability/mcp/name") — take the id.
-        pkg_name = dep_id.split("/")[-1] if "/" in dep_id else dep_id
         try:
-            ok, message = await _capability_uninstall(mgr, base_type, pkg_name)
+            # Another app may have installed it since the ledger let go of it: earlier
+            # uninstalls in this loop can take minutes. An unreadable ledger raises, so
+            # the dependency stays.
+            current = await asyncio.to_thread(get_entry, dep_id, strict=True)
+            if current and any(owner != app_name for owner in current.installedBy):
+                logger.info("Keeping %s: another app installed it meanwhile", dep_id)
+                continue
+            ok, message = await _capability_uninstall(mgr, base_type, capability_dep_id(dep_id))
         except Exception as exc:
             logger.warning("Exception uninstalling %s: %s", dep_id, exc)
             continue

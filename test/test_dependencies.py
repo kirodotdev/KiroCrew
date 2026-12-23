@@ -1,6 +1,7 @@
 """Tests for kiro_crew.apps.dependencies — dependency resolution."""
 from __future__ import annotations
 
+import asyncio
 import sys
 import threading
 
@@ -14,6 +15,12 @@ from kiro_crew.apps.dependencies import (
     _get_managed_by,
     clean_dependencies,
     resolve_dependencies,
+)
+from kiro_crew.apps.dependency_ledger import (
+    _read_ledger,
+    classify_and_clean_for_uninstall,
+    classify_for_uninstall,
+    record_install,
 )
 from kiro_crew.apps.manifest import CapabilityDependencies, Dependencies
 from kiro_crew.platform.interfaces import CapabilityResult
@@ -206,7 +213,7 @@ class TestCapabilitySeamResolution:
         monkeypatch.setattr(Path, "read_text", read_text)
         result = await resolve_dependencies("app-b", deps)
 
-        assert mgr.calls == [("install_mcp", "some-mcp"), ("install_mcp", "some-mcp")]
+        assert mgr.calls == [("install_mcp", "some-mcp")]
         assert result.failed == ["capability/mcp/some-mcp"]
         assert result.installed == []
         assert path.read_bytes() == before
@@ -469,3 +476,248 @@ class TestLedgerTypeRecorded:
         skill_entry = get_entry("capability/skills/s")
         assert mcp_entry is not None and mcp_entry.type == "capability.mcp"
         assert skill_entry is not None and skill_entry.type == "capability.skills"
+
+
+class _Host(_FakeManager):
+    """A manager that remembers what is installed."""
+
+    def __init__(self, *ids: str) -> None:
+        super().__init__()
+        self.mcp, self.skills = set(ids), set(ids)
+
+    async def list_mcp(self) -> list[dict]:
+        return [{"server_id": i, "name": i} for i in sorted(self.mcp)]
+
+    async def list_skills(self) -> list[dict]:
+        return [{"key": i, "name": i} for i in sorted(self.skills)]
+
+    async def install_mcp(self, server_id: str):
+        self.mcp.add(server_id)
+        return await super().install_mcp(server_id)
+
+    async def install_skill(self, package: str):
+        self.skills.add(package)
+        return await super().install_skill(package)
+
+    async def uninstall_mcp(self, server_id: str):
+        self.mcp.discard(server_id)
+        return await super().uninstall_mcp(server_id)
+
+    async def uninstall_skill(self, package: str):
+        self.skills.discard(package)
+        return await super().uninstall_skill(package)
+
+
+def _row(dep_id: str, kind: str = "mcp") -> dict | None:
+    return _read_ledger().get(f"capability/{kind}/{dep_id}")
+
+
+def _older_build_records(dep_id: str, app: str, kind: str = "mcp") -> None:
+    """Without *preexisting*, the write is the one a build that lacks the field makes."""
+    record_install(f"capability/{kind}/{dep_id}", app, f"capability.{kind}")
+
+
+async def _install(app: str, *ids: str, kind: str = "mcp") -> DependencyResult:
+    deps = CapabilityDependencies(**{kind: list(ids)})
+    return await resolve_dependencies(app, Dependencies(capabilities=deps))
+
+
+def _release(app: str, *ids: str, kind: str = "mcp", keep: tuple[str, ...] = ()) -> list[dict]:
+    """The ledger half of an uninstall; returns what is left for the manager to remove."""
+    keys = [f"capability/{kind}/{i}" for i in ids]
+    kept = [f"capability/{kind}/{i}" for i in keep]
+    result = classify_and_clean_for_uninstall(app, keys, keep_specific=kept)
+    return [dep for dep in result["removable"] if dep["id"] not in kept]
+
+
+async def _uninstall(app: str, *ids: str, kind: str = "mcp", keep: tuple[str, ...] = ()) -> None:
+    await clean_dependencies(app, _release(app, *ids, kind=kind, keep=keep))
+
+
+@pytest.fixture
+def host(monkeypatch):
+    def _make(*ids: str) -> _Host:
+        mgr = _Host(*ids)
+        monkeypatch.setattr("kiro_crew.apps.dependencies._capability_manager", lambda: mgr)
+        return mgr
+
+    return _make
+
+
+@pytest.mark.asyncio
+class TestDependencyOwnership:
+    """An app's uninstall removes what apps installed, never what was there before."""
+
+    @pytest.mark.parametrize("kind", ["mcp", "skills"])
+    async def test_scoped_id_is_uninstalled_whole(self, host, kind):
+        mgr = host("tools")
+        await _install("a", "acme/tools", kind=kind)
+        await _uninstall("a", "acme/tools", kind=kind)
+        assert getattr(mgr, kind) == {"tools"}
+        assert _row("acme/tools", kind) is None
+
+    @pytest.mark.parametrize("kind", ["mcp", "skills"])
+    @pytest.mark.parametrize("dep_id", ["srv", "acme/tools"])
+    async def test_what_the_person_had_outlives_every_app(self, host, kind, dep_id):
+        mgr = host(dep_id)
+        assert (await _install("a", dep_id, kind=kind)).installed == [f"capability/{kind}/{dep_id}"]
+        await _install("b", dep_id, kind=kind)
+        await _uninstall("a", dep_id, kind=kind)
+        await _uninstall("b", dep_id, kind=kind)
+        assert getattr(mgr, kind) == {dep_id}
+        assert _row(dep_id, kind) is None
+
+    @pytest.mark.parametrize(
+        "listing",
+        [
+            [{"server_id": "srv", "name": "Pretty"}],
+            [{"name": "srv"}],
+            [{"server_id": "srv-1", "name": "helper", "package": "srv"}],
+            [{"server_id": " SRV "}],
+            OSError("down"),
+            {},
+            [None],
+            [{"server_id": 5}],
+        ],
+    )
+    async def test_listed_by_any_id_or_unknown_is_left(self, host, monkeypatch, listing):
+        mgr = host("srv")
+
+        async def list_mcp():
+            if isinstance(listing, Exception):
+                raise listing
+            return listing
+
+        monkeypatch.setattr(mgr, "list_mcp", list_mcp)
+        assert (await _install("a", "srv")).installed == ["capability/mcp/srv"]
+        await _uninstall("a", "srv")
+        assert mgr.mcp == {"srv"}
+
+    async def test_an_apps_own_first_install_is_not_already_there(self, host):
+        """Two ids that fold alike: installing the first lists the second."""
+        mgr = host()
+        await _install("a", "tools", "Tools")
+        await _install("a", "tools", "Tools")  # enabling again keeps the answer
+        assert _row("Tools")["preexisting"] is False
+        await _uninstall("a", "tools", "Tools")
+        assert mgr.mcp == set()
+
+    async def test_reinstall_after_the_person_removed_it_is_the_apps(self, host):
+        mgr = host("srv")
+        await _install("b", "srv")
+        mgr.mcp.clear()
+        await _install("a", "srv")
+        await _uninstall("a", "srv")
+        assert mgr.mcp == {"srv"}
+        await _uninstall("b", "srv")
+        assert mgr.mcp == set()
+
+    async def test_kept_dependency_is_the_persons_after_a_reinstall(self, host):
+        mgr = host()
+        await _install("a", "srv")
+        await _uninstall("a", "srv", keep=("srv",))
+        await _install("a", "srv")
+        await _uninstall("a", "srv")
+        assert mgr.mcp == {"srv"}
+
+    async def test_preview_agrees_with_uninstall(self, host):
+        host("srv")
+        await _install("a", "srv")
+        preview = classify_for_uninstall("a", ["capability/mcp/srv"])
+        assert preview["removable"] == []
+        assert [d["reason"] for d in preview["userInstalled"]] == [
+            "May have been installed before this app"
+        ]
+
+
+@pytest.mark.asyncio
+class TestOwnershipAcrossBuilds:
+    """A build without ``preexisting`` reads and writes the same ledger."""
+
+    async def test_older_scoped_row_is_only_released(self, host):
+        mgr = host("acme/tools", "tools")
+        _older_build_records("acme/tools", "a")
+        await _install("b", "acme/tools")
+        await _uninstall("a", "acme/tools")
+        await _uninstall("b", "acme/tools")
+        assert mgr.mcp == {"acme/tools", "tools"}
+        assert _row("acme/tools") is None
+
+    async def test_older_unscoped_row_is_still_removed(self, host):
+        mgr = host("srv")
+        _older_build_records("srv", "a")
+        await _install("a", "srv")
+        await _uninstall("a", "srv")
+        assert mgr.mcp == set()
+
+    @pytest.mark.parametrize("already_there", [True, False])
+    async def test_older_build_joining_keeps_the_answer(self, host, already_there):
+        mgr = host(*(["srv"] if already_there else []))
+        await _install("a", "srv")
+        _older_build_records("srv", "b")
+        await _uninstall("a", "srv")
+        await _uninstall("b", "srv")
+        assert mgr.mcp == ({"srv"} if already_there else set())
+
+    async def test_older_scoped_agent_row_outlives_its_owner(self):
+        _older_build_records("acme/helper", "a", kind="agents")
+        assert [d["id"] for d in _release("a", "acme/helper", kind="agents")] == [
+            "capability/agents/acme/helper"
+        ]
+        assert _row("acme/helper", "agents")["installedBy"] == []
+
+
+@pytest.mark.asyncio
+class TestOwnershipUnderConcurrency:
+    async def test_two_owners_uninstalling_at_once_remove_it(self, host):
+        mgr = host()
+        await _install("a", "acme/tools")
+        await _install("b", "acme/tools")
+        removable = await asyncio.gather(
+            *(asyncio.to_thread(_release, app, "acme/tools") for app in ("a", "b"))
+        )
+        assert sorted(len(deps) for deps in removable) == [0, 1]
+        await asyncio.gather(*map(clean_dependencies, ("a", "b"), removable))
+        assert mgr.mcp == set()
+        assert mgr.calls.count(("uninstall_mcp", "acme/tools")) == 1
+
+    @pytest.mark.parametrize("first,last", [("a", "b"), ("b", "a")])
+    async def test_install_during_another_apps_install(self, host, monkeypatch, first, last):
+        """B lists and records between A's install op and A's ledger write."""
+        mgr = host()
+        real_install = mgr.install_mcp
+
+        async def install_then_b(server_id: str):
+            result = await real_install(server_id)
+            monkeypatch.setattr(mgr, "install_mcp", real_install)
+            await _install("b", "srv")
+            return result
+
+        monkeypatch.setattr(mgr, "install_mcp", install_then_b)
+        await _install("a", "srv")
+        await _uninstall(first, "srv")
+        assert mgr.mcp == {"srv"}
+        await _uninstall(last, "srv")
+        assert mgr.mcp == set()
+
+    async def test_install_during_another_apps_uninstall_keeps_it(self, host):
+        """B records after A's ledger half and before A's manager call."""
+        mgr = host()
+        await _install("a", "acme/tools")
+        removable = _release("a", "acme/tools")
+        await _install("b", "acme/tools")
+        assert await clean_dependencies("a", removable) == []
+        assert mgr.mcp == {"acme/tools"}
+        assert _row("acme/tools")["installedBy"] == ["b"]
+
+    async def test_unreadable_ledger_before_the_manager_call_keeps_it(self, host, monkeypatch):
+        mgr = host()
+        await _install("a", "srv")
+        removable = _release("a", "srv")
+
+        def unreadable(*_args, **_kwargs):
+            raise PermissionError("Permission denied")
+
+        monkeypatch.setattr("kiro_crew.apps.dependencies.get_entry", unreadable)
+        assert await clean_dependencies("a", removable) == []
+        assert mgr.mcp == {"srv"}
