@@ -251,6 +251,22 @@ def _question(req_id: Any) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "method": "elicitation/create", "params": {}}
 
 
+async def test_a_frame_that_stalled_writes_leave_no_room_for_is_refused(monkeypatch):
+    """Each stalled stream holds the frame it took. With the queue empty behind them, the
+    next frame passes the bound: it is refused, and a request is answered to its server."""
+    frame = {"jsonrpc": "2.0", "method": "notifications/message", "params": {"t": "x" * 80}}
+    size = http_front_events.frame_bytes(frame)
+    monkeypatch.setattr(http_front_events, "MAX_QUEUED_BYTES", 2 * size)
+    queue = http_front_events.EventQueue()
+    assert queue.admit(dict(frame)) == [] == queue.admit(dict(frame))
+    stalled = [await queue.take() for _ in range(2)]
+    late = _question(7)
+    assert queue.admit(late) == [late]
+    assert queue.qsize() == 0 and queue.taken_bytes == 2 * size
+    queue.written(stalled[0])
+    assert queue.admit(late) == [] and queue.qsize() == 1
+
+
 # -- a shared server's question -------------------------------------------------
 @pytest.mark.parametrize("by", ["count", "bytes"])
 async def test_frames_given_back_pass_no_bound(monkeypatch, by):
@@ -262,8 +278,7 @@ async def test_frames_given_back_pass_no_bound(monkeypatch, by):
     queue = http_front_events.EventQueue()
 
     def arrives() -> None:
-        queue.make_room(frame)
-        queue.put_nowait(dict(frame))
+        queue.admit(dict(frame))
 
     for _ in range(8):
         arrives()

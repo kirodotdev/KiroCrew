@@ -794,9 +794,7 @@ class _VirtualSession:
         """
         refused = False
         for frame in frames:
-            evicted = self.events.make_room(frame)
-            self.events.put_nowait(frame)
-            for old in evicted:
+            for old in self.events.admit(frame):
                 self._refuse_dropped(old, "the client's event queue was full")
                 refused = refused or is_ask(old)
         return refused

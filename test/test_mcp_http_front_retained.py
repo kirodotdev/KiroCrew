@@ -107,14 +107,12 @@ def test_the_event_queue_holds_no_more_than_its_bytes(monkeypatch):
     gone: list[Any] = []
     for n in range(20):
         frame = _note(f"{n:03d}" + "y" * 200)
-        gone += queue.make_room(frame)
-        queue.put_nowait(frame)
+        gone += queue.admit(frame)
     assert 0 < queue.held_bytes <= 1000 and queue.qsize() < 5
     assert [f["params"]["t"][:3] for f in gone] == [f"{n:03d}" for n in range(len(gone))]
     # One frame past the bound on its own is still delivered.
     big = _note("z" * 5000)
-    queue.make_room(big)
-    queue.put_nowait(big)
+    queue.admit(big)
     assert queue.qsize() == 1 and queue.get_nowait() is big and queue.held_bytes == 0
 
 
@@ -125,6 +123,36 @@ def test_a_question_dropped_for_its_bytes_is_handed_back_for_refusal(copy, monke
     assert session.push(_note("a")) == []
     dropped = session.push(_note("b" * 350))
     assert [d["method"] for d in dropped] == ["elicitation/create"]
+
+
+@pytest.mark.asyncio
+async def test_a_question_that_stalled_writes_leave_no_room_for_is_answered(copy, monkeypatch):
+    """A stream that cannot write holds the whole byte bound: the server that asks next is
+    told so, shared or per chat, and its question is not left open."""
+    note = _note("a" * 350)
+    monkeypatch.setattr(events, "MAX_QUEUED_BYTES", events.frame_bytes(note))
+    session = _reading_session(copy)
+    assert session.push(dict(note)) == []
+    await session.events.take()
+    copy.virtual.events.put_nowait(_ask("srv-1"))
+    relay = asyncio.ensure_future(copy._relay(copy.virtual))
+    try:
+        await async_wait_until(lambda: copy.virtual.sent)
+    finally:
+        relay.cancel()
+    assert [(m["id"], m["error"]["code"]) for m in copy.virtual.sent] == [("srv-1", -32603)]
+    assert not copy._owner_of and session.events.empty()
+
+    written: list[Any] = []
+    monkeypatch.setattr(http_front, "_write_line", lambda _writer, frame: written.append(frame))
+    grant: Any = SimpleNamespace(sessions={}, opening=set())
+    shared = http_front._VirtualSession(grant, "srv")
+    shared.writer = SimpleNamespace(is_closing=lambda: False)  # type: ignore[assignment]
+    shared._queue([dict(note)])
+    await shared.events.take()
+    assert shared._queue(shared._as_asked(_ask("srv-2")))
+    assert [(m["id"], m["error"]["code"]) for m in written] == [("srv-2", -32603)]
+    assert not len(shared.asked) and shared.events.empty()
 
 
 def test_a_shared_servers_open_questions_are_bounded(monkeypatch):
