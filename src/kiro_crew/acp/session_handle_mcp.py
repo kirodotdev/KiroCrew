@@ -52,6 +52,7 @@ from kiro_crew.acp.mcp_reattempt import (
     is_start_timeout_failure,
     mcp_pre_registered,
 )
+from kiro_crew.acp.mcp_report_bound import blocked_on
 from kiro_crew.acp.mcp_session_report import (
     BUCKET_CAP,
     NAME_CAP,
@@ -1283,6 +1284,10 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             phase = self._mcp_reattempt_phase.get(name)
             if phase == "saved-acting" and not timed_out:
                 # The one try of a sign-in saved elsewhere failed (``_try_saved_sign_in``).
+                unasked = name in self._mcp_saved_only and is_sse_passing_failure(error)
+                if unasked or blocked_on(server):  # no sign-in is wanted, or can start it
+                    self._mcp_reattempt_waiting.discard(name)
+                    continue
                 _await_sign_in(self, name)
                 refused = is_sse_fallback_failure(error) and not is_sse_passing_failure(error)
                 if not (refused or is_recoverable_auth_failure(error)):
@@ -1392,10 +1397,12 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str, *, passing: bool = Fal
 
     async def _ask() -> bool:
         nonlocal saved_elsewhere
-        if not await _remote_wants_sign_in(name, url, passing=passing):
-            return False
-        saved_elsewhere = not on_ask and await _saved_sign_in_unread(self, name, url)
-        return True
+        wants = await _remote_wants_sign_in(name, url, passing=passing)
+        if wants is None:
+            self._mcp_saved_only.add(name)
+        if wants is not False and not on_ask:
+            saved_elsewhere = await _saved_sign_in_unread(self, name, url)
+        return saved_elsewhere or wants is True
 
     probe = loop.create_task(_ask())
     self._mcp_sign_in_probes[name] = probe
@@ -1448,11 +1455,12 @@ async def _saved_sign_in_unread(handle: AcpSessionHandle, name: str, url: str) -
 def _try_saved_sign_in(handle: AcpSessionHandle, name: str) -> None:
     """Send the one re-attempt that lets the engine use a sign-in saved elsewhere.
 
-    For a waiting server in phase ``"saved"``. A re-attempt the runtime refuses stays
-    owed to the next turn start; one already sent, or with no budget left, ends in
-    asking for a sign-in. A refusal is listed before the reset is answered, and no
-    sign-in starts until then, so the turn's held ask is offered again on the answer.
+    For a server in phase ``"saved"``. One the runtime refuses stays owed to the next
+    turn start; one never listed, or with no budget left, ends in asking. A refusal is
+    listed before the reset is answered, so the answer offers the turn's held ask again.
     """
+    if (handle._session_id, name) in getattr(handle._runtime, "_mcp_reattempts", ()):
+        return
     counts = handle._mcp_reattempt_counts
     if name in counts or len(counts) >= BUCKET_CAP:
         _await_sign_in(handle, name)
@@ -1468,7 +1476,7 @@ def _try_saved_sign_in(handle: AcpSessionHandle, name: str) -> None:
         counts[name] = 1
 
 
-async def _remote_wants_sign_in(name: str, declared_url: str, *, passing: bool = False) -> bool:
+async def _remote_wants_sign_in(name: str, declared_url: str, *, passing: bool) -> bool | None:
     """Whether configured remote server *name* answers the tokenless probe with ``needs_auth``.
 
     The probe the MCP Servers page runs (``mcp_discovery.probe_server`` on the
@@ -1482,9 +1490,8 @@ async def _remote_wants_sign_in(name: str, declared_url: str, *, passing: bool =
     reports a stored grant the server refuses at connect with the same SSE
     fallback error (KAS 0.66.179, a ``401`` with ``error="invalid_token"``).
     Except for a fallback answered with a status that passes (*passing*, see
-    ``mcp_reattempt.is_sse_passing_failure``): that server erred or asked for a
-    later try, so a grant the vault holds for the url makes it False, as one the
-    server did not refuse.
+    ``mcp_reattempt.is_sse_passing_failure``): that server refused nothing, so a
+    grant the vault holds for the url makes it None: only one not yet read is tried.
     """
     from kiro_crew import mcp_discovery, mcp_grant_kas  # deferred: discovery is heavy
 
@@ -1498,9 +1505,9 @@ async def _remote_wants_sign_in(name: str, declared_url: str, *, passing: bool =
         row = await mcp_discovery.probe_server(row)
         if row.status != "needs_auth":
             return False
-        if not passing:
-            return True
-        return await mcp_grant_kas.kas_grant_observed(row.url) is not True
+        if passing and await mcp_grant_kas.kas_grant_observed(row.url) is True:
+            return None
+        return True
     except Exception as exc:  # noqa: BLE001 -- no answer leaves the failure as it reads
         logger.debug(
             "MCP sign-in probe of %s raised %s",

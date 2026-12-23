@@ -886,6 +886,9 @@ class AcpSessionHandle:
         # one try of a sign-in saved elsewhere (``_try_saved_sign_in``). Only names
         # in ``_mcp_reattempt_waiting``.
         self._mcp_reattempt_phase: dict[str, str] = {}
+        # Probed servers whose failure refused no saved sign-in: an unread one is
+        # tried, and a try that fails the same way asks for nothing.
+        self._mcp_saved_only: set[str] = set()
         # Failed servers whose error is the SSE fallback's non-200 answer or a start
         # timeout, each probed once for whether it wants a sign-in
         # (``_probe_mcp_sign_in``), at most ``BUCKET_CAP`` names; those whose probe
