@@ -778,34 +778,37 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         # Imported here: this module's functions run under the gateway's globals.
         import functools
 
+        from kiro_crew.cron_turn_agents import cron_turn_agent
         from kiro_crew.dashboard import page_refresh
 
         expected = page_refresh.expected_digest(job)
-        result = await run_in_cron_pool(
-            _vet_at_claim_then,
-            handoff,
-            job,
-            (
-                functools.partial(run_script_sandboxed, expected_sha256=expected)
-                if expected
-                else run_script_sandboxed
-            ),
-            job.script,
-            job.id,
-            job.message,
-            script_timeout,
-            job.secret_env,
-            run_pin,
-            delivery_fingerprint(
-                job.session_key,
-                job.silent,
-                *run_channel,
-                *run_dest,
-            ),
-            self._live_internal_secret,
-            job.env,
-            timeout=_claim_backstop(job, script_timeout),
-        )
+        # What the script starts (a sub-agent, a message) is the job's own.
+        with cron_turn_agent(f"cron:{job.id}", ""):
+            result = await run_in_cron_pool(
+                _vet_at_claim_then,
+                handoff,
+                job,
+                (
+                    functools.partial(run_script_sandboxed, expected_sha256=expected)
+                    if expected
+                    else run_script_sandboxed
+                ),
+                job.script,
+                job.id,
+                job.message,
+                script_timeout,
+                job.secret_env,
+                run_pin,
+                delivery_fingerprint(
+                    job.session_key,
+                    job.silent,
+                    *run_channel,
+                    *run_dest,
+                ),
+                self._live_internal_secret,
+                job.env,
+                timeout=_claim_backstop(job, script_timeout),
+            )
         status = result.get("status", "error")
         if status == "cancelled":
             # User-initiated cancel: CronService.cancel() owns the
