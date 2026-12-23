@@ -104,10 +104,14 @@ def _undelivered(state: Any) -> dict[str, list[str]]:
     return kept
 
 
+#: How :func:`granted_text` starts, which is how :func:`_take_back` knows its notice.
+_GRANTED_LEAD = "Granted MCP servers: "
+
+
 def granted_text(names: list[str]) -> str:
     """The fixed line the worker reads, in its notice and in its item's decision."""
     return (
-        f"Granted MCP servers: {', '.join(names)}, on your question. Your item is "
+        f"{_GRANTED_LEAD}{', '.join(names)}, on your question. Your item is "
         f"unchanged; continue it with them."
     )
 
@@ -194,6 +198,17 @@ def _tell(state: Any, slot: Any, notice: str) -> None:
         return
     append(f"[Automation notice] {notice}", kind=AUTOMATION_NOTICE_KIND)
     _spawn(state, drain_if_idle(state, slot))
+
+
+def _take_back(slot: Any) -> None:
+    """Take the grant notices *slot*'s queue still holds out of it: their grant is gone."""
+    from kiro_crew.dashboard.chat_utils import AUTOMATION_NOTICE_KIND
+
+    head = f"[Automation notice] {_GRANTED_LEAD}"
+    for entry in list(getattr(slot, "_queue", None) or ()):
+        told = str(entry.get("content") or "").startswith(head)
+        if told and entry.get("kind") == AUTOMATION_NOTICE_KIND:
+            slot.queue_remove_by_id(entry["id"])
 
 
 def _spawn(state: Any, step: Coroutine[Any, Any, Any]) -> None:
@@ -495,6 +510,7 @@ async def drop_grants(state: Any, worker_key: str) -> None:
         slot, session_key = _live_worker(state, worker_key)
         if slot is not None:  # a failed delivery was of this item's grant
             _undelivered(state).pop(slot.key, None)
+            _take_back(slot)
         if slot is None:
             # Archived before its item closed: its record keeps the grant for a revive
             # to restore, so it is cleared all the same; there is no slot to tell.
