@@ -882,8 +882,8 @@ async def test_every_slot_kind_reads_the_closed_marker_its_close_writes(
     )
     svc.stop()
     log = ConversationLog(base_dir=tmp_path / "history")
-    log.append(transcript, "user", "hi")
-    log.update_metadata(transcript, {"closed": state == "closed"})
+    await asyncio.to_thread(log.append, transcript, "user", "hi")
+    await asyncio.to_thread(log.update_metadata, transcript, {"closed": state == "closed"})
     # A close drops the tab from the open-tab snapshot; an open tab is in it.
     transcripts = {slot: recorded} if recorded and state != "closed" else {}
     if state == "unreadable":
