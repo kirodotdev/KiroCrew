@@ -87,8 +87,9 @@ def load_loops(path):
     """
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
+    stored: list = []
     if isinstance(data, list):  # tolerate a bare-list store
-        raw, stored = data, []
+        raw = data
     elif isinstance(data, dict):
         raw = list(data.get("loops") or [])
         stored = data.get("watches") or []
