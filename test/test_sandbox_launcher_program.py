@@ -1178,90 +1178,93 @@ def test_entering_namespaces_signals_the_parent_and_pins_propagation(tmp_path: P
     assert libc.calls[0].target == b"/" and libc.calls[0].flags == (1 << 18) | 16384
 
 
-def _enter_with_patched_os(tmp_path, monkeypatch, nondumpable, patches):  # noqa: ANN001, ANN202
-    """Run ``enter_namespaces`` with ``os`` calls replaced; return (message, libc)."""
+def _denying_open(code: int, denied):  # noqa: ANN001, ANN202
+    """``os.open`` that fails with *code* for each path *denied* accepts."""
+    real = os.open
+
+    def _open(path, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if denied(os.fsdecode(path)):
+            raise OSError(code, os.strerror(code), path)
+        return real(path, *args, **kwargs)
+
+    return _open
+
+
+def _pin_refusal(tmp_path, monkeypatch, code, denied, nondumpable=True):  # noqa: ANN001, ANN202
+    """The refusal of pinning a directory while ``os.open`` fails for *denied* paths."""
+    target = tmp_path / "home" / ".kiro"
+    target.mkdir(parents=True)
+    run = launch(tmp_path)
+    run.nondumpable = nondumpable
+    with monkeypatch.context() as mp:
+        mp.setattr(program.os, "open", _denying_open(code, denied))
+        return target, refusal(program._pin_mount_path, run, str(target), stat.S_ISDIR)
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM])
+def test_a_pin_denied_with_every_lookup_names_the_other_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    # A seccomp supervisor that cannot read a non-dumpable caller's path denies every
+    # lookup, so the pin's own line would blame a home directory the user can open fine.
+    target, message = _pin_refusal(tmp_path, monkeypatch, code, lambda path: True)
+    assert message is not None
+    # The way out comes first: a line that only names seccomp helps nobody restart.
+    assert message.startswith(
+        "sandbox: BLOCKED -- Kiro Crew was most likely started inside another tool's sandbox"
+    )
+    assert "start it again from a plain terminal, outside that tool" in message
+    assert f"cannot pin {target} to mask it: [Errno {code}]" in message
+    assert "seccomp supervisor" in message
+    # The other tool's sandbox is the cause, so turning ours off is never the advice.
+    assert "agent.sandbox" not in message
+    assert launcher_refusal(message) == ("no_backend", message, "")
+
+
+@pytest.mark.parametrize(
+    "code, only_target, nondumpable",
+    [
+        pytest.param(errno.EACCES, True, True, id="only-the-target-is-denied"),
+        pytest.param(errno.EACCES, False, False, id="still-dumpable"),
+        pytest.param(errno.EMFILE, False, True, id="descriptor-table-full"),
+        pytest.param(errno.EIO, False, True, id="disk-error"),
+    ],
+)
+def test_a_pin_that_fails_for_another_reason_keeps_its_own_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    code: int,
+    only_target: bool,
+    nondumpable: bool,
+) -> None:
+    # A restart from another terminal fixes none of these.
+    target, message = _pin_refusal(
+        tmp_path, monkeypatch, code, lambda path: not only_target or path != "/", nondumpable
+    )
+    assert message is not None
+    assert message.startswith(f"sandbox: BLOCKED -- cannot pin {target} to mask it: [Errno {code}]")
+    assert "another tool" not in message
+
+
+def test_a_denied_status_file_does_not_stop_a_launch_whose_pins_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A host policy may deny a path the masks never need. Naming the other tool explains
+    # a refusal that already happened; it never adds one.
     libc = RecordingLibc()
-    if not nondumpable:
-        libc.prctl = None
     run = launch(tmp_path, libc=libc)
     c2p_r, c2p_w = os.pipe()
     p2c_r, p2c_w = os.pipe()
     os.write(p2c_w, b"x")
     try:
         with monkeypatch.context() as mp:
-            for name, replacement in patches.items():
-                mp.setattr(program.os, name, replacement)
+            denied = _denying_open(errno.EACCES, lambda path: path == "/proc/self/status")
+            mp.setattr(program.os, "open", denied)
             message = refusal(program.enter_namespaces, run, c2p_w, p2c_r)
     finally:
-        # enter_namespaces closes c2p_w and p2c_r before the probe; the caller owns the rest.
+        # enter_namespaces closes c2p_w and p2c_r itself; this test owns the rest.
         os.close(c2p_r)
         os.close(p2c_w)
-    return message, libc
-
-
-_PROBE_FILE = "/proc/self/status"
-
-
-def _denying(target: str, code: int, real):  # noqa: ANN001, ANN202
-    def _call(path, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
-        if path == target:
-            raise OSError(code, os.strerror(code), path)
-        return real(path, *args, **kwargs)
-
-    return _call
-
-
-@pytest.mark.parametrize(
-    "nondumpable, call, target, code",
-    [
-        (True, "stat", "/", errno.EACCES),
-        (True, "stat", "/", errno.EPERM),
-        (False, "stat", "/", errno.EACCES),
-        (True, "open", _PROBE_FILE, errno.EACCES),
-        (True, "open", _PROBE_FILE, errno.EPERM),
-        (False, "open", _PROBE_FILE, errno.EACCES),
-    ],
-)
-def test_lookups_denied_once_nondumpable_refuse_with_the_cause(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    nondumpable: bool,
-    call: str,
-    target: str,
-    code: int,
-) -> None:
-    # A seccomp supervisor that cannot read a non-dumpable caller's path denies the
-    # lookup. The launcher names that cause instead of failing later on a mask pin. Each
-    # case lets the other probe call pass, so either call alone refuses.
-    patches = {call: _denying(target, code, getattr(os, call))}
-    message, libc = _enter_with_patched_os(tmp_path, monkeypatch, nondumpable, patches)
-    if nondumpable:
-        assert message is not None
-        # The way out comes first: a line that only names seccomp helps nobody restart.
-        assert message.startswith(
-            "sandbox: BLOCKED -- Kiro Crew was most likely started inside another tool's sandbox"
-        )
-        assert "start it again from a plain terminal, outside that tool" in message
-        assert f"a path lookup of {target} is denied" in message
-        assert f"errno {code}" in message
-        assert "seccomp supervisor" in message
-        # The other tool's sandbox is the cause, so turning ours off is never the advice.
-        assert "agent.sandbox" not in message
-        assert launcher_refusal(message) == ("no_backend", message, "")
-        assert libc.unshared == [program._CLONE_NEWUSER]
-    else:
-        assert message is None
-        assert libc.unshared == [program._CLONE_NEWUSER, program._CLONE_NEWNS]
-
-
-@pytest.mark.parametrize("code", [errno.ENOENT, errno.EMFILE, errno.EIO])
-def test_a_lookup_that_fails_without_a_denial_is_not_blamed_on_another_tool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
-) -> None:
-    # A host without /proc, a full descriptor table, a disk error: a restart elsewhere
-    # fixes none of these, so the launcher goes on to its own checks.
-    patches = {"open": _denying(_PROBE_FILE, code, os.open)}
-    message, libc = _enter_with_patched_os(tmp_path, monkeypatch, True, patches)
     assert message is None
     assert libc.unshared == [program._CLONE_NEWUSER, program._CLONE_NEWNS]
 

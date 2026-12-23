@@ -294,37 +294,22 @@ class Launch:
 # -- the launcher program continues in sandbox_launcher_parts/pinned_mounts.py --
 
 
-def _refuse_if_lookups_denied():
-    """Refuse, naming the way out, when this process cannot look up a path.
+def _every_lookup_denied():
+    """Whether this process is denied even the open of ``/``, which every user may read.
 
     A seccomp user-notify supervisor outside Kiro Crew (an agent sandbox or an endpoint
     tool the gateway was started under) reads each path argument from the caller's
-    memory. Once this process is non-dumpable it cannot, and it denies the call, so
-    every later path lookup fails EACCES. Without this check the first one to fail is a
-    mask pin, whose refusal names a home directory the user can open fine.
-
-    Two calls are made because a supervisor may trap one syscall and not the other.
-    ``os.stat("/")`` needs only search permission, so a host where ``/`` is mode 0711 is
-    not refused. ``/proc/self/status`` is world-readable and no protected name, so
-    opening it pins nothing. Only a denial (EACCES, EPERM) refuses: any other error, a
-    host without ``/proc`` included, is left to the launcher's own later checks.
+    memory. Once this process is non-dumpable it cannot, and it denies every such call.
+    Asked only after a mask pin was denied, to explain that refusal and never to add one.
+    An open, as the pin makes, since a supervisor may trap that call and not ``stat``.
     """
-    path = "/"
     try:
-        os.stat(path)
-        path = "/proc/self/status"
-        os.close(os.open(path, os.O_RDONLY))
-    except OSError as exc:
-        if not isinstance(exc, PermissionError):
-            return
-        sys.exit(
-            "sandbox: BLOCKED -- Kiro Crew was most likely started inside another tool's "
-            "sandbox, for example an agent's terminal. Stop Kiro Crew and start it again "
-            "from a plain terminal, outside that tool. Details: once this launcher is "
-            f"non-dumpable, a path lookup of {path} is denied: {exc.strerror} (errno "
-            f"{exc.errno}). A seccomp supervisor outside Kiro Crew does that; check "
-            "Seccomp in /proc/<gateway pid>/status."
-        )
+        os.close(os.open("/", os.O_RDONLY | os.O_DIRECTORY))
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def enter_namespaces(launch, c2p_w, p2c_r):
@@ -352,8 +337,6 @@ def enter_namespaces(launch, c2p_w, p2c_r):
     # written the uid/gid maps, which is the one thing that needed this process to be
     # dumpable.
     launch.nondumpable = bool(libc.prctl) and (libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) == 0)
-    if launch.nondumpable:
-        _refuse_if_lookups_denied()
 
     if libc.unshare(_CLONE_NEWNS) != 0:
         sys.exit(f"sandbox: unshare(NEWNS) failed: errno {ctypes.get_errno()}")

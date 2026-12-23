@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         _S_IFLNK,
         _S_IFMT,
         _S_IFREG,
+        _every_lookup_denied,
         _mount_id_of,
         _stand_in_mkdtemp,
     )
@@ -549,6 +550,15 @@ def _pin_mount_path(launch, target, kind, require_present=False):
     """
 
     def _refuse(why):
+        if isinstance(why, PermissionError) and launch.nondumpable and _every_lookup_denied():
+            sys.exit(
+                "sandbox: BLOCKED -- Kiro Crew was most likely started inside another "
+                "tool's sandbox, for example an agent's terminal. Stop Kiro Crew and start "
+                "it again from a plain terminal, outside that tool. Details: cannot pin %s "
+                "to mask it: %s, and once this launcher is non-dumpable a lookup of / is "
+                "denied too. A seccomp supervisor outside Kiro Crew does that; check "
+                "Seccomp in /proc/<gateway pid>/status." % (os.fsdecode(target), why)
+            )
         sys.exit(
             "sandbox: BLOCKED -- cannot pin %s to mask it: %s. Masking it by name "
             "instead could cover a different object, and skipping it would run the "
@@ -607,7 +617,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
         _refuse_if_established("the directory holding it is absent")
         return None, None
     except OSError as exc:
-        _refuse("%s" % exc)
+        _refuse(exc)
 
     # The FIRST look, which does not follow: this reports what occupies the name itself,
     # so a link is told apart from a directory without being refused.
@@ -633,13 +643,13 @@ def _pin_mount_path(launch, target, kind, require_present=False):
                 "a link holds the name and this host has no O_PATH to pin a link "
                 "without following it; the namespace launcher requires Linux"
             )
-        _refuse("%s" % exc)
+        _refuse(exc)
     try:
         name_st = os.fstat(name_fd)
     except OSError as exc:
         os.close(name_fd)
         os.close(parent_fd)
-        _refuse("%s" % exc)
+        _refuse(exc)
     occupant = (name_st.st_dev, name_st.st_ino, _mode_is_link(name_st.st_mode))
     launch.pinned_occupants[_path_text(target)] = occupant
 
@@ -658,7 +668,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
         except OSError as exc:
             os.close(name_fd)
             os.close(parent_fd)
-            _refuse("%s" % exc)
+            _refuse(exc)
         os.close(name_fd)
         try:
             if _link_to.startswith(b"/"):
@@ -692,7 +702,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
             return None, None
         except OSError as exc:
             os.close(parent_fd)
-            _refuse("%s" % exc)
+            _refuse(exc)
     else:
         # The name holds the object itself, so the first look already pinned it and
         # there is no second resolution to race.
@@ -702,7 +712,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
         matched = kind(os.fstat(fd).st_mode)
     except OSError as exc:
         os.close(fd)
-        _refuse("%s" % exc)
+        _refuse(exc)
     # The occupant comparison is computed ABOVE the kind check and applied on both sides
     # of it, deliberately. A carried expectation is a statement about the OBJECT at this
     # name. A substitution that also changes the kind -- a key directory replaced by a
@@ -756,7 +766,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
             _ref_st = os.fstat(fd)
         except OSError as exc:
             os.close(fd)
-            _refuse("%s" % exc)
+            _refuse(exc)
         _replaced = (_ref_st.st_dev, _ref_st.st_ino) != tuple(expect_occupant[4])
     # A changed occupant that IS a stand-in this launcher already bound over THE OBJECT
     # THIS NAME'S EXPECTATION NAMES is the same object reached by a second spelling,
