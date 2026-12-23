@@ -1037,6 +1037,67 @@ def test_the_state_directory_is_one_the_sandbox_seals() -> None:
     assert "memory_cloud_sync" in sandbox_precreate._CREW_PRECREATE_READONLY_DIR_LEAVES
 
 
+def test_last_reconciled_counts_survive_refusal_and_failure_until_recount(
+    rounds, home, monkeypatch
+):
+    rounds.result = PassResult(pushed=5, removals_held=8, deletions_held=3)
+    asyncio.run(service.run_round())
+    turn_sync_setting(home, False)
+    refused = asyncio.run(service.run_round())
+    assert refused["stopped"] == control.OFF_SETTING and "pass" not in refused
+    assert service.held() == {"removals": 8, "deletions": 3}
+
+    async def apply_some(local, state):
+        return 2
+
+    monkeypatch.setattr(service, "engine_apply_held_removals", apply_some)
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "read_status", lambda: pytest.fail("apply reread display status"))
+        assert asyncio.run(service.apply_held_removals()) == 2
+    turn_sync_setting(home, True)
+    rounds.fail = ValueError("unavailable")
+    failed = asyncio.run(service.run_round())
+    assert failed["error"] == "local:ValueError" and "pass" not in failed
+    assert service.held() == {"removals": 6, "deletions": 3}
+
+    rounds.fail = None
+    rounds.result = PassResult()
+    asyncio.run(service.run_round())
+    assert service.held() == {"removals": 0, "deletions": 0}
+
+
+def test_a_different_instances_counts_are_neither_displayed_nor_carried(rounds, home):
+    rounds.result = PassResult(removals_held=7, deletions_held=4)
+    status = asyncio.run(service.run_round())
+    status["instance"]["id"] = "not-the-current-instance"
+    service._write_status(status)
+    assert service.held() == {"removals": 0, "deletions": 0}
+    turn_sync_setting(home, False)
+    refused = asyncio.run(service.run_round())
+    assert refused["stopped"] == control.OFF_SETTING
+    assert "last_held" not in refused and "pass" not in refused
+
+
+@pytest.mark.parametrize("body", [b"{", b"[]", b"\xff"])
+def test_unreadable_status_prevents_mutations_before_local_or_remote_work(
+    rounds, body, monkeypatch
+):
+    asyncio.run(service.run_round())
+    path = service._dir() / service.STATUS_FILE
+    path.write_bytes(body)
+    rounds.bff.calls.clear()
+
+    async def must_not_apply(local, state):
+        pytest.fail("attempted a local removal before reading the status")
+
+    monkeypatch.setattr(service, "engine_apply_held_removals", must_not_apply)
+    assert service.read_status() == {}
+    for mutate in (service.run_round, service.apply_held_removals):
+        with pytest.raises(ValueError):
+            asyncio.run(mutate())
+        assert path.read_bytes() == body and not rounds.bff.calls
+
+
 def test_the_status_file_holds_counts_never_memory(rounds) -> None:
     asyncio.run(service.run_round())
 

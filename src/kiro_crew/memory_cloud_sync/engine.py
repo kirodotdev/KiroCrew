@@ -42,7 +42,8 @@ than half) holds those deletions and reports them even when it has tombstone evi
 The same hold, with the same bounds, covers the removals a pass takes down: when the
 account names that many of the sent records as removed, no local item is deleted, the
 pairings stay (``pending_cloud_removal``) and the count is reported
-(:attr:`PassResult.removals_held`), so a wrong listing cannot empty the stores. The
+(:attr:`PassResult.removals_held`), so a wrong listing cannot empty the stores. A full
+listing is checked across passes before any of its removals are applied. The
 owner applies them (:func:`apply_held_removals`); a later pass does when they are at
 most half of what was sent, and an item the owner deletes here settles its own.
 
@@ -67,7 +68,7 @@ from kiro_crew.memory_cloud_sync.cloud import (
     CloudMemory,
 )
 from kiro_crew.memory_cloud_sync.local import LocalItem, LocalMemory
-from kiro_crew.memory_cloud_sync.state import DEAD, HELD, LIVE, Row, SyncState
+from kiro_crew.memory_cloud_sync.state import DEAD, HELD, LIVE, ListingCheck, Row, SyncState
 
 logger = logging.getLogger("kiro_crew.memory_cloud_sync")
 
@@ -167,21 +168,34 @@ class _Pass:
     # ── pull: removals only ──────────────────────────────────────────────────
 
     async def pull(self) -> None:
-        cursor = self.state.cursor
-        try:
-            listing = await self.cloud.list_changes(cursor)
-        except CloudError as exc:
-            if exc.kind != KIND_GONE or cursor is None:
-                raise
-            logger.info("cloud sync %s: the cursor is no longer kept", self.cloud.namespace)
-            cursor = None
-            listing = await self.cloud.list_changes(None)
-        self.result.full_listing = cursor is None
-        for record_id in listing.removed:
-            self._defer_removal(record_id)
-        unchecked = await self._check_unlisted(set(listing.written)) if cursor is None else 0
-        if listing.cursor and not unchecked:
-            self.state.cursor = listing.cursor
+        check = self.state.listing_check
+        if check is None:
+            cursor = self.state.cursor
+            try:
+                listing = await self.cloud.list_changes(cursor)
+            except CloudError as exc:
+                if exc.kind != KIND_GONE or cursor is None:
+                    raise
+                logger.info("cloud sync %s: the cursor is no longer kept", self.cloud.namespace)
+                cursor = None
+                listing = await self.cloud.list_changes(None)
+            for record_id in listing.removed:
+                self._defer_removal(record_id)
+            if cursor is None:
+                listed = set(listing.written)
+                unlisted = (
+                    r.record_id for r in self.state.live_rows() if r.record_id not in listed
+                )
+                check = ListingCheck(listing.cursor, sorted(unlisted, reverse=True))
+                self.state.listing_check = check
+            elif listing.cursor:
+                self.state.cursor = listing.cursor
+        if check is not None:
+            self.result.full_listing = True
+            await self._check_unlisted(check)
+            if not check.remaining:
+                self.state.cursor = check.cursor
+                self.state.listing_check = None
         # Commit the cursor and the removals it covers together. A store that is
         # absent or cannot delete an item does not hold up the rest of the feed.
         await self._save(force=True)
@@ -193,6 +207,11 @@ class _Pass:
         sent = len(self.state.live_rows()) + len(pending)
         # Only a removal whose item is still here deletes anything.
         deletes = sum(1 for row in pending if row.local_id in self.entries)
+        if self.state.listing_check is not None:
+            # Report confirmed removals only. Neither threshold can be evaluated
+            # from a prefix (even when every individual chunk is below the minimum).
+            self.result.removals_held = deletes
+            return
         hold = deletes >= MASS_DELETE_MIN and deletes > sent * MASS_DELETE_SHARE
         if hold:
             self.result.removals_held = deletes
@@ -208,21 +227,17 @@ class _Pass:
                 continue
             await self._apply_removal(row)
 
-    async def _check_unlisted(self, listed: set[str]) -> int:
-        """Ask for each sent record a listing from the start did not name; how many were left unasked."""
-        checks_left = MAX_LIVE_CHECKS_PER_PASS
-        unchecked = 0
-        for row in self.state.live_rows():
-            if row.record_id in listed:
-                continue
-            if checks_left <= 0:
-                unchecked += 1
-                continue
-            checks_left -= 1
-            await self.sleep(WRITE_PAUSE_SECS)
-            if not await self.cloud.is_live(row.record_id):
-                self._defer_removal(row.record_id)
-        return unchecked
+    async def _check_unlisted(self, check: ListingCheck) -> None:
+        """Drain one bounded chunk. Never consume the ID of an unanswered request."""
+        for _ in range(min(MAX_LIVE_CHECKS_PER_PASS, len(check.remaining))):
+            record_id = check.remaining[-1]
+            row = self.state.get(record_id)
+            if row is not None and row.status == LIVE:
+                await self.sleep(WRITE_PAUSE_SECS)
+                if not await self.cloud.is_live(record_id):
+                    self._defer_removal(record_id)
+            check.remaining.pop()
+            await self._save()
 
     def _defer_removal(self, record_id: str) -> None:
         row = self.state.get(record_id)

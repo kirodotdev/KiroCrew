@@ -126,6 +126,14 @@ class FakeBff:
                     },
                 }
             return {"memory": entry}
+        if operation == "ListMemories":
+            start = int(payload.get("nextToken", "0"))
+            end = start + payload["maxResults"]
+            live = list(self.live(namespace).values())
+            return {
+                "memories": live[start:end],
+                **({"nextToken": str(end)} if end < len(live) else {}),
+            }
         assert operation == "ListMemoryChanges", operation
         start = payload.get("from")
         if not log:

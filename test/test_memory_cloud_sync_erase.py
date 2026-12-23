@@ -140,21 +140,57 @@ def test_a_listing_that_comes_in_pages_is_followed_to_its_end(account, monkeypat
     pages: list[int] = []
 
     async def paged(self, operation, payload):
-        answer = await whole(operation, payload)
-        if operation != "ListMemoryChanges":
-            return answer
-        start = int(payload.get("nextToken") or 0)
-        rest = answer["changes"][start + 10 :]
-        pages.append(start)
-        answer["changes"] = answer["changes"][start : start + 10]
-        if rest:
-            answer["nextToken"] = str(start + 10)
-        return answer
+        if operation == "ListMemories":
+            pages.append(int(payload.get("nextToken", 0)))
+            payload = {**payload, "maxResults": 10}
+        return await whole(operation, payload)
 
     monkeypatch.setattr(FakeBff, "__call__", paged)
 
     assert account.step() == _answer(erase.DONE, 25, 0)
-    assert pages == [0, 10, 20] and account.left() == 0
+    assert pages == [0, 10, 20, 0] and account.left() == 0
+
+
+def test_done_requires_a_fresh_empty_live_listing(account, monkeypatch) -> None:
+    account.fill(1)
+    whole = account.bff.__call__
+    added = False
+
+    async def lagging(self, operation, payload):
+        nonlocal added
+        if operation == "ListMemoryChanges":
+            return {"namespace": account.namespace, "changes": [], "to": "stale"}
+        reply = await whole(operation, payload)
+        if operation == "DeleteMemory" and not added:
+            added = True
+            await whole(
+                "PutMemory",
+                {
+                    "namespace": account.namespace,
+                    "clientToken": records.remote_id("global", "late", 0),
+                    "content": "late",
+                },
+            )
+        return reply
+
+    monkeypatch.setattr(FakeBff, "__call__", lagging)
+    assert account.step() == _answer(erase.MORE, 1, 1)
+    assert account.step() == _answer(erase.DONE, 1)
+    assert account.left() == 0 and account.sent("ListMemoryChanges") == []
+
+
+@pytest.mark.parametrize("bad", [{}, {"memories": [], "nextToken": ""}, {"memories": [{}]}])
+def test_invalid_verification_never_answers_done(account, monkeypatch, bad) -> None:
+    account.fill(1)
+    whole = account.bff.__call__
+
+    async def invalid(self, operation, payload):
+        if operation == "ListMemories" and not account.left():
+            return bad
+        return await whole(operation, payload)
+
+    monkeypatch.setattr(FakeBff, "__call__", invalid)
+    assert account.step() == _answer(erase.STOPPED, 1, reason=cloud.KIND_INVALID)
 
 
 def test_an_erase_repeated_after_it_finished_deletes_nothing_more(account) -> None:
@@ -199,7 +235,7 @@ def test_a_step_the_account_stops_reports_what_it_deleted_and_the_next_finishes(
 
 def test_a_listing_that_fails_deletes_nothing(account) -> None:
     account.fill(3)
-    account.bff.fail_next["ListMemoryChanges"] = bff_error(500, "InternalServerException")
+    account.bff.fail_next["ListMemories"] = bff_error(500, "InternalServerException")
 
     assert account.step() == _answer(erase.STOPPED, reason=cloud.KIND_UNAVAILABLE)
     assert account.left() == 3 and account.sent("DeleteMemory") == []
@@ -292,7 +328,7 @@ def test_a_sign_in_the_service_does_not_confirm_as_the_owner_deletes_nothing(
 
     assert account.step() == _answer(erase.STOPPED, reason=cloud.KIND_ACCOUNT_UNVERIFIED)
     assert account.left() == 3 and account.sent("DeleteMemory") == []
-    assert account.sent("ListMemoryChanges") == []
+    assert account.sent("ListMemories") == []
 
 
 def test_another_identity_signed_in_during_a_step_sends_nothing_more(account, monkeypatch) -> None:
@@ -395,6 +431,49 @@ def _erased_then_synced(account, count: int) -> tuple[FakeInstance, engine.PassR
     assert asyncio.run(a_pass()).pushed == len(memory.held) == count
     assert account.step()["state"] == erase.DONE and account.left() == 0
     return memory, asyncio.run(a_pass())
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_bulk_selection_survives_steps_and_interruption(account, monkeypatch, interrupted):
+    memory = FakeInstance()
+    count = 2 * erase.STEP_DELETES
+    for i in range(count):
+        memory.save(NewItem(kind="fact", text=f"value {i}", title=f"user.fact{i}"))
+    monkeypatch.setattr(service, "InstanceLocal", lambda _: memory)
+    sync = engine.sync_instance
+
+    async def unpaced(local, cloud, state):
+        return await sync(local, cloud, state, sleep=lambda _: asyncio.sleep(0))
+
+    monkeypatch.setattr(service, "sync_instance", unpaced)
+    assert asyncio.run(service.run_round())["pass"]["pushed"] == count
+    whole = account.bff.__call__
+
+    async def lose_reply(self, operation, payload):
+        reply = await whole(operation, payload)
+        if operation == "DeleteMemory" and account.left() == count - 1:
+            raise bff_error(500, "InternalServerException")
+        return reply
+
+    if interrupted:
+        monkeypatch.setattr(FakeBff, "__call__", lose_reply)
+    step = account.step()
+    assert step["state"] == (erase.STOPPED if interrupted else erase.MORE)
+    removed = 1 if interrupted else erase.STEP_DELETES
+    assert account.left() == count - removed
+    # Fresh rounds load the checkpoint from disk; no browser or erase task survives.
+    for _ in range(2):
+        result = asyncio.run(service.run_round())["pass"]
+        assert result["removals_held"] == removed and result["removed_here"] == 0
+        assert len(memory.held) == count
+    assert asyncio.run(service.apply_held_removals()) == removed
+    assert len(memory.held) == account.left() == count - removed
+    if interrupted:
+        assert account.step()["state"] == erase.MORE
+    assert account.step()["state"] == erase.DONE
+    result = asyncio.run(service.run_round())["pass"]
+    assert result["removals_held"] == count - removed and result["removed_here"] == 0
+    assert account.left() == 0
 
 
 def test_the_next_pass_of_a_crew_that_keeps_running_holds_a_large_erase(account) -> None:

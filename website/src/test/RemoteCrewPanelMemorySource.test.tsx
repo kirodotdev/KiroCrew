@@ -66,7 +66,7 @@ it.each(['skip', 'select', 'clear', 'empty', 'sync-off', 'failure', 'registered'
       expect(picker).toHaveTextContent('Start without a snapshot')
       fireEvent.click(picker)
       fireEvent.click(await screen.findByRole('option', { name: /Previous Crew/ }))
-      const once = 'The new Crew loads this snapshot once. Its own memory sync stays off until you turn it on there.'
+      const once = 'The new Crew imports memory once. It recreates only crewmates with private memory in the snapshot and keeps its own default crewmate. Memory sync stays off until you turn it on there.'
       expect(await screen.findByText(once)).toBeInTheDocument()
       if (mode === 'clear') {
         fireEvent.click(picker)

@@ -382,8 +382,73 @@ def test_the_cursor_waits_until_every_unlisted_record_was_asked_for(a, bff, monk
     first = a.sync()
     second = a.sync()
 
-    assert (first.removed_here, second.removed_here) == (3, 2)
+    assert (first.removed_here, second.removed_here) == (0, 5)
     assert a.memory.texts() == [] and a.state().cursor is not None
+
+
+@pytest.mark.parametrize("removed", [3, 7])
+def test_lagging_full_listing_checks_each_id_once_before_deciding(a, bff, monkeypatch, removed):
+    saved = _facts(a, 12)
+    a.sync()
+    a.sync()
+    state = a.state()
+    bff.pruned.add(state.cursor)
+    # Every row is unlisted, including a live prefix longer than the check budget.
+    ordered = sorted(saved, key=lambda item: state.for_local(item.local_id).record_id)
+    for entry in ordered[-removed:]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    target_cursor = f"v{len(bff.log[NAMESPACE])}"
+    original = CloudMemory.list_changes
+
+    async def lagging(client, cursor):
+        listing = await original(client, cursor)
+        return listing if cursor is not None else Listing((), listing.removed, listing.cursor)
+
+    monkeypatch.setattr(CloudMemory, "list_changes", lagging)
+    monkeypatch.setattr(engine, "MAX_LIVE_CHECKS_PER_PASS", 2)
+    monkeypatch.setattr(engine, "MASS_DELETE_MIN", 4)
+    checked = []
+    for turn in range(6):
+        if turn == 1:
+            # A deletion after the saved listing must still reach the next delta.
+            bff.user_deletes(NAMESPACE, ordered[0].item.text)
+        bff.calls.clear()
+        result = a.sync()  # reload state from disk every time
+        chunk = [rid for op, rid in bff.calls if op == "GetMemory"]
+        assert len(chunk) == 2 and not set(chunk).intersection(checked)
+        checked.extend(chunk)
+        if turn < 5:
+            assert result.removed_here == 0 and len(a.memory.held) == len(saved)
+            assert a.state().cursor == state.cursor
+    assert a.state().cursor == target_cursor
+    if removed == 7:
+        assert result.removed_here == 0 and result.removals_held == removed
+        assert a.sync().removals_held == removed + 1
+    else:
+        assert result.removed_here == removed and result.removals_held == 0
+        assert a.sync().removed_here == 1
+
+
+def test_interrupted_check_resumes_at_the_unanswered_id(a, bff, monkeypatch):
+    saved = _facts(a, 4)
+    a.sync()
+    for entry in saved:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    calls = []
+    original = CloudMemory.is_live
+
+    async def interrupted(client, rid):
+        calls.append(rid)
+        if len(calls) == 3:
+            raise CloudError("GetMemory", "unavailable")
+        return await original(client, rid)
+
+    monkeypatch.setattr(CloudMemory, "is_live", interrupted)
+    with pytest.raises(CloudError):
+        a.sync()
+    assert _pending_removals(a) == 2 and len(a.memory.held) == 4
+    assert a.sync().removed_here == 4
+    assert len(calls) == 5 and calls[2] == calls[3] and len(set(calls)) == 4
 
 
 def test_nothing_the_account_holds_is_ever_brought_down(a, bff) -> None:
@@ -642,6 +707,35 @@ def test_exactly_the_threshold_is_held_only_when_it_is_more_than_half(a, bff) ->
     held = a.sync()
     assert held.removals_held == engine.MASS_DELETE_MIN and held.removed_here == 0
     assert len(a.memory.held) == engine.MASS_DELETE_MIN
+
+
+def test_an_emptied_account_is_held_while_the_listing_from_the_start_is_still_asked_about(
+    a, bff, monkeypatch
+) -> None:
+    """A pass reports only confirmed removals and keeps the whole batch intact."""
+    total = engine.MASS_DELETE_MIN * 3
+    asked = engine.MASS_DELETE_MIN + 5
+    saved = _facts(a, total)
+    a.sync()
+    a.sync()
+    bff.pruned.add(a.state().cursor)
+    for entry in saved:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    monkeypatch.setattr(engine, "MAX_LIVE_CHECKS_PER_PASS", asked)
+
+    first = a.sync()
+
+    # The removals found so far are under half of what was sent, and the records not
+    # asked about yet may be removed as well: nothing is deleted on a partial answer.
+    assert first.full_listing and first.removed_here == 0 and first.removals_held == asked
+    assert len(a.memory.held) == total
+
+    second = a.sync()
+    third = a.sync()
+
+    assert (second.removals_held, third.removals_held) == (asked * 2, total)
+    assert second.removed_here == 0 and third.removed_here == 0
+    assert len(a.memory.held) == total and _pending_removals(a) == total
 
 
 def test_held_removals_apply_once_they_are_no_longer_most_of_what_was_sent(a, bff) -> None:

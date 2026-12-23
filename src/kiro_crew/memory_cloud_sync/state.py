@@ -59,6 +59,14 @@ class Row:
 
 
 @dataclass
+class ListingCheck:
+    """One full listing's target cursor and the live record IDs still to verify."""
+
+    cursor: str | None
+    remaining: list[str]
+
+
+@dataclass
 class SyncState:
     """One namespace's state. Use :func:`load` and :meth:`save`."""
 
@@ -68,6 +76,8 @@ class SyncState:
     cursor: str | None = None
     rows: dict[str, Row] = field(default_factory=dict)
     _by_local: dict[str, str] = field(default_factory=dict, repr=False)
+
+    listing_check: ListingCheck | None = None
 
     def __post_init__(self) -> None:
         self._by_local = {
@@ -116,6 +126,7 @@ class SyncState:
         """Forget everything: the state now belongs to the sign-in *sign_in*."""
         self.sign_in = sign_in
         self.cursor = None
+        self.listing_check = None
         self.rows = {}
         self._by_local = {}
 
@@ -129,6 +140,8 @@ class SyncState:
             "cursor": self.cursor,
             "rows": [asdict(row) for row in self.rows.values()],
         }
+        if self.listing_check is not None:
+            body["listing_check"] = asdict(self.listing_check)
         from kiro_crew import platform_compat
 
         platform_compat.make_owner_only_dir(self.path.parent)
@@ -189,6 +202,21 @@ def load(path: Path) -> SyncState:
         if row is None:
             raise ValueError("the sync state holds a row that cannot be read")
         rows[row.record_id] = row
+    check = None
+    if "listing_check" in raw:
+        saved = raw["listing_check"]
+        if not isinstance(saved, dict) or "cursor" not in saved:
+            raise ValueError("the sync state holds an invalid listing check")
+        target = saved["cursor"]
+        remaining = saved.get("remaining")
+        if (
+            (target is not None and (not isinstance(target, str) or not target))
+            or not isinstance(remaining, list)
+            or not all(isinstance(rid, str) and rid in rows for rid in remaining)
+            or len(set(remaining)) != len(remaining)
+        ):
+            raise ValueError("the sync state holds an invalid listing check")
+        check = ListingCheck(target, remaining)
     cursor = raw.get("cursor")
     sign_in = raw.get("sign_in")
     return SyncState(
@@ -196,4 +224,5 @@ def load(path: Path) -> SyncState:
         sign_in=sign_in if isinstance(sign_in, str) else "",
         cursor=cursor if isinstance(cursor, str) and cursor else None,
         rows=rows,
+        listing_check=check,
     )
