@@ -20,6 +20,8 @@ import kiro_crew.config.paths as paths_mod
 from kiro_crew.acp.harness.kas import KasHarness
 from kiro_crew.acp.kas_withheld_notice import withheld_credentials_notice
 from kiro_crew.acp.session_provider import AcpSessionProvider
+from kiro_crew.dashboard.messaging_api import run_views
+from kiro_crew.mcp_tools.spawn_parts import listing
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
 from kiro_crew.slack.gateway import _compose_subagent_completion
@@ -163,6 +165,28 @@ async def test_a_run_with_a_withheld_key_and_no_shell_rule_says_nothing(agents_d
 
     assert "[Session notice]" not in prompt
     assert info.guard_note == ""
+
+
+@pytest.mark.asyncio
+async def test_the_child_and_its_readers_get_the_file_path_unchanged(agents_dir, monkeypatch):
+    spaced = agents_dir.parent / "Client  A"
+    spaced.mkdir()
+    monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: spaced)
+    path = str(spaced / f"{_AGENT}.json")
+
+    info, prompt = await _run(await _started(spaced, "*"))
+
+    assert path in prompt
+    assert path in info.guard_note
+    request = MagicMock()
+    request.match_info = {"agent_id": info.id}
+    request.query = {}
+    request.headers = {}
+    request.get.side_effect = {}.get
+    request.app = {"state": SimpleNamespace(subagents=SimpleNamespace(get={info.id: info}.get))}
+    payload = json.loads((await run_views.api_spawn_status(request)).body)
+    monkeypatch.setattr(listing.mcp_core, "_get", lambda *_a, **_k: payload)
+    assert path in listing.spawn_status("spawn_status", {"agent_id": info.id})
 
 
 @pytest.mark.asyncio

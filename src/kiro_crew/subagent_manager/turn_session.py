@@ -1230,7 +1230,8 @@ async def session_start_notice(
     if isinstance(refused, str) and refused:
         refused = _facade()._redact(refused)
         # One row: ``kirocrew spawn list`` prints the note as a single terminal line.
-        row = " ".join(refused.split())
+        # Line breaks only, since the line names a file whose path may hold any spaces.
+        row = " ".join(part for part in refused.splitlines() if part)
         if row not in info.guard_note:
             info.guard_note = " ".join(n for n in (info.guard_note, row) if n)
         _facade().logger.warning("Subagent %s (agent %s): %s", info.id, info.agent, refused)
