@@ -209,10 +209,8 @@ class OpenAsks:
 def questions_open(grants: Iterable[Any]) -> bool:
     """Whether a session of *grants* was asked something its client has not answered."""
     for grant in grants:
-        for session in grant.sessions.values():
-            copy = getattr(session, "copy", None)
-            if len(session.asked) if copy is None else copy._owner_of:
-                return True
+        if any(question_open(session) for session in grant.sessions.values()):
+            return True
     return False
 
 
@@ -233,6 +231,14 @@ def _not_delivered(server_id: Any, why: str) -> dict[str, Any]:
 
 
 def _void(client_ids: list[str]) -> list[dict[str, Any]]:
+def question_open(session: Any) -> bool:
+    """Whether *session* was asked something its client has not answered."""
+    copy = getattr(session, "copy", None)
+    if copy is None:
+        return len(session.asked) > 0
+    return any(asked.owner is session for asked in copy._owner_of.values())
+
+
     """The cancels that take back questions whose server is gone."""
     why = "the MCP server ended"
     return [

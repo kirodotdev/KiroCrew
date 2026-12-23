@@ -203,8 +203,9 @@ async def begin_stop() -> None:
 
     A call that waits for its client's answer (an elicitation) can end only when that
     answer gets in, on a connection of its own. So while a server's question is open
-    the front listens, and takes that answer or a call's cancel and nothing else
-    (``http_front._drains``): :func:`follow_questions`.
+    the front listens, and takes that answer, a call's cancel or the stream that brings
+    the question to its client, and nothing else (``http_front._drains``,
+    ``http_front_stream._brings_question``): :func:`follow_questions`.
     """
     from kiro_crew.mcp_gateway import http_front as front
 

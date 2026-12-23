@@ -461,7 +461,9 @@ its client something (an elicitation) ends only when the answer comes, on a requ
 its own, so while a server's question is open the front listens
 (`http_front_stop.follow_questions`, on a copy of the handed socket; asked again at each
 question opened or answered) and takes an answer or a `notifications/cancelled` on a
-session it has (`http_front._drains`), and nothing else: any other request then gets its
+session it has (`http_front._drains`), and the GET stream of a session whose question is
+open, which its client may not have read yet (`http_front_stream._brings_question`), and
+nothing else: any other request then gets its
 connection closed as below, so it is known not to have run
 (`test_mcp_http_front_stop_answers.py`). A
 request held in the re-grant window (`_authorized_or_held`) is woken by `begin_stop`
