@@ -378,7 +378,8 @@ async def test_of_two_running_holders_the_oldest_turn_gets_the_link(runtime_fabr
     gets it, whatever order the sessions registered in, and the same state picks the
     same session every time. A second open flow is another chat's connection, so it goes
     to the holder of the next turn, and the fourth, with every holder shown one, goes to
-    the first again, marked to replace the card shown before it."""
+    the first again, marked to replace the card shown before it. A link that names no
+    flow may be one sent again, so it is not passed on."""
     _shared_crew(monkeypatch, False)
     runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]), ("s3", ["remote"]))
     key = _key()
@@ -398,11 +399,13 @@ async def test_of_two_running_holders_the_oldest_turn_gets_the_link(runtime_fabr
     await runtime._answer_open_external_url(6, _lazy("flow-2"))
     await runtime._answer_open_external_url(7, _lazy("flow-3"))
     await runtime._answer_open_external_url(8, _lazy("flow-4"))
+    no_flow = {k: v for k, v in _lazy().items() if k != "oauthFlowId"}
+    await runtime._answer_open_external_url(9, no_flow)
 
-    assert replies == [("result", n, {"success": True}) for n in (5, 6, 7, 8)]
+    assert replies == [("result", n, {"success": True}) for n in range(5, 10)]
     shown = {sid: _frames(runtime, sid) for sid in ("s1", "s2", "s3")}
-    assert {sid: len(frames) for sid, frames in shown.items()} == {"s1": 1, "s2": 2, "s3": 1}
-    assert [f.params.get("replacesLink") for f in shown["s2"]] == [True, True]
+    assert {sid: len(frames) for sid, frames in shown.items()} == {"s1": 1, "s2": 3, "s3": 1}
+    assert all(f.params.get("replacesLink") for f in shown["s2"])
 
 
 @pytest.mark.asyncio

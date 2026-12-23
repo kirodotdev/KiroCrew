@@ -50,8 +50,11 @@ def _age(report: Mapping[str, Any]) -> str:
     return str(round(float(report["read_age_s"])))
 
 
-#: What a waiting start is told: no cause, since more than one hold can be holding it.
-IN_TURN = "run in turn; none is lost"
+#: What a waiting start is told: no cause, since more than one hold can be holding it. A
+#: sub-agent's wait for memory has a bound (``agent.subagent_queue_max_wait_secs``), and
+#: one that passes it reports that to its parent.
+NOT_AGAIN = "do not start them again (one that cannot start reports it)"
+IN_TURN = f"run in turn; {NOT_AGAIN}"
 
 
 def queued_line(report: object) -> str:
@@ -103,7 +106,7 @@ def summary_lines(report: Mapping[str, Any]) -> list[str]:
     if isinstance(room, int) and not isinstance(room, bool):
         parts.append(f"room for about {room:,} more {_unit(report)} now")
     elif report.get("held_by") == "learned_cap":
-        parts.append(f"{UNFORESEEN}; none is lost")
+        parts.append(f"{UNFORESEEN}; those that wait {IN_TURN}")
     return [f"Agent budget (the gateway's one reading, {_age(report)} s old): " + "; ".join(parts)]
 
 
@@ -147,7 +150,8 @@ def forecast_line(forecast: object) -> str:
     age = forecast.get("read_age_s")
     if forecast.get("held_by") == "learned_cap" and answered(dict(forecast, enabled=True)):
         return (
-            f"Forecast, not a grant (reading {_age(forecast)} s old): {UNFORESEEN}; none is lost; "
+            f"Forecast, not a grant (reading {_age(forecast)} s old): {UNFORESEEN}; "
+            f"those that wait {IN_TURN}; "
             f"{SEPARATE}."
         )
     if any(isinstance(c, bool) or not isinstance(c, int) or c < 0 for c in counts) or (

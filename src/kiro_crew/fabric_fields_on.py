@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_PATHS
-from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema
+from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, validate_field
 from kiro_crew.validation_parts.input_bounds import FABRIC_MAX_BROADCAST_TARGETS
 
 _MCP_SERVERS_FIELD = FieldSpec("mcp_servers", list, max_items=64, item_type=str, item_max_len=128)
@@ -153,7 +153,23 @@ def widened(schema: Any) -> Any:
     ]
     for after, spec in added:
         _insert_after(fields, lambda f: f.name, after, spec)
+    if schema.tool_name == "work_dispatch":
+        return _retry_needs_no_template(schema, fields)
     return dataclasses.replace(schema, fields=fields)
+
+
+def _retry_needs_no_template(schema: ToolSchema, fields: list[FieldSpec]) -> ToolSchema:
+    """``work_dispatch``'s schema with its required fields asked for by every call but
+    ``retry_unbound=true``: the gateway kept that batch's templates and reads no other."""
+    required = [f for f in fields if f.required]
+
+    def check(cleaned: dict[str, Any]) -> None:
+        if cleaned.get("retry_unbound") is not True:
+            for spec in required:  # absent, or empty where the field itself refuses that
+                validate_field(cleaned.get(spec.name), spec)
+
+    optional = [dataclasses.replace(f, required=False) if f in required else f for f in fields]
+    return dataclasses.replace(schema, fields=optional, custom_validator=check)
 
 
 # --- the tool lists -------------------------------------------------------------

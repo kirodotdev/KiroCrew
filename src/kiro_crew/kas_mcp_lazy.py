@@ -301,7 +301,10 @@ class _DiskCache:
         tmp = f"{self.path}.{os.getpid()}.tmp"
         try:
             os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            # A new file, never one that is there: a link at this name would be written through.
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(data, f, separators=(",", ":"))
             os.replace(tmp, self.path)  # rename-ok: python -I -S script, imports no kiro_crew
@@ -1143,9 +1146,12 @@ class LazyServer:
             elif method == _CANCELLED:
                 self.asked.discard(_cancelled_id(msg))  # the client owes no answer now
             elif method in _LIST_CHANGED:
-                stale = _LIST_CHANGED[method]
-                for list_key in [k for k in self.lists if k.split("\0", 1)[0] in stale]:
+                stale = [k for k in self.lists if k.split("\0", 1)[0] in _LIST_CHANGED[method]]
+                for list_key in stale:
                     self.lists.pop(list_key, None)
+                if stale and self.backend is backend:
+                    # The client may not ask again, and a new session is declared by the file.
+                    self._recheck_lists(backend, stale)
             self._watch_sooner()
         self.send_raw(line)
 
@@ -1155,9 +1161,10 @@ class LazyServer:
             return
         result = msg["result"]
         self.lists_checked_at = self.clock()
-        same = self._holds(list_key, result)
+        # One not held was dropped by the server's own notification, which the client has.
+        announced = list_key not in self.lists or self._holds(list_key, result)
         self._keep_list(list_key, result)
-        if same:
+        if announced:
             return
         note = _CHANGED_NOTE.get(list_key.split("\0", 1)[0])
         if note:

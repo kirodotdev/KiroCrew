@@ -173,6 +173,7 @@ def test_compare_passes_when_the_reds_are_the_ledger(tmp_path):
         ({HELD: "failed", GUARDED: "failed"}, (HELD,), "never_ledger"),
         ({HELD: "passed"}, (HELD,), "stale"),
         ({HELD: "error", OTHER: "passed"}, (HELD,), "unexplained"),
+        ({HELD: "teardown", OTHER: "passed"}, (HELD,), "unexplained"),
         ({OTHER: "passed"}, (HELD,), "absent"),
         ({HELD: "skipped", OTHER: "passed"}, (HELD,), "absent"),
     ],
@@ -181,6 +182,7 @@ def test_compare_passes_when_the_reds_are_the_ledger(tmp_path):
         "never-ledger-red",
         "ledgered-but-passed",
         "ledgered-but-error",
+        "ledgered-but-teardown",
         "ledgered-but-absent",
         "ledgered-but-skipped",
     ],
@@ -189,7 +191,7 @@ def test_compare_fails_each_kind_of_mismatch(tmp_path, outcomes, ledger, field):
     verdict = LANE.compare(
         _report(tmp_path, outcomes, ON),
         _ledger(*ledger),
-        int(bool({"failed", "error"} & set(outcomes.values()))),
+        int(bool({"failed", "error", "teardown"} & set(outcomes.values()))),
     )
     assert verdict.failed
     assert getattr(verdict, field)
@@ -214,6 +216,8 @@ def test_a_setup_error_is_explained_only_in_a_file_whose_fixture_differs(tmp_pat
     held = f"{path}::test_x"
     verdict = LANE.compare(_report(tmp_path, {held: "error"}, ON), _ledger(held), pytest_exit=1)
     assert not verdict.failed, LANE.render(verdict)
+    torn = LANE.compare(_report(tmp_path, {held: "teardown"}, ON), _ledger(held), pytest_exit=1)
+    assert torn.unexplained == [held]
 
 
 def test_a_ledgered_red_in_a_never_ledger_file_still_fails(tmp_path):

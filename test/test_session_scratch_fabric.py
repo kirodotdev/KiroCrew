@@ -9,6 +9,7 @@ on ``session/new`` and ``session/load`` (``_meta.kiro.shellEnvironment``).
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -180,6 +181,22 @@ class TestOn:
         gone = engine.window.with_name("0badc0de")
         assert scratch.open_folder(CHAT_A, gone, ACP_BACKEND_KAS) is None
         assert not gone.exists()
+
+    async def test_a_recorded_chat_finds_its_folder_where_the_host_says_denied(
+        self, engine, monkeypatch
+    ) -> None:
+        """Windows answers EACCES, not EEXIST, to an exclusive create over a folder."""
+        folder = scratch.open_folder(CHAT_A, engine.window, ACP_BACKEND_KAS)
+
+        def denied(path, *_args, **_kwargs):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(os, "open", denied)
+            again = scratch.open_folder(CHAT_A, engine.window, ACP_BACKEND_KAS, recorded=True)
+            other = scratch.open_folder(CHAT_B, engine.window, ACP_BACKEND_KAS, recorded=True)
+        assert folder is not None and again == folder
+        assert other is None
 
     async def test_a_child_of_a_chat_with_no_folder_stays_where_the_chat_works(
         self, engine

@@ -210,20 +210,21 @@ async def spend_create_rate(
     what does is the ``work_dispatch`` approval (one per call), the agent budget on
     the turns those sessions run, and the host. Under Trust or auto-approve that
     approval asks no one, so the agent budget and the host are what bound it there.
-    A dry run spends nothing. False when the caller cannot be identified, or when the
-    room would come later than a ``session_create`` call can wait
-    (:func:`wait_as_a_tool_call`): the create is then refused ``create_rate_limited``.
+    A dry run spends nothing and answers for the create it previews. False when the
+    caller cannot be identified, or when the room would come later than a
+    ``session_create`` call can wait (:func:`wait_as_a_tool_call`): the create is then
+    refused ``create_rate_limited``.
     """
     from kiro_crew.dashboard import create_rate_limit_fabric as rlf
     from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, wait_for_create
 
     _EXEMPT_TAKEN.set(None)
     _SPENT_AT.set(None)
-    if dry_run:
-        return False
     rate_key = caller_slot_key(state, caller_session_key)
     if not rate_key:
         return False
+    if dry_run:  # an item's exemption is judged when its create takes it
+        return bool(ledger_item_id) or rlf.place_in_time(SESSION_CREATE, rate_key)
     if await _ledger_dispatch_exempt(rate_key, ledger_item_id):
         _EXEMPT_TAKEN.set((rate_key, ledger_item_id))
         return True

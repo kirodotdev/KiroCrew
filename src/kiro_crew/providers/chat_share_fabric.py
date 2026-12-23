@@ -244,6 +244,8 @@ class ChatSharePlacement(main.ChatSharePlacement):
         runtime = await self._place(spawn)
         turn_timing.lap("place", "_place")
         try:
+            await self._open_mounted_scratch(recorded_scratch, runtime)
+            turn_timing.lap("place", "_open_mounted_scratch")
             return await self._keep_unmounted_scratch(recorded_scratch, runtime, spawn)
         except BaseException:
             # The lease is already held (``_accept``) and the caller's release
@@ -523,6 +525,16 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 await _settle_release(placed.lease), "chat runtime sharing: join cancelled"
             )
             raise
+
+    async def _open_mounted_scratch(self, recorded: Path | None, runtime: AcpRuntime) -> None:
+        """A joiner whose recorded directory is the process's own: with no folder of its
+        own there, its files are in it, so it stays on it."""
+        live = getattr(runtime, "work_scratch_dir", None)
+        if self.joined and isinstance(recorded, Path) and recorded == live:
+            from kiro_crew.session_scratch_fabric import open_folder
+
+            backend = self._provider._client.backend
+            await asyncio.to_thread(open_folder, self.session_key, live, backend, recorded=True)
 
     async def _keep_unmounted_scratch(
         self,

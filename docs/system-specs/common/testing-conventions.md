@@ -3593,7 +3593,15 @@ output, exception text, locals or absolute paths are recorded.
 The controller emits a bounded `CI_PROGRESS` summary at most once per 30 seconds
 of incoming phase reports, with the last phase, last completed test and slowest
 phase since the previous summary. Worker-ready/collected and session-end markers
-are also logged. These are event-driven, not a heartbeat: a stuck collection or
+are also logged. At session start, before collection, every process records a
+`machine` event and the controller logs it once: `cpu_model` (`/proc/cpuinfo`'s
+first `model name`, the registry's `ProcessorNameString` on Windows, else the
+architecture) and `cpus` (the usable cores, as `nproc` counts them). So a shard
+cut off at its time limit still names the machine it ran on. On Linux,
+`session_end` adds `steal_share`, the part of the host's CPU time since the
+recorder started that the hypervisor gave to another tenant (`/proc/stat`); a run
+that never reaches `session_end` has none.
+These are event-driven, not a heartbeat: a stuck collection or
 worker can leave no new summary, and the last summary need not name the test active
 at cancellation. JSONL preserves prior events on process termination, but a job
 limit can skip artifact upload and a machine loss can lose the files entirely.

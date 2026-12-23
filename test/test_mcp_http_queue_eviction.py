@@ -89,7 +89,9 @@ async def test_front_a_queue_full_of_requests_refuses_each_one_it_drops_in_order
     requests = [dict(_ELICIT, id=f"srv-{i}") for i in range(_CAP + 3)]
     await _pumped(requests, writer)
     # Evicted first, oldest first; the rest when the pump's end closes the session.
-    assert _errors(writer.frames) == [r["id"] for r in requests]
+    answered = _errors(writer.frames)
+    assert answered[:3] == ["srv-0", "srv-1", "srv-2"]
+    assert sorted(answered) == sorted(r["id"] for r in requests)
     why = [f["error"]["message"] for f in writer.frames]
     assert why[:3] == ["not delivered: the client's event queue was full"] * 3
     assert set(why[3:]) == {"not delivered: the MCP session closed"}
@@ -232,7 +234,7 @@ async def test_front_close_answers_each_queued_server_request_over_the_socket() 
     session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv")  # type: ignore[arg-type]
     session.writer = writer
     for frame in (_ELICIT, _note(0), _REPLY, dict(_ELICIT, id=0)):
-        session.events.put_nowait(frame)
+        session._queue(session._as_asked(frame))
     session.close()
     got = [json.loads(line) async for line in daemon_reader]
     daemon_writer.close()
@@ -242,16 +244,17 @@ async def test_front_close_answers_each_queued_server_request_over_the_socket() 
 
 
 @pytest.mark.asyncio
-async def test_front_close_answers_nothing_the_client_already_read() -> None:
+async def test_front_close_answers_each_question_still_open_read_or_not() -> None:
     writer = _Writer()
     session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv")  # type: ignore[arg-type]
     session.writer = writer  # type: ignore[assignment]
-    session.events.put_nowait(_ELICIT)
-    session.events.put_nowait(dict(_ELICIT, id="srv-2"))
-    session.events.get_nowait()  # a GET stream took srv-1: the client answers it
+    for name in ("srv-1", "srv-2", "srv-3"):
+        session._queue(session._as_asked(dict(_ELICIT, id=name)))
+    read = [session.events.get_nowait()["id"] for _ in range(2)]  # a GET stream took two
+    await session.send({"jsonrpc": "2.0", "id": read[0], "result": {}})  # one is answered
     session.close()
     await asyncio.sleep(0)
-    assert _errors(writer.frames) == ["srv-2"]
+    assert sorted(_errors(writer.frames)) == ["srv-2", "srv-3"]
 
 
 @pytest.mark.asyncio

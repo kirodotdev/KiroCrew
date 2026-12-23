@@ -184,6 +184,13 @@ def agent_welcome_message(
                 source="unknown",
                 parsed_rows=parsed,
             )
+            if runtime_fabric_on() and claim is not None:
+                # The snapshot picks the file; its text is read now, since a package may
+                # replace a spec under the same name and modification time.
+                now = _read_agent_spec(
+                    claim.path, operation="agent_welcome_message", source="unknown"
+                )
+                return spec_welcome_message(now) if now is not None else ""
         except Exception:  # noqa: BLE001 - decoration must never fail a turn
             return ""
         if claim is not None:

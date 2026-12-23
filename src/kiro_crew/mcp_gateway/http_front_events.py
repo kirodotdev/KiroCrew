@@ -5,7 +5,7 @@ bounded by count and by bytes:
 
 * a session's event queue holds :data:`MAX_QUEUED_EVENTS` frames and about
   :data:`MAX_QUEUED_BYTES`; the oldest leaves first, and one that asked something is
-  answered with an error (``http_front._VirtualSession._refuse_evicted``);
+  answered with an error (``http_front._VirtualSession._refuse_dropped``);
 * a server's open questions (a request it sent that nobody has answered: an elicitation,
   a sampling request) are at most :data:`MAX_OPEN_ASKS`, each under an id of at most
   :data:`MAX_ASK_ID_CHARS`. Reading the event stream empties the queue and answers
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 from collections import deque
 from typing import Any, Iterable, Optional
 
@@ -52,6 +53,10 @@ def frame_bytes(frame: Any) -> int:
     return known or len(json.dumps(frame, separators=(",", ":"), default=str))
 
 
+#: The answer to a request under an id its session still waits on.
+ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight here"}
+
+
 class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
     """The frames waiting for a session's stream, bounded by count and by bytes."""
 
@@ -68,6 +73,13 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
     def _get(self) -> Any:
         self.held_bytes -= self._sizes.popleft()
         return super()._get()  # type: ignore[misc]
+
+    def put_back(self, item: Any) -> None:
+        """Put *item*, taken and handed to nobody, back in its place at the front."""
+        self._queue.appendleft(item)  # type: ignore[attr-defined]
+        self._sizes.appendleft(frame_bytes(item))
+        self.held_bytes += self._sizes[0]
+        self._wakeup_next(self._getters)  # type: ignore[attr-defined]
 
     def make_room(self, frame: Any) -> list[Any]:
         """Take off the oldest frames until *frame* fits; those taken, for refusal."""
@@ -94,38 +106,78 @@ def ask_refusal(open_asks: int, id_key: str) -> Optional[str]:
 class OpenAsks:
     """A shared server's requests its session's client was handed and has not answered.
 
-    Kept only to know that one is open (:func:`questions_open`): answers are routed by
-    the server's own id, so each stays answerable whatever is kept here. The first
-    :data:`MAX_OPEN_ASKS` are kept by name. None is dropped or refused for the bound: one
-    past it, or under an id too long to keep, sets ``untracked``, which says that such a
+    The client is given an id of this session's own (:meth:`opened`), which names the run
+    of the server that asked: an answer to a server that has died since names no request of
+    the one that took its place, which may number its own from the start again. The id
+    carries the server's, so each question stays answerable whatever is kept here. The
+    first :data:`MAX_OPEN_ASKS` are kept by name. None is dropped or refused for the bound:
+    one past it, or under an id too long to keep, sets ``untracked``, which says that such a
     question may be open. It cannot be told answered, so it stands until the server is
-    lost or the session closes (:meth:`clear`), and a front that stops meanwhile goes on
+    lost or the session closes, and a front that stops meanwhile goes on
     listening for the answer to the end of its drain.
     """
 
     def __init__(self) -> None:
-        self._keys: dict[str, None] = {}
+        #: The client's id -> the server's own.
+        self._open: dict[str, Any] = {}
         self.untracked = False
+        self._nonce, self._run = secrets.token_hex(4), 0
 
     def __len__(self) -> int:
-        return len(self._keys) + self.untracked
+        return len(self._open) + self.untracked
 
-    def opened(self, id_key: str) -> None:
-        if len(id_key) > MAX_ASK_ID_CHARS or len(self._keys) >= MAX_OPEN_ASKS:
+    def _prefix(self) -> str:
+        return f"kirocrew-ask-{self._nonce}-{self._run}-"
+
+    def client_id(self, server_id: Any) -> str:
+        return self._prefix() + json.dumps(server_id, sort_keys=True)
+
+    def opened(self, server_id: Any) -> tuple[str, list[str]]:
+        """``(the client's id for it, the client's ids now void)``.
+
+        A server that asks again under an id still open is not the one that asked first:
+        it was replaced with no call in flight to say so.
+        """
+        void = self.lost() if self.client_id(server_id) in self._open else []
+        client_id = self.client_id(server_id)
+        if len(client_id) > MAX_ASK_ID_CHARS or len(self._open) >= MAX_OPEN_ASKS:
             self.untracked = True
         else:
-            self._keys[id_key] = None
+            self._open[client_id] = server_id
         asks_changed()
+        return client_id, void
 
-    def closed(self, id_key: str) -> None:
-        if self._keys.pop(id_key, self) is None:
+    def server_id(self, client_id: Any) -> Optional[tuple[Any]]:
+        """``(the server's id,)`` of the question open under *client_id*, else ``None``."""
+        if isinstance(client_id, str) and client_id in self._open:
+            return (self._open[client_id],)
+        return self.named_in(client_id) if self.untracked else None
+
+    def named_in(self, client_id: Any) -> Optional[tuple[Any]]:
+        """``(the server's id,)`` *client_id* carries, if this run of the server asked it."""
+        if not str(client_id).startswith(self._prefix()):
+            return None
+        try:
+            return (json.loads(str(client_id)[len(self._prefix()) :]),)
+        except ValueError:
+            return None
+
+    def closed(self, client_id: Any) -> None:
+        if isinstance(client_id, str) and self._open.pop(client_id, self) is not self:
             asks_changed()
 
-    def clear(self) -> None:
-        if len(self):
-            self._keys.clear()
-            self.untracked = False
+    def take_all(self) -> dict[str, Any]:
+        """Every question kept, the client's id to the server's; none is open after."""
+        was_open, taken = len(self), self._open
+        self._open, self.untracked = {}, False
+        if was_open:
             asks_changed()
+        return taken
+
+    def lost(self) -> list[str]:
+        """The server is gone: the client's ids of what it asked, void from here on."""
+        self._run += 1
+        return list(self.take_all())
 
 
 def questions_open(grants: Iterable[Any]) -> bool:

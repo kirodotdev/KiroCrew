@@ -105,7 +105,13 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
     room_for_pairs,
     turn_away_late,
 )
-from kiro_crew.mcp_gateway.http_front_events import EventQueue, OpenAsks, is_ask, sized
+from kiro_crew.mcp_gateway.http_front_events import (
+    ID_IN_FLIGHT,
+    EventQueue,
+    OpenAsks,
+    is_ask,
+    sized,
+)
 from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
     _await_starts,
     _backend_up,
@@ -163,7 +169,6 @@ _PID_RECHECK_SECS = 5.0
 #: re-grants still come (:func:`_extend_regrant_window`). A pass over 275 sessions took
 #: about 20 s; past this a request gets its ``401`` and not a wait with no end.
 _REGRANT_WINDOW_MAX_SECS = 120.0
-_ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight here"}
 #: What one request's line and headers may hold before the token is checked: the
 #: parser buffers them all first. KAS's MCP client sends about 15 headers (undici's
 #: own, ``Authorization``, ``mcp-session-id``, ``mcp-protocol-version``, ``mcp-method``,
@@ -279,8 +284,13 @@ class _Grant:
         self.init_params: Optional[dict[str, Any]] = None
         #: What a re-grant says of the sessions of the daemon before, and when what this
         #: grant would say last changed (:mod:`http_front_carry`).
-        self.carried: Optional[dict[str, list[Any]]] = None
+        self.carried: Optional[dict[str, str]] = None
         self.changed = 0
+        #: Its bearer's digest: names its sessions in :data:`http_front_carry._ENDED`.
+        self.key = ""
+        #: ``(session id, request id)`` of each request that arrived and is not sent yet ->
+        #: whether a cancel or a hard stop named it since (:func:`_withdraw`).
+        self.arriving: dict[tuple[str, str], bool] = {}
         #: Old session id -> its rebuild, until the rebuild's handshake is answered.
         self.rebuilding: dict[str, asyncio.Future[Any]] = {}
         #: The session's verdict under the organization's sandbox rule, and its
@@ -559,6 +569,7 @@ def apply_grant(
     grant.per_chat = per_chat
     grant.own = own
     grant.rejoined = rejoin
+    grant.key = digest
     http_rule.take_from_frame(grant, frame)
     if rejoin and isinstance(frame.get("init_params"), dict):
         # Its engine's own handshake, as this daemon's predecessor took it, whole.
@@ -782,9 +793,11 @@ class _VirtualSession:
                     if waiter is not None and not waiter.done():
                         waiter.set_result(msg)
                         lost = _server_lost(msg)
-                        if lost:
-                            self.asked.clear()  # its server is gone: no answer has a reader
-                        if self.per_chat is None or not lost:
+                        if self.per_chat is None:
+                            if lost and self._queue(_void(self.asked.lost())):
+                                await self._room()
+                            continue
+                        if not lost:
                             continue
                         # A per-chat copy's relay reads it too, behind every frame
                         # the lost server sent first (``http_per_chat._answered``).
@@ -802,38 +815,59 @@ class _VirtualSession:
                             msg.get("id"),
                         )
                         continue
-                msg = sized(msg, len(line))
-                evicted = self.events.make_room(msg)
-                self._note_ask(msg)
-                self.events.put_nowait(msg)
-                # Every frame has its place before the wait below, which a close cancels:
-                # the new one is queued, and each dropped request's refusal is written.
-                for frame in evicted:
-                    self._refuse_dropped(frame, "the client's event queue was full")
-                if self.writer is not None and any(map(is_ask, evicted)):
-                    # A serve that stops reading stops the pump.
-                    with contextlib.suppress(ConnectionError, OSError):
-                        await self.writer.drain()
+                if self._queue([sized(m, len(line)) for m in self._as_asked(msg)]):
+                    await self._room()
         finally:
             self.close()
 
-    def _note_ask(self, msg: dict[str, Any]) -> None:
-        """Keep, or drop on the server's own cancel, what a shared server asks here."""
+    def _queue(self, frames: list[dict[str, Any]]) -> bool:
+        """Queue *frames* for the client; whether a server request was dropped for them.
+
+        Every frame has its place before the pump waits (:meth:`_room`), which a close
+        cancels: the new ones are queued, and each dropped request's refusal is written.
+        """
+        refused = False
+        for frame in frames:
+            evicted = self.events.make_room(frame)
+            self.events.put_nowait(frame)
+            for old in evicted:
+                self._refuse_dropped(old, "the client's event queue was full")
+                refused = refused or is_ask(old)
+        return refused
+
+    async def _room(self) -> None:
+        """Wait for the daemon to read, so a serve that stops reading stops the pump."""
+        if self.writer is not None:
+            with contextlib.suppress(ConnectionError, OSError):
+                await self.writer.drain()
+
+    def _as_asked(self, msg: dict[str, Any]) -> list[dict[str, Any]]:
+        """The frames the client gets for *msg*: a shared server's request, and its own
+        cancel of one, under the client's id for it (``http_front_events.OpenAsks``)."""
         if self.per_chat is not None:
-            return
+            return [msg]  # the copy names its own (``PerChatCopy._ask``)
         if is_ask(msg):
-            self.asked.opened(_id_key(msg["id"]))
-        elif msg.get("method") == "notifications/cancelled" and isinstance(msg.get("params"), dict):
-            self.asked.closed(_id_key(msg["params"].get("requestId")))
+            client_id, void = self.asked.opened(msg["id"])
+            return [*_void(void), dict(msg, id=client_id)]
+        params = msg.get("params")
+        if msg.get("method") != "notifications/cancelled" or not isinstance(params, dict):
+            return [msg]
+        client_id = self.asked.client_id(params.get("requestId"))
+        if self.asked.server_id(client_id) is None:
+            return []  # answered already, or never handed over
+        self.asked.closed(client_id)
+        return [dict(msg, params=dict(params, requestId=client_id))]
 
     def _refusal(self, frame: dict[str, Any], why: str) -> Optional[dict[str, Any]]:
         """The JSON-RPC error for a server request dropped unread, ``None`` for any other frame."""
         if not is_ask(frame):
             return None
-        self.asked.closed(_id_key(frame["id"]))
         logger.warning("http_front: %r sent %r; %s; refused", self.server, frame["method"], why)
-        error = {"code": -32603, "message": f"not delivered: {why}"}
-        return {"jsonrpc": "2.0", "id": frame["id"], "error": error}
+        named = (frame["id"],) if self.per_chat is not None else self.asked.server_id(frame["id"])
+        if named is None:
+            return None  # its server is gone, or it was answered
+        self.asked.closed(frame["id"])
+        return _not_delivered(named[0], why)
 
     def _refuse_dropped(self, frame: dict[str, Any], why: str) -> None:
         """Answer *frame* to its server if it is a request, so that waits for nothing.
@@ -847,7 +881,7 @@ class _VirtualSession:
     async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
         key = _id_key(msg.get("id"))
         if key in self.waiters:  # an id still in flight here: each call keeps its own answer
-            return {"jsonrpc": "2.0", "id": msg.get("id"), "error": dict(_ID_IN_FLIGHT)}
+            return {"jsonrpc": "2.0", "id": msg.get("id"), "error": dict(ID_IN_FLIGHT)}
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self.waiters[key] = future
         try:
@@ -863,9 +897,15 @@ class _VirtualSession:
                 del self.waiters[key]
 
     async def send(self, msg: dict[str, Any]) -> None:
+        if "method" not in msg and self.per_chat is None:
+            named = self.asked.server_id(msg.get("id"))
+            if named is None:
+                logger.debug("http_front: %r: an answer to no open question", self.server)
+                return
+            await self._write(dict(msg, id=named[0]))
+            self.asked.closed(msg.get("id"))
+            return
         await self._write(msg)
-        if "method" not in msg:
-            self.asked.closed(_id_key(msg.get("id")))
         params = msg.get("params")
         if msg.get("method") == "notifications/cancelled" and isinstance(params, dict):
             # The server answers no cancelled call (``mcp_shared_dispatch``): its POST ends now.
@@ -879,6 +919,8 @@ class _VirtualSession:
             return
         self.closed = True
         self.ended.set()
+        # No answer can come any more: a stopping front looks again, and the server is told.
+        asked = {} if self.per_chat is not None else self.asked.take_all()
         loop = None
         draining = None
         if self.writer is not None:
@@ -887,7 +929,7 @@ class _VirtualSession:
                 loop = asyncio.get_running_loop()
                 # Only the pump reads after open: no pump, and open holds the reader.
                 pump = next((t for t in self.tasks if t is not self.serve_task), None)
-                loop.call_soon(self._end_writer, writer, pump is not None)
+                loop.call_soon(self._end_writer, writer, asked, pump is not None)
                 if pump is not None and self.reader is not None:
                     draining = loop.create_task(
                         _read_to_eof(self.reader, writer, pump), name=_DRAIN_TASK
@@ -895,7 +937,7 @@ class _VirtualSession:
                     # A drain cancelled before its first step never reaches its own close.
                     draining.add_done_callback(lambda _: writer.close())
             except RuntimeError:
-                self._end_writer(writer)
+                self._end_writer(writer, asked)
         for task in self.tasks:
             if task is asyncio.current_task():
                 continue
@@ -915,18 +957,45 @@ class _VirtualSession:
         self.grant.sessions.pop(self.session_id, None)
         if self.grant.opening is not None:
             self.grant.opening.discard(self)
-        self.asked.clear()  # no answer can come any more: a stopping front looks again
 
-    def _end_writer(self, writer: asyncio.StreamWriter, half: bool = False) -> None:
-        """Answer each server request still queued, then close *writer*, which flushes it.
+    def _end_writer(
+        self, writer: asyncio.StreamWriter, asked: dict[str, Any], half: bool = False
+    ) -> None:
+        """Answer each server request still queued or read and open (*asked*), then close
+        *writer*, which flushes it.
 
         Run one loop turn after :meth:`close`: a GET stream woken in the same tick
         takes its event first (:func:`_next_event`), and no stream reads the rest.
         """
         while not self.events.empty():
-            self._refuse_dropped(self.events.get_nowait(), "the MCP session closed")
+            frame = self.events.get_nowait()
+            if self.per_chat is not None:
+                self._refuse_dropped(frame, "the MCP session closed")
+            elif is_ask(frame) and (named := self.asked.named_in(frame["id"])) is not None:
+                asked[frame["id"]] = named[0]  # one past those kept by name, too
+        for server_id in asked.values():
+            _write_line(writer, _not_delivered(server_id, "the MCP session closed"))
         with contextlib.suppress(Exception):
             writer.write_eof() if half else writer.close()
+
+
+def _not_delivered(server_id: Any, why: str) -> dict[str, Any]:
+    """The answer to a server's request no client will answer."""
+    error = {"code": -32603, "message": f"not delivered: {why}"}
+    return {"jsonrpc": "2.0", "id": server_id, "error": error}
+
+
+def _void(client_ids: list[str]) -> list[dict[str, Any]]:
+    """The cancels that take back questions whose server is gone."""
+    why = "the MCP server ended"
+    return [
+        {
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"requestId": client_id, "reason": why},
+        }
+        for client_id in client_ids
+    ]
 
 
 def _write_line(writer: asyncio.StreamWriter, frame: dict[str, Any]) -> None:
@@ -1081,8 +1150,9 @@ async def _live_or_held(request: Any) -> Optional[_Grant]:
     # the window's end wake it. Judged again once parked, so a grant just recorded counts.
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     key = token_digest(token.strip()) if scheme.lower() == "bearer" and token.strip() else ""
-    waiter, waiters = asyncio.Event(), _STATE["held"].setdefault(key, set())
-    waiters.add(waiter)
+    # In the order they came, which their wakes keep: a cancel stays behind its call.
+    waiter, waiters = asyncio.Event(), _STATE["held"].setdefault(key, {})
+    waiters[waiter] = None
     try:
         grant = _authorized(request)
         while grant is None and _in_regrant_window():
@@ -1091,7 +1161,7 @@ async def _live_or_held(request: Any) -> Optional[_Grant]:
             waiter.clear()
             grant = _authorized(request)
     finally:
-        waiters.discard(waiter)
+        waiters.pop(waiter, None)
         if not waiters:
             _STATE["held"].pop(key, None)
         if paused and not transport.is_closing():
@@ -1137,10 +1207,54 @@ async def _handle_post(request: Any) -> Any:
         # Kiro Crew's servers speak the session protocol; KAS then initializes.
         error = {"code": -32601, "message": "server/discover is not supported"}
         return web.json_response({"jsonrpc": "2.0", "id": msg.get("id"), "error": error})
+    if _withdraw(grant, session_id, msg):
+        return web.Response(status=202)  # it names a call not sent yet: none goes out
+    arriving = (session_id, _id_key(msg["id"])) if "method" in msg and "id" in msg else None
+    if arriving is not None:
+        if arriving in grant.arriving:
+            again = {"jsonrpc": "2.0", "id": msg["id"], "error": dict(ID_IN_FLIGHT)}
+            return web.json_response(again)
+        grant.arriving[arriving] = False
+    try:
+        return await _handle_message(request, grant, server, session_id, msg)
+    finally:
+        if arriving is not None:
+            grant.arriving.pop(arriving, None)
+
+
+def _withdraw(grant: _Grant, session_id: str, msg: dict[str, Any]) -> bool:
+    """Whether *msg* cancels a request of its session that waits to be sent; it is not then.
+
+    That one may wait for its session's rebuild or verdict while this one passes it: sent
+    on, the cancel would reach the server first and the call would run.
+    """
+    params = msg.get("params")
+    if msg.get("method") != "notifications/cancelled" or not isinstance(params, dict):
+        return False
+    key = (session_id, _id_key(params.get("requestId")))
+    if key not in grant.arriving:
+        return False
+    grant.arriving[key] = True
+    return True
+
+
+def withdraw_arriving(stub_session_token: str) -> int:
+    """A hard stop of that session: none of its requests still waiting is sent; how many."""
+    held = [g for g in _GRANTS.values() if g.stub_session_token == stub_session_token]
+    for grant in held:
+        grant.arriving.update(dict.fromkeys(grant.arriving, True))
+    return sum(len(grant.arriving) for grant in held)
+
+
+async def _handle_message(
+    request: Any, grant: _Grant, server: str, session_id: str, msg: dict[str, Any]
+) -> Any:
+    from aiohttp import web
+
     refusal = await http_rule.held_back(grant, server)
     if refusal is not None:
-        if leaves_to_next_daemon(msg.get("method")):
-            return _refuse(request, 503)  # the stop ended the wait for the session's verdict
+        if stopping():  # the stop's wake, no verdict: the next daemon's to give
+            return _refuse(request, 503)
         return http_rule.refused(request, grant, msg, refusal)
     session = grant.sessions.get(session_id) if session_id else None
     if session_id and (session is None or session_id in grant.rebuilding):
@@ -1165,7 +1279,11 @@ async def _handle_post(request: Any) -> Any:
             http_front_carry.changed(grant)
     elif session.server != server:
         return _refuse(request, 404, grant)
-    http_front_carry.note_request(grant, session, msg)
+    if msg.get("method") == "resources/subscribe":
+        # Its subscription dies with this daemon: on record before the server has it.
+        if not await http_front_carry.end_rebuilds(grant, session.session_id):
+            error = {"code": -32603, "message": "not subscribed: gatewayd could not record it"}
+            return web.json_response({"jsonrpc": "2.0", "id": msg.get("id"), "error": error})
     if "method" not in msg or "id" not in msg:
         try:
             await session.send(msg)
@@ -1300,6 +1418,9 @@ async def _rebuild(grant: _Grant, server: str, session_id: str, init: dict[str, 
             session.session_id = session_id
     if session is None:
         return None
+    if http_front_carry.is_ended(grant, session_id):  # deleted while it opened
+        session.close()
+        return None
     # Kept now, so a cap, a revoke or the stop ends it while its handshake is out. A
     # per-chat one was refused above if revoked; a shared one revoked while it opened is
     # closed here by _keep, and its handshake below then fails.
@@ -1325,7 +1446,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     """The HTTP answer to one request on *session*: plain JSON, or an SSE stream if held."""
     from aiohttp import web
 
-    call = asyncio.ensure_future(_answer(session, msg))
+    arriving = (request.headers.get("Mcp-Session-Id", ""), _id_key(msg.get("id")))
+    call = asyncio.ensure_future(_answer(session, msg, grant.arriving, arriving))
     if msg.get("method") == "initialize":
         call.add_done_callback(functools.partial(http_front_carry.note_answered, grant, session))
     plain = _ANSWER_AS_JSON_SECS
@@ -1365,8 +1487,20 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     return response
 
 
-async def _answer(session: "_VirtualSession", msg: dict[str, Any]) -> dict[str, Any]:
-    """The JSON-RPC answer to *msg*, or, when its session ended, that it may have run."""
+async def _answer(
+    session: "_VirtualSession",
+    msg: dict[str, Any],
+    arriving: dict[tuple[str, str], bool],
+    key: tuple[str, str],
+) -> dict[str, Any]:
+    """The JSON-RPC answer to *msg*, or, when its session ended, that it may have run.
+
+    Here it stops arriving (``_Grant.arriving``): from the next line on the session holds
+    it, and a cancel finds it there.
+    """
+    if arriving.pop(key, False):
+        error = {"code": -32603, "message": "request cancelled"}
+        return {"jsonrpc": "2.0", "id": msg.get("id"), "error": error}
     try:
         return await session.request(msg)
     except ConnectionError:
@@ -1382,10 +1516,20 @@ async def _handle_delete(request: Any) -> Any:
     grant = await _authorized_or_held(request)
     if grant is None or _STATE.get("stopping"):
         return _refuse(request, 401)
-    session = grant.sessions.get(request.headers.get("Mcp-Session-Id", ""))
-    if session is not None and session.server == request.match_info.get("server", ""):
+    session_id, server = request.headers.get("Mcp-Session-Id", ""), request.match_info.get("server")
+    held = grant.sessions.get(session_id)
+    if held is not None and held.server != server:
+        return web.Response(status=200)
+    # On record before it is answered: no daemon, this one included, may rebuild it. A
+    # grant's first daemon rebuilds none, so an id it does not hold is over already.
+    written = True
+    if held is not None or grant.rejoined:
+        written = await http_front_carry.end_rebuilds(grant, session_id)
+    # Looked up again: a rebuild under way may have kept it meanwhile.
+    session = grant.sessions.get(session_id)
+    if session is not None:
         session.close()
-    return web.Response(status=200)
+    return web.Response(status=200) if written else _refuse(request, 500)
 
 
 async def start(

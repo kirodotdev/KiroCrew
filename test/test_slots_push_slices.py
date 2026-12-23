@@ -450,6 +450,38 @@ async def test_a_slot_created_between_slices_is_in_that_pass_s_frame(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("created", [True, False], ids=["created", "refused"])
+async def test_a_pass_that_ends_inside_a_suspension_leaves_the_list_to_its_exit(
+    monkeypatch, built, clock, created
+):
+    """A create holds the push while it sets its new chat up: a pass already running sends
+    nothing meanwhile, so no client sees a half-made chat or one the create then refuses."""
+    state = _state(monkeypatch, built, clock)
+    sent = _sent(monkeypatch, state)
+    state.register_ws(_Ws("owner"), owner=True)
+    _sliced(state)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _to_first_slice()
+    assert f"chat-{SLOTS - 1}" not in built, "not between two slices"
+
+    def lists() -> list[list[str]]:
+        return [[row["key"] for row in m["data"]] for _n, m in sent if m.get("type") == "slots"]
+
+    with state.suspend_slots_push():
+        state.get_or_create_slot("chat-new")
+        await _settle(state)
+        assert lists() == [], "the pass published inside the suspension"
+        if not created:
+            del state._slots["chat-new"]
+        state._slots_broadcast_last = -1e9
+    if state._slots_pass_task is not None:
+        await _settle(state)
+    assert lists() == [list(state._slots)]
+    assert ("chat-new" in lists()[0]) is created
+
+
+@pytest.mark.asyncio
 async def test_an_inline_pass_between_slices_is_never_followed_by_older_rows(
     monkeypatch, built, clock
 ):

@@ -19,6 +19,7 @@ from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
 )
 
 from kiro_crew import runtime_ownership as ro
+from kiro_crew.acp.types import ACP_BACKEND_CODEX, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.dashboard import chat_eager_spawn_fabric, chat_runner
 from kiro_crew.dashboard.chat_runner import _eager_spawn
 from kiro_crew.dashboard.state import _ChatSlot
@@ -74,6 +75,8 @@ def _no_debounce(_floor_monkeypatch):
         chat_eager_spawn_fabric, "_SEM", PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
     )
     ro._reset_for_tests()
+    # Each mocked shared provider rides an engine other sessions hold too.
+    _floor_monkeypatch.setattr(type(ro.table()), "leases_on_runtime", lambda *_a: 2)
     yield
     ro._reset_for_tests()
 
@@ -169,7 +172,7 @@ async def test_a_queued_start_joins_once_a_shared_place_opens():
         patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
         patch.object(chat_runner, "_prewarm_allowance", lambda: 10),
         patch.object(chat_runner, "_prewarm_start_allowance", lambda: 10),
-        patch.object(ro.table(), "join_place_free", side_effect=lambda _folder: free["now"]),
+        patch.object(ro.table(), "join_place_free", side_effect=lambda **_known: free["now"]),
     ):
         tasks = [
             asyncio.create_task(_eager_spawn(state, slot)) for slot, state in _slots(6, sessions)
@@ -261,12 +264,12 @@ async def test_an_engine_keyed_by_another_folder_is_no_free_place(tmp_path):
 
     keyed = SimpleNamespace(work_dir=other)
     await table.acquire(keyed, "s1", AsyncMock(return_value=_Runtime(21)), cap=4)
-    assert table.join_place_free(other) and not table.join_place_free(ours)
+    assert table.join_place_free(work_dir=other) and not table.join_place_free(work_dir=ours)
     launching = asyncio.create_task(
         table.acquire(SimpleNamespace(work_dir=ours), "s2", slow, cap=4)
     )
-    await async_wait_until(lambda: table.join_place_free(ours))
-    assert not table.join_place_free(str(tmp_path / "c"))
+    await async_wait_until(lambda: table.join_place_free(work_dir=ours))
+    assert not table.join_place_free(work_dir=str(tmp_path / "c"))
     release.set()
     await launching
     # Off those platforms the key holds no folder.
@@ -274,7 +277,40 @@ async def test_an_engine_keyed_by_another_folder_is_no_free_place(tmp_path):
     await shared.acquire(
         SimpleNamespace(work_dir=""), "s1", AsyncMock(return_value=_Runtime(23)), cap=4
     )
-    assert shared.join_place_free(ours)
+    assert shared.join_place_free(work_dir=ours)
+
+
+@pytest.mark.asyncio
+async def test_an_engine_of_another_harness_is_no_free_place():
+    """A chat created on one harness joins no engine of another, however much room it has."""
+    table = _fresh_table()
+    keyed = SimpleNamespace(work_dir="", acp_backend=ACP_BACKEND_KAS)
+    await table.acquire(keyed, "s1", AsyncMock(return_value=_Runtime(31)), cap=4)
+    assert table.join_place_free(acp_backend=ACP_BACKEND_KAS)
+    assert not table.join_place_free(acp_backend=ACP_BACKEND_KIRO)
+    assert table.join_place_free(acp_backend=None)  # not told: no engine is ruled out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("picked", "joins"), [(ACP_BACKEND_CODEX, False), ("", True)])
+async def test_a_pre_warm_joins_only_an_engine_of_its_own_harness(monkeypatch, picked, joins):
+    """Its slot's own pick, else what the gateway runs the chat on. A start that founds a
+    process holds a permit."""
+    from kiro_crew import worker_mcp_selection
+    from kiro_crew.config import live
+    from kiro_crew.start_priority import StartPriority
+
+    monkeypatch.setattr(live, "snapshot", lambda: SimpleNamespace())
+    monkeypatch.setattr(worker_mcp_selection, "runs_on", lambda _cfg, _key: ACP_BACKEND_KAS)
+    table = _fresh_table()
+    monkeypatch.setattr(chat_eager_spawn_fabric, "table", lambda: table)
+    keyed = SimpleNamespace(work_dir="", acp_backend=ACP_BACKEND_KAS)
+    await table.acquire(keyed, "s1", AsyncMock(return_value=_Runtime(32)), cap=4)
+    [(slot, _state)] = _slots(1, _sessions(asyncio.Event()))
+    slot.backend = picked
+    start = chat_eager_spawn_fabric.start_place(StartPriority.BACKGROUND, False, slot)
+    async with start as joins_shared:
+        assert joins_shared is joins
 
 
 @pytest.mark.asyncio
@@ -282,8 +318,8 @@ async def test_a_pre_warm_asks_for_a_place_in_its_own_folder():
     """Its project, or the gateway's workspace without one."""
     asked: list[str] = []
 
-    def place(folder: str = "") -> bool:
-        asked.append(folder)
+    def place(**known: str) -> bool:
+        asked.append(known["work_dir"])
         return True
 
     for project in ("/work/b", ""):

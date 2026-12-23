@@ -163,6 +163,82 @@ async def test_a_harness_token_goes_up_as_it_is_unless_a_call_holds_it(servers):
     assert copy._progress_to == {}
 
 
+async def test_a_call_sent_again_under_an_id_in_flight_runs_once(servers):
+    server = servers[0]
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    first = _call(chat, 1, "hold")
+    await async_wait_until(lambda: len(server.calls()) == 1)
+    again = await await_until(_call(chat, 1, "hold"), what="the repeat")
+    assert again["error"]["code"] == -32600 and len(server.calls()) == 1
+    other = _call(agent, 1, "hold")  # another session's ids are its own
+    await async_wait_until(lambda: len(server.calls()) == 2)
+    server.release.set()
+    for call in (first, other):
+        assert "result" in await await_until(call, what="a held call")
+    assert "result" in await await_until(_call(chat, 1, "navigate"), what="the id, free again")
+
+
+_LISTEN_ID = "io.modelcontextprotocol/subscriptionId"
+
+
+@pytest.mark.parametrize(
+    ("meta_key", "method"),
+    [
+        (_LISTEN_ID, "notifications/resources/updated"),
+        (_LISTEN_ID, "notifications/tools/list_changed"),
+        ("relatedRequestId", "notifications/message"),
+    ],
+)
+async def test_a_notification_naming_a_call_reaches_its_session_alone_under_its_own_id(
+    servers, meta_key, method
+):
+    server = servers[0]
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    assert "result" in await chat.request(_resource("subscribe", "page://1"))
+    calls = [_call(chat, 1, "hold"), _call(agent, "l:0", "hold")]
+    await async_wait_until(lambda: len(server.calls()) == 2)
+    inner = server.calls()[1]["id"]
+    for named in (inner, "kirocrew-per-chat-999"):  # the second names a call that ended
+        params = {"uri": "page://1", "_meta": {meta_key: named, "k": 1}}
+        server.events.put_nowait({"jsonrpc": "2.0", "method": method, "params": params})
+    server.events.put_nowait({"jsonrpc": "2.0", "method": "notifications/message"})
+    late = 1 if method.endswith("list_changed") else 0  # of the server, whoever listens
+    await async_wait_until(lambda: agent.events.qsize() == 2 + late)
+    assert agent.events.get_nowait()["params"]["_meta"] == {meta_key: "l:0", "k": 1}
+    assert chat.events.qsize() == 1 + late
+    server.release.set()
+    for call in calls:
+        await await_until(call, what="a held call")
+
+
+async def test_an_update_after_its_last_subscriber_left_reaches_no_session(servers):
+    server = servers[0]
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    assert "result" in await chat.request(_resource("subscribe", "page://1"))
+    chat.close()
+    updated = {"method": "notifications/resources/updated", "params": {"uri": "page://1"}}
+    server.events.put_nowait({"jsonrpc": "2.0", **updated})
+    server.events.put_nowait({"jsonrpc": "2.0", "method": "notifications/message"})
+    await async_wait_until(lambda: agent.events.qsize() == 1)
+    assert agent.events.get_nowait()["method"] == "notifications/message"
+
+
+@pytest.mark.parametrize("per_chat", [True, False])
+async def test_the_daemon_names_a_notifications_call_by_the_id_its_copy_sent(monkeypatch, per_chat):
+    backend: Any = SimpleNamespace(
+        _pending_requests={"gw-1-9": SimpleNamespace(stub_uuid="u", original_id="copy-3")}
+    )
+    monkeypatch.setattr(per_chat_copy, "launch_of", lambda b: object() if per_chat else None)
+    note = {"method": "notifications/message", "params": {"_meta": {"relatedRequestId": "gw-1-9"}}}
+    named = per_chat_copy.names_the_copys_call(backend, note)
+    want = "copy-3" if per_chat else "gw-1-9"
+    assert named["params"]["_meta"]["relatedRequestId"] == want
+    assert per_chat_copy.names_the_copys_call(backend, {"method": "x"}) == {"method": "x"}
+
+
 async def test_a_request_named_by_the_copys_id_reaches_the_session_whose_call_it_is(servers):
     server = servers[0]
     copy = _copy(servers)

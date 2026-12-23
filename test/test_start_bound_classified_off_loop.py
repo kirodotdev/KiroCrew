@@ -71,7 +71,7 @@ def test_start_checks_bound_off_the_loop_and_hands_each_path_its_own(
 
     async def run() -> None:
         loop_thread.append(threading.get_ident())
-        state = SimpleNamespace(_slots={})
+        state = SimpleNamespace(_slots=dict(slots))
         await wr.resume_after_start(state)
         for task in list(getattr(state, "_bg", []) or []):
             await task

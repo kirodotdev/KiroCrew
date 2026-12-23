@@ -22,9 +22,12 @@ from kiro_crew.testing.ids import UNALLOCATABLE_PID
 @pytest.fixture
 def scoped_host(monkeypatch):
     """A KAS gateway whose chats share, on a host where every scope can be made."""
+    monkeypatch.setattr(limits_off, "HOST_MEMORY_LIFTS", True)  # as on Linux, on any host
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: backend == ACP_BACKEND_KAS)
     monkeypatch.setattr(sandbox, "_probe_cgroup_scope", lambda: (True, "ok"))
+    # The real one reads this uid's slice, and Windows has no uid.
+    monkeypatch.setattr(sandbox, "_cpu_controller_delegated", lambda: False)
     monkeypatch.setattr(sandbox, "_reconcile_slice_memory_high_off_thread", lambda: None)
     monkeypatch.setattr(sandbox, "_read_resource_limits", lambda: None)
     monkeypatch.setattr(

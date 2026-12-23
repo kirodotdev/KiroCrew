@@ -190,6 +190,10 @@ def turn_holder(
         report = reports.get(session_id)
         return report is not None and report.server_claim(clean) == "held"
 
+    def shown(session_id: str) -> bool:
+        # A link that names no flow may be one shown already, sent again: it is not moved.
+        return bool(flow_id) and flow_open(self, session_id, server_name)
+
     kept = _flow_session(self, clean, flow_id)
     if kept and holds(kept):
         logger.info(
@@ -210,17 +214,14 @@ def turn_holder(
         for session_id in open_calls.callers(self, server_name)
         if session_id in self._mcp_consent_hooks
         and holds(session_id)
-        and not flow_open(self, session_id, server_name)
+        and not shown(session_id)
     ]
     if calling:
         chosen = calling[0]
     elif running:
         chosen = min(
             running,
-            key=lambda session_id: (
-                flow_open(self, session_id, server_name),
-                *_pick_order(self, session_id),
-            ),
+            key=lambda session_id: (shown(session_id), *_pick_order(self, session_id)),
         )
         if chosen not in self._mcp_consent_hooks:
             chosen = _latest_idle_chat(self, holds) or chosen
