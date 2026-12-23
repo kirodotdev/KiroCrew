@@ -62,8 +62,10 @@ step PASS "gateway boot" "port $PORT, home $HOME_DIR"
   "$ROOT/.venv/bin/python" -c 'import json,sys;print(json.load(sys.stdin)["token"])' \
   >"$HOME_DIR/.smoke-token"; : >"$HOME_DIR/.smoke-jar" )
 JAR="$HOME_DIR/.smoke-jar"
-signin="$(curl -s -c "$JAR" -b "$JAR" -o /dev/null -w '%{http_code}' \
-  "$BASE/api/status?token=$(cat "$HOME_DIR/.smoke-token")")"
+# The token reaches curl on stdin as a config line (printf is a builtin), never in
+# a process argument list another local user can read.
+signin="$(printf 'url = "%s/api/status?token=%s"\n' "$BASE" "$(cat "$HOME_DIR/.smoke-token")" |
+  curl -s -c "$JAR" -b "$JAR" -o /dev/null -w '%{http_code}' -K -)"
 api() { # api <METHOD> <path> [json]
   curl -s -c "$JAR" -b "$JAR" -X "$1" -H 'Content-Type: application/json' -H "Origin: $BASE" \
     ${3:+-d "$3"} "$BASE$2"
@@ -108,10 +110,18 @@ else
   else
     step FAIL "cron: Run Now routed" "no 'cron router: manual $job' line"
   fi
-  if wait_log "${routed}completed" 240; then
+  # The router line says the handler returned; a gate can deny the turn and still
+  # return, so the turn itself is read from the job's own recorded status.
+  status=""
+  for _ in $(seq 1 240); do
+    status="$(api GET /api/crons | json "next((j.get('last_status') or '') for j in d.get('jobs',[]) if j.get('id')=='$job')" 2>/dev/null)"
+    [ -n "$status" ] && break
+    sleep 1
+  done
+  if [ "$status" = ok ]; then
     step PASS "cron: turn completed"
   else
-    step FAIL "cron: turn completed" "$(grep -oE "${routed}[a-z]+ ?[A-Za-z]*" "$LOG" | tail -1)"
+    step FAIL "cron: turn completed" "last_status=${status:-none}"
   fi
 fi
 
@@ -137,7 +147,9 @@ resp="$(printf '%s' "$resp" | json 'd.get("error") or ""' 2>/dev/null)"
 if [ -z "$hook" ]; then
   step FAIL "webhook: token" "${resp:0:160}"
 else
-  code="$(curl -s -o "$HOME_DIR/hook.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $hook" \
+  # The bearer reaches curl on stdin as a config line, not in its argument list.
+  code="$(printf 'header = "Authorization: Bearer %s"\n' "$hook" |
+    curl -s -K - -o "$HOME_DIR/hook.json" -w '%{http_code}' -X POST \
     -H 'Content-Type: application/json' "$BASE/api/hooks/agent" \
     -d '{"message":"Reply with the single word ok.","sessionKey":"hook:smoke","deliver":false}')"
   [ "$code" = 200 ] && step PASS "webhook: accepted" || step FAIL "webhook: accepted" "HTTP $code"
@@ -163,12 +175,15 @@ if "$ROOT/.venv/bin/python" -c 'import mcp' 2>/dev/null; then
   if KIROCREW_HOME="$HOME_DIR" SERVER_PYTHON="$ROOT/.venv/bin/python" PYTHONPATH="$ROOT/src" \
     timeout 300 "$ROOT/.venv/bin/python" scripts/channel_slack/e2e_fake_slack.py --out "$HOME_DIR/slack" \
     >"$HOME_DIR/slack.log" 2>&1; then
-    step PASS "slack v2 (fake): message delivered"
+    # The fake-Slack driver starts its own ChannelHost with no live config, so it
+    # runs the legacy poll: this proves the server and shim, not the routed path
+    # (that is test_inbound_routing_core.py).
+    step PASS "slack v2 (fake, legacy poll): message delivered"
   else
-    step FAIL "slack v2 (fake): message delivered" "see $HOME_DIR/slack.log"
+    step FAIL "slack v2 (fake, legacy poll): message delivered" "see $HOME_DIR/slack.log"
   fi
 else
-  step SKIP "slack v2 (fake): message delivered" "the venv has no mcp package"
+  step SKIP "slack v2 (fake, legacy poll): message delivered" "the venv has no mcp package"
 fi
 
 echo "failures: $FAILS"
