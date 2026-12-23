@@ -164,10 +164,15 @@ export function installViewportScaleRotationReapply(): () => void {
     // One write per rotation: a browser that refuses the scale must not loop.
     pending = false
     const pct = Math.round(appliedFactor * 100)
-    const real = viewportContentFor(baseContent, pct)
     meta.setAttribute('content', viewportContentFor(baseContent, pct - 0.1))
     cancelAnimationFrame(frame)
-    frame = requestAnimationFrame(() => { frame = 0; meta.setAttribute('content', real) })
+    // The real content is read when the frame runs, not now: a Zoom Level change
+    // in between (applyViewportScale) must win over the scale this rotation saw.
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      if (baseContent === null) return
+      viewportMeta()?.setAttribute('content', viewportContentFor(baseContent, Math.round(appliedFactor * 100)))
+    })
   }
   // A browser may fire the rotation's resize before `orientationchange`, so the
   // look at the deadline stands in for a resize that never comes.

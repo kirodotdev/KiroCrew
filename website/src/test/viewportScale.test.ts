@@ -284,6 +284,18 @@ describe('a rotation puts a dropped page scale back', () => {
     }
   })
 
+  it('a Zoom Level change before the restore frame wins over the scale the rotation saw', async () => {
+    // Hold the frame, so a tap can land between the two writes.
+    let held: FrameRequestCallback | null = null
+    vi.mocked(window.requestAnimationFrame).mockImplementation(cb => { held = cb; return 1 })
+    view(1)
+    await rotate()
+    expect(held).not.toBeNull()
+    applyViewportScale(175)
+    held!(0)
+    expect(meta.content).toBe(viewportContentFor(SHIPPED, 175))
+  })
+
   it('stops listening after teardown', async () => {
     teardown()
     view(1)

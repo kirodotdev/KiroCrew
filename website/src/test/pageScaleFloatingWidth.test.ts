@@ -93,7 +93,7 @@ describe('floating boxes fit a 195px layout viewport (Zoom Level 200%)', () => {
 
   it('the onboarding bubble keeps Skip and Next on one row and scrolls only its text when the screen is short', () => {
     const src = readFileSync(resolve(SRC, 'components/OnboardingFlow.tsx'), 'utf8')
-    expect(src).toContain('maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - (popChrome ?? POP_CHROME_FALLBACK_PX))')
+    expect(src).toContain('maxHeight: Math.max(48, window.innerHeight - popTop - POP_MARGIN_PX - (popChrome ?? POP_CHROME_FALLBACK_PX))')
     expect(src).toContain('ml-auto flex flex-wrap justify-end items-center gap-x-4 gap-y-2 @max-[200px]:gap-x-2 @max-[200px]:gap-y-1.5 whitespace-nowrap')
     expect(src).toContain('flex flex-wrap items-center gap-x-3 gap-y-2 mt-[18px]')
   })

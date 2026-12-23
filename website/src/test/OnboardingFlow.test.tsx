@@ -858,6 +858,68 @@ describe('OnboardingFlow — end of the tour', () => {
     await waitFor(() => expect(box.style.maxHeight).toBe(`${Math.max(48, window.innerHeight - top - 12 - 80)}px`))
   })
 
+  // Heights for the card (200), its text box (120) and heading (60): the padding
+  // and action row take 80. jsdom gives the body no scrollHeight, so it counts as
+  // longer than three 21px lines: the heading, three lines and the fade need 155.
+  const stubPopCardHeights = (cardHeight: (card: HTMLElement) => number = () => 200) => {
+    const isText = (el: HTMLElement) => el.dataset.testid === 'onboarding-pop-text'
+    const isCard = (el: HTMLElement) => !!el.querySelector?.(':scope > div > [data-testid="onboarding-pop-text"]')
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return isCard(this) ? cardHeight(this) : isText(this) ? 120 : this.id === 'onboarding-pop-title' ? 60 : 0
+    })
+  }
+  const withInnerHeight = async (h: number, run: () => Promise<void>) => {
+    const real = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: h })
+    try { await run() } finally { Object.defineProperty(window, 'innerHeight', { configurable: true, value: real }) }
+  }
+
+  it('takes the full visible height when beside its target the body cannot show three lines', async () => {
+    stubPopCardHeights()
+    await withInnerHeight(300, async () => {
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      const pop = screen.getByTestId('onboarding-pop')
+      await waitFor(() => expect(pop).toHaveAttribute('data-layout', 'full'))
+      // From the top margin, so the text box gets the page's height less the card's padding and buttons.
+      expect(pop.style.top).toBe('12px')
+      expect(screen.getByTestId('onboarding-pop-text').style.maxHeight).toBe(`${300 - 12 - 12 - 80}px`)
+      // The buttons stay in the card.
+      expect(screen.getByRole('button', { name: 'Next' })).toBeInTheDocument()
+    })
+  })
+
+  it('decides again on the next step from that step\'s own buttons, not the last one\'s', async () => {
+    // The card sits 120px down. Step 3's padding and buttons take 140 (a wrapped
+    // row), leaving 128 of the 155 it needs, so it goes full. Step 4's take 80,
+    // leaving 188: room for three lines beside its target.
+    stubPopCardHeights(card => (card.textContent?.includes('Work that runs on time') ? 260 : 200))
+    await withInnerHeight(400, async () => {
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('onboarding-pop')).toHaveAttribute('data-layout', 'full'))
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+      expect(await screen.findByText(/^Extend what you can do with/)).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('onboarding-pop')).toHaveAttribute('data-layout', 'anchored'))
+    })
+  })
+
+  it('stays beside its target when there is room for three body lines', async () => {
+    stubPopCardHeights()
+    await withInnerHeight(900, async () => {
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('onboarding-pop-text').style.maxHeight).not.toBe(''))
+      expect(screen.getByTestId('onboarding-pop')).toHaveAttribute('data-layout', 'anchored')
+    })
+  })
+
   it('Skip and Next sit in one row, each kept whole', async () => {
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     advanceToStep2()

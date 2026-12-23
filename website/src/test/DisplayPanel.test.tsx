@@ -849,6 +849,19 @@ describe('DisplayPanel – zoom setting', () => {
     }
   })
 
+  it('touch browser: Increase is off at 200%, the top of the page-scale ladder', () => {
+    zoomCtx.pageZoom = true
+    zoomCtx.zoom = 200
+    try {
+      renderPanel()
+      expect(zoomRow().getByLabelText('Increase')).toBeDisabled()
+      expect(zoomRow().getByLabelText('Decrease')).not.toBeDisabled()
+    } finally {
+      zoomCtx.pageZoom = false
+      zoomCtx.zoom = 100
+    }
+  })
+
   it('browser: shows the shortcut hint instead of a stepper', () => {
     zoomCtx.zoomSupported = false
     renderPanel()
