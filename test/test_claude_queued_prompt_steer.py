@@ -411,6 +411,27 @@ async def test_a_steer_with_only_a_background_agents_calls_unfinished_ends_the_t
 
 
 @pytest.mark.asyncio
+async def test_a_credential_failure_of_an_earlier_steer_fails_the_turn_with_its_text():
+    """The text the adapter sent for it goes on the error, never into the reply, and
+    neither steer is reported read, so the caller queues both."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        first = await _steer(client, wire, "first change")
+        second = await _steer(client, wire, "second change")
+        wire.answer(PROMPT_ID)
+        wire.put(_text("API Error: 403 The security token has expired", "msg-err"))
+        error = {"code": -32000, "message": "Authentication required"}
+        wire.put(JsonRpcMessage(id=first, error=error))
+        with pytest.raises(AcpError) as caught:
+            await turn.done()
+        assert "token has expired" in caught.value.harness_failure_text
+        assert turn.kinds() == []
+        assert client._orphan_steers == {second}
+
+
+@pytest.mark.asyncio
 async def test_a_steer_answered_cleanly_stays_reported_when_the_next_one_fails():
     """Its text was the last output before the later steer's error, and its own answer
     says that text was a reply, so the caller must not run it a second time."""

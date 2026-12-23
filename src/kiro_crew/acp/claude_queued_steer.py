@@ -57,6 +57,7 @@ from kiro_crew.acp.steering_wire import (
     claude_steer_runs,
     prompt_queueing_advertised,
 )
+from kiro_crew.acp.transport_errors import AcpError, _raise_acp_error
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
     EVENT_STEER_CONSUMED,
@@ -120,7 +121,9 @@ async def read(
       a hand-off: its usage is counted here and the action becomes ``skip``.
     * A steer's answer after the hand-off reports the steer when it is
       ``end_turn``; the last one outstanding ends the turn as the turn's own
-      answer would, ``complete`` with its result or ``error`` with its error.
+      answer would, ``complete`` with its result or ``error`` with its error. So
+      does a credential failure of an earlier one, which every later one would meet
+      too: the turn's exit owes those a cancel, and the caller queues them.
     """
     turn = getattr(client, "_steer_turn", None) if client.backend == ACP_BACKEND_CLAUDE else None
     if turn is None:
@@ -171,6 +174,15 @@ def _own_answer(
     return "skip", msg, _NO_EVENTS
 
 
+def _credentials_failed(client: AcpClient, error: Any) -> bool:
+    """Whether *error* says the credentials failed, as the turn's own error is classified."""
+    try:
+        _raise_acp_error(error, client._advertised_model_ids(), backend=client.backend)
+    except AcpError as exc:
+        return bool(exc.sign_in_needed or exc.credential_reload)
+    return False
+
+
 async def _steer_answer(
     client: AcpClient,
     turn: _ConcurrentSteerTurn,
@@ -190,7 +202,9 @@ async def _steer_answer(
     if rid in turn.reported:
         claude_steer_runs(client).judge(turn.reported[rid], msg.error is None)
     events = _report(turn, rid) if reason == STOP_REASON_END_TURN else _NO_EVENTS
-    if _outstanding(turn):
+    if _outstanding(turn) and not (
+        msg.error is not None and _credentials_failed(client, msg.error)
+    ):
         if isinstance(reason, str) and reason:
             # Not the terminal: its usage is counted here, the terminal's below.
             client._track_prompt_usage(result)
