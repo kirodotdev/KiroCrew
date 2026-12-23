@@ -149,7 +149,7 @@ async def test_a_diff_tab_gets_deltas_and_a_patch_tab_full_lists(e2e_state):
         # A tab without the capability is answered with a push, so a tab whose connect
         # snapshot failed gets a list on an idle gateway too.
         await patch_tab.send_json({"type": "slots_resync"})
-        answer = await _next_slot_frame(patch_tab)
+        answer = await finished(_next_slot_frame(patch_tab), "the push that answers arrives")
         assert answer["type"] == "slots" and "slotsSeq" not in answer
         assert (await _next_slot_frame(diff_tab))["type"] == "slots_diff"
         await diff_tab.send_json({"type": "slots_resync"})
