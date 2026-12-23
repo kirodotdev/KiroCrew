@@ -448,7 +448,10 @@ async def test_a_schedule_that_changed_hands_under_the_lock_is_not_found(
     _, created = await _create(client)
 
     async def moved(*_args: Any, **_kwargs: Any) -> bool:
-        raise PermissionError("Cron job ownership violation")
+        # Read here, so the module still imports on code from before the name existed.
+        from kiro_crew.cron import CronOwnershipError
+
+        raise CronOwnershipError("Cron job ownership violation")
 
     monkeypatch.setattr(client.state.crons, "enable_job_async", moved)
     response, body = await _call(client, "PATCH", _item(created["id"]), {"status": "paused"})

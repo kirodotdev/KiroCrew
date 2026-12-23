@@ -78,6 +78,15 @@ export const apiErrorCode = (e: unknown): string =>
  */
 export const isAppNotEnabledError = (e: unknown): boolean => apiErrorCode(e) === 'app_not_enabled'
 
+/** The remote crew proxy's codes for a request that never reached the crew:
+ *  the tunnel is down, has no credential, the crew did not answer, or it
+ *  refused the tunnel's credential. */
+const CREW_UNREACHABLE_CODES: ReadonlySet<string> = new Set(['proxy_peer_not_connected', 'proxy_no_credential', 'proxy_peer_unreachable', 'proxy_unauthorized', 'instances_manager_unavailable'])
+
+/** Whether a call through the remote crew proxy failed because the crew could
+ *  not be reached, not because the crew said no. */
+export const isCrewUnreachable = (e: unknown): boolean => CREW_UNREACHABLE_CODES.has(apiErrorCode(e))
+
 /**
  * Refusal codes that mean "this caller is not permitted", not "the call failed":
  * the relay's refusal of the app surface to a teammate (`relay_apps_teammate`,
