@@ -617,7 +617,7 @@ async def test_a_reopened_cron_tab_counts_the_live_rows_its_window_leaves_out(
     home, monkeypatch, archived, reopen
 ):
     """The tab loads the newest 50 rows; a cursor still names the row it named before."""
-    state, key = _closed_cron_tab(home, monkeypatch, archived, live=200)
+    state, key = await asyncio.to_thread(_closed_cron_tab, home, monkeypatch, archived, live=200)
     total = archived + 200
 
     await reopen(state)
@@ -647,7 +647,7 @@ async def test_a_reopened_cron_tab_counts_the_live_rows_its_window_leaves_out(
 @pytest.mark.asyncio
 async def test_a_cron_tabs_position_base_counts_only_durable_rows_left_out(home, monkeypatch):
     """A transient row on disk takes a line of the prefix, and no position."""
-    state, key = _closed_cron_tab(home, monkeypatch, archived=0, live=60)
+    state, key = await asyncio.to_thread(_closed_cron_tab, home, monkeypatch, archived=0, live=60)
     path = state.conversation_log._path(key)
     head, *rows = path.read_text().splitlines(keepends=True)
     path.write_text(
