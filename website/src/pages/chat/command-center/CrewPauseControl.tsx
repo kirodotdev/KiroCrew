@@ -14,11 +14,12 @@ import type { CrewPause } from '../../../types'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { useConfirm } from '../../../components/ConfirmDialog'
 import { i18nT } from '../../../i18n/t'
+import { startWaitText } from '../startWait'
 import { crewWorkersQueryKey } from './CrewWorkerList'
 
 const BTN = 'shrink-0 inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border text-[12px] font-semibold disabled:opacity-50 disabled:cursor-default'
 
-export function CrewPauseRow({ root, paused, running, starting = 0, needsYou, leadRunning = false }: {
+export function CrewPauseRow({ root, paused, running, starting = 0, needsYou, leadRunning = false, leadWait = '' }: {
   root: string
   paused: CrewPause | undefined
   /** Running workers; the lead's own turn is `leadRunning`. */
@@ -27,6 +28,8 @@ export function CrewPauseRow({ root, paused, running, starting = 0, needsYou, le
   starting?: number
   needsYou: number
   leadRunning?: boolean
+  /** What the lead's own turn waits for before it starts (`ownStartWait`), or ''. */
+  leadWait?: string
 }) {
   const inFlight = running + starting
   const queryClient = useQueryClient()
@@ -57,10 +60,12 @@ export function CrewPauseRow({ root, paused, running, starting = 0, needsYou, le
   }
   // Offered while the lead alone works too: only Pause all holds the whole crew
   // (its sends, patrol wakes and new sessions), which the lead's Stop does not.
-  if (!paused && inFlight <= 0 && !leadRunning) return null
+  // A lead's turn that waits to start counts too: Pause all stops it before it runs.
+  if (!paused && inFlight <= 0 && !leadRunning && !leadWait) return null
   const counts = running > 0
     ? [i18nT('components.crewMode.conductor_mode_row_count_running', { count: running })]
-    : leadRunning || starting <= 0 ? [i18nT('components.crewMode.conductor_mode_row_lead_working')] : []
+    : leadRunning ? [i18nT('components.crewMode.conductor_mode_row_lead_working')]
+      : starting <= 0 ? [startWaitText(leadWait) ?? i18nT('components.crewMode.conductor_mode_row_lead_working')] : []
   if (starting > 0) counts.push(i18nT('components.crewMode.conductor_mode_row_count_waiting', { count: starting }))
   if (needsYou > 0) counts.push(i18nT('components.crewMode.conductor_mode_row_count_needs_you', { count: needsYou }))
   return (
