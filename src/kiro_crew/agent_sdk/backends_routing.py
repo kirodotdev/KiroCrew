@@ -921,21 +921,14 @@ def codex_external_sandbox_enabled() -> bool:
     the load itself fills such a part with the defaults.
     """
     try:
-        # Call-time: the config loader pulls in the config plane this leaf stays off.
+        # Call-time: these pull in the config plane and ``cryptography``, which this leaf
+        # stays off.
+        from kiro_crew.auth.bridge import _read_whole
         from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 
         cfg = live.snapshot() or KiroCrewConfig.load()
-        lost = cfg._read_degraded_sections
-        if (
-            cfg._base_unreadable
-            or cfg._overlay_unreadable
-            or cfg._config_layer_unread
-            or {"agent", DEGRADED_WHOLE_CONFIG} & (cfg.degraded_sections if lost is None else lost)
-        ):
-            return False
-        return cfg.agent.codex_external_sandbox is True
+        return cfg.agent.codex_external_sandbox is True and _read_whole(cfg)
     except Exception:  # noqa: BLE001 - an unreadable config keeps read-only
         return False
 
