@@ -34,6 +34,7 @@ from session_scope_reap_helpers import (  # noqa: F401 -- the autouse fixture re
 )
 
 from kiro_crew import session_scope_reap as r
+from kiro_crew.shared_crew.containment import principal_slice_name
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Agent scope reaping is Linux-only")
 
@@ -72,6 +73,48 @@ def test_reclaims_dead_leader_untracked(tmp_path):
     assert summary.skipped == 0
     assert rec.stopped == ["run-u1.scope"]
     assert rec.killed == []  # systemctl stop emptied it; no signals needed
+
+
+def test_reclaims_an_abandoned_scope_in_a_principal_slice(tmp_path):
+    """Shared Crew nests a runtime's scope one slice down; the sweep judges it by the
+    same rules, and enters no slice that is not one of this install's principal slices."""
+    slice_dir = tmp_path / "kirocrew-agents-tok.slice"
+    principal = slice_dir / principal_slice_name("alice", instance_slice=slice_dir.name)
+    proc = tmp_path / "proc"
+    rec = _Recorder()
+    placed = (
+        ("dead", principal, 201),
+        ("live", principal, 301),
+        ("other", slice_dir / "x.slice", 401),
+    )
+    for name, parent, pid in placed:
+        _make_proc(proc, pid, pgrp=pid - 1)
+        unit = f"kirocrew-rt-{name}.scope"
+        rec.register(unit, _make_scope(parent, unit, [pid]))
+    enter = {f"kirocrew-rt-{name}.scope": _enter_us_for_age(700) for name, _, _ in placed}
+
+    summary = _reap(slice_dir, proc, rec, tracked={301}, enter=enter)
+
+    assert (summary.scanned, summary.reclaimed, summary.skipped) == (2, 1, 1)
+    assert rec.stopped == ["kirocrew-rt-dead.scope"]
+
+
+def test_a_principal_slice_released_mid_walk_costs_only_itself(tmp_path, monkeypatch):
+    slice_dir = tmp_path / "kirocrew-agents-tok.slice"
+    direct = _make_scope(slice_dir, "kirocrew-rt-a.scope", [])
+    gone = slice_dir / "kirocrew-agents-tok-p0.slice"
+    kept = _make_scope(slice_dir / "kirocrew-agents-tok-p1.slice", "kirocrew-rt-b.scope", [])
+    _make_scope(gone, "kirocrew-rt-c.scope", [])
+    real = Path.iterdir
+
+    def iterdir(self):
+        if self == gone:
+            raise FileNotFoundError(str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+
+    assert r.agent_scope_dirs(slice_dir) == [direct, kept]
 
 
 def test_skips_tracked_pid(tmp_path):

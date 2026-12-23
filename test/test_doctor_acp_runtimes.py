@@ -22,6 +22,7 @@ from kiro_crew.constants import (
     KIROCREW_SPAWNED_VALUE,
 )
 from kiro_crew.doctor_checks import resources
+from kiro_crew.shared_crew.containment import principal_slice_name
 
 _HOME = "/home/someone/.kiro/crew"
 _SECRET = "sk-live-0123456789abcdef"
@@ -555,8 +556,10 @@ def test_a_scope_the_cleanup_keeps_is_listed_with_its_stop_command(
 ) -> None:
     """A runtime scope the reaper never stops (no agent runtime left, or a process it cannot
     attribute) is named with the command that ends it; a tracked scope, one the reaper
-    stops itself and a name no spawn could have minted are not."""
+    stops itself and a name no spawn could have minted are not. One in a Shared Crew
+    principal slice is listed with its own readings."""
     slice_dir = tmp_path / "slice"
+    principal = slice_dir / principal_slice_name("alice", instance_slice="slice")
     table.add(1, 0, ["/sbin/init"])
     table.add(201, 1, ["node", "mcp-server.js"], env=_MARKED)
     table.add(301, 1, ["/opt/kiro-cli", "acp"], env=_MARKED)
@@ -565,11 +568,15 @@ def test_a_scope_the_cleanup_keeps_is_listed_with_its_stop_command(
     table.add(601, 1, ["node", "mcp-server.js"], env=_MARKED)
     scopes = (("left", 201), ("live", 301), ("stray", 401), ("daemon", 501), ("x;sh", 601))
     for unit, pid in scopes:
-        scope = slice_dir / f"kirocrew-rt-{unit}.scope"
+        scope = (principal if unit == "left" else slice_dir) / f"kirocrew-rt-{unit}.scope"
         scope.mkdir(parents=True)
         (scope / "cgroup.procs").write_text(f"{pid}\n")
-    (slice_dir / "kirocrew-rt-left.scope" / "memory.current").write_text(str(700 * 1024 * 1024))
-    (slice_dir / "kirocrew-rt-left.scope" / "pids.current").write_text("55")
+    # A client process's scope is never listed: only runtime scopes are judged.
+    client = slice_dir / "kirocrew-cl-left.scope"
+    client.mkdir()
+    (client / "cgroup.procs").write_text("201\n")
+    (principal / "kirocrew-rt-left.scope" / "memory.current").write_text(str(700 * 1024 * 1024))
+    (principal / "kirocrew-rt-left.scope" / "pids.current").write_text("55")
     entered = int((time.clock_gettime(time.CLOCK_MONOTONIC) - 3 * 3600) * 1_000_000)
     monkeypatch.setattr(session_scope_reap, "_scope_active_enter_us", lambda _unit: entered)
     monkeypatch.setattr(session_scope_reap, "_instance_scope_dir", lambda: (slice_dir, ""))
@@ -591,7 +598,7 @@ def test_a_scope_the_cleanup_keeps_is_listed_with_its_stop_command(
     assert "kirocrew-rt-daemon.scope: up 3.0h, ? MiB, ? tasks, it holds a process Kiro" in out
     assert "systemctl --user stop kirocrew-rt-left.scope" in out
     assert "systemctl --user stop kirocrew-rt-daemon.scope" in out
-    for absent in ("kirocrew-rt-live", "kirocrew-rt-stray", "x;sh"):
+    for absent in ("kirocrew-rt-live", "kirocrew-rt-stray", "x;sh", "kirocrew-cl-"):
         assert absent not in out
 
 
