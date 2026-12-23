@@ -14,8 +14,8 @@ the ``AgentSpawn`` and ``UserPromptSubmit`` hooks with their clock bookkeeping
 (``fire_prompt_hooks``). Each takes the run's ``RunEventCoordinator`` as ``self``, except
 ``restore_memory_mode``, which needs only the run's record, ``refuse_withheld_pin``, which
 needs the record and the session, and
-``spec_builtin_tools_notice``, the line naming a named agent's ``model`` pin a claude
-session does not apply, which needs only the session.
+``session_start_notice``, the line saying the agent's file refuses every shell command, or
+naming a named agent's ``model`` pin a claude session does not apply, which needs the same.
 
 The turn body runs on ``kiro_crew.subagent``'s globals (``bind_component_globals``), and
 tests patch names there (``sel``, ``time``, ``_redact``, the session re-projection
@@ -1206,13 +1206,16 @@ async def fire_prompt_hooks(
 _SPEC_NOTICE_TIMEOUT_SECS = 10.0
 
 
-async def spec_builtin_tools_notice(
+async def session_start_notice(
     client: Any, info: SubagentInfo, session_key: str, *, fresh: bool
 ) -> str:
-    """The block a spawn's new session's first prompt carries when its claude session
-    leaves the named agent's ``model`` pin unapplied
-    (``agent_sdk.spec_builtin_tools``).
+    """The block a spawn's new session's first prompt carries when its KAS session
+    refuses every shell command by the agent's own file
+    (``AcpProvider.shell_refused_notice``), or its claude session leaves the
+    named agent's ``model`` pin unapplied (``agent_sdk.spec_builtin_tools``).
 
+    The shell line also goes on the run's ``guard_note``, which its completion and
+    ``spawn_status`` carry, since nobody reads a child's own prompt.
     Only on a *fresh* session, so a continuation or a respawn does not repeat it.
     Logged for the operator too. ``""`` for any other run, so the caller prepends it
     as it is; a spec that cannot be read in time adds nothing.
@@ -1221,7 +1224,19 @@ async def spec_builtin_tools_notice(
     from kiro_crew.agent_sdk.spec_builtin_tools import spec_builtin_tools_notice as _notice
     from kiro_crew.agent_sdk.spec_hooks import spec_project_dir
 
-    if not fresh or not info.agent:
+    if not fresh:
+        return ""
+    refused = getattr(client, "shell_refused_notice", "")
+    if isinstance(refused, str) and refused:
+        refused = _facade()._redact(refused)
+        # One row: ``kirocrew spawn list`` prints the note as a single terminal line.
+        # Line breaks only, since the line names a file whose path may hold any spaces.
+        row = " ".join(part for part in refused.splitlines() if part)
+        if row not in info.guard_note:
+            info.guard_note = " ".join(n for n in (info.guard_note, row) if n)
+        _facade().logger.warning("Subagent %s (agent %s): %s", info.id, info.agent, refused)
+        return f"[Session notice] {refused}\n\n"
+    if not info.agent:
         return ""
     try:
         text = await asyncio.wait_for(
