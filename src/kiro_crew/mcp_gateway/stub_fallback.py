@@ -638,6 +638,13 @@ def fallback_exec(args: argparse.Namespace) -> None:
     # control plane that keeps the token runs without the inherited one, as the
     # pooled resolver starts it; a declared one stays and still costs the token.
     vetted_env = {k: v for k, v in exec_env.items() if k != "PYTHONUNBUFFERED" or k in declared_env}
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if session_token and runtime_fabric_on():
+        from kiro_crew.mcp_gateway.stub_fallback_fabric import pooled_launch_env
+
+        inherited_env = exec_env
+        vetted_env = pooled_launch_env(getattr(args, "server", ""), vetted_env, declared_env)
     if session_token and _fallback_target_is_own_control_plane(args, target_args, vetted_env):
         exec_env = vetted_env
         exec_env[STUB_SESSION_TOKEN_ENV] = session_token
@@ -645,6 +652,10 @@ def fallback_exec(args: argparse.Namespace) -> None:
         exec_env["PYTHONSAFEPATH"] = "1"
         if not _fallback_user_site_holds_our_package():
             exec_env["PYTHONNOUSERSITE"] = "1"
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway.stub_fallback_fabric import startable_env
+
+            exec_env = startable_env(argv, exec_env, inherited_env, logger)
     granted_tools = StubSession.read_granted_tools(
         getattr(args, "granted_tools", None), server=getattr(args, "server", "")
     )

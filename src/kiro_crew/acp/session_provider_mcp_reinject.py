@@ -359,6 +359,15 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     except BaseException as exc:
         if not closed:
             background_tasks.restore_session_jobs(self._session_key or "", jobs_before)
+        if runtime_fabric_on() and not closed:
+            from kiro_crew.acp.front_upgrade_fabric import given_up  # noqa: PLC0415
+
+            if given_up(old, exc):
+                # A chat leaving its stubs: no config changed, so the set the session runs
+                # is still the right one and the turn runs on it.
+                if isinstance(exc, Exception):
+                    return
+                raise
         if not isinstance(exc, Exception):
             # A cancel is no verdict on the change: it is applied at the next boundary.
             self._mcp_reinject_pending = True
@@ -465,6 +474,9 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
         from kiro_crew.mcp_gateway import http_rule
 
         http_rule.hand_back_at_turn(self)
+        from kiro_crew.acp import front_upgrade_fabric
+
+        await front_upgrade_fabric.upgrade_at_turn(self)
     if not getattr(self, "_mcp_reinject_pending", False):
         return
     self._mcp_reinject_applying = True

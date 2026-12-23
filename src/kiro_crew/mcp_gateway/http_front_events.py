@@ -223,3 +223,22 @@ def asks_changed() -> None:
         from kiro_crew.mcp_gateway import http_front_stop
 
         http_front_stop.follow_questions()
+
+
+def _not_delivered(server_id: Any, why: str) -> dict[str, Any]:
+    """The answer to a server's request no client will answer."""
+    error = {"code": -32603, "message": f"not delivered: {why}"}
+    return {"jsonrpc": "2.0", "id": server_id, "error": error}
+
+
+def _void(client_ids: list[str]) -> list[dict[str, Any]]:
+    """The cancels that take back questions whose server is gone."""
+    why = "the MCP server ended"
+    return [
+        {
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"requestId": client_id, "reason": why},
+        }
+        for client_id in client_ids
+    ]

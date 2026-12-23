@@ -17,6 +17,8 @@ import contextlib
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
+from kiro_crew.mcp_gateway.stub_connect_fabric import CONNECT_METHODS
+
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.http_front import _Grant
 
@@ -176,6 +178,24 @@ def _end_serve(serve: asyncio.Task[Any], writer: asyncio.StreamWriter) -> None:
     writer.transport.abort()
 
 
+def stopping() -> bool:
+    """Whether :func:`begin_stop` ran and no front started since."""
+    from kiro_crew.mcp_gateway import http_front as front
+
+    return bool(front._STATE.get("stopping"))
+
+
+def leaves_to_next_daemon(method: Any) -> bool:
+    """Whether this daemon is stopping and *method* is one an engine's connect sends.
+
+    Such a request is left unanswered: its connection then closes, and the stub
+    (``stub_connect_fabric``) or the engine (``acp.mcp_reattempt``) sends it again to the
+    next daemon. An error would end the connect, and the engine never starts that server
+    again for the session.
+    """
+    return stopping() and method in CONNECT_METHODS
+
+
 async def begin_stop() -> None:
     """Take no new work while the daemon's stop drains the calls in flight.
 
@@ -279,7 +299,13 @@ async def stop() -> None:
     runner = front._STATE.get("runner")
     front._STATE.pop("sock", None)
     front._STATE.update(
-        port=0, drain_port=0, runner=None, serve=None, backend_up=None, retreated=None
+        port=0,
+        drain_port=0,
+        runner=None,
+        serve=None,
+        backend_up=None,
+        retreated=None,
+        attested=None,
     )
     if runner is not None:
         with contextlib.suppress(Exception):
