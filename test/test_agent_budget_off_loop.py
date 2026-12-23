@@ -155,6 +155,7 @@ async def test_the_spawn_gate_never_answers_from_a_missing_or_old_reading(clock,
         available[0] = now_mb
         assert budget.below_danger_line() is True  # unknown until the reading lands
         await budget.fresh_reading()
+        await _landed(budget)  # a slow thread outlasts ``fresh_reading``'s own bound
         assert budget.below_danger_line() is low
         clock.advance(STALE_SECS + 1)
 

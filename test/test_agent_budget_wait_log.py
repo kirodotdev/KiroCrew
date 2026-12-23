@@ -24,7 +24,13 @@ _LOGGER = "kiro_crew.agent_budget"
 
 
 def _budget(clock: Clock) -> AgentBudget:
-    return AgentBudget(read_free=lambda: 200, floor=0, clock=clock, cap_enabled=lambda: True)
+    return AgentBudget(
+        read_free=lambda: 200,
+        read_machine=lambda: 0,
+        floor=0,
+        clock=clock,
+        cap_enabled=lambda: True,
+    )
 
 
 async def _capped(budget: AgentBudget, clock: Clock) -> None:

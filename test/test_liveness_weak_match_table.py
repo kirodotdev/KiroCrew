@@ -21,6 +21,7 @@ import json
 import pytest
 from test_acp_liveness import FakeProc, _Clock
 
+from conftest import requires_symlinks
 from kiro_crew.acp.liveness import (
     CHILD_EXIT_GRACE_SECS,
     EVIDENCE_SHELL_CHILD_ABSENT,
@@ -281,7 +282,10 @@ def run_scenario(tmp_path, name: str) -> tuple[str, ...]:
 _RANK = {VERDICT_DEAD: 0, A: 1, VERDICT_UNKNOWN: 2, VERDICT_WORKING: 3}
 
 
-@pytest.mark.parametrize("name", list(SCENARIOS))
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param(n, marks=requires_symlinks) if n in BLOCKED else n for n in SCENARIOS],
+)
 def test_every_cell_reads_its_recorded_verdict(tmp_path, name):
     assert run_scenario(tmp_path, name) == NEW[name]
 

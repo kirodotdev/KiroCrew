@@ -50,9 +50,9 @@ class _World:
         self.ahead = 0.0
         self.low = low
         loop = asyncio.get_running_loop()
-        loop_time, awake_now = loop.time, platform_compat.awake_now
+        loop_time, awake = loop.time, platform_compat.awake_now()
         monkeypatch.setattr(loop, "time", lambda: loop_time() + self.ahead)
-        monkeypatch.setattr(platform_compat, "awake_now", lambda: awake_now() + self.ahead)
+        monkeypatch.setattr(platform_compat, "awake_now", lambda: awake + self.ahead)
         self.budget = AgentBudget(
             read_free=lambda: max(0, SLOTS - int(self.budget.in_use)),
             read_machine=lambda: SLOTS,
