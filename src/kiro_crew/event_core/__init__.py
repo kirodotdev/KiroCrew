@@ -5,11 +5,19 @@ Depends on nothing outside itself and the standard library
 it never adapts to them.
 """
 
-from kiro_crew.event_core.envelope import EVENT_VERSION, KIND_DUE, Event, due, event
+from kiro_crew.event_core.envelope import (
+    EVENT_VERSION,
+    KIND_DUE,
+    Event,
+    due,
+    event,
+    occurrence_id,
+)
 from kiro_crew.event_core.outcome import ACCEPTED, ERROR, REFUSED, Outcome
-from kiro_crew.event_core.policies import DeferWhenBusy, SkipWhenBusy
+from kiro_crew.event_core.policies import DeferWhenBusy, FirstMatch, SkipWhenBusy
 from kiro_crew.event_core.ports import (
     BusyPolicy,
+    DispatchPolicy,
     DueSink,
     Handler,
     LoopDrivesQuery,
@@ -19,6 +27,7 @@ from kiro_crew.event_core.ports import (
 from kiro_crew.event_core.recorder import FanoutRecorder, LogRecorder, MemoryRecorder
 from kiro_crew.event_core.registry import Binding, BindingRegistry
 from kiro_crew.event_core.router import (
+    DIAGNOSTIC_ID_MAX,
     NO_ROUTE,
     OUTCOME_CANCELLED,
     OUTCOME_COMPLETED,
@@ -31,10 +40,12 @@ from kiro_crew.event_core.router import (
     NullRuntime,
     ShadowReading,
     ShadowStats,
+    diagnostic_id,
 )
 
 __all__ = [
     "ACCEPTED",
+    "DIAGNOSTIC_ID_MAX",
     "ERROR",
     "EVENT_VERSION",
     "KIND_DUE",
@@ -51,10 +62,12 @@ __all__ = [
     "BindingRegistry",
     "BusyPolicy",
     "DeferWhenBusy",
+    "DispatchPolicy",
     "DueSink",
     "Event",
     "EventRouter",
     "FanoutRecorder",
+    "FirstMatch",
     "Handler",
     "LogRecorder",
     "LoopDrivesQuery",
@@ -66,6 +79,8 @@ __all__ = [
     "ShadowReading",
     "ShadowStats",
     "SkipWhenBusy",
+    "diagnostic_id",
     "due",
     "event",
+    "occurrence_id",
 ]

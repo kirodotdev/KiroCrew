@@ -24,12 +24,12 @@ class _Sink:
         self.events: list[Event] = []
 
     def __call__(self, event: Event) -> None:
-        assert event.kind == KIND_DUE and event.id == event.payload["schedule_id"]
+        assert event.kind == KIND_DUE and event.resource_id == event.payload["schedule_id"]
         self.events.append(event)
 
     @property
     def dues(self) -> list[str]:
-        return [e.id for e in self.events]
+        return [e.resource_id for e in self.events]
 
 
 def _clock(**kw) -> tuple[DeadlineClock, _Sink, ManualClock]:

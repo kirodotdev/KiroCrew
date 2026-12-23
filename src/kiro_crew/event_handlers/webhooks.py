@@ -46,8 +46,17 @@ Run = Callable[[Any], Awaitable[Any]]
 
 
 def hook_event(session_key: str, registered: bool, call: Any) -> Event:
-    """The envelope of one accepted call for *session_key*; *call* is the runner's input."""
-    return event(SOURCE, KIND_CALLBACK, session_key, {CALL: call, REGISTERED: bool(registered)})
+    """The envelope of one accepted call for *session_key*; *call* is the runner's input.
+
+    ``id`` and ``resource_id`` are both the hook session key.
+    """
+    return event(
+        SOURCE,
+        KIND_CALLBACK,
+        session_key,
+        {CALL: call, REGISTERED: bool(registered)},
+        resource_id=session_key,
+    )
 
 
 def part_of(registered: bool) -> str:

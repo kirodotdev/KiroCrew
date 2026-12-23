@@ -41,12 +41,17 @@ Run = Callable[[Any], Awaitable[Any]]
 Predicate = Callable[[Any], bool]
 
 
-def channel_event(record: dict[str, Any]) -> Event:
-    """The envelope of one event record the shim hands its ``take``."""
+def channel_event(record: dict[str, Any], session_key: str = "") -> Event:
+    """The envelope of one event record the shim for *session_key* hands its ``take``.
+
+    ``id`` is the server's own ``eventId``; ``resource_id`` is *session_key*.
+    """
     data = record.get("data")
     kind = data.get("kind") if isinstance(data, dict) else None
     kind = kind if kind in (KIND_STOP, KIND_MEMBER) else KIND_MESSAGE
-    return event(SOURCE, kind, str(record.get("eventId") or "-"), {EVENT: record})
+    return event(
+        SOURCE, kind, str(record.get("eventId") or "-"), {EVENT: record}, resource_id=session_key
+    )
 
 
 def channel_host_registry(
@@ -107,9 +112,9 @@ def build_for_conformance(make_run: Callable[[str], Run]) -> tuple[BindingRegist
         return {"eventId": f"chat:bot:{n}", "cursor": str(n), "data": data, "routed": routed}
 
     events = [
-        channel_event(record(1, KIND_STOP)),
-        channel_event(record(2, KIND_MEMBER)),
-        channel_event(record(3, routed=True)),
-        channel_event(record(4)),
+        channel_event(record(1, KIND_STOP), "session:conformance"),
+        channel_event(record(2, KIND_MEMBER), "session:conformance"),
+        channel_event(record(3, routed=True), "session:conformance"),
+        channel_event(record(4), "session:conformance"),
     ]
     return registry, events

@@ -73,7 +73,7 @@ from kiro_crew.dashboard.handlers.hooks_webhook_intake import (
     _with_restored_context,
 )
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.event_core import BindingRegistry, Event, EventRouter
+from kiro_crew.event_core import BindingRegistry, Event, EventRouter, diagnostic_id
 from kiro_crew.event_handlers import webhooks as webhook_handlers
 from kiro_crew.execution_context import ExecutionContext, clear_session_execution
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
@@ -785,7 +785,8 @@ async def _dispatch_hook(router: EventRouter, evt: Event, session_key: str) -> t
     # The router is built per call, so its attempt for this event is this dispatch.
     # With no attempt to read, only a refusal is known not to have run the handler:
     # releasing a permit the runner's ``finally`` also releases would grow capacity.
-    attempt = next((a for a in reversed(router.attempts()) if a.event_id == evt.id), None)
+    attempt_id = diagnostic_id(evt.id)
+    attempt = next((a for a in reversed(router.attempts()) if a.event_id == attempt_id), None)
     started = "accepted" in attempt.stages if attempt is not None else not outcome.is_refused
     if not started:
         _hook_inflight_sessions.discard(session_key)

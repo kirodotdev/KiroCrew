@@ -69,7 +69,8 @@ async def test_on_records_each_stage_of_the_attempt_for_timer_and_run_now(
     gw, job = _make_gw_for_llm(), _make_llm_job()
     await _fire(gw, job, trigger=trigger)
     (attempt,) = gw._cron_router.attempts()
-    assert (attempt.source, attempt.event_id, attempt.trigger) == ("cron", job.id, trigger)
+    assert (attempt.source, attempt.resource_id, attempt.trigger) == ("cron", job.id, trigger)
+    assert attempt.event_id.startswith(f"{job.id}@")
     assert attempt.binding == cron_handlers.BINDING_AUTOMATION
     assert attempt.outcome == OUTCOME_COMPLETED
     assert list(attempt.stages) == ["triggered", "routed", "accepted", "completed"]
@@ -314,7 +315,11 @@ async def test_run_now_on_the_real_service_goes_through_the_router(
         await service.stop()
     records = [r.getMessage() for r in caplog.records]
     (attempt,) = gw._cron_router.attempts()
-    assert (attempt.event_id, attempt.trigger, attempt.binding) == (job.id, "manual", "automation")
+    assert (attempt.resource_id, attempt.trigger, attempt.binding) == (
+        job.id,
+        "manual",
+        "automation",
+    )
     assert attempt.outcome == OUTCOME_COMPLETED
     assert any(
         m.startswith("routing.core=on: cron router bound 4 handlers") for m in records

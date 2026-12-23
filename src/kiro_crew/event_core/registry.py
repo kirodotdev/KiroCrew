@@ -2,6 +2,11 @@
 
 A source registers its bindings here; the router reads them. Adding a source or
 a handler is a :meth:`BindingRegistry.register` call, never a router edit.
+
+The registry answers every matching binding, in order (:meth:`BindingRegistry.matching`);
+which of them run is the router's dispatch policy. First match
+(:class:`~kiro_crew.event_core.policies.FirstMatch`, :meth:`BindingRegistry.resolve`)
+is the current default policy, not a constraint of the registry.
 """
 
 from __future__ import annotations
@@ -42,12 +47,23 @@ class BindingRegistry:
         self._bindings.append(binding)
         return binding
 
-    def resolve(self, event: Event) -> Binding | None:
-        """The first binding whose ``matches`` holds; runs nothing."""
-        for binding in self._bindings:
+    def iter_matching(self, event: Event) -> Iterator[Binding]:
+        """Each binding whose ``matches`` holds, in order, asking each predicate
+        only when the previous match has been taken; runs nothing."""
+        for binding in tuple(self._bindings):
             if binding.matches(event):
-                return binding
-        return None
+                yield binding
+
+    def matching(self, event: Event) -> tuple[Binding, ...]:
+        """Every binding whose ``matches`` holds, in order; runs nothing."""
+        return tuple(self.iter_matching(event))
+
+    def resolve(self, event: Event) -> Binding | None:
+        """The first of :meth:`matching` (the first-match policy's pick); runs nothing.
+
+        Asks no predicate past the first match.
+        """
+        return next(self.iter_matching(event), None)
 
     def names(self) -> tuple[str, ...]:
         return tuple(b.name for b in self._bindings)

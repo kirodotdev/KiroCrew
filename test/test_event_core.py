@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from kiro_crew.event_core import (
+    DIAGNOSTIC_ID_MAX,
     EVENT_VERSION,
     KIND_DUE,
     NO_ROUTE,
@@ -84,8 +85,15 @@ def test_an_event_carries_its_version_and_refuses_another() -> None:
 
 def test_the_scheduler_event_names_only_the_schedule_and_occurrence() -> None:
     evt = due("job-1", 1700000000.0)
-    assert (evt.kind, evt.id, evt.occurred_at) == (KIND_DUE, "job-1", 1700000000.0)
+    assert (evt.kind, evt.resource_id, evt.occurred_at) == (KIND_DUE, "job-1", 1700000000.0)
     assert dict(evt.payload) == {"schedule_id": "job-1", "occurrence": 1700000000.0}
+
+
+def test_a_firing_keeps_its_id_and_another_occurrence_gets_another() -> None:
+    first, retry, later = due("job-1", 5.0), due("job-1", 5.0), due("job-1", 6.0)
+    assert first.id == retry.id != later.id
+    assert first.resource_id == later.resource_id == "job-1"
+    assert due("job-2", 5.0).id != first.id
 
 
 # ── outcome ──
@@ -116,6 +124,18 @@ def test_registering_extends_the_order_without_touching_the_router() -> None:
         registry.register(Binding("a", _yes, a))
     with pytest.raises(ValueError):
         registry.register(Binding("d", _yes, a), before="missing")
+
+
+def test_matching_answers_every_match_in_order_and_resolve_the_first() -> None:
+    a, b, c = (_Fixed(n, Outcome.accepted(n)) for n in "abc")
+    registry = BindingRegistry("test")
+    registry.register(Binding("a", _yes, a))
+    registry.register(Binding("b", lambda e: e.id == "x", b))
+    registry.register(Binding("c", _yes, c))
+    assert [m.name for m in registry.matching(_evt("x"))] == ["a", "b", "c"]
+    assert [m.name for m in registry.matching(_evt("y"))] == ["a", "c"]
+    assert registry.resolve(_evt("y")).name == "a"
+    assert BindingRegistry("empty").matching(_evt()) == ()
 
 
 # ── router ──
@@ -244,6 +264,71 @@ async def test_the_memory_ring_is_bounded() -> None:
     attempts = router.attempts()
     assert len(attempts) == ATTEMPT_HISTORY
     assert attempts[0].event_id == "5"
+
+
+@pytest.mark.asyncio
+async def test_a_second_dispatch_policy_runs_every_matching_handler() -> None:
+    class RunAll:
+        async def dispatch(self, matches, run) -> Outcome:
+            outcome = None
+            for binding in matches:
+                outcome = await run(binding)
+            return outcome
+
+    a, b = _Fixed("a", Outcome.accepted("a")), _Fixed("b", Outcome.accepted("b"))
+    skipped = _Fixed("skipped", Outcome.accepted())
+    bindings = (
+        Binding("a", _yes, a),
+        Binding("skipped", lambda e: False, skipped),
+        Binding("b", _yes, b),
+    )
+    outcome = await _router(*bindings, policy=RunAll()).dispatch(_evt())
+    assert outcome.unwrap() == "b"
+    assert (a.calls, b.calls, skipped.calls) == (1, 1, 0)
+    first_only = _router(*bindings)
+    assert (await first_only.dispatch(_evt())).unwrap() == "a"
+    assert (a.calls, b.calls) == (2, 1)
+    assert first_only.attempts()[0].binding == "a"
+
+
+@pytest.mark.asyncio
+async def test_the_first_match_asks_no_predicate_past_its_pick() -> None:
+    def never_asked(_evt) -> bool:
+        raise AssertionError("asked past the first match")
+
+    router = _router(
+        Binding("only", _yes, _Fixed("only", Outcome.accepted(1))),
+        Binding("later", never_asked, _Fixed("later", Outcome.accepted(2))),
+    )
+    assert (await router.dispatch(_evt())).unwrap() == 1
+    assert router.resolve(_evt()).name == "only"
+
+
+@pytest.mark.asyncio
+async def test_a_long_event_id_is_cut_in_the_record_and_kept_on_the_event(caplog) -> None:
+    seen: list[Event] = []
+
+    class Keep:
+        name = "keep"
+
+        async def handle(self, evt, runtime) -> Outcome:
+            seen.append(evt)
+            return Outcome.accepted()
+
+    long_id = "x" * 10_000
+    router = _router(Binding("keep", _yes, Keep()))
+    evt = event("test", "thing", long_id, resource_id="r" * 10_000)
+    with caplog.at_level("INFO", logger="kiro_crew.event_core.recorder"):
+        await router.dispatch(evt)
+    (attempt,) = router.attempts()
+    assert attempt.event_id.startswith("x" * DIAGNOSTIC_ID_MAX)
+    assert len(attempt.event_id) < DIAGNOSTIC_ID_MAX + 20
+    assert attempt.event_id.endswith(f"(+{10_000 - DIAGNOSTIC_ID_MAX})")
+    assert len(attempt.resource_id) < DIAGNOSTIC_ID_MAX + 20
+    (line,) = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.event_core.recorder"]
+    assert len(line) < 3 * DIAGNOSTIC_ID_MAX
+    assert seen == [evt] and seen[0].id == long_id
+    assert len(router.shadow_resolve(evt).event_id) < DIAGNOSTIC_ID_MAX + 20
 
 
 # ── shadow ──

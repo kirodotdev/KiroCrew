@@ -690,7 +690,7 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   clients. `Mcp-Name` is not sent.
 - **Event-routing core.** Each event the shim hands `take` is, after the
   `server.ready` gate, an `event_core` envelope (`event_handlers/channel_host.py`,
-  part `channel_host`) resolved over the shim's own branches as bindings, in their
+  part `channel_host`; `id` the server's `eventId`, `resource_id` the shim's session) resolved over the shim's own branches as bindings, in their
   order: `stop` (a Stop while the host has a Stop handler), `member` and `routed`
   (a server routed per session), `direct`. The predicates and branch handlers are
   the host's, injected in `ChannelHost._shim`. Off resolves the registry and runs

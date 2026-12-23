@@ -349,7 +349,7 @@ class AutoEvents:
             # ``routing.core`` (part ``mcp_events``): after the ceiling, the source's
             # one ``session_wake`` binding (``event_handlers.mcp_events``). A refusal
             # or no route holds the event, as a session that cannot take it does.
-            evt = mcp_events.mcp_event(event)
+            evt = mcp_events.mcp_event(event, server)
             mode = routing_core.mode(mcp_events.SOURCE)
             if mode == "on":
                 outcome = await router.dispatch(evt, trigger="mcp_event")
