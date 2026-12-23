@@ -64,7 +64,7 @@ async def test_a_failed_schedule_turn_tells_the_owner_and_a_skip_does_not() -> N
     with patch.object(runs, "fire", failed):
         result, _, _ = await _fire(gw, job)
     assert result is None
-    gw._alert_cron_failure.assert_awaited_once_with(job, "the engine failed")
+    gw._alert_cron_failure.assert_awaited_once_with(job, "the engine failed", uncounted=False)
 
     gw, job = _make_gw_for_llm(), _make_llm_job()
     job.created_by = runs.owner_tag(None)
@@ -72,6 +72,32 @@ async def test_a_failed_schedule_turn_tells_the_owner_and_a_skip_does_not() -> N
     with patch.object(runs, "fire", AsyncMock(return_value=runs.GRANT_PAUSED_SKIP)):
         await _fire(gw, job)
     gw._alert_cron_failure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cannot_clear", [True, False])
+async def test_an_uncounted_refusal_tells_the_owner_only_with_refusal_cannot_clear_set(
+    cannot_clear: bool,
+) -> None:
+    # A refusal before dispatch that counted no failure and was not busy (a 500 or 503,
+    # or a one-shot's deleted conversation) sets ``refusal_cannot_clear`` and tells its
+    # owner; a busy conversation clears on a retry and tells nothing. The callback counts
+    # no failure.
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    job.created_by = runs.owner_tag(None)
+    gw._alert_cron_failure = AsyncMock(return_value=True)
+
+    async def refused(_state, job, _svc):
+        job.last_status, job.last_error = "error", "no such conversation"
+        job.run_never_started, job.refusal_cannot_clear = True, cannot_clear
+
+    with patch.object(runs, "fire", refused):
+        result, _, _ = await _fire(gw, job)
+    assert (result, job.consecutive_failures) == (None, 0)
+    if cannot_clear:
+        gw._alert_cron_failure.assert_awaited_once_with(job, "no such conversation", uncounted=True)
+    else:
+        gw._alert_cron_failure.assert_not_awaited()
 
 
 @pytest.mark.asyncio

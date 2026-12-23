@@ -687,6 +687,29 @@ class TestSavePathRefusesAnUnusablePin:
         assert KiroCrewConfig.load().agents[name].model == "claude-fable-5.1"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "harness, status", [("", 400), (ACP_BACKEND_KAS, 400), ("claude", 200)]
+    )
+    async def test_a_5_6_pin_is_stored_only_where_its_harness_serves_it(
+        self, harness: str, status: int
+    ) -> None:
+        """kiro-cli lists no 5.6 model yet, so only a Bot on the Claude harness stores it."""
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        name = _bot(harness)
+        app = _crud_app()
+        app["state"] = SimpleNamespace(sessions=SimpleNamespace(active_providers=lambda: []))
+
+        async with TestClient(TestServer(app)) as client:
+            response = await client.put(f"/api/agents/{name}", json={"model": "claude-opus-5-6"})
+            assert response.status == status, await response.text()
+            if status == 400:
+                assert (await response.json())["code"] == "invalid_model"
+
+        stored = KiroCrewConfig.load().agents[name].model
+        assert stored == ("claude-opus-5-6" if status == 200 else "")
+
+    @pytest.mark.asyncio
     async def test_a_usable_pin_is_accepted(self, seeded_agent):
         async with TestClient(TestServer(_crud_app())) as client:
             resp = await client.post(
@@ -931,6 +954,25 @@ class TestNoCatalogRefusesAPinKiroHasNoIdFor:
         reason = _validate_role_model("claude-fable-5.1", SimpleNamespace(app={}), backend=backend)
 
         assert reason is None
+
+    @pytest.mark.parametrize("pin", ["claude-opus-5-6", "claude-sonnet-5.6"])
+    def test_a_5_6_pin_is_served_by_the_claude_backend(self, pin):
+        from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE
+        from kiro_crew.dashboard.handlers.core import _validate_role_model
+
+        reason = _validate_role_model(pin, SimpleNamespace(app={}), backend=ACP_BACKEND_CLAUDE)
+
+        assert reason is None
+
+    @pytest.mark.parametrize("backend", [ACP_BACKEND_KIRO, ACP_BACKEND_KAS])
+    @pytest.mark.parametrize("pin", ["claude-opus-5-6", "claude-sonnet-5.6"])
+    def test_a_5_6_pin_is_refused_on_kiro_without_a_catalog(self, backend, pin):
+        # kiro-cli lists no 5.6 model yet, so neither row carries an acp id.
+        from kiro_crew.dashboard.handlers.core import _validate_role_model
+
+        reason = _validate_role_model(pin, SimpleNamespace(app={}), backend=backend)
+
+        assert reason == f"{pin!r} is not a model kiro-cli serves; choose another model or 'auto'."
 
 
 class TestCrewmateCreateCardModelPin:
