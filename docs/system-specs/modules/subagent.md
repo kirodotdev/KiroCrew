@@ -6986,9 +6986,20 @@ The mechanism is one extra window plus one env value, applied at three seams:
   AWS helper's folder. So a gateway restart, which hands a shared engine's directory back to
   none of its chats, does not empty their folders. The resume says which directory it was
   (`note_earlier`, from `_recorded_tree_of_own_session_tree`); loose files in a directory
-  several chats recorded go to nobody. The moves follow no link. A chat that started a
-  sub-agent since the gateway started leaves its folder, which a child on its own process
-  may still use. An absolute path into the old directory, written down before the move, no
+  several chats recorded go to nobody. The moves follow no link and replace no file: an
+  entry whose name is taken arrives as `<name>.from-<directory>`. One durable record says
+  where a chat's files are: the index row `\x00files` (session key to the directories that
+  hold its files, `agent_scratch_trees_fabric.Place`). It is written for every owner with a
+  folder before a shared directory's bindings are weighed (`note_owners`), so the first
+  chat to resume does not hide the others' folders, and before the first rename of a move
+  until the last one, so a move that was interrupted or refused (a file held open on
+  Windows) is finished by the chat's next start. A directory a session of the chat, a
+  second start of it or a sub-agent it started may be using now (`_in_use`: the live
+  processes its owner marker names) is left as it is and recorded the same way; a
+  sub-agent whose process has ended holds nothing back. Before each scratch sweep
+  `hold_from_sweep` marks in use the directories of hibernated chats, until their idle
+  timeout passes, and those a move is still owed from, for seven days. With the fabric off
+  the row is not read, and the next index write drops it. An absolute path into the old directory, written down before the move, no
   longer resolves; `$KIROCREW_SCRATCH` does. A folder that cannot be made (a link at its name, a window that
   is gone) leaves the session on the window. Limits: only the Kiro engine takes a
   value per session, so chats sharing a process of another harness still share one

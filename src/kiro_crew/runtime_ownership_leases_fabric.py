@@ -627,6 +627,21 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         held = [e for e in self._entries if e.holds_unconfirmed(session_key)]
         return [e.runtime for e in held if self._alive(e)]
 
+    def session_starts(self, session_key: str) -> int:
+        """How many starts or live sessions of *session_key* hold a place now, this one
+        included. Any thread."""
+        held = [k for e in list(self._entries) if self._alive(e) for k in list(e.leases.values())]
+        held += [k for founding in list(self._foundings) for k in list(founding.sessions)]
+        return held.count(session_key)
+
+    def keys_of_pid(self, pid: int) -> frozenset[str] | None:
+        """The sessions with a lease on the live runtime *pid*; None when it is not one of
+        this table's. Any thread."""
+        entries = [e for e in list(self._entries) if _pid_of(e.runtime) == pid and self._alive(e)]
+        if not entries:
+            return None
+        return frozenset(k for e in entries for k in list(e.leases.values()) if k)
+
     def goes_back(self, key: Hashable, session_key: str, cap: int) -> bool:
         """Whether :meth:`_pick` sends this start back to one of them now."""
         return any(self._takes_back(e, key, session_key, cap) for e in self._entries)

@@ -281,6 +281,11 @@ async def _settle_ownership(
     # directory was bound to when a resume could not settle it. A key that has
     # moved away since still owns what it staged there.
     owners = members | (marked or frozenset()) | (former or frozenset()) | (held or frozenset())
+    if runtime_fabric_on() and len(owners) > 1:
+        # A refusal below unbinds every owner; each one's own folder stays recorded.
+        from kiro_crew.session_scratch_fabric import note_owners  # noqa: PLC0415 -- on only
+
+        await run_to_completion(asyncio.to_thread(note_owners, tree, owners))
     # Live slots and run records place most owners without the persisted lineage
     # (a chat and its own dedicated subagent, for one). The lineage is needed only
     # when those answers disagree: a chat with no live slot reads as its own tree,
