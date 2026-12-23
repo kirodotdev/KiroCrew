@@ -31,7 +31,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import turn_timing
 from kiro_crew.acp import kiro_signin_hold
@@ -1388,8 +1388,6 @@ async def _start_kiro_runtime_impl(
         # A live reload re-sends exactly the policy this SID stated.
         self.kas_memory_mode = handle.kas_memory_mode
         if share is not None and runtime_fabric_on():
-            from typing import cast
-
             from kiro_crew.runtime_ownership import table
             from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
