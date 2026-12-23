@@ -1141,6 +1141,8 @@ async def test_a_key_in_another_letter_case_cannot_shed_the_floor(tmp_path, monk
         transcript = state.conversation_log._path(f"dashboard:{other}")
         transcript.parent.mkdir(parents=True, exist_ok=True)
         transcript.write_text("{}\n")
+        # As on a case-sensitive volume, where the deleted chat's own name finds no file.
+        monkeypatch.setattr(state.conversation_log, "has_log", lambda key: False)
         await chat_sandbox_floor.retire_floors(state, [SESSION])
         assert _path().read_bytes() == before
         return

@@ -533,8 +533,8 @@ class ChatSlotSDK:
         existing = state.get_slot(key)
         if existing is not None:
             self._require_own(existing)
+            await _load_window(existing)
             if sandbox is None:
-                await _load_window(existing)
                 return existing, False
         log = state.conversation_log
         meta: dict[str, Any] = {}
@@ -629,8 +629,6 @@ class ChatSlotSDK:
                     )
                     with reservation:
                         saved = await asyncio.to_thread(prepare)
-                        if existing is not None:
-                            await _load_window(existing)
                         current_meta = (
                             await asyncio.to_thread(self._saved_meta, state, key)
                             if existing is None

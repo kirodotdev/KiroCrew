@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import threading
 import weakref
 from collections import Counter
@@ -152,10 +153,16 @@ def other_spelling(session_key: str) -> bool:
 
 
 def saved_in_another_case(log: Any, session_key: str) -> bool:
-    """Whether *log* holds a transcript of this key in another letter case. Blocking."""
-    stem, key = _stem(session_key), _key(session_key)
-    names = (path.stem for path in log._dir.glob("*.jsonl"))
-    return any(name != stem and name.casefold() == key for name in names)
+    """Whether *log* holds a transcript of this key in another letter case. Blocking.
+
+    A folder that exists and cannot be listed raises ``OSError``.
+    """
+    own, folded = f"{_stem(session_key)}.jsonl", f"{_key(session_key)}.jsonl"
+    try:
+        names = os.listdir(log._dir)
+    except FileNotFoundError:
+        return False
+    return any(name != own and name.casefold() == folded for name in names)
 
 
 def _read_record(session_key: str) -> tuple[str, str]:
@@ -416,13 +423,22 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
         # A Slack thread can have a second transcript under its older bare name.
         if any(log.has_log(name) for name in transcript_lock_stems(stem)):
             return
+        damaged_and_shared = False
+        try:
+            other_spelling(stem)
+        except OSError:
+            # It names no chat, so another spelling's may be its own. Read before the
+            # lock, which every start waits for.
+            try:
+                damaged_and_shared = saved_in_another_case(log, stem)
+            except OSError:
+                damaged_and_shared = True
         with _WRITE_LOCK:
             try:
                 if other_spelling(stem):
                     return
             except OSError:
-                # A damaged record names no chat, so another spelling's may be its own.
-                if saved_in_another_case(log, stem):
+                if damaged_and_shared:
                     return
             _unlink_floor(_key(stem))
 

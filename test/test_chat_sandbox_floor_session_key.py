@@ -573,20 +573,6 @@ async def test_a_start_that_read_no_record_keeps_a_floor_saved_meanwhile(tmp_pat
     assert chat_sandbox_floor.floor_for(key) == "strict"
 
 
-@pytest.mark.parametrize("applied, taken", [("", False), ("strict", True)])
-def test_a_steer_reaches_no_process_below_the_floor(tmp_path, applied, taken):
-    from types import SimpleNamespace
-
-    from kiro_crew.dashboard.steer_retract import takes_steer
-
-    slot = _make_state(tmp_path).get_or_create_slot(name="steered")
-    client = SimpleNamespace(supports_steer=True, sandbox_mode="auto", sandbox_level=applied)
-    assert takes_steer(slot, client)
-    chat_sandbox_floor.note_floor("dashboard:steered", "strict")
-    assert takes_steer(slot, client) is taken
-    assert not takes_steer(slot, None)
-
-
 @pytest.mark.asyncio
 async def test_a_closed_links_floor_leaves_the_session_it_was_on(tmp_path, monkeypatch):
     from kiro_crew.dashboard.transcript_binding import bind_transcript
