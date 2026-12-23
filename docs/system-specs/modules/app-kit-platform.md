@@ -3774,16 +3774,15 @@ the one-time import first, so the import's lock is the only lock needed.
   only an entry at or under a core route's namespace, `app_holds_exact_entry` only
   `=<path>`). A built-in's owner-held entries stay held
   (`builtin_owner_held`). So an update holds every family an install withholds
-  (`_OWNER_APPROVED_FAMILIES`) except `agentTools`. The update approves an added entry
+  (`_OWNER_APPROVED_FAMILIES`), `agentTools` among them. The update approves an added entry
   only: one an earlier version declared and the owner did not approve keeps waiting,
   even after a version that dropped it (`protected_app_state.declared_before`, read from
   `app-grants/<app>.declared-before.json` under `member-records/` and never from
   `app.json`: each install, update, automatic update, adoption and registration adds
   its version's entries with `record_declared` as it puts that version in place, a
   rollback puts it back, and an uninstall removes it; an entry approved before a version
-  dropped it waits again), a replaced manifest that cannot be read approves nothing new,
-  and an agent tool the owner turned off (`revoked_agent_tools_or_none`, or that list
-  unreadable) stays off. An app put in place before the record existed seeds it once on
+  dropped it waits again), and a replaced manifest that cannot be read approves nothing
+  new. An app put in place before the record existed seeds it once on
   its first update or re-registration from the replaced manifest; what that seed cannot
   know is a stated limit (`rfc-app-update-held-grants.md`). With no manifest to seed
   from, or a record that does not parse, the record is marked `historyIncomplete`, and
@@ -8797,10 +8796,10 @@ fresh `register_external_app(agent_tools_consent=...)` registrations for self-ma
 registry apps approve only the listed entries the cloned manifest still declares.
 Re-registration never adds approval from this argument. An install with no card
 (the row lists no tools, the repository was already trusted, a CLI or folder install)
-approves none, and the detail page's approval notice offers them. An update approves a
-new or changed tool with the update (`_approved_grants_after_update`, "What an update
-approves itself"), except a tool the owner turned off, which stays off; a tool still
-waiting stops listing, the app's other tools keep working, and the notice offers the
+approves none, and the detail page's approval notice offers them. An update holds a
+new or changed tool back like any held widening (`update_held_grants.held_on_update`,
+as `docs/decisions/2026-12-20-a-pinned-apps-new-or-changed-agent-tools-wait-for-the-owners-approval.md` decides):
+it stops listing at once, the app's other tools keep working, and the notice offers the
 held-back tools (`agentToolsGrant.staged`, by name and description) for the owner to
 approve through `enable_app(grants_consent=...)`. A first-party or adopted app's tools need no
 grant, so its held-back `agentTools` entries never count as a widening
@@ -16210,7 +16209,7 @@ a set written before this host knew the family approves none. The family is in
 no verb, and the owner approves each on the app's page through the same
 `POST /api/apps/{name}/enable` consent the other staged families use. An update that adds
 a verb holds that verb back for the owner and keeps the approved ones: an update holds
-every family an install withholds but `agentTools` ("What an update approves itself"). The app row carries
+every family an install withholds ("What an update approves itself"). The app row carries
 `browserGrant` (`approved`, `staged`, and `preview`, whether the switch is on), which the
 detail page reads for its box and its approval notice; the trust prompt and the CLI
 install summary list each declared verb and say install approves none.

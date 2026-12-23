@@ -639,19 +639,11 @@ def test_install_update_and_approval_end_to_end(real_home, tmp_path):
         _tool("fake_app_tag"),
     )
     assert update_app(_source(tmp_path, v2, "1.1.0")).ok
-    # The update approves the changed and the added tool itself (``update_held_grants``).
-    assert _names() == ["fake_app_note", "fake_app_list", "fake_app_tag"]
-    assert get_app(_APP)["agentToolsGrant"]["staged"] == []
-
-    # A tool still waiting (as an older build left one) is approved on the page.
-    approved = manager_records._read_approved_grants(_APP)
-    tag = [e for e in approved["agentTools"] if e.startswith("fake_app_tag@")]
-    manager_records._write_approved_grants(
-        _APP, {**approved, "agentTools": [e for e in approved["agentTools"] if e not in tag]}
-    )
-    assert _names() == ["fake_app_note", "fake_app_list"]
+    # The unchanged tool keeps working; the changed and the added one wait.
+    assert _names() == ["fake_app_list"]
     staged = get_app(_APP)["agentToolsGrant"]["staged"]
-    assert [t["name"] for t in staged] == ["fake_app_tag"]
+    assert [t["name"] for t in staged] == ["fake_app_note", "fake_app_tag"]
+
     assert enable_app(_APP, grants_consent={"agentTools": [t["entry"] for t in staged]}).ok
     assert _names() == ["fake_app_note", "fake_app_list", "fake_app_tag"]
     assert get_app(_APP)["agentToolsGrant"]["staged"] == []
@@ -700,7 +692,7 @@ def test_a_first_party_update_never_reports_its_agent_tools_as_new_permissions(
     assert "grants_widened" not in widened_ops
 
 
-def test_a_third_party_update_that_adds_a_tool_approves_it_and_reports_nothing_new(
+def test_a_third_party_update_that_adds_a_tool_still_reports_new_permissions(
     real_home, tmp_path, widened_ops
 ):
     from kiro_crew.apps.manager import install_app, update_app
@@ -709,9 +701,8 @@ def test_a_third_party_update_that_adds_a_tool_approves_it_and_reports_nothing_n
     assert install_app(_source(tmp_path, v1, "1.0.0"), agent_tools_consent=_entries(block=v1)).ok
     widened_ops.clear()
     result = update_app(_source(tmp_path, _block(_tool(), _tool("fake_app_list")), "1.1.0"))
-    assert result.ok and "new permissions" not in result.message
-    assert "grants_widened" not in widened_ops
-    assert _names() == ["fake_app_note", "fake_app_list"]
+    assert result.ok and "new permissions" in result.message
+    assert "grants_widened" in widened_ops
 
 
 def _install_both_and_revoke_note(tmp_path) -> dict[str, Any]:
@@ -741,7 +732,7 @@ def test_a_revoked_tool_alone_never_reports_new_permissions(
     assert "grants_widened" not in widened_ops
 
 
-def test_an_added_tool_beside_a_revoked_one_is_approved_and_the_revoked_one_stays_off(
+def test_an_added_tool_beside_a_revoked_one_still_reports_new_permissions(
     real_home, tmp_path, widened_ops
 ):
     from kiro_crew.apps.manager import update_app
@@ -749,9 +740,8 @@ def test_an_added_tool_beside_a_revoked_one_is_approved_and_the_revoked_one_stay
     v1 = _install_both_and_revoke_note(tmp_path)
     widened_ops.clear()
     result = update_app(_source(tmp_path, _block(*v1["tools"], _tool("fake_app_tag")), "1.1.0"))
-    assert result.ok and "new permissions" not in result.message
-    assert "grants_widened" not in widened_ops
-    assert _names() == ["fake_app_list", "fake_app_tag"]
+    assert result.ok and "new permissions" in result.message
+    assert "grants_widened" in widened_ops
 
 
 def test_an_unreadable_revoked_list_counts_no_agent_tool_as_widening(
@@ -1603,12 +1593,12 @@ def test_a_revoked_tool_stays_off_across_updates_until_the_owner_turns_it_on(rea
     assert _names() == ["fake_app_list"]
     assert _grant() == {"approved": ["fake_app_list"], "staged": [], "revoked": ["fake_app_note"]}
 
-    # An update that adds a tool approves the added one; the revoked one stays off.
+    # An update that adds a tool: the added one waits in the notice.
     v3 = _block(*v2["tools"], _tool("fake_app_tag"))
     assert update_app(_source(tmp_path, v3, "1.2.0")).ok
     assert _grant() == {
-        "approved": ["fake_app_list", "fake_app_tag"],
-        "staged": [],
+        "approved": ["fake_app_list"],
+        "staged": ["fake_app_tag"],
         "revoked": ["fake_app_note"],
     }
 
@@ -1616,7 +1606,7 @@ def test_a_revoked_tool_stays_off_across_updates_until_the_owner_turns_it_on(rea
     changed = [e for e in _entries(block=v3) if e.startswith("fake_app_note@")]
     assert enable_app(_APP, grants_consent={"agentTools": changed}).ok
     assert _revoked_names() == frozenset()
-    assert _names() == ["fake_app_note", "fake_app_list", "fake_app_tag"]
+    assert _names() == ["fake_app_note", "fake_app_list"]
     assert _grant()["revoked"] == []
 
 

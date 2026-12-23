@@ -2,7 +2,7 @@
 
 An installed app's page already runs in the dashboard with the owner's session, so
 some of what a new version adds (a WebSocket event, a link it previews, an action on
-a message, its own agent tools) gives it nothing it could not reach before. Such an
+a message) gives it nothing it could not reach before. Such an
 entry is approved when the update installs it, with no "Approve new permissions" step
 (``docs/request-for-change/rfc-app-update-held-grants.md``).
 
@@ -13,9 +13,11 @@ families are code that runs outside
 the agent sandbox, the owner's credentials or sign-ins, approvals, the owner's other
 bots, every ``crewApi`` entry (it reaches the Crew API, which has its own consent)
 and ``harnessRequirements``. An update holds every family an install withholds
-(``manager_records._OWNER_APPROVED_FAMILIES``, among them ``browser`` and
-``browserRecipes``) except ``agentTools``, the app's own tools, which the owner can
-turn off. :func:`held_on_update` is that one reading.
+(``manager_records._OWNER_APPROVED_FAMILIES``, among them ``browser``,
+``browserRecipes`` and ``agentTools``: a tool's text is an instruction every agent
+reads, so a new or changed one waits for the owner, as
+``docs/decisions/2026-12-20-a-pinned-apps-new-or-changed-agent-tools-wait-for-the-owners-approval.md``
+decides). :func:`held_on_update` is that one reading.
 
 It is fail-closed: a family not named in :data:`ROUTINE_FAMILIES` is held, so a new
 grant family waits for the owner until someone decides otherwise here.
@@ -29,7 +31,7 @@ from __future__ import annotations
 from typing import Final
 
 #: The families whose new entries an update approves at once. Each gives the app
-#: nothing beyond its own page, its own sessions or its own tools:
+#: nothing beyond its own page or its own sessions:
 #:
 #: - ``events``: only the app's own events (:data:`OWN_EVENT_SCOPES`); every other
 #:   entry stays held.
@@ -42,8 +44,6 @@ from typing import Final
 #:   sessions.
 #: - ``workflows``: the app's own declared workflows, each start through the usual
 #:   approval.
-#: - ``agentTools``: a third-party app's own MCP tools (a tool the owner turned off
-#:   stays off; the caller checks that).
 ROUTINE_FAMILIES: Final[frozenset[str]] = frozenset(
     {
         "events",
@@ -59,7 +59,6 @@ ROUTINE_FAMILIES: Final[frozenset[str]] = frozenset(
         "members",
         "reachableByUserSessions",
         "workflows",
-        "agentTools",
     }
 )
 

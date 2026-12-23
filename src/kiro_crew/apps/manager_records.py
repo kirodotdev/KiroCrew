@@ -1377,7 +1377,6 @@ def _approved_grants_after_manifest_change(
 
 
 def _approved_grants_after_update(
-    name: str,
     *,
     existing_approved: dict[str, list[str]] | None,
     old_permissions: Any,
@@ -1389,8 +1388,7 @@ def _approved_grants_after_update(
     An added entry *declared_before* (``protected_app_state.declared_before``) does not
     name and ``held_on_update`` does not hold is approved; one it names waits. A record
     whose history is lost approves nothing new, and a family marked over its limit
-    approves nothing new in that family; a tool the owner turned off stays off. A changed
-    ``agentTools`` entry is new, even if its old one waited.
+    approves nothing new in that family.
     """
     approved = _approved_grants_after_manifest_change(
         existing_approved=existing_approved,
@@ -1403,7 +1401,6 @@ def _approved_grants_after_update(
     from kiro_crew.apps.update_held_grants import held_on_update  # noqa: PLC0415 - light
 
     declared = _declared_grant_entries(new_permissions)
-    revoked: frozenset[str] | None = None
     result: dict[str, list[str]] = {}
     for family in STAGED_GRANT_FAMILIES:
         kept = set(approved[family])
@@ -1414,13 +1411,6 @@ def _approved_grants_after_update(
                 continue
             if protected_app_state.declared_key(entry) in before:
                 continue
-            if family == "agentTools":
-                if revoked is None:
-                    revoked = protected_app_state.revoked_agent_tools_or_none(name)
-                    if revoked is None:
-                        break
-                if entry.partition("@")[0] in revoked:
-                    continue
             added.add(entry)
         result[family] = [e for e in declared[family] if e in kept or e in added]
     return result

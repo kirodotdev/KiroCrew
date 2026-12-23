@@ -369,7 +369,6 @@ def register_external_app(
                 error_code="app_update_grants_record",
             )
         approved_grants = _approved_grants_after_update(
-            name,
             existing_approved=prior_grants,
             old_permissions=grant_source(prior_manifest),
             new_permissions=new_permissions,

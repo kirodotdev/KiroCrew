@@ -868,7 +868,6 @@ def update_app(
         )
         if _adoption is not None or update_consent.permission_widening_refused()
         else _approved_grants_after_update(
-            name,
             existing_approved=prior_approved,
             old_permissions=grant_source(old_manifest),
             new_permissions=grant_source(manifest),

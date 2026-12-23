@@ -2,8 +2,8 @@
 
 ``update_held_grants.held_on_update`` is the one reading. An update or a re-registration
 approves an entry its new manifest adds when that reading does not hold it; an entry the
-replaced manifest already declared, an entry the reading holds, and an agent tool the
-owner turned off keep waiting for the owner on the app's page.
+replaced manifest already declared and an entry the reading holds (every new or changed
+agent tool among them) keep waiting for the owner on the app's page.
 """
 
 from __future__ import annotations
@@ -79,7 +79,6 @@ def _after_update(existing_approved, old_permissions, new_permissions, declared_
     if declared_before is None:
         declared_before = {f: frozenset(e) for f, e in (old_permissions or {}).items()}
     return _approved_grants_after_update(
-        APP,
         existing_approved=existing_approved,
         old_permissions=old_permissions,
         new_permissions=new_permissions,
@@ -184,28 +183,21 @@ def test_an_unreadable_replaced_manifest_approves_nothing_new():
     assert approved["events"] == []
 
 
-@pytest.mark.parametrize("revoked", [frozenset({"pod_ls"}), None], ids=["turned-off", "unreadable"])
-def test_an_agent_tool_the_owner_turned_off_stays_off(monkeypatch, revoked):
-    monkeypatch.setattr(protected_app_state, "revoked_agent_tools_or_none", lambda _name: revoked)
+def test_an_update_approves_a_new_link_host_and_holds_a_new_or_changed_agent_tool():
+    # docs/decisions/2026-12-20-a-pinned-apps-new-or-changed-agent-tools-wait-for-the-owners-approval.md
     approved = _after_update(
-        existing_approved={"agentTools": ["pod_ls@aaaa"]},
-        old_permissions={"agentTools": ["pod_ls@aaaa"]},
-        new_permissions={"agentTools": ["pod_ls@bbbb", "pod_ps@cccc"]},
+        existing_approved={"agentTools": ["pod_ls@aaaa"], "linkPreviewHosts": ["a.example"]},
+        old_permissions={
+            "agentTools": ["pod_ls@aaaa"],
+            "linkPreviewHosts": ["a.example"],
+        },
+        new_permissions={
+            "agentTools": ["pod_ls@bbbb", "pod_ps@cccc"],
+            "linkPreviewHosts": ["a.example", "b.example"],
+        },
     )
-    expected = ["pod_ps@cccc"] if revoked is not None else []
-    assert approved["agentTools"] == expected
-
-
-def test_a_changed_agent_tool_is_approved_with_the_update(monkeypatch):
-    monkeypatch.setattr(
-        protected_app_state, "revoked_agent_tools_or_none", lambda _name: frozenset()
-    )
-    approved = _after_update(
-        existing_approved={"agentTools": ["pod_ls@aaaa"]},
-        old_permissions={"agentTools": ["pod_ls@aaaa"]},
-        new_permissions={"agentTools": ["pod_ls@bbbb"]},
-    )
-    assert approved["agentTools"] == ["pod_ls@bbbb"]
+    assert approved["linkPreviewHosts"] == ["a.example", "b.example"]
+    assert approved["agentTools"] == []
 
 
 def test_a_changed_watch_recipe_and_its_watch_yes_wait_for_the_owner():
@@ -571,10 +563,9 @@ def test_crews_sensitive_families_are_held(family):
     assert held_on_update(family, "anything")
 
 
-def test_an_update_holds_every_family_an_install_withholds_but_agent_tools():
-    # ``agentTools`` are the app's own tools; the owner can turn each one off.
-    withheld = set(_OWNER_APPROVED_FAMILIES) - {"agentTools"}
-    assert not withheld & ROUTINE_FAMILIES
+def test_an_update_holds_every_family_an_install_withholds():
+    assert not set(_OWNER_APPROVED_FAMILIES) & ROUTINE_FAMILIES
+    assert held_on_update("agentTools", "pod_ls@aaaa")
 
 
 @pytest.mark.parametrize(

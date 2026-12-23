@@ -31,8 +31,8 @@ agent saw `no installed app declares the tool 'pod_ls'`: the four agent tools th
 added waited for an approval the agent could not see.
 
 Many of those entries add nothing. An installed app's page already runs in the dashboard
-with the owner's session, so a new WebSocket event, a new link it previews or a new agent
-tool of its own reaches nothing the app could not reach before. Asking about them teaches
+with the owner's session, so a new WebSocket event or a new link it previews reaches
+nothing the app could not reach before. Asking about them teaches
 the owner to press Approve without reading, which weakens the ask that matters.
 
 A new `permissions.api` entry is different. An app token is deny-by-default
@@ -44,12 +44,35 @@ so a path the app could not call before is new reach, whatever area it sits in.
 An update or a re-registration approves each entry its new manifest adds, unless
 `apps/update_held_grants.held_on_update(family, entry)` holds it. A held entry
 waits for the owner on the app's page, as today. An update holds exactly what an
-install withholds (`manager_records._OWNER_APPROVED_FAMILIES`), except `agentTools`,
-the app's own tools, which the owner can turn off one by one.
+install withholds (`manager_records._OWNER_APPROVED_FAMILIES`).
+
+Agent tools stay held: a new or changed `agentTools` entry waits for the owner, as
+[`docs/decisions/2026-12-20-a-pinned-apps-new-or-changed-agent-tools-wait-for-the-owners-approval.md`](../decisions/2026-12-20-a-pinned-apps-new-or-changed-agent-tools-wait-for-the-owners-approval.md)
+decides, because a tool's text is an instruction every agent reads. So the Dev Fleet
+update above still asks about its four tools.
 
 Approved by the update: the app's own `events` (`slots:own`, `subagent` and `notification` only; `notification` also carries the gateway's Do Not Disturb state, with no note content), the chat contribution points (`linkPreview*`,
 `linkOpen*`, `messageActions`, `composerActions`, `selectionActions`), `frameSources`,
-`members` (the app's own bots), `reachableByUserSessions`, `workflows` and `agentTools`.
+`members` (the app's own bots), `reachableByUserSessions` and `workflows`.
+
+Each of these, checked against `docs/decisions/` on main on 2026-12-23; none decides an
+update must hold it:
+
+- `events` (own scopes only): 2026-12-06 puts `session_title_ready` behind
+  `permissions.events`; it is not an own scope, so it stays held.
+- `linkPreviewHosts`, `linkPreviewTextPatterns`, `linkPreviewFullUrl`: no decision
+  names them.
+- `linkOpenHosts`, `linkOpenFullUrl`: 2026-11-25 limits what a claimed link passes (no
+  query or fragment unless `fullUrl` is approved); it sets no update rule.
+- `messageActions`, `composerActions`, `selectionActions`: no decision names them.
+- `frameSources`: no decision names it.
+- `members`: 2026-11-23 puts a reach into the owner's other bots under `permissions.bots`,
+  which an update still holds.
+- `reachableByUserSessions`: no decision names it.
+- `workflows`: 2026-11-10 refuses a saved task plan while Task Runner is off; it sets no
+  update rule.
+- An automatic update: 2026-11-13 says it never installs a version that adds
+  permissions; this RFC leaves that as it is.
 
 Everything else stays held:
 
@@ -60,7 +83,7 @@ Everything else stays held:
 | Code outside the agent sandbox | `pods` |
 | The owner's credentials and sign-ins | `awsCli`, `githubCli`, `pullRequests`, `kiroOperations`, `slack`, `hostData`, `browserSites` (the owner's browser logins), `desktopCapabilities` (the screen), `harnessRequirements` (a run may move onto another harness and its sign-in) |
 | Approvals | `workerAutoApprove`, `unattended`, `browserRecipeWatch` (the run-by-itself yes of a watch recipe) |
-| What an install withholds too | `browser` (verbs on the app's own slots' tabs) and `browserRecipes` (fixed clicks on the app's agent's tab): an install approves neither, so an update does not either |
+| What an install withholds too | `browser` (verbs on the app's own slots' tabs) and `browserRecipes` (fixed clicks on the app's agent's tab): an install approves neither, so an update does not either; `agentTools`, a new or changed tool (the 2026-12-20 decision above) |
 | The owner's other bots | `bots` |
 | The Crew API and every entitlement | every `crewApi` entry (it reaches the Crew API, which has its own consent), among them the bot scopes and the entitlement entries `github:run` and `turns.unattended:<tool>` |
 
@@ -72,9 +95,6 @@ family added later waits for the owner until someone decides otherwise there.
 Earlier accepted RFCs say an update holds what it adds. This decision replaces that rule
 for every family it approves, and leaves each one as written for a family it holds:
 
-- `rfc-app-agent-tools-third-party-grant.md`, item 4 ("an update that adds or changes a tool
-  holds that tool back until the owner approves it on the app page"): an update now
-  approves an added or changed tool, except one the owner turned off.
 - `rfc-app-contribution-points.md`: an update now approves an added link-preview host or
   pattern, link-open host, message action, composer action or selection action.
 
@@ -90,14 +110,12 @@ for every family it approves, and leaves each one as written for a family it hol
   version's entries there as it puts that version in place, a rollback puts the record
   back, and an uninstall removes it. An entry the owner approved before a version
   dropped it waits for them again. Only an entry no earlier version declared is
-  approved. An `agentTools` entry spells the whole tool, so a changed one counts as
-  added and is approved, even when the owner left the old spelling waiting; a tool the
-  owner turned off stays off.
+  approved.
 - A replaced manifest that cannot be read. Nothing new is approved. A declared-before
   record that does not parse marks the history incomplete (below); one that cannot be
   read at all refuses the update.
-- An agent tool the owner turned off on the app's page. It stays off when a new version
-  changes it.
+- `rfc-app-agent-tools-third-party-grant.md`, item 4: an update that adds or changes a
+  tool still holds it until the owner approves it on the app page.
 - A built-in's owner-held entries (`builtin_owner_held`, such as Dev Fleet's
   `=/api/apps/dev-fleet/pod-relay`). They stay held.
 - An adoption of a built-in record. It approves nothing new.
@@ -183,19 +201,20 @@ Grant entries declared today:
 | other 10 families | 1-2 each | 16 |
 | **all** | 49 with any | 376 |
 
-Updates since 2026-09-01, re-measured on 2026-12-21 at head `b615a96764` with
+Updates since 2026-09-01, re-measured on 2026-12-23 with agent tools held, with
 [`assets/app-update-held-grants/measure.py`](assets/app-update-held-grants/measure.py)
 (it reads the same 53-app catalog, `catalog/official-registry.json` at KiroCrewApps
 `6ed7c3cdfc`, each app's `app.json` history up to its catalog ref as of
 2026-12-15T22:19:25Z, and the 4 built-ins on main up to `a87c834931`; a release is the
 last commit of a version): 234 version bumps across 41 apps. 20 of them added at least
-one grant entry against the previous release, across 13 apps. Under this RFC, 2 of those
-20 would no longer ask the owner anything (Dev Fleet 1.1.5 and Auto Improvement 1.0.3),
-and 18 still would, each for a held grant:
+one grant entry against the previous release, across 13 apps. Under this RFC, 1 of those
+20 would no longer ask the owner anything (Auto Improvement 1.0.3), and 19 still would,
+each for a held grant:
 
 | Held family in the bump | Bumps |
 |---|---:|
 | `api` | 13 |
+| `agentTools` | 2 |
 | `githubCli` | 2 |
 | `unattended` | 2 |
 | `browserSites` | 2 |
@@ -206,7 +225,7 @@ and 18 still would, each for a held grant:
 2026-12-15, came from a script that was not kept and reported 333 bumps and 37 that added
 grants; this rebuilt one reads the same sources and is the one to check against. The Dev
 Fleet update that started this, 1.1.0 to 1.1.5, added four agent tools and nothing else,
-so it no longer asks.
+so it still asks, about those tools only.
 
 ## Open questions
 
