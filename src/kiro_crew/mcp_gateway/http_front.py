@@ -108,6 +108,8 @@ from kiro_crew.mcp_gateway.http_front_events import (
     ID_IN_FLIGHT,
     EventQueue,
     OpenAsks,
+    _not_delivered,
+    _void,
     is_ask,
     sized,
 )
@@ -976,25 +978,6 @@ class _VirtualSession:
             _write_line(writer, _not_delivered(server_id, "the MCP session closed"))
         with contextlib.suppress(Exception):
             writer.write_eof() if half else writer.close()
-
-
-def _not_delivered(server_id: Any, why: str) -> dict[str, Any]:
-    """The answer to a server's request no client will answer."""
-    error = {"code": -32603, "message": f"not delivered: {why}"}
-    return {"jsonrpc": "2.0", "id": server_id, "error": error}
-
-
-def _void(client_ids: list[str]) -> list[dict[str, Any]]:
-    """The cancels that take back questions whose server is gone."""
-    why = "the MCP server ended"
-    return [
-        {
-            "jsonrpc": "2.0",
-            "method": "notifications/cancelled",
-            "params": {"requestId": client_id, "reason": why},
-        }
-        for client_id in client_ids
-    ]
 
 
 def _write_line(writer: asyncio.StreamWriter, frame: dict[str, Any]) -> None:
