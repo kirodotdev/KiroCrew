@@ -57,12 +57,14 @@ def _resume(response_id: str, starting_after: int | None) -> dict[str, Any]:
     }
 
 
-def _instance(conversation: str | None, bot: list[str] | None, since: int | None) -> dict[str, Any]:
+def _instance(conversation: str | None, chat: str | None, bot: list[str] | None, since: int | None) -> dict[str, Any]:
+    if conversation is not None and chat is not None:
+        raise ValueError("conversation and chat cannot be combined")
     return {
         "method": "GET",
         "path": "/v1/crew/events",
         "path_params": {},
-        "query": {"conversation": conversation, "bot": bot, "since": since},
+        "query": {"conversation": conversation, "chat": chat, "bot": bot, "since": since},
         "headers": {"Crew-API-Version": None},
         "body": None,
         "body_kind": None,
@@ -189,10 +191,19 @@ def resume_response(t: Transport, response_id: str, *, starting_after: int | Non
 
 
 def stream_events(
-    t: Transport, *, conversation: str | None = None, bot: list[str] | None = None, since: int | None = None
+    t: Transport,
+    *,
+    conversation: str | None = None,
+    chat: str | None = None,
+    bot: list[str] | None = None,
+    since: int | None = None,
 ) -> Iterator[m.Event]:
-    """GET /v1/crew/events as an event stream. Pass the last ``seq`` you handled as ``since`` to resume."""
-    return _events(t, _instance(conversation, bot, since), m.Event)
+    """GET /v1/crew/events as an event stream: one conversation's or one dashboard chat's events when named, else the instance's.
+
+    Pass the last ``seq`` you handled as ``since`` to resume. Naming both ``conversation``
+    and ``chat`` raises ``ValueError`` and sends nothing.
+    """
+    return _events(t, _instance(conversation, chat, bot, since), m.Event)
 
 
 def stream_chat(
@@ -220,10 +231,15 @@ def aresume_response(
 
 
 def astream_events(
-    t: AsyncTransport, *, conversation: str | None = None, bot: list[str] | None = None, since: int | None = None
+    t: AsyncTransport,
+    *,
+    conversation: str | None = None,
+    chat: str | None = None,
+    bot: list[str] | None = None,
+    since: int | None = None,
 ) -> AsyncIterator[m.Event]:
     """The asyncio form of ``stream_events``."""
-    return _aevents(t, _instance(conversation, bot, since), m.Event)
+    return _aevents(t, _instance(conversation, chat, bot, since), m.Event)
 
 
 def astream_chat(

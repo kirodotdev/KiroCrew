@@ -9756,7 +9756,13 @@ served skill (it yields no candidate, or its candidates resolve to no served
 file, such as a relative path the gateway's own working directory resolves
 elsewhere) is therefore logged at info with the tool and the count of its
 candidate paths, never its arguments: the one signal that separates tool-name
-drift or a missed credit from a legitimately non-reading call.
+drift or a missed credit from a legitimately non-reading call. A shell verb is
+read as Windows runs it (`program_name.windows_program_name`: case-folded, its
+directory and a `.exe`/`.com` suffix dropped), and `cmd /c` or `/k`
+(`argv_rules._cmd_line_args`) hands the test to the line it runs, quoted or not,
+so PowerShell's `Get-Content`/`gc`, `cmd /c type` and
+`C:\Windows\System32\more.com` count as reads. A read of an NTFS alternate stream
+(`Get-Content -Stream`, `SKILL.md:<stream>`) delivers no body and does not count.
 
 `SkillReadTracker.note` resolves at the tool call and **offloads to a thread** —
 resolution resolves every served skill, which on the event loop would stall every
