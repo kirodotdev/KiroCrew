@@ -22,9 +22,10 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
-#: ASCII characters to a token; every other character counts as one. The rule
-#: ``model_route.prompt_tokens`` uses. Only its consistency matters, because the
-#: cost per token is measured in this same unit.
+#: ASCII characters to a token; every other character counts as one. The same
+#: rough divisor ``skills.select`` and ``compaction.keep`` estimate with, and the
+#: one ``model_route`` imports from here. It is calibrated on LATIN text, which is
+#: why :func:`prompt_tokens` does not apply it to every character.
 CHARS_PER_TOKEN = 4
 
 #: Answers to prompts shorter than this are not measured: the fixed part of a
@@ -77,9 +78,15 @@ SKIP = object()
 
 
 def prompt_tokens(rendered: str) -> int:
-    """Estimated tokens of *rendered*, the state and question texts of a request."""
-    dense = sum(1 for ch in rendered if ord(ch) > 127)
-    return (len(rendered) - dense) // CHARS_PER_TOKEN + dense
+    """Estimated tokens of *rendered*: the one 4-ASCII/1-other token rule.
+
+    :data:`CHARS_PER_TOKEN` fits LATIN text; CJK and symbol-dense text tokenize
+    denser. So only ASCII is divided and every other character counts as one
+    token. ``model_route.prompt_tokens`` is this function.
+    """
+    raw = str(rendered or "")
+    dense = sum(1 for ch in raw if ord(ch) > 127)
+    return (len(raw) - dense) // CHARS_PER_TOKEN + dense
 
 
 def _fit(window: Sequence[tuple[int, float, float]]) -> tuple[float, float]:
@@ -193,10 +200,10 @@ def note_answer(call: Call | object | None, ms: float | None) -> None:
     """
     if not isinstance(call, Call) or not call.alone or ms is None or ms <= 0:
         return
-    if call.tokens < MIN_SAMPLE_TOKENS:
-        return
     with _lock:
         if call.probe:
+            # Before the size check: a short probe that answered disproves the
+            # timeouts as much as a long one, though it is too short to sample.
             _samples.pop(call.key, None)
             kept = [
                 entry
@@ -204,6 +211,8 @@ def note_answer(call: Call | object | None, ms: float | None) -> None:
                 if entry[0] > call.tokens or entry[1] <= ms
             ]
             _timeouts[call.key] = deque(kept, maxlen=SAMPLES_KEPT)
+        if call.tokens < MIN_SAMPLE_TOKENS:
+            return
         window = _samples.setdefault(call.key, deque(maxlen=SAMPLES_KEPT))
         window.append((call.tokens, ms, _clock()))
 
