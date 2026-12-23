@@ -923,12 +923,20 @@ access. A sub-agent's call reads its parent turn's answer; a spawned child of a
 teammate's turn is never vouched for by it (the turn marks the job wake). Nothing in memory records a
 person removed outside Crew (the Tailscale console) or a relay grant withdrawn, so
 those keep the rights until the turn ends (#57644). Outside a session a teammate's message opens a turn that
-does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). The
-trust-default tip stays the owner's:
-its promise is about the viewer's own new chats, and only the owner's take the
-default (`chat_default_mode`). The YOLO
-scope, the narrower "Always allow" tiers and the YOLO acknowledgement stay the
-machine owner's. `test_teammate_session_turn_rights` walks the source so a seam that
+does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). A
+teammate's new chat in a session starts on the saved default as the owner's does
+(`chat_default_mode._teammate_seeder`: live access checked, the seed audited as
+`chat_default_mode:<subject>`), so the trust-default tip reaches them through the same
+session gate (`TrustDefaultTip`, `useApprovalModeGate`), hidden outside a session.
+This follows the 2026-12-22 decision on teammates in a session and the maintainer's
+2026-12-23 standard that a teammate is treated as the owner. Kept the owner's, with
+the reason: the owner mark (`_directive_owner_origin`), which only a crew-scoped
+session read and `crew=` dispatch read (other crews' sessions); the gateway-wide YOLO
+scope and its migration, the narrower "Always allow" tiers and the YOLO
+acknowledgement, which reach Bot, app, cron and channel chats outside any session;
+and a dashboard steer of a sub-agent run (`deny_override.asked_work_follows`), which
+names no session the run belongs to, so a teammate's steer still ends the run's
+following of its chat's mode. `test_teammate_session_turn_rights` walks the source so a seam that
 carries the owner mark without the teammate mark fails. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only

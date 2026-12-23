@@ -142,7 +142,10 @@ async def test_a_create_that_is_not_a_plain_new_chat_keeps_normal(state, sel, bo
 
 
 @pytest.mark.asyncio
-async def test_a_teammates_new_chat_keeps_normal(state, sel, _floor_monkeypatch) -> None:
+async def test_a_caller_past_the_owner_gate_with_no_named_teammate_keeps_normal(
+    state, sel, _floor_monkeypatch
+) -> None:
+    """Passing the owner gate is not enough: a teammate's start needs who they are."""
     from kiro_crew.shared_crew import teammate_access
 
     _floor_monkeypatch.setattr(teammate_access, "teammate_passes_owner_gate", lambda r: True)
@@ -292,7 +295,7 @@ async def test_a_stored_trust_reaches_no_create_but_the_owners_plain_one(
 
 
 @pytest.mark.asyncio
-async def test_a_teammates_new_chat_never_takes_a_stored_trust(
+async def test_a_caller_with_no_named_teammate_never_takes_a_stored_trust(
     state, cfg, sel, _floor_monkeypatch
 ) -> None:
     from kiro_crew.shared_crew import teammate_access
@@ -502,4 +505,85 @@ async def test_a_named_start_mode_that_is_not_seedable_seeds_nothing(state, sel,
 
     slot = _born(state, before)
     assert (slot._trust, slot._trust_reads) == (False, False)
+    assert sel.mode_changes() == []
+
+
+# -- a teammate's new chat starts on the default, as the owner's does ----------
+# The decision record on teammates in a session, and the maintainer's standard
+# that a teammate is treated as the owner.
+
+
+def _teammate_create(state, *, app: str = ""):
+    from aiohttp.test_utils import make_mocked_request
+    from teammate_caller import publish_teammate
+
+    app_ = web.Application()
+    app_["state"] = state
+    request = make_mocked_request("POST", "/api/chat/slots", app=app_)
+    publish_teammate(request)
+    if app:
+        request["app"] = app
+    return request
+
+
+@pytest.fixture
+def teammate_admitted(_floor_monkeypatch):
+    from teammate_caller import TEAMMATE_INVITE, enable_teammates
+
+    from kiro_crew.shared_crew import ssm_invites
+
+    enable_teammates(_floor_monkeypatch)
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {TEAMMATE_INVITE: {"secret_sha256": "x"}})
+    return ssm_invites
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["trust", "trust_reads"])
+async def test_a_teammates_new_chat_starts_on_the_default_audited_by_name(
+    state, cfg, sel, teammate_admitted, mode
+) -> None:
+    from teammate_caller import TEAMMATE_SUBJECT
+
+    cfg.dashboard.default_approval_mode = mode
+    slot = state.get_or_create_slot("teammate-new")
+    assert (
+        await chat_default_mode.seed_new_chat(state, _teammate_create(state), slot, cfg, None) == ""
+    )
+    assert getattr(slot, "_" + mode) is True
+    assert slot._trust_owner_set is (mode == "trust")
+    assert (f"chat_default_mode:{TEAMMATE_SUBJECT}", f"mode_change:{mode}") in sel.mode_changes()
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_teammates_new_chat_starts_on_normal(
+    state, cfg, sel, teammate_admitted
+) -> None:
+    from teammate_caller import TEAMMATE_INVITE
+
+    cfg.dashboard.default_approval_mode = "trust"
+    teammate_admitted._cache.pop(TEAMMATE_INVITE)
+    slot = state.get_or_create_slot("teammate-new")
+    await chat_default_mode.seed_new_chat(state, _teammate_create(state), slot, cfg, None)
+    assert slot._trust is False
+    assert sel.mode_changes() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["bot", "app", "scheduled", "slack"])
+async def test_a_teammates_create_of_a_chat_that_is_no_session_keeps_how_it_starts(
+    state, cfg, sel, teammate_admitted, _floor_monkeypatch, kind
+) -> None:
+    from kiro_crew.dashboard import crewmate_approval
+
+    cfg.dashboard.default_approval_mode = "trust"
+    slot = state.get_or_create_slot("not-a-session")
+    request = _teammate_create(state, app="some-app" if kind == "app" else "")
+    if kind == "bot":
+        _floor_monkeypatch.setattr(crewmate_approval, "crewmate_name_for", lambda c, e: "mate")
+    elif kind == "scheduled":
+        slot._origin = "cron"
+    elif kind == "slack":
+        slot._slack_linked = True
+    await chat_default_mode.seed_new_chat(state, request, slot, cfg, None)
+    assert slot._trust is False
     assert sel.mode_changes() == []

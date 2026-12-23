@@ -145,12 +145,20 @@ describe('trust default tip on the picker', () => {
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
   })
 
-  it('a teammate never sees it, even in a session: only the owner\'s new chats take the default', async () => {
+  it('a teammate in a session sees it, as the owner does: their new chats there take the default too', async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     await switchThreeChats(true)
-    await waitFor(() => expect(queryClient.getQueryState(OWNER_KEY)?.status).toBe('success'))
+    expect(await screen.findByText(TITLE)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Change default mode' }))
+    expect(screen.getByTestId('where').textContent).toMatch(/\?session=[^&]+&highlight=key%3Adashboard\.default_approval_mode$/)
+  })
+
+  it("a teammate in a session whose access check fails is told so, and never shown the tip", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('down'))
+    await switchThreeChats(true)
+    expect(await screen.findByText(CHECK_FAILED)).toBeInTheDocument()
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
-    expect(screen.queryByText(CHECK_FAILED)).not.toBeInTheDocument()
   })
 
   it('a teammate never sees it outside a session', async () => {
