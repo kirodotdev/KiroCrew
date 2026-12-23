@@ -56,7 +56,7 @@ too.
 
 Codex can reply in chat even when shell commands fail. Look for this notice:
 
-> Shell commands, git included, cannot run inside Codex's own sandbox in this codex chat: Kiro Crew keeps Codex in its read-only mode, whose own sandbox cannot start inside Kiro Crew's sandbox.
+> Shell commands fail in this Codex chat until Codex asks to run them outside its own sandbox. Avoid Trust mode in Codex chats: a command that runs can read every file Codex reads, including ~/.codex/auth.json.
 
 A command may report `bwrap: Failed to make / …: Operation not permitted` on
 Linux, or `sandbox-exec: sandbox_apply: Operation not permitted` on macOS. Codex
@@ -65,7 +65,9 @@ and the command still runs inside Crew's sandbox. A command you approve can read
 every file Codex reads, including `~/.codex/auth.json`, so avoid Trust mode in
 Codex chats.
 
-To fix it on macOS and Linux:
+`agent.codex_external_sandbox` fixes it on macOS and Linux. It is off by default. In
+Settings it is called "Codex: use codex-acp's external-sandbox mode", and you turn it on from
+a terminal:
 
 1. Run `kirocrew doctor` where the gateway runs (under WSL, in Ubuntu). Its `codex-acp:`
    row shows the copy that Crew uses. Crew checks `CODEX_ACP_BIN`, project-local

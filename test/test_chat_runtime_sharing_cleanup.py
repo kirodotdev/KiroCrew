@@ -1072,7 +1072,7 @@ class TestChatSharePlacement:
         moving = iter(["gen-2", "gen-3", "gen-4", "gen-5"])
 
         async def read():
-            return next(moving), "acct-A", "auto", True, True
+            return next(moving), "acct-A", "auto", True, True, False
 
         async def scenario():
             p = make_placement(forward_ssh=True)
@@ -1096,7 +1096,7 @@ class TestChatSharePlacement:
         reads = iter(f"{prefix}{n}" for n in range(2, 6))
 
         async def read():
-            return next(reads), "acct-A", "auto", False, True
+            return next(reads), "acct-A", "auto", False, True, False
 
         async def scenario():
             p = make_placement(spec_generation=f"{prefix}1")

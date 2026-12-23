@@ -463,8 +463,11 @@ def stop_adapter():
     """Kill the adapter started above and everything under it.
 
     Codex gives a command a session of its own, so the adapter's process group
-    alone would miss it.
+    alone would miss it. Does nothing when no adapter runs.
     """
+    global adapter
+    if adapter is None:
+        return
     table = subprocess.run(
         ["ps", "-axo", "pid=,ppid="], capture_output=True, encoding="utf-8"
     ).stdout
@@ -478,6 +481,7 @@ def stop_adapter():
         except (ProcessLookupError, PermissionError):
             pass
     adapter.wait()
+    adapter = None
 
 
 def run_rows(rows):

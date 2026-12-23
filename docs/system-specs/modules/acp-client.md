@@ -8103,9 +8103,9 @@ Crew keeps its mandatory credential mask around the adapter. On macOS and Linux,
 `CODEX_ACP_EXTERNAL_SANDBOX=true`, so the adapter offers `mode=external-sandbox`, and
 `features.unified_exec_tty: false` in `CODEX_CONFIG`, so Codex opens no terminal
 session. It sets them when codex-acp's own `package.json` says 2.17.0 or later
-(`_has_external_sandbox`), `agent.codex_external_sandbox` is on, and the operator set
-neither `CODEX_CONFIG` (no place for the switch) nor `CODEX_PATH` (a Codex that may not
-know it). Otherwise it removes the flag, an operator's own included, so the mode is never
+(`_has_external_sandbox`), `agent.codex_external_sandbox` is on (off by default), and
+the operator set neither `CODEX_CONFIG` (no place for the switch) nor `CODEX_PATH` (a
+Codex that may not know it). Otherwise it removes the flag, an operator's own included, so the mode is never
 offered without the switch.
 
 When `session/new` (or the restore) advertises the mode AND the setting is on
@@ -8142,14 +8142,14 @@ and unshare. It also avoids nesting Seatbelt on macOS. The env opt-in alone does
 not grant a sandbox waiver: the existing mask preflight and OS wrap still apply.
 
 While the session does not write `external-sandbox` (the adapter does not offer
-it, or the setting is off), a new codex chat shows one notice row saying shell
-commands, git included, cannot run inside Codex's own sandbox, that Codex may ask
-to run a command outside it, that Crew answers that ask as it answers any other
-command, inside Crew's sandbox, and that a command that runs can read
-`~/.codex/auth.json`, so Trust mode is best avoided. The row comes from
+it, or the setting is off), a new codex chat shows one notice row of three sentences: shell
+commands fail until Codex asks to run them outside its own sandbox, a command that runs can
+read `~/.codex/auth.json` and Trust mode is best avoided, and the step that this session
+lacks (update codex-acp, turn the setting on, or the troubleshooting guide when neither is
+missing; no step on Windows). The row comes from
 `KNOWN_LIMITATIONS` in `agent_sdk/backends_routing.py`: plain data per harness
 (the config value whose absence from the write is the condition, the message, the
-adapter package, the first fixed release), read by
+setting, the adapter package, the first fixed release), read by
 `known_limitation_issue` against the value `permission_value_for` writes. Tests:
 `test/test_codex_known_limitation_notice.py`, `test/test_codex_external_sandbox.py`.
 `test/test_codex_nested_sandbox_probe.py` runs the real codex-acp and Codex through all

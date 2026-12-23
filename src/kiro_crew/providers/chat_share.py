@@ -698,8 +698,8 @@ class ChatSharePlacement:
         """The forwarding request a founding spawn uses: frozen on a joinable key, else fresh."""
         return self._forward_ssh if self.joinable else None
 
-    async def _read_confirmation(self) -> tuple[str, str, str, bool, bool]:
-        """Re-read the five unsheddable inputs after the acquisition."""
+    async def _read_confirmation(self) -> tuple[str, str, str, bool, bool, bool]:
+        """Re-read the six unsheddable inputs after the acquisition."""
         from kiro_crew.kiro_prerequisite import pre_spawn_identity
         from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
@@ -721,14 +721,16 @@ class ChatSharePlacement:
             era = self._raw_era
         forward = await asyncio.to_thread(_forward_ssh_auth_sock, self._sandbox_mode, ())
         tier = await asyncio.to_thread(effective_sandbox_mode, self._sandbox_mode)
-        telemetry = await asyncio.to_thread(
-            _kas_telemetry_for,
-            self._provider._client.backend,
-            self._work_dir,
-            self._agent_env,
-            self._extra_env,
+        telemetry, codex_sandbox = await asyncio.to_thread(self._read_backend_settings)
+        return generation, era, tier, forward, telemetry, codex_sandbox
+
+    def _read_backend_settings(self) -> tuple[bool, bool]:
+        """KAS's telemetry and codex's sandbox setting, in one worker call. Blocking."""
+        backend = self._provider._client.backend
+        return (
+            _kas_telemetry_for(backend, self._work_dir, self._agent_env, self._extra_env),
+            _codex_external_sandbox_for(backend),
         )
-        return generation, era, tier, forward, telemetry
 
     async def _admit_joiner(self, placed: Acquisition) -> None:
         """Run the fork-governance admission a founder ran inside ``spawn()``.
@@ -799,10 +801,14 @@ class ChatSharePlacement:
                 self.key, self.session_key, spawn, cap=self.cap
             )
             try:
-                generation, era, tier, forward, telemetry = await self._read_confirmation()
-                codex_sandbox = await asyncio.to_thread(
-                    _codex_external_sandbox_for, self._provider._client.backend
-                )
+                (
+                    generation,
+                    era,
+                    tier,
+                    forward,
+                    telemetry,
+                    codex_sandbox,
+                ) = await self._read_confirmation()
                 # A KAS key carries no spec, so the spec-decided admission (native
                 # subagents, tool surface) is read again here, inside the same
                 # release guard.

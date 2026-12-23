@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from chat_runtime_sharing_helpers import _PlacementProvider, confirming, make_placement
+from chat_runtime_sharing_helpers import _PlacementProvider, make_placement
 from test_chat_runtime_sharing import spawner
 from test_chat_runtime_sharing_cleanup import _PlacedRuntime
 
@@ -34,7 +34,11 @@ def _placement(**overrides):
         codex_external_sandbox=chat_share._codex_external_sandbox_for(ACP_BACKEND_CODEX),
         **overrides,
     )
-    p._read_confirmation = confirming(("gen-1", "acct-A", "auto", False, True))
+
+    async def read():
+        return "gen-1", "acct-A", "auto", False, *p._read_backend_settings()
+
+    p._read_confirmation = read
     return p
 
 

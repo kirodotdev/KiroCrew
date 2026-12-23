@@ -1286,6 +1286,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
             "pre_spawn_identity(self._identity_reader)",
             "_forward_ssh_auth_sock, self._sandbox_mode",
             "effective_sandbox_mode, self._sandbox_mode",
+            "asyncio.to_thread(self._read_backend_settings)",
         ):
             assert reread in read, f"the placement no longer re-reads {reread!r} after acquiring"
         # The comparison and its fail-closed era rule live in ``place``; their

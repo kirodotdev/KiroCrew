@@ -19,6 +19,7 @@ in ``VOCABULARY_PATHS``, which is what lets its ``ACP_BACKEND*`` names be define
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
@@ -972,8 +973,11 @@ class KnownLimitation:
     #: The condition: the session is affected while Kiro Crew does NOT write this
     #: ``(option_id, value)`` (:func:`permission_value_for`).
     missing_config_value: tuple[str, str]
-    #: What the user reads, in English like every other new-chat notice.
+    #: What goes wrong and what to avoid, in English like every other new-chat notice.
+    #: :func:`_way_out` adds the step.
     message: str
+    #: The setting that has to be on: its key, and its label in Settings.
+    setting: tuple[str, str]
     #: The package the fix ships in.
     needs_adapter: str
     #: The first ``needs_adapter`` release with the fix; ``""`` while none exists.
@@ -995,24 +999,11 @@ KNOWN_LIMITATIONS: tuple[KnownLimitation, ...] = (
         harness=ACP_BACKEND_CODEX,
         missing_config_value=ACP_BACKEND_PREFERRED_PERMISSION_CONFIG[ACP_BACKEND_CODEX],
         message=(
-            "Shell commands, git included, cannot run inside Codex's own sandbox in "
-            "this codex chat: Kiro Crew keeps Codex in its read-only mode, whose own "
-            "sandbox cannot start inside Kiro Crew's sandbox. Codex may then ask to "
-            "run a command outside its own sandbox. Kiro Crew answers that request "
-            "as it answers any other command: it asks you unless this chat already "
-            "lets the command run, and the command still runs inside Kiro Crew's "
-            "sandbox. A command that runs can read every file Codex reads, "
-            "including ~/.codex/auth.json, so avoid Trust mode in codex chats. "
-            "To avoid the failed first try on macOS and Linux, run kirocrew doctor. Its "
-            "codex-acp: line shows the copy that Kiro Crew uses. Update that copy to "
-            "2.17.0 or later. For a global npm copy, run "
-            "npm i -g @agentclientprotocol/codex-acp@2. If the line shows no version, "
-            "Kiro Crew cannot read it and keeps read-only mode: set CODEX_ACP_BIN in the "
-            "gateway's environment to dist/index.js in that copy's package folder, and "
-            "restart the gateway. Then turn on "
-            "agent.codex_external_sandbox, leave CODEX_CONFIG and CODEX_PATH unset, and "
-            "start a new chat."
+            "Shell commands fail in this Codex chat until Codex asks to run them outside "
+            "its own sandbox. Avoid Trust mode in Codex chats: a command that runs can read "
+            "every file Codex reads, including ~/.codex/auth.json."
         ),
+        setting=("agent.codex_external_sandbox", "Codex: use codex-acp's external-sandbox mode"),
         # ``ACP_BACKEND_NODE_ADAPTER_PACKAGES[codex]``, spelled out: this leaf may not
         # import ``backends_launch``; a test holds the two equal.
         needs_adapter="@agentclientprotocol/codex-acp",
@@ -1021,12 +1012,34 @@ KNOWN_LIMITATIONS: tuple[KnownLimitation, ...] = (
 )
 
 
-def known_limitation_issue(backend: str, config_options: object) -> str:
+def _way_out(entry: KnownLimitation, adapter_version: str) -> str:
+    """The step that ends *entry*, naming only what this session lacks. ``""`` on Windows,
+    where the harness never asks for the mode."""
+    if sys.platform == "win32":
+        return ""
+    steps = []
+    found, fixed = (re.match(r"(\d+)\.(\d+)\.(\d+)", v) for v in (adapter_version, entry.fixed_in))
+    if found and fixed and tuple(map(int, found.groups())) < tuple(map(int, fixed.groups())):
+        steps.append(
+            f"update the codex-acp that kirocrew doctor shows to {entry.fixed_in} or later"
+        )
+    turned_on = codex_external_sandbox_enabled()
+    if not turned_on:
+        key, label = entry.setting
+        steps.append(f'turn on "{label}" with: kirocrew config set {key} true')
+    if not steps:
+        return ' See "Codex replies in chat, but shell commands fail" in the troubleshooting guide.'
+    # No full stop after the command, which a person may copy too.
+    return f" For new chats, {', then '.join(steps)}{'.' if turned_on else ''}"
+
+
+def known_limitation_issue(backend: str, config_options: object, adapter_version: str = "") -> str:
     """The notice for each :data:`KNOWN_LIMITATIONS` entry this session has, else ``""``.
 
     *config_options* is the session's ``session/new`` ``configOptions``. Silent
     while there are none (both drivers start from ``[]``), as the other new-chat
     notices are before the handshake: no options is no evidence of a missing offer.
+    *adapter_version* is the release the session's adapter reported, ``""`` when unread.
     """
     if not isinstance(config_options, list) or not config_options:
         return ""
@@ -1034,7 +1047,11 @@ def known_limitation_issue(backend: str, config_options: object) -> str:
     if not entries:
         return ""
     written = (permission_config_for(backend)[0], permission_value_for(backend, config_options))
-    return " ".join(entry.message for entry in entries if entry.missing_config_value != written)
+    return " ".join(
+        entry.message + _way_out(entry, adapter_version)
+        for entry in entries
+        if entry.missing_config_value != written
+    )
 
 
 def permission_setting_for(backend: str) -> tuple:
