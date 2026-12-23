@@ -90,7 +90,9 @@ def note_step(runtime: Any, params: Any) -> None:
     steps = runtime.__dict__.setdefault(_STEP_CHATS, {})
     steps.setdefault(step, chat)
     while len(steps) > _STEP_CHATS_MAX:
-        del steps[next(iter(steps))]
+        # Its later calls are attributed to no chat, so the chat keeps its stubs from here on.
+        for kept in http_session.kept_stubs_called(runtime, steps.pop(next(iter(steps)))):
+            kept.called = True
 
 
 def note_call(runtime: Any, session_id: str, params: Any) -> None:

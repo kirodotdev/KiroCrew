@@ -9,6 +9,8 @@ answer, ``session/new`` / ``session/load``) and look at both from inside the bar
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _make_runtime
@@ -125,3 +127,23 @@ async def test_the_token_and_its_front_grant_exist_when_the_barrier_runs(
     token, served = seen[0]
     assert token and token == handle.stub_session_token
     assert served, "the session's front grant was not in the table when the barrier ran"
+
+
+@pytest.mark.asyncio
+async def test_an_immediate_reconnect_keeps_the_sessions_server_limit():
+    """The limit the turn start keeps: a server past it waits, one already counted goes on."""
+    from kiro_crew.acp.mcp_reattempt import reattempt_front_now
+    from kiro_crew.acp.mcp_session_report import BUCKET_CAP
+
+    begun: list[str] = []
+    handle = SimpleNamespace(
+        _session_id="sid",
+        _runtime=SimpleNamespace(begin_mcp_reattempt=lambda _sid, name: not begun.append(name)),
+        _mcp_reattempt_counts={},
+        _mcp_reattempt_phase={},
+    )
+    names = [f"server-{n}" for n in range(BUCKET_CAP + 1)]
+    reattempt_front_now(handle, names)
+    assert begun == names[:-1]
+    reattempt_front_now(handle, [names[0], names[-1]])
+    assert begun == [*names[:-1], names[0]]
