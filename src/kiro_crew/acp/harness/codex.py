@@ -692,8 +692,9 @@ def _bundled_codex_version(argv: list[str]) -> tuple[int, int, int] | None:
 def _has_external_sandbox(argv: list[str]) -> bool:
     """Whether the codex-acp at *argv* is new enough for ``external-sandbox``. Blocking.
 
-    Reads the version as ``kirocrew doctor`` does. False when it cannot be read: such an
-    adapter keeps ``read-only``, as an older one.
+    Reads the version as ``kirocrew doctor`` does. False when it cannot be read (a script
+    that starts the real adapter, such as pnpm's or asdf's): such an adapter keeps
+    ``read-only``, as an older one, and the new-chat notice says how to name the real one.
     """
     version = _parse_codex_version(
         launch_mod._node_adapter_manifest_version(argv[-1:], CODEX_ACP_NPM_PKG)

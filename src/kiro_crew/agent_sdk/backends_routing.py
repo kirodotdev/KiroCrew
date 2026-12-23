@@ -1006,7 +1006,10 @@ KNOWN_LIMITATIONS: tuple[KnownLimitation, ...] = (
             "To avoid the failed first try on macOS and Linux, run kirocrew doctor. Its "
             "codex-acp: line shows the copy that Kiro Crew uses. Update that copy to "
             "2.17.0 or later. For a global npm copy, run "
-            "npm i -g @agentclientprotocol/codex-acp@2. Then turn on "
+            "npm i -g @agentclientprotocol/codex-acp@2. If the line shows no version, "
+            "Kiro Crew cannot read it and keeps read-only mode: set CODEX_ACP_BIN in the "
+            "gateway's environment to dist/index.js in that copy's package folder, and "
+            "restart the gateway. Then turn on "
             "agent.codex_external_sandbox, leave CODEX_CONFIG and CODEX_PATH unset, and "
             "start a new chat."
         ),

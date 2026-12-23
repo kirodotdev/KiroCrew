@@ -118,6 +118,21 @@ class TestTheOfferAndTheTerminalSwitch:
         assert json.loads(env["CODEX_CONFIG"])["features"] == {"unified_exec_tty": False}
 
     @pytest.mark.asyncio
+    async def test_a_script_that_starts_the_adapter_gets_neither(self, tmp_path, monkeypatch):
+        """pnpm's global command: no version is guessed, and the entry itself gets both."""
+        _install(tmp_path / "global" / "5", "2.17.0")
+        entry = "global/5/node_modules/@agentclientprotocol/codex-acp/dist/index.js"
+        script = tmp_path / "codex-acp"
+        script.write_text(f'#!/bin/sh\nexec node "$(dirname "$0")/{entry}" "$@"\n', "utf-8")
+        env = await _spawn_env(monkeypatch, str(script), {_FLAG: "true"})
+        assert _FLAG not in env
+        assert "features" not in json.loads(env["CODEX_CONFIG"])
+
+        env = await _spawn_env(monkeypatch, str(tmp_path / entry), {})
+        assert env[_FLAG] == "true"
+        assert json.loads(env["CODEX_CONFIG"])["features"] == {"unified_exec_tty": False}
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("version", ["2.16.1", "2.17.0-preview.1", "", None])
     async def test_an_older_or_unknown_adapter_gets_neither(self, tmp_path, monkeypatch, version):
         env = await _spawn_env(monkeypatch, _install(tmp_path, version), {})

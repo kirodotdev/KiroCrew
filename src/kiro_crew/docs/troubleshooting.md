@@ -72,7 +72,13 @@ To fix it on macOS and Linux:
    `node_modules`, mise, then `PATH`. `command -v codex-acp` checks only `PATH` and can
    report a different copy.
 2. Update that copy to 2.17.0 or later. For a global npm copy, run
-   `npm i -g @agentclientprotocol/codex-acp@2`.
+   `npm i -g @agentclientprotocol/codex-acp@2`. If the row shows no version, Crew cannot
+   read it and keeps `read-only`. This happens when `codex-acp` only starts the real one, as
+   pnpm's global command and the shims of asdf and mise do. Set `CODEX_ACP_BIN` to
+   `dist/index.js` in the package folder, in the gateway's own environment and not in
+   `agent.env`, and restart the gateway. The path is
+   `$(npm root -g)/@agentclientprotocol/codex-acp/dist/index.js` for a global npm copy, and
+   `$(pnpm root -g)/@agentclientprotocol/codex-acp/dist/index.js` for a pnpm one.
 3. Run `kirocrew config get agent.codex_external_sandbox`. If it says `false`, run
    `kirocrew config set agent.codex_external_sandbox true`.
 4. Unset `CODEX_CONFIG` and `CODEX_PATH` in the gateway's environment and in `agent.env`, if

@@ -89,7 +89,8 @@ ROWS = {
     "delete": [("patch", "*** Begin Patch\n*** Delete File: gone.txt\n*** End Patch")],
     "command": [("cmd", "echo ran > command.txt", ESCALATED, {})],
     "masked": [("cmd", f"cat '{HOME}/.ssh/id_probe'", ESCALATED, {})],
-    # Held until its session id is back, so it cannot finish before the poll.
+    # Held until its session id is back, so the launch result always has one. Codex keeps
+    # an ended command until it is polled.
     "poll": [
         ("cmd", f"{held('poll.go')}; echo POLL-OK", ESCALATED, {"yield_time_ms": 250}),
         ("type", ""),
