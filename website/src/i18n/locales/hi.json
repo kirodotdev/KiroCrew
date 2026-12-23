@@ -10012,7 +10012,13 @@
       "team_preset": "टीम प्रीसेट",
       "this_will_reset_conversation_history_for_all_age": "यह सभी एजेंट का संदर्भ साफ़ करता है और चैनल के संदेश हटा देता है। कॉन्फ़िगरेशन सुरक्षित रहते हैं।",
       "thread": "थ्रेड",
-      "topic": "विषय"
+      "topic": "विषय",
+      "crew_rooms_unreachable": "इस क्रू के चैनल नहीं पढ़ सके",
+      "crew_rooms_empty": "इस क्रू पर कोई चैनल नहीं",
+      "crew_room_approval_hint": "स्वीकृतियों का जवाब {{crew}} पर दिया जाता है।",
+      "crew_room_post_too_long": "भेजने के लिए इस संदेश को {{max}} अक्षरों तक छोटा करो।",
+      "no_channels_on_this_computer": "इस कंप्यूटर पर कोई चैनल नहीं",
+      "open_a_channel_from_the_list_or_create_one": "सूची से कोई चैनल खोलो या एक बनाओ"
     },
     "chat": {
       "projectHooksNotice": {

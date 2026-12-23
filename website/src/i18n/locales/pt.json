@@ -10205,7 +10205,13 @@
       "team_preset": "Predefinição de equipe",
       "this_will_reset_conversation_history_for_all_age": "Isto limpa o contexto de todos os agentes e exclui as mensagens do canal. As configurações são preservadas.",
       "thread": "Tópico",
-      "topic": "Assunto"
+      "topic": "Assunto",
+      "crew_rooms_unreachable": "Não foi possível ler os canais desta crew",
+      "crew_rooms_empty": "Nenhum canal nesta crew",
+      "crew_room_approval_hint": "As aprovações são respondidas em {{crew}}.",
+      "crew_room_post_too_long": "Encurte esta mensagem para {{max}} caracteres para enviá-la.",
+      "no_channels_on_this_computer": "Nenhum canal neste computador",
+      "open_a_channel_from_the_list_or_create_one": "Abra um canal da lista ou crie um"
     },
     "chat": {
       "projectHooksNotice": {

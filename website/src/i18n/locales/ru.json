@@ -10398,7 +10398,13 @@
       "team_preset": "Шаблон команды",
       "this_will_reset_conversation_history_for_all_age": "Это очистит контекст всех агентов и удалит сообщения канала. Конфигурации сохранятся.",
       "thread": "Ветка",
-      "topic": "Тема"
+      "topic": "Тема",
+      "crew_rooms_unreachable": "Не удалось прочитать каналы этой команды",
+      "crew_rooms_empty": "В этой команде нет каналов",
+      "crew_room_approval_hint": "На подтверждения отвечают в {{crew}}.",
+      "crew_room_post_too_long": "Сократи сообщение до {{max}} символов, чтобы отправить его.",
+      "no_channels_on_this_computer": "На этом компьютере нет каналов",
+      "open_a_channel_from_the_list_or_create_one": "Открой канал из списка или создай новый"
     },
     "chat": {
       "projectHooksNotice": {

@@ -10205,7 +10205,13 @@
       "team_preset": "Preimpostazione del team",
       "this_will_reset_conversation_history_for_all_age": "Questo cancella il contesto di tutti gli agenti ed elimina i messaggi del canale. Le configurazioni sono conservate.",
       "thread": "Thread",
-      "topic": "Argomento"
+      "topic": "Argomento",
+      "crew_rooms_unreachable": "Impossibile leggere i canali di questa crew",
+      "crew_rooms_empty": "Nessun canale su questa crew",
+      "crew_room_approval_hint": "Alle approvazioni si risponde su {{crew}}.",
+      "crew_room_post_too_long": "Accorcia questo messaggio a {{max}} caratteri per inviarlo.",
+      "no_channels_on_this_computer": "Nessun canale su questo computer",
+      "open_a_channel_from_the_list_or_create_one": "Apri un canale dall'elenco o creane uno"
     },
     "chat": {
       "projectHooksNotice": {
