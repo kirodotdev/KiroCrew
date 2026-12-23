@@ -9,3 +9,11 @@ dist/*
 !docker
 docker/*
 !docker/entrypoint.sh
+# The Kiro Crew Server runner image's scripts (deploy/kirocrew-server/Dockerfile.runner).
+!deploy
+deploy/*
+!deploy/kirocrew-server
+deploy/kirocrew-server/*
+!deploy/kirocrew-server/runner-entrypoint.sh
+!deploy/kirocrew-server/nested-run.sh
+!deploy/kirocrew-server/check-image.sh

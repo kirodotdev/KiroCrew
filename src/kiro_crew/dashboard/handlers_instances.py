@@ -85,6 +85,7 @@ from kiro_crew.instances.registry import (  # noqa: F401
     DEFAULT_REMOTE_PORT,
     MAX_CHAINED_PER_PARENT,
     MAX_VIA_HOPS,
+    RUNNER_METHOD,
     DuplicateInstanceError,
     InstanceDisabledError,
     InstanceNotFoundError,
@@ -154,7 +155,10 @@ async def api_instances_list(request: web.Request) -> web.Response:
             # exists if the flag was on at gateway startup. When enabled && not
             # active, the UI shows a "restart the gateway to activate" hint.
             "active": getattr(state, "instances_manager", None) is not None,
-            "instances": items,
+            "instances": [i for i in items if i["connection_method"] != RUNNER_METHOD],
+            # The runners of this person's own runner chats, which nobody configured:
+            # apart, so only the session list shows them (``runner_crew_rows``).
+            "runner_chats": [i for i in items if i["connection_method"] == RUNNER_METHOD],
             "warm_set_cap": resolve_warm_set_cap(instances_cfg.warm_set_cap),
             # Served as stored: the menu resolves it against ``instances`` above,
             # so an id naming no registered crew simply marks nothing.
@@ -1050,6 +1054,7 @@ _UPDATE_REFUSAL_STATUS = {
     "invalid_transport": 400,
     "chained": 409,
     "headless": 409,
+    "runner": 409,
     "already_running": 409,
 }
 

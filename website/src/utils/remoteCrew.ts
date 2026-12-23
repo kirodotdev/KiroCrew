@@ -36,7 +36,17 @@ export const crewTransportLabel = (inst: { connection_method?: string }): string
  *  gets no switcher tab, no pane, and no auto-connect; its card shows the
  *  turn URL instead. */
 export const hasDashboardPane = (inst: { connection_method?: string }): boolean =>
-  inst.connection_method !== 'fargate'
+  inst.connection_method !== 'fargate' && !isRunnerChat(inst)
+
+/** Whether this is a runner chat's own Kiro Crew: the sessions that chat opened,
+ *  running beside it. Nobody configured it, so only the session list shows it;
+ *  the gateway lists these apart, as `runner_chats`. */
+export const isRunnerChat = (inst: { connection_method?: string }): boolean =>
+  inst.connection_method === 'runner'
+
+/** Whether a crew keeps sessions the sidebar can list. */
+export const keepsSessions = (inst: { connection_method?: string }): boolean =>
+  hasDashboardPane(inst) || isRunnerChat(inst)
 
 /** An ECS target as the crew list should print it. The full form is
  *  `ecs:<cluster>_<task id>_<runtime id>`, two 32-hex ids after the cluster,

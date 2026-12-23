@@ -39,6 +39,7 @@ const BADGE_CLS: Record<CrewBadge, string> = {
   error: 'text-danger',
   offline: 'text-muted',
   disabled: 'text-muted',
+  asleep: 'text-muted',
 }
 
 const badgeLabel = (badge: CrewBadge): string => (
@@ -46,7 +47,8 @@ const badgeLabel = (badge: CrewBadge): string => (
     : badge === 'reconnecting' ? i18nT('pages.chatSidebar.crew_status_reconnecting')
       : badge === 'error' ? i18nT('pages.chatSidebar.crew_status_error')
         : badge === 'disabled' ? i18nT('pages.chatSidebar.crew_status_disabled')
-          : i18nT('pages.chatSidebar.crew_status_offline')
+          : badge === 'asleep' ? i18nT('pages.chatSidebar.crew_status_asleep')
+            : i18nT('pages.chatSidebar.crew_status_offline')
 )
 
 /** Collapsed crew ids, persisted in localStorage so a reload keeps the user's

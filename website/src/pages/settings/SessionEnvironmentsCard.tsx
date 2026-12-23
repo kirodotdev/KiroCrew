@@ -1,8 +1,8 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Trans, useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router-dom'
-import { Check, ChevronRight, CircleDashed, ExternalLink, Lock, Minus, Plus, Trash2 } from 'lucide-react'
+import { Check, ChevronRight, CircleDashed, ExternalLink, Lock, Minus, Plus, Server, Trash2 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import type { ReactNode } from 'react'
 
@@ -17,6 +17,7 @@ import { reportForError } from '../../utils/errorReport'
 import { secureRandomId } from '../../utils/secureId'
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { BoxdIcon, CoderIcon, FlyIcon } from '../../components/BrandIcon'
+import { useConnectedServers } from '../../hooks/useConnectedServers'
 import Clickable from '../../components/Clickable'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
@@ -122,6 +123,14 @@ interface ConfigResponse {
 
 type ProviderId = 'coder' | 'sprites' | 'boxd'
 const PROVIDERS: readonly ProviderId[] = ['coder', 'sprites', 'boxd']
+/** The picker's choices: the machine providers above, plus a Kiro Crew server
+ * (a Kiro Crew Server), offered only while this build shows Kiro Crew
+ * Servers. A server keeps no profile in this form: its panel replaces the
+ * steps below with the servers you are connected to. */
+type ProviderChoice = ProviderId | 'kirocrew'
+const CHOICES: readonly ProviderChoice[] = [...PROVIDERS, 'kirocrew']
+/** Lazy: only needed when the Kiro Crew Server choice is open. */
+const ConnectedServerEnvironments = lazy(() => import('./ConnectedServerEnvironments'))
 const SETUP_DOCS: Record<ProviderId, string> = {
   coder: 'https://coder.com/docs/admin/setup',
   sprites: 'https://docs.sprites.dev',
@@ -585,7 +594,7 @@ export function SessionEnvironmentsCard() {
   const [removed, setRemoved] = useState(false)
   // Null until the person picks a tab; until then the tab follows what is saved
   // (see `provider` below), so a Sprites-only setup does not open on Coder.
-  const [providerChoice, setProvider] = useState<ProviderId | null>(null)
+  const [providerChoice, setProvider] = useState<ProviderChoice | null>(null)
   // Disclosure and token state belong to an immutable editor row, never its
   // position or editable profile id. Removing a row retires its local state.
   const [openRows, setOpenRows] = useState(emptyRows)
@@ -760,11 +769,23 @@ export function SessionEnvironmentsCard() {
   const savedBoxdProfiles = query.data?.session_environments?.boxd_profiles ?? []
   // The providers are separate choices, so open on the one in use. Coder wins a
   // tie because it is the only one with deployment-level settings.
-  const provider: ProviderId = providerChoice
+  const vmChoice = providerChoice === 'kirocrew' ? null : providerChoice
+  const machineSaved = !!savedCoderUrl || savedProfiles.length > 0 || savedSpritesProfiles.length > 0 || savedBoxdProfiles.length > 0
+  const provider: ProviderId = vmChoice
     ?? (savedCoderUrl || savedProfiles.length > 0 ? 'coder'
       : savedSpritesProfiles.length > 0 ? 'sprites'
         : savedBoxdProfiles.length > 0 ? 'boxd'
           : 'coder')
+  // The Kiro Crew Server choice, offered while this build shows Kiro Crew Servers.
+  // It opens there by itself only when no machine provider has anything saved
+  // and a server is already connected.
+  const connectedServers = useConnectedServers(true)
+  const serverOffered = !connectedServers.hidden
+  const choice: ProviderChoice = providerChoice === 'kirocrew'
+    ? (serverOffered ? 'kirocrew' : provider)
+    : providerChoice ?? (!machineSaved && serverOffered && connectedServers.servers.length > 0 ? 'kirocrew' : provider)
+  const onServer = choice === 'kirocrew'
+  const choices = serverOffered ? CHOICES : PROVIDERS
   // Whether the open tab has anything saved for the check and the Manage list.
   const providerSaved = provider === 'coder' ? !!savedCoderUrl
     : provider === 'sprites' ? savedSpritesProfiles.length > 0
@@ -781,7 +802,7 @@ export function SessionEnvironmentsCard() {
     const target = formRef.current?.querySelector<HTMLElement>(deepLink)
     if (!target) return
     const panel = target.closest<HTMLElement>('[data-provider-panel]')?.dataset.providerPanel
-    if (panel && (PROVIDERS as readonly string[]).includes(panel)) setProvider(panel as ProviderId)
+    if (panel && (CHOICES as readonly string[]).includes(panel)) setProvider(panel as ProviderChoice)
     const row = target.closest<HTMLElement>('[data-profile-row]')?.dataset.profileRow
     if (row) setOpenRows(rows => ({ ...rows, [row]: true }))
     const details = target.closest('details')
@@ -951,8 +972,9 @@ export function SessionEnvironmentsCard() {
     addRow(row[PROFILE_ROW_ID])
     change({ ...config, boxd_profiles: [...boxdProfiles, row] })
   }
-  const providerOptions: Record<ProviderId, { label: string; icon: ReactNode }> = {
+  const providerOptions: Record<ProviderChoice, { label: string; icon: ReactNode }> = {
     coder: { label: t('sessionEnvironments.coder'), icon: <CoderIcon size={14} /> },
+    kirocrew: { label: t('sessionEnvironments.kiroCrewServer'), icon: <Server size={16} aria-hidden="true" /> },
     sprites: { label: t('sessionEnvironments.sprites'), icon: <FlyIcon size={18} /> },
     boxd: { label: t('sessionEnvironments.boxd'), icon: <BoxdIcon size={16} /> },
   }
@@ -972,10 +994,10 @@ export function SessionEnvironmentsCard() {
           {t('sessionEnvironments.provider')}
           <InfoTip text={t('sessionEnvironments.providerHint')} placement="top" />
         </legend>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {PROVIDERS.map(id => (
-            <label key={id} className={`flex items-center gap-3 rounded-lg border p-3 cursor-pointer text-[13px] ${provider === id ? 'border-accent bg-accent-subtle text-text' : 'border-border bg-bg text-text'}`}>
-              <input type="radio" name={`${controlId}-provider`} value={id} checked={provider === id}
+        <div className={`grid grid-cols-1 gap-2 ${choices.length > 3 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'}`}>
+          {choices.map(id => (
+            <label key={id} className={`flex items-center gap-3 rounded-lg border p-3 cursor-pointer text-[13px] ${choice === id ? 'border-accent bg-accent-subtle text-text' : 'border-border bg-bg text-text'}`}>
+              <input type="radio" name={`${controlId}-provider`} value={id} checked={choice === id}
                 aria-label={providerOptions[id].label} onChange={() => setProvider(id)} className="accent-[var(--accent)]" />
               {providerOptions[id].icon}
               {providerOptions[id].label}
@@ -983,7 +1005,17 @@ export function SessionEnvironmentsCard() {
           ))}
         </div>
       </fieldset>
-      <section aria-label={t('sessionEnvironments.configureStep')} className="space-y-3 pt-3">
+      {/* A Kiro Crew server has no profile to configure, check or manage here:
+        * its servers replace those steps. They stay mounted, hidden, so a draft
+        * and a deep link into them survive switching back. */}
+      {onServer && (
+        <div data-provider-panel="kirocrew" className="pt-3">
+          <Suspense fallback={<p role="status" className="text-[13px] text-muted">{t('sessionEnvironments.loading')}</p>}>
+            <ConnectedServerEnvironments />
+          </Suspense>
+        </div>
+      )}
+      <section hidden={onServer} aria-label={t('sessionEnvironments.configureStep')} className="space-y-3 pt-3">
       <PanelSectionHeader label={t('sessionEnvironments.configureStep')} />
       <details className="rounded-lg border border-border p-3">
         <summary className="cursor-pointer text-[13px] font-semibold text-text">{t('sessionEnvironments.setup')}</summary>
@@ -1153,7 +1185,7 @@ export function SessionEnvironmentsCard() {
         </div>
       </fieldset>
       </section>
-      <section aria-label={t('sessionEnvironments.verifyStep')} className="space-y-3 pt-3">
+      <section hidden={onServer} aria-label={t('sessionEnvironments.verifyStep')} className="space-y-3 pt-3">
         <PanelSectionHeader label={t('sessionEnvironments.verifyStep')} />
         <p id={`${controlId}-verification`} className="text-[13px] text-muted">
           {dirty ? t('sessionEnvironments.checkSaveFirst')
@@ -1174,7 +1206,7 @@ export function SessionEnvironmentsCard() {
         {/* No hand-off while unsaved edits exist: leaving the page would discard them. */}
         <ErrorNotice askAgent={!dirty} askAgentLabel={t('sessionEnvironments.askAgentFix')} message={checkMutation.isError ? t('sessionEnvironments.checkError') : null} />
       </section>
-      <section aria-label={t('sessionEnvironments.manageStep')} className="space-y-3 pt-3">
+      <section hidden={onServer} aria-label={t('sessionEnvironments.manageStep')} className="space-y-3 pt-3">
         <PanelSectionHeader label={t('sessionEnvironments.manageStep')} />
         <p className="text-[13px] text-muted">
           {provider === 'coder' ? t('sessionEnvironments.managementHint')

@@ -5233,7 +5233,7 @@ jobs:
           fi
           # vitest runs with cwd=website and only covers website/src; the
           # Electron shell specs belong to electron-test, which stays always-on.
-          sed -n 's#^website/##p' "$TARGETS_FILE.all" | grep -v '^electron/' > "$TARGETS_FILE" || true
+          sed -n -e 's#^website/##p' -e 's#^packages/#../packages/#p' "$TARGETS_FILE.all" | grep -v '^electron/' > "$TARGETS_FILE" || true
           if [ ! -s "$TARGETS_FILE" ]; then
             echo "::warning::no in-scope cross-surface specs resolved -- running the FULL frontend suite."
             echo "reduced=false" >> "$GITHUB_OUTPUT"
@@ -6060,7 +6060,7 @@ jobs:
         # Smoke and UI both read the staged production bundle and share only the
         # read-only dependency/browser installs, with separate homes, ports and
         # outputs. The helper awaits BOTH outcomes even if one fails, preserves
-        # the UI's 12-minute cap, and drains adopted gateway/browser children on
+        # the UI's 15-minute cap, and drains adopted gateway/browser children on
         # cancel. The i18n render gate is NOT a lane here: it is `i18n-render`
         # below, on its own runner. Two Vite builds plus a Chromium render of
         # every surface twice is ~13 minutes of CPU on a hosted 4-vCPU runner

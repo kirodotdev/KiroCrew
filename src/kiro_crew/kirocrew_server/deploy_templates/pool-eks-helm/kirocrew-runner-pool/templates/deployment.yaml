@@ -1,0 +1,74 @@
+{{- if eq .Values.mode "deployment" }}
+# Warm runners: each pod serves one lease, exits, and its container restarts as
+# a fresh runner. A busy pod raises its deletion cost so a scale-in removes idle
+# pods first; that is all its service account may do.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "runnerPool.name" . }}
+  labels: {{- include "runnerPool.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "runnerPool.name" . }}-deletion-cost
+  labels: {{- include "runnerPool.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "runnerPool.name" . }}-deletion-cost
+  labels: {{- include "runnerPool.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "runnerPool.name" . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "runnerPool.name" . }}-deletion-cost
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "runnerPool.name" . }}
+  labels: {{- include "runnerPool.labels" . | nindent 4 }}
+spec:
+  replicas: 0
+  selector:
+    matchLabels: {{- include "runnerPool.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "runnerPool.selector" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "runnerPool.name" . }}
+      # Time for the runner to drain on SIGTERM; it exits once its lease ends.
+      terminationGracePeriodSeconds: 300
+      {{- include "runnerPool.podSpec" . | nindent 6 }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "runnerPool.name" . }}
+  labels: {{- include "runnerPool.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: {{ include "runnerPool.name" . }}
+  pollingInterval: {{ .Values.pollingInterval }}
+  cooldownPeriod: {{ .Values.cooldownPeriod }}
+  minReplicaCount: 0
+  maxReplicaCount: {{ .Values.maxRunners }}
+  triggers:
+    - type: metrics-api
+      metricType: Value
+      authenticationRef:
+        name: {{ include "runnerPool.name" . }}-scale
+      metadata:
+        url: {{ include "runnerPool.scaleUrl" . | quote }}
+        valueLocation: desired_runners
+        targetValue: "1"
+        authMode: bearer
+{{- end }}

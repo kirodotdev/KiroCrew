@@ -35,7 +35,7 @@ import { registerModuleStateReset } from '../lib/moduleStateReset'
  *  that read as it was, and the embed's backstop poll covers anything missed. */
 const SLOT_CHANGE_FRAMES: ReadonlySet<string> = new Set([
   'chat_chunk', 'chat_thinking', 'chat_status', 'chat_message', 'chat_done',
-  'chat_segment', 'chat_append', 'chat_message_update', 'chat_variant_switch',
+  'chat_segment', 'chat_append', 'chat_message_update', 'chat_variant_switch', 'chat_rows_added',
   'tool_call', 'tool_result',
   'queue_push', 'queue_cancel', 'queue_edit', 'queue_pop', 'queue_reorder',
   'steer_push', 'slot_clear',

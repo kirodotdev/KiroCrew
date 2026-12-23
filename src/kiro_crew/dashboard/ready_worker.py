@@ -268,6 +268,13 @@ async def take(
                 await sc.create_session(
                     state, caller_session_key=caller_session_key, title=title, dry_run=True, **want
                 )
+                from kiro_crew.dashboard.session_control_parts.session_create_environment import (
+                    same_environment,
+                )
+
+                if not await same_environment(state._slots[caller_key], slot):
+                    # The conductor's chat was moved since: its worker follows it.
+                    raise sc.SessionControlError("the ready worker runs elsewhere")
             except sc.SessionControlError as refused:
                 # This session's own create paid the rate. The rate guard runs
                 # before the creator cap, so check room for the take separately.

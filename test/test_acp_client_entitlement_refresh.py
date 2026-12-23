@@ -208,8 +208,8 @@ def _fake_probe_client(real: AcpClient, sent: list, *, answer: dict) -> AcpClien
 
 @pytest.mark.asyncio
 async def test_probe_runs_on_its_own_transport_and_nothing_it_emits_reaches_the_session():
-    """The probe is a separate process: its ownerless MCP OAuth prompt (a private
-    server the probe kiro-cli started) can never be published by, or poison the
+    """The probe is a separate process: its ownerless MCP OAuth prompt (a Kiro Crew
+    Server the probe kiro-cli started) can never be published by, or poison the
     OAuth dedupe of, the real session -- whose own later sign-in prompt for the
     same server must still surface."""
     client = _kiro_client(["auto"])

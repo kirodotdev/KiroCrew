@@ -483,7 +483,7 @@ async def connect(
             )
 
         # Open the tunnel first so the forward is live.
-        tunnel = self._tunnel_factory(
+        tunnel = params.tunnel_factory(self._tunnel_factory)(
             inst.id,
             params.ssh_host,
             local_port,

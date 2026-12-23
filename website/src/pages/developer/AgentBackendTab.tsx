@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
 import { Check, CircleHelp, TriangleAlert, X } from 'lucide-react'
 
-import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, agentChoiceSaved, configuredAcpBackend, DEFAULT_ACP_BACKEND, mcpWholeServerDeny, setupMarkerErrorBody, setupMarkerErrorMessage } from '../../api/acpBackend'
+import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, agentChoiceSaved, configuredAcpBackend, DEFAULT_ACP_BACKEND, mcpWholeServerDeny, setupMarkerErrorBody, setupMarkerErrorMessage, spliceAcpBackendRow } from '../../api/acpBackend'
 import { api } from '../../api/client'
 import type { AcpBackendProbe } from '../../api/client'
 import ErrorBoundary from '../../components/ErrorBoundary'
@@ -23,6 +23,7 @@ import { OrchestratorMemoryDeepLink, OrchestratorMemoryToggle } from './Orchestr
 import { STRANDS_PYTHON_ENV_QUERY_KEY, StrandsPythonEnvCard } from './StrandsPythonEnvCard'
 import { StrandsSetupCard, StrandsSetupDeepLink } from './StrandsSetupCard'
 import { DeepSeekKeyCard } from './DeepSeekKeyCard'
+import { RemoteSignInCard } from './RemoteSignInCard'
 import { MCP_SERVERS_HREF } from '../connections/connectionsLinks'
 import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
@@ -447,19 +448,7 @@ export function AgentBackendTab() {
    * one row is both cheaper than a refetch and the only way the fresh verdict
    * survives inside the poll's TTL window.
    */
-  const spliceProbeRow = (row: AcpBackendProbe) =>
-    qc.setQueryData<{ backends: AcpBackendProbe[]; kiro_selection_runs_on_kas?: boolean; crewmate_harness?: CrewmateHarnessReadout }>(['acpBackends'], prev =>
-      prev
-        ? {
-            // The response's other fields (the Kiro CLI → Kiro Agent flag) are
-            // not this row's to drop.
-            ...prev,
-            backends: prev.backends.some(b => b.id === row.id)
-              ? prev.backends.map(b => (b.id === row.id ? row : b))
-              : [...prev.backends, row],
-          }
-        : { backends: [row] },
-    )
+  const spliceProbeRow = (row: AcpBackendProbe) => spliceAcpBackendRow(qc, row)
 
   /**
    * Re-take ONE backend's verdict, with this gateway's cached absence dropped first.
@@ -1417,7 +1406,7 @@ export function AgentBackendTab() {
                 current: isCurrent,
                 describedBy: rowStatusId(value),
                 status: (
-                  <span className="flex shrink-0 items-center gap-2">
+                  <span className="flex min-w-0 max-w-full shrink-0 items-center gap-2">
                     {/* Which backend is IN USE, as a word and not a mark: with the
                         badge beside it, "Installed" would otherwise stand for two
                         facts at once -- able to run, and the one running. Only on
@@ -1550,6 +1539,9 @@ export function AgentBackendTab() {
                         <DeepSeekKeyCard />
                       </ErrorBoundary>
                     )}
+                    <ErrorBoundary scope="developer-remote-sign-in" fallback={null}>
+                      <RemoteSignInCard harness={value} />
+                    </ErrorBoundary>
                     {facts(value)}
                   </>
                 ),

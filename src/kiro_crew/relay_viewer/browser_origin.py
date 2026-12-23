@@ -418,8 +418,8 @@ async def serve_relay_origin(
         _is_websocket_upgrade,
         _relay_http,
         _relay_websocket,
-        _served_ports,
         dashboard_loopback_origins,
+        served_ports,
     )
     from kiro_crew.dashboard.origin import is_direct_local_request, is_proxied_request
 
@@ -428,7 +428,7 @@ async def serve_relay_origin(
         return await _refuse(request, 421, "arrived on the Session Manager listener")
     if is_proxied_request(request) or not is_direct_local_request(request):
         return await _refuse(request, 421, "not a direct local request")
-    if port not in _served_ports(
+    if port not in served_ports(
         dashboard_loopback_origins(request.app.get("allowed_origins") or ())
     ):
         return await _refuse(request, 421, "port is not a dashboard port")

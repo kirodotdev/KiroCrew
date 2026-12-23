@@ -9,6 +9,7 @@ import { FolderBody } from '../../components/FolderBody'
 import { FolderRail } from '../../components/FolderRail'
 import ErrorNotice from '../../components/ErrorNotice'
 import FolderGlyph from '../../components/FolderGlyph'
+import SharedMark from '../../components/SharedMark'
 import { DndContext, DragOverlay, MeasuringStrategy } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent } from '../../components/ui/dropdown-menu'
@@ -29,6 +30,7 @@ import { COLUMN_DRAG_CLASSES, columnDropSide, draggedColumnId, endColumnDrag, ma
 import type { Slot } from './types'
 import { FOLDERS_SHELVED_LS_KEY } from './persistence'
 import { sessionRowIdentity } from './rowIdentity'
+import { isSharedFolderRowId } from './sharedRows'
 import { BOARD_FOLDER_BODY_CLS, FOLDER_BODY_OPEN_PADDING, PinnedSessionDivider, createTabModeForClick, folderNameTitle } from './chrome'
 import type { LaneRows } from './laneRows'
 import type { FolderBlocks } from './folderBlocks'
@@ -49,7 +51,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
     revealFlash, rootFolders, setBoardError, setColumnEditId, setDerivedHintCol, setEditName, setEditScope,
     setEditingId, setFilterSortOpen, setFolderModal, setFolderOfflineNotice, setFoldersShelved, sidebarRows, slotFolders,
     startsAutomaticSection, stripEdges, tagById, toggleColumnCollapse, unfiledAboveFolders,
-    updateColumnMutation } = shell
+    updateColumnMutation, shared } = shell
   // Does any descendant (direct or nested) of `folderId` contain a slot from `slots`?
   function descendantMatch(fs: ChatFolder[], folderId: string, slots: Slot[], visited = new Set<string>()): boolean {
     if (visited.has(folderId)) return false // cycle guard
@@ -234,6 +236,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
             // eslint-disable-next-line jsx-a11y/no-static-element-interactions
             <span className="flex-1 truncate" title={folderNameTitle(folder, folderSortMode, !mateManaged)} {...(mateManaged ? {} : offlineProps(connected, i18nT('utils.offline.rename_folders'), undefined, gatewayConnecting))} onDoubleClick={e => { e.stopPropagation(); if (mateManaged) return; if (!connected) { setFolderOfflineNotice(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_folders') })); return } setEditingId(folder.id); setEditScope(columnId); setEditName(folder.name) }}>{folder.name}</span>
           )}
+          {shared.sharedLocalFolders.has(folder.id) && <SharedMark testId={`col-${columnId}-folder-shared-${folder.id}`} />}
           {/* List-view parity: an empty folder's row keeps its action cluster
             *  visible (see the note in renderFolderHeader). */}
           {!(editingId === folder.id && editScope === columnId) && (
@@ -333,7 +336,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
   // The board's reading of the list lanes' `draggingFolderedSession`, from the native mirror: a card
   // drags with HTML5 DnD there, so `activeDrag` never carries it. Reveals the
   // unfile strip at the foot of every column.
-  const boardDraggingFiledSession = nativeSessionDrag !== null && !!slotFolders[nativeSessionDrag]
+  const boardDraggingFiledSession = nativeSessionDrag !== null && !!slotFolders[nativeSessionDrag] && !isSharedFolderRowId(slotFolders[nativeSessionDrag])
 
   const renderBoardLane = (): React.ReactNode => (
           // Trello-style horizontal column strip. The columns scroll on their own

@@ -57,6 +57,8 @@ def test_every_listed_tool_carries_its_declared_title(server: str, monkeypatch) 
     from kiro_crew import remote_dispatch
 
     monkeypatch.setattr(remote_dispatch, "remote_dispatch_enabled", lambda: True)
+    # And the runner tools and server_secrets, listed only while runner pools are on.
+    monkeypatch.setattr("kiro_crew.connected_servers.flag.runner_pools_enabled", lambda: True)
     listed = {t["name"]: t.get("title") for t in _SERVERS[server]._list_tools()}
     table = _table()[server]
     # Every listed tool has a row, so a tool with no title and no row still fails.

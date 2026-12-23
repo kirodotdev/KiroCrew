@@ -1,0 +1,75 @@
+# The image a Kiro Crew Server runner runs: `kirocrew server runner`
+# with Docker and Podman inside, so the runner brings its own container engine.
+#
+#   docker build -f deploy/kirocrew-server/Dockerfile.runner -t <registry>/kirocrew-runner:<tag> .
+#
+# Run it as a runner. The entrypoint (runner-entrypoint.sh) picks the engine
+# lease containers run on: the host's Docker when its socket is mounted, else
+# Docker in Docker when the container may run dockerd (--privileged, or the
+# Sysbox runtime), else rootless Podman, else none. Every argument goes to
+# `kirocrew server runner`:
+#
+#   docker run -d --name kirocrew-runner --restart unless-stopped --privileged \
+#     -v kirocrew-runner:/home/kirocrew \
+#     <registry>/kirocrew-runner:<tag> \
+#     --server https://crews.example.com --token pcreg_... \
+#     --lease-image <registry>/kirocrew-runner:<tag>
+#
+# It is also a lease image (--lease-image): a lease command runs in a fresh
+# container of it, and a container_nested lease's command runs through
+# kirocrew-nested-run (nested-run.sh), which starts Docker (under Sysbox or
+# privileged) or rootless Podman beside it, with `docker` pointed at it. Put
+# the toolchains your leases need in a FROM of this image.
+#
+# The contract the runner and its leases rely on, which an image of your own must keep:
+#   - the unprivileged user is kirocrew, uid/gid 1000, with subordinate ids in
+#     /etc/subuid and /etc/subgid for rootless Podman;
+#   - `kirocrew`, `kirocrew-nested-run`, `docker`, `dockerd` and `podman` are on PATH;
+#   - `python3 -I -c 'import kiro_crew'` works: a chat's agent reaches its tools
+#     (sessions, subagents, the board...) through a bridge run that way in its lease,
+#     and its model through another, so keep the image at the server's version;
+#     `kirocrew-image-check` starts each of these programs and says which one fails;
+#   - the image starts as root, so the entrypoint can start dockerd; the runner
+#     itself and every lease command run as kirocrew.
+ARG KIROCREW_IMAGE=ghcr.io/kirodotdev/kirocrew:stable
+FROM ${KIROCREW_IMAGE}
+
+USER root
+
+# Docker (dockerd, containerd, runc and the CLI) comes from the Amazon Linux 2023
+# core repository; Podman and its rootless helpers from the Supplementary
+# Packages for Amazon Linux (spal-release). shadow-utils carries newuidmap and
+# newgidmap, util-linux setpriv, procps-ng pkill. awscli-2 is for the pool
+# scaler (`kirocrew server scaler`), which this image also runs, so a
+# runner pool on ECS or EC2 needs no second image.
+RUN dnf install -y --setopt=install_weak_deps=False docker iptables-nft spal-release \
+    && dnf install -y --setopt=install_weak_deps=False \
+        podman \
+        fuse-overlayfs \
+        slirp4netns \
+        passt \
+        shadow-utils \
+        util-linux \
+        procps-ng \
+        awscli-2 \
+    && dnf clean all \
+    && usermod -aG docker kirocrew \
+    && { grep -q '^kirocrew:' /etc/subuid || echo 'kirocrew:100000:65536' >> /etc/subuid; } \
+    && { grep -q '^kirocrew:' /etc/subgid || echo 'kirocrew:100000:65536' >> /etc/subgid; }
+
+# Rootless Podman inside a container: cgroupfs (there is no systemd) and events
+# written to a file (there is no journald).
+RUN mkdir -p /etc/containers \
+    && printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' \
+        > /etc/containers/containers.conf
+
+COPY --chmod=0755 deploy/kirocrew-server/runner-entrypoint.sh /usr/local/bin/kirocrew-runner-entrypoint
+COPY --chmod=0755 deploy/kirocrew-server/nested-run.sh /usr/local/bin/kirocrew-nested-run
+COPY --chmod=0755 deploy/kirocrew-server/check-image.sh /usr/local/bin/kirocrew-image-check
+# As the user leases run as: a program only root can start is no use to them.
+RUN runuser -u kirocrew -- kirocrew-image-check
+
+WORKDIR /home/kirocrew
+# A runner dials out to the server; it publishes no port.
+ENTRYPOINT ["kirocrew-runner-entrypoint"]
+CMD []

@@ -1,0 +1,9 @@
+# The server's identity in the cluster. The server provisions no compute: Crews
+# run on registered runners, so it needs no Kubernetes API access and mounts no
+# token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kirocrew-server
+  namespace: kirocrew-server
+automountServiceAccountToken: false

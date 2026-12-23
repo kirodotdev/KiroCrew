@@ -1,0 +1,34 @@
+# A static Kiro Crew Server runner on any machine with Docker Compose.
+#
+#   RUNNER_TOKEN=pcreg_... RUNNER_NAME="$(hostname)" docker compose up -d
+#
+# The registration token is spent the first time the runner starts; the runner
+# then keeps its own runner token in the kirocrew-runner volume, so later starts
+# ignore RUNNER_TOKEN. RUNNER_NAME is the name the Runners page lists.
+#
+# --privileged lets the image run Docker in Docker for its lease containers. On a
+# host with Sysbox, use `runtime: sysbox-runc` instead and drop `privileged`; on
+# a host that refuses both, the image falls back to rootless Podman.
+services:
+  runner:
+    image: ghcr.io/kirodotdev/kirocrew-runner:stable
+    container_name: kirocrew-runner
+    restart: unless-stopped
+    privileged: true
+    environment:
+      KIROCREW_SERVER_RUNNER_TOKEN: ${RUNNER_TOKEN:-}
+    command:
+      - --server
+      - https://crews.example.com
+      - --name
+      - ${RUNNER_NAME:-kirocrew-runner}
+      - --lease-image
+      - ghcr.io/kirodotdev/kirocrew-runner:stable
+    volumes:
+      - kirocrew-runner:/home/kirocrew
+      # Docker in Docker keeps its images and lease containers here.
+      - kirocrew-engine:/var/lib/kirocrew-engine
+
+volumes:
+  kirocrew-runner:
+  kirocrew-engine:

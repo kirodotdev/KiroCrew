@@ -4,7 +4,9 @@
  * connected peer's federated session search, capabilities and live slots.
  */
 
+import type { SessionEnvironmentProfile } from '../client'
 import type { InstanceBots, InstanceVersions, RemoteCrewApprovalState, RemoteCrewCapabilities, RemoteUpdateJob } from '../../types'
+import type { NewSecret, SecretChange, ServerSecret } from '../../components/serverSecrets/model'
 import { toApiError } from '../apiError'
 import type { ClientTransport } from './transport'
 
@@ -66,8 +68,9 @@ export interface InstanceView {
   remote_bin: string
   /** Transport used to reach the instance. Older records default to 'ssh'.
    *  'fargate' forwards SSM to an ECS task that serves a turn API and no
-   *  dashboard, so its status carries `turn_url` and never a token. */
-  connection_method: 'ssh' | 'ssm' | 'fargate'
+   *  dashboard, so its status carries `turn_url` and never a token.
+   *  'runner' is a runner chat's own Kiro Crew; it comes only in `runner_chats`. */
+  connection_method: 'ssh' | 'ssm' | 'fargate' | 'runner'
   /** SSM: EC2 instance id (i-...) or SSM managed-instance id (mi-...).
    *  Fargate: ECS task target (ecs:<cluster>_<task-id>_<runtime-id>). */
   ssm_target: string
@@ -175,7 +178,125 @@ export interface RelayViewerAccount {
   startUrl?: string
 }
 
-export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, jInstanceChatSlots, jCrewPeerRooms, sessionKeyHeader: _sk }: ClientTransport) {
+/** A Kiro Crew Server this gateway connected to. Never carries its token. */
+export interface ConnectedServer {
+  id: string
+  url: string
+  /** The product name the server gave when it was connected. */
+  name: string
+  /** A sign-in is stored for it; false asks the person to connect again. */
+  signedIn: boolean
+  member: { name: string; email: string } | null
+}
+
+/** What a server says about itself (`/api/v1/info`), cosmetic fields only. */
+export interface ConnectedServerInfo {
+  url: string
+  productName: string
+  providers: string[]
+}
+
+/** How a connect the dialog started ended; `pending` while the person signs in. */
+export type ConnectedServerConnectStatus =
+  | { status: 'pending' | 'expired' }
+  | { status: 'connected'; server: ConnectedServer }
+  | { status: 'failed'; error: string; code: string }
+
+/** A sign-in a Kiro Crew Server keeps for the person, for one harness: names and hints, never a value. */
+export interface ConnectedServerHarnessSignIn {
+  harness: string
+  variables: { name: string; hint: string | null }[]
+  updated_at: number
+}
+
+/** A person on a Kiro Crew Server, as a folder names them. */
+export interface ConnectedServerPerson { id: string; name: string; email: string }
+
+/** A shared folder on a Kiro Crew Server (`GET /api/connected-servers/{id}/folders`). */
+export interface ConnectedServerFolder {
+  id: string
+  /** `session`: one chat shared on its own, which is `session`. */
+  kind?: 'folder' | 'session'
+  session?: ConnectedServerFolderSession | null
+  name: string
+  owner: ConnectedServerPerson
+  mine: boolean
+  can_manage: boolean
+  can_open: boolean
+  pool_id: string
+  pool_name: string | null
+  lease_id: string | null
+  lease_state: string | null
+  runner_name: string | null
+  /** Only for its owner or an admin. */
+  shares?: { type: 'member' | 'group'; id: string; name?: string; email?: string }[]
+}
+
+/** One of a shared folder's sessions: who started it and who last sent, never its messages. */
+export interface ConnectedServerFolderSession {
+  id: string
+  folder_id: string
+  title: string
+  created_by: ConnectedServerPerson
+  last_sender: ConnectedServerPerson | null
+  last_active_at: number
+  turns: number
+}
+
+/** The chats other people started in one sidebar folder shared from here (`GET /api/connected-servers/shares/chats`). */
+export interface TeammateChats { serverId: string; folderId: string; sessions: ConnectedServerFolderSession[] }
+
+/** The session on a server that a chat here talks in. */
+export interface JoinedSession { server: string; folder: string; session: string }
+
+/** Who a folder is shared with, as it is sent: a member id, a provider:group key, or a verified email. */
+export interface ConnectedServerFolderShare { type: 'member' | 'group' | 'email'; id: string }
+
+/** A sidebar folder or a chat shared on a server (`GET /api/connected-servers/shares/one`). */
+export type ShareKind = 'folder' | 'session'
+/** Someone on a server to share with, as `GET /api/connected-servers/shares/people` suggests. */
+export interface ShareSuggestion { type: 'member' | 'group'; id: string; name: string; email: string }
+export interface SharedOnServer {
+  serverId: string
+  serverName: string
+  folderId: string
+  people: { type: 'member' | 'group' | 'email'; id: string; name: string; email: string }[]
+}
+
+/** `GET /api/connected-servers/{id}/harness-sign-ins`. `suggested` and `onThisComputer` map a harness id to variable names. */
+/** A harness's account sign-in for Kiro Crew Servers, run on this computer. */
+export interface HarnessRemoteLogin {
+  id: string
+  harness: string
+  state: 'starting' | 'waiting' | 'done' | 'failed' | 'cancelled'
+  url?: string
+  error?: string
+}
+
+export interface ConnectedServerHarnessSignInList {
+  harnesses: ConnectedServerHarnessSignIn[]
+  suggested: Record<string, string[]>
+  onThisComputer: Record<string, string[]>
+}
+
+/** `GET/PUT /api/connected-servers/{id}/desktop-runner`: whether the server may run the person's own work on this computer. */
+export interface ConnectedServerDesktopRunner {
+  on: boolean
+  state: 'off' | 'starting' | 'ready' | 'failed' | 'feature_off' | 'signed_out'
+  detail: string
+  /** What the server and the person's other clients call this computer. */
+  name: string
+}
+
+/** `GET/PUT /api/connected-servers/{id}/idle`: how soon the server hands back an idle runner of the person's. */
+export interface ConnectedServerIdle {
+  /** What the person asked for, in minutes; 0 is the server's own. */
+  minutes: number
+  /** The server's own limit on the choices it offers; 0 is never, null when it could not be asked. */
+  server_minutes: number | null
+}
+
+export function createInstancesEndpoints({ get, post, put, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, jInstanceChatSlots, jCrewPeerRooms, sessionKeyHeader: _sk }: ClientTransport) {
   const registryAndTransfer = {
     // Instances (multi-instance management) — owner-only, gated by instances.enabled.
     // listInstances throws ApiError(403) when the feature is disabled; callers
@@ -190,7 +311,7 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // gateway's own `instances_disabled` code, not to the status, so this
     // endpoint's other 403s (a non-owner caller, a Slack-origin request) still
     // journal — they are real authorization failures and a reader needs them.
-    listInstances: () => get('/api/instances').then(jInstancesDisabled) as Promise<{ active: boolean; instances: InstanceView[]; warm_set_cap: number; default_destination?: string; pane_relay?: boolean; sso: SsoStatus }>,
+    listInstances: () => get('/api/instances').then(jInstancesDisabled) as Promise<{ active: boolean; instances: InstanceView[]; runner_chats?: InstanceView[]; warm_set_cap: number; default_destination?: string; pane_relay?: boolean; sso: SsoStatus }>,
     // Remote Crews reachable through the Kiro relay. Its routine refusals (signed out,
     // remote access off, a build that keeps it off) throw but are not journaled.
     // `offDomain`: how many listed Crews the dev relay domain setting alone left out.
@@ -201,6 +322,83 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // Clears the dot of each named Crew; an ID the gateway does not hold is ignored.
     relayViewerCrewsSeen: (endpointIds: string[]) =>
       post('/api/relay-viewer/crews/seen', { endpointIds }).then(j) as Promise<{ ok: boolean }>,
+    // Kiro Crew Servers (handlers/connected_servers.py): owner-only, never through the relay.
+    connectedServers: () => get('/api/connected-servers').then(j) as Promise<{ servers: ConnectedServer[] }>,
+    connectedServerProbe: (url: string) =>
+      post('/api/connected-servers/probe', { url }).then(j) as Promise<{ id: string; server: ConnectedServerInfo }>,
+    // `origin` is this dashboard's own; on loopback the server sends the browser back to
+    // the gateway's callback there, anywhere else it shows a code to paste.
+    connectedServerConnect: (url: string, origin: string) =>
+      post('/api/connected-servers/connect', { url, origin }).then(j) as Promise<{ state: string; authorizeUrl: string; pasteCode: boolean; server: ConnectedServerInfo }>,
+    connectedServerConnectStatus: (state: string) =>
+      get('/api/connected-servers/connect/status?state=' + encodeURIComponent(state)).then(j) as Promise<ConnectedServerConnectStatus>,
+    connectedServerConnectFinish: (state: string, code: string) =>
+      post('/api/connected-servers/connect/finish', { state, code }).then(j) as Promise<{ server: ConnectedServer }>,
+    connectedServerDisconnect: (id: string) =>
+      del('/api/connected-servers/' + encodeURIComponent(id)).then(j) as Promise<{ ok: boolean; revoked: boolean }>,
+    // The harness sign-ins a server keeps for the person, used by chats on its runners.
+    connectedServerHarnessSignIns: (id: string) =>
+      get('/api/connected-servers/' + encodeURIComponent(id) + '/harness-sign-ins').then(j) as Promise<ConnectedServerHarnessSignInList>,
+    // `env` sends typed values; `fromThisComputer` sends this computer's values for the harness's variables.
+    connectedServerSetHarnessSignIn: (id: string, harness: string, body: { env: Record<string, string> } | { fromThisComputer: true }) =>
+      put('/api/connected-servers/' + encodeURIComponent(id) + '/harness-sign-ins/' + encodeURIComponent(harness), body).then(j) as Promise<{ harness: ConnectedServerHarnessSignIn }>,
+    // The secrets a server keeps for the person's chats on its runners: never a value back.
+    connectedServerSecrets: (id: string) =>
+      get('/api/connected-servers/' + encodeURIComponent(id) + '/secrets').then(j) as Promise<{ secrets: ServerSecret[] }>,
+    connectedServerSecretCreate: (id: string, secret: NewSecret) =>
+      post('/api/connected-servers/' + encodeURIComponent(id) + '/secrets', secret).then(j) as Promise<{ secret: ServerSecret }>,
+    connectedServerSecretUpdate: (id: string, secretId: string, change: SecretChange) =>
+      patch('/api/connected-servers/' + encodeURIComponent(id) + '/secrets/' + encodeURIComponent(secretId), change).then(j) as Promise<{ secret: ServerSecret }>,
+    connectedServerSecretRemove: (id: string, secretId: string) =>
+      del('/api/connected-servers/' + encodeURIComponent(id) + '/secrets/' + encodeURIComponent(secretId)).then(j) as Promise<{ removed: boolean }>,
+    // The shared folders on a server you may open (with the pools a folder may live on), and their sessions.
+    connectedServerFolders: (id: string) =>
+      get('/api/connected-servers/' + encodeURIComponent(id) + '/folders').then(j) as Promise<{ folders: ConnectedServerFolder[]; pools: { id: string; name: string }[] }>,
+    connectedServerFolderSessions: (id: string, folderId: string) =>
+      get('/api/connected-servers/' + encodeURIComponent(id) + '/folders/' + encodeURIComponent(folderId) + '/sessions').then(j) as Promise<{ sessions: ConnectedServerFolderSession[] }>,
+    // Copy what others posted to a folder session into the chat that just opened it.
+    connectedServerCatchUp: (id: string, folderId: string, sessionId: string, slot: string) =>
+      post('/api/connected-servers/' + encodeURIComponent(id) + '/folders/' + encodeURIComponent(folderId) + '/sessions/' + encodeURIComponent(sessionId) + '/catch-up', { slot }).then(j) as Promise<{ added: number }>,
+    // Share a sidebar folder or a chat on a server: which are shared, who with, change, stop.
+    connectedServerShares: () =>
+      get('/api/connected-servers/shares').then(j) as Promise<{ enabled: boolean; folders: string[]; sessions: string[]; joined?: Record<string, JoinedSession> }>,
+    connectedServerTeammateChats: () =>
+      get('/api/connected-servers/shares/chats').then(j) as Promise<{ folders: Record<string, TeammateChats> }>,
+    connectedServerShare: (kind: ShareKind, id: string) =>
+      get('/api/connected-servers/shares/one?kind=' + kind + '&id=' + encodeURIComponent(id)).then(j) as Promise<{ share: SharedOnServer | null }>,
+    connectedServerSharePeople: (serverId: string, q: string, signal?: AbortSignal) =>
+      get('/api/connected-servers/shares/people?serverId=' + encodeURIComponent(serverId) + '&q=' + encodeURIComponent(q), undefined, signal).then(j) as Promise<{ people: ShareSuggestion[] }>,
+    connectedServerSetShare: (body: { kind: ShareKind; id: string; serverId: string; people: ConnectedServerFolderShare[] }) =>
+      put('/api/connected-servers/shares/one', body).then(j) as Promise<{ share: SharedOnServer }>,
+    connectedServerStopShare: (kind: ShareKind, id: string) =>
+      del('/api/connected-servers/shares/one?kind=' + kind + '&id=' + encodeURIComponent(id)).then(j) as Promise<{ stopped: boolean }>,
+    connectedServerRemoveHarnessSignIn: (id: string, harness: string) =>
+      del('/api/connected-servers/' + encodeURIComponent(id) + '/harness-sign-ins/' + encodeURIComponent(harness)).then(j) as Promise<{ removed: boolean }>,
+    // Whether the server may run this person's own work on this computer (on by default).
+    connectedServerDesktopRunner: (id: string) =>
+      get('/api/connected-servers/' + encodeURIComponent(id) + '/desktop-runner').then(j) as Promise<ConnectedServerDesktopRunner>,
+    connectedServerSetDesktopRunner: (id: string, on: boolean) =>
+      put('/api/connected-servers/' + encodeURIComponent(id) + '/desktop-runner', { on }).then(j) as Promise<ConnectedServerDesktopRunner>,
+    connectedServerIdle: (id: string) =>
+      get('/api/connected-servers/' + encodeURIComponent(id) + '/idle').then(j) as Promise<ConnectedServerIdle>,
+    connectedServerSetIdle: (id: string, minutes: number) =>
+      put('/api/connected-servers/' + encodeURIComponent(id) + '/idle', { minutes }).then(j) as Promise<ConnectedServerIdle>,
+    // Settings > Agent Harness: a harness's account sign-in for Kiro Crew Servers, kept in this computer's vault.
+    harnessRemoteLogins: () =>
+      get('/api/harness-remote-login').then(j) as Promise<{ harnesses: Record<string, { env: string; signedIn: boolean }> }>,
+    harnessRemoteLoginStart: (harness: string) =>
+      post('/api/harness-remote-login/' + encodeURIComponent(harness), {}).then(j) as Promise<{ login: HarnessRemoteLogin }>,
+    harnessRemoteLoginRead: (harness: string, loginId: string) =>
+      get('/api/harness-remote-login/' + encodeURIComponent(harness) + '/' + encodeURIComponent(loginId)).then(j) as Promise<{ login: HarnessRemoteLogin }>,
+    harnessRemoteLoginCode: (harness: string, loginId: string, code: string) =>
+      post('/api/harness-remote-login/' + encodeURIComponent(harness) + '/' + encodeURIComponent(loginId) + '/code', { code }).then(j) as Promise<{ login: HarnessRemoteLogin }>,
+    harnessRemoteLoginCancel: (harness: string, loginId: string) =>
+      del('/api/harness-remote-login/' + encodeURIComponent(harness) + '/' + encodeURIComponent(loginId)).then(j) as Promise<{ stopped: boolean }>,
+    harnessRemoteLoginForget: (harness: string) =>
+      del('/api/harness-remote-login/' + encodeURIComponent(harness)).then(j) as Promise<{ removed: boolean }>,
+    // The server's runner pools this person may use; `off` while runner pools (Session Environments) are off.
+    connectedServerPools: (id: string) =>
+      get('/api/connected-servers/' + encodeURIComponent(id) + '/pools').then(j) as Promise<{ pools: SessionEnvironmentProfile[]; off: boolean }>,
     addInstance: (body: AddInstanceBody) => post('/api/instances', body).then(j) as Promise<InstanceView>,
     updateInstance: (id: string, body: Partial<AddInstanceBody>, opts?: { signal?: AbortSignal }) =>
       patch('/api/instances/' + encodeURIComponent(id), body, undefined, opts?.signal).then(j) as Promise<InstanceView>,
@@ -425,4 +623,18 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
   }
 
   return { registryAndTransfer, peerReads }
+}
+
+/** A server runner pool's reading for a chat waiting on it (`connected_servers.runner_session`). */
+export interface RunnerAvailability {
+  pool: string
+  runners_online: number
+  capacity: number
+  in_use: number
+  free: number
+  /** The pool starts runners by itself, so none online is not the end of the wait. */
+  autoscales: boolean
+  /** The chat's place in the pool's line; 1 is next. */
+  position: number
+  typical_wait_seconds: number | null
 }

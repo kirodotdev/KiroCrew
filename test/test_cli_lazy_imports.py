@@ -62,6 +62,8 @@ _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.cli_commands_telemetry",
     "kiro_crew.cli_commands_pod",
     "kiro_crew.cli_server",
+    "kiro_crew.cli_kirocrew_server",
+    "kiro_crew.kirocrew_server",
     "kiro_crew.slack.gateway",
     "kiro_crew.dashboard.state",
     "kiro_crew.vector_memory",

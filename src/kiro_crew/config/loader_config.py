@@ -96,6 +96,7 @@ from kiro_crew.config.sections import (
     ChannelConfig,
     ChannelServersConfig,
     ComputerUseConfig,
+    ConnectedServersConfig,
     CronConfig,
     CronHistoryConfig,
     DashboardConfig,
@@ -332,6 +333,13 @@ class KiroCrewConfig:
         metadata=_meta(
             "Power",
             "What Knowledge Library sweeps do while on battery, and the low-battery note.",
+        ),
+    )
+    connected_servers: ConnectedServersConfig = field(
+        default_factory=ConnectedServersConfig,
+        metadata=_meta(
+            "Kiro Crew Servers",
+            "Kiro Crew Servers this Kiro Crew is connected to.",
         ),
     )
     resource_limits: ResourceLimitsConfig = field(
@@ -912,6 +920,7 @@ class KiroCrewConfig:
             "watchdog": asdict(self.watchdog),
             "work_ledger": asdict(self.work_ledger),
             "power": asdict(self.power),
+            "connected_servers": asdict(self.connected_servers),
             "resource_limits": asdict(self.resource_limits),
             "messaging": asdict(self.messaging),
             "cron": asdict(self.cron),

@@ -35,8 +35,8 @@ beforeEach(() => {
   vault = []
   calls.length = 0
   vi.spyOn(api, 'kirocrewConfig').mockImplementation(async () => structuredClone(config) as never)
-  vi.spyOn(api, 'secretsList').mockImplementation(async () => ({ names: [...vault], managed: [] }) as never)
-  vi.spyOn(api, 'secretsSave').mockImplementation(async (name: string) => {
+  vi.spyOn(api, 'harnessKeyNames').mockImplementation(async () => ({ names: [...vault], managed: [] }) as never)
+  vi.spyOn(api, 'harnessKeySave').mockImplementation(async (name: string) => {
     calls.push(`vault+${name}`)
     if (!vault.includes(name)) vault.push(name)
     return {} as never
@@ -85,7 +85,7 @@ describe('StrandsSetupCard', () => {
     fireEvent.change(field, { target: { value: 'sk-ant-not-real' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(calls).toEqual(['vault+STRANDS_ANTHROPIC_API_KEY', 'patch agent.strands_env']))
-    expect(api.secretsSave).toHaveBeenCalledWith('STRANDS_ANTHROPIC_API_KEY', 'sk-ant-not-real')
+    expect(api.harnessKeySave).toHaveBeenCalledWith('STRANDS_ANTHROPIC_API_KEY', 'sk-ant-not-real')
     expect(config.agent.strands_env).toEqual({ ANTHROPIC_API_KEY: 'secret://STRANDS_ANTHROPIC_API_KEY' })
     // Write-only: the saved state shows a mask and a Replace action, never the value.
     await screen.findByRole('button', { name: /Replace/ })
@@ -173,7 +173,7 @@ describe('StrandsSetupCard', () => {
     // Switching mid-save would unmount the field and drop the save's outcome, so a
     // failed key would vanish with no notice.
     let release: () => void = () => undefined
-    vi.mocked(api.secretsSave).mockImplementationOnce(
+    vi.mocked(api.harnessKeySave).mockImplementationOnce(
       () => new Promise(resolve => { release = () => resolve({} as never) }) as never,
     )
     config.agent.strands_provider = 'anthropic'
@@ -181,7 +181,7 @@ describe('StrandsSetupCard', () => {
     const picker = await screen.findByRole('combobox', { name: 'Provider' })
     fireEvent.change(await screen.findByLabelText('ANTHROPIC_API_KEY'), { target: { value: 'sk-ant-not-real' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.secretsSave).toHaveBeenCalled())
+    await waitFor(() => expect(api.harnessKeySave).toHaveBeenCalled())
     expect(picker).toBeDisabled()
     release()
     await waitFor(() => expect(picker).not.toBeDisabled())
@@ -228,7 +228,7 @@ describe('StrandsSetupCard', () => {
   it('keeps a correction typed while the save was running', async () => {
     config.agent.strands_provider = 'openai'
     let release: () => void = () => undefined
-    const save = vi.mocked(api.secretsSave)
+    const save = vi.mocked(api.harnessKeySave)
     const real = save.getMockImplementation()!
     save.mockImplementationOnce(
       (name, value) => new Promise(resolve => { release = () => resolve(real(name, value)) }) as never,
@@ -241,7 +241,7 @@ describe('StrandsSetupCard', () => {
     fireEvent.change(field, { target: { value: 'sk-second' } })
     release()
     await waitFor(() => expect(config.agent.strands_env).toEqual({ OPENAI_API_KEY: 'secret://STRANDS_OPENAI_API_KEY' }))
-    await waitFor(() => expect(api.secretsList).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(api.harnessKeyNames).toHaveBeenCalledTimes(2))
     expect((screen.getByLabelText('OPENAI_API_KEY') as HTMLInputElement).value).toBe('sk-second')
   })
 
@@ -296,7 +296,7 @@ describe('StrandsSetupCard', () => {
   it('keeps keyboard focus on a key Save while it runs and after a refusal', async () => {
     config.agent.strands_provider = 'anthropic'
     let refuse: (reason: Error) => void = () => {}
-    vi.mocked(api.secretsSave).mockImplementationOnce(
+    vi.mocked(api.harnessKeySave).mockImplementationOnce(
       () => new Promise((_resolve, reject) => { refuse = reject }) as never,
     )
     renderCard()
@@ -311,7 +311,7 @@ describe('StrandsSetupCard', () => {
     expect(save).toHaveFocus()
 
     fireEvent.click(save)
-    expect(api.secretsSave).toHaveBeenCalledTimes(1)
+    expect(api.harnessKeySave).toHaveBeenCalledTimes(1)
 
     await act(async () => { refuse(new Error('refused')) })
     await waitFor(() => expect(save).not.toHaveAttribute('aria-disabled'))
@@ -342,7 +342,7 @@ describe('StrandsSetupCard', () => {
     const save = field().getByRole('button', { name: 'Save' })
     let reread: () => void = () => {}
     const read = vi.mocked(api.kirocrewConfig).getMockImplementation()!
-    vi.mocked(api.secretsSave).mockImplementationOnce(async (name: string) => {
+    vi.mocked(api.harnessKeySave).mockImplementationOnce(async (name: string) => {
       vault.push(name)
       vi.mocked(api.kirocrewConfig).mockImplementation(
         () => new Promise(resolve => { reread = () => resolve(read() as never) }) as never,
@@ -400,8 +400,8 @@ describe('StrandsSetupCard', () => {
   it('leaves focus on another field the user moved to while a key save ran', async () => {
     config.agent.strands_provider = 'anthropic'
     let land: () => void = () => {}
-    const save0 = vi.mocked(api.secretsSave).getMockImplementation()!
-    vi.mocked(api.secretsSave).mockImplementationOnce(
+    const save0 = vi.mocked(api.harnessKeySave).getMockImplementation()!
+    vi.mocked(api.harnessKeySave).mockImplementationOnce(
       (name: string, value: string) => new Promise(resolve => { land = () => resolve(save0(name, value)) }) as never,
     )
     renderCard()

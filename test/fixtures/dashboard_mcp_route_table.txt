@@ -56,6 +56,9 @@ POST /api/mediated-secret-request api_mediated_secret_request
 POST /api/connection-proxy api_connection_proxy
 DELETE /api/connection-proxy api_connection_proxy
 POST /api/aws-access api_aws_access
+POST /api/connected-servers/runner-targets api_runner_targets
+POST /api/connected-servers/runner-run api_runner_run
+POST /api/connected-servers/chat-secrets api_chat_secrets
 POST /api/slack/permissions api_slack_permissions
 POST /api/pinned-memory api_pinned_memory
 POST /api/memory/rate api_memory_rate
@@ -218,6 +221,9 @@ POST /api/delete-message api_delete_message
 POST /api/update-message api_update_message
 POST /api/notifications/agent api_notification_agent_push
 POST /api/notifications/agent/dismiss api_notification_agent_dismiss
+POST /api/runner-host/adopt api_runner_host_adopt
+HEAD /api/runner-host/activity api_runner_host_activity
+GET /api/runner-host/activity api_runner_host_activity
 POST /api/session-control/create api_session_control_create
 POST /api/session-control/fork api_session_control_fork
 POST /api/session-control/stop api_session_control_stop

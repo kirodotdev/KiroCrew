@@ -1231,3 +1231,13 @@ describe('a host that cannot build an OS sandbox withholds the composer Resume',
     expect(newestErrorOwnsRecovery([user, row])).toBe(false)
   })
 })
+
+describe('a signed-out harness is offered its sign-in only while the chat stands on that row', () => {
+  const row = msg('error', { content: 'Not signed in.', meta: { kind: 'sign_in_required', harness: 'claude', server: 's1' } })
+  const card = (messages: ChatMessage[]) => (render(row, { slot: 's1' }, { index: 1, messages }) as ReactElement).props.harnessSignIn
+
+  it('on the newest row, and not once the chat has answered since', () => {
+    expect(card([msg('user'), row])).toMatchObject({ harness: 'claude' })
+    expect(card([msg('user'), row, msg('assistant', { content: 'ok' })])).toBeUndefined()
+  })
+})

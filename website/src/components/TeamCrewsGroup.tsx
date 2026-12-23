@@ -29,7 +29,8 @@ import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Check, ExternalLink, Lock, Pin, Users } from 'lucide-react'
+import { Check, ExternalLink, Pin } from 'lucide-react'
+import { RemoteCrewMenuRow } from './remoteCrewMenuRow'
 import type { RelayCrewEntry } from '../api/client'
 import {
   clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText,
@@ -103,12 +104,6 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
 }) {
   const { t } = useTranslation()
   const online = isRelayCrewOnline(crew)
-  const kind = crew.crewType.toUpperCase()
-  const type = kind === 'TEAM'
-    ? t('components.relayCrews.type_team')
-    : kind === 'PERSONAL' ? t('components.relayCrews.type_personal') : crew.crewType
-  // Shared (a group) or Private (a lock); a type this build does not know gets no icon.
-  const TypeIcon = kind === 'TEAM' ? Users : kind === 'PERSONAL' ? Lock : null
   const state = relayRowState(!!onShow, current, online)
   const row = ROW[state]
   const stateId = `relay-crew-state-${crew.endpointId}`
@@ -118,9 +113,7 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
     : t('components.instanceTabBar.pin_crew', { name: crew.name })
   return (
     <>
-      <div className="flex items-center">
-      <DropdownMenuItem
-        className="flex-1 min-w-0"
+      <RemoteCrewMenuRow
         data-testid="relay-crew-row"
         data-online={online ? 'true' : 'false'}
         // Not Radix's `disabled`, which drops the row from the focus order and its
@@ -140,68 +133,60 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
           if (row.action === 'open') onOpen(crew.endpointId)
           else if (row.action === 'show') onShow?.()
         }}
-      >
-        <span
-          className={`w-1.5 h-1.5 rounded-full shrink-0 ${online ? 'bg-[var(--ok)]' : 'bg-[var(--muted)]'}`}
-          aria-hidden
-        />
-        <span className="flex flex-col min-w-0 flex-1">
-          <span className="flex items-center gap-1.5 min-w-0">
-            <span className="truncate">{crew.name}</span>
-            {crew.unseen ? (
-              <span data-testid="relay-crew-new" className="shrink-0 text-[11px] font-semibold text-accent">
-                {t('components.relayCrews.new_crew')}
-              </span>
-            ) : null}
+        name={crew.name}
+        kind={crew.crewType}
+        status={relayCrewStatusText(crew)}
+        statusId={statusId}
+        online={online}
+        nameMark={crew.unseen ? (
+          <span data-testid="relay-crew-new" className="shrink-0 text-[11px] font-semibold text-accent">
+            {t('components.relayCrews.new_crew')}
           </span>
-          <span id={statusId} className="truncate text-[12px] text-muted">
-            {TypeIcon && <TypeIcon className="lucide-inline mr-1" aria-hidden data-testid="relay-crew-type-icon" data-type={kind} />}
-            {type} · {relayCrewStatusText(crew)}
-          </span>
-        </span>
-        {/* The end mark is the state's own (`ROW`). */}
-        {row.end === 'check' ? (
-          <Check className="lucide-inline shrink-0 text-accent" aria-hidden data-testid="relay-crew-current" />
-        ) : row.end === 'connected' ? (
-          <span id={stateId} className="shrink-0 text-[12px] text-muted" data-testid="relay-crew-connected">
-            {t('components.relayCrews.connected')}
-          </span>
-        ) : row.end === 'notConnected' && (
-          // A state, as Connected is, not a second action: choosing the row opens it.
-          <span className="shrink-0 text-[12px] text-muted" aria-hidden data-testid="relay-crew-not-connected">
-            {t('components.relayCrews.not_connected')}
-          </span>
+        ) : null}
+        end={<>
+          {/* The end mark is the state's own (`ROW`). */}
+          {row.end === 'check' ? (
+            <Check className="lucide-inline shrink-0 text-accent" aria-hidden data-testid="relay-crew-current" />
+          ) : row.end === 'connected' ? (
+            <span id={stateId} className="shrink-0 text-[12px] text-muted" data-testid="relay-crew-connected">
+              {t('components.relayCrews.connected')}
+            </span>
+          ) : row.end === 'notConnected' && (
+            // A state, as Connected is, not a second action: choosing the row opens it.
+            <span className="shrink-0 text-[12px] text-muted" aria-hidden data-testid="relay-crew-not-connected">
+              {t('components.relayCrews.not_connected')}
+            </span>
+          )}
+          {/* With panes on the Crew opens in this window, so no own-window mark. */}
+          {ownWindowMark && (
+            <span className="shrink-0 text-muted" title={t('components.relayCrews.opens_own_window')}>
+              <ExternalLink className="lucide-inline" aria-hidden />
+            </span>
+          )}
+        </>}
+        after={onTogglePin && (
+          // The pin is a sibling item sharing the row, as on an SSH Crew's row
+          // (InstanceTabBar's SwitcherRow): one menuitemcheckbox the keyboard
+          // reaches, toggled from `onSelect`, keeping the menu open.
+          <DropdownMenuItem
+            className="shrink-0"
+            role="menuitemcheckbox"
+            aria-checked={pinned}
+            data-testid={`relay-crew-pin-${crew.endpointId}`}
+            title={pinLabel}
+            aria-label={pinLabel}
+            onSelect={(e: Event) => {
+              e.preventDefault()
+              onTogglePin()
+            }}
+          >
+            {/* Padding and centring ride a wrapper: they are the item primitive's own to set. */}
+            <span className="flex justify-center">
+              <Pin className={`lucide-inline shrink-0 ${pinned ? 'text-accent fill-current' : 'text-muted'}`} aria-hidden />
+            </span>
+          </DropdownMenuItem>
         )}
-        {/* With panes on the Crew opens in this window, so no own-window mark. */}
-        {ownWindowMark && (
-          <span className="shrink-0 text-muted" title={t('components.relayCrews.opens_own_window')}>
-            <ExternalLink className="lucide-inline" aria-hidden />
-          </span>
-        )}
-      </DropdownMenuItem>
-      {/* The pin is a sibling item sharing the row, as on an SSH Crew's row
-          (InstanceTabBar's SwitcherRow): one menuitemcheckbox the keyboard
-          reaches, toggled from `onSelect`, keeping the menu open. */}
-      {onTogglePin && (
-        <DropdownMenuItem
-          className="shrink-0"
-          role="menuitemcheckbox"
-          aria-checked={pinned}
-          data-testid={`relay-crew-pin-${crew.endpointId}`}
-          title={pinLabel}
-          aria-label={pinLabel}
-          onSelect={(e: Event) => {
-            e.preventDefault()
-            onTogglePin()
-          }}
-        >
-          {/* Padding and centring ride a wrapper: they are the item primitive's own to set. */}
-          <span className="flex justify-center">
-            <Pin className={`lucide-inline shrink-0 ${pinned ? 'text-accent fill-current' : 'text-muted'}`} aria-hidden />
-          </span>
-        </DropdownMenuItem>
-      )}
-      </div>
+      />
       {refusal && (isSignedOutRefusal(refusal.code) ? (
         // Signed out is a state with a way forward, not a failure: no alert, no
         // hand-off, and the way forward is a menu item to the Kiro account tab.

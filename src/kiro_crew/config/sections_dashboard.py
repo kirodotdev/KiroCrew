@@ -198,6 +198,8 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # engine this host's Crew sign-in (access tokens only) while it is on.
     "pod_host_sign_in",
     "remote_crew_chat",
+    # Has server behavior: kiro_crew.connected_servers.flag reads it to gate a
+    # connected server's runner pools and shared folders, in the picker and the tools.
     "session_environments",
     "session_harness",
     # Has server behavior: kiro_crew.channel_host.boot starts the Slack v2 servers

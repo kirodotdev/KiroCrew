@@ -185,6 +185,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_runtime": tuple("""
         _UTF8_PROCESS_ENV _ensure_utf8_process_environment _KEPT_FOR_REEXEC keep_for_reexec
         kept_for_reexec _WHEEL_APPLY_MODULE cancel_wheel_applies_in_flight hard_exit
+        make_process_undumpable _PR_SET_DUMPABLE
         _disarm_process_alarm_before_exec _rearm_process_alarm_after_failed_exec
         REEXEC_CHILDREN_ENV _publish_children_for_successor _withdraw_children_for_successor
         _drop_workspace_fallback_for_successor _restore_workspace_fallback
@@ -351,6 +352,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         kill_process_tree_pinned pin_windows_process_tree _pin_windows_tree_root kill_pid_pinned
         _pidfd_signal_pinned terminate_pids_pinned kill_pid_async
         kill_process_tree_async _signal_pinned_pid signal_pid_pinned terminate_popen_tree_pinned
+        set_pids_paused_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
         terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors

@@ -1,0 +1,104 @@
+# The server: one replica (its database is a local SQLite file on the claim),
+# its state on a PersistentVolumeClaim, plain HTTP inside the cluster behind the
+# ingress, which terminates TLS. server.json must then name the ingress
+# controller's addresses in trusted_proxies and listen on 0.0.0.0.
+#
+# First start: the init container creates server.json and the signing keys when
+# the volume is empty. Then add the sign-in provider and a runner profile:
+#   kubectl -n kirocrew-server exec deploy/kirocrew-server -- \
+#       vi /home/kirocrew/.kiro/kirocrew-server/server.json
+# (or copy an edited file in with kubectl cp) and restart the Deployment.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kirocrew-server
+  namespace: kirocrew-server
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kirocrew-server
+  namespace: kirocrew-server
+  labels:
+    app.kubernetes.io/name: kirocrew-server
+spec:
+  replicas: 1
+  strategy:
+    # One writer of the database at a time.
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kirocrew-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kirocrew-server
+    spec:
+      serviceAccountName: kirocrew-server
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: init
+          image: ghcr.io/example/kirocrew-server:latest  # Dockerfile.server
+          env:
+            - name: PUBLIC_URL
+              value: https://crews.example.com
+          command:
+            - sh
+            - -c
+            - >-
+              test -f "$KIROCREW_SERVER_HOME/server.json" ||
+              kirocrew server init --public-url "$PUBLIC_URL"
+          volumeMounts:
+            - name: home
+              mountPath: /home/kirocrew
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: server
+          image: ghcr.io/example/kirocrew-server:latest  # Dockerfile.server
+          ports:
+            - name: http
+              containerPort: 8443
+          volumeMounts:
+            - name: home
+              mountPath: /home/kirocrew
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: kirocrew-server
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kirocrew-server
+  namespace: kirocrew-server
+spec:
+  selector:
+    app.kubernetes.io/name: kirocrew-server
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

@@ -407,6 +407,9 @@ AUTO_SKIP_ENV: tuple[str, ...] = (
     "CI",
     "KIROCREW_E2E_EPHEMERAL",
     "KIROCREW_FAKE_ACP_TEST_MODE",
+    # A runner chat's own gateway (``connected_servers.lease_gateway``): it is on no
+    # screen and lives as long as the chat's lease.
+    "KIROCREW_SKIP_BROWSER_HARNESS_SETUP",
 )
 _FALSE_SPELLINGS = frozenset({"", "0", "false", "no", "off"})
 

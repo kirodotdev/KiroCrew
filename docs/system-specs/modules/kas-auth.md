@@ -1653,6 +1653,18 @@ started in a new process, runs on whatever account the vault holds then.
     (`chat_utils_injected_rows.SIGN_IN_REQUIRED_KIND`), so a consumer can tell a
     sign-in stop from other errors without matching the prose. The dashboard draws
     it as a plain error row with the harness's own remedy, as before.
+  - A chat on a connected Kiro Crew Server's runner (a pool or a shared folder) ran on
+    the sign-in this computer shared with that server, so its row takes
+    `sign_in_required` whatever kind the error gave it (Claude Code's own words for a
+    dead token included), names the harness (`harness`, the stored id) and the server
+    (`server`, `serverName`), and its prose says to sign in here and share it with that
+    server (`dashboard/chat_turn/sign_in_row.py`); it does not latch this computer's Kiro
+    sign-in as signed out. The dashboard draws it as the inline `HarnessSignInAgain`
+    card (`pages/chat/HarnessSignInAgain.tsx`), on the newest row until the chat answers, with Resume
+    beside it: the account sign-in for Kiro Crew Servers (`RemoteSignInCard`) when the
+    harness has one, shared with that server as soon as it lands
+    (`PUT /api/connected-servers/{id}/harness-sign-ins/{harness}`
+    `{"fromThisComputer": true}`), and Share again for a key changed in Agent Harness.
 
   The dashboard draws the `kiro_cli_sign_in` row as one line and the welcome
   screen's two labelled commands with copy buttons

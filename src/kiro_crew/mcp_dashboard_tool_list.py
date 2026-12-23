@@ -743,6 +743,19 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                         "still change or reset it later."
                     ),
                 },
+                "fork_sandbox": {
+                    "type": "boolean",
+                    "description": (
+                        "true starts the session in a COPY of the cloud sandbox you run "
+                        "in: your folder as it is now, with the repositories and packages "
+                        "you set up, instead of an empty one. Set up once, then start "
+                        "several. Files only: no running process, sign-in or secret is "
+                        "copied, and later changes on either side stay there. Your "
+                        "processes pause for some seconds during each copy. The session has "
+                        "its own memory. Refused "
+                        "(`fork_unsupported`) when you run in no cloud sandbox."
+                    ),
+                },
                 "skills": _TRIGGER_SKILLS_PROPERTY,
                 "include_lessons": {
                     "type": "boolean",

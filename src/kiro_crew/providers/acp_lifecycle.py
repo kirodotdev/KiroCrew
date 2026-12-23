@@ -46,6 +46,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.providers.acp")
 
 
+def _runs_on_server_runner(session_key: str | None) -> bool:
+    """Whether the chat's harness runs on a server runner, which only the runtime
+    arm can pipe to; any harness may, so it takes that arm whatever its backend."""
+    from kiro_crew.connected_servers.hosted_sessions import hosted_session
+    from kiro_crew.providers.acp_runtime_start import _choices_file_may_exist
+    from kiro_crew.session_environment import session_runs_on_server_runner
+
+    if hosted_session(session_key) is not None:
+        return True
+    return (
+        bool(session_key)
+        and _choices_file_may_exist(session_key)
+        and session_runs_on_server_runner(session_key)
+    )
+
+
 def _bound_remotely(session_key: str | None) -> bool:
     """The runtime arm's test: no choices file is local without a read; unreadable is remote."""
     from kiro_crew.providers.acp_runtime_start import _choices_file_may_exist
@@ -105,12 +121,18 @@ async def start(self: AcpProvider) -> None:
     await asyncio.to_thread(self._apply_effort_overlay)
     await asyncio.to_thread(self._apply_tool_search_overlay)
 
-    if self.is_acp_runtime_backend or (
-        # A harness the shared runtime serves only for a chat that shares (claude):
-        # the placement is asked first, and only a chat that got one takes this arm.
-        # Every other backend reads the set and goes on (harness-parity H13).
-        self._client.backend in ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS
-        and await _chat_takes_shared_runtime(self)
+    if (
+        self.is_acp_runtime_backend
+        or await asyncio.to_thread(
+            _runs_on_server_runner, getattr(self._client, "_session_key", None)
+        )
+        or (
+            # A harness the shared runtime serves only for a chat that shares (claude):
+            # the placement is asked first, and only a chat that got one takes this
+            # arm. Every other backend reads the set and goes on (harness-parity H13).
+            self._client.backend in ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS
+            and await _chat_takes_shared_runtime(self)
+        )
     ):
         # ── Kiro unified path: AcpRuntime + AcpSessionHandle ──
         # Spawn a runtime, create/resume a session, wrap in

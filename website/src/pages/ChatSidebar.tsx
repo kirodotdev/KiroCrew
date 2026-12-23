@@ -62,6 +62,8 @@ import { makeSidebarSearchView, SearchFailedNotice, SearchFolderHits, SearchPend
 import { openCrewWindow, useCrewWindow } from './chat/crew-window/crewWindowStore'
 import { useStableCallbackProps } from './chat/useStableCallbackProps'
 import { isPeerRow, sessionRowIdentity } from './chat-sidebar/rowIdentity'
+import { isSharedFolderRowId, useSharedRows } from './chat-sidebar/sharedRows'
+import { createSharedFolderBlocks } from './chat-sidebar/sharedFolderBlocks'
 import { buildSidebarRows, guideStepOnRowControl, OPEN_CHAT_CHIPS, type RowScene, type RowShell, type SidebarRows } from './chat-sidebar/rows'
 export { opensElsewhereOf } from './chat-sidebar/rows'
 import { useSessionSources } from './chat-sidebar/sessionSources'
@@ -261,8 +263,12 @@ function ChatSidebarBody({
   )
   const {
     historySearchResults, historySearchFailed, historySearchScan, historySearchSemantic, instancesList, instanceSessions, remoteSessionsError,
-    allRows, allLiveSlots, selectInstance, crewGroups,
+    allRows: ownRows, allLiveSlots, selectInstance, crewGroups,
   } = useSessionSources({ historyFilter, slotTitleDigest, localSlots, searchScopeId: searchScopeState.folderId })
+  // Chats and folders people share through a server. Their rows join the list like
+  // a crew's, so every filter, sort and lane treats them as it treats the rest.
+  const shared = useSharedRows({ slots: slotsProp, folders: allFolders, onSelectSlot })
+  const allRows = useMemo(() => (shared.rows.length === 0 ? ownRows : [...ownRows, ...shared.rows]), [ownRows, shared.rows])
   // Whether any row renders a runs-elsewhere chip, i.e. whether this sidebar
   // issues the ['instances'] read that RemoteCrewNamesError reports on.
   const hasRemoteExecutedRow = useMemo(
@@ -274,12 +280,14 @@ function ChatSidebarBody({
   const crewWindow = useCrewWindow()
   const onOpenPeerSessionRef = useRef(onOpenPeerSession)
   onOpenPeerSessionRef.current = onOpenPeerSession
+  const { openRow: openSharedRow, expand: expandSharedFolder } = shared
   const openPeerSession = useCallback((instanceId: string, remoteSlot: string) => {
+    if (openSharedRow(remoteSlot)) return
     // A host with no chat pane of its own (the embedded Sessions list) says
     // where the window opens; otherwise it opens over this page's pane.
     if (onOpenPeerSessionRef.current) onOpenPeerSessionRef.current(instanceId, remoteSlot)
     else openCrewWindow({ instanceId, key: remoteSlot })
-  }, [])
+  }, [openSharedRow])
   // Connected crews, for the "New chat on crew" entry. `warm` is the authority
   // on which peers hold a live tunnel (it holds the loopback port + minted
   // token); `instancesList` only supplies the display name, so a crew missing
@@ -567,7 +575,7 @@ function ChatSidebarBody({
   const {
     slotFolders, foldersWithActiveSubtree, setRevealForcedVisible, isFolderHidden, filterHiddenSubtree, effectiveHiddenFolders, pinnedFolderSubtree, pinnedFolderAncestors,
   } = useFolderVisibility({
-    folders, localSlots, filterHiddenFolders,
+    folders, localSlots, filterHiddenFolders, teammateFolders: shared.teammateFolders, sharedFolderOf: shared.sharedFolderOf,
     // A dragged session needs every folder as a drop target, the empty ones too.
     hideEmptyFolders: hideEmptyFolders && activeDrag?.type !== 'session',
   })
@@ -823,6 +831,9 @@ function ChatSidebarBody({
       const folders = shownCrewGroups.find(g => g.id === crew)?.folders ?? []
       expandSpaces(...crewSpaceChain(crew, folders, row?.peer_folder_id))
     }
+    // An open chat listed in a folder someone shared opens that folder.
+    const container = row ? slotFolders[row.key] : undefined
+    if (container && isSharedFolderRowId(container)) expandSharedFolder(container)
     expandConductorAncestors(identity)
     // The folder view folds a Slack code channel conductor's workers under its
     // row: a reveal aimed at one of them opens that fold (codeChannelCrew.ts).
@@ -832,7 +843,7 @@ function ChatSidebarBody({
       // itself resolves folders.
       && (slotFolders[s.key] ?? '') === (slotFolders[row!.key] ?? '')) : undefined
     if (creator) openConductor(sessionRowIdentity(creator))
-  }, [allRows, shownCrewRows, shownCrewGroups, expandCrew, expandSpaces, expandConductorAncestors, openConductor, slotFolders])
+  }, [allRows, shownCrewRows, shownCrewGroups, expandCrew, expandSpaces, expandConductorAncestors, openConductor, slotFolders, expandSharedFolder])
 
   const {
     availableLanes, nextLane, laneSwitchLabel, cycleLane,
@@ -1048,7 +1059,7 @@ function ChatSidebarBody({
   const rowScene: RowScene = {
     crewWindow, shell: rowShell,
     local: {
-      recentRank, subagentCounts, subagentApprovalCounts, poppedOut,
+      recentRank, subagentCounts, subagentApprovalCounts, poppedOut, sharedChats: shared.sharedChats,
       digits: digitModifierHeld ? shortcutDigitByKey : null,
       renaming: { key: renamingSlot, scope: renameScope, value: renameValue },
       revealFlash, nativeDragKey: nativeSessionDrag,
@@ -1152,7 +1163,7 @@ function ChatSidebarBody({
     folderCompare, folderConductorPin, countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef,
     folderFilterRows, folderModeCompare, folderNameMatchIds, folderReorderable, folderReorderHint, folderReorderHintRef,
     folderRowsDrawn, folders, allFolders, foldersError, foldersFailed, folderSortMode, folderSortMut, folderSortRead,
-    foldersShelved, foldersUnreadFirst, groupByKind, kindSections, toggleGroupByKind, folderSubtrees, foldersHoldingSessions, foldersWithActiveSubtree, pinnedFolderSubtree, pinnedFolderAncestors, handleSidebarDragCancel, handleSidebarDragEnd,
+    foldersShelved, foldersUnreadFirst, groupByKind, kindSections, toggleGroupByKind, folderSubtrees, foldersHoldingSessions, foldersWithActiveSubtree, shared, pinnedFolderSubtree, pinnedFolderAncestors, handleSidebarDragCancel, handleSidebarDragEnd,
     handleSidebarDragOver, handleSidebarDragStart, hasRemoteExecutedRow, heldDisplacedRef, heldLane,
     hiddenByContainer, hiddenFilters, hiddenFolderCount, hideEmptyFolderBody, hideEmptyFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
@@ -1184,7 +1195,7 @@ function ChatSidebarBody({
   const searchDock = renderSearchDock(scope)
   const laneRows = createLaneRows(scope)
   const folderBlocks = createFolderBlocks({ ...scope, ...laneRows })
-  const lanes = createListLanes({ ...scope, ...laneRows, ...folderBlocks })
+  const lanes = createListLanes({ ...scope, ...laneRows, ...folderBlocks, ...createSharedFolderBlocks({ ...scope, ...laneRows }) })
   const board = createBoardLane({ ...scope, ...laneRows, ...folderBlocks })
 
   return (
@@ -1246,6 +1257,9 @@ function ChatSidebarBody({
           (1px border + mt-0.5 + 6px of the h-10 row around the h-7 button). */}
       {renderSidebarHeader(scope)}
       {creatorView.noticesAvailable && <SharedCrewReadNotices />}
+      {shared.openError !== null && (
+        <div className="px-2 pb-1"><ErrorNotice variant="inline" message={shared.openError} testId="shared-open-error" askAgent onDismiss={shared.clearOpenError} className="flex-wrap w-full" /></div>
+      )}
 
       {/* Split View (session grid) has no entry here on purpose: this sidebar is a
        *  navigation surface, and the grid's own affordances live next to the

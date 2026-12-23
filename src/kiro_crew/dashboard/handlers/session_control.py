@@ -479,6 +479,16 @@ async def _create(request: web.Request) -> web.Response:
                 "backend is taken only for a session on this gateway, not with crew",
                 code="backend_with_crew",
             )
+        fork_sandbox = body.get("fork_sandbox", False)
+        if not isinstance(fork_sandbox, bool):
+            raise sc.SessionControlError(
+                "fork_sandbox must be a boolean", code="invalid_field_type"
+            )
+        if fork_sandbox and (crew_routes.has_crew(body) or "work_item" in body):
+            raise sc.SessionControlError(
+                "fork_sandbox is taken only for a session on this gateway, not with crew",
+                code="fork_with_crew",
+            )
         # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
         # the hub; decided once with the replay record (`routed_to_crew`).
         if await session_control_replay.routed_to_crew("create", body):
@@ -556,6 +566,9 @@ async def _create(request: web.Request) -> web.Response:
             "trigger_skills": body.get("skills"),
             "context_withheld": context_withheld,
         }
+        if fork_sandbox:
+            # Only when asked for, so a ready worker opened without it still matches.
+            asked["fork_sandbox"] = True
         # A conductor that recorded its goal may hold a ready worker: a create that
         # asks for exactly that session takes it, and any other create closes it.
         result = (

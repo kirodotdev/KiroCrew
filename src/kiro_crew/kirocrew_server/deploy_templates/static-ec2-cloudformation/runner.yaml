@@ -1,0 +1,148 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  One static Kiro Crew Server runner on an EC2 instance, started from a
+  launch template. The instance runs the runner image with Docker in Docker and
+  registers with the server using a one-time registration token.
+
+# Deploy:
+#   aws cloudformation deploy --stack-name kirocrew-runner \
+#     --template-file runner.yaml --capabilities CAPABILITY_IAM \
+#     --parameter-overrides VpcId=vpc-... SubnetId=subnet-... \
+#       RegistrationToken=pcreg_...
+#
+# The subnet needs a route out to the server and to the image registry (a NAT
+# gateway, or a public subnet with AssignPublicIp=true). Nothing reaches the
+# instance: its security group has no inbound rule; use Session Manager to get
+# a shell. The registration token is spent on first start; the runner then keeps
+# its own runner token on the instance, so a replaced instance needs a new one.
+
+Parameters:
+  ServerUrl:
+    Type: String
+    Default: https://crews.example.com
+    Description: The Kiro Crew Server's public https URL.
+    AllowedPattern: "https://.+"
+  RegistrationToken:
+    Type: String
+    NoEcho: true
+    Description: A runner registration token (pcreg_...) from the portal's Runners page.
+    AllowedPattern: "pcreg_.+"
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+  AssignPublicIp:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+  InstanceType:
+    Type: String
+    Default: m7i.xlarge
+    Description: 4 vCPU and 16 GiB serve about three chats at once.
+  VolumeSize:
+    Type: Number
+    Default: 200
+    MinValue: 30
+    Description: Root volume in GiB; lease workspaces and container images live here.
+  RunnerImage:
+    Type: String
+    Default: ghcr.io/kirodotdev/kirocrew-runner:stable
+  ImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  TokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: The runner's one-time registration token.
+      SecretString: !Ref RegistrationToken
+
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: read-registration-token
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref TokenSecret
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref Role]
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Kiro Crew runner (outbound only)
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref ImageId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile: {Arn: !GetAtt InstanceProfile.Arn}
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1}
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: {VolumeSize: !Ref VolumeSize, VolumeType: gp3, Encrypted: true}
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            SubnetId: !Ref SubnetId
+            Groups: [!Ref SecurityGroup]
+            AssociatePublicIpAddress: !Ref AssignPublicIp
+        TagSpecifications:
+          - ResourceType: instance
+            Tags: [{Key: Name, Value: kirocrew-runner}]
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            dnf install -y docker
+            systemctl enable --now docker
+            IMDS=http://169.254.169.254/latest
+            T=$(curl -sS -X PUT "$IMDS/api/token" -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+            INSTANCE_ID=$(curl -sS -H "X-aws-ec2-metadata-token: $T" "$IMDS/meta-data/instance-id")
+            # The token goes in through the environment, never the command line,
+            # so it is not in the instance's process list.
+            RUNNER_TOKEN=$(aws secretsmanager get-secret-value --region ${AWS::Region} \
+              --secret-id ${TokenSecret} --query SecretString --output text)
+            KIROCREW_SERVER_RUNNER_TOKEN="$RUNNER_TOKEN" docker run -d \
+              --name kirocrew-runner --restart unless-stopped --privileged \
+              -e KIROCREW_SERVER_RUNNER_TOKEN \
+              -v kirocrew-runner:/home/kirocrew \
+              -v kirocrew-engine:/var/lib/kirocrew-engine \
+              ${RunnerImage} \
+              --server ${ServerUrl} --name "$INSTANCE_ID" --lease-image ${RunnerImage}
+
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+
+Outputs:
+  InstanceId:
+    Description: The runner is listed on the Runners page under this name.
+    Value: !Ref Instance
+  LaunchTemplateId:
+    Description: The launch template the runner's instance starts from.
+    Value: !Ref LaunchTemplate

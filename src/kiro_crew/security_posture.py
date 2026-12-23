@@ -185,6 +185,13 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # projection and `dashboard/handlers/members_roster.py`, the registered
         # sink that serves the Bots roster.
         "shared_crew/participants.py",
+        # A shared chat's rows, copied from another member's gateway or a runner: redacted
+        # before they are appended to the slot or handed to its agent as background. The
+        # transcript broadcast is the registered sink.
+        "connected_servers/incoming.py",
+        # The name a shared chat takes from its session, redacted before
+        # `apply_manual_title`; `dashboard/chat_title.py` broadcasts it.
+        "connected_servers/shared_titles.py",
         # Pure helper: `redact` returns the redacted string and emits nothing. Its
         # only caller is `dashboard/warm_task_brief.py`, the registered sink that
         # posts the result.

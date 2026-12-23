@@ -90,3 +90,39 @@ def publish_relay_teammate(request: Any) -> None:
         request_id="req",
         transport=Transport.HTTP,
     )
+
+
+def publish_tailnet_collaborator(request: Any) -> None:
+    """Publish a Tailscale collaborator's dashboard session claims on *request*.
+
+    A person the direct tailnet listener admitted by its ``whois``
+    (``teammate_access._tailnet_collaborator``).
+    """
+    from kiro_crew.shared_crew.contracts import (
+        ACTOR_REQUEST_KEY,
+        ActorContext,
+        DisplaySnapshot,
+        Principal,
+        PrincipalKind,
+        Provenance,
+        Transport,
+        principal_id_for,
+    )
+
+    request["app"] = ""
+    request["is_dashboard_user"] = True
+    request["user"] = "tailnet:uid:42"
+    request["auth_tailnet_direct"] = True
+    request[ACTOR_REQUEST_KEY] = ActorContext(
+        principal=Principal(
+            id=principal_id_for("tailscale", "tailnet", "carol@example.test"),
+            kind=PrincipalKind.HUMAN,
+            provider="tailscale",
+            issuer="tailnet",
+            subject="carol@example.test",
+            provenance=Provenance.TAILSCALE_LISTENER,
+            display=DisplaySnapshot(name="Carol", login="carol@example.test"),
+        ),
+        request_id="req",
+        transport=Transport.HTTP,
+    )

@@ -102,6 +102,11 @@ def _emit_directive(kind: str, args: dict[str, Any], human: str, *, after_text: 
         )
     except Exception:
         reply = None
+    if isinstance(reply, dict) and isinstance(reply.get("applied"), str):
+        # A runner chat's own gateway applied it as it was asked, so there is nothing
+        # left for a reader of the chat's stream to apply. The dispatcher tags a
+        # result without a marker, which tells that reader so.
+        return session_directive.neutralize_markers(reply["applied"])
     if after_text and isinstance(reply, dict) and reply.get("turn_wrote_text") is True:
         out = f"{human} {after_text}{out[len(human):]}"
     # POSITIVE PROVENANCE: this is the one place a real marker is produced, so it

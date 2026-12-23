@@ -93,6 +93,11 @@ const SPRING = { type: 'spring' as const, stiffness: 500, damping: 35 }
  * therefore capture the restore target at page load and move focus into a
  * dialog that is not on screen.
  */
+/** A title wraps to a second line before it is cut short: on a phone the close
+ *  button leaves it a narrow row, and the words cut were often the ones that
+ *  say what the dialog is for. */
+export const MODAL_TITLE_CLASS = 'min-w-0 text-base font-semibold text-text-strong line-clamp-2 break-words'
+
 function ModalDialog({ onClose, title, ariaLabel, footer, headerActions, maxWidth, height, layoutId, dismissDisabled = false, interactionDisabled = false, guideTrustRoot: trustRootProp = false, returnFocusTo, deferInitialFocus = false, children }: ModalDialogProps) {
   // Asked for, or opened from inside a trust-root region (it portals out of it).
   const trustRoot = useGuideTrustRoot() || trustRootProp
@@ -186,7 +191,7 @@ function ModalDialog({ onClose, title, ariaLabel, footer, headerActions, maxWidt
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-3 px-5 min-h-12 py-2 shrink-0 border-b border-border">
-        <span id={titleId} className="text-base font-semibold text-text-strong truncate">{title}</span>
+        <span id={titleId} className={MODAL_TITLE_CLASS}>{title}</span>
         <div className="flex items-center gap-1.5 shrink-0">
           {headerActions}
           <button
@@ -268,7 +273,9 @@ export default function Modal({ open, onClose, maxWidth = 640, guardAccidentalDi
             transition={{ duration: 0.15 }}
             onClick={softDismiss}
           />
-          <div className={`fixed inset-0 ${top ? 'z-[10001]' : 'z-[101]'} flex items-center justify-center p-safe-or-8 pointer-events-none`}>
+          {/* The 16px page gutter on a phone, so a 320px screen still gets a
+              288px dialog, and 32px from `sm` up. */}
+          <div className={`fixed inset-0 ${top ? 'z-[10001]' : 'z-[101]'} flex items-center justify-center p-safe-or-4 sm:p-safe-or-8 pointer-events-none`}>
             <ModalDialog onClose={onClose} maxWidth={maxWidth} dismissDisabled={dismissDisabled} {...rest} />
           </div>
         </>

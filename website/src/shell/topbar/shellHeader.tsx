@@ -271,6 +271,43 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
     : searchShortcut
       ? i18nT('app.search_everywhere_k', { shortcut: searchShortcut })
       : i18nT('components.commandPalette.search_everywhere')
+  // The search trigger, one element whether or not the Crew pill lies over its
+  // left end (below). The trigger IS a Liquid Glass pane (components/Glass.tsx,
+  // chip recipe) rendered as the button, the same material as the sidebar's
+  // search field and the composer dock: no border and no fill of its own,
+  // `glass-hover` for the hover step. Its HoverTip wrapper takes the trigger's
+  // `flex-1` track.
+  const searchTrigger = (
+    <HoverTip label={searchHint} className="flex-1 min-w-0">
+    <Glass
+      as="button"
+      type="button"
+      variant="chip"
+      radius={TOPBAR_PILL_RADIUS}
+      onClick={commandPalette.openPalette}
+      {...uiLocation('shell.search')}
+      className="tb-search-trigger glass-shadow glass-hover h-7 flex-1 min-w-0 px-3 text-muted hover:text-text transition-colors flex items-center justify-center gap-2 cursor-pointer"
+      /* The trigger has to describe the surface it actually opens. While the
+         Command Bar is on the gesture opens a launcher -- typing runs
+         commands and does not search the corpora this label promises -- so
+         naming "search for anything" there is the most visible mispromise in
+         the product. */
+      aria-label={
+        quickSearchLauncher
+          ? i18nT('app.open_command_bar')
+          : i18nT('app.search_sessions_files_and_commands')
+      }
+    >
+      <span className="text-[13px] truncate min-w-0">
+        {quickSearchLauncher
+          ? i18nT('app.k_run_a_command')
+          : searchShortcut
+            ? i18nT('app.k_search_for_anything', { shortcut: searchShortcut })
+            : i18nT('app.search_sessions_files_and_commands')}
+      </span>
+    </Glass>
+    </HoverTip>
+  )
   return (
     <>
       {/* The one Milestones panel; the top-bar indicator, the phone menu row
@@ -478,42 +515,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             search, or the owning app's launcher. */}
         {!isMobile && !tabStripOnly && (
           <div data-topbar-overlay className="flex items-center gap-1.5 min-w-0">
-          {/* The trigger IS a Liquid Glass pane (components/Glass.tsx, chip
-              recipe) rendered as the button, the same material as the
-              sidebar's search field and the composer dock: no border and no
-              fill of its own, `glass-hover` for the hover step. */}
-          {/* Its HoverTip wrapper takes the trigger's `flex-1` track. */}
-          {!searchHidden && (
-          <HoverTip label={searchHint} className="flex-1 min-w-0">
-          <Glass
-            as="button"
-            type="button"
-            variant="chip"
-            radius={TOPBAR_PILL_RADIUS}
-            onClick={commandPalette.openPalette}
-            {...uiLocation('shell.search')}
-            className="glass-shadow glass-hover h-7 flex-1 min-w-0 px-3 text-muted hover:text-text transition-colors flex items-center justify-center gap-2 cursor-pointer"
-            /* The trigger has to describe the surface it actually opens. While the
-               Command Bar is on the gesture opens a launcher -- typing runs
-               commands and does not search the corpora this label promises -- so
-               naming "search for anything" there is the most visible mispromise in
-               the product. */
-            aria-label={
-              quickSearchLauncher
-                ? i18nT('app.open_command_bar')
-                : i18nT('app.search_sessions_files_and_commands')
-            }
-          >
-            <span className="text-[13px] truncate min-w-0">
-              {quickSearchLauncher
-                ? i18nT('app.k_run_a_command')
-                : searchShortcut
-                  ? i18nT('app.k_search_for_anything', { shortcut: searchShortcut })
-                  : i18nT('app.search_sessions_files_and_commands')}
-            </span>
-          </Glass>
-          </HoverTip>
-          )}
+          {!searchHidden && searchTrigger}
           {/* Focus mode. `aria-pressed` rather than a second label, so a screen
               reader gets the state from the control instead of from copy that
               would have to be kept in step with the icon. Not drawn on a touch

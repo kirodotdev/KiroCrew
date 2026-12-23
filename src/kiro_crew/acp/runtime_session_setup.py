@@ -50,6 +50,7 @@ from kiro_crew.acp.mcp_ref_guard import (
     warn_unset_env_placeholders,
 )
 from kiro_crew.acp.mcp_startable import PrunedServer
+from kiro_crew.acp.remote_engine import left_behind
 from kiro_crew.acp.runtime_start import _SESSION_NEW_TIMEOUT, _resolve_start_collect_timeout
 from kiro_crew.acp.session_handle import AcpRuntimeError, AcpSessionHandle
 from kiro_crew.acp.session_mcp import (
@@ -1541,7 +1542,8 @@ def _guard_unresolved_mcp_refs(
     *mcp_json* came from that hop too: the ``mcp.json`` servers the spec opts in to.
     A server the report already lists as failed because Crew left it out of the
     array (``crew_left_out``, recorded when the report opened) is configured, so
-    its ref is not also called unconfigured, as on ``AcpClient``.
+    its ref is not also called unconfigured, as on ``AcpClient``. Neither is one that
+    stays on this machine while the session works on another (``left_behind``).
     Every failure resolves to silence rather than a failed session, because a
     diagnostic that can fail a session is a worse defect than the one it
     detects. It changes nothing: not the array, not the session's fate.
@@ -1549,7 +1551,10 @@ def _guard_unresolved_mcp_refs(
     if spec is None:
         return
     try:
-        left_out = getattr(handle.mcp_session_report(), "crew_left_out", ())
+        left_out = (
+            *getattr(handle.mcp_session_report(), "crew_left_out", ()),
+            *left_behind(self),
+        )
         configured = wire_servers
         if left_out and isinstance(wire_servers, (list, tuple)):
             configured = [*wire_servers, *({"name": name} for name in left_out)]

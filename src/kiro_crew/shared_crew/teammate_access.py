@@ -24,7 +24,9 @@ owner's (:func:`is_owner_only_for_teammates`):
   which show the host's desktop while no role can scope it, the desktop agent
   panel's routes (:data:`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), which start and
   stop work on the host's desktop, and the owner's own Kiro memories
-  (:data:`KIRO_MEMORY_PATH_PREFIXES`);
+  (:data:`KIRO_MEMORY_PATH_PREFIXES`); the owner's Kiro Crew Server
+  connections (:data:`CONNECTED_SERVER_PATH_PREFIXES`), whose stored member token
+  opens every Crew the owner can reach on that server as the owner;
 * every route the relay refuses a remote caller by its path alone
   (``kiro_relay.limits.remote_route_limit``): remote instances, whose routes mint a
   peer's owner token; Crew's local tokens and secrets, the vault, an app secret, a
@@ -73,6 +75,7 @@ __all__ = [
     "GATEWAY_CUTOVER_PATHS",
     "KIRO_MEMORY_PATH_PREFIXES",
     "MANAGED_ENV_PATH_PREFIXES",
+    "CONNECTED_SERVER_PATH_PREFIXES",
     "REMOTE_ACCESS_WRITES",
     "TEAMMATE_WS_FLAG",
     "TERMINAL_PATH_PREFIXES",
@@ -95,6 +98,11 @@ MANAGED_ENV_PATH_PREFIXES = ("/api/managed-environments",)
 #: the gateway at another checkout and restarts it there, so it chooses the code the
 #: gateway runs for every person on it.
 GATEWAY_CUTOVER_PATHS = ("/api/gateway/live-target/cutover",)
+
+#: The owner's connections to Kiro Crew Servers
+#: (``dashboard/handlers/connected_servers.py``): each holds the owner's member token,
+#: whose one-time open links sign a browser in to the owner's Crews as the owner.
+CONNECTED_SERVER_PATH_PREFIXES = ("/api/connected-servers",)
 
 #: The Computer Use live stream's routes (``dashboard/handlers/computer_use_live.py``):
 #: they start a stream of the window the agent drives on the host's desktop, which no
@@ -177,6 +185,7 @@ def is_owner_only_for_teammates(request: Any) -> bool:
             *COMPUTER_USE_LIVE_PATH_PREFIXES,
             *COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES,
             *KIRO_MEMORY_PATH_PREFIXES,
+            *CONNECTED_SERVER_PATH_PREFIXES,
         )
     ):
         return True

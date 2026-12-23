@@ -52,6 +52,7 @@ from kiro_crew.instances.constants import DEFAULT_TOKEN_PROBE_TIMEOUT_SECS as _T
 from kiro_crew.instances.registry import _ID_RE as _INSTANCE_ID_RE
 from kiro_crew.instances.registry import (
     CONNECTION_METHODS,
+    RUNNER_METHOD,
     SSM_TRANSPORT_METHODS,
     Instance,
     ancestor_ids,
@@ -140,13 +141,14 @@ class _TransportParams:
     re-branching on ``connection_method``.
     """
 
-    method: str  # "ssh" | "ssm" | "fargate"
+    method: str  # "ssh" | "ssm" | "fargate" | "runner"
     ssh_host: str = ""
     remote_bin: str = ""
     ssm_target: str = ""
     aws_profile: str = ""
     aws_region: str = ""
     ssm_run_as: str = ""
+    runner_lease: str = ""
     #: Set only for a CHAINED instance: the parent instance whose already-open hop
     #: this forward rides, and the loopback port ON THAT PARENT where the parent's
     #: own forward to this crew listens. When present, ``ssh_host`` is the PARENT's
@@ -179,12 +181,22 @@ class _TransportParams:
     @property
     def target(self) -> str:
         """The human-facing target (ssh host, SSM instance id or ECS task) for messages."""
+        if self.method == RUNNER_METHOD:
+            return self.runner_lease
         return self.ssm_target if self.method in SSM_TRANSPORT_METHODS else self.ssh_host
 
     @property
     def forwards_over_ssm(self) -> bool:
         """Whether the forwarder child is ``aws ssm start-session``."""
         return self.method in SSM_TRANSPORT_METHODS
+
+    def tunnel_factory(self, default: Any) -> Any:
+        """What builds this instance's forward: *default*, or the in-process runner one."""
+        if self.method != RUNNER_METHOD:
+            return default
+        from kiro_crew.instances.runner_tunnel import RunnerTunnel
+
+        return RunnerTunnel
 
     def tunnel_kwargs(self) -> dict:
         """Transport kwargs for the ``_SshTunnel`` constructor.
@@ -194,6 +206,8 @@ class _TransportParams:
         it is handed the ``ssm`` transport; what differs for fargate lives on the
         manager (no mint, no remote ``kirocrew``), not in the child.
         """
+        if self.method == RUNNER_METHOD:
+            return {"runner_lease": self.runner_lease}
         return {
             "transport": "ssm" if self.forwards_over_ssm else "ssh",
             "ssm_target": self.ssm_target,
@@ -293,6 +307,8 @@ def _resolve_transport(
     method = _transport_method(inst)
     if method not in CONNECTION_METHODS:
         raise UnsupportedConnectionMethodError(_unsupported_method_message(inst))
+    if method == RUNNER_METHOD:
+        return _TransportParams(method=RUNNER_METHOD, runner_lease=inst.runner_lease)
     if method == "fargate":
         target = validate_ssm_target(inst.ssm_target)
         # validate_ssm_target admits every SSM target shape; this method only
@@ -867,6 +883,11 @@ async def _mint_for(self: SshTunnelManager, inst: Instance, params: _TransportPa
             "a headless crew has no dashboard token: the far end serves only its "
             "turn API, reached at the tunnel's turn_url"
         )
+    if params.method == RUNNER_METHOD:
+        port = _forward_port_kwarg(self._tunnels, inst.id).get("embed_forward_port", 0)
+        return _Mint(
+            await _mint_over_runner(self._tunnels.get(inst.id), inst.ttl, self._parent_port, port)
+        )
     if params.method == "ssm":
         return _Mint(
             await mint_remote_token_ssm(
@@ -892,6 +913,25 @@ async def _mint_for(self: SshTunnelManager, inst: Instance, params: _TransportPa
             **_forward_port_kwarg(self._tunnels, inst.id),
         )
     )
+
+
+async def _mint_over_runner(
+    tunnel: Any, ttl: str, embed_parent_port: int, forward_port: int
+) -> str:
+    """Ask a runner chat's gateway for a sign-in, over the forward already open to it."""
+    from kiro_crew.instances.runner_tunnel import RunnerTunnel
+
+    if not isinstance(tunnel, RunnerTunnel):
+        raise TokenMintError("the runner is not connected")
+    query = {"ttl": ttl}
+    if embed_parent_port:
+        query["embed_parent_port"] = str(embed_parent_port)
+    if forward_port:
+        query["embed_forward_port"] = str(forward_port)
+    try:
+        return await tunnel.mint(query)
+    except OSError as exc:
+        raise TokenMintError(str(exc)) from exc
 
 
 def _forward_port_kwarg(tunnels: dict[str, Any], instance_id: str) -> dict[str, int]:

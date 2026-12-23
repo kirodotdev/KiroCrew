@@ -637,6 +637,20 @@ def signal_pid_pinned(pid: int, start_id: str, sig: int) -> bool | None:
     return _pidfd_signal_pinned(pid, start_id, sig)
 
 
+def set_pids_paused_pinned(targets: list[tuple[int, str]], paused: bool) -> int:
+    """Stop (SIGSTOP) or resume (SIGCONT) identity-bound *targets*; how many took it.
+
+    Pinned as :func:`terminate_pids_pinned` is, so a recycled PID is never signalled
+    and a host other than Linux signals nothing. It ends no process.
+    """
+    if not IS_LINUX:
+        return 0
+    import signal
+
+    sig = signal.SIGSTOP if paused else signal.SIGCONT
+    return sum(signal_pid_pinned(pid, start_id, sig) is True for pid, start_id in targets)
+
+
 def terminate_pids_pinned(
     targets: list[tuple[int, str]],
     *,

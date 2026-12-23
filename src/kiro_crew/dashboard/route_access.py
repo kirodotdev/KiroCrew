@@ -59,6 +59,11 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Internal only (handlers/runner_host.py): a runner's session host hands the
+    # conversation it runs to that chat's own gateway in the lease.
+    ("POST", "/api/runner-host/adopt"): RouteAccess("runner_host.adopt", UNSTABLE),
+    # Internal only (same module): whether that gateway has work of its own going.
+    ("GET", "/api/runner-host/activity"): RouteAccess("runner_host.activity", UNSTABLE),
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
     # Owner dashboard only (handlers/strands_provider_check.py): one tool-call
     # request to a saved Strands provider entry's base URL, with the owner's key.
@@ -108,6 +113,20 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/aws_access.py). It confirms an
     # AWS identity only against an approval the permission gate recorded.
     ("POST", "/api/aws-access"): RouteAccess("aws.access.confirm", UNSTABLE),
+    # Strict internal paths: the ``runner_targets`` and ``runner_run`` tools' gateway
+    # legs, called with the internal secret for an attested session, while the
+    # Session Environments preview is on (handlers/connected_server_runners.py).
+    ("POST", "/api/connected-servers/runner-targets"): RouteAccess(
+        "connected_servers.runner_targets", PREVIEW
+    ),
+    ("POST", "/api/connected-servers/runner-run"): RouteAccess(
+        "connected_servers.runner_run", PREVIEW
+    ),
+    # The ``server_secrets`` tool's gateway leg, on the same terms
+    # (handlers/connected_server_secrets.py).
+    ("POST", "/api/connected-servers/chat-secrets"): RouteAccess(
+        "connected_servers.chat_secrets", PREVIEW
+    ),
     # Strict internal path: the ``permissions`` tool's gateway leg, called with the
     # internal secret for an attested session (handlers/permissions.py). It posts a
     # card and stores nothing; only the owner's press in Slack stores a role or a line.
@@ -949,6 +968,119 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/kas_login.py). Lists the stored company sign-in's
     # Kiro profiles and registers a login that waits for a pick; stores nothing itself.
     ("POST", "/api/kas-login/profiles"): RouteAccess("kas_login.begin_profile_choice", UNSTABLE),
+    # The machine owner (handlers/harness_keys.py): which harness keys are stored, by
+    # name, and store one, write-only, under a harness-owned vault name.
+    ("GET", "/api/harness-keys"): RouteAccess("harness_keys.list", UNSTABLE),
+    ("POST", "/api/harness-keys"): RouteAccess("harness_keys.set", UNSTABLE),
+    # Kiro Crew Servers this gateway connected (handlers/connected_servers.py).
+    ("GET", "/api/connected-servers"): RouteAccess("connected_servers.read", UNSTABLE),
+    ("POST", "/api/connected-servers/probe"): RouteAccess("connected_servers.probe", UNSTABLE),
+    ("POST", "/api/connected-servers/connect"): RouteAccess("connected_servers.connect", UNSTABLE),
+    ("POST", "/api/connected-servers/connect/finish"): RouteAccess(
+        "connected_servers.connect", UNSTABLE
+    ),
+    ("GET", "/api/connected-servers/connect/status"): RouteAccess(
+        "connected_servers.connect.read", UNSTABLE
+    ),
+    # Public: the server's redirect back; a pending connect's state is the gate.
+    ("GET", "/api/connected-servers/callback"): RouteAccess(
+        "connected_servers.connect.callback", UNSTABLE
+    ),
+    ("DELETE", "/api/connected-servers/{server_id}"): RouteAccess(
+        "connected_servers.disconnect", UNSTABLE
+    ),
+    # Whether a connected server may run this person's own work on this computer
+    # (handlers/connected_server_desktop_runner.py).
+    ("GET", "/api/connected-servers/{server_id}/desktop-runner"): RouteAccess(
+        "connected_servers.desktop_runner.read", UNSTABLE
+    ),
+    ("PUT", "/api/connected-servers/{server_id}/desktop-runner"): RouteAccess(
+        "connected_servers.desktop_runner.write", UNSTABLE
+    ),
+    # How soon a connected server hands back an idle runner of this person's
+    # (handlers/connected_server_idle.py).
+    ("GET", "/api/connected-servers/{server_id}/idle"): RouteAccess(
+        "connected_servers.idle.read", UNSTABLE
+    ),
+    ("PUT", "/api/connected-servers/{server_id}/idle"): RouteAccess(
+        "connected_servers.idle.write", UNSTABLE
+    ),
+    # The harness sign-ins a connected server keeps for this member
+    # (handlers/connected_server_harness_sign_ins.py): names only on the read.
+    ("GET", "/api/connected-servers/{server_id}/harness-sign-ins"): RouteAccess(
+        "connected_servers.harness_sign_ins.read", UNSTABLE
+    ),
+    ("PUT", "/api/connected-servers/{server_id}/harness-sign-ins/{harness}"): RouteAccess(
+        "connected_servers.harness_sign_ins.write", UNSTABLE
+    ),
+    ("DELETE", "/api/connected-servers/{server_id}/harness-sign-ins/{harness}"): RouteAccess(
+        "connected_servers.harness_sign_ins.write", UNSTABLE
+    ),
+    # The secrets a server keeps for the person (handlers/connected_server_secrets.py):
+    # never a value on the read.
+    ("GET", "/api/connected-servers/{server_id}/secrets"): RouteAccess(
+        "connected_servers.secrets.read", UNSTABLE
+    ),
+    ("POST", "/api/connected-servers/{server_id}/secrets"): RouteAccess(
+        "connected_servers.secrets.write", UNSTABLE
+    ),
+    ("PATCH", "/api/connected-servers/{server_id}/secrets/{secret_id}"): RouteAccess(
+        "connected_servers.secrets.write", UNSTABLE
+    ),
+    ("DELETE", "/api/connected-servers/{server_id}/secrets/{secret_id}"): RouteAccess(
+        "connected_servers.secrets.write", UNSTABLE
+    ),
+    ("GET", "/api/connected-servers/{server_id}/pools"): RouteAccess(
+        "connected_servers.pools.read", UNSTABLE
+    ),
+    # Settings > Agent Harness: a harness's account sign-in for Kiro Crew Servers
+    # (handlers/harness_remote_login.py), kept in this computer's vault.
+    ("GET", "/api/harness-remote-login"): RouteAccess("harness_remote_login.read", UNSTABLE),
+    ("POST", "/api/harness-remote-login/{harness}"): RouteAccess(
+        "harness_remote_login.start", UNSTABLE
+    ),
+    ("DELETE", "/api/harness-remote-login/{harness}"): RouteAccess(
+        "harness_remote_login.forget", UNSTABLE
+    ),
+    ("GET", "/api/harness-remote-login/{harness}/{login_id}"): RouteAccess(
+        "harness_remote_login.read", UNSTABLE
+    ),
+    ("DELETE", "/api/harness-remote-login/{harness}/{login_id}"): RouteAccess(
+        "harness_remote_login.start", UNSTABLE
+    ),
+    ("POST", "/api/harness-remote-login/{harness}/{login_id}/code"): RouteAccess(
+        "harness_remote_login.start", UNSTABLE
+    ),
+    # The shared folders on a connected server (handlers/connected_server_folders.py).
+    ("GET", "/api/connected-servers/{server_id}/folders"): RouteAccess(
+        "connected_servers.folders.read", UNSTABLE
+    ),
+    ("GET", "/api/connected-servers/{server_id}/folders/{folder_id}/sessions"): RouteAccess(
+        "connected_servers.folders.read", UNSTABLE
+    ),
+    (
+        "POST",
+        "/api/connected-servers/{server_id}/folders/{folder_id}/sessions/{session_id}/catch-up",
+    ): RouteAccess("connected_servers.folders.open", UNSTABLE),
+    # Share a sidebar folder or a chat on a server (handlers/connected_server_share.py).
+    ("GET", "/api/connected-servers/shares"): RouteAccess(
+        "connected_servers.shares.read", UNSTABLE
+    ),
+    ("GET", "/api/connected-servers/shares/one"): RouteAccess(
+        "connected_servers.shares.read", UNSTABLE
+    ),
+    ("GET", "/api/connected-servers/shares/people"): RouteAccess(
+        "connected_servers.shares.read", UNSTABLE
+    ),
+    ("GET", "/api/connected-servers/shares/chats"): RouteAccess(
+        "connected_servers.shares.read", UNSTABLE
+    ),
+    ("PUT", "/api/connected-servers/shares/one"): RouteAccess(
+        "connected_servers.shares.write", UNSTABLE
+    ),
+    ("DELETE", "/api/connected-servers/shares/one"): RouteAccess(
+        "connected_servers.shares.write", UNSTABLE
+    ),
     # Owner dashboard only (handlers/kas_api_key.py): save the KIRO_API_KEY the
     # built-in engine signs in with, with its settings, or take it out again.
     ("POST", "/api/kas-login/api-key"): RouteAccess("kas_login.api_key_save", UNSTABLE),

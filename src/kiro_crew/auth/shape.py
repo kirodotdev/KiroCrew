@@ -78,3 +78,17 @@ def select_transport(shape: InstallShape | None = None) -> Transport:
         )
         return Transport.LOOPBACK if mapped else Transport.DEVICE
     return Transport.DEVICE
+
+
+def transport_for_request(*, browser_is_remote: bool) -> Transport:
+    """The transport for one dashboard request: :func:`select_transport`, unless the
+    browser that sent it is known to be on another machine.
+
+    A request the Kiro relay delivered comes from a person's browser wherever they
+    are, never from this machine's loopback, so a loopback callback could never
+    reach it: such a request always gets ``device``, whatever the install shape or
+    an operator's ``KIRO_AUTH_TRANSPORT`` says about browsers on this machine.
+    """
+    if browser_is_remote:
+        return Transport.DEVICE
+    return select_transport()

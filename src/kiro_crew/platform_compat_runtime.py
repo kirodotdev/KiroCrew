@@ -1125,3 +1125,25 @@ def python_launcher_hops() -> int:
         # is the defect this exists to remove.
         same = os.path.normcase(sys.executable) == os.path.normcase(base)
     return 0 if same else 1
+
+
+#: ``prctl(2)`` option that sets whether the process may be dumped or traced.
+_PR_SET_DUMPABLE = 4
+
+
+def make_process_undumpable() -> bool:
+    """Keep other processes of this user out of this one's memory and environment.
+
+    On Linux ``prctl(PR_SET_DUMPABLE, 0)``: ``/proc/<pid>/environ`` and ``mem`` of
+    a non-dumpable process are readable only by root, and it writes no core file,
+    so a child of the same user cannot lift a secret from its parent. Elsewhere
+    there is no such switch, and it answers ``False``; so does a libc without
+    ``prctl``.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+        return bool(libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) == 0)
+    except (OSError, AttributeError):
+        return False

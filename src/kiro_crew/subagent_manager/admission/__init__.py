@@ -15,10 +15,12 @@ mixin over :class:`ManagerComponent` with no state of its own:
   points, capacity reading) and the constants importers read.
 * :mod:`.gate` -- ``spawn_impl``: every policy and capacity check between a
   request and its row, plus the typed refusal. ``_GateMixin`` binds its other
-  members by name from three sibling owners:
+  members by name from sibling owners:
 
   * :mod:`.gate_execution` -- ``resolve_spawn_execution``, the execution a spawn
     runs under (store, identity, template, app).
+  * :mod:`.memory_words` -- what a start the memory floor holds is told, and
+    the refusal of one this machine can never fit.
   * :mod:`.gate_pressure` -- the macOS kernel memory-pressure hold.
   * :mod:`.gate_reporting` -- the done-callback announce (``_safe_announce_impl``,
     ``_announce_rejection_impl``) and the crew-log pin and entries of a dispatch,

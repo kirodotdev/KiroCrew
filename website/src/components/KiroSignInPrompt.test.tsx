@@ -13,6 +13,7 @@ vi.mock('../api/client', async importOriginal => {
       kirocrewConfig: vi.fn(),
       kasBundleStatus: vi.fn(),
       kasLoginStatus: vi.fn(),
+      acpBackends: vi.fn(),
     },
   }
 })
@@ -20,6 +21,7 @@ vi.mock('../api/client', async importOriginal => {
 const kirocrewConfig = vi.mocked(api.kirocrewConfig)
 const kasBundleStatus = vi.mocked(api.kasBundleStatus)
 const kasLoginStatus = vi.mocked(api.kasLoginStatus)
+const acpBackends = vi.mocked(api.acpBackends)
 
 /**
  * Ceiling for a wait behind the prompt's chained reads: config, then (enabled
@@ -31,7 +33,10 @@ const CHAIN_TIMEOUT_MS = 5_000
 
 const SIGNED_OUT = { authenticated: false, provider: null, identity: null, transport: 'device' }
 
-function setup({ backend = 'kas', needs = true, moves = false, signedIn = false, keyIgnored = false } = {}) {
+function setup(
+  { backend = 'kas', needs = true, moves = false, signedIn = false, keyIgnored = false } = {},
+) {
+  acpBackends.mockResolvedValue({} as never)
   kirocrewConfig.mockResolvedValue({ agent: { acp_backend: backend } } as never)
   kasBundleStatus.mockResolvedValue(
     { chat_needs_sign_in: needs, sign_in_moves_to_engine: moves, api_key_ignored: keyIgnored } as never,
@@ -52,6 +57,7 @@ describe('KiroSignInPrompt', () => {
     kirocrewConfig.mockReset()
     kasBundleStatus.mockReset()
     kasLoginStatus.mockReset()
+    acpBackends.mockReset()
   })
 
   it('still needed: offers one Sign in button that opens the sign-in dialog', async () => {

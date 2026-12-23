@@ -52,7 +52,8 @@ DEFAULTS_JSON = REPO_ROOT / "src" / "kiro_crew" / "config" / "defaults.json"
 # ``.kirocrew`` NOT followed by ``-`` or ``.`` -- so the top-level siblings that
 # genuinely did not move (``.kirocrew-pods``, ``.kirocrew-dev``,
 # ``.kirocrew.breadcrumb``, ``.kirocrew.archived``) are not false positives.
-LEGACY_HOME = re.compile(r"\.kirocrew(?![-.])")
+# ``_`` too: ``kiro_crew.kirocrew_server`` is a module, not a folder.
+LEGACY_HOME = re.compile(r"\.kirocrew(?![-._])")
 
 CURRENT_HOME = "/.kiro/crew"
 

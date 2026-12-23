@@ -55,6 +55,7 @@ if TYPE_CHECKING:
         redact_credentials,
         redact_exfiltration_urls,
         sel,
+        spawn_memory_total_gb,
         validate_cwd,
     )
 
@@ -335,7 +336,7 @@ def spawn(
     _agent_check: "AgentCheck | None" = None,
     _recovering_row: bool = False,
     _stop_before_memory_read: bool = False,
-    _memory_reading: "tuple[float, str] | None" = None,
+    _memory_reading: "tuple[float, str] | tuple[float, str, float] | None" = None,
     _depth: int | None = None,
     _root_session_key: str | None = None,
     _live_place: "list[str] | None" = None,
@@ -439,7 +440,10 @@ async def _spawn_after_memory_read(
     """
     if not isinstance(first, MemoryReadPoint):
         return first
-    reading = await _host_memory_reading_off_loop(first.min_gb)
+    reading: Any = await _host_memory_reading_off_loop(first.min_gb)
+    if 0 <= reading[0] < first.min_gb:
+        # Short: whether it could ever fit is the gate's to say, from the total.
+        reading = (*reading, await asyncio.to_thread(spawn_memory_total_gb))
     if proceed is not None and not proceed():
         return None
     return self.spawn(**{**first.params, **reentry}, _memory_reading=reading)

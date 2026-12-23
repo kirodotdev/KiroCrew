@@ -220,7 +220,8 @@ def dashboard_loopback_origins(allowed_origins: Iterable[str]) -> list[str]:
     return sorted(found)
 
 
-def _served_ports(origins: Iterable[str]) -> set[str]:
+def served_ports(origins: Iterable[str]) -> set[str]:
+    """The ports of loopback dashboard origins (:func:`dashboard_loopback_origins`)."""
     return {origin.rsplit(":", 1)[1] for origin in origins}
 
 
@@ -677,7 +678,7 @@ async def serve_app_web_origin(
     ):
         return await _refusal(request, 421, "not a direct local request")
     origins = dashboard_loopback_origins(request.app.get("allowed_origins") or ())
-    pane = port not in _served_ports(origins)
+    pane = port not in served_ports(origins)
     # A Remote Crew pane's forward port, served only while a signed pane token
     # recorded it (apps/pane_ports.py). Its ancestors are the pane's own loopback
     # origins and each recorded parent's: the directive is matched against every
@@ -748,4 +749,5 @@ __all__ = [
     "host_only_set_cookie",
     "parse_app_host",
     "serve_app_web_origin",
+    "served_ports",
 ]

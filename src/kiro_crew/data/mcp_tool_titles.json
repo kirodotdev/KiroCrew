@@ -109,6 +109,9 @@
     "resource_subscriptions": "List resource subscriptions",
     "resource_unsubscribe": "Unsubscribe from resource",
     "aws_access": "Ask for AWS access",
+    "runner_targets": "List runners to borrow",
+    "runner_run": "Run on a borrowed runner",
+    "server_secrets": "Manage your server secrets",
     "permissions": "Ask for a Slack role or permission card"
   },
   "kirocrew-dashboard": {

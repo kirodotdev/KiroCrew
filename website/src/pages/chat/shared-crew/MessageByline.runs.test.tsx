@@ -15,6 +15,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { api } from '../../../api/client'
+import { mayEdit } from '../../../api/editRule'
 import { ALL_UNAVAILABLE } from '../../../api/sharedCrewUi'
 import type { CrewModeResponse } from '../../../api/sharedCrewMode'
 import { mergeRenderers, resolveRenderer, type MessageRenderContext } from '../../../app-sdk/messageRenderers'
@@ -131,6 +132,29 @@ describe('a shared chat draws other people apart from the viewer', () => {
       ['o2', '', 'outlined'],
       ['mine', '', 'filled'],
     ])
+  })
+})
+
+describe('a chat shared through a Kiro Crew server', () => {
+  const copied = (by: string, content: string): ChatMessage => ({ role: 'user', content, ts: content, meta: { sharedEntry: 3, sharedBy: by } } as unknown as ChatMessage)
+  const mine = (content: string): ChatMessage => ({ role: 'user', content, ts: content } as unknown as ChatMessage)
+
+  it('names the teammate on their copied messages in a personal Crew', async () => {
+    vi.mocked(api.sharedCrewCapabilities).mockResolvedValue(ALL_UNAVAILABLE)
+    const msgs = [mine('mine'), copied('Bea', 'b1'), copied('Bea', 'b2'), copied('Cy', 'c1'), mine('mine again')]
+    const { container } = mount(msgs)
+    await settled(container, msgs, [
+      ['mine', '', 'filled'],
+      ['b1', 'Bea', 'outlined'],
+      ['b2', '', 'outlined'],
+      ['c1', 'Cy', 'outlined'],
+      ['mine again', '', 'filled'],
+    ])
+  })
+
+  it('never offers to edit one', () => {
+    expect(mayEdit(null, { sharedEntry: 3, sharedBy: 'Bea' })).toBe(false)
+    expect(mayEdit(null, {})).toBe(true)
   })
 })
 

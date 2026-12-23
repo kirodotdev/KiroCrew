@@ -116,6 +116,40 @@ login); neither creates or wakes anything. "Manage"
 (`GET /api/session-environments/workspaces`, owner-only) lists registry rows
 without a Coder command.
 
+### A connected server's runners
+
+A connected Kiro Crew Server lends its runners through Session
+Environments ([kirocrew-server](kirocrew-server.md), section 4), behind its two
+switches (`connected_servers/flag.py`): the developer flag
+(`session_environments_enabled`) and the Feature Preview,
+`dashboard.feature_previews.session_environments`
+(`mc-preview-session-environments`), read live per call. Server runners have no
+preview of their own. With either off the picker offers no server pool or shared
+folder. A chat waiting for a free runner is in the start stage
+`waiting_for_runner`.
+
+- **UI**: which people and shared folders may use a server's runners is decided
+  on the server.
+  Settings > Session Environments offers *Kiro Crew Server* as a
+  fourth Provider choice, beside Coder, Sprites and boxd, while the build shows
+  Kiro Crew Servers. Choosing it replaces the Configure, Verify and Manage steps
+  with *Kiro Crew Servers* (`ConnectedServerEnvironments.tsx`, rendered by
+  `SessionEnvironmentsCard.tsx`), and the card opens on it by itself when no
+  machine provider has anything saved and a server is connected. It lists one
+  card per Kiro Crew Server
+  you signed in to, named by the server's address with who you are signed in as
+  under it, with a read-only list of the runners it lends you
+  (`GET /api/connected-servers/{server_id}/pools`), re-read every 15 seconds
+  while the card is open and each time it opens. *Refresh* in the section's
+  header re-reads everything on every card. There is no profile to build:
+  the card has one *Share my agent sign-ins* switch, which sends this computer's
+  own setup (the sign-ins in Settings > Agent Harness) to that server or takes
+  it back, and lists which harnesses that covers (`ConnectedServerHarnessSignIns`).
+  With no server yet the section opens on the sign-in steps, so there is nothing
+  to add first. Sign-in, *Connect again* and *Connect a server* open in place
+  (`ConnectServerDialog` with `inline`), never in a modal, and the
+  sign-in step says what sharing sends before the person signs in.
+
 ### Placement and the tool fence
 
 A session environment is a disposable worker, never a second crew. The
@@ -123,8 +157,44 @@ conversation, memory, lessons, skills, approvals, tool gate, audit log and
 engine stay on the gateway; the guest holds only the workspace, a tool server
 for it and no model credential, so losing a worker loses at most uncommitted
 changes. The whole-Crew Fargate lane (`cloud/fargate_engine.py`) is not a session
-host, and engine-in-guest was rejected: both put memory and approvals out of the
-gateway's reach.
+host, and engine-in-guest was rejected for these profiles: both put memory and
+approvals out of the gateway's reach.
+
+One choice is the exception, at the person's request: a connected Kiro Crew
+Server's **runner pool** (provider `connected_server_pool`, rows from
+`connected_servers/pool_choices.py` while those switches are on). Its
+point is a chat that keeps running while this computer is offline, so the
+harness runs on the runner (`kirocrew-server.md`, "A chat on a runner pool"),
+signed in with the sign-in the person keeps on that server, never a key of this
+gateway. `prepare_runner_session` (`connected_servers/runner_session.py`) takes a
+`workspace` lease and records it on the chat. While the lease waits, the
+server's lease view carries `availability` (the first pool's runners online, free
+and in use, whether it autoscales, the lease's place in that pool's line in the
+order the sweep places, and the typical wait); the gateway checks its shape
+(`availability_of`) and reports it on every poll with
+`report_runner_availability`, so the slot-environment read's `starting` carries
+it under `waiting_for_runner` and the chat footer says it under that step: a pool
+with no runner online and no autoscaling at once, with "pick another pool", in
+the warning colour. A wait that runs out on such a pool names that. `attach_runner_engine`
+(`connected_servers/runner_engine.py`) swaps the harness argv for a loopback pipe
+client (`acp/remote_engine.py`; its relay key is written to the process's
+private-state directory, allocated before the sandbox is built, since the
+scratch directory exists only inside the launch) bridged to the lease's session channel
+(`RunnerSessionRelay`, which re-dials with `hello since` and sends the turn's
+approval mode). The gateway's own context, MCP servers and agent config do not
+reach that harness; its approvals come back to this chat while it is attached.
+Because the harness is the runner's, such a chat runs with any harness (Claude
+Code included): `prepare_for_session` answers it before `before_compute`, the
+KAS-only check that a local engine can swap its built-in file and shell tools
+for a workspace's, and `acp_lifecycle.start` sends it to the runtime arm whatever
+its backend, since only that arm can pipe to a runner
+(`session_environment.session_runs_on_server_runner`). It gets a runtime of its
+own and is never placed on a shared local process.
+A **shared folder** on that server (provider `connected_server_folder`, rows from
+`connected_servers/folder_choices.py`) runs the same way on the folder's own
+lease: `prepare_folder_session` opens the folder, starts or reuses a folder
+session, sends its id as the wire session key and asks the host to join the
+session it already runs (`kirocrew-server.md`, "Shared folders").
 
 The guest runs `remote_session/workspace_tools.py`, a stdlib-only MCP server
 (`read_file`, `write_file`, `edit_file`, `list_directory`, `glob`, `grep`,
@@ -1124,7 +1194,9 @@ session has a message the choice is locked unless its remote workspace was
 never created (`GET` reports `locked`; a changing `PUT` answers 409
 `environment_locked`), and the composer chip (`SessionEnvironmentChip`) becomes
 a status. A changed choice arms the slot's deferred reset; only a choice back to
-this machine prewarms. `session_environments.default_profile` binds a new owner
+this machine prewarms. A started chat on a server runner is neither
+locked nor switched at once: see [Moving a started
+chat](#moving-a-started-chat-to-another-runner). `session_environments.default_profile` binds a new owner
 dashboard chat (`apply_default_environment`, only while it has no choice and no
 messages; any failure leaves it local); scheduled jobs, channels and peer chats
 are untouched. A bound session bypasses the warm pool, whose children are local
@@ -1170,12 +1242,38 @@ owner's workspace. The child takes the dedicated-process arm with its own
 worker and fence; an unreadable choice or a malformed `parent` refuses the run.
 Its spawn owes only the local engine's reserve ([subagent](subagent.md)).
 
+### Moving a started chat to another runner
+
+A pick for a chat that has started on a Kiro Crew Server runner
+(`SERVER_RUNNER_PROVIDERS`) waits for the chat's next message, so the reply in
+progress and the chat's subagents finish where they are. The `PUT` stores the
+pick as `next` on the chat's own choice row
+(`SessionEnvironmentChoices.set_next`) and answers `applies: "next_message"`;
+nothing a runtime reads changes, and `GET` reports the pick as `next`
+(`{profile, name}`). Picking the current choice again drops it, and a start that
+records its lease keeps it.
+
+`_turn_admit` calls `environment_switch.apply_next_environment` for a turn a
+person sent, a queued message included, under the switch lock and before the turn
+claims a session. It makes the pick the choice (`take_next`), then ends the idle
+runtime, and the turn starts on the new runner with the conversation replayed.
+The pick keeps waiting while subagents are attached, and is put back
+(`put_back`) when another turn holds the session. A subagent's report or an
+automatic continuation never moves a chat. Files in the old runner's folder stay
+there: the new runner starts with its own folder, and the old lease ends when it
+idles out. Pinned by `test/test_environment_switch_next_message.py`.
+
 ### Start progress
 
 A first start can take minutes, so `session_environment.report_start_stage`
 records `checking`, `provisioning` (only when compute is created or started),
 `connecting` and `starting_agent`, plus `entered` (stages so far) and
-`reconnect` (this gateway already had the session attached). The record is in
+`reconnect` (this gateway already had the session attached). Reporting the
+stage the record already holds keeps its `entered_at`, so a waiting runner's
+timer counts from when the wait began, not from the last poll. A chat piped to
+a Kiro Crew Server runner reads as attached once its relay is set
+(`runner_engine.attached`), so its first turn does not sit on "Checking
+profile". The record is in
 memory, bounded, and cleared in the `finally` of
 `AcpProvider._start_kiro_runtime`. `GET /api/chat/slots/{slot}/environment`
 returns it as `starting`; the chip polls once a second only while a turn runs.

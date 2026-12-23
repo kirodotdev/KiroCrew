@@ -122,6 +122,10 @@ const ARTIFACT_TARGETS: readonly RefreshTarget[] = [
 // (`/api/mcp/active`) that its menu re-runs each time it opens.
 const MCP_SERVERS_TARGET: RefreshTarget = { queryKey: ['mcp-servers'], exact: true }
 
+/** Outside `ALL_TARGETS`: the crew list polls itself, and with crews turned off its
+ *  read is refused, which the error re-read below would repeat on every frame. */
+const INSTANCES_TARGET: RefreshTarget = { queryKey: ['instances'], exact: true }
+
 /** Every cache a `refresh` frame can make stale. */
 const ALL_TARGETS: readonly RefreshTarget[] = [
   ...CRON_TARGETS,
@@ -184,6 +188,8 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
  *  server's status, so an open server list shows it without a reload.
  *  `artifact_folders` is pushed when an artifact folder is deleted, so every
  *  open library drops it: no `artifact_update` frame names a folder.
+ *  `instances` is pushed when a runner chat's own Kiro Crew comes, goes or is
+ *  renamed, so the sidebar lists its sessions without waiting for the poll.
  *
  *  Every other kind invalidates everything, and so do a kind this client does
  *  not know and a frame with no kinds. That includes `turn_end`, pushed at the
@@ -195,6 +201,7 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   cron_history: CRON_TARGETS,
   mcp_servers: [MCP_SERVERS_TARGET],
   artifact_folders: ARTIFACT_TARGETS,
+  instances: [INSTANCES_TARGET],
   // Pushed when the gateway adopts a `voice_reply` change. Its one cache,
   // `['voiceConfig']`, is invalidated below rather than listed in
   // `ALL_TARGETS`, so a turn-end frame does not re-read it.
@@ -300,7 +307,7 @@ function scheduleTurnEndCronRefresh(qc: QueryClient, onCronsStale?: () => void):
  *  frame when it starts and when it ends. */
 const REGISTRY_NEUTRAL_KINDS: readonly string[] = [
   'crons', 'cron_history', 'lessons', 'taskrunner', 'update_available', 'update_failed', 'updating',
-  'mcp_servers', 'voice', 'decisions',
+  'mcp_servers', 'instances', 'voice', 'decisions',
 ]
 
 /** Whether a `refresh` frame can have changed an agent, a template or a crewmate.
@@ -386,6 +393,7 @@ export function invalidateRefreshQueries(
     if (named.some(t => sameTarget(t, target))) qc.invalidateQueries(target)
     else qc.invalidateQueries({ ...target, predicate: query => query.state.status === 'error' })
   }
+  if (named.includes(INSTANCES_TARGET)) qc.invalidateQueries(INSTANCES_TARGET)
   if (cronsNamed) onCronsStale?.()
   // Settings > Voice and the speed control read the voice config through this.
   if (kinds.includes('voice')) refreshDashboardReads(qc, VOICE_CONFIG_KEY)

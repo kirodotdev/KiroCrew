@@ -83,6 +83,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "watchdog",
         "work_ledger",
         "power",
+        "connected_servers",
         "resource_limits",
         "messaging",
         "cron",

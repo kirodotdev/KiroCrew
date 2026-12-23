@@ -3,13 +3,14 @@ import { useEffect, useRef, useState } from 'react'
 import EnvironmentHealthCard from './EnvironmentHealthCard'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import { useTranslation } from 'react-i18next'
-import { Check, Cloud, Laptop, Loader2, Lock } from 'lucide-react'
+import { Check, Cloud, Folder, Laptop, Loader2, Lock, Server } from 'lucide-react'
 import { BoxdIcon, CoderIcon, FlyIcon } from './BrandIcon'
-import { api, type SlotEnvironment } from '../api/client'
+import { api, type SessionEnvironmentProfile } from '../api/client'
 import { ApiError, apiErrorCode } from '../api/apiError'
 import ErrorNotice from './ErrorNotice'
-import { SLOT_ENVIRONMENT_RETRY, START_POLL_MS, slotEnvironmentQueryKey, useEnvironmentStartLabel } from './sessionEnvironmentHooks'
+import { SLOT_ENVIRONMENT_RETRY, START_POLL_MS, publishSlotEnvironment, slotEnvironmentQueryKey, useEnvironmentStartLabel } from './sessionEnvironmentHooks'
 import { agentSwitchFailureMessage } from '../utils/agentSwitchFeedback'
+import { fmtNumber } from '../i18n/format'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,6 +23,20 @@ import {
 
 /** Radix radio values are strings; this one stands for "no profile". */
 const LOCAL_VALUE = '__local__'
+/** A connected Kiro Crew Server's runner pool. */
+const SERVER_POOL_PROVIDER = 'connected_server_pool'
+/** A connected server's shared folder: its chats run on the folder's pool. */
+const SERVER_FOLDER_PROVIDER = 'connected_server_folder'
+/** A chat on one of these runs on a server runner: a pick waits for its next message. */
+const SERVER_RUNNER_PROVIDERS = [SERVER_POOL_PROVIDER, SERVER_FOLDER_PROVIDER]
+
+const joined = (...parts: (string | null | undefined)[]) => [...new Set(parts.filter(Boolean))].join(' · ')
+/** A details line that wraps between its parts, never inside one: `6 free` and
+ *  `Linux 6.8` stay whole, and a dot stays with the part before it. */
+const wrapsBetweenParts = (line: string) => line.replace(/ (?=·)|(?<!·) (?=\d)|(?<=\d) /g, '\u00A0')
+/** Where a chat on this choice runs: a shared folder names its pool, not itself. */
+const placeName = (p: SessionEnvironmentProfile | undefined) => (
+  p?.provider === SERVER_FOLDER_PROVIDER && p.pool_name ? p.pool_name : p?.name)
 
 /** Hover-to-open delays: long enough that crossing the shelf does not flash
  *  the card, short enough to feel like a tooltip. */
@@ -89,7 +104,7 @@ function LockedRemoteChip({ slot, name, provider, title, children }: {
 
 interface Props {
   slot: string
-  /** A running turn keeps its environment: switching applies at the next start. */
+  /** A turn is running: only a chat on a server runner can be switched, from its next message. */
   disabled?: boolean
   /** Narrow shelf: icon only, the name stays in the tooltip. */
   compact?: boolean
@@ -104,6 +119,8 @@ function ProviderGlyph({ provider, size }: { provider?: string; size: number }) 
     : provider === 'sprites' ? <FlyIcon size={size} />
       : provider === 'boxd' ? <BoxdIcon size={size} />
         : null
+  // The chat's agent runs on one of a connected server's runners.
+  if (provider && SERVER_RUNNER_PROVIDERS.includes(provider)) return <Server size={size} className="shrink-0 opacity-80" aria-hidden />
   if (!mark) return <Cloud size={size} className="shrink-0 opacity-80" aria-hidden />
   return (
     <span data-testid={`provider-mark-${provider}`} className="inline-flex shrink-0 items-center" aria-hidden="true">
@@ -140,22 +157,15 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
   const start = useEnvironmentStartLabel(slot, !!disabled)
   const choose = useMutation({
     mutationFn: (profile: string | null) => api.setChatSlotEnvironment(slot, profile),
-    onSuccess: async (result) => {
-      // A placement read started before this switch (opening the menu refetches)
-      // would land the old choice over this one: cancel it, publish, re-read.
-      await queryClient.cancelQueries({ queryKey: key })
-      queryClient.setQueryData<SlotEnvironment>(key, (old) =>
-        old ? { ...old, profile: result.profile, provider: result.profile ? old.profiles.find(p => p.id === result.profile)?.provider : null } : old,
-      )
-      void queryClient.invalidateQueries({ queryKey: key })
-    },
+    onSuccess: (result) => publishSlotEnvironment(queryClient, slot, result),
   })
   // A failed switch stays beside the chip until the next pick or a dismiss, and
   // names both ends: where it was going and where the chat still runs.
   // No hand-off: the chat composer beside this chip may hold an unsent draft.
   const nameOf = (id: string | null | undefined) => (id === null || id === undefined
     ? t('sessionEnvironments.picker.thisMachine')
-    : data?.profiles?.find(p => p.id === id)?.name ?? id)
+    : placeName(data?.profiles?.find(p => p.id === id))
+      ?? (id === data?.profile && data?.profile_name ? data.profile_name : id))
   // A known refusal in words that say what to do; anything else as the gateway said it.
   const switchReason = (error: unknown): string => {
     const code = error instanceof ApiError ? apiErrorCode(error) : ''
@@ -184,14 +194,25 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
   const pending = choose.isPending ? choose.variables : undefined
   // Once locked, a pick still in flight is refused: the chip names the bound
   // environment, never the target of a switch that will not happen.
-  const selected = pending !== undefined && !data.locked ? pending : data.profile
+  // The chat runs on `data.profile` until its next message; `chosen` is what it runs on then.
+  const waiting = data.next ?? null
+  const chosen = waiting ? waiting.profile : data.profile
+  const selected = pending !== undefined && !data.locked ? pending : chosen
   const profile = data.profiles.find((p) => p.id === selected)
+  // A reply in progress stays on its runner, so the picker stays open to it.
+  const switchesNext = data.profile !== null && SERVER_RUNNER_PROVIDERS.includes(data.provider ?? '')
+  const busy = !!disabled && !switchesNext
   // A removed profile still binds (fails closed at start): show its id.
-  const name = profile?.name ?? selected ?? t('sessionEnvironments.picker.thisMachine')
+  const runsOn = selected === data.profile ? data.runs_on : null
+  const name = (runsOn ? joined(runsOn.pool, runsOn.runner) : placeName(profile))
+    ?? (waiting && selected === waiting.profile ? waiting.name : null)
+    ?? (selected === data.profile && data.profile_name ? data.profile_name : selected)
+    ?? t('sessionEnvironments.picker.thisMachine')
+  const place = runsOn ? joined(name, runsOn.server) : name
   const remote = selected !== null
   // Only a start for the environment the slot is bound to; the stage is
   // cleared by the backend when the start ends (ready, failed or stopped).
-  const starting = disabled && remote ? start : null
+  const starting = disabled && remote && !waiting ? start : null
   const stageLabel = starting ? starting.stage : ''
   const elapsed = starting ? starting.elapsed : ''
   // Picked once for the session's life: the backend reports `locked` once the
@@ -200,10 +221,12 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
   const title = starting
     ? t('sessionEnvironments.picker.startingTitle', { name, stage: stageLabel, elapsed })
     : locked
-      ? t('sessionEnvironments.picker.lockedTitle', { name })
-      : disabled
+      ? t('sessionEnvironments.picker.lockedTitle', { name: place })
+      : waiting
+        ? t('sessionEnvironments.picker.movesNext', { name })
+      : busy
         ? t('sessionEnvironments.picker.busy')
-        : t('sessionEnvironments.picker.runsOn', { name })
+        : t('sessionEnvironments.picker.runsOn', { name: place })
   const mark = (v: string) => (v === (selected ?? LOCAL_VALUE)
     ? <Check size={13} className="ml-auto shrink-0 text-accent" aria-hidden /> : null)
   // While starting, the stage and elapsed time replace the name.
@@ -213,7 +236,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
       {starting
         ? <Loader2 size={13} className="shrink-0 motion-safe:animate-spin" aria-hidden />
         : remote
-          ? <ProviderGlyph provider={profile?.provider} size={13} />
+          ? <ProviderGlyph provider={profile?.provider ?? (selected === data.profile ? data.provider ?? undefined : undefined)} size={13} />
           : <Laptop size={13} className="shrink-0 opacity-80" aria-hidden />}
       {!compact && (
         <span className="truncate max-w-[220px] tabular-nums">
@@ -273,7 +296,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
             type="button"
             data-testid="composer-environment-chip"
             // A pending switch decides the placement; a second pick would race it.
-            disabled={disabled || choose.isPending}
+            disabled={busy || choose.isPending}
             title={title}
             aria-label={title}
             className={`inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] px-2.5 rounded-md bg-transparent hover:bg-[color-mix(in_srgb,var(--bg-elevated)_84%,var(--text))] transition-colors border-none cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent ${remote ? 'text-accent' : 'text-muted hover:text-text disabled:hover:text-muted'}`}
@@ -292,7 +315,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
             onValueChange={(value: string) => {
               if (choose.isPending) return
               const next = value === LOCAL_VALUE ? null : value
-              if (next !== data.profile) choose.mutate(next)
+              if (next !== chosen) choose.mutate(next)
             }}
           >
             <DropdownMenuRadioItem value={LOCAL_VALUE} disabled={choose.isPending}>
@@ -303,13 +326,28 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
             <DropdownMenuSeparator />
             {data.profiles.map((p) => (
               <DropdownMenuRadioItem key={p.id} value={p.id} title={p.workdir} disabled={choose.isPending}>
-                <ProviderGlyph provider={p.provider} size={14} />
+                {p.provider === SERVER_FOLDER_PROVIDER
+                  ? <Folder size={14} className="shrink-0 opacity-80" aria-hidden />
+                  : <ProviderGlyph provider={p.provider} size={14} />}
                 <span className="flex flex-col min-w-0 flex-1">
-                  <span className="truncate">{p.name}</span>
-                  {/* Profiles often share a folder; the template tells them apart. */}
-                  <span className="truncate text-[12px] text-muted font-mono">
-                    {p.template || p.workdir}
-                  </span>
+                  <span className="break-words">{p.name}</span>
+                  {p.provider === SERVER_POOL_PROVIDER
+                    ? (
+                      /* A server pool: which server, what machines, and how many are free now. */
+                      <span className="break-words text-[12px] text-muted">
+                        {wrapsBetweenParts(p.machines
+                          ? t('sessionEnvironments.picker.serverPoolMachines', { server: p.server ?? '', machines: p.machines, free: fmtNumber(p.free ?? 0) })
+                          : t('sessionEnvironments.picker.serverPool', { server: p.server ?? '', free: fmtNumber(p.free ?? 0) }))}
+                      </span>
+                    )
+                    : p.provider === SERVER_FOLDER_PROVIDER
+                    ? <span className="break-words text-[12px] text-muted">{joined(p.pool_name, p.server)}</span>
+                    : (
+                      /* Profiles often share a folder; the template tells them apart. */
+                      <span className="break-words text-[12px] text-muted font-mono">
+                        {p.template || p.workdir}
+                      </span>
+                    )}
                 </span>
                 {mark(p.id)}
               </DropdownMenuRadioItem>
@@ -317,7 +355,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
           </DropdownMenuRadioGroup>
           <DropdownMenuSeparator />
           <p className="px-3 py-1.5 text-[11px] text-muted leading-snug">
-            {t('sessionEnvironments.picker.appliesNext')}
+            {switchesNext ? t('sessionEnvironments.picker.appliesNextMessage') : t('sessionEnvironments.picker.appliesNext')}
           </p>
         </DropdownMenuContent>
       </DropdownMenu>

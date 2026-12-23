@@ -44,6 +44,7 @@ _OWNERS = tuple(
         "files",
         "decisions",
         "telemetry",
+        "connected_servers",
     )
 )
 

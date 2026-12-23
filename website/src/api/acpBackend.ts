@@ -1,6 +1,7 @@
+import type { QueryClient } from '@tanstack/react-query'
 import { i18nT } from '../i18n/t'
 import { ApiError } from './apiError'
-import type { AcpBackendProbe } from './client/config'
+import type { AcpBackendProbe, AcpBackendsAnswer } from './client/config'
 
 /**
  * Which agent harness the gateway runs, read off `agent.acp_backend` in the
@@ -314,4 +315,28 @@ export function acpProbeBlocksUse(probe: AcpBackendProbe | undefined): boolean {
  */
 export function acpProbeConfirmsUse(probe: AcpBackendProbe | undefined): boolean {
   return acpProbeState(probe) === 'installed'
+}
+
+/**
+ * Put ONE re-checked row into the `['acpBackends']` answer, replacing the row with
+ * its id or appending it. Every other field of that answer stays as read: the
+ * Kiro-on-KAS flags decide what the harness panel offers, so a row update has no business
+ * clearing them. With no answer cached yet (the recheck cancelled the first read),
+ * the row is seeded so it shows at once and the whole answer is read again.
+ */
+export function spliceAcpBackendRow(qc: QueryClient, row: AcpBackendProbe): void {
+  let seeded = false
+  qc.setQueryData<AcpBackendsAnswer>(['acpBackends'], prev => {
+    if (!prev) {
+      seeded = true
+      return { backends: [row] }
+    }
+    return {
+      ...prev,
+      backends: prev.backends.some(b => b.id === row.id)
+        ? prev.backends.map(b => (b.id === row.id ? row : b))
+        : [...prev.backends, row],
+    }
+  })
+  if (seeded) void qc.invalidateQueries({ queryKey: ['acpBackends'] })
 }

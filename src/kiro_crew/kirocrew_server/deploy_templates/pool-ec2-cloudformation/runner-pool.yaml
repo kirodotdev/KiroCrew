@@ -1,0 +1,249 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  A Kiro Crew Server runner pool on EC2 Auto Scaling: an Auto Scaling group
+  of runner instances, each running the runner image with Docker in Docker, and
+  a one-instance scaler group that sets the runner group's desired capacity from
+  the pool's demand and protects busy instances from scale-in.
+
+# Deploy:
+#   aws cloudformation deploy --stack-name kirocrew-runner-pool \
+#     --template-file runner-pool.yaml --capabilities CAPABILITY_IAM \
+#     --parameter-overrides VpcId=vpc-... SubnetIds=subnet-a,subnet-b \
+#       EnrollmentToken=pcs_pool_... ScaleToken=pcs_scale_...
+#
+# Set MaxRunners to the pool's autoscale maximum. The subnets need a route out
+# to the server and to the image registry (a NAT gateway, or public subnets with
+# AssignPublicIp=true). Nothing reaches the instances: their security group has
+# no inbound rule; use Session Manager to get a shell.
+
+Parameters:
+  ServerUrl:
+    Type: String
+    Default: https://crews.example.com
+    Description: The Kiro Crew Server's public https URL.
+    AllowedPattern: "https://.+"
+  PoolId:
+    Type: String
+    Default: p-REPLACE-WITH-POOL-ID
+    Description: The pool's id (p-...), from the Runners page.
+  EnrollmentToken:
+    Type: String
+    NoEcho: true
+    Description: The pool's enrollment token (pcs_pool_...).
+    AllowedPattern: "pcs_pool_.+"
+  ScaleToken:
+    Type: String
+    NoEcho: true
+    Description: The pool's scale token (pcs_scale_...).
+    AllowedPattern: "pcs_scale_.+"
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  AssignPublicIp:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+  MaxRunners:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    Description: The most runner instances; match the pool's autoscale maximum.
+  InstanceType:
+    Type: String
+    Default: m7i.xlarge
+    Description: 4 vCPU and 16 GiB serve about three chats at once.
+  VolumeSize:
+    Type: Number
+    Default: 200
+    MinValue: 30
+    Description: Root volume in GiB; lease workspaces and container images live here.
+  ScalerInstanceType:
+    Type: String
+    Default: t3.micro
+  RunnerImage:
+    Type: String
+    Default: ghcr.io/kirodotdev/kirocrew-runner:stable
+  ImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  EnrollmentSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: The runner pool's enrollment token.
+      SecretString: !Ref EnrollmentToken
+
+  ScaleSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: The runner pool's scale token.
+      SecretString: !Ref ScaleToken
+
+  RunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: read-enrollment-token
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref EnrollmentSecret
+
+  RunnerProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref RunnerRole]
+
+  ScalerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: scale-runner-group
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ScaleSecret
+              - Effect: Allow
+                Action:
+                  - autoscaling:SetDesiredCapacity
+                  - autoscaling:SetInstanceProtection
+                  - autoscaling:TerminateInstanceInAutoScalingGroup
+                Resource: !Sub arn:${AWS::Partition}:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${AWS::StackName}-runners
+
+  ScalerProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref ScalerRole]
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Kiro Crew runner pool (outbound only)
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+
+  RunnerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref ImageId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile: {Arn: !GetAtt RunnerProfile.Arn}
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1}
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: {VolumeSize: !Ref VolumeSize, VolumeType: gp3, Encrypted: true}
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            Groups: [!Ref SecurityGroup]
+            AssociatePublicIpAddress: !Ref AssignPublicIp
+        TagSpecifications:
+          - ResourceType: instance
+            Tags: [{Key: Name, Value: kirocrew-runner}]
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # Each instance starts one runner, named for its instance id so the
+            # scaler can protect the instances whose runners hold a lease.
+            set -euo pipefail
+            dnf install -y docker
+            systemctl enable --now docker
+            IMDS=http://169.254.169.254/latest
+            T=$(curl -sS -X PUT "$IMDS/api/token" -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+            INSTANCE_ID=$(curl -sS -H "X-aws-ec2-metadata-token: $T" "$IMDS/meta-data/instance-id")
+            # The token goes in through the environment, never the command line,
+            # so it is not in the instance's process list.
+            ENROLL=$(aws secretsmanager get-secret-value --region ${AWS::Region} \
+              --secret-id ${EnrollmentSecret} --query SecretString --output text)
+            KIROCREW_SERVER_ENROLLMENT_TOKEN="$ENROLL" docker run -d \
+              --name kirocrew-runner --restart unless-stopped --privileged \
+              -e KIROCREW_SERVER_ENROLLMENT_TOKEN \
+              -v kirocrew-runner:/home/kirocrew \
+              -v kirocrew-engine:/var/lib/kirocrew-engine \
+              ${RunnerImage} \
+              --server ${ServerUrl} --name "$INSTANCE_ID" --lease-image ${RunnerImage}
+
+  RunnerGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub ${AWS::StackName}-runners
+      MinSize: "0"
+      MaxSize: !Ref MaxRunners
+      VPCZoneIdentifier: !Ref SubnetIds
+      LaunchTemplate:
+        LaunchTemplateId: !Ref RunnerLaunchTemplate
+        Version: !GetAtt RunnerLaunchTemplate.LatestVersionNumber
+      # No DesiredCapacity: the scaler owns it, and a stack update leaves it be.
+
+  ScalerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref ImageId
+        InstanceType: !Ref ScalerInstanceType
+        IamInstanceProfile: {Arn: !GetAtt ScalerProfile.Arn}
+        # 2 hops, so the scaler's container reaches the instance's credentials.
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 2}
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            Groups: [!Ref SecurityGroup]
+            AssociatePublicIpAddress: !Ref AssignPublicIp
+        TagSpecifications:
+          - ResourceType: instance
+            Tags: [{Key: Name, Value: kirocrew-runner-scaler}]
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            dnf install -y docker
+            systemctl enable --now docker
+            SCALE=$(aws secretsmanager get-secret-value --region ${AWS::Region} \
+              --secret-id ${ScaleSecret} --query SecretString --output text)
+            KIROCREW_SERVER_SCALE_TOKEN="$SCALE" docker run -d \
+              --name kirocrew-scaler --restart unless-stopped --init --user 1000 \
+              -e KIROCREW_SERVER_SCALE_TOKEN -e AWS_REGION=${AWS::Region} \
+              --entrypoint kirocrew ${RunnerImage} \
+              server scaler --server ${ServerUrl} --pool ${PoolId} \
+              --asg ${AWS::StackName}-runners
+
+  ScalerGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn: RunnerGroup
+    Properties:
+      MinSize: "1"
+      MaxSize: "1"
+      VPCZoneIdentifier: !Ref SubnetIds
+      LaunchTemplate:
+        LaunchTemplateId: !Ref ScalerLaunchTemplate
+        Version: !GetAtt ScalerLaunchTemplate.LatestVersionNumber
+
+Outputs:
+  RunnerGroup:
+    Description: The scaler sets this group's desired capacity from the pool's demand.
+    Value: !Ref RunnerGroup
+  RunnerLaunchTemplateId:
+    Value: !Ref RunnerLaunchTemplate

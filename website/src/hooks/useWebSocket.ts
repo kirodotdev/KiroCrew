@@ -5,7 +5,7 @@ import { isLookPreviewFrame } from '../utils/lookPreview'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
-import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
+import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, markSlotUnread, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
 import { addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications } from '../store/notificationsSlice'
 import { dispatchMcNotification, dispatchLiveNotification } from './notificationEvent'
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
@@ -46,6 +46,8 @@ import {
   seedFoldedProjection,
   takeFoldedSlotProjection,
 } from './websocket/slotProjection'
+import { attendArrival } from './websocket/attention'
+import { appsMutingSessions, isSlotMuted } from './sessionMute'
 import { useSocketConnection } from './websocket/connection'
 import { markGatewayConnected } from './websocket/gatewayConnectivity'
 import { createFoldWatch, FOLD_HELLO_FRAME, type FoldWatch } from './websocket/foldWatch'
@@ -1249,6 +1251,18 @@ export function useWebSocket() {
               const retired = data.retired as { mids?: unknown; approval_ids?: unknown } | undefined
               if (retired) dispatch(retireSwappedRows({ slot: data.slot, mids: retired.mids, approvalIds: retired.approval_ids }))
               dispatch(refreshSlot(data.slot))
+            }
+            break
+          case 'chat_rows_added':
+            // A teammate's turns of a shared chat, written by the gateway: read
+            // them, and badge the chat when it is not on screen.
+            if (typeof data.slot === 'string') {
+              dispatch(refreshSlot(data.slot))
+              attendArrival(data.slot, data.ts, reconnectingRef.current, slot => {
+                if (!isSlotMuted(store.getState().dashboard.slots, slot, appsMutingSessions(queryClient.getQueryData(['kirocrewConfig'])))) {
+                  dispatch(markSlotUnread({ slot, ts: data.ts || undefined }))
+                }
+              })
             }
             break
           case 'chat_done': {

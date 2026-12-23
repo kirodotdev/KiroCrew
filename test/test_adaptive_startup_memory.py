@@ -234,6 +234,7 @@ async def test_startup_cost_cannot_lower_enabled_floor_on_exhausted_cgroup(
         raising=False,
     )
     monkeypatch.setattr(subagent_mod, "_cgroup_available_gb", lambda: 0.0)
+    monkeypatch.setattr(subagent_mod, "spawn_memory_total_gb", lambda: 32.0)
     mgr = SubagentManager(sessions=mock_sessions(), ctx_builder=mock_ctx(), max_concurrent=3)
     await wait_taskq_open(mgr)
     mgr._spawn_stagger_secs = 0.0
@@ -462,6 +463,7 @@ async def test_a_child_of_a_remote_session_is_held_to_its_engine_not_the_host_fl
         raising=False,
     )
     monkeypatch.setattr(subagent_mod, "_cgroup_available_gb", lambda: free_gb)
+    monkeypatch.setattr(subagent_mod, "spawn_memory_total_gb", lambda: 32.0)
     if remote:
         session_environment.remember_remote_workspace(parent, "ws", "/workspace/repo")
     mgr = SubagentManager(sessions=mock_sessions(), ctx_builder=mock_ctx(), max_concurrent=3)

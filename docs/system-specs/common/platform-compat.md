@@ -74,7 +74,8 @@ is defined in an owner module beside it. Import and patch every one as
     live tree keeps (`windows_tree_job_member_pids`: read under the registry lock,
     complete or None; `windows_tree_keeps_job` tells a failed read from no Job);
   - `platform_compat_kill`: ending processes: a pid, a group or a tree, the pinned
-    variants, kill-and-reap and terminate-and-reap. It holds every public kill or reap
+    variants, kill-and-reap and terminate-and-reap, and stopping and resuming pinned
+    pids (`set_pids_paused_pinned`). It holds every public kill or reap
     helper and every call to `os.killpg`, `kill_pid` or `kill_process_tree` (pinned
     or not) in the family, the signal-0 group probe `pgroup_exists` included, because
     `test/test_kill_chokepoint_ratchet.py` exempts that one file;

@@ -55,6 +55,12 @@ _RE_KAS_NETWORK_ERROR = re.compile(r"\b(?:ClientNetworkError|NetworkUnreachableE
 #: still through its credential redaction, since a backend can send it too.
 OVERSIZE_REPLY_DATA = "kirocrew:oversize-reply-dropped"
 
+#: The ``data`` of the error a server runner's session host answers in place of a
+#: request it could not carry (a harness not installed there, or one that did not
+#: start). Its ``message`` is a whole sentence written for the person, so the
+#: runtime shows it as it is instead of the raw frame.
+SESSION_HOST_REFUSAL_DATA = "kirocrew:session-host-refusal"
+
 
 def structured_data_prose(error: object) -> str:
     """The provider sentence of a structured-``data`` frame, or "" for any other shape."""

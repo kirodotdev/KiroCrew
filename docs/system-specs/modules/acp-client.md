@@ -5018,8 +5018,13 @@ with background jobs on read such a turn. Design record:
   relay route, a kiro-cli at or past `KAS_JOBS_MIN_KIRO_CLI`.
 - **The queue.** Such a session gets a `KasJobsFrameQueue`
   (`acp/session_handle_agent_turns.frame_queue_for`): the KAS `SessionFrameQueue`
-  that also tells its handle about each frame. Every other KAS session keeps a plain
-  `SessionFrameQueue`, so `watch_agent_turns` registers nothing there.
+  that also tells its handle about each frame. A session that joined a conversation on
+  a runner (`remote_engine.joins_turns`) gets a `JoinedTurnsQueue`: other clients
+  prompt there too, so any `turn_start`, tool call or request queued while no turn
+  reads opens a turn, only the engine's `turn_end` closes it (the answer to a
+  refusal's steer does not), and a permission request for a call the handle never
+  read is refused. Every other KAS session keeps a plain `SessionFrameQueue`, so
+  `watch_agent_turns` registers nothing there.
 - **Start and end.** Only KAS's own `session_info_update` `turn_start` with no
   `userMessageTag`, queued while no turn reads, opens a turn
   (`_opens_agent_turn`, `kas_background_jobs.starts_wake_turn`). The turn ends on
@@ -7321,6 +7326,10 @@ Untrusted hosts, malformed URLs, userinfo, backslashes and control characters
 produce a value-free warning and use the stage default. The bundle's environment
 repair removes `CLOUD_CONFIG_ENDPOINT` after inherited and `agent.env` layers
 merge, so the validated explicit argument is the only process-level source.
+On a Kiro Crew Server's runner, `KIROCREW_KIRO_RELAY` (an `http://127.0.0.1:<port>`
+address only) sends all three of the engine's endpoints there instead
+(`with_relay_endpoints`; [kirocrew-server](kirocrew-server.md), "Sign-ins stay on the
+server").
 KAS uses the signed-in profile for regional routing. The endpoint enables its
 per-user native memory resolution and cloud configuration machinery; account
 and organization consent still govern synchronization, and Crew's session

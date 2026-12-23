@@ -1,0 +1,264 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  A Kiro Crew Server runner pool on ECS Fargate: an ECS cluster whose runner
+  service the pool's scaler sizes to the pool's demand. Each runner task serves
+  one lease and exits, and the service starts a fresh one in its place.
+
+# Deploy:
+#   aws cloudformation deploy --stack-name kirocrew-runner-pool \
+#     --template-file runner-pool.yaml --capabilities CAPABILITY_IAM \
+#     --parameter-overrides VpcId=vpc-... SubnetIds=subnet-a,subnet-b \
+#       EnrollmentToken=pcs_pool_... ScaleToken=pcs_scale_...
+#
+# Fargate allows no nested containers, so the runners run lease commands as
+# their own user (--engine none) and are ephemeral: make the pool with isolation
+# "ephemeral". A busy task protects itself from scale-in while it holds its lease.
+# The subnets need a route out to the server and to the image registry (a NAT
+# gateway, or public subnets with AssignPublicIp=ENABLED).
+
+Parameters:
+  ServerUrl:
+    Type: String
+    Default: https://crews.example.com
+    Description: The Kiro Crew Server's public https URL.
+    AllowedPattern: "https://.+"
+  PoolId:
+    Type: String
+    Default: p-REPLACE-WITH-POOL-ID
+    Description: The pool's id (p-...), from the Runners page.
+  EnrollmentToken:
+    Type: String
+    NoEcho: true
+    Description: The pool's enrollment token (pcs_pool_...).
+    AllowedPattern: "pcs_pool_.+"
+  ScaleToken:
+    Type: String
+    NoEcho: true
+    Description: The pool's scale token (pcs_scale_...).
+    AllowedPattern: "pcs_scale_.+"
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  AssignPublicIp:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [ENABLED, DISABLED]
+  RunnerImage:
+    Type: String
+    Default: ghcr.io/kirodotdev/kirocrew-runner:stable
+  RunnerCpu:
+    Type: String
+    Default: "4096"
+    Description: CPU units per runner task (1024 = 1 vCPU).
+  RunnerMemory:
+    Type: String
+    Default: "16384"
+    Description: Memory per runner task in MiB.
+  RunnerStorage:
+    Type: Number
+    Default: 200
+    MinValue: 21
+    MaxValue: 200
+    Description: Ephemeral storage per runner task in GiB.
+  CpuArchitecture:
+    Type: String
+    Default: X86_64
+    AllowedValues: [X86_64, ARM64]
+
+Resources:
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterSettings:
+        - {Name: containerInsights, Value: enabled}
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+
+  EnrollmentSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: The runner pool's enrollment token.
+      SecretString: !Ref EnrollmentToken
+
+  ScaleSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: The runner pool's scale token.
+      SecretString: !Ref ScaleToken
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: read-pool-tokens
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: [!Ref EnrollmentSecret, !Ref ScaleSecret]
+
+  RunnerTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: protect-own-task
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [ecs:UpdateTaskProtection, ecs:GetTaskProtection]
+                Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${Cluster}/*
+
+  ScalerTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: set-runner-count
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecs:UpdateService
+                Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/${Cluster}/kirocrew-runner
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Kiro Crew runner pool (outbound only)
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+
+  RunnerTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: kirocrew-runner
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: !Ref RunnerCpu
+      Memory: !Ref RunnerMemory
+      RuntimePlatform: {OperatingSystemFamily: LINUX, CpuArchitecture: !Ref CpuArchitecture}
+      EphemeralStorage: {SizeInGiB: !Ref RunnerStorage}
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt RunnerTaskRole.Arn
+      ContainerDefinitions:
+        - Name: runner
+          Image: !Ref RunnerImage
+          Essential: true
+          User: "1000"
+          EntryPoint: [tini, "--", kirocrew, server, runner]
+          Command:
+            - !Sub --server=${ServerUrl}
+            - --engine=none
+            - --ephemeral
+            - --protect=ecs
+            - --state-dir=/home/kirocrew/runner
+          Secrets:
+            - Name: KIROCREW_SERVER_ENROLLMENT_TOKEN
+              ValueFrom: !Ref EnrollmentSecret
+          StopTimeout: 120
+          LinuxParameters: {Capabilities: {Drop: [ALL]}}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: runner
+
+  RunnerService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: kirocrew-runner
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      TaskDefinition: !Ref RunnerTaskDefinition
+      # The scaler owns the count; a stack update resets it to 0 and the scaler
+      # sets it back within one read.
+      DesiredCount: 0
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets: !Ref SubnetIds
+          SecurityGroups: [!Ref SecurityGroup]
+          AssignPublicIp: !Ref AssignPublicIp
+
+  ScalerTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: kirocrew-runner-scaler
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "256"
+      Memory: "512"
+      RuntimePlatform: {OperatingSystemFamily: LINUX, CpuArchitecture: !Ref CpuArchitecture}
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt ScalerTaskRole.Arn
+      ContainerDefinitions:
+        - Name: scaler
+          Image: !Ref RunnerImage
+          Essential: true
+          User: "1000"
+          EntryPoint: [tini, "--", kirocrew, server, scaler]
+          Command:
+            - !Sub --server=${ServerUrl}
+            - !Sub --pool=${PoolId}
+            - !Sub --ecs-cluster=${Cluster}
+            - --ecs-service=kirocrew-runner
+          Secrets:
+            - Name: KIROCREW_SERVER_SCALE_TOKEN
+              ValueFrom: !Ref ScaleSecret
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: scaler
+
+  ScalerService:
+    Type: AWS::ECS::Service
+    DependsOn: RunnerService
+    Properties:
+      ServiceName: kirocrew-runner-scaler
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      TaskDefinition: !Ref ScalerTaskDefinition
+      DesiredCount: 1
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets: !Ref SubnetIds
+          SecurityGroups: [!Ref SecurityGroup]
+          AssignPublicIp: !Ref AssignPublicIp
+
+Outputs:
+  Cluster:
+    Value: !Ref Cluster
+  RunnerService:
+    Description: The scaler sets this service's desired count from the pool's demand.
+    Value: !GetAtt RunnerService.Name
+  Logs:
+    Value: !Ref LogGroup

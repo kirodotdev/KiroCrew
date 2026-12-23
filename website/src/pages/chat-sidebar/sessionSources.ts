@@ -5,6 +5,7 @@ import { useMemo } from 'react'
 import { useAppSelector } from '../../store'
 import { useRemoteCrewChat } from '../../hooks/usePreviewFlag'
 import { api } from '../../api/client'
+import type { InstanceView } from '../../api/client'
 import { crewGroupsFor, useInstanceSessions } from '../../hooks/useInstanceSessions'
 import { slackRowHidden } from '../../lib/crewMode'
 import { fmtList } from '../../i18n/format'
@@ -15,6 +16,9 @@ import { useSelectInstance } from '../../hooks/useSelectInstance'
 import { useDebouncedSessionSearchState } from './search'
 import type { Slot } from './types'
 import { sessionRowIdentity } from './rowIdentity'
+
+/** One identity, so an empty list never re-renders the sidebar. */
+const NO_CREWS: readonly InstanceView[] = []
 
 /** Every row this sidebar may show, and the federated Older Sessions search. */
 export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, searchScopeId = null }: {
@@ -62,7 +66,19 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
     enabled: hasWarmInstances || instanceSessionsEnabled,
   })
   const instancesData = instancesQuery.data?.instances
-  const instancesList = useMemo(() => instancesData ?? [], [instancesData])
+  // The runners behind this person's own runner chats. Read from the same cache
+  // (the viewport's poll fills it, whatever `enabled` says here), and listed with
+  // the preview off too: the sessions belong to a chat already in this list.
+  const runnerChats = instancesQuery.data?.runner_chats
+  const instancesList = useMemo(
+    () => (runnerChats?.length ? [...(instancesData ?? []), ...runnerChats] : instancesData ?? []),
+    [instancesData, runnerChats],
+  )
+  const sessionCrews = useMemo(
+    () => (instanceSessionsEnabled ? instancesList : runnerChats ?? NO_CREWS),
+    [instanceSessionsEnabled, instancesList, runnerChats],
+  )
+  const crewSessionsShown = instanceSessionsEnabled || sessionCrews.length > 0
   // "The peer list has not answered yet", derived from state this component
   // ALREADY reads. Deliberately NOT `isLoading` / `isFetching`: react-query
   // tracks which result properties a consumer touches, so reading either one
@@ -79,7 +95,7 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
   // claiming "checking" forever.
   const instancesUnanswered = instancesData === undefined && !instancesQuery.isError
   const instanceSessions = useInstanceSessions(
-    instanceSessionsEnabled, instancesList, instancesUnanswered,
+    crewSessionsShown, sessionCrews, instanceSessionsEnabled && instancesUnanswered,
   )
   // BOTH reads the merged-sessions preview depends on, collapsed into one error
   // banner. Either can fail, and each used to vanish differently: a failing
@@ -102,18 +118,18 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
   // time. Reading `instancesQuery.error` adds no render churn beyond the `isError`
   // already read above — both settle at most once per query lifecycle.
   //
-  // Gated on the preview flag because this describes the preview's own rows. With
-  // the flag off the sidebar makes no claim about peer sessions, and a new
+  // Gated because this describes the crew rows. With the flag off and no runner
+  // chat the sidebar makes no claim about peer sessions, and a new
   // sidebar-wide banner for the pre-existing warm-instance read would be a
   // different feature's decision to make.
   const remoteSessionsError = useMemo((): { title?: string, message: string, report?: ErrorReport } | null => {
-    if (!instanceSessionsEnabled) return null
+    if (!crewSessionsShown) return null
     // The gateway's own "feature off" 403 is routine, not a failed read.
     if (isInstancesDisabledError(instancesQuery.error)) return null
     const say =(sentence: string, detail?: string) => (detail
       ? { title: sentence, message: detail }
       : { message: sentence })
-    if (instancesQuery.isError) {
+    if (instanceSessionsEnabled && instancesQuery.isError) {
       return say(
         i18nT('pages.chatSidebar.remote_instances_list_unavailable'),
         instancesQuery.error instanceof Error ? instancesQuery.error.message : undefined,
@@ -132,7 +148,7 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
     }
     return null
   }, [
-    instanceSessionsEnabled, instancesQuery.isError, instancesQuery.error,
+    crewSessionsShown, instanceSessionsEnabled, instancesQuery.isError, instancesQuery.error,
     instanceSessions.failed, instanceSessions.failure, instanceSessions.failureReport,
   ])
   // THE RENDERED COLLECTION: every row this sidebar may show, local tabs plus
@@ -180,13 +196,14 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
   // the conductor lane's missing creators -- and nowhere else: anything describing
   // what is ON SCREEN reads `allRows`.
   const allLiveSlots = useAppSelector(st => st.dashboard.slots)
-  // One sidebar group per crew, preview only. Read off `allRows` so a local slot
-  // whose turns run on a crew gives that crew a group even while it is offline.
+  // One sidebar group per crew: every crew in the preview, else the runner chats'.
+  // Read off `allRows` so a local slot whose turns run on a crew gives that crew a
+  // group even while it is offline.
   const crewGroups = useMemo(
-    () => (instanceSessionsEnabled
-      ? crewGroupsFor(instancesList, allRows, instanceSessions.folders, instanceSessions.folderFailures)
+    () => (crewSessionsShown
+      ? crewGroupsFor(sessionCrews, allRows, instanceSessions.folders, instanceSessions.folderFailures)
       : []),
-    [instanceSessionsEnabled, instancesList, allRows, instanceSessions.folders, instanceSessions.folderFailures],
+    [crewSessionsShown, sessionCrews, allRows, instanceSessions.folders, instanceSessions.folderFailures],
   )
   // `selectInstance` stays for the FEDERATED OLDER-SESSIONS rows the pane renders,
   // which genuinely have nowhere local to go: a history row names a closed

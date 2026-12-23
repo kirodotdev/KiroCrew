@@ -958,6 +958,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             switch_background=not _workflow_turn,
         )
     ).default_model
+    if turn._directive_user_origin:
+        # A runner picked while this chat ran on another takes over with this message.
+        from kiro_crew.dashboard.environment_switch import apply_next_environment
+
+        await apply_next_environment(state, slot, session_key)
     # A linked channel can retain a dashboard-owned key. Resolve both the
     # dedicated Slack field and any inbound-capable channel-neutral mirror
     # before provider construction, so a restart cannot erase the dispatcher

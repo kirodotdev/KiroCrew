@@ -493,7 +493,7 @@ async def test_default_port_host_is_served_only_by_port_80_dashboard(
     allowed_origins.clear()
     allowed_origins.update({"http://localhost:80", "http://localhost"})
     origins = awo.dashboard_loopback_origins(allowed_origins)
-    assert awo._served_ports(origins) == {"80"}
+    assert awo.served_ports(origins) == {"80"}
 
     resp = await gateway.get("/", headers={"Host": "demo.apps.localhost"})
     assert resp.status == 200

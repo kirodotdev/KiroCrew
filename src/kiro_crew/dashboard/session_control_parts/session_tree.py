@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.crew_log.resolve import unit_for_client
 from kiro_crew.dashboard.chat_fork import (
     _FORK_DIRECTION_HEAD,
     ForkResult,
@@ -18,7 +19,7 @@ from kiro_crew.dashboard.chat_fork import (
     fork_slot,
     resolve_fork_source,
 )
-from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create
 from kiro_crew.dashboard.session_control_parts import session_create
 from kiro_crew.dashboard.session_control_parts.caller_access import (
@@ -299,7 +300,9 @@ async def fork_session(
     # no second persistence window -- a child that exists is an attributed child,
     # and a save that fails withdraws the whole child (`fork_slot` pops it), so a
     # retry cannot leave an unreachable duplicate behind.
-    _creator_sid = crew_log_emit.session_id_of(getattr(live_caller, "_acp_client", None))
+    _creator_sid = unit_for_client(
+        getattr(live_caller, "_acp_client", None), effective_session_key(live_caller)
+    )
     # Session POSTURE only -- `_trust` and `_trust_reads` -- never
     # `_trusted_patterns` or `_trust_scope`; `create_session` states why. Read
     # INSIDE `_stamp`, not here: `fork_slot` suspends for the transcript read and

@@ -69,6 +69,7 @@ from kiro_crew.acp.mcp_start_wait import (
 )
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
+from kiro_crew.acp.remote_engine import joins_turns, session_queue
 from kiro_crew.acp.runtime_session_create import (
     _add_start_phase,
     _log_mcp_settle_times,
@@ -90,7 +91,6 @@ from kiro_crew.acp.session_handle import (
     AcpSessionHandle,
     _load_watchdog_settings,
 )
-from kiro_crew.acp.session_handle_agent_turns import frame_queue_for
 from kiro_crew.acp.session_handle_mcp import (
     MOUNTED_MCP_WAIT_SECS,
     KasGovernanceOffError,
@@ -884,10 +884,7 @@ async def load_session(
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     # A KAS chat with background jobs on reads the turn a job's end starts, too.
-    queue: asyncio.Queue[JsonRpcMessage | None] = frame_queue_for(
-        self._harness.per_session_state,
-        kas_jobs,
-    )
+    queue: asyncio.Queue[JsonRpcMessage | None] = session_queue(self, kas_jobs)
     self._session_queues[resume_sid] = queue
     self._session_cwds[resume_sid] = str(session_work_dir)
     for msg in buffered_init:
@@ -1299,6 +1296,11 @@ async def _wait_managed_mcp(
     *,
     focus_resume: bool = False,
 ) -> None:
+    if joins_turns(self):
+        # The agent's servers started with the conversation this session joined, so
+        # none reports here and a wait for one could only fail.
+        await handle.drain_init(no_report_ceiling=0.0)
+        return
     # *params* carries the batch as sent, so its entry is keyed by the wire id.
     wire_agent = kas_wire_agent_id(agent)
     required = required_managed_servers(params, wire_agent)

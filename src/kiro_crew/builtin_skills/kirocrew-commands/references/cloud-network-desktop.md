@@ -43,6 +43,25 @@ reviewed; with no `--allow` the bundle carries the crew's persona and tools only
 | `kirocrew crew-bundle build --crew NAME --out DIR --allow PLAN` | Write the bundle into DIR from the signed plan (`build` is the default verb; `--allow` repeats); the last line is `SMC_BUNDLE_JSON=<report>` |
 | `kirocrew crew-bundle --help` | The builder's own options (`--source DIR` reads the crew from another crew home) |
 
+## Kiro Crew Server (self-hosted server)
+
+Hosts your organization's Crews: people sign in with your own identity provider,
+Crews run in sandboxes you control, and owners share them with teammates. The
+server's home is `--home` (default `$KIROCREW_SERVER_HOME`, else
+`~/.kiro/kirocrew-server`). An operator command: it has no MCP twin.
+
+| Command | Description |
+|---------|-------------|
+| `kirocrew server` | Run your organization's server: sign-in, and runner pools its desktop clients share (self-hosted) |
+| `kirocrew server init --public-url URL --issuer URL --client-id ID` | Write a server config (`--dev` for a local trial with developer sign-in; `--force` replaces an existing config) |
+| `kirocrew server serve` | Run the server in the foreground |
+| `kirocrew server admin` | Administer the server from its own host |
+| `kirocrew server admin setup-code` | Print the code that creates the first administrator |
+| `kirocrew server admin registration-token [--label L] [--hours N]` | Print a one-time token that registers a runner, and the command to run with it |
+| `kirocrew server admin promote EMAIL` | Make a member an admin by email (they must have signed in once) |
+| `kirocrew server runner --server URL --token TOKEN` | Run a registered runner that serves leases on this machine |
+| `kirocrew server scaler` | Set an ECS service's runner count from a runner pool's demand |
+
 ## Tailnet (Tailscale)
 
 Publishes this dashboard on your tailnet and trusts its origin, so a device on the

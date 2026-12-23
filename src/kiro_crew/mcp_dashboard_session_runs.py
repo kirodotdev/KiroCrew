@@ -346,6 +346,9 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         if args.get(switch) is False:
             payload[switch] = False
 
+    if args.get("fork_sandbox"):
+        payload["fork_sandbox"] = True
+
     def _refused(refused: DashboardError, suffix: str) -> str:
         return redact(
             f"could not create a session: {refused.error}{suffix}"
@@ -419,6 +422,8 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
         return preview_off
     if args.get("requires") is not None and "crew" not in args and not args.get("work_item"):
         return "Error: requires is taken only with crew or work_item."
+    if args.get("fork_sandbox") and ("crew" in args or args.get("work_item")):
+        return "Error: fork_sandbox is taken only for a session on this gateway, not with crew."
     if args.get("work_item") and "crew" not in args:
         from kiro_crew.remote_dispatch import remote_dispatch_enabled
 
@@ -457,6 +462,10 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
             " (your Bot profile's worker model is not usable here, so the "
             "session starts on the default model; fix the profile or pass `model`)"
         )
+    if resp.get("environment"):
+        on_model += f", running on `{resp['environment']}` like this session"
+        if resp.get("fork_sandbox"):
+            on_model += ", in a copy of this session's sandbox"
     if resp.get("autocompact_pct") is not None:
         on_model += f", auto-compacting at {resp['autocompact_pct']:g}%"
     if resp.get("skills"):

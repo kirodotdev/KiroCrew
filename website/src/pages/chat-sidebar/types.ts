@@ -68,6 +68,11 @@ export interface Slot {
    *  the local slot key — read `key`. */
   row_identity?: string
   peer_name?: string
+  /** A chat other people talk in on a Kiro Crew Server that is not open
+   *  here (`./sharedRows`). Such a row also carries `peer_id`, so nothing local-only
+   *  applies to it. `title` is the chat's own name, empty
+   *  while it has none; `container` is the sidebar folder it is listed in. */
+  shared?: { serverId: string; folderId: string; sessionId: string; title: string; by: string; container?: string }
   /** A peer row's folder in the PEER's own tree (`InstanceSessionRow`); read
    *  only by the crew group's spaces, never as a local `folder_id`. */
   peer_folder_id?: string

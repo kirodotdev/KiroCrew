@@ -130,7 +130,7 @@ Config facts worth knowing before you touch a spec:
 | `retries` | 2 under `CI` | A detector, not a fix. A spec that passes only on a retry is counted under `flaky` in the JSON report (the HTML report lists it too), and `MAX_FLAKY_SPECS` then fails the run: fix the spec, never raise `retries`. |
 | `timeout` | 30s per test | Assertion (`expect`/`poll`) timeout stays at Playwright's 5s default so a genuine slowdown surfaces instead of passing inside a wide window. |
 | `captureGitInfo` | `{ diff: false }` | On a GitHub Actions pull request run (`GITHUB_ACTIONS` set, a `pull_request` event), Playwright's default diff capture runs `git fetch origin <PR base>` before any test, and the run waits for that fetch to end, past its own 3 s timeout. A hung fetch therefore delays the `setup` project. In [#55540](https://github.com/kirodotdev/KiroCrew/issues/55540) it held the run about 300 s. Counted from when the harness's sign-in link was minted, that is past the 5 minutes the link is accepted, so the setup failed with "Token required". The commit capture reads only the local checkout and stays on. |
-| `grepInvert` | excludes `@needs-agent` unless `PLAYWRIGHT_RUN_AGENT_SPECS` | The default run is the credential-less green set. The harness wires the fake backend, so it opts the agent specs back in. `@needs-live-agent` stays excluded either way and currently tags nothing. `@shared-crew` (two verified principals) is excluded unless `PLAYWRIGHT_RUN_SHARED_CREW`, and `@memory-evidence` unless `PLAYWRIGHT_RUN_MEMORY_EVIDENCE` ([below](#memory-embedding-states-one-dedicated-gateway-per-state)). |
+| `grepInvert` | excludes `@needs-agent` unless `PLAYWRIGHT_RUN_AGENT_SPECS` | The default run is the credential-less green set. The harness wires the fake backend, so it opts the agent specs back in. `@needs-live-agent` stays excluded either way and currently tags nothing. `@shared-crew` (two verified principals) is excluded unless `PLAYWRIGHT_RUN_SHARED_CREW`, and `@memory-evidence` unless `PLAYWRIGHT_RUN_MEMORY_EVIDENCE` ([below](#memory-embedding-states-one-dedicated-gateway-per-state)), and `@kirocrew-server` unless `PLAYWRIGHT_RUN_KIROCREW_SERVER` ([below](#kiro-crew-server-one-server-and-gateway-per-journey)). |
 | browser | Playwright's own bundled Chromium | This fork vends no browser binary; CI installs it with `npx playwright install chromium`, restored from an `actions/cache` entry keyed on the exact `@playwright/test` version. `--with-deps` is deliberately NOT used — see [what CI does](#what-ci-does-around-the-command). |
 
 ### Auth flow
@@ -318,7 +318,7 @@ Each lane has a small Linux subreaper supervisor because harness gateways start
 new process sessions. During normal execution it reaps already-exited adopted
 children, so a harness waiting for its stopped descendants to disappear does not
 wait on unreaped zombies. Direct-child exit statuses remain owned by `Popen`.
-On cancellation or the UI's 12-minute lane timeout, the supervisor terminates,
+On cancellation or the UI's 15-minute lane timeout, the supervisor terminates,
 escalates and reaps its own descendants, including detached children adopted
 after their parent exits. The outer supervisor waits for all lane supervisors
 and drains any adopted residue. Already-dead children are reaped without failing
@@ -455,6 +455,26 @@ Download the artifact first; bisect second.
 start (a stalled browser install) has neither directory, and the upload must not
 turn that into a second, misleading failure.
 
+### Kiro Crew Server: one server and gateway per journey
+
+`website/playwright/kirocrew-server.spec.ts` drives a person's dashboard and the
+server's own pages together, so it needs a server, a runner and a sandbox service
+the shared gateway does not have. Its tests are tagged `@kirocrew-server`, which
+`playwright.config.ts` excludes unless `PLAYWRIGHT_RUN_KIROCREW_SERVER=1`.
+`test/e2e/test_kirocrew_server_ui.py` runs them in the same lane as the memory
+states below. For each it starts `test/kirocrew_server_rig.py` (`kirocrew server
+serve`, a runner or a stand-in for the sandbox service, all real processes on
+loopback) and a `spawn_feature_gateway` with Session Environments on, then selects
+the one test by title. The agents are the packaged fake; nothing in the browser is
+mocked.
+
+| Test | What it proves |
+|---|---|
+| A chat runs on a runner and is shared from there | Connect opens the server's sign-in in a new tab and comes back connected; the chat's picker offers the server; the reply comes from the runner; Share names a colleague, whose page on the server then lists the chat |
+| A suspended chat comes back with the next message | The server's page shows the chat saved, the next message brings it back in the same sandbox, and the stand-in saw that sandbox run, pause and run again |
+
+`KIROCREW_SERVER_UI_SHOTS=<folder>` keeps a picture of each step.
+
 ### Memory embedding states: one dedicated gateway per state
 
 `website/playwright/memory-embedding-evidence.spec.ts` photographs five
@@ -523,7 +543,7 @@ adds: `True` (default) exports `KIROCREW_SKIP_MODEL_DOWNLOAD=1` as before,
 that flag for the dashboard's Retry click as well as the boot task, which is why
 the terminal download state cannot be reached under the shared gateway. The
 retry policy is the production constant (3 attempts, 60s then 120s), so the
-scenario costs about three minutes; the CI helper enforces a 12-minute ceiling
+scenario costs about three minutes; the CI helper enforces a 15-minute ceiling
 for the dedicated UI lane, without imposing that ceiling on the shared suite.
 `harness_environment()` is unit-tested in `test/test_harness.py`: the default
 skip, the drop, and that `KIROCREW_HOME`/`KIRO_HOME` stay pinned either way.

@@ -1,0 +1,79 @@
+# Alerting rules for a Kiro Crew Server's runner pools.
+#
+# Scrape the server's /metrics with a token an admin mints in the portal
+# (Monitoring > Scraper tokens, or POST /api/v1/admin/metrics-tokens):
+#
+#   scrape_configs:
+#     - job_name: kirocrew-server
+#       scheme: https
+#       metrics_path: /metrics
+#       authorization: {type: Bearer, credentials_file: /etc/prometheus/pcs-metrics-token}
+#       static_configs: [{targets: ["crews.example.com"]}]
+#
+# Every series is labelled by pool (pool, pool_name), never by person.
+# Tune the thresholds to your pools; these suit interactive chats.
+groups:
+  - name: kirocrew-server-runner-pools
+    rules:
+      - alert: PcsLeaseWaitingTooLong
+        expr: max by (pool, pool_name) (pcs_lease_oldest_wait_seconds) > 120
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "A chat has waited over 2 minutes for a runner in {{ $labels.pool_name }}"
+          description: "The oldest waiting lease is {{ $value | humanizeDuration }} old."
+
+      - alert: PcsLeaseWaitP95High
+        expr: |
+          histogram_quantile(0.95,
+            sum by (pool, pool_name, le) (rate(pcs_lease_wait_seconds_bucket[15m]))) > 60
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "95th percentile runner wait above 60 s in {{ $labels.pool_name }}"
+
+      - alert: PcsPoolAtMaxWithWaiters
+        expr: |
+          pcs_leases_waiting > 0
+          and on (pool) pcs_pool_desired_runners
+            <= on (pool) sum by (pool) (pcs_runners{state="online"})
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.pool_name }} is full and leases are waiting"
+          description: "Raise the pool's autoscale maximum or add runners."
+
+      - alert: PcsRunnersBehindDesired
+        expr: |
+          pcs_pool_desired_runners
+            > on (pool) sum by (pool) (pcs_runners{state="online"})
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.pool_name }} has fewer online runners than it asks for"
+          description: "The autoscaler (KEDA, the ECS scaler) is not keeping up, or new runners fail to enroll."
+
+      - alert: PcsRunnersLost
+        expr: increase(pcs_runners_lost_total[15m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "A runner in {{ $labels.pool_name }} went quiet while holding leases"
+
+      - alert: PcsSnapshotFailures
+        expr: increase(pcs_snapshot_failures_total[30m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Workspace snapshots are failing in {{ $labels.pool_name }}"
+
+      - alert: PcsLeaseFailures
+        expr: sum by (pool, pool_name, reason) (increase(pcs_lease_failures_total[15m])) > 3
+        labels: {severity: warning}
+        annotations:
+          summary: "Leases failing in {{ $labels.pool_name }} ({{ $labels.reason }})"
+
+      - alert: PcsRunnerAuthFailureSpike
+        expr: increase(pcs_runner_auth_failures_total[10m]) > 20
+        labels: {severity: critical}
+        annotations:
+          summary: "Many runner calls refused for their token"
+          description: "A revoked runner retrying, or someone guessing runner tokens."

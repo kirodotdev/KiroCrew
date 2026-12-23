@@ -128,6 +128,7 @@ function FolderBlockRig({
     // Folder list (no children)
     folders: [folder],
     folderSubtrees: new Map<string, Set<string>>(),
+    shared: { sharedLocalFolders: new Set() },
     isFolderHidden: () => false,
     isFolderFilteredOut: () => false,
     folderCompare: () => 0,

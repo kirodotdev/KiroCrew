@@ -732,6 +732,52 @@ curl -v https://authproxy.us-east-1.kiroservice.kiro.aws.dev/.well-known/jwks.js
 
 A JSON document with a `keys` list means the host can reach it.
 
+## Kiro Crew Servers
+
+An organization that runs its own Kiro Crew Server (`kirocrew
+server serve`) signs its people in with its own identity provider and
+lends their Kiro Crew its runner pools: machines the organization runs, where
+your chats can keep working while this computer is offline. The server hosts no
+Crew of its own; your Crew is this one.
+
+**Connect.** Settings → Session Environments → Kiro Crew Server → *Connect to a Kiro Crew
+Server*. Type the server's address (`https://crews.example.com`); Kiro Crew
+reads the server's name from it. *Sign in* opens the server's own
+sign-in page in a new tab (your organization's single sign-on, a password, or
+whatever the server offers), which then asks *Allow Kiro Crew on <this
+computer> to use your account?*. Allow, and:
+
+* on the computer that runs this Kiro Crew, the tab comes back to this
+  gateway, says *Connected*, and the dialog finishes by itself (you can close
+  the tab);
+* anywhere else (a phone, a browser on another computer reaching this
+  gateway), the server shows a 12-character code: type it into the dialog.
+  The code works once, for five minutes, and only together with a secret this
+  gateway kept when you started, so it is safe to read it off a screen.
+
+The server creates an API token named after this computer, listed under your
+tokens there; Kiro Crew keeps it in its secrets vault, never in `config.json`
+(which records only the server's address and name, `connected_servers.servers`).
+
+**What a connected server gives you.** The server's runner pools show in the
+place you pick where a chat runs, and a chat's agent can borrow a runner for a
+step. The sign-ins your chats on its runners use are the ones this computer
+already has: the server's card has a *Share my agent sign-ins* switch that
+sends what Settings → Agent Harness holds (Claude Code can be shared with your
+Claude account through its remote sign-in instead of an API key). When a shared
+sign-in expires, the chat asks you to sign in again and shares the new one. The
+card also has *Run my work on this computer* (on by default: work you or your
+agent send to your desktop on that server runs here, as you) and *Release a
+runner after work stops*. To share a folder or a chat with colleagues, use
+*Share* on its right-click menu. What others shared with you is in the sessions
+list with your own chats and folders, and everything shared has a share icon.
+
+**Connect again, disconnect.** When the server no longer accepts the token
+(you revoked it there, an admin disabled your account) the server's row says
+*Connect again*. *Disconnect* revokes the token on the server when it can be
+reached and forgets the server here either way. A server that cannot be
+reached keeps its row and says so.
+
 ## The four things called "crew"
 
 The product's own name is in three of these, which is exactly why they get

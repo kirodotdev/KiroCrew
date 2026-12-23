@@ -315,6 +315,21 @@ from kiro_crew.config.sections_computer_use import (  # noqa: F401
     ComputerUseLiveConfig,
     computer_use_live_max_fps_resolution,
 )
+from kiro_crew.config.sections_connected_servers import (  # noqa: F401
+    _SERVER_TEXT_CONTROL_RE,
+    MAX_CONNECTED_SERVERS,
+    MAX_IDLE_MINUTES,
+    MAX_SERVER_NAME_CHARS,
+    MAX_SERVER_URL_CHARS,
+    SERVER_ID_RE,
+    ConnectedServersConfig,
+    connected_server_rows,
+    connected_servers_config_from,
+    desktop_runner_off_ids,
+    idle_minutes_of,
+    normalize_server_url,
+    server_id_for,
+)
 from kiro_crew.config.sections_dashboard import (  # noqa: F401
     _MANAGED_SERVICE_ENV,
     ALL_CHATS_CHOICES,
@@ -713,6 +728,7 @@ _OWNERS = (
     "kiro_crew.config.sections_files",
     "kiro_crew.config.sections_decisions",
     "kiro_crew.config.sections_telemetry",
+    "kiro_crew.config.sections_connected_servers",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)

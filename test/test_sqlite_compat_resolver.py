@@ -177,6 +177,8 @@ STDLIB_CONNECT_SITES = {
         "the skill's ledger, in its own process"
     ),
     "onboarding_scan.py": "a private snapshot of another agent's database",
+    "kirocrew_server/store.py": "a Kiro Crew Server's own database",
+    "kirocrew_server/store_checkpoint.py": "a Kiro Crew Server's own database",
     "research_lab_state.py": (
         "Research Lab's old campaigns database, copied once into the app's data directory"
     ),

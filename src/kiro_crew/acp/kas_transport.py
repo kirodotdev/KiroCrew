@@ -79,7 +79,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
-from kiro_crew.acp.kas_endpoints import resolve_cloud_config_endpoint
+from kiro_crew.acp.kas_endpoints import relay_endpoint_args, resolve_cloud_config_endpoint
 
 #: kiro-cli subcommand that speaks ACP on stdio.
 KAS_RELAY_SUBCMD = "acp"
@@ -191,12 +191,23 @@ def build_kas_bundle_argv(
         raise ValueError("node_bin must be a non-empty path to a Node runtime")
     if not acp_server:
         raise ValueError("acp_server must be a non-empty path to the engine's acp-server.js")
-    endpoint = resolve_cloud_config_endpoint(os.environ if environ is None else environ)
-    return [
+    env = os.environ if environ is None else environ
+    argv = [
         node_bin,
         KAS_BUNDLE_NODE_FLAG,
         acp_server,
         KAS_BUNDLE_TRANSPORT_ARG,
         KAS_BUNDLE_AUTH_ARG,
-        f"{KAS_BUNDLE_CLOUD_CONFIG_FLAG}={endpoint}",
+        f"{KAS_BUNDLE_CLOUD_CONFIG_FLAG}={resolve_cloud_config_endpoint(env)}",
     ]
+    return with_relay_endpoints(argv, env)
+
+
+def with_relay_endpoints(argv: list[str], environ: Mapping[str, str]) -> list[str]:
+    """The engine's *argv* with every service address its relay's, when *environ* names one."""
+    endpoints = relay_endpoint_args(environ)
+    if not endpoints:
+        return argv
+    # The engine reads the first of a repeated flag.
+    kept = [a for a in argv if not a.startswith(f"{KAS_BUNDLE_CLOUD_CONFIG_FLAG}=")]
+    return [*kept, *endpoints]

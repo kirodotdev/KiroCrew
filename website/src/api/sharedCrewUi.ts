@@ -316,6 +316,15 @@ export function appSender(meta: Record<string, unknown> | undefined): { name: st
   return { name: appLabel }
 }
 
+/** The name of the person who sent a row copied in from a shared chat's
+ *  transcript (`connected_servers/incoming.py`), or `null` for any other row. The
+ *  row is never the reader's own, whatever the Crew's mode: it was written on
+ *  someone else's side of a chat shared through a Kiro Crew server. `''` when the server gave no name. */
+export function sharedChatSender(meta: Record<string, unknown> | undefined): string | null {
+  if (typeof meta?.sharedEntry !== 'number') return null
+  return typeof meta.sharedBy === 'string' ? meta.sharedBy : ''
+}
+
 /** The id whose messages carry no byline: the verified viewer, so a reader's
  *  own messages stay unlabelled and everyone else's, the session creator's
  *  included, are named. Empty until the viewer read answers with a known
@@ -355,11 +364,13 @@ export function continuesAuthorRun(
   messages: ReadonlyArray<{ role: string; meta?: Record<string, unknown> }>,
   index: number,
 ): boolean {
+  const shared = sharedChatSender(messages[index]?.meta)
   const author = messageAuthor(messages[index]?.meta)
-  if (!author || isUnknownPrincipal(author)) return false
+  if (shared === null ? !author || isUnknownPrincipal(author) : !shared) return false
   for (let i = index - 1; i >= 0; i--) {
     const m = messages[i]
     if (isStateRow(m)) continue
+    if (shared !== null || !author) return m.role === 'user' && sharedChatSender(m.meta) === shared
     return m.role === 'user' && !m.meta?.steer && !appSender(m.meta) && messageAuthor(m.meta)?.id === author.id
   }
   return false

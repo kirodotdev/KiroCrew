@@ -45,6 +45,7 @@ import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAge
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
+import { harnessSignInOf, type HarnessSignIn } from './HarnessSignInAgain'
 import { installRemovedCanRestart, isKasSignedOut, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
 import { selectErrorRuns } from './errorRuns'
 import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
@@ -462,6 +463,17 @@ export function authRequiredIsNewest(messages: readonly ChatMessage[]): boolean 
     if (followsUpError(messages, idx, j)) return false
   }
   return isAuthRequired(messages[idx]) || isKiroCliSignIn(messages[idx])
+}
+
+/** The newest error row's harness sign-in (`harnessSignInOf`), while nothing after it
+ *  opens a new turn: a chat that has answered since is signed in. */
+function newestHarnessSignIn(messages: readonly ChatMessage[]): HarnessSignIn | undefined {
+  const idx = lastErrorIndex(messages)
+  if (idx < 0) return undefined
+  for (let j = idx + 1; j < messages.length; j++) {
+    if (followsUpError(messages, idx, j)) return undefined
+  }
+  return harnessSignInOf(messages[idx].meta) ?? undefined
 }
 
 /** Index of the last `error` row, so only that one offers Continue. Derived
@@ -1044,6 +1056,8 @@ export function createTranscriptRenderers(
             // a crew window showing a peer's row keeps the row's own text.
             kiroCliSignIn={!!o.onOpenSignIn && isKiroCliSignIn(m)}
             kiroCliCrewSignIn={!!o.onOpenSignIn && kiroCliRowOffersCrewSignIn(m)}
+            // The newest row only: an older sign-in stop is settled history.
+            harnessSignIn={newest ? newestHarnessSignIn(ctx.messages) : undefined}
             rawContent={m.content}
             signInWorks={signInWorks}
             signInCheckError={latestSignedOut ? o.kiroSignInCheckError : undefined}

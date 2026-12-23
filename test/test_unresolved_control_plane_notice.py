@@ -333,3 +333,33 @@ async def test_a_kiro_cli_session_without_its_skill_view_still_shows_the_notice(
     [(role, text, _cls)] = notices
     assert role == "notice"
     assert "@kirocrew-core" in text
+
+
+@pytest.mark.parametrize("where", ["_remote_engine", "_remote_workspace"])
+def test_a_chat_on_another_machine_is_not_told_of_the_servers_that_stay_here(
+    where: str,
+) -> None:
+    """Cron stays on this machine on purpose; a core server gone missing is still said."""
+    from kiro_crew.acp.runtime_session_setup import _guard_unresolved_mcp_refs
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    spec = {"name": "mine", "tools": ["@kirocrew-core", "@kirocrew-cron"]}
+
+    def missing(wire: list[dict[str, Any]], remote: object) -> Any:
+        report = McpSessionReport()
+        report.begin_session(wire)
+        runtime: Any = SimpleNamespace(
+            acp_backend=ACP_BACKEND_CLAUDE,
+            _mcp_gateway_overlay=None,
+            _child_env_names=frozenset(),
+            _expect_mcp_reports=False,
+        )
+        setattr(runtime, where, remote)
+        handle: Any = SimpleNamespace(mcp_session_report=lambda: report)
+        _guard_unresolved_mcp_refs(runtime, handle, spec, "mine", wire)
+        return (report.payload() or {}).get("unresolved_refs") or []
+
+    core = [{"name": "kirocrew-core", "command": "x"}]
+    assert missing(core, {"name": "a runner"}) == []
+    assert missing([], {"name": "a runner"}) == ["@kirocrew-core"]
+    assert missing(core, None) == ["@kirocrew-cron"]

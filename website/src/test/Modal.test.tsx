@@ -80,6 +80,16 @@ describe('Modal — dialog semantics', () => {
     expect(screen.getByTestId('modal-backdrop')).not.toHaveClass('backdrop-blur-md')
   })
 
+  it('keeps a phone\'s page gutter around the dialog and wraps a long title instead of cutting it', async () => {
+    renderWithProviders(<Modal open onClose={() => {}} title="Connect to a Kiro Crew Server"><p>body</p></Modal>)
+    const dialog = await screen.findByRole('dialog')
+    // 16px from a phone's edges (a 288px dialog on a 320px screen), 32px from sm up.
+    expect(dialog.parentElement).toHaveClass('p-safe-or-4', 'sm:p-safe-or-8')
+    const title = screen.getByText('Connect to a Kiro Crew Server')
+    expect(title).toHaveClass('line-clamp-2', 'break-words', 'min-w-0')
+    expect(title).not.toHaveClass('truncate')
+  })
+
   it('moves focus in on open by default, and a frame later when the dialog defers it', async () => {
     const plain = renderWithProviders(<Modal open onClose={() => {}} title="Now"><button>Inside now</button></Modal>)
     const now = await screen.findByRole('dialog')

@@ -26,6 +26,7 @@ from kiro_crew.config.sections import (
     worker_session_defaults,
 )
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.crew_log.resolve import unit_for_client
 from kiro_crew.dashboard.approval_inheritance import inherit_posture
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound
 from kiro_crew.dashboard.chat_folders import (
@@ -63,6 +64,10 @@ from kiro_crew.dashboard.session_control_parts.code_channel_exemption import (
 from kiro_crew.dashboard.session_control_parts.crew_filing import (
     _crew_filing_answer,
     _in_turned_on_crew_tree,
+)
+from kiro_crew.dashboard.session_control_parts.session_create_environment import (
+    environment_for_child,
+    placed_at_birth,
 )
 from kiro_crew.dashboard.session_control_parts.session_create_folder import (
     folder_project_for_create,
@@ -164,6 +169,7 @@ async def create_session(
     backend: str | None = None,
     trigger_skills: object = None,
     context_withheld: frozenset[str] = frozenset(),
+    fork_sandbox: bool = False,
 ) -> dict[str, Any]:
     """Open a new session in the caller's workspace, persisted at birth.
 
@@ -274,6 +280,8 @@ async def create_session(
     against the child's scope before the dry-run return and kept on the slot.
     ``context_withheld`` is the context groups the caller left out (``session_context_scope``).
 
+    ``fork_sandbox`` starts it on a copy of the caller's cloud sandbox.
+
     ``dry_run`` runs every gate up to the allocation, including the two slot
     ceilings, and returns ``{"dry_run": True}`` instead of minting a slot. It
     spends no rate-limit token and writes nothing. The MCP ``session_create``
@@ -382,6 +390,7 @@ async def create_session(
             "incognito and temporary sessions cannot create sessions", code="ephemeral_caller"
         )
 
+    environment = await environment_for_child(caller_slot, fork_sandbox=fork_sandbox)
     # The child is created in the CALLER'S workspace, not the default one.
     # Workspace is the memory boundary and `authorize_target` refuses a
     # cross-workspace target, so a child left in "default" would be a boundary
@@ -1287,7 +1296,9 @@ async def create_session(
         # truncated, so an oversize backend id can neither grow the slot's
         # metadata nor make the child's ``session/opened`` entry too large to
         # land -- the sid is optional, its absence is a legal record.
-        _creator_sid = crew_log_emit.session_id_of(getattr(live_caller, "_acp_client", None))
+        _creator_sid = unit_for_client(
+            getattr(live_caller, "_acp_client", None), effective_session_key(live_caller)
+        )
         slot._created_by_sid = _creator_sid if len(_creator_sid) <= MAX_ACP_SESSION_ID_LEN else ""
         # Witness that THIS process stamped the two fields above at mint. Neither
         # the flag nor the sid is persisted: the transcript is a file an agent's
@@ -1485,7 +1496,8 @@ async def create_session(
                 from kiro_crew.slack.code_channels.store import store as code_channel_store
 
                 code_channel_store().record_worker(slot.key, caller_key)
-            log.update_metadata(session_key, metadata)
+            with placed_at_birth(effective_session_key(slot), environment):
+                log.update_metadata(session_key, metadata)
             birth_persisted = True
 
         def _seed_live_pct() -> None:
@@ -1666,6 +1678,7 @@ async def create_session(
             "model": model_name,
             "reasoning_effort": effort_name,
             "backend": backend_stored,
+            "environment": environment.profile if environment else "",
             # Which of the two the crewmate's profile supplied rather than the
             # call, so a worker found on an unexpected model is traceable to
             # the record that chose it. "" when the call named both or the
@@ -1700,6 +1713,8 @@ async def create_session(
         **({"model": model_name} if model_name else {}),
         **({"reasoning_effort": effort_name} if effort_name else {}),
         **({"backend": backend_stored} if backend_stored else {}),
+        **({"environment": environment.label} if environment else {}),
+        **({"fork_sandbox": True} if fork_sandbox else {}),
         **({"autocompact_pct": pct_override} if pct_override is not None else {}),
         **({"skills": list(listed)} if listed else {}),
         **withheld_meta,

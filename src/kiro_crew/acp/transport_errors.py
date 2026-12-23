@@ -84,6 +84,7 @@ from kiro_crew.acp.runtime_models import (
 from kiro_crew.acp.structured_error_data import (
     CREDENTIALS_REFUSED_TEXT,
     OVERSIZE_REPLY_DATA,
+    SESSION_HOST_REFUSAL_DATA,
     _error_kind_from_frame,
     frame_is_unknown_session,
     frame_names_authentication_failure,
@@ -962,7 +963,10 @@ def _format_acp_error_worded(
     being raised to the dashboard / Slack / CLI surfaces.
     """
     worded = True
-    if isinstance(error, dict) and error.get("data") == OVERSIZE_REPLY_DATA:
+    if isinstance(error, dict) and error.get("data") in (
+        OVERSIZE_REPLY_DATA,
+        SESSION_HOST_REFUSAL_DATA,
+    ):
         formatted = str(error.get("message", "") or "")  # wire can send it: redact below
     elif isinstance(error, dict):
         data = provider_data_text(error)  # a structured `data` reads its prose from `message`

@@ -330,6 +330,8 @@ export function useRegenerate({
       const m = messages[i]
       if (!isRetractedSteerRow(m) && (m.role === 'user' || injectOpensTurn(m))) return -1
     }
+    // A reply copied from a shared chat answered someone else's prompt, on their side.
+    if (messages[lastTextIdx]?.meta?.sharedEntry !== undefined) return -1
     return lastTextIdx
   }, [messages, lastTextIdx])
   const [regenerating, setRegenerating] = useState(false)

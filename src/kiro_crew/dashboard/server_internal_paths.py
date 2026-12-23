@@ -84,6 +84,14 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # marks an AWS identity confirmed for the caller's attested session, so a
         # dashboard cookie must not reach it. No browser caller.
         "/api/aws-access",
+        # The ``runner_targets`` and ``runner_run`` tools' gateway legs. MCP-only: they
+        # act on a runner pool as the person who connected the server, for the
+        # caller's attested session, so a dashboard cookie must not reach them.
+        "/api/connected-servers/runner-targets",
+        "/api/connected-servers/runner-run",
+        # The ``server_secrets`` tool's gateway leg, for the same callers: it changes the
+        # secrets the person keeps on a connected server. The dashboard has its own routes.
+        "/api/connected-servers/chat-secrets",
         # The ``permissions`` tool's gateway leg (``slack.permission_cards``). MCP-only:
         # it posts a role or permission card for the caller's attested session, so a
         # dashboard cookie must not reach it. No browser caller.
@@ -274,6 +282,11 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # and the handler's own internal_auth re-assert then refuses it -- the
         # tool is unreachable in production while handler-level tests still pass.
         "/api/session-control/create",
+        # A runner's session host handing its chat to the chat's own gateway in the
+        # same lease (``handlers.runner_host``). No browser calls it.
+        "/api/runner-host/adopt",
+        # The same host asking whether that gateway still has work going.
+        "/api/runner-host/activity",
         "/api/session-control/fork",
         "/api/session-control/stop",
         "/api/session-control/end-wait",

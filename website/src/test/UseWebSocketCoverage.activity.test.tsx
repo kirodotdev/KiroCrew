@@ -360,6 +360,15 @@ describe('useWebSocket frame router', () => {
     expect(api.chatSlotDetail).toHaveBeenCalledWith(ACTIVE, PANE_HYDRATE_LIMIT)
   })
 
+  it('re-reads a shared chat when a teammate\'s turns are added to it', () => {
+    const { ws } = mount()
+    ;(api.chatSlotDetail as ReturnType<typeof vi.fn>).mockClear()
+    act(() => { ws.simulateMessage({ type: 'chat_rows_added', data: { slot: ACTIVE, ts: '2026-12-21T10:00:00Z' } }) })
+    expect(api.chatSlotDetail).toHaveBeenCalledWith(ACTIVE, PANE_HYDRATE_LIMIT)
+    // The open chat's status stays as it was: no turn started here.
+    expect(chat().slotStatusDetail[ACTIVE]).toBeUndefined()
+  })
+
   it('chimes once when a turn completes', () => {
     const { ws } = mount()
     const heard: string[] = []

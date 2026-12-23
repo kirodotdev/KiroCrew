@@ -63,7 +63,7 @@ from kiro_crew.acp.liveness import (
     VERDICT_UNKNOWN,
     VERDICT_WORKING,
 )
-from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
+from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID, JoinedTurnsQueue
 from kiro_crew.acp.session_handle_native_children import (
     AUTO_REJECT_MISSING_SECURITY_CONTEXT,
     flush_closed_child_text,
@@ -163,7 +163,8 @@ async def _dispatch_events(
     last_data_ts = platform_compat.awake_now()
     # Observed-turn state. Unread on a prompted turn (observe_idle is None).
     _observe_t0 = last_data_ts
-    _observe_started = False
+    # A joined conversation's reader may open mid-turn, past the engine's own start.
+    _observe_started = isinstance(self._queue, JoinedTurnsQueue)
     # Cleared per turn: armed by the compaction branch below on a
     # `failed` status, then read by the post-failure budget check at the
     # loop top (mirrors AcpClient._prompt_loop).
@@ -982,7 +983,13 @@ async def _dispatch_events(
                 if msg.id in self._awaited_responses:
                     self._queue.put_nowait(msg)
                     await asyncio.sleep(0)
-                elif req_id == AGENT_STARTED_REQUEST_ID and _ends_agent_started_turn(msg):
+                elif (
+                    req_id == AGENT_STARTED_REQUEST_ID
+                    # A joined conversation's engine marks each turn's end itself, and
+                    # the answer to a refusal's steer must not close the turn early.
+                    and not isinstance(self._queue, JoinedTurnsQueue)
+                    and _ends_agent_started_turn(msg)
+                ):
                     # A turn the agent started reads no response of its own, so a
                     # response nobody waits on is a prompt's late answer: the
                     # backend finished, and that ends this turn as its own

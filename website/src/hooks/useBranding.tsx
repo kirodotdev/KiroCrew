@@ -12,7 +12,7 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
  *
  * `instanceLabel` is `dashboard.instance_label`, empty when unset.
  */
-interface Branding {
+export interface Branding {
   botName: string
   instanceLabel: string
   avatar: string
@@ -78,6 +78,15 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
       }
     : { ...defaults, instanceLabel: cachedLabel }
   return <BrandingContext.Provider value={b}>{children}</BrandingContext.Provider>
+}
+
+/**
+ * Branding a host already holds, for a surface that is not a gateway's
+ * dashboard and so has no `GET /api/dashboard/branding` to read: the Kiro
+ * Crew Server portal hands its own product name and logo here.
+ */
+export function BrandingValueProvider({ value, children }: { value: Partial<Branding>; children: ReactNode }) {
+  return <BrandingContext.Provider value={{ ...defaults, ...value }}>{children}</BrandingContext.Provider>
 }
 
 export const useBranding = () => useContext(BrandingContext)

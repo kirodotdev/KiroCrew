@@ -54,6 +54,9 @@ SET_GATE_ALLOWLIST: Dict[Tuple[str, str], int] = {
     # above so the two drivers cannot pick different verbs. The advertised fields
     # say whether a host restores, not which verb Crew sends it.
     ("acp/runtime_session_load.py", "ACP_BACKENDS_RESUME_WITHOUT_LOAD"): 1,
+    # A runner's session host restores a chat itself after its harness process ends, so
+    # it needs the same verb those two drivers would send.
+    ("kirocrew_server/sandboxes/session_open_state.py", "ACP_BACKENDS_RESUME_WITHOUT_LOAD"): 1,
     ("acp/client_start.py", "ACP_BACKENDS_SESSION_MCP_ARRAY"): 1,
     ("acp/client_turn_control.py", "ACP_BACKENDS_STEERING_REQUEST"): 2,
     ("acp/client_turn_control.py", "ACP_BACKENDS_STEER_CONCURRENT_PROMPT"): 1,

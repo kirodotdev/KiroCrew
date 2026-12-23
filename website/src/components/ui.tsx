@@ -310,7 +310,7 @@ export function SourceBadge({ source, children, tone = 'auto', title }: { source
   return <span title={title} className={`px-1.5 py-[2px] rounded-full text-[11px] font-bold border shrink-0 ${cls}`}>{children ?? source}</span>
 }
 
-export function StatCard({ label, value, accent, colorClass, delay, onClick, active, title, className, ...rest }: { label: string; value?: string | number | null; accent?: boolean; colorClass?: string; delay?: number; onClick?: () => void; active?: boolean; title?: string } & Omit<React.ComponentPropsWithoutRef<'div'>, 'title' | 'onClick' | 'dangerouslySetInnerHTML'>) {
+export function StatCard({ label, value, accent, colorClass, delay, onClick, active, title, className, labelClassName, ...rest }: { label: string; value?: string | number | null; accent?: boolean; colorClass?: string; delay?: number; onClick?: () => void; active?: boolean; title?: string; labelClassName?: string } & Omit<React.ComponentPropsWithoutRef<'div'>, 'title' | 'onClick' | 'dangerouslySetInnerHTML'>) {
   const loading = value === undefined || value === null
   return (
     // role/tabIndex/onKeyDown are all applied together with onClick, so the card
@@ -333,7 +333,7 @@ export function StatCard({ label, value, accent, colorClass, delay, onClick, act
       data-testid="stat-card"
       {...rest}
     >
-      <div className="text-muted text-[13px] font-medium uppercase tracking-[.04em] flex items-center gap-1" data-testid="stat-card-label">{label}{title && <InfoTip text={title} />}</div>
+      <div className={twMerge('text-muted text-[13px] font-medium uppercase tracking-[.04em] flex items-center gap-1 min-w-0 [overflow-wrap:anywhere]', labelClassName)} data-testid="stat-card-label">{label}{title && <InfoTip text={title} />}</div>
       {loading
         ? <div className="skeleton h-7 w-16 mt-1.5 rounded" data-testid="stat-card-skeleton" />
         : <div className={`text-2xl font-bold mt-1.5 tracking-tight leading-none ${accent ? 'text-accent' : colorClass || ''}`} data-testid="stat-card-value">{value ?? '—'}</div>

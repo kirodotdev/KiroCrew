@@ -112,7 +112,7 @@ describe('the facade composition', () => {
   // `useRowStatusSelect` and `useActiveRowAmong` are the body's narrow reads of the
   // row-status store; the outer layer (`useStableKeySet`, `useRowStatusStore`) owns it.
   const CALL_ORDER = [
-    'useRowStatusSelect', 'useSearchScopeState', 'useSessionSources', 'useDebouncedSessionSearchState', 'useSessionRename', 'useSessionAutoTitle', 'useSessionSort', 'useSidebarLane',
+    'useRowStatusSelect', 'useSearchScopeState', 'useSessionSources', 'useSharedRows', 'useDebouncedSessionSearchState', 'useSessionRename', 'useSessionAutoTitle', 'useSessionSort', 'useSidebarLane',
     'useSessionFilterState', 'useSessionStatusFilters', 'useSharedCrewListView', 'useHistoryPane', 'useRowStatusSelect', 'useSessionCleanup', 'useBulkModelSwitch', 'useResumeAll', 'usePinnedSessionOrder',
     'useNativeSessionDrag', 'useRowStatusSelect', 'useUnreadFirst', 'useManualSessionOrder',
     'useStaleCollapse', 'useFolderSort', 'useUnfiledAboveFolders', 'useFolderRename', 'useSearchScope', 'useSidebarTags',

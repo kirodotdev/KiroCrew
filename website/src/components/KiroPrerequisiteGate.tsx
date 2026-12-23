@@ -19,7 +19,7 @@ import {
   type AcpBackendProbe,
   type KiroPrerequisiteStatus,
 } from '../api/client'
-import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, KIRO_HARNESS_BACKENDS, acpBackendName, acpProbeConfirmsUse, agentChoiceSaved, configuredAcpBackend, setupMarkerErrorBody, setupMarkerErrorMessage } from '../api/acpBackend'
+import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, KIRO_HARNESS_BACKENDS, acpBackendName, acpProbeConfirmsUse, agentChoiceSaved, configuredAcpBackend, setupMarkerErrorBody, setupMarkerErrorMessage, spliceAcpBackendRow } from '../api/acpBackend'
 import { clearCachedModels } from '../providers/adapters/acp'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { LINUX_SANDBOX_GUIDE_URL } from '../utils/docsLink'
@@ -671,15 +671,7 @@ const BACKENDS_POLL_MS = 30_000
  * marker-persisting recheck so both leave the caches in the same state.
  */
 export function applyRecheckedBackend(qc: QueryClient, backend: AcpBackendProbe): void {
-  qc.setQueryData<{ backends: AcpBackendProbe[] }>(BACKENDS_QUERY_KEY, prev =>
-    prev
-      ? {
-          backends: prev.backends.some(b => b.id === backend.id)
-            ? prev.backends.map(b => (b.id === backend.id ? backend : b))
-            : [...prev.backends, backend],
-        }
-      : { backends: [backend] },
-  )
+  spliceAcpBackendRow(qc, backend)
   void qc.invalidateQueries({ queryKey: QUERY_KEY })
 }
 

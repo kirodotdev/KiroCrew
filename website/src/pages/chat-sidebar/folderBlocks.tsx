@@ -36,6 +36,8 @@ import type { LaneRows } from './laneRows'
 import type { SidebarScope } from './scope'
 import { KindSectionHeader, sectionHeaders, sectionRankOf, sectionRows } from './kindSections'
 import OfflineMenuReason from '../../components/OfflineMenuReason'
+import SharedMark from '../../components/SharedMark'
+import ShareMenuItem from '../../components/ShareMenuItem'
 import { offlineMenuRow, offlineProps } from '../../utils/offline'
 
 /** The folder block renderers for one shell render. */
@@ -50,7 +52,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     searchRanked, setEditName, setEditScope, setEditingId, setFolderCleanupRoot, setFolderCloseAllRoot, setFolderCreateError, setFolderModal, setFolderOfflineNotice, sidebarRows,
     slotFilter, slotFolders, splitStale, staleExpanded, startsAutomaticSection, suppressMenuRestore, kindSections,
     toggleCollapse, toggleFolderFilter, toggleReveal, unreadSet, updateFolderMutation,
-    conductorExpanded, subagentApprovalCounts, searchScope } = shell
+    conductorExpanded, subagentApprovalCounts, searchScope, shared } = shell
   /** The signals a folded crew's line reads: the same ones each worker's own row
    *  renders from, so the line and the rows it stands for agree. */
   /** Whether the person's menu on *folder* is its Delete-only menu: an empty
@@ -360,6 +362,8 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
           // Dimmed with its siblings; `moveFolderTo` refuses the pick at the sink.
           onPick={pid => moveFolderTo(folder.id, pid)} />
         <Item data-testid={tid('settings')} {...offlineMenuRow(connected, i18nT('utils.offline.change_folder_settings'), i18nT('components.folderConfigModal.folder_settings'), () => { setFolderModal({ mode: 'edit', folderId: folder.id }) }, gatewayConnecting)}><Settings size={13} /> {i18nT('components.folderConfigModal.folder_settings')}</Item>
+        {/* Share the folder on a server: its chats keep running here, their turns are posted there. */}
+        {columnId === undefined && <ShareMenuItem Item={Item} target={{ kind: 'folder', id: folder.id, name: folder.name }} testId={tid('share')} />}
         {/* Pin this folder: its sessions (subfolders included) stay listed while
          *  the status chips, the tag chips or the folder checkboxes narrow the
          *  list. Server-stored on the folder, next to the session pin, so it
@@ -435,13 +439,13 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     // The row model's folder index: a peer row is never in a folder, so a peer key
     // colliding with a local one cannot count a session this machine does not own
     // toward the folder it does.
-    const childSlots = sidebarRows.folderTree.rowsIn(folder.id)
     // With "Include Subfolder Contents in Folder Counts" on, each drawable
     // subfolder's total is added in, by the same two predicates, so the number
     // is the sum of the numbers on the rows under it.
+    const chatsIn = (f: ChatFolder) => sidebarRows.folderTree.rowsIn(f.id).length
     const count = countSubfolderContents
-      ? countWithSubfolders(folder, drawableChildFolders, f => sidebarRows.folderTree.rowsIn(f.id).length)
-      : childSlots.length + childFolders.length
+      ? countWithSubfolders(folder, drawableChildFolders, chatsIn)
+      : chatsIn(folder) + childFolders.length
     const collapsed = !!folder.collapsed
     // One derivation, not two: `renderFolderBlock` decides the body from the nodes
     // it renders, and this row follows that decision. With the count now built
@@ -642,6 +646,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
                 <span className="shrink-0 opacity-80" aria-hidden><ChannelBrandIcon channel={folder.channel} size={11} /></span>
               )}
               {folder.project_dir && <span className="text-[10px] text-accent/60 shrink-0" title={folder.project_dir}><Link2 size={9} /></span>}
+              {shared.sharedLocalFolders.has(folder.id) && <SharedMark testId={`folder-shared-${folder.id}`} />}
               {/* The folder pin, on the folder header only: the rows under it carry
                *  no pin glyph, because they are not pinned -- the folder is. Same
                *  colour and size as a pinned session row's glyph, so the two pins

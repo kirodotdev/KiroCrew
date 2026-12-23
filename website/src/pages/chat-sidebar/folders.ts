@@ -197,27 +197,35 @@ export function useUnfiledAboveFolders({ queryClient, mcCfg }: {
 }
 
 /** Which folders each slot sits in and which folders are hidden. */
-export function useFolderVisibility({ folders, localSlots, filterHiddenFolders, hideEmptyFolders }: {
+export function useFolderVisibility({ folders, localSlots, filterHiddenFolders, teammateFolders, sharedFolderOf, hideEmptyFolders }: {
   folders: ChatFolder[]
   localSlots: Slot[]
   filterHiddenFolders: Set<string>
+  /** Folders shared from here that hold chats other people started: never empty. */
+  teammateFolders: Readonly<Record<string, unknown>>
+  /** The shared folder each chat was opened from (`./sharedRows`): where it is listed
+   *  while it is in no folder of yours. */
+  sharedFolderOf: ReadonlyMap<string, string>
   /** Hide every folder whose subtree holds no active session (`ChatConfig.hideEmptyFolders`). */
   hideEmptyFolders: boolean
 }) {
   const slotFolders = useMemo(() => {
     const valid = new Set(folders.map(f => f.id))
     const m: Record<string, string> = {}
-    for (const s of localSlots) { if (s.folder_id && valid.has(s.folder_id)) m[s.key] = s.folder_id }
+    for (const s of localSlots) {
+      const id = s.folder_id && valid.has(s.folder_id) ? s.folder_id : sharedFolderOf.get(s.key)
+      if (id) m[s.key] = id
+    }
     return m
-  }, [localSlots, folders])
+  }, [localSlots, folders, sharedFolderOf])
   // Folder IDs that hold at least one ACTIVE slot, directly or via any
   // descendant folder. Computed from all `slots` (not filteredSlots) so a
   // search/filter never spuriously hides a folder that still holds work.
   const foldersWithActiveSubtree = useMemo(() => {
-    const direct: string[] = []
+    const direct: string[] = Object.keys(teammateFolders)
     for (const s of localSlots) { const fid = slotFolders[s.key]; if (fid) direct.push(fid) }
     return computeActiveSubtree(folders, direct)
-  }, [folders, localSlots, slotFolders])
+  }, [folders, localSlots, slotFolders, teammateFolders])
 
   // A folder drops out of the active list only when the user hid it (or hides
   // every empty folder) AND it is currently empty (no active session in its

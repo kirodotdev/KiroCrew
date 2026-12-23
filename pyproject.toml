@@ -87,6 +87,18 @@ dev-base = [
     # runtime concern for the desktop bundle, NOT a core install_requires. Pinned to
     # the exact version the desktop matrix ships (packaging/build-desktop.sh).
     "imageio-ffmpeg==0.6.0",
+    # Same shape as PyJWT above. usearch ships in the optional `memory-index`
+    # extra, which CI never installs, so the memory index tests'
+    # `pytest.importorskip("usearch")` would skip the local backend, the change
+    # log and V2 recall through the index. Declared here so they run; the
+    # runtime dependency stays optional (no manylinux_2_17 wheel). Pinned to the
+    # extra's floor so CI tests the oldest release users can get.
+    "usearch==2.26.6",
+    # Same shape again. signxml ships in the optional `kirocrew-server-saml` extra,
+    # and test/kirocrew_server_saml_helpers.py importorskips it, which without this
+    # line would skip every test of the Kiro Crew Server SAML signature,
+    # wrapping and replay checks. Pinned inside the extra's range.
+    "signxml==5.4.0",
     # Test-only, NOT a runtime dependency. test/e2e/test_crew_api_openai_client.py
     # calls a headless gateway with the unmodified OpenAI client, the program the
     # Crew API's OpenAI-shaped routes promise to work with. Without the package the

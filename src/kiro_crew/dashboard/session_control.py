@@ -79,6 +79,7 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.crew_filing",
     "kiro_crew.dashboard.session_control_parts.session_create_pins",
     "kiro_crew.dashboard.session_control_parts.worker_skills",
+    "kiro_crew.dashboard.session_control_parts.session_create_environment",
     "kiro_crew.dashboard.session_control_parts.session_create_folder",
     "kiro_crew.dashboard.session_control_parts.session_create_guards",
     "kiro_crew.dashboard.session_control_parts.session_create",
@@ -311,6 +312,17 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _register_spawn_pending_edge,
         create_session,
     )
+    from kiro_crew.dashboard.session_control_parts.session_create_environment import (  # noqa: F401
+        _KEPT_PLACEMENT,
+        NewEnvironment,
+        _environment_like,
+        _forked_from,
+        environment_for_child,
+        forget_placement,
+        place_child,
+        placed_at_birth,
+        same_environment,
+    )
     from kiro_crew.dashboard.session_control_parts.session_create_folder import (  # noqa: F401
         folder_project_for_create,
         inherited_project_folder,
@@ -541,6 +553,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.context_assembly.markers import _apply_marker_spans  # noqa: F401
     from kiro_crew.context_assembly.markers import _marker_spans  # noqa: F401
     from kiro_crew.crew_log import emit as crew_log_emit  # noqa: F401
+    from kiro_crew.crew_log.resolve import unit_for_client  # noqa: F401
     from kiro_crew.crew_log.session_tree_projection import projection  # noqa: F401
     from kiro_crew.dashboard import deferred_steer  # noqa: F401
     from kiro_crew.dashboard import session_managers  # noqa: F401
@@ -632,6 +645,8 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.security import redact_and_truncate  # noqa: F401
     from kiro_crew.security import refuses  # noqa: F401
     from kiro_crew.sel import sel  # noqa: F401
+    from kiro_crew.session_environment import SessionEnvironmentUnavailable  # noqa: F401
+    from kiro_crew.session_environment import _choices  # noqa: F401
     from kiro_crew.session_summary import derive_state  # noqa: F401
     from kiro_crew.terminal_safe import _is_invisible  # noqa: F401
     from kiro_crew.validation import _MODEL_NAME_RE  # noqa: F401

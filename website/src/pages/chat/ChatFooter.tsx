@@ -562,6 +562,14 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
             ))}
           </ol>
         )}
+        {statusLabel?.note && !stopping && stopState !== 'soft_pending' && stopState !== 'killing' && (
+          // What the wait for a server runner is on, under its step: an empty pool
+          // in the warning colour, since picking another pool is the way out.
+          <p className={`m-0 mt-1.5 text-[12.5px] ${statusLabel.noteEmpty ? 'text-warn' : 'text-muted'}`}
+            role="status" data-testid="environment-start-note">
+            {statusLabel.note}
+          </p>
+        )}
       </div>
     </div>
   )
