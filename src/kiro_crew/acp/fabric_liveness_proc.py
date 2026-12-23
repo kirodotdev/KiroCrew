@@ -148,7 +148,7 @@ class WalkInFlight(BaseException):
 
 
 _running_walks: dict[tuple[str, int], WalkDone] = {}
-#: The walk a rerun waited for, set only while that rerun runs (:func:`after_walk`):
+#: The walk a rerun waited for, set only while that rerun runs (:func:`after_walk_since`):
 #: ``walk`` when it was joinable, ``too_early`` when it started before the consult ran.
 _waited = threading.local()
 
@@ -160,8 +160,11 @@ def _hands_back_its_thread() -> bool:
     return threading.current_thread().name.startswith(LIVENESS_THREAD_PREFIX)
 
 
-def after_walk(
-    done: WalkDone | None, call: Callable[..., tuple[str, str]], *args: Any
+def after_walk_since(
+    done: WalkDone | None,
+    too_early: WalkDone | None,
+    call: Callable[..., tuple[str, str]],
+    *args: Any,
 ) -> tuple[str, str]:
     """Run a deferred consult's *call* again, answered by *done*'s sample if it fits.
 
@@ -169,17 +172,6 @@ def after_walk(
     too early. Its sample answers the rerun with no age test: the walk was already
     reading when the consult first ran, so the reading is no older than one the
     consult would have joined then.
-    """
-    return after_walk_since(done, None, call, *args)
-
-
-def after_walk_since(
-    done: WalkDone | None,
-    too_early: WalkDone | None,
-    call: Callable[..., tuple[str, str]],
-    *args: Any,
-) -> tuple[str, str]:
-    """:func:`after_walk`, also told the walk that started too early, if that was it.
 
     *too_early* was still claimed in the table when the consult first looked. A new
     walk can only be claimed after *too_early* is popped from it, and that pop comes
@@ -217,7 +209,7 @@ def shared_tree_sample(
     Callers asking for the same subtree at once wait for one walk. A liveness-pool
     consult (with *may_defer*) that finds the walk running raises
     :class:`WalkInFlight` instead of holding its thread while it waits; its rerun
-    (:func:`after_walk`) takes that walk's sample if the walk started after
+    (:func:`after_walk_since`) takes that walk's sample if the walk started after
     *newer_than*, and otherwise starts or joins a newer one. The counters, not a
     verdict: every caller judges movement against its own baseline.
     """
@@ -292,7 +284,7 @@ def shared_tree_sample(
         # Whatever raised above, the claim is dropped and the waiters are woken,
         # outside any lock: a waiter finds the stored sample, or nothing and walks;
         # a deferred rerun takes this walk's sample from ``done`` even if it was
-        # never stored (:func:`after_walk`), stamped by the same start.
+        # never stored (:func:`after_walk_since`), stamped by the same start.
         with _tree_samples_lock:
             if _running_walks.get(key) is done:
                 _running_walks.pop(key)

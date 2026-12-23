@@ -130,7 +130,7 @@ def own_scope(session_key: str, backend_override: str | None = None) -> bool:
         return False
     from kiro_crew import crewmate_harness, limits_off
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.agent_sdk import chat_runtime_sharing as crs
+    from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import SHAREABLE_ORIGINS
     from kiro_crew.config import live
     from kiro_crew.messaging.link import telemetry_channel_of
     from kiro_crew.worker_mcp_selection import runs_on
@@ -140,7 +140,7 @@ def own_scope(session_key: str, backend_override: str | None = None) -> bool:
     backend = backend_override or (runs_on(cfg, session_key) if cfg is not None else None)
     return (
         backend == ACP_BACKEND_KAS
-        and telemetry_channel_of(session_key) in crs.SHAREABLE_ORIGINS
+        and telemetry_channel_of(session_key) in SHAREABLE_ORIGINS
         and (
             limits_off.refused_by_structure(ACP_BACKEND_KAS, unknown_ready=False, pin=pin)
             or _refused_by_a_fact(session_key)

@@ -13,7 +13,7 @@ price follows the harness the session runs on:
   worker's with the default), a record that keeps every server two slots, any other
   one slot.
 
-The engine is the session's own pin's (``chat_runtime_sharing.last_kas_ready``), and
+The engine is the session's own pin's (``chat_runtime_sharing_fabric.last_kas_ready``), and
 ``""`` for a session with no pin. A pin that is not KAS is never noted: only a KAS
 start notes readiness.
 """
@@ -327,7 +327,7 @@ def test_a_live_harness_edit_reprices_a_running_session_by_the_configured_harnes
 
 #: The one way sharing is off while the budget prices claims: the KAS harness switch
 #: with the runtime fabric on. The fabric off (the preview, or an LTS build) turns the
-#: budget off too (``limits_off.FABRIC_ONLY``), so no claim is weighed there.
+#: budget off too, so no claim is weighed there.
 SWITCHES_OFF = ("KAS harness switch off",)
 
 

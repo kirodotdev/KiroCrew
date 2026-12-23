@@ -55,7 +55,7 @@ lifted), the soft ceilings in the scope and slice rows are not applied unless a
 `resource_limits.scope_memory_high_pct` is stored, which a scope keeps; the hard `MemoryMax` rows still apply
 (see [the aggregate slice ceiling](#the-aggregate-slice-ceiling-memoryhigh-on-kirocrew-agentsslice)).
 Then `admission_check` does not refuse background work at a critical posture either
-(`resource_status._host_memory_lifted`): the agent budget admits active work by free memory
+(`edition_locks.limit_lifted("host_memory")`): the agent budget admits active work by free memory
 instead (`agent_budget._read_free`). A gateway whose default backend's chats do not share
 keeps every row as written, and so does Windows, where the lift is off
 (`limits_off.HOST_MEMORY_LIFTS`): an allocation past the commit limit fails there in

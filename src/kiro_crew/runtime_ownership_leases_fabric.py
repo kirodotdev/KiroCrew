@@ -32,6 +32,7 @@ from kiro_crew.runtime_ownership_leases import (
     OwnedRuntime,
     _pid_of,
 )
+from kiro_crew.runtime_spread import spread_processes
 
 logger = logging.getLogger("kiro_crew.runtime_ownership")
 
@@ -44,8 +45,7 @@ logger = logging.getLogger("kiro_crew.runtime_ownership")
 #: with a process each). A start counts from its lease until its session is up
 #: (:meth:`RuntimeOwnership.mark_started`), so a process takes the next chat as
 #: soon as one of its starts finishes, not 30 s after it began. It protects the
-#: node thread's CPU, not memory, so no default lift covers it: ``limits_off.START_BURST``
-#: is in neither ``OFF_BY_DEFAULT`` nor ``START_OFF_BY_DEFAULT``.
+#: node thread's CPU, not memory, so ``limits_off`` never lifts it.
 #:
 #: Sized from a measurement (a test host, KAS 0.66.117, 11 user MCP servers,
 #: K first turns at once all on one engine, K = 4 to 64): the engine connects its
@@ -120,14 +120,8 @@ def _log_place_waits(parked: list[float]) -> None:
 
 
 def start_burst() -> int:
-    """:data:`START_BURST` (4) with the switch on, where this module runs.
-
-    No limit only where ``limits_off.START_BURST`` reads as lifted, which is with the
-    switch off (``limits_off.FABRIC_ONLY``).
-    """
-    from kiro_crew import limits_off
-
-    return limits_off.UNLIMITED if limits_off.lifted(limits_off.START_BURST) else START_BURST
+    """:data:`START_BURST`, read at each call."""
+    return START_BURST
 
 
 #: The share of host memory the engines of one key may take, each at
@@ -148,13 +142,10 @@ def engine_ceiling() -> int:
     so while draining engines keep their last leases the live total can be past it.
     :data:`ENGINE_MEMORY_SHARE` of host memory over an engine's price: 40 on 32 GiB, about
     300 on 247 GiB.
-    No ceiling when the host's memory cannot be read, or where ``limits_off.START_BURST``
-    reads as lifted (with the switch off only, as :func:`start_burst`).
+    No ceiling when the host's memory cannot be read.
     """
     from kiro_crew import limits_off, platform_compat
 
-    if limits_off.lifted(limits_off.START_BURST):
-        return limits_off.UNLIMITED
     try:
         total = int(platform_compat.host_total_mib() or 0)
     except Exception:  # noqa: BLE001 - an unreadable host keeps no ceiling
@@ -179,21 +170,6 @@ def burst_processes() -> int:
     if limits_off.lifted(limits_off.START_PLACES):
         return limits_off.UNLIMITED
     return spread_processes()
-
-
-def spread_processes() -> int:
-    """``cpus // 4``, at least two: the processes :func:`burst_processes` spreads over.
-
-    Also how many warm spares the table keeps (``runtime_spare``), whether or not the
-    start-place budget is on.
-    """
-    from kiro_crew.session_start_sizing import host_capacity
-
-    try:
-        cpus = host_capacity().cpus or 0
-    except Exception:  # noqa: BLE001 - an unreadable host keeps the floor
-        cpus = 0
-    return max(2, cpus // 4)
 
 
 def _now() -> float:

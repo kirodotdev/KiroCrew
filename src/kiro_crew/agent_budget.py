@@ -113,8 +113,7 @@ and stop counting, one state per held turn moved by one function. Any other
 throttle is the service's and holds new agent turns of every account on its harness for
 :data:`THROTTLE_HOLD_SECS`, or for the server's retry-after when it sent one. A
 person's turns and a conductor's own are never held by either.
-The budget runs only with the runtime fabric on (``limits_off.AGENT_BUDGET`` is
-fabric-only); it has no switch of its own.
+The budget runs only with the runtime fabric on; it has no switch of its own.
 """
 
 from __future__ import annotations
@@ -365,9 +364,9 @@ class AgentBudget(ThrottleLine):
 
     @property
     def enabled(self) -> bool:
-        from kiro_crew import limits_off
+        from kiro_crew.edition_locks import runtime_fabric_on
 
-        return not limits_off.lifted(limits_off.AGENT_BUDGET)
+        return runtime_fabric_on()
 
     @property
     def in_use(self) -> float:

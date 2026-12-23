@@ -22,7 +22,7 @@ from kiro_crew.fabric_session_verdict import SessionFacts, Tri
 from kiro_crew.metrics import chat_runtime_share
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.interfaces import SessionMasks
-from kiro_crew.providers import chat_share, chat_share_fabric
+from kiro_crew.providers import chat_share_fabric
 from kiro_crew.shared_crew import containment
 
 _SRC = Path(kiro_crew.__file__).resolve().parent
@@ -75,7 +75,6 @@ def test_joining_is_refused_as_the_eligibility_rule_refuses_it(
     assert engine_reads == [(ACP_BACKEND_KAS, "a", "/w", _KEY)]
     refusal = verdict.join_refusal(facts)
     assert refusal == _todays_refusal(sharing, remote=remote)
-    assert verdict.may_join_shared_engine(facts) is (refusal == "")
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -141,7 +140,7 @@ def test_an_edition_without_the_method_masks_nothing(monkeypatch):
 
 @pytest.mark.parametrize("masks", [None, Tri.NO, Tri.UNKNOWN, Tri.YES])
 def test_only_a_masked_session_keys_its_tree(monkeypatch, masks):
-    monkeypatch.setattr(chat_share, "share_tree_root_of", lambda key: f"root-of-{key}")
+    monkeypatch.setattr(chat_share_fabric, "share_tree_root_of", lambda key: f"root-of-{key}")
     tree = chat_share_fabric.mask_tree(SessionFacts(masks=masks), _KEY)
     assert tree == (f"root-of-{_KEY}" if masks is Tri.YES else "")
     assert chat_share_fabric.mask_tree(None, _KEY) == ""
@@ -184,7 +183,6 @@ def test_with_every_slot_unset_no_answer_restricts_anything():
         masks=None, registry_declared=None, org_rule_start=None, resumable=None, engine_native=None
     )
     assert verdict.join_refusal(facts) == ""
-    assert verdict.may_join_shared_engine(facts) is True
     assert verdict.http_replace_scope(facts) == "all"
     assert verdict.may_hibernate_early(facts) is True
 
@@ -202,10 +200,10 @@ def test_with_every_slot_unset_no_answer_restricts_anything():
 def test_the_front_replaces_what_the_registry_and_the_kept_rule_leave_it(declared, start, scope):
     facts = SessionFacts(registry_declared=declared, org_rule_start=start)
     assert verdict.http_replace_scope(facts) == scope
-    assert verdict.may_join_shared_engine(facts) and verdict.may_hibernate_early(facts)
+    assert verdict.join_refusal(facts) == "" and verdict.may_hibernate_early(facts)
 
 
-# ── JOIN_REFUSALS, read from the source ──────────────────────────────────────────
+# ── the refusal codes, read from the source ───────────────────────────────────────
 
 #: The functions whose string returns are join refusals.
 _RULES = frozenset({"chat_sharing_ineligible_reason", "join_refusal"})
@@ -238,8 +236,7 @@ def _codes(source: str) -> set[str]:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             names = {t.id for t in targets if isinstance(t, ast.Name)}
             if "refusal" in names or any(n.endswith("_REFUSALS") for n in names):
-                if "JOIN_REFUSALS" not in names:
-                    out |= _strings(node.value)
+                out |= _strings(node.value)
         elif isinstance(node, ast.Call) and node.args:
             name = getattr(node.func, "attr", getattr(node.func, "id", ""))
             if name == "record_refused" and isinstance(node.args[0], ast.Constant):
@@ -263,7 +260,7 @@ _MAIN_MODULES = ("acp/chat_runtime_sharing.py", "providers/chat_share.py")
 
 
 @pytest.mark.xdist_group("tree_scan_fabric_session_verdict")
-def test_every_join_refusal_code_in_the_source_is_in_the_table():
+def test_every_join_refusal_code_in_the_source_is_a_metric_reason():
     modules = _sharing_modules()
     used = {rel: codes for rel, source in modules.items() if (codes := _codes(source))}
     for rel in (
@@ -274,15 +271,15 @@ def test_every_join_refusal_code_in_the_source_is_in_the_table():
         "fabric_session_verdict.py",
     ):
         assert rel in used, f"the harvest found no code in {rel}; this pin would be vacuous"
-    table = {row.code for row in verdict.JOIN_REFUSALS}
-    assert len(table) == len(verdict.JOIN_REFUSALS)
+    table = set(chat_runtime_share.FABRIC_REFUSAL_REASONS)
+    assert len(table) == len(chat_runtime_share.FABRIC_REFUSAL_REASONS)
     missing = {rel: sorted(codes - table) for rel, codes in used.items() if codes - table}
-    assert not missing, f"add these to JOIN_REFUSALS: {missing}"
+    assert not missing, f"add these to FABRIC_REFUSAL_REASONS: {missing}"
 
 
-def test_each_main_twin_is_a_code_mains_own_modules_give():
+def test_mains_reasons_are_the_codes_mains_own_modules_give():
     main = set().union(*(_codes((_SRC / rel).read_text(encoding="utf-8")) for rel in _MAIN_MODULES))
-    assert {row.main_twin for row in verdict.JOIN_REFUSALS} - {None} == main
+    assert set(chat_runtime_share.REFUSAL_REASONS) == main
 
 
 @pytest.mark.parametrize("on", [False, True])
@@ -293,11 +290,12 @@ def test_every_code_of_the_table_is_a_metric_reason_with_the_fabric_on(monkeypat
     monkeypatch.setattr(
         chat_runtime_share, "emit_counter", lambda _name, attrs: points.append(attrs["reason"])
     )
-    for row in verdict.JOIN_REFUSALS:
-        chat_runtime_share.record_refused(row.code)
+    codes = chat_runtime_share.FABRIC_REFUSAL_REASONS
+    for code in codes:
+        chat_runtime_share.record_refused(code)
     assert points == [
-        row.code if on or row.main_twin else chat_runtime_share.OTHER
-        for row in verdict.JOIN_REFUSALS
+        code if on or code in chat_runtime_share.REFUSAL_REASONS else chat_runtime_share.OTHER
+        for code in codes
     ]
 
 

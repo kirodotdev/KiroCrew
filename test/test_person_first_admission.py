@@ -42,7 +42,7 @@ def _as(priority: StartPriority, coro_fn):
 
 
 async def _person_gets_a_slot_while(background) -> None:
-    assert cpu_lane.person_turn_started()
+    cpu_lane.person_turn_started()
     try:
         tasks = [_as(StartPriority.BACKGROUND, background) for _ in range(_QUEUED)]
         gate = cpu_lane._background_gate()
@@ -89,7 +89,7 @@ async def test_a_background_build_waits_at_the_person_gate_no_longer_than_the_bo
     """The async gate's wait ends at ``THREAD_HOLD_MAX_SECS``, as a held thread call's
     does, so a person's work that ends up waiting on it is late, never stuck."""
     monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", 0)
-    assert cpu_lane.person_turn_started()
+    cpu_lane.person_turn_started()
     try:
         leave = await asyncio.wait_for(
             _as(StartPriority.BACKGROUND, cpu_lane.background_place), default_timeout()

@@ -29,7 +29,7 @@ async def _rerun_after_walks(
     wait for that walk here on the event loop, holding no worker, then run it again.
 
     A walk that started after the consult's ``newer_than`` (``joinable``) answers the
-    rerun with its own sample, whatever its age (``fabric_liveness_proc.after_walk``),
+    rerun with its own sample, whatever its age (``fabric_liveness_proc.after_walk_since``),
     so a subtree is walked once however many consults asked for it. One that started
     too early is only waited for: the rerun then starts or joins a newer walk. So a
     consult defers at most twice while its ``newer_than`` is before it first ran

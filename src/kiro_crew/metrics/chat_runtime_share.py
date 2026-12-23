@@ -135,7 +135,8 @@ REFUSAL_REASONS: tuple[str, ...] = (
 )
 
 #: The same with the runtime fabric on: plus the refusals only the fabric gives
-#: (``fabric_session_verdict.JOIN_REFUSALS``, a row with no main twin).
+#: (``test_fabric_session_verdict.py`` reads the codes from the source and fails on one
+#: missing here).
 FABRIC_REFUSAL_REASONS: tuple[str, ...] = REFUSAL_REASONS + (
     "same_name_mcp_unrecorded",
     "harness_version_unrecorded",

@@ -1616,7 +1616,7 @@ gateway shares engines there is no per-creator cap unless the owner set one
 a structural reason (`limits_off.STRUCTURAL_REFUSALS`), the count lift stays and
 the session pays the own-engine price. Anywhere else (`limits_off.unless_unshared`:
 the operator's switch off, a default backend outside the sharing set) it is
-`UNSHARED_MAX_PER_CREATOR`, 50. A number the owner stored wins in every state.
+`DEFAULT_MAX_PER_CREATOR`, 50. A number the owner stored wins in every state.
 Create, fork, revive and handoff all decide through one function,
 `creator_slot_cap_refusal` (`dashboard/state_parts/slot_directory.py`), so they
 refuse at the same number with the same sentence: how many sessions the creator

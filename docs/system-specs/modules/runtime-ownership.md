@@ -152,7 +152,7 @@ asks about none). When the last chat leaves a shared KAS process through the
 provider's ordinary shutdown (`RuntimeOwnership.release(..., keep_spare=True)`), the
 table may keep that process, started and signed in, with no lease
 (`runtime_spare.keep`): the next chat with the same key joins it at once. Up to
-`spread_processes()` (`cpus // 4`, at least two, whether or not the start-place
+`runtime_spread.spread_processes()` (`cpus // 4`, at least two, whether or not the start-place
 budget is on) are kept, so the next burst of chats joins that many started engines
 instead of starting each again; one closed to joins (a process placed alone is), past its age, dead, not placed by sharing or
 not KAS never is, and on Windows neither is one whose key names its folder
@@ -203,7 +203,7 @@ runtime sharing, on when the `runtime_fabric` feature preview is
 (`edition_locks.runtime_fabric_on`, read once at gateway start and frozen for the
 process; an LTS build keeps it off), or, with it off, when main's `chat_runtime_sharing`
 preview (ACP runtime sharing) is (`chat_runtime_sharing_enabled`). With Runtime Fabric on, that
-preview is not read (`chat_runtime_sharing_preview_on` answers False), and a KAS chat shares on
+preview is not read, and a KAS chat shares on
 Crew's own engine, the one route every KAS spawn takes (`kas_route.OWN_ENGINE`). `acp.chat_runtime_sharing`
 supplies what this module deliberately does not decide. `chat_sharing_ineligible_reason`
 says WHICH sessions may share: the preview not turned off, a backend in
@@ -368,9 +368,9 @@ spawn's own resolution refuses it as on main), and masks that were read key the 
 (`mask_tree`, above). It fills `engine_native` too: whether the engine starts MCP servers
 itself for the session, which refuses (`session_engine_native`). A remote workspace also holds a session to the ordinary idle timeout. The HTTP scope is
 `none` under a declared MCP registry, `control_plane` for a chat whose other servers were
-handed back to the engine, and `all` otherwise. No fact names a person. `JOIN_REFUSALS` lists every join refusal code with main's
-code for the same refusal; `test_fabric_session_verdict.py` reads the codes from the
-source, so a code missing from the table fails.
+handed back to the engine, and `all` otherwise. No fact names a person. Every join refusal code is a metric reason
+(`metrics.chat_runtime_share.FABRIC_REFUSAL_REASONS`); `test_fabric_session_verdict.py`
+reads the codes from the source, so a code missing there fails.
 
 **An engine that starts MCP servers itself.** Crew scopes the servers it sends per chat
 (`acp/kas_mcp_session_scope.py`). A server KAS starts from an `mcp.json` file, or from
@@ -452,19 +452,13 @@ NO goes on as main. On YES or an unreadable answer:
 
 Pinned by `test_engine_native_leave.py`.
 
-`limits_off` names the memory and concurrency limits: some of `session_cap` (no per-process session cap), `start_gates` (no width
-on the `session/new` gates, the cold-start permits or the spawn admission),
-`agent_budget` (no agent budget), `subagent_queue` (no sub-agent count cap,
-stagger or in-startup cap) and `memory_gate` (no sub-agent memory floor, lane share
-or memory-pressure hold) and `create_rate` (no per-caller session-create window,
-so a conductor can dispatch more than 20 workers at once). `work_ledger` (no 32-open-item store cap, no default goal cap, no
-`host_memory_critical` refusal), `process_cap` (no per-agent-scope `TasksMax`) and
+`limits_off` names the memory and concurrency limits the fabric lifts:
+`memory_gate` (no sub-agent memory floor, lane share or memory-pressure hold),
+`task_steps` (no memory-sized cap on a task run's parallel steps; an explicit
+`taskrunner.max_parallel_steps` stays), `ledger_items` (a conductor's open-item cap),
 `sessions_per_creator` (no `session.max_per_creator` cap on one creator's live
-sessions; the 500-slot global ceiling stays), `task_steps` (no memory-sized cap on a
-task run's parallel steps; an explicit `taskrunner.max_parallel_steps` stays) and
-`background_turns` (no `dashboard.max_background_turns` cap on unattended app turns).
-`memory_gate`, `task_steps`, `ledger_items` (a conductor's open-item cap),
-`sessions_per_creator`, `live_slots` (the 500 live-session ceiling) and `host_memory`
+sessions), `live_slots` (the 500 live-session ceiling), `parent_places` (main's bound of
+8 sub-agents on their parent's process), `start_places` (below) and `host_memory`
 (what a memory reading refuses, defers or sizes: the critical-posture admission,
 the pre-warm allowance, the agent budget's macOS reading, whose width there is the
 machine's, the recall child) only keep a
@@ -475,14 +469,16 @@ a gateway whose chats do not share keeps them; the agent budget, the cgroup memo
 and task ceilings and the host memory guard keep a host up and stay on. Windows keeps
 `host_memory` in force (`limits_off.HOST_MEMORY_LIFTS`): past the commit limit any
 process's next allocation fails there, the gateway's included. Who may share a process
-is not one of them. The start-place budget (`limits_off.START_OFF_BY_DEFAULT`) is
+is not one of them. The start-place budget (`limits_off.START_PLACES`) is
 off by default (the owner's decision, 2026-11-26): no chat start waits for a place, and a new
 process is still bounded where it is made, by the runtime spawn admission.
 With the runtime fabric off, `limits_off`
-reads as main for every name: a limit main has stays in force (no default lift, and
-neither environment variable lifts it), and one the fabric adds (`FABRIC_ONLY`: the
-agent budget, the CPU lane, start places, start burst and start pause) reads as
-lifted, since main has none; `unless_unshared` returns the number main reads. Both default lifts apply only on a gateway whose chats share processes, by positive identity (`limits_off._backend_shares`: `agent.acp_backend` in `chat_runtime_sharing.SHARING_ON_BY_DEFAULT`, and the placement, `chat_sharing_ineligible_reason`, lets a default worker share: a persistent local dashboard chat with no Bot, on the engine the last KAS start found, none yet counting as sharing; so sharing or the harness switched off keeps main's limits, and a structural refusal, `limits_off.STRUCTURAL_REFUSALS`: `agent.mcp_registry_mode` or an engine below the sharing floor, keeps only the count lifts, `limits_off.COUNT_LIFTS`: sessions per creator, live slots, open items, task steps, with the memory guards on, the agent budget pricing each session as an engine of its own; where chats share nothing, `limits_off.unless_unshared` also puts back the counts set before sharing: `session.max_per_creator` 50 and 32 open items per conductor, a number the owner stored winning); a gateway on Kiro CLI, Claude, Codex or any other process-per-session backend keeps main's limits, and so does a session on such a backend that arrives on a gateway whose chats share (a Bot pinned to Claude, `spawn_run backend=codex`, a crewmate pin): each guard it passes judges its own backend (`limits_off.arriving`, set by the session create, fork and revive verbs, the batch dispatch's seat check, the sub-agent spawn gate and its pressure hold, a chat's per-process cap and an engine launch's scope and xdist cap), the lift stays only for a backend in `SHARING_ON_BY_DEFAULT`, and an arrival never adds a lift the gateway does not make. A session the placement refused (`JOIN_REFUSALS`) keeps main's limits on a sharing backend too, because it runs one engine alone: the start hands its refusal to the process it spawns (`chat_share_fabric.carry_refusal`), so that engine's scope gets main's automatic `MemoryHigh` and its children main's xdist cap, and `turn_class.own_scope` prices a session with a working directory of its own or a remote workspace as an engine. Under Shared Crew's `hard_limits` that is every session, so the gateway itself reads as one whose chats do not share (`_backend_refusal` answers `shared_crew_hard_limits`, from the adopted config): no default lift applies. Main's bound of 8 sub-agents a parent stays lifted for it (`PARENT_PLACES`): they run on the engine it already has, and the ninth would start another. Every such block is synchronous or awaits only a thread hop, and the arrival empties when it ends, so a task, timer or thread copy started inside reads the gateway's answer; with the runtime fabric off it sets nothing. Main's slot counts, read for a Claude Code or Codex arrival on such a gateway, count only the sessions that are main-capped themselves, judged where the create runs them (their own pick, else their Bot's backend or the gateway's: `worker_mcp_selection.counts_against_main`, a lookup that raises counting the session), so a Claude worker is refused at main's 500 live slots and 50 per creator beside any number of KAS sessions; the per-creator count is gated on its own cap's lift, so an owner's stored `session.max_per_creator` counts every session as main does, and lifting `live_slots` alone does not change it. A KAS arrival counts every session and meets neither lifted cap. A limit sized for the whole gateway (the agent budget's width, the pre-warm allowance, the cached critical-posture verdict) reads `limits_off.gateway_lifted`. A default lift of a limit with a setting of its own yields to a value the owner set that differs from today's default: `session.max_per_creator` to one written in `config.json` or `config.local.json` (`limits_off.lifted_unless_set`), and `agent.spawn_min_memory_gb` to the floor the spawn gate prices from (`KiroCrewConfig.load()`, judged by `gate_execution.floor_lifted`; an unreadable config keeps the floor). Every home holds the whole default set it was written with, so a stored default is not a choice. An earlier default a home holds (`session.max_per_creator` 50, `agent.spawn_min_memory_gb` 4.0, `agent.chat_runtime_sharing_max_sessions` 10; a home main wrote stores 50, and it refused a conductor's 51st worker) is retired once at load by its `config.superseded_defaults` row, 10 and 50 at the first load whatever the harness (a broken `config.local.json` or a data home that cannot be written defers it), so on a gateway whose chats share what `config get` shows is what is in effect (where they do not, 64 and 256 are shown while one process a chat and 50 a creator run, as on a fresh home). A number written back afterwards means itself; on a home that never held 10 or 50, a hand edit or approved pending edit of exactly that value is removed at the next load, while `config set` and a Settings save keep it ([config](config.md#auto-adoption-and-the-line-it-does-not-cross)). With the Runtime Fabric off, the default, every default lift is off and main's limits hold; chats share processes only if main's ACP runtime sharing preview is on (`chat_runtime_sharing_enabled` reads both switches), and otherwise run one process per session. `START_BURST` stays on: it makes no
+lifts nothing, as on main, and `unless_unshared` returns the number main reads. What the
+fabric adds (the agent budget, the CPU lane, the start burst, the start pause) is no
+limit here: it runs only with the fabric on, and nothing lifts it. Main's code asks
+whether a limit is lifted in one place, `edition_locks.limit_lifted`, and each limit is
+in `DELETED_AT_GRADUATION` or `KEPT_AT_GRADUATION`: whether main's code for it goes once
+the fabric is the only path. The default lifts apply only on a gateway whose chats share processes, by positive identity (`limits_off._backend_shares`: `agent.acp_backend` in `chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT`, and the placement, `chat_sharing_ineligible_reason`, lets a default worker share: a persistent local dashboard chat with no Bot, on the engine the last KAS start found, none yet counting as sharing; so sharing or the harness switched off keeps main's limits, and a structural refusal, `limits_off.STRUCTURAL_REFUSALS`: `agent.mcp_registry_mode` or an engine below the sharing floor, keeps only the count lifts, `limits_off.COUNT_LIFTS`: sessions per creator, live slots, open items, task steps, with the memory guards on, the agent budget pricing each session as an engine of its own; where chats share nothing, `limits_off.unless_unshared` also puts back the counts set before sharing: `session.max_per_creator` 50 and 32 open items per conductor, a number the owner stored winning); a gateway on Kiro CLI, Claude, Codex or any other process-per-session backend keeps main's limits, and so does a session on such a backend that arrives on a gateway whose chats share (a Bot pinned to Claude, `spawn_run backend=codex`, a crewmate pin): each guard it passes judges its own backend (`limits_off.arriving`, set by the session create, fork and revive verbs, the batch dispatch's seat check, the sub-agent spawn gate and its pressure hold, a chat's per-process cap and an engine launch's scope and xdist cap), the lift stays only for a backend in `SHARING_ON_BY_DEFAULT`, and an arrival never adds a lift the gateway does not make. A session the placement refused (`fabric_session_verdict.join_refusal`) keeps main's limits on a sharing backend too, because it runs one engine alone: the start hands its refusal to the process it spawns (`chat_share_fabric.carry_refusal`), so that engine's scope gets main's automatic `MemoryHigh` and its children main's xdist cap, and `turn_class.own_scope` prices a session with a working directory of its own or a remote workspace as an engine. Under Shared Crew's `hard_limits` that is every session, so the gateway itself reads as one whose chats do not share (`_backend_refusal` answers `shared_crew_hard_limits`, from the adopted config): no default lift applies. Main's bound of 8 sub-agents a parent stays lifted for it (`PARENT_PLACES`): they run on the engine it already has, and the ninth would start another. Every such block is synchronous or awaits only a thread hop, and the arrival empties when it ends, so a task, timer or thread copy started inside reads the gateway's answer; with the runtime fabric off it sets nothing. Main's slot counts, read for a Claude Code or Codex arrival on such a gateway, count only the sessions that are main-capped themselves, judged where the create runs them (their own pick, else their Bot's backend or the gateway's: `worker_mcp_selection.counts_against_main`, a lookup that raises counting the session), so a Claude worker is refused at main's 500 live slots and 50 per creator beside any number of KAS sessions; the per-creator count is gated on its own cap's lift, so an owner's stored `session.max_per_creator` counts every session as main does, and lifting `live_slots` alone does not change it. A KAS arrival counts every session and meets neither lifted cap. A limit sized for the whole gateway (the agent budget's width, the pre-warm allowance, the cached critical-posture verdict) reads `limits_off.gateway_lifted`. A default lift of a limit with a setting of its own yields to a value the owner set that differs from today's default: `session.max_per_creator` to one written in `config.json` or `config.local.json` (`limits_off.lifted_unless_set`), and `agent.spawn_min_memory_gb` to the floor the spawn gate prices from (`KiroCrewConfig.load()`, judged by `gate_execution.floor_lifted`; an unreadable config keeps the floor). Every home holds the whole default set it was written with, so a stored default is not a choice. An earlier default a home holds (`session.max_per_creator` 50, `agent.spawn_min_memory_gb` 4.0, `agent.chat_runtime_sharing_max_sessions` 10; a home main wrote stores 50, and it refused a conductor's 51st worker) is retired once at load by its `config.superseded_defaults` row, 10 and 50 at the first load whatever the harness (a broken `config.local.json` or a data home that cannot be written defers it), so on a gateway whose chats share what `config get` shows is what is in effect (where they do not, 64 and 256 are shown while one process a chat and 50 a creator run, as on a fresh home). A number written back afterwards means itself; on a home that never held 10 or 50, a hand edit or approved pending edit of exactly that value is removed at the next load, while `config set` and a Settings save keep it ([config](config.md#auto-adoption-and-the-line-it-does-not-cross)). With the Runtime Fabric off, the default, every default lift is off and main's limits hold; chats share processes only if main's ACP runtime sharing preview is on (`chat_runtime_sharing_enabled` reads both switches), and otherwise run one process per session. `START_BURST` stays on: it makes no
 start wait either, it sends the next start to a new engine once 4 are starting on
 one. With it off, 100 chats started about 25 at a time on each of 4 engines, one
 node thread took 50 s to connect their MCP servers (first token p50 83 s against
@@ -502,7 +498,10 @@ The answer is not per key (the dashboard cannot build a runtime key), so a pre-w
 predicted to join that founds after all is bounded only by the spawn admission.
 
 An **eligible sharing** chat start takes its lease in
-`providers.chat_share.ChatSharePlacement.place`, before the provider exists,
+`providers.chat_share.ChatSharePlacement.place` (with the runtime fabric on,
+`providers.chat_share_fabric.ChatSharePlacement.place`, a class that inherits nothing
+from main's, so main's class and its resolve step can go without touching it; the
+fabric's own sharing names are in `acp.chat_runtime_sharing_fabric`), before the provider exists,
 because there the placement decision and the spawn are one act — a decision taken
 after the spawn could only register a process that already exists. It hands the
 lease to `AcpSessionProvider` as `runtime_lease`, so `acquire_session_lease`
@@ -1551,7 +1550,7 @@ registered is the conservative one.
 | a remote workspace | `SessionFacts.remote_workspace`, read by `join_refusal` and `may_hibernate_early` | its session keeps an engine of its own, at a whole engine's price, and is not hibernated early |
 | a loading rule (when a server starts, which servers a session gets) | The start: `kas_mcp_lazy.py` behind `ACP_BACKENDS_SCOPED_LAZY_MCP`. The set: `worker_mcp_selection` and its grants, kept on the execution record | the servers the agent's spec gives, started as the harness starts them |
 | a harness | A row in `CHAT_RUNTIME_SHARING_HARNESSES`, then its recordings in the sets above | one process per session, with a refusal code that names the missing recording (`unrecorded_reason`) |
-| a reason to stay off a shared engine | A field of `SessionFacts` with one owner, and a row in `JOIN_REFUSALS` | the fact is `None` and changes no answer |
+| a reason to stay off a shared engine | A field of `SessionFacts` with one owner, and its code in `metrics.chat_runtime_share.FABRIC_REFUSAL_REASONS` | the fact is `None` and changes no answer |
 
 ### What bounds automatic work
 

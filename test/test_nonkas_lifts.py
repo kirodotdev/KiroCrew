@@ -2,7 +2,7 @@
 
 The default lifts (``limits_off.OFF_BY_DEFAULT``) and the raised defaults follow the
 gateway's backend; a session arriving on Claude, Codex or any other backend outside
-``chat_runtime_sharing.SHARING_ON_BY_DEFAULT`` names its own (``limits_off.arriving``),
+``chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT`` names its own (``limits_off.arriving``),
 which can only take a lift away. A limit sized for the whole gateway reads the
 gateway's answer (``limits_off.gateway_lifted``).
 """
@@ -31,7 +31,7 @@ from kiro_crew.testing.wait import await_until
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "close_subagent_managers")
 
 NON_KAS = (ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX)
-_ALL_DEFAULT_LIFTS = (*limits_off.OFF_BY_DEFAULT, *limits_off.START_OFF_BY_DEFAULT)
+_ALL_DEFAULT_LIFTS = tuple(limits_off.OFF_BY_DEFAULT)
 
 
 @pytest.fixture
@@ -84,7 +84,7 @@ def test_an_arrival_never_adds_a_lift_the_gateway_does_not_make(monkeypatch, bac
 
 @pytest.mark.parametrize("backend", NON_KAS)
 def test_the_raised_defaults_read_mains_numbers_for_a_claude_arrival(kas_gateway, backend):
-    from kiro_crew.acp.chat_runtime_sharing import chat_runtime_cap
+    from kiro_crew.acp.chat_runtime_sharing_fabric import chat_runtime_cap
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.state_parts import slot_directory
     from kiro_crew.subagent_parts.host_memory import _auto_ceiling
@@ -158,11 +158,10 @@ def test_a_thread_started_inside_reads_the_gateways_answer(kas_gateway, backend)
 
 @pytest.mark.parametrize("backend", NON_KAS)
 def test_the_gateway_wide_readers_ignore_the_arrival(kas_gateway, backend):
-    from kiro_crew import agent_budget, resource_status
+    from kiro_crew import agent_budget
 
     with limits_off.arriving(backend):
         assert agent_budget._memory_lifted() is True
-        assert resource_status._host_memory_lifted() is True
         assert limits_off.gateway_lifted(limits_off.HOST_MEMORY) is True
         assert not limits_off.lifted(limits_off.HOST_MEMORY)
 
@@ -216,7 +215,7 @@ def test_off_sets_no_context_and_reads_main(monkeypatch):
     for backend in (ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_KAS):
         with limits_off.arriving(backend):
             assert limits_off._ARRIVING.get() is None
-            assert {n for n in limits_off.NAMES if limits_off.lifted(n)} == limits_off.FABRIC_ONLY
+            assert not any(limits_off.lifted(n) for n in limits_off.OFF_BY_DEFAULT)
 
 
 def _creator_with_held_slots(tmp_path, held: int):

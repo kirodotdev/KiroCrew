@@ -727,7 +727,7 @@ RFC D7 moved "Minimum sandbox level" to Green: the organisation's `crew_sandbox_
 ### Seams and twins
 
 - **A seam** is a main function that reads the switch: `SWITCH_SEAMS` in the guard data lists each one with its lane. A seam does main's work when the switch is off and calls the switch-on code when it is on. A function that reads a stored copy of the switch (`SWITCH_COPIES`) or that a ruling pins (`OFF_PINNED`) counts as a seam for Guard 4.
-- **A fabric-only module** (`FABRIC_ONLY`, mostly `*_fabric.py`) holds switch-on code only. Main's code imports one only inside the on branch of a switch read.
+- **A fabric-only module** (`FABRIC_ONLY`, mostly `*_fabric.py`) holds switch-on code only. Main's code imports one only inside the on branch of a switch read, or of a call to a switch proxy (`SWITCH_PROXIES`: a function that is False or None off, such as `edition_locks.limit_lifted`).
 - **A twin** is a function in a fabric-only module written from another function: the switch-on copy of its logic. `test/runtime_fabric_twin_sources.tsv` lists each main function a twin was written from, and `test/runtime_fabric_twin_own_sources.tsv` each function of the branch's own that one was written from (see "Twin pins").
 - **Moved code** is main's code in a new module, so that a switch-on copy or a line cap could stand beside it. It runs with the switch off too. `test/runtime_fabric_moved_names.tsv` lists each private name that is no longer importable from its old module, with its new home; every other moved name is still served there. A merge of main puts main's later edit of such a function in the old file, so whoever merges carries it to the new home; the `ungated` and `shaped` rows of Guard 4 go red until they do.
 

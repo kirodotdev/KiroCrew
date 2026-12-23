@@ -131,13 +131,10 @@ def _desired_slice_memory_high() -> str:
     before the host and the gateway outside it are. A pod writes the line it writes with
     the fabric off: the slice is the host gateway's, and its own ceiling is on a child.
     """
-    from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.edition_locks import limit_lifted
 
-    if runtime_fabric_on() and not os.environ.get("KIROCREW_POD"):
-        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
-
-        if limits_off.lifted(limits_off.HOST_MEMORY):
-            return "infinity"
+    if limit_lifted("host_memory") and not os.environ.get("KIROCREW_POD"):
+        return "infinity"
     return f"{_default_slice_memory_high_mb()}M"
 
 

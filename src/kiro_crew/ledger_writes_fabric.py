@@ -82,4 +82,4 @@ class JudgedBar(dict[str, Any]):
 
 def ledger_items_lifted() -> bool:
     """Whether the open-item caps are lifted (``limits_off.LEDGER_ITEMS``)."""
-    return limits_off.lifted(limits_off.LEDGER_ITEMS) or limits_off.lifted(limits_off.WORK_LEDGER)
+    return limits_off.lifted(limits_off.LEDGER_ITEMS)

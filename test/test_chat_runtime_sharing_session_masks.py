@@ -171,7 +171,7 @@ def kas_gateway(monkeypatch):
 
 
 def test_a_refused_arrival_takes_no_default_lift(kas_gateway):
-    names = limits_off.OFF_BY_DEFAULT | limits_off.START_OFF_BY_DEFAULT
+    names = limits_off.OFF_BY_DEFAULT
     with limits_off.arriving(ACP_BACKEND_KAS):
         assert all(limits_off.lifted(name) for name in names)
     with limits_off.arriving(ACP_BACKEND_KAS, "session_workspace"):

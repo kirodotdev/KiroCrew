@@ -24,7 +24,6 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
     ChatRuntimeKey,
     chat_runtime_cap,
     chat_sharing_ineligible_reason,
-    eligible_for_chat_sharing,
 )
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
@@ -50,6 +49,10 @@ _SHAREABLE = {"backend": ACP_BACKEND_KAS, "kas_engine_ready": True, "harness_ena
 def rules(fabric_off_and_on):
     """The module whose sharing rules are in force: main's off, the fabric's on."""
     return sharing_fabric if fabric_off_and_on else sharing
+
+
+def eligible_for_chat_sharing(**args) -> bool:
+    return not chat_sharing_ineligible_reason(**args)
 
 
 class FakeRuntime:
@@ -372,7 +375,7 @@ class TestChatSharingEligibility:
             harness_enabled=True,
         )
         assert rules.chat_sharing_ineligible_reason(**args) == ""
-        assert rules.eligible_for_chat_sharing(**args)
+        assert not rules.chat_sharing_ineligible_reason(**args)
         # Its own switch off (the default) refuses it.
         assert rules.chat_sharing_ineligible_reason(**{**args, "harness_enabled": False}) == (
             "harness_switched_off"
@@ -605,7 +608,6 @@ class TestTheRefusalNamesItsBranch:
 
         params = inspect.signature(chat_sharing_ineligible_reason).parameters
         assert "member_context" in params
-        assert "member_context" in inspect.signature(eligible_for_chat_sharing).parameters
         assert (
             chat_sharing_ineligible_reason(
                 session_key="dashboard:chat-12-1790000000",
@@ -616,21 +618,6 @@ class TestTheRefusalNamesItsBranch:
             )
             == "member_session"
         )
-
-    @pytest.mark.parametrize("enabled", [True, False])
-    @pytest.mark.parametrize("mode", ["persistent", "incognito"])
-    @pytest.mark.parametrize("backend", [ACP_BACKEND_KAS, ACP_BACKEND_KIRO, ACP_BACKEND_CODEX])
-    def test_the_boolean_and_the_reason_never_disagree(self, enabled, mode, backend):
-        """One decision, two spellings: a reason means refused, and no reason means
-        eligible. A branch added to one and not the other would split them."""
-        args = dict(
-            session_key="dashboard:chat-12-1790000000",
-            memory_mode=mode,
-            sharing_enabled=enabled,
-            backend=backend,
-            member_context=False,
-        )
-        assert eligible_for_chat_sharing(**args) == (chat_sharing_ineligible_reason(**args) == "")
 
 
 class TestTheCapIsGovernedByTheSwitch:
@@ -687,18 +674,13 @@ class TestTheCapIsGovernedByTheSwitch:
         stored preview decides both, as on main."""
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
         on = fabric == "1"
-        by_hand = False if on else stored
         on = on or stored
         from types import SimpleNamespace
 
-        from kiro_crew.acp.chat_runtime_sharing import (
-            chat_runtime_sharing_enabled,
-            chat_runtime_sharing_preview_on,
-        )
+        from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
 
         cfg = SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews))
         assert chat_runtime_sharing_enabled(cfg) is on
-        assert chat_runtime_sharing_preview_on(cfg) is by_hand
 
     def test_an_lts_build_reads_a_stored_true_as_off(self, fabric_off_and_on, monkeypatch):
         # An LTS build locks every preview off; a true carried over from another
@@ -1421,10 +1403,8 @@ class TestNoPlacementReadsWhenIneligible:
             ), f"{symbol} is read before the eligibility gate; only config may be"
 
     def test_a_refusal_returns_before_the_placement_reads(self):
-        # The refusal branch (``if refusal:``) and the preview-off branch both
-        # return before the first placement read, so neither reaches one.
+        # The refusal branch (``if refusal:``) returns before the first placement read.
         src = self._start_source()
-        off = src.index("if not enabled:")
         refused = src.index("if refusal:")
         first_read = min(
             src.index(s)
@@ -1434,8 +1414,7 @@ class TestNoPlacementReadsWhenIneligible:
                 "_forward_ssh_auth_sock(",
             )
         )
-        assert off < refused < first_read
-        assert "return None" in src[off:refused]
+        assert refused < first_read
         assert "return None" in src[refused:first_read]
 
 

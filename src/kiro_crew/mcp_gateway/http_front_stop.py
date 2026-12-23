@@ -17,6 +17,7 @@ import contextlib
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
+from kiro_crew.mcp_gateway import live_bound
 from kiro_crew.mcp_gateway.stub_connect_fabric import CONNECT_METHODS
 
 if TYPE_CHECKING:
@@ -58,12 +59,7 @@ def apply_revoke(frame: dict[str, Any], peer_pid: Optional[int], owner_pid: int)
 
 def _runtime_gone(grant: _Grant) -> bool:
     """Whether *grant*'s KAS process exited, or its pid now names another process."""
-    from kiro_crew.platform_compat import get_process_start_id, pid_exists
-
-    if not pid_exists(grant.pid):
-        return True
-    current = get_process_start_id(grant.pid)
-    return grant.pid_start_id is not None and current is not None and current != grant.pid_start_id
+    return live_bound.runtime_gone(grant.pid, grant.pid_start_id)
 
 
 def _make_room() -> bool:

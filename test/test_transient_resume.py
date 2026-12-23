@@ -285,7 +285,7 @@ def test_the_cap_is_the_setting_and_past_it_the_bell_rings(monkeypatch, rung) ->
         slot.append("error", "Error: throttled", "msg msg-err")
         rec = _die(state, slot)
     assert rung == ["chat_stopped_error"]  # the third death: 2 tries spent
-    assert tr.tries_in(slot.messages) == 2 and slot.key in rec.due  # the 2nd wait stands
+    assert tr.streak(slot.messages)[0] == 2 and slot.key in rec.due  # the 2nd wait stands
 
 
 def test_the_setting_is_clamped() -> None:
@@ -308,18 +308,18 @@ def test_the_count_is_a_streak() -> None:
     resumed = {"role": "inject", "content": "resume", "meta": {"injectKind": "recovery"}}
     done = {"role": "assistant", "content": "all done"}
     partial = {"role": "assistant", "content": "half"}
-    assert tr.tries_in([user, err, _pending(1), resumed, err, _pending(2)]) == 2
+    assert tr.streak([user, err, _pending(1), resumed, err, _pending(2)])[0] == 2
     # A post-token death: the partial reply is not a completed turn.
-    assert tr.tries_in([user, err, _pending(1), resumed, partial, err]) == 1
+    assert tr.streak([user, err, _pending(1), resumed, partial, err])[0] == 1
     # A completed turn, then a cron turn that died: a new streak.
-    assert tr.tries_in([user, err, _pending(1), resumed, done, resumed, err]) == 0
+    assert tr.streak([user, err, _pending(1), resumed, done, resumed, err])[0] == 0
     # Openers between two waits (an inject, a nudge, a sub-agent completion) that no
     # reply completed keep the streak: 2.
     nudge = {"role": "nudge", "content": "cycle 3"}
     child = {"role": "subagent", "content": "child done"}
-    assert tr.tries_in([user, err, _pending(1), resumed, nudge, child, err, _pending(2)]) == 2
+    assert tr.streak([user, err, _pending(1), resumed, nudge, child, err, _pending(2)])[0] == 2
     # A person's message starts one too.
-    assert tr.tries_in([user, err, _pending(1), resumed, err, user, err]) == 0
+    assert tr.streak([user, err, _pending(1), resumed, err, user, err])[0] == 0
 
 
 def test_a_restart_keeps_the_count(rung) -> None:

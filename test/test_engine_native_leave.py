@@ -51,7 +51,7 @@ from kiro_crew.config import paths as paths_mod
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 from kiro_crew.fabric_session_verdict import Tri, facts_at_placement, join_refusal
 from kiro_crew.llm_helpers import acp_error_is_session_not_found
-from kiro_crew.providers import chat_share, chat_share_fabric
+from kiro_crew.providers import chat_share_fabric
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 fabric = pytest.mark.usefixtures("runtime_fabric_on")
@@ -281,8 +281,10 @@ class _Starts:
             return self._spec_generation, era, tier, ssh, self._kas_telemetry
 
         monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: config)
-        monkeypatch.setattr(chat_share, "kas_chat_sharing_ready", lambda pin="", floor=(): True)
-        monkeypatch.setattr(chat_share, "member_scope_of", lambda key: ("", ""))
+        monkeypatch.setattr(
+            chat_share_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): True
+        )
+        monkeypatch.setattr(chat_share_fabric, "member_scope_of", lambda key: ("", ""))
         monkeypatch.setattr(chat_share_fabric, "_refuses_native_subagents", native_never)
         monkeypatch.setattr(chat_share_fabric.ChatSharePlacement, "_read_confirmation", holds)
         monkeypatch.setattr("kiro_crew.agent.require_fork_governance", lambda *_a: None)

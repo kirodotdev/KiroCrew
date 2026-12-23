@@ -1126,7 +1126,7 @@ async def resolve_chat_share(
     if runtime_fabric_on():
         from kiro_crew.providers.chat_share_fabric import resolve_chat_share as on  # noqa: PLC0415
 
-        return await on(
+        placed = await on(
             provider,
             work_dir=work_dir,
             agent=agent,
@@ -1138,6 +1138,7 @@ async def resolve_chat_share(
             launch_agent=launch_agent,
             remote_workspace=remote_workspace,
         )
+        return cast(Any, placed)  # the fabric's own class, with main's methods
     try:
         from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig

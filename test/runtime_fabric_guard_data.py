@@ -199,6 +199,8 @@ SWITCH_PROXIES: dict[str, str] = {
     # not None`` folds to False. Its caller is edition_locks.runtime_fabric_tier, which
     # the two path rows of hooks.GATE_TIERS call.
     "runtime_fabric_gate": "kiro_crew.edition_locks",
+    # Off False; on, ``limits_off``'s answer: main's code asks it for every limit.
+    "limit_lifted": "kiro_crew.edition_locks",
 }
 
 #: Functions whose returned value is the switch AND something (``and``/``or``/``not``/
@@ -208,12 +210,14 @@ SWITCH_VALUE_PROXIES: frozenset[tuple[str, str]] = frozenset(
     {
         ("kiro_crew.spec_env_launch_hints", "launch_hint"),
         ("kiro_crew.fabric_fields", "tool_off"),
-        # Fabric module: its callers are fabric modules.
+        # Fabric modules: their callers are fabric modules.
+        ("kiro_crew.agent_budget", "AgentBudget.enabled"),
         ("kiro_crew.worker_mcp_selection", "takes_default"),
         ("kiro_crew.worker_mcp_selection", "bare_of"),
         # Seams that return ``x if runtime_fabric_on() else y`` (main's value off).
         ("kiro_crew.acp.chat_runtime_sharing_fabric", "_chat_floor"),
         ("kiro_crew.acp.kas_engine_subagents", "engine_subagents_on"),
+        ("kiro_crew.acp.kas_subagent_sharing", "parent_places_capped"),
         ("kiro_crew.dashboard.listen_backlog", "dashboard_listen_backlog"),
         ("kiro_crew.executors", "_embed_admission_width"),
         ("kiro_crew.executors", "_embed_workers"),
@@ -320,7 +324,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.executors", "liveness_executor"),
         ("kiro_crew.executors", "run_in_embed_pool"),
         ("kiro_crew.recall_pool", "RecallPool._free_memory_mb_now"),
-        ("kiro_crew.resource_status", "_host_memory_lifted"),
+        ("kiro_crew.resource_status", "admission_check"),
         ("kiro_crew.resource_status", "adaptive_state"),
         ("kiro_crew.resource_status", "inject_xdist_auto_cap"),
         ("kiro_crew.resource_status", "prewarm_allowance"),
@@ -451,7 +455,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.gatewayd", "_acquire_backend._spawn_admitted"),
         ("kiro_crew.mcp_gateway.gatewayd", "_has_outstanding_work"),
         ("kiro_crew.mcp_gateway.gatewayd", "run_gatewayd"),
-        ("kiro_crew.mcp_gateway.host_budget", "_memory_lifted"),
+        ("kiro_crew.mcp_gateway.host_budget", "resolve_limits"),
         # A server a roots request withdrew keeps its daemon target (rewriter_fabric).
         ("kiro_crew.mcp_gateway.rewriter", "rewrite_agents"),
         ("kiro_crew.mcp_gateway.rewriter", "rewrite_agents._mate_half._publish_mate"),
@@ -577,15 +581,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.worker_pool", "WorkerPool._get_or_create"),
         ("kiro_crew.acp.session_handle_agent_turns", "new_session_queue"),
         ("kiro_crew.acp.session_handle_native_children", "_note_never_parks"),
-        ("kiro_crew.acp.chat_runtime_sharing", "chat_runtime_cap"),
         ("kiro_crew.acp.chat_runtime_sharing", "chat_runtime_sharing_enabled"),
-        ("kiro_crew.acp.chat_runtime_sharing", "chat_runtime_sharing_preview_on"),
         ("kiro_crew.acp.chat_runtime_sharing", "engine_shares_chats"),
-        ("kiro_crew.acp.chat_runtime_sharing", "kas_chat_sharing_ready"),
-        ("kiro_crew.acp.chat_runtime_sharing", "last_kas_ready"),
-        ("kiro_crew.acp.chat_runtime_sharing", "member_scope_of"),
-        ("kiro_crew.acp.chat_runtime_sharing", "per_session_fields"),
-        ("kiro_crew.acp.chat_runtime_sharing", "share_principal_of"),
         ("kiro_crew.acp.kas_engine_subagents", "engine_subagents_on"),
         ("kiro_crew.acp.kas_hook_coverage", "hook_held_grants"),
         ("kiro_crew.acp.runtime_reader_loop", "_reader_loop"),
@@ -616,7 +613,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.session_provider", "AcpSessionProvider._work_dir"),
         ("kiro_crew.acp.session_provider_shared", "shutdown_shared"),
         ("kiro_crew.acp.session_start_withheld", "withheld_for_scope"),
-        ("kiro_crew.agent_sdk.chat_runtime_sharing", "__getattr__"),
         ("kiro_crew.agent_sdk.kas_project_hooks", "person_turn_reprojects"),
         ("kiro_crew.consolidation_gate", "keys"),
         ("kiro_crew.llm_helpers_parts.backend_errors", "throttle_retry_delay"),
@@ -1005,6 +1001,12 @@ G2_EXCEPTIONS: dict[tuple[str, str, str], str] = {
     "`if runtime_fabric_on():`; off that writer runs main's loop and never calls it",
     (
         "kiro_crew.edition_locks",
+        "limit_lifted",
+        "kiro_crew.limits_off",
+    ): "the import sits after `if not runtime_fabric_on(): return False` in the switch's own "
+    "module, where the guard binds no imported switch name; off it returns False",
+    (
+        "kiro_crew.edition_locks",
         "runtime_fabric_gate",
         "kiro_crew.hooks_fabric",
     ): "ruled 17:28 PST: the import sits under `if runtime_fabric_on():` in the switch's "
@@ -1063,14 +1065,6 @@ OFF_PROCESS_ENTRIES: tuple[str, ...] = (
 #: Main's names stay, in main's order, and each added name resolves.
 #: ``test_off_all_is_mains_plus_the_written_additions`` pins this exactly.
 OFF_ALL_ADDED: dict[str, frozenset[str]] = {
-    "kiro_crew.acp.chat_runtime_sharing": frozenset(
-        {
-            "SHARING_ON_BY_DEFAULT",
-            "chat_runtime_sharing_preview_on",
-            "last_kas_ready",
-            "share_principal_of",
-        }
-    ),
     "kiro_crew.acp.client": frozenset({"liveness_executor"}),
     "kiro_crew.agent_sdk.kas_subagent_runs": frozenset(
         {"own_agents_keep_their_servers", "parent_places_capped", "settled_unconfirmed_teardowns"}
@@ -1084,8 +1078,6 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
             "FABRIC_MAX_PER_CREATOR",
             "FABRIC_SUBAGENT_AUTO_MAX",
             "RUNTIME_FABRIC_PREVIEW",
-            "UNSHARED_MAX_PER_CREATOR",
-            "UNSHARED_SUBAGENT_AUTO_MAX",
             "resolve_effort",
             "resolve_model",
         }

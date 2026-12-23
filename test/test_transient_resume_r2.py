@@ -105,10 +105,10 @@ def test_a_display_inject_keeps_the_streak() -> None:
     half = {"role": "assistant", "content": "half"}
     shown = {"role": "inject", "content": "policy notice"}  # no turn injectKind
     rows = [user, err, _pending(1), resumed, half, shown, err]
-    assert tr.tries_in(rows) == 1
+    assert tr.streak(rows)[0] == 1
     for n in range(2, 7):
         rows += [_pending(n), resumed, half, shown, err]
-    assert tr.tries_in(rows) == 6  # the cap bites: six spent
+    assert tr.streak(rows)[0] == 6  # the cap bites: six spent
 
 
 def _anchor(slot: _ChatSlot) -> None:

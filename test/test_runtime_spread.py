@@ -25,7 +25,7 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 def fresh(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(rof, "_now", lambda: now[0])
-    monkeypatch.setattr(runtime_spread, "engine_ceiling", lambda: 3)
+    monkeypatch.setattr(runtime_spread, "spread_processes", lambda: 3)
     ro._reset_for_tests()
     yield now
     ro._reset_for_tests()
@@ -54,7 +54,7 @@ def _per_runtime(placed):
 
 
 def test_workers_started_one_after_another_spread_up_to_the_ceiling(fresh):
-    n = runtime_spread.busy_per_engine() * 3 + 2
+    n = runtime_spread.BUSY_PER_ENGINE * 3 + 2
     placed = _place_one_by_one([f"wf-pool:wf_1:{i}" for i in range(n)], fresh)
     per = _per_runtime(placed)
     assert len(per) == 3
@@ -63,7 +63,7 @@ def test_workers_started_one_after_another_spread_up_to_the_ceiling(fresh):
 
 
 def test_spawn_run_workers_spread_like_workflow_steps(fresh):
-    n = runtime_spread.busy_per_engine() * 3 + 2
+    n = runtime_spread.BUSY_PER_ENGINE * 3 + 2
     placed = _place_one_by_one([f"subagent:{i:04d}" for i in range(n)], fresh)
     per = _per_runtime(placed)
     assert len(per) == 3 and max(per) - min(per) <= 1
@@ -75,8 +75,8 @@ def test_chats_started_one_after_another_still_share_one_engine(fresh):
 
 
 def test_place_founds_only_while_every_engine_is_full(monkeypatch):
-    monkeypatch.setattr(runtime_spread, "engine_ceiling", lambda: 3)
-    full = runtime_spread.busy_per_engine()
+    monkeypatch.setattr(runtime_spread, "spread_processes", lambda: 3)
+    full = runtime_spread.BUSY_PER_ENGINE
     assert runtime_spread.place([full, full - 1], engines=2) == 1
     assert runtime_spread.place([full, full], engines=2) is None
     assert runtime_spread.place([full + 3, full, full], engines=3) == 1
@@ -89,7 +89,7 @@ def test_at_the_memory_ceiling_a_step_joins_the_open_engine_with_the_fewest(
     """Many cores and little memory: the spread asks for a third engine the ceiling does
     not allow, while both engines have room and nothing is starting on them."""
     monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
-    full = runtime_spread.busy_per_engine()
+    full = runtime_spread.BUSY_PER_ENGINE
     spawn = runtime_spawner()
 
     async def run():

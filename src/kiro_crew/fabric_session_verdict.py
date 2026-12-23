@@ -12,8 +12,7 @@ already makes stay with it
 
 The answers:
 
-* :func:`join_refusal` (:func:`may_join_shared_engine` is the boolean over it): why the
-  session keeps an engine of its own.
+* :func:`join_refusal`: why the session keeps an engine of its own.
 * :func:`http_replace_scope`: which MCP entries the HTTP front may replace.
 * :func:`may_hibernate_early`: whether an idle session may leave before the ordinary
   idle timeout.
@@ -90,41 +89,6 @@ class SessionFacts:
     org_rule_start: str | None = None
     resumable: bool | None = None
     engine_native: Tri | None = None
-
-
-@dataclass(frozen=True)
-class RefusalRow:
-    """One code a start's join refusal can carry; ``main_twin`` is main's code for the
-    same refusal, ``None`` for one only the fabric gives."""
-
-    code: str
-    main_twin: str | None
-
-
-#: Every join refusal code the package gives. ``test_fabric_session_verdict.py`` reads
-#: the codes from the source and fails on one missing here, so a new code joins this
-#: table, and ``metrics.chat_runtime_share.FABRIC_REFUSAL_REASONS`` when main has no twin
-#: of it, in the same change.
-JOIN_REFUSALS: Final[tuple[RefusalRow, ...]] = (
-    RefusalRow("sharing_disabled", "sharing_disabled"),
-    RefusalRow("backend_not_chat_shareable", "backend_not_chat_shareable"),
-    RefusalRow("harness_switched_off", "harness_switched_off"),
-    RefusalRow("kas_engine_not_shareable", "kas_engine_not_shareable"),
-    RefusalRow("mcp_registry_governed", "mcp_registry_governed"),
-    RefusalRow("session_environment", "session_environment"),
-    RefusalRow("session_workspace", "session_workspace"),
-    RefusalRow("memory_mode_not_shareable", "memory_mode_not_shareable"),
-    RefusalRow("origin_not_dashboard", "origin_not_dashboard"),
-    RefusalRow("member_session", "member_session"),
-    RefusalRow("auto_permission_mode", "auto_permission_mode"),
-    RefusalRow("native_subagents", "native_subagents"),
-    RefusalRow("same_name_mcp_unrecorded", None),
-    RefusalRow("harness_version_unrecorded", None),
-    RefusalRow("harness_below_recorded_floor", None),
-    RefusalRow("session_masks_unreadable", None),
-    RefusalRow("shared_crew_hard_limits", None),
-    RefusalRow("session_engine_native", None),
-)
 
 
 def facts_in_memory(session_key: str | None, *, remote_workspace: bool) -> SessionFacts:
@@ -209,7 +173,9 @@ def read_masks(session_key: str | None) -> Tri:
 
 
 def join_refusal(facts: SessionFacts) -> str:
-    """The :data:`JOIN_REFUSALS` code that keeps the session on its own engine, or ``""``.
+    """The code that keeps the session on its own engine, or ``""``.
+
+    A new code joins ``metrics.chat_runtime_share.FABRIC_REFUSAL_REASONS`` in the same change.
 
     The two refusals main has too, in the order ``chat_sharing_ineligible_reason`` asks,
     then Shared Crew's hard mode, then masks that could not be read, then an engine that
@@ -233,11 +199,6 @@ def join_refusal(facts: SessionFacts) -> str:
 
 def _engine_native(facts: SessionFacts | None) -> bool:
     return facts is not None and facts.engine_native in (Tri.YES, Tri.UNKNOWN)
-
-
-def may_join_shared_engine(facts: SessionFacts) -> bool:
-    """Whether no fact here keeps the session off a shared engine."""
-    return not join_refusal(facts)
 
 
 def child_may_ride(

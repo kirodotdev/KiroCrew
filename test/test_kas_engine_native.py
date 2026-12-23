@@ -33,7 +33,7 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.fabric_session_verdict import SessionFacts, Tri
-from kiro_crew.providers import chat_share, chat_share_fabric
+from kiro_crew.providers import chat_share_fabric
 from kiro_crew.subagent import SubagentInfo
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.workflows import shared_nodes
@@ -285,9 +285,9 @@ def gateway(monkeypatch):
         return _Runtime(next(pids))
 
     monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: config)
-    monkeypatch.setattr(chat_share, "kas_chat_sharing_ready", lambda pin="", floor=(): True)
-    monkeypatch.setattr(chat_share, "member_scope_of", lambda key: ("", ""))
-    monkeypatch.setattr(chat_share, "record_refused", refused)
+    monkeypatch.setattr(chat_share_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): True)
+    monkeypatch.setattr(chat_share_fabric, "member_scope_of", lambda key: ("", ""))
+    monkeypatch.setattr(chat_share_fabric, "record_refused", refused)
     monkeypatch.setattr(chat_share_fabric, "_refuses_native_subagents", native_never)
     monkeypatch.setattr(chat_share_fabric.ChatSharePlacement, "_read_confirmation", holds)
     monkeypatch.setattr("kiro_crew.agent.require_fork_governance", lambda *_a: None)

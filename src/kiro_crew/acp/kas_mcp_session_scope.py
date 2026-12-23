@@ -52,12 +52,11 @@ whole session.
 from __future__ import annotations
 
 import hashlib
-import threading
 from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Any
 
-from kiro_crew import mcp_remote_session_fabric
+from kiro_crew import mcp_remote_session_fabric, session_scratch_fabric
 from kiro_crew.acp import kas_mcp_lazy_launch
 from kiro_crew.acp.kas_agents_mcp_servers import MANAGED_MCP_SERVER_NAMES
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
@@ -67,13 +66,10 @@ SESSION_SCOPE_ENV = "KIROCREW_MCP_SESSION_SCOPE"
 
 
 #: Child session key -> the key whose scope it takes, for a child placed on its
-#: parent's process. Bounded; a key is never reused, so an evicted entry costs a
-#: resume of a very old child its join, never another chat's servers.
+#: parent's process. Bounded (``session_scratch_fabric.keep``); a key is never reused, so
+#: an evicted entry costs a resume of a very old child its join, never another chat's
+#: servers.
 _PARENT_SCOPES: "OrderedDict[str, str]" = OrderedDict()
-_PARENT_SCOPES_MAX = 8192
-_PARENT_SCOPES_LOCK = threading.Lock()
-#: Most parent hops followed: a sub-agent of a sub-agent of a chat is two.
-_MAX_HOPS = 16
 
 
 def share_parent_scope(child_key: str, parent_key: str) -> None:
@@ -84,13 +80,8 @@ def share_parent_scope(child_key: str, parent_key: str) -> None:
     ``SessionAllocationService.open_task_session`` with a chosen runtime). A child
     that does not join keeps its own scope.
     """
-    if not child_key or not parent_key or child_key == parent_key:
-        return
-    with _PARENT_SCOPES_LOCK:
-        _PARENT_SCOPES.pop(child_key, None)
-        _PARENT_SCOPES[child_key] = parent_key
-        while len(_PARENT_SCOPES) > _PARENT_SCOPES_MAX:
-            _PARENT_SCOPES.popitem(last=False)
+    if child_key and parent_key and child_key != parent_key:
+        session_scratch_fabric.keep(_PARENT_SCOPES, child_key, parent_key)
 
 
 #: Scope owner key -> {lazy cache key: the ``--gen`` it last declared}. A child on
@@ -101,30 +92,17 @@ _OWNER_GENERATIONS: "OrderedDict[str, dict[str, str]]" = OrderedDict()
 
 def note_owner_generations(owner_key: str, generations: Mapping[str, str]) -> None:
     """Record the generations scope owner *owner_key* has just declared."""
-    with _PARENT_SCOPES_LOCK:
-        _OWNER_GENERATIONS.pop(owner_key, None)
-        _OWNER_GENERATIONS[owner_key] = dict(generations)
-        while len(_OWNER_GENERATIONS) > _PARENT_SCOPES_MAX:
-            _OWNER_GENERATIONS.popitem(last=False)
+    session_scratch_fabric.keep(_OWNER_GENERATIONS, owner_key, dict(generations))
 
 
 def owner_generations(owner_key: str) -> dict[str, str]:
     """The generations *owner_key* last declared (empty when it has not)."""
-    with _PARENT_SCOPES_LOCK:
-        return dict(_OWNER_GENERATIONS.get(owner_key) or {})
+    return dict(_OWNER_GENERATIONS.get(owner_key) or {})
 
 
 def scope_owner(session_key: str) -> str:
     """The key whose scope *session_key* takes: its root chat's on a shared parent."""
-    key, seen = session_key, {session_key}
-    with _PARENT_SCOPES_LOCK:
-        for _ in range(_MAX_HOPS):
-            parent = _PARENT_SCOPES.get(key)
-            if not parent or parent in seen:
-                break
-            seen.add(parent)
-            key = parent
-    return key
+    return session_scratch_fabric.top_of(_PARENT_SCOPES, session_key)
 
 
 def session_scope(session_key: str) -> str:

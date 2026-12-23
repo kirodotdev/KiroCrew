@@ -8306,7 +8306,7 @@ it), harness and session-environment choice, empty), while its engine
 shares chats now (`engine_shares_now`, read by the budget from memory each time it
 weighs the claim, at a direct grant and at every pass of the line: chat sharing on
 in the live config, the last KAS start's own readiness answer for the default
-pin, `chat_runtime_sharing.last_kas_ready`, True, and an engine key without the work
+pin, `chat_runtime_sharing_fabric.last_kas_ready`, True, and an engine key without the work
 folder: on macOS, where the key holds it, a lean claim weighs whole) weighs
 `LEAN_SESSION_COST_MB` (20, the most a dispatched worker took at any hold of three
 32 GB host runs, 200 to 1000 workers: 19.5 MB PSS) over `SESSION_COST_MB`, plus `SERVER_COST_MB` (16) for each server the worker names
@@ -8381,7 +8381,7 @@ shares, weighs `EVERY_SERVER_WEIGHT` (2 slots, 256 MB) instead of one; a held en
 claim of that record re-weighed by `_reprice` drops to that weight, not to one slot
 (`turn_class.engine_price` hands the budget the price as `_EveryServer`, whose `floor`
 the budget reads). A non-person claim whose session runs outside the sharing backend
-(a Bot pinned to Claude, `spawn_run backend=codex`, a crewmate pin; `chat_runtime_sharing.SHARING_ON_BY_DEFAULT`)
+(a Bot pinned to Claude, `spawn_run backend=codex`, a crewmate pin; `chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT`)
 weighs main's `agent.subagent_cost_gb` in slots, 4 at the default 0.5 GB, a whole process
 (`agent_budget.main_price`, from `turn_class.engine_price` and the sub-agent's own claim), but only
 where the gateway's memory limits are lifted (`limits_off.gateway_lifted(HOST_MEMORY)`) and its chats

@@ -65,18 +65,15 @@ def _memory_pressure_hold_impl(self: _GateMixin, *, floor_gb: float | None = Non
     mgr = self._manager
     level: int | None = None
     try:
-        from kiro_crew.edition_locks import runtime_fabric_on
+        from kiro_crew.edition_locks import limit_lifted
 
         reading = read_memory_pressure_level()
         held = pressure_level_held(reading)
-        if held and runtime_fabric_on():
-            from kiro_crew import limits_off  # noqa: PLC0415 -- on only
-
-            if limits_off.lifted(limits_off.MEMORY_GATE):
-                # Lifted for this read's backend (the gateway's, for the chat
-                # pre-warm): a row held for another backend, its label and the
-                # episode are that backend's reads to end, not this one's.
-                return None
+        if held and limit_lifted("memory_gate"):
+            # Lifted for this read's backend (the gateway's, for the chat
+            # pre-warm): a row held for another backend, its label and the
+            # episode are that backend's reads to end, not this one's.
+            return None
         if held:
             if floor_gb is None:
                 floor_gb, _cost = _spawn_memory_floor_and_cost()

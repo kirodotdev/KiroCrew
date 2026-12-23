@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING, Final
 from kiro_crew.acp.chat_runtime_sharing import (
     _SHAREABLE_MEMORY_MODES,
     CLAUDE_PER_SESSION_FIELDS,
-    SHARING_ON_BY_DEFAULT,
     TOOL_SURFACE_FIELDS,
     _bundle_engine_version,
     _freeze_env,
@@ -187,6 +186,11 @@ def below_floor_reason(backend: str) -> str:
     return "harness_below_recorded_floor" if recent else ""
 
 
+#: Harnesses whose chats share by default; any other shares only once its own switch
+#: (``agent.chat_runtime_sharing_harnesses``) is stored on.
+SHARING_ON_BY_DEFAULT: Final[frozenset[str]] = frozenset({ACP_BACKEND_KAS})
+
+
 #: The share principal every session takes: one pool for every caller of the gateway.
 POOL_PRINCIPAL: Final = "pool"
 
@@ -287,9 +291,7 @@ def chat_runtime_cap(*, sharing_enabled: bool, configured: int) -> int:
     turned off, and a cap of 1 makes every acquisition found its own entry: one
     process per session, which is the unshared behaviour.
 
-    0 is no cap, and so is a lifted ``session_cap`` (:mod:`kiro_crew.limits_off`).
-    A negative value is read as 1 rather than
-    refused. The loader already clamps it, so this is the second line of the same
+    0 is no cap. A negative value is read as 1 rather than refused. The loader already clamps it, so this is the second line of the same
     defence, and the recoverable direction for a nonsensical cap is the behaviour
     that shipped before sharing existed.
     """
@@ -303,9 +305,7 @@ def chat_runtime_cap(*, sharing_enabled: bool, configured: int) -> int:
         FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS,
         int(configured),
     )
-
-    # 0 is "no cap", as is a lifted session cap (``limits_off``).
-    if int(configured) == 0 or limits_off.lifted(limits_off.SESSION_CAP):
+    if int(configured) == 0:
         return limits_off.UNLIMITED
     return max(CHAT_RUNTIME_CAP, int(configured))
 
@@ -335,9 +335,7 @@ def chat_sharing_ineligible_reason(
     :func:`chat_runtime_sharing_harness_enabled` for *backend*: the harness's own
     switch under the preview. Off, it refuses before the engine is asked.
 
-    The decision itself lives here, and :func:`eligible_for_chat_sharing` is the
-    boolean over it, so there is exactly one place the branches are written. The
-    reason is returned rather than only logged because a refusal is invisible
+    The reason is returned rather than only logged because a refusal is invisible
     otherwise: an operator who turned sharing on and still sees one process per
     session has no way to tell WHICH condition refused, and the branch name is
     the whole answer.
@@ -377,65 +375,6 @@ def chat_sharing_ineligible_reason(
     if member_context and not member_scope_known:
         return "member_session"
     return ""
-
-
-def eligible_for_chat_sharing(
-    *,
-    session_key: str | None,
-    memory_mode: str,
-    sharing_enabled: bool,
-    backend: str,
-    member_context: bool,
-    remote_workspace: bool = False,
-    kas_engine_ready: bool = False,
-    member_scope_known: bool = False,
-    harness_enabled: bool = False,
-) -> bool:
-    """Whether this session may join (or found) a shared chat runtime.
-
-    Scoped to :data:`SHAREABLE_ORIGINS`. ``telemetry_channel_of`` is the repository's
-    single classification of a session key's origin: a hook, task-runner, subagent or
-    channel-bound key classifies as something else, so each keeps its own process
-    without this function naming any of them.
-
-    A chat slot is necessary but NOT sufficient. ``backend`` must also be a host
-    that may share a runtime under a top-level CHAT slot, asked as membership in
-    ``ACP_BACKENDS_CHAT_RUNTIME_SHARING`` -- a set decided SEPARATELY from the
-    subagent ``ACP_BACKENDS_SESSION_SHARING`` on purpose (harness-parity H6):
-    serving several subagent sessions on one process does not establish that a
-    top-level chat session may, because the chat teardown is different and it is
-    the chat teardown this membership asserts is safe. A host outside it is served
-    by ``AcpRuntime`` yet its ``destroy()`` may not leave THIS session's resume
-    record intact: the shared teardown destroys this session's handle to leave a
-    process it may not kill, so on such a host every ordinary chat close would
-    discard its own resume record. Membership is asked rather than a specific host
-    being excluded, so a host added later is out until someone puts it in
-    deliberately -- and it names the CHAT set, so a backend that shares subagent
-    sessions is not silently granted chat sharing on top.
-
-    This cannot be settled by the compatibility key: two sessions on the SAME
-    unsupported backend have equal keys, so they would share with each other,
-    which is the broken case rather than a safe one.
-
-    On a harness in :data:`BOT_SHARING_BACKENDS` a Bot (crew-member) session's key
-    leaves the Bot and store out (``trust_scope_for``), so Bots share a process; on
-    any other harness the key carries the member and its store, so two Bots' keys
-    never match. A member whose record cannot
-    be read (``member_scope_known`` False) is refused. What a member session
-    needs per session (the member resource projection, the DM dashboard mount,
-    the memory stub's token) is carried by ``create_session`` for that session.
-    """
-    return not chat_sharing_ineligible_reason(
-        session_key=session_key,
-        memory_mode=memory_mode,
-        member_context=member_context,
-        sharing_enabled=sharing_enabled,
-        backend=backend,
-        remote_workspace=remote_workspace,
-        kas_engine_ready=kas_engine_ready,
-        member_scope_known=member_scope_known,
-        harness_enabled=harness_enabled,
-    )
 
 
 def share_principal_of(session_key: str) -> str:
@@ -825,7 +764,6 @@ __all__ = [
     "ChatRuntimeKey",
     "chat_runtime_cap",
     "chat_sharing_ineligible_reason",
-    "eligible_for_chat_sharing",
     "engine_shares_chats",
     "kas_chat_sharing_ready",
     "last_kas_ready",

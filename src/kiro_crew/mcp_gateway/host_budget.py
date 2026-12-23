@@ -101,22 +101,6 @@ def _nofile_soft_limit() -> int:
     return platform_compat.nofile_soft_limit()
 
 
-def _memory_lifted() -> bool:
-    """Whether no memory reading sets the automatic process ceiling.
-
-    Off, never: main's ceiling. With the runtime fabric on, lifted by default
-    (``limits_off.HOST_MEMORY``), so an automatic ceiling stays ``0``, unbounded;
-    the descriptor ceiling keeps the daemon from EMFILE either way.
-    """
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
-
-    if not runtime_fabric_on():
-        return False
-    from kiro_crew import limits_off  # noqa: PLC0415 -- on only
-
-    return limits_off.lifted(limits_off.HOST_MEMORY)
-
-
 def resolve_limits(
     *,
     max_procs: int,
@@ -144,8 +128,12 @@ def resolve_limits(
     already bounds the reservation and a second bound on the same estimate would
     double-count it.
     """
+    from kiro_crew.edition_locks import limit_lifted  # noqa: PLC0415
+
     procs = max_procs
-    if procs == 0 and not _memory_lifted():
+    # Lifted, an automatic ceiling stays 0, unbounded: the descriptor ceiling below keeps
+    # the daemon from EMFILE.
+    if procs == 0 and not limit_lifted("host_memory"):
         if memory_mb is not None and memory_mb > 0:
             procs = int(memory_mb // DEFAULT_BACKEND_RSS_MB)
         procs = max(procs, _AUTO_PROCS_FLOOR, max_backends)

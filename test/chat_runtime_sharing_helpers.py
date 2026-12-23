@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from kiro_crew.acp_backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
-from kiro_crew.providers import chat_share
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
@@ -144,9 +143,9 @@ class PlacementGateway:
         )
         with (
             patch("kiro_crew.config.live.snapshot", return_value=cfg),
-            patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
-            patch.object(chat_share, "member_scope_of", return_value=("", "")),
-            patch.object(chat_share, "record_refused", self.refused),
+            patch.object(chat_share_fabric, "kas_chat_sharing_ready", return_value=True),
+            patch.object(chat_share_fabric, "member_scope_of", return_value=("", "")),
+            patch.object(chat_share_fabric, "record_refused", self.refused),
             patch.object(chat_share_fabric, "_refuses_native_subagents", _native_never),
         ):
             return await chat_share_fabric.resolve_chat_share(

@@ -14,7 +14,7 @@ session waits, a resume of a saved chat and a session whose process died include
 A person's start waiting here goes first when the pause ends (``cpu_lane``'s
 order). No start waits more than :data:`MAX_WAIT_SECS`: past that it goes ahead,
 so a host that keeps paging still serves, as slowly as it can.
-With the runtime fabric off the pause is lifted (``limits_off.START_PAUSE``), as on main.
+Nothing imports this with the runtime fabric off, as main has no pause.
 
 The watchdog's thread writes the deadline and the event loop reads it: one float,
 replaced whole.
@@ -50,13 +50,8 @@ def _now() -> float:
 def note_paging(*, now: float | None = None) -> None:
     """The gateway is paging: pause new starts for :data:`PAUSE_SECS` from now.
 
-    Safe from any thread. Logged once per pause. Nothing while the pause is lifted
-    (the runtime fabric off: ``limits_off``), as main has no pause.
+    Safe from any thread. Logged once per pause.
     """
-    from kiro_crew import limits_off
-
-    if limits_off.lifted(limits_off.START_PAUSE):
-        return
     at = _now() if now is None else now
     was_paused = at < _state["until"]
     _state["until"] = max(_state["until"], at + PAUSE_SECS)
@@ -70,10 +65,6 @@ def note_paging(*, now: float | None = None) -> None:
 
 def paused(*, now: float | None = None) -> bool:
     """Whether new starts are paused now."""
-    from kiro_crew import limits_off
-
-    if limits_off.lifted(limits_off.START_PAUSE):
-        return False
     return (_now() if now is None else now) < _state["until"]
 
 

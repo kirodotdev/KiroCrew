@@ -29,7 +29,6 @@ src/kiro_crew/acp/session_provider_new_conversation.py	new_conversation
 src/kiro_crew/acp/worker_pool.py	<module>
 src/kiro_crew/agent_materialization/worker_agent.py	worker_prompt
 src/kiro_crew/agent_sdk/backends.py	<module>
-src/kiro_crew/agent_sdk/chat_runtime_sharing.py	<module>
 src/kiro_crew/agent_sdk/kas_subagent_runs.py	<module>
 src/kiro_crew/agent_sdk/worker_session_spec.py	worker_session_spec
 src/kiro_crew/auth/store.py	TokenStore.with_signout_lock

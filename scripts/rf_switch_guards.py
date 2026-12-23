@@ -526,7 +526,7 @@ def scan_fabric_imports(
     is_package = rel.endswith("__init__.py")
     tree = ast.parse(source, filename=rel)
     parents = _parents(tree)
-    names = _Names(tree, module, is_package)
+    names = _Names(tree, module, is_package, _PROXIES)
     out: list[Finding] = []
     for node in ast.walk(tree):
         targets = _fabric_targets(node, module, is_package, is_fabric)
