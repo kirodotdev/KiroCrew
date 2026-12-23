@@ -148,13 +148,13 @@ def starts_alone(session_key: str) -> bool:
     process per suspect would end more engines than it saves.
     """
     from kiro_crew.agent_budget import AGENT_BUDGET
-    from kiro_crew.runtime_ownership_leases_fabric import ENGINE_FOUND_MB
+    from kiro_crew.agent_budget_price import ENGINE_COST_MB
 
     streak = runtime_death.shared_deaths(_streak_key.get(session_key, session_key))
     if streak < ALONE_AFTER:
         return False
     room = AGENT_BUDGET.founding_room_mb()
-    return room is None or room >= ENGINE_FOUND_MB
+    return room is None or room >= ENGINE_COST_MB
 
 
 def place(

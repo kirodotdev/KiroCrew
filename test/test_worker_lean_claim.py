@@ -254,7 +254,7 @@ def test_what_rules_lean_out_takes_no_hop(monkeypatch, case):
 
 def test_the_budget_claim_passes_lean_and_a_conductor_is_never_lean(monkeypatch):
     from kiro_crew import claims_fabric
-    from kiro_crew.agent_budget import AGENT_BUDGET
+    from kiro_crew.agent_budget import AGENT_BUDGET, LEAN_WEIGHT
     from kiro_crew.start_priority import StartPriority
 
     seen = []
@@ -277,7 +277,7 @@ def test_the_budget_claim_passes_lean_and_a_conductor_is_never_lean(monkeypatch)
                 pass
 
     asyncio.run(run())
-    assert seen == [True, False]
+    assert seen == [LEAN_WEIGHT, 0.0]
 
 
 def _ledger(monkeypatch, bound: dict[str, str]) -> None:
@@ -671,12 +671,12 @@ def test_the_budget_claim_passes_the_own_engine_price(monkeypatch):
     assert seen == [(False, True)]
 
 
-def test_a_person_never_pays_the_own_engine_price():
-    from kiro_crew.agent_budget import PRIORITY_PERSON
+def test_a_person_pays_the_price_of_an_engine_of_their_own():
+    from kiro_crew.agent_budget import OWN_ENGINE_WEIGHT, PRIORITY_PERSON
 
     budget = _budget()
     asyncio.run(budget.acquire(KEY, priority=PRIORITY_PERSON, own_engine=True))
-    assert budget.in_use == 1.0
+    assert budget.in_use == OWN_ENGINE_WEIGHT
 
 
 def test_a_mac_engine_keyed_by_folder_takes_no_lean_price(world, monkeypatch):
@@ -1104,7 +1104,7 @@ def test_the_budget_claim_prices_a_bound_default_worker_below_the_floor_an_engin
     """``_budget_claim`` itself: a bound worker on the default template with an empty
     selection weighs an engine while the engine does not share, whatever its record says."""
     from kiro_crew import claims_fabric
-    from kiro_crew.agent_budget import OWN_ENGINE_COST_MB, OWN_ENGINE_WEIGHT, SESSION_COST_MB
+    from kiro_crew.agent_budget import ENGINE_COST_MB, OWN_ENGINE_WEIGHT, SESSION_COST_MB
     from kiro_crew.start_priority import StartPriority
 
     budget = _budget()
@@ -1125,7 +1125,7 @@ def test_the_budget_claim_prices_a_bound_default_worker_below_the_floor_an_engin
         crs_fabric.note_kas_ready("", True)
         turn_class.forget()
     assert weight == OWN_ENGINE_WEIGHT
-    assert weight * SESSION_COST_MB == OWN_ENGINE_COST_MB == 384
+    assert weight * SESSION_COST_MB == ENGINE_COST_MB == 384
 
 
 #: Every server of the 32 GB rows' home, all granted at once to one worker.
@@ -1162,9 +1162,9 @@ def _priced(selection, granted=(), bot=False) -> ExecutionContext:
     ("state", "weight"),
     [
         ("no list", "lean"),
-        ("named one", 1.0),
-        ("granted one", 1.0),
-        ("granted all eleven", 1.0),
+        ("named one", 0.28125),  # a lean session and one server: (20 + 16) / 128
+        ("granted one", 0.28125),
+        ("granted all eleven", 1.53125),
         ("every server", 2.0),
         ("pin unread", 3.0),
         ("sharing off", 1.0),

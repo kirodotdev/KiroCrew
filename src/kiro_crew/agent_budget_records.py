@@ -28,9 +28,9 @@ class _Waiter:
     #: The conductor whose work this is (``turn_class``): within a class, the share
     #: holding the fewest slots goes first.
     share: str | None = field(default=None, compare=False)
-    #: Whether the claim read lean (``acquire``'s *lean*); its weight is decided
-    #: when it is granted.
-    lean: bool = field(default=False, compare=False)
+    #: What a lean claim weighs (``acquire``'s *lean*), 0 for one that is not; whether it
+    #: takes that weight is decided when it is granted.
+    lean: float = field(default=0.0, compare=False)
     #: Whether the claim's session runs on an engine of its own (``acquire``'s *own_engine*).
     own_engine: "OwnEngine" = field(default=False, compare=False)
     #: Whose rate limit its turn will run under, as far as the claim knows.
@@ -41,7 +41,7 @@ class _Waiter:
 class _Held:
     slots: int
     claims: int = 1
-    #: What each of its slots weighs: 1, :data:`LEAN_WEIGHT`, :data:`EVERY_SERVER_WEIGHT`
+    #: What each of its slots weighs: 1, a lean claim's weight, :data:`EVERY_SERVER_WEIGHT`
     #: or :data:`OWN_ENGINE_WEIGHT`.
     weight: float = 1.0
     #: The parent whose slot this key borrows, if any: ``slots == 0``, or one slot
