@@ -8,12 +8,14 @@ listener is an aiohttp test server on a loopback port the OS picks.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import os
 import socket
 import subprocess
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -59,6 +61,66 @@ def _event(cursor: int, conversation: str = "C1") -> dict[str, Any]:
             "text": f"hello {cursor}",
         },
     }
+
+
+class _Posting:
+    """A running server of two bots that takes each ``set_posting`` in the order it lands.
+
+    The first yes for momo stops right before it lands (``held``) until ``go`` is set."""
+
+    def __init__(self, state_root: Path) -> None:
+        bots = {n: {"session": f"dashboard:{n}", "allow_senders": []} for n in ("momo", "rusty")}
+        spec = settings.parse_server("chat", _server(bots=bots))
+        assert spec is not None
+        self.server = host.ServerProcess(spec, state_root, lambda env: {})
+        self.server.ready.set()
+        self.landed: list[tuple[str, bool]] = []
+        self.held, self.go = asyncio.Event(), asyncio.Event()
+        names = {key: name for name, key in self.server.event_keys.items()}
+        posting = self
+
+        class Client:
+            def __init__(self, url: str, key: str) -> None:
+                self.bot = names.get(key, key)
+
+            async def __aenter__(self) -> Any:
+                return self
+
+            async def __aexit__(self, *exc: Any) -> None:
+                return None
+
+            async def call_tool(self, name: str, arguments: dict[str, Any], timeout: float) -> Any:
+                if self.bot == "momo" and arguments["allowed"]:
+                    posting.held.set()
+                    await asyncio.wait_for(posting.go.wait(), FALLBACK_TIMEOUT_SECS)
+                posting.landed.append((self.bot, arguments["allowed"]))
+                return {}
+
+        self.client = Client
+
+    @contextlib.asynccontextmanager
+    async def pushing(self) -> AsyncIterator[asyncio.Task[None]]:
+        """A push whose yes for momo is held; ended with the block, whatever happens there."""
+        push = asyncio.create_task(self.server._push_posting())
+        try:
+            await asyncio.wait_for(self.held.wait(), FALLBACK_TIMEOUT_SECS)
+            yield push
+        finally:
+            push.cancel()
+            await asyncio.gather(push, return_exceptions=True)
+
+
+@pytest.fixture
+def posting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Posting:
+    made = _Posting(tmp_path)
+    monkeypatch.setattr(host, "McpHttpClient", made.client)
+    return made
+
+
+async def _turns() -> None:
+    """Let every task that can run do so: far more loop turns than one needs to block."""
+    for _ in range(20):
+        await asyncio.sleep(0)
 
 
 class TestCli:
@@ -679,6 +741,63 @@ class TestServerProcess:
 
         monkeypatch.setattr(host, "McpHttpClient", Down)
         await host.ServerProcess(_spec(), tmp_path, lambda env: {})._push_posting()
+
+    @pytest.mark.asyncio
+    async def test_a_removed_bot_s_last_word_is_no_when_a_yes_was_on_its_way(
+        self, posting: _Posting
+    ) -> None:
+        # The held yes has read the key and is not at the server yet.
+        async with posting.pushing() as push:
+            removal = asyncio.create_task(posting.server.remove_bot("momo"))
+            await _turns()
+            landed_ahead = list(posting.landed)
+            posting.go.set()
+            await asyncio.wait_for(asyncio.gather(push, removal), FALLBACK_TIMEOUT_SECS)
+        assert landed_ahead == []  # the no waited behind it
+        assert [yes for bot, yes in posting.landed if bot == "momo"] == [True, False]
+        assert ("rusty", True) in posting.landed
+        assert "momo" not in posting.server.posted
+        assert set(posting.server._posting) == {"rusty"}  # its lock went with its keys
+
+    @pytest.mark.asyncio
+    async def test_the_answer_for_a_removed_bot_is_never_sent_for_one_made_again(
+        self, posting: _Posting
+    ) -> None:
+        posting.go.set()
+        momo = next(b for b in posting.server.spec.bots if b.name == "momo")
+
+        async def permit(session: str, member: str) -> bool:
+            if session == momo.session:  # removed, and made again, while its policy is asked
+                await posting.server.remove_bot("momo")
+                posting.server.add_bot(momo)
+            return True
+
+        posting.server.bot_permitted = permit
+        await posting.server._push_posting()
+        assert posting.landed == [("momo", False), ("rusty", True)]
+
+    @pytest.mark.asyncio
+    async def test_a_yes_that_waited_reads_the_key_again(self, posting: _Posting) -> None:
+        posting.go.set()
+        async with posting.server._posting["momo"]:
+            push = asyncio.create_task(posting.server._push_posting())
+            await _turns()
+            posting.server.event_keys["momo"] = "another"  # removed, and made again
+        await asyncio.wait_for(push, FALLBACK_TIMEOUT_SECS)
+        assert posting.landed == [("rusty", True)]
+
+    @pytest.mark.asyncio
+    async def test_a_stuck_yes_holds_no_other_bot_and_the_removal_ends(
+        self, posting: _Posting, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async with posting.pushing():  # and the held yes never goes on
+            await posting.server.remove_bot("rusty")
+            assert posting.landed == [("rusty", False)]
+            monkeypatch.setattr(host, "REVOKE_WAIT_SECS", 0)
+            await posting.server.remove_bot("momo")
+            assert posting.landed == [("rusty", False)]  # no no ahead of the yes
+            assert "momo" not in posting.server.event_keys
+            assert posting.server.keys_version == 2  # the restart still drops its keys
 
     @pytest.mark.asyncio
     async def test_a_server_whose_app_is_denied_while_it_runs_is_stopped(
