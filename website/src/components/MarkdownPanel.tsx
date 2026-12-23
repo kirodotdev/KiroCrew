@@ -1,4 +1,4 @@
-import { composerDraftStoreFor } from '../utils/composerDraftStore'
+import { composerDraftStoreFor, hasComposerDraft } from '../utils/composerDraftStore'
 import { clearAnnotationHighlight, paintAnnotationHighlight } from '../utils/annotationHighlight'
 import { memo, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useImperativeHandle, forwardRef } from 'react'
 import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
@@ -11,7 +11,7 @@ import { useConfirm } from './ConfirmDialog'
 import Clickable from './Clickable'
 import { formatCommentsMessage, instructionDraftKeyFor, type InlineComment } from './CommentOverlay'
 import { useImageBoxDraft, useImageBoxHost } from './useImageBoxComments'
-import { ImageCommentCtx, popoverBesideBox, type PlainRect } from '../utils/imageComments'
+import { ImageCommentCtx, imageBoxDraftStoreKey, popoverBesideBox, type PlainRect } from '../utils/imageComments'
 import SelectionToolbar, { type SelectionAction, type SelectionComposer } from './SelectionToolbar'
 import MarkdownOutlineRail from './MarkdownToc'
 import { usePersistedBool } from '../hooks/usePersistedBool'
@@ -161,6 +161,13 @@ interface Props {
    *  this is what lets the document come back where the user left it (see
    *  `useScrollMemory`). Omitted by hosts without that lifecycle. */
   scrollMemoryKey?: string
+  /** The entry of the pending-comment store (`utils/commentDrafts`) this
+   *  panel's comment list is kept under. Defaults to `filePath`, the entry
+   *  every side-panel tab on the file shares; a host whose list must stay its
+   *  own (the file pop-out window, per chat) names a separate one. The list and
+   *  the typed selection-composer and image-box drafts are kept under it; the
+   *  file and its anchors are not. */
+  commentDraftKey?: string
   /** Open a folder as a folder tab in the host's side panel. When passed, the
    *  header path's right-click menu offers "Show folder in side panel", an
    *  in-app action that works whichever machine the browser is on. */
@@ -173,6 +180,9 @@ interface Props {
   /** Whether the buffer is now the only copy of a file deleted on disk, for a host
    *  whose own close (a window's) does not pass through this panel's guard. */
   onLastCopyChange?: (lastCopy: boolean) => void
+  /** Shown just above the pending-comment list, in the full-screen view too: a
+   *  host's word on how the last send of these comments went. */
+  commentStatus?: React.ReactNode
 }
 
 import { type PierreEditorHandle, type RevealTarget } from '../pierre'
@@ -201,6 +211,18 @@ const RICH_FILE_TYPES = ['image', 'svg', 'csv', 'json', 'jsonl', 'html', 'pdf', 
  *  toggle swaps the viewer for the text editor, as markdown's does. */
 const TEXT_EDITABLE_RICH_TYPES = new Set(['csv', 'json', 'jsonl', 'html', 'excalidraw'])
 
+/** The draft store a panel's selection-composer drafts are kept in, by its
+ *  comment-list key (`commentDraftKey ?? filePath`). */
+const commentComposerDraftKey = (commentsKey: string): string => `mc-comment-composer-draft:${commentsKey}`
+
+/** Whether this tab holds comment text typed under `commentsKey` (the panel's
+ *  `commentDraftKey ?? filePath`) and not yet added to its list (the selection
+ *  composer's or an image box's): what closing the tab would lose, since both
+ *  live in this tab's sessionStorage. Read-only. */
+export function hasUnaddedCommentDraft(commentsKey: string): boolean {
+  return hasComposerDraft(commentComposerDraftKey(commentsKey)) || hasComposerDraft(imageBoxDraftStoreKey(commentsKey))
+}
+
 /** Below this panel width the browser rail overlays the content instead of
  *  splitting it: a 240-300px rail inside a ~320px panel leaves the editor a few
  *  dozen pixels, which is not a usable file view. */
@@ -224,7 +246,7 @@ export interface MarkdownPanelHandle {
   requestNavigate: (nav: (stillClean: () => boolean) => void) => void
 }
 
-export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPanel({ filePath, content, binary, partial, placeholder, onContentChange, onDiskContent, onSave, onClose, liveWatch, onSubmitComments, connected = true, connecting = false, onRefresh, reserveWidth, initialDiffMode, readOnly = false, onDiffModeChange, embedded, active = true, savedBaseline, revealLine, onRevealConsumed, browserRail, railOpen, onRailToggle, scrollMemoryKey, onFolderOpen, onFileOpen, onPopout, onLastCopyChange }: Props, ref) {
+export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPanel({ filePath, content, binary, partial, placeholder, onContentChange, onDiskContent, onSave, onClose, liveWatch, onSubmitComments, connected = true, connecting = false, onRefresh, reserveWidth, initialDiffMode, readOnly = false, onDiffModeChange, embedded, active = true, savedBaseline, revealLine, onRevealConsumed, browserRail, railOpen, onRailToggle, scrollMemoryKey, commentDraftKey, onFolderOpen, onFileOpen, onPopout, onLastCopyChange, commentStatus }: Props, ref) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const ime = useImeGuard()
   const qc = useQueryClient()
@@ -314,18 +336,20 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // per chat and document: the tab's slot-scoped key, then this gateway-local
   // path. Without a chat to scope it to, it is not kept at all.
   const instructionDraftKey = readOnly ? undefined : instructionDraftKeyFor(scrollMemoryKey, filePath)
+  // The store entry the comment list is kept under (`commentDraftKey`).
+  const commentsKey = commentDraftKey ?? filePath
   const draftsRef = useRef<ReturnType<typeof loadCommentDrafts>>(null!)
   if (draftsRef.current === null) draftsRef.current = loadCommentDrafts()
-  const [comments, setComments] = useState<InlineComment[]>(() => readOnly ? [] : (draftsRef.current[filePath] ?? []))
-  // Sync state to the new filePath during render (not in a useEffect) so
-  // `comments` and `filePath` never disagree within a single render — otherwise
-  // a callback firing in the transition window would persist against the wrong
-  // file. setState-during-render is a supported React pattern (triggers a
-  // re-render before commit).
-  const prevFilePathRef = useRef(filePath)
-  if (prevFilePathRef.current !== filePath) {
-    prevFilePathRef.current = filePath
-    setComments(readOnly ? [] : (draftsRef.current[filePath] ?? []))
+  const [comments, setComments] = useState<InlineComment[]>(() => readOnly ? [] : (draftsRef.current[commentsKey] ?? []))
+  // Sync state to the new entry during render (not in a useEffect) so
+  // `comments` and `commentsKey` never disagree within a single render —
+  // otherwise a callback firing in the transition window would persist against
+  // the wrong file. setState-during-render is a supported React pattern
+  // (triggers a re-render before commit).
+  const prevCommentsKeyRef = useRef(commentsKey)
+  if (prevCommentsKeyRef.current !== commentsKey) {
+    prevCommentsKeyRef.current = commentsKey
+    setComments(readOnly ? [] : (draftsRef.current[commentsKey] ?? []))
   }
   // The anchor of the selection the composer is currently open over, resolved
   // while the DOM selection was still live (focus in the input collapses it).
@@ -626,8 +650,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
 
   // Where an in-progress comment lives between teardowns the toolbar cannot
   // guard (a chat-slot switch replaces the side panel wholesale). Per file,
-  // per passage; see `composerDraftStoreFor`.
-  const composerDraftStore = useMemo(() => composerDraftStoreFor(`mc-comment-composer-draft:${filePath}`), [filePath])
+  // per passage; see `composerDraftStoreFor`. Keyed like the comment list, so a
+  // pop-out (whose sessionStorage starts as its opener's copy) keeps its own.
+  const composerDraftStore = useMemo(() => composerDraftStoreFor(commentComposerDraftKey(commentsKey)), [commentsKey])
 
   // An unsaved comment draft makes this tab NOT clean for the navigate/close
   // guards below: a rail click must open the next file beside it rather than
@@ -640,7 +665,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   const composerDraftPassageRef = useRef<{ anchor: string; start: number } | null>(null)
   // The image box being commented on (see `useImageBoxComments`), declared
   // here because the draft guards discard it.
-  const imageBox = useImageBoxDraft(filePath, readOnly)
+  const imageBox = useImageBoxDraft(filePath, readOnly, commentsKey)
   const { hasText: hasImageDraftText, discard: discardImageDraft } = imageBox
   const hasCommentDraft = useCallback(() => composerDraftRef.current || hasImageDraftText(), [hasImageDraftText])
   const handleComposerDraftChange = useCallback((hasDraft: boolean, passage: { anchor: string; start: number } | null) => {
@@ -783,6 +808,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   const submitAllComments = useCallback((extraPrompt?: string) => {
     if (!connected || !onSubmitComments || comments.length === 0 || submitInFlightRef.current) return false
     const sentFile = filePath
+    const sentKey = commentsKey
     const sent = new Map(comments.map(c => [c.id, c]))
     const unchanged = (c: InlineComment) => {
       const s = sent.get(c.id)
@@ -802,28 +828,28 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         // Saved here rather than left to the persistence effect: the panel
         // may have unmounted or moved to another file while the send was
         // pending, and then no effect saves the sent file.
-        dropDeliveredComments(draftsRef.current, sentFile, unchanged)
-        if (prevFilePathRef.current === sentFile) setComments(prev => prev.filter(c => !unchanged(c)))
+        dropDeliveredComments(draftsRef.current, sentKey, unchanged)
+        if (prevCommentsKeyRef.current === sentKey) setComments(prev => prev.filter(c => !unchanged(c)))
         return true
       })
       .catch(() => false) // undelivered: the batch stays pending
       .finally(() => { submitInFlightRef.current = false; setSubmittingComments(false) })
-  }, [connected, onSubmitComments, comments, filePath, content])
+  }, [connected, onSubmitComments, comments, filePath, commentsKey, content])
 
   useEffect(() => {
     if (editing) { pendingAnchorRef.current = null; clearHighlightMarks(); window.getSelection()?.removeAllRanges() }
   }, [editing, clearHighlightMarks])
 
   // Centralize persistence: fires on any comments mutation (add / remove /
-  // submit-clear) and after the filePath sync-reset above. Keeping it in one
+  // submit-clear) and after the entry sync-reset above. Keeping it in one
   // place avoids duplicate writes from StrictMode double-invoked updaters and
   // eliminates persistComments from callback dep arrays.
   useEffect(() => {
     // A read-only panel (wtdiff) owns no drafts, so it never writes to the
     // per-path store (#9695) — otherwise it would clobber the file tab's.
     if (readOnly) return
-    persistFileComments(draftsRef.current, filePath, comments)
-  }, [comments, filePath, readOnly])
+    persistFileComments(draftsRef.current, commentsKey, comments)
+  }, [comments, commentsKey, readOnly])
 
   // ── Inline comment anchor highlights (CSS Custom Highlight API) ─────────
   // The markdown preview is react-markdown-reconciled, so we must NOT inject
@@ -1529,6 +1555,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           composer is viewport-fixed where the drag ended, so no ancestor transform
           may re-base it, and a Crew switch hides it with the pane. */}
       {!fullscreen && imageCommentPopover && <OverlayPortal>{imageCommentPopover}</OverlayPortal>}
+      {!fullscreen && commentStatus}
       {!fullscreen && <CommentOverlayBlock onSubmitComments={onSubmitComments} comments={comments} editComment={editComment} removeComment={removeComment} submitAllComments={submitAllComments} submitting={submittingComments} connected={connected} connecting={connecting} onEditingChange={trackRowEditing} draftKey={instructionDraftKey} shortcut={active} />}
     </DetailPanel>
     {fullscreen && <OverlayPortal>{
@@ -1611,6 +1638,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         {!editing && <SelectionToolbar key={filePath} containerRef={fullscreenBodyRef} actions={selectionActions} composer={selectionComposer} suspended={!active} codeSelection={!diffViewShown} />}
         {/* Inside the dialog, so its focus trap and stacking context cover it. */}
         {imageCommentPopover}
+        {commentStatus}
         <CommentOverlayBlock onSubmitComments={onSubmitComments} comments={comments} editComment={editComment} removeComment={removeComment} submitAllComments={submitAllComments} submitting={submittingComments} connected={connected} connecting={connecting} onEditingChange={trackRowEditing} draftKey={instructionDraftKey} shortcut={active} />
         {/* Footer */}
         <Clickable className="shrink-0 flex items-center px-3 h-6 text-[11px] text-muted font-mono truncate cursor-pointer hover:text-text transition-colors" title={i18nT('components.markdownPanel.click_to_copy_path')} onClick={() => copyToClipboard(filePath)}>{filePath}</Clickable>

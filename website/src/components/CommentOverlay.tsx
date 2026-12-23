@@ -64,6 +64,15 @@ export interface InlineCommentImage {
  *  cancelled or its comment removed. */
 const rowEditDrafts = new Map<string, string>()
 
+/** Whether a pending comment of the list kept under `draftKey` has an inline
+ *  edit open: text that lives in this page's memory only, so closing the
+ *  window loses it. Read-only. */
+export function hasRowEditDraft(draftKey: string | undefined): boolean {
+  if (draftKey === undefined) return false
+  for (const key of rowEditDrafts.keys()) if (key.startsWith(`${draftKey}#`)) return true
+  return false
+}
+
 /** Single comment row with inline edit support. */
 function CommentRow({ comment, number, onEdit, onRemove, onEditingChange, draftKey }: {
   comment: InlineComment; number: number; onEdit: (id: string, text: string) => void; onRemove: (id: string) => void
@@ -191,6 +200,13 @@ function handInstructionBack(key: string, kept: boolean, mark: number, note: str
  *  identity, no key: such a draft is not kept. */
 export function instructionDraftKeyFor(tabKey: string | undefined, filePath: string): string | undefined {
   return tabKey ? `local:${tabKey}:${filePath}` : undefined
+}
+
+/** Whether an "Add instruction" text is kept under `draftKey`: typed into the
+ *  open box, with comments to send it with. It lives in this page's memory
+ *  only, so closing the window loses it. Read-only. */
+export function hasInstructionDraft(draftKey: string | undefined): boolean {
+  return draftKey !== undefined && (extraPromptDrafts.get(draftKey)?.text.trim() ?? '') !== ''
 }
 
 function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPrompt, connected = true, connecting = false, submitting = false, onEditingChange, draftKey, shortcut = false }: {
