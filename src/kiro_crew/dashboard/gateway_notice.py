@@ -154,7 +154,7 @@ GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SEVERAL = "mcp_organization_sign_
 GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE = "mcp_sign_in_elsewhere"
 GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE = "mcp_sign_in_in_line"
 GATEWAY_NOTICE_MCP_SIGN_IN_QUEUED = "mcp_sign_in_queued"
-# As the first one, where the other chat's title is not this chat's app to read.
+# As the first one, where an app that reads this chat may not read the other one.
 GATEWAY_NOTICE_MCP_SIGN_IN_UNNAMED = "mcp_sign_in_unnamed"
 GATEWAY_NOTICE_MCP_SIGN_IN_WORKER = "mcp_sign_in_worker"
 
