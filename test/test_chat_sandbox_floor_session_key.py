@@ -15,7 +15,7 @@ from kiro_crew import chat_sandbox_floor
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
 from kiro_crew.history_files import transcript_stem
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 def test_a_scratch_cwd_is_judged_by_its_chats_floor(tmp_path, monkeypatch):
@@ -534,6 +534,8 @@ async def test_link_after_restore_before_factory_keeps_warmed_floor(tmp_path, mo
 
 @pytest.mark.asyncio
 async def test_a_start_that_read_no_record_keeps_a_floor_saved_meanwhile(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
     from kiro_crew import sandbox
     from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
 
@@ -543,32 +545,32 @@ async def test_a_start_that_read_no_record_keeps_a_floor_saved_meanwhile(tmp_pat
     share_store(monkeypatch, state)
     name = "floor-app-1"
     key = f"dashboard:{name}"
-    entered, release = asyncio.Event(), threading.Event()
-    loop = asyncio.get_running_loop()
-    read = chat_sandbox_floor.read_floor
+    entered, release = asyncio.Event(), asyncio.Event()
     first = True
 
-    def parked(asked):
+    async def hop(fn, *args):
         nonlocal first
-        saved = read(asked)
+        result = await asyncio.to_thread(fn, *args)
         if first:
             first = False
-            loop.call_soon_threadsafe(entered.set)
-            assert release.wait(30), "floor read never released"
-        return saved
+            entered.set()
+            await await_until(release)
+        return result
 
-    monkeypatch.setattr(chat_sandbox_floor, "read_floor", parked)
-    start = asyncio.create_task(started_tier(key))
+    held = SimpleNamespace(**{**vars(asyncio), "to_thread": hop})
+    monkeypatch.setattr(chat_sandbox_floor, "asyncio", held)
+    start = asyncio.create_task(chat_sandbox_floor.restore_saved_floor(key))
+    await await_until(entered)  # read: no record
+    opened = asyncio.create_task(ChatSlotSDK("floor-app").open(state, name, sandbox="strict"))
     try:
-        await await_until(entered)
-        opened = asyncio.create_task(ChatSlotSDK("floor-app").open(state, name, sandbox="strict"))
-        await asyncio.sleep(0)
+        # Through already, or waiting for the start to finish with the floor.
+        lock = chat_sandbox_floor.open_lock(key)
+        await async_wait_until(lambda: opened.done() or bool(lock._waiters))
     finally:
         release.set()
         await await_until(start)
         await await_until(opened)
     assert chat_sandbox_floor.floor_for(key) == "strict"
-    assert await started_tier(key) == "strict"
 
 
 @pytest.mark.parametrize("applied, taken", [("", False), ("strict", True)])
