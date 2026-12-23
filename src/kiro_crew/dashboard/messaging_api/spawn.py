@@ -628,12 +628,8 @@ async def api_spawn(request: web.Request) -> web.Response:
     # attempt to the spawn. Used below only when the body names that same session.
     caller_session = request.headers.get("X-Session-Key", "")
     arrived_under = _session_turn_holding(request, state, caller_session or None)
-    # Whether the issuing turn's deny refusals follow its chat's mode, read here for
-    # the same reason, and only for an internal caller presenting its own session
-    # (``deny_override.spawned_child_follows_chat_mode``): a header alone proves nothing.
-    arrived_follows = request.get("internal_auth") is True and (
-        deny_override.spawned_child_follows_chat_mode(state, caller_session)
-    )
+    # Whether the issuing turn follows its chat's mode, read here for the same reason.
+    arrived_follows = deny_override.asking_turn_follows(request, state)
     # Whether the issuing turn's sender is denied the owner's grants, read here for
     # the same reason. The header only ever takes grants away.
     arrived_withheld = owner_grants.dispatch_withheld(state, caller_session, run_of_key=_run_of_key)
@@ -1025,14 +1021,10 @@ async def api_spawn(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_entry import admitted_scope
 
     _card_seen = bool(parent_session) and card_turn_seen(request, parent_session)
-    # The run task this spawn creates copies it (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``).
-    _follows = deny_override.SPAWN_FOLLOWS_CHAT_MODE.set(
-        arrived_follows and bool(parent_session) and parent_session == caller_session
-    )
-    _state = deny_override.SPAWN_DASHBOARD_STATE.set(state)
+    _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
     with (
         admitted_scope(child_admission),
-        deny_override.spawn_follows_reset(_follows, _state),
+        deny_override.spawn_mode(state, _follows),
         owner_grants.dispatching(arrived_withheld),
     ):
         info = await _spawn_on_loop(
@@ -1341,22 +1333,24 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
 
     ``agent_id`` is the conversation id (the first keep=True run's id). Mints
     a NEW run on the same underlying session (resumed via session/load), so
-    the follow-up executes with the conversation's accumulated context.
+    the follow-up executes with the conversation's accumulated context. It follows its
+    chat's mode when the turn that asks does, whichever turn started the conversation.
     """
+    from kiro_crew.dashboard import deny_override
     from kiro_crew.dashboard.handlers._shared import (
         _run_of_key,
         require_owner_for_dashboard_caller,
     )
     from kiro_crew.messaging import owner_grants
 
-    # Read before the first await, as ``api_spawn`` reads it.
-    arrived_withheld = owner_grants.dispatch_withheld(
-        request.app["state"], request.headers.get("X-Session-Key", ""), run_of_key=_run_of_key
-    )
+    state: DashboardState = request.app["state"]
+    caller_session = request.headers.get("X-Session-Key", "")
+    # Both read before the handler awaits anything, as the spawn route reads them.
+    arrived_follows = deny_override.asking_turn_follows(request, state)
+    arrived_withheld = owner_grants.dispatch_withheld(state, caller_session, run_of_key=_run_of_key)
     owner_denied = await require_owner_for_dashboard_caller(request, "spawn.continue")
     if owner_denied is not None:
         return owner_denied
-    state: DashboardState = request.app["state"]
     if not state.subagents:
         return web.json_response(
             {"error": "subagents not available", "code": "subagents_unavailable"},
@@ -1421,6 +1415,7 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     # kept conversation's first run resolved (the prelude's own inheritance
     # still ORs in the run's recorded flag for every other caller).
     silent = await _parent_run_is_silent(state, parent_session)
+    _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
     from kiro_crew.edition_locks import runtime_fabric_on
 
     fabric = runtime_fabric_on()
@@ -1432,7 +1427,11 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
         named = body.get("mcp_servers")
         grant = continue_mcp_grant.ContinueGrant(state, named, conv_id, parent_session)
         try:
-            with admitted_scope(child_admission), owner_grants.dispatching(arrived_withheld):
+            with (
+                admitted_scope(child_admission),
+                deny_override.spawn_mode(state, _follows),
+                owner_grants.dispatching(arrived_withheld),
+            ):
                 info = await _continue_on_loop(
                     state,
                     conv_id,
@@ -1458,7 +1457,11 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
                 return grant.refusal
             return continue_mcp_grant.dispatch_raised(grant.done is not None)
     else:
-        with admitted_scope(child_admission), owner_grants.dispatching(arrived_withheld):
+        with (
+            admitted_scope(child_admission),
+            deny_override.spawn_mode(state, _follows),
+            owner_grants.dispatching(arrived_withheld),
+        ):
             info = await _continue_on_loop(
                 state,
                 conv_id,

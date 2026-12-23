@@ -145,7 +145,7 @@ export function YoloDurationCard() {
     setSwitching(false)
   }
   const turnOn = (next: YoloOnScope) => setScope(next, i18nT('pages.settings.securityPanel.yolo_turn_on_failed'))
-  // YOLO approves everything, so it is confirmed by typing its name every time.
+  // YOLO approves nearly everything, so it is confirmed by typing its name every time.
   const pressTurnOn = () => {
     setToggleError('')
     setConfirming(true)

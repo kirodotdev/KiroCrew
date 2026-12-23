@@ -7,6 +7,9 @@ turn reaches the spawn gate with only the turn's session key, ``cron:...``. The
 gate reads the agent here (``subagent_parts.agent_policy._spawning_agents``), so
 the spawn is judged by the same profile as the turn's other calls.
 
+A note also says the turn is the job's own, whoever else's turns run on its session
+(:func:`own_turn_runs`), so a turn with no agent name holds a nameless one.
+
 A note lasts only while its turn streams and is read by key alone. A child that
 registers while a note is held records it (``SubagentInfo.parent_agent``), and the
 turn that hands its report back to the session is judged as it and notes it while
@@ -30,27 +33,28 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from typing import Any
 
 #: Session key -> (the noting turn's own token, the agent that turn is judged as).
 _AGENTS: dict[str, tuple[object, str]] = {}
 
-#: Dashboard slot key -> (the note its running report turn holds, what to call if
-#: other words end it first) (:func:`report_turn_note`).
-_SLOT_NOTES: dict[str, tuple[ExitStack, Callable[[], None] | None]] = {}
+#: Dashboard slot key -> (the note its running turn holds, what to call if other words
+#: end it first, whether it is a report turn) (:func:`report_turn_note`).
+_SLOT_NOTES: dict[str, tuple[ExitStack, Callable[[], None] | None, bool]] = {}
 
 
 @contextmanager
 def cron_turn_agent(session_key: object, agent: object) -> Iterator[None]:
     """Note *agent* as the one the cron turn on *session_key* is judged as, while it runs.
 
-    A key that is not a cron key, or a blank agent, notes nothing. A turn takes
+    A key that is not a cron key, or *agent* ``None``, notes nothing. A turn takes
     out only its own note, so a later turn on the same key keeps its note until
     that turn ends.
     """
-    name = agent.strip() if isinstance(agent, str) else ""
-    if not isinstance(session_key, str) or not session_key.startswith("cron:") or not name:
+    if not isinstance(session_key, str) or not session_key.startswith("cron:") or agent is None:
         yield
         return
+    name = agent.strip() if isinstance(agent, str) else ""
     token = object()
     _AGENTS[session_key] = (token, name)
     try:
@@ -67,6 +71,26 @@ def running_cron_agent(session_key: str) -> str:
     return held[1] if held is not None else ""
 
 
+def report_agent_of(run: Any) -> str | None:
+    """The agent the turn that hands back sub-agent *run*'s report is judged as, ``""`` for
+    one with no name, or ``None`` when no turn of a job's own started *run*."""
+    agent = getattr(run, "parent_agent", "") or ""
+    of_job = str(getattr(run, "parent_session_key", "") or "").startswith("cron:")
+    own = agent or (of_job and getattr(run, "_deny_follows_chat_mode", False) is True)
+    return agent if own else None
+
+
+def own_turn_runs(session_key: str) -> bool:
+    """Whether the job's own turn streams on *session_key* now: a run, or a report turn."""
+    return session_key in _AGENTS
+
+
+def report_runs(slot_key: str) -> bool:
+    """Whether a report turn runs in dashboard slot *slot_key*, with no other words in it."""
+    held = _SLOT_NOTES.get(slot_key)
+    return held is not None and held[2]
+
+
 @contextmanager
 def report_turn_note(
     slot_key: str,
@@ -75,15 +99,15 @@ def report_turn_note(
     *,
     on_words: Callable[[], None] | None = None,
 ) -> Iterator[None]:
-    """Note *agent* for the report turn running in dashboard slot *slot_key*.
+    """Note *agent* for the report turn running in dashboard slot *slot_key*, or ``None``
+    for any other turn there.
 
-    The note is :func:`cron_turn_agent`'s, so it holds only for a cron key and a
-    named agent. It ends with the turn, or earlier when other words reach the turn
+    The note is :func:`cron_turn_agent`'s, so it holds only for a cron key. It ends with the turn, or earlier when other words reach the turn
     (:func:`end_report_note`), which then calls *on_words*.
     """
     note = ExitStack()
     note.enter_context(cron_turn_agent(session_key, agent))
-    held = (note, on_words)
+    held = (note, on_words, agent is not None)
     _SLOT_NOTES[slot_key] = held
     try:
         yield
@@ -102,7 +126,7 @@ def end_report_note(slot_key: str) -> None:
     """
     held = _SLOT_NOTES.pop(slot_key, None)
     if held is not None:
-        note, on_words = held
+        note, on_words, _reports = held
         note.close()
         if on_words is not None:
             on_words()

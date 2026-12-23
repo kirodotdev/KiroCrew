@@ -41,6 +41,7 @@ from kiro_crew.acp.worker_pool import WorkerPool
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.dashboard.workflow_step_mode import under_launch
 from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 from kiro_crew.llm_helpers_parts.backend_errors import wide_fanout_transient_retries
 from kiro_crew.messaging.identity import publish_turn_identity
@@ -143,7 +144,8 @@ async def _run_step(
     calls is refused and audited on *key*, the step's session, and the refusal
     leads the text unless the step has a ``schema=`` (``_STEP_OPTS``), whose text
     is validated as JSON; each tool call it starts goes to the run's progress
-    (``agent_exec.step_on_event``).
+    (``agent_exec.step_on_event``). Its permission requests are answered under the
+    approval mode of the chat the run follows (``workflow_step_mode.under_launch``).
 
     A caller that writes the turn's usage row passes its own ``stop`` and calls
     ``stop.raise_if_interrupted()`` after that write, so a turn cut off from outside
@@ -155,7 +157,7 @@ async def _run_step(
     watch = stop if stop is not None else StepStopWatch()
     refusals: list[str] = []
     opts = _STEP_OPTS.get() or {}
-    coro = stream_and_collect(
+    turn = stream_and_collect(
         provider,
         prompt,
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
@@ -169,6 +171,7 @@ async def _run_step(
         **step_gate_app_kwargs(app),
         **(await unattended_kwargs()),
     )
+    coro = under_launch(opts, turn)
     text = await (asyncio.wait_for(coro, timeout) if timeout is not None else coro)
     if stop is None:
         watch.raise_if_interrupted()

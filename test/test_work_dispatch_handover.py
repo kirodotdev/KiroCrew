@@ -1,0 +1,198 @@
+"""A one-item ``work_dispatch`` whose MCP process died between its steps is finished here.
+
+The item and the session are made by the real routes' own code on a temp data home, as
+the tool's first calls make them; then the tool goes silent. ``dispatch_handover_fabric``
+binds and seeds that worker through the real record and send paths. Only the delivery
+into the worker's chat, which would start a model turn, is recorded instead.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+from chat_test_helpers import _make_state
+from session_control_helpers import (  # noqa: F401 -- the autouse fixtures register by import
+    _agent_resolves,
+    _enabled_fixture,
+    _fresh_create_budget,
+    _fresh_stop_windows,
+    _key,
+)
+from test_batch_restart_real_writes import (  # noqa: F401 - autouse fixtures
+    CONDUCTOR,
+    UNIT,
+    _live_crew_log,
+)
+
+from kiro_crew import crew_log as lg
+from kiro_crew import session_ledger
+from kiro_crew import work_ledger as wl
+from kiro_crew.crew_log import CrewLog
+from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.dashboard import dispatch_handover_fabric as handover
+from kiro_crew.dashboard import session_control as sc
+from kiro_crew.dashboard import session_deliver
+from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.history_files import _sessions_dir
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+SEED = "do the one thing"
+
+
+class _Cut:
+    """A dispatch cut after *steps* of: item created, session opened, bound, seeded."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.state = _make_state(_sessions_dir())
+        slot = self.state.get_or_create_slot(CONDUCTOR)
+        slot.messages.append({"role": "user", "content": "run it"})
+        self.key = _key(slot)
+        self.delivered: list[tuple[str, str]] = []
+        monkeypatch.setattr(session_deliver, "deliver", self._deliver)
+        monkeypatch.setattr(
+            routes,
+            "unit_for_session_key",
+            lambda sessions, k: UNIT if session_ledger.ledger_key(k) == CONDUCTOR else "",
+        )
+        _agent_resolves(monkeypatch, slot.workspace)
+        CrewLog.create(lg.KIND_SESSION, UNIT, owner="owner", agent="lead", slot=CONDUCTOR)
+
+    async def _deliver(self, state: Any, slot: Any, text: str, origin: Any, **_kw: Any) -> str:
+        self.delivered.append((slot.key, text.rsplit("\n", 1)[-1]))  # past the sender line
+        slot.messages.append({"role": "user", "content": text})
+        return session_deliver.DELIVERED_TURN
+
+    async def record(self, action: str, **fields: Any) -> dict[str, Any]:
+        status, payload = await fabric._batch_record(
+            self.state, CONDUCTOR, {"action": action, **fields}
+        )
+        assert status == 200, payload
+        return payload
+
+    async def open(self) -> tuple[str, str]:
+        await self.record("goal", goal="g", round=1)
+        made = await self.record("create", title="w", acceptance={"kind": "human_approval"})
+        item_id = made["item"]["item_id"]
+        await sc.prewarm_enabled_check()
+        opened = await sc.create_session(
+            self.state,
+            caller_session_key=self.key,
+            title="w",
+            agent="kirocrew-worker",
+            ledger_item_id=item_id,
+        )
+        return item_id, opened["target"]
+
+    async def finish(self, item_id: str, worker: str) -> bool:
+        return await handover.finish(self.state, self.key, item_id, worker, SEED, None)
+
+
+@pytest.fixture()
+def cut(monkeypatch: pytest.MonkeyPatch, _live_crew_log: None) -> Any:  # noqa: F811
+    yield _Cut(monkeypatch)
+    crew_log_emit.flush()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [False, True], ids=["cut-before-bind", "cut-before-seed"])
+async def test_the_worker_a_dead_dispatch_left_gets_its_task_once(cut: _Cut, bound: bool) -> None:
+    item_id, worker = await cut.open()
+    if bound:
+        await cut.record("bind", item_id=item_id, worker_session_key=worker)
+    assert await cut.finish(item_id, worker) is True
+    assert cut.delivered == [(worker, SEED)]
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item is not None and item.worker_session_key == session_ledger.ledger_key(worker)
+    assert await cut.finish(item_id, worker) is False
+    assert len(cut.delivered) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_worker_its_conductor_already_wrote_to_is_left_alone(cut: _Cut) -> None:
+    item_id, worker = await cut.open()
+    await cut.record("bind", item_id=item_id, worker_session_key=worker)
+    await sc.send_to_target(
+        cut.state, caller_session_key=cut.key, target=worker, message="mine", caller_fenced=None
+    )
+    assert await cut.finish(item_id, worker) is False
+    assert cut.delivered == [(worker, "mine")]
+
+
+@pytest.mark.asyncio
+async def test_a_closed_item_and_one_with_another_worker_get_nothing(cut: _Cut) -> None:
+    item_id, worker = await cut.open()
+    await cut.record("close", item_id=item_id, state="abandoned", decision="no longer needed")
+    assert await cut.finish(item_id, worker) is False
+    second = await cut.record("create", title="w2", acceptance={"kind": "human_approval"})
+    other_id = second["item"]["item_id"]
+    other = await sc.create_session(
+        cut.state, caller_session_key=cut.key, title="w2", agent="kirocrew-worker"
+    )
+    await cut.record("bind", item_id=other_id, worker_session_key=other["target"])
+    assert await cut.finish(other_id, worker) is False
+    assert cut.delivered == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [False, True], ids=["cut-before-bind", "cut-before-seed"])
+async def test_the_restart_passes_carry_it_on_when_the_gateway_died_too(
+    cut: _Cut, bound: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The watch is in memory; the stored batch of one is what the next start reads."""
+    item_id, worker = await cut.open()
+    monkeypatch.setattr(batch, "spawn", lambda coro: coro.close())  # the watch dies here
+    body = {
+        "title": "w",
+        "agent": "kirocrew-worker",
+        "ledger_item_id": item_id,
+        "dispatch_seed": SEED,
+    }
+    await handover.watch(cut.state, cut.key, body, {"target": worker}, fence=None, attested="")
+    monkeypatch.undo()
+    monkeypatch.setattr(session_deliver, "deliver", cut._deliver)
+    if bound:
+        await cut.record("bind", item_id=item_id, worker_session_key=worker)
+        assert await batch.carry_on(cut.state, worker, CONDUCTOR, item_id) == ""
+    else:
+        assert await batch.restart_unstarted(cut.state) == 1
+        await asyncio.gather(*list(batch._TASKS))
+    assert cut.delivered == [(worker, SEED)]  # the session it had opened, once
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item is not None and item.worker_session_key == session_ledger.ledger_key(worker)
+
+
+@pytest.mark.asyncio
+async def test_an_id_that_names_no_item_is_not_stored(cut: _Cut) -> None:
+    await cut.open()
+    handover._keep(CONDUCTOR, "it_00000000", "chat-1", SEED, {"title": "w"})
+    with pytest.raises(wl.WorkLedgerError):
+        handover._keep(CONDUCTOR, "../../escape", "chat-1", SEED, {"title": "w"})
+    assert not (wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR).exists()
+
+
+@pytest.mark.asyncio
+async def test_only_a_create_that_carries_an_item_and_its_seed_is_looked_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked: list[Any] = []
+
+    async def finish(*args: Any) -> bool:
+        looked.append(args[2:5])
+        return True
+
+    monkeypatch.setattr(handover, "finish", finish)
+    monkeypatch.setattr(handover, "HANDOVER_SECS", 0)
+    for body, result in (
+        ({"ledger_item_id": "it_1"}, {"target": "chat-1"}),
+        ({"dispatch_seed": SEED}, {"target": "chat-1"}),
+        ({"ledger_item_id": "it_1", "dispatch_seed": SEED}, {}),
+        ({"ledger_item_id": "it_1", "dispatch_seed": SEED}, {"target": "chat-1"}),
+    ):
+        await handover.watch(object(), "chat-lead", body, result, fence=None, attested="")
+    await asyncio.gather(*list(batch._TASKS))
+    assert looked == [("it_1", "chat-1", SEED)]

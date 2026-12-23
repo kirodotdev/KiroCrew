@@ -1510,6 +1510,14 @@ export type OwnerApproval = {
          */
         deny_override_family?: string;
         /**
+         * Set when the refused command cannot be undone. The high-risk row's reason.
+         */
+        deny_override_irreversible?: string;
+        /**
+         * Set when an allow covers this one call only.
+         */
+        deny_override_once_only?: string;
+        /**
          * The rule's reason.
          */
         deny_override_reason?: string;
@@ -1517,6 +1525,10 @@ export type OwnerApproval = {
          * Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
          */
         deny_override_rule?: string;
+        /**
+         * Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
+         */
+        deny_override_session_only?: string;
         /**
          * The id the job gave the request. It can recur; instance names this request.
          */
@@ -1530,6 +1542,10 @@ export type OwnerApproval = {
          * The task run a task gate belongs to.
          */
         run_task_id?: string;
+        /**
+         * Set when an allow covers this kind of call for the rest of the chat's session. Names each scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when none is a cloud service.
+         */
+        session_allow?: string;
         /**
          * Names the high-risk row the call matched, set when a person must confirm it.
          */

@@ -206,11 +206,13 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # marked agent-origin (`agent_origin`, the `crew` actor's turn), nor a script
     # cron's `send_to_session`, whose `cron:` key the transport attests. Every
     # person-only grant below reads `_person_send`; app-scope checks read `request_app`.
+    from kiro_crew.dashboard import outside_text
     from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
     from kiro_crew.dashboard.agent_origin import note_person_send, send_is_agent_origin
     from kiro_crew.dashboard.headless_marker import apply as _headless
 
     _agent_origin = send_is_agent_origin(body)
+    _sender_outside = False
     cron_creator = await cron_slot_creator(request)
     if not cron_creator and await _sandboxed.is_sandboxed_internal_caller(request):
         # The secret alone does not make a sandboxed process the person.
@@ -218,6 +220,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if refused is not None:
             return refused
         _agent_origin = True
+        # What it sends is no more the owner's crew's than the turn it runs in.
+        _sender = await _sandboxed.attested_session(request)
+        _sender_outside = outside_text.sender_is_outside(state, _sender)
     _person_send = not request.get("app", "") and not _agent_origin and not cron_creator
     note_person_send(state, _person_send, request)
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon as _warm  # no focus frame
@@ -1167,6 +1172,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             text_injected=_text_injected,
         )
         channel_prompt.stamp_queued(slot, qid, body)
+        if _sender_outside:
+            outside_text.note_queued(slot, qid)
         _send_race.commit_request(request, message_id=qid)
         from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
@@ -1298,6 +1305,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             directive_user_origin=_person_send,
             directive_owner_origin=_host_owner_sent,
         )
+        if _sender_outside:
+            outside_text.note_queued(slot, qid)
         _sc_entry.stamp_queued_work(slot, qid, _held_admission)
         _send_race.commit_request(request, message_id=qid)
         _redacted = queued_text_for_display(message, user_origin=_person_send)
@@ -1742,8 +1751,11 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         _turn_kwargs["_current_message"] = _user_row
         _turn_kwargs.update(channel_prompt.turn_kwargs(body))
         # The owner mark rides this dispatch's own call, so a turn that never
-        # starts takes it with it (``turn_entry``).
+        # starts takes it with it (``turn_entry``). Without it a person's turn takes
+        # no chat mode (``deny_override.opener_is_outside``).
         _turn_kwargs["_directive_owner_origin"] = _host_owner_sent
+        if _sender_outside:
+            _turn_kwargs["_outside_text"] = True
         if card_origin:
             # A card's words come from a page, not from the person's keyboard, so they
             # do not carry the authority a typed turn has over session directives,

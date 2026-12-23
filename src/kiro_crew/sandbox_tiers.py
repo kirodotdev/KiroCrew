@@ -1387,6 +1387,8 @@ _AGENT_DENIED_ENV_KEYS: list[str] = [
     "BITBUCKET_EMAIL",
     "BITBUCKET_API_TOKEN",
     "BITBUCKET_ACCESS_TOKEN",
+    # The Kiro API key saved for pods: only a pod boot reads it, from .env.
+    "POD_KIRO_API_KEY",
     "KIROCREW_OWNER_ID",
     # The central-governance fetch configuration — see
     # ``platform/policy_distribution_source.py``. The URL is listed as well as the header,

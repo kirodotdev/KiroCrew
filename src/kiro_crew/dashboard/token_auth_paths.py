@@ -260,7 +260,8 @@ ENTRY_TOKEN_PATH = "/v1/crew/token"
 
 #: A pod's own gateway asks this host for an access token, and whether one it was
 #: lent is refused (``dashboard.handlers.pod_host_sign_in``). POST only, and only
-#: while the ``pod_host_sign_in`` preview is on in the live configuration
+#: while the lend is on in the live configuration (the ``pod_host_sign_in`` preview, or
+#: the owner's ``pods.host_login_allowed``)
 #: (:func:`_exact_method_bypass`); off, they meet the ordinary token gate. The
 #: handler admits only this gateway's unix socket, a same-user peer whose pid is
 #: the named pod unit's main process in this gateway's namespaces, while an
@@ -349,7 +350,7 @@ def _exact_method_bypass(path: str, method: str, request: "web.Request | None" =
             and "Authorization" not in request.headers
         )
     if path in POD_HOST_SIGN_IN_PATHS and method == "POST":
-        from kiro_crew.pod_host_sign_in import live_preview_on as pod_host_sign_in_on
+        from kiro_crew.pod_host_sign_in import live_lend_on as pod_host_sign_in_on
 
         return pod_host_sign_in_on()
     if path != CONNECTOR_CONNECT_PATH or method != "GET":
