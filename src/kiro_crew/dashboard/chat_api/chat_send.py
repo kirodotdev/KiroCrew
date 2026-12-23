@@ -223,7 +223,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             status=400,
         )
     _text_injected = launch_origin == "software"
-    from kiro_crew.dashboard import outside_text
+    from kiro_crew.dashboard import cron_inject, outside_text
     from kiro_crew.dashboard import sandboxed_chat_send as _ss
     from kiro_crew.dashboard.headless_marker import apply as _headless
 
@@ -482,7 +482,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             status=410,
         )
     if cron_creator:
-        refusal, _, _ = await cron_creator_admission(request, state, slot_name, cron_creator)
+        refusal, _, reopen = await cron_creator_admission(request, state, slot_name, cron_creator)
         if refusal is not None:
             return refusal
 
@@ -551,10 +551,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             )
         return web.json_response({"error": str(exc)}, status=409)
     if cron_creator and created_in_send:
-        # Attribute the slot to the cron that opened it, inside the synchronous
-        # window after the mint, as session_control.create_session does for an
-        # agent cron's child. Never re-stamped on an existing slot a cron names.
-        slot._created_by = cron_creator_stamp(state, cron_creator)
+        # Attribute the slot to the cron that opened it, inside the synchronous window after the
+        # mint, as session_control.create_session does. Never re-stamped on an existing slot.
+        stamp = cron_creator_stamp(state, cron_creator)
+        await cron_inject.stamp_cron_chat(state, slot, stamp, reopen)
     elif created_in_send and (_bound := _ss.adopt(request, state, slot)):
         return _bound
 
