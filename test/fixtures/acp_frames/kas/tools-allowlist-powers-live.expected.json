@@ -44,7 +44,9 @@
             "_kiro/job/cancel",
             "_kiro/job/output",
             "_kiro/job/moveToBackground",
+            "_kiro/events/list",
             "_kiro/events/unsubscribe",
+            "_kiro/events/getEvent",
             "_kiro/config/template",
             "_kiro/permissions/presets/list",
             "_kiro/permissions/presets/stores",
@@ -72,19 +74,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261217T123938617-3690033/kiro.log",
+                "filePath": "<kiro-home>/logs/20261223T231529247-2012557/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261217T123938617-3690033/mcp.log",
+                "filePath": "<kiro-home>/logs/20261223T231529247-2012557/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261217T123938617-3690033/powers.log",
+                "filePath": "<kiro-home>/logs/20261223T231529247-2012557/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261217T123938617-3690033"
+            "logDir": "<kiro-home>/logs/20261223T231529247-2012557"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -161,6 +163,11 @@
           "description": "web search tools",
           "source": "builtin",
           "tag": "web"
+        },
+        {
+          "description": "subagent delegation tools",
+          "source": "builtin",
+          "tag": "subagent"
         }
       ]
     }
