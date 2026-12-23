@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -112,6 +113,33 @@ def find_tabs_tool(tools: Any) -> Optional[tuple[str, str]]:
     return None
 
 
+#: A launch part that names chrome-devtools-mcp: the package, its binary or its script.
+_CHROME_DEVTOOLS_RE = re.compile(
+    r"(?:.*/)?chrome-devtools-mcp(?:@[^/]*|\.(?:js|cmd|exe|ps1))?", re.IGNORECASE
+)
+#: Its options that connect to a browser already running, dashes and case removed.
+_BROWSER_ENDPOINT_OPTIONS = frozenset({"browserurl", "u", "wsendpoint", "w", "autoconnect"})
+
+
+def saved_profile_launch(argv: Sequence[str]) -> bool:
+    """A chrome-devtools-mcp launch that opens Chrome on one saved profile folder.
+
+    That is its default. Chrome refuses a second copy on the same folder, so with
+    a copy per chat only the first chat would get a browser. ``--isolated`` gives
+    each copy its own folder, unless ``--userDataDir`` names one.
+    """
+    if not any(_CHROME_DEVTOOLS_RE.fullmatch(part.replace("\\", "/")) for part in argv):
+        return False
+    options = {
+        part.partition("=")[0].replace("-", "").lower()
+        for part in argv
+        if part.startswith("-") and not part.lower().endswith("=false")
+    }
+    if options & _BROWSER_ENDPOINT_OPTIONS:
+        return False
+    return "userdatadir" in options or "isolated" not in options
+
+
 def single_page_browser(tools: Any) -> bool:
     """A browser server with one page and no caller-ownable tab.
 
@@ -120,6 +148,7 @@ def single_page_browser(tools: Any) -> bool:
     in ``navigate`` (puppeteer), or a ``*navigate_page`` beside a ``*select_page``
     (chrome-devtools-mcp without page ids). The second acts on the page selected
     last, whoever selected it; one that takes a ``pageId`` names its own page.
+    The caller leaves out a :func:`saved_profile_launch`.
     """
     if not isinstance(tools, list) or find_tabs_tool(tools) is not None:
         return False

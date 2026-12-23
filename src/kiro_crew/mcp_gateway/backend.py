@@ -64,7 +64,7 @@ from kiro_crew.mcp_gateway import backend_liveness as _backend_liveness
 from kiro_crew.mcp_gateway import backend_mcp_apps as _backend_mcp_apps
 from kiro_crew.mcp_gateway import backend_routing as _backend_routing
 from kiro_crew.mcp_gateway import backend_stubs as _backend_stubs
-from kiro_crew.mcp_gateway import hazards, lifecycle_log  # noqa: F401
+from kiro_crew.mcp_gateway import hazards, lifecycle_log, tab_tenancy  # noqa: F401
 from kiro_crew.mcp_gateway.apps import (  # noqa: F401
     WithheldTools,
     append_marker,
@@ -352,6 +352,9 @@ class Backend:
     # would publish as this backend's. ``None`` when it could not be read; the
     # record then carries a bare pid, which no reap signals.
     start_id: Optional[str] = None
+    # A copy per chat could not start: they would share one browser profile
+    # (``tab_tenancy.saved_profile_launch``).
+    saved_profile: bool = False
     # Quarantine: no new stubs may attach; kill when refcount drains to 0.
     quarantined: bool = False
     # Why this shared backend must not stay shared (an unroutable server
@@ -933,6 +936,7 @@ async def spawn_backend(
     backend._stderr_tail = stderr_tail
     backend.start_id = start_id
     backend.temp_dir = backend_tmp
+    backend.saved_profile = tab_tenancy.saved_profile_launch([command, *args])
     if backend_tmp is not None:
         # Liveness anchor for the daemon-boot sweep: a SIGKILL'd daemon can
         # leave this backend running (start_new_session), and the next boot

@@ -12,11 +12,21 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-from test_mcp_folder_scope import PW_TABS, _caller, _frames, _make_backend, _two_chats
+from mcp_gateway_backend_coverage_helpers import _pool_key
+from test_mcp_folder_scope import (
+    PW_TABS,
+    _caller,
+    _frames,
+    _make_backend,
+    _two_chats,
+    backend_pending,
+)
 from unread_future_helpers import unread_failures
 
 from kiro_crew.mcp_gateway import backend_caller_scope
@@ -26,6 +36,7 @@ from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import hazards
 from kiro_crew.mcp_gateway import manager as mgr
 from kiro_crew.mcp_gateway import tab_tenancy
+from kiro_crew.mcp_gateway.backend import spawn_backend
 from kiro_crew.mcp_gateway.daemon import control
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
@@ -362,3 +373,54 @@ async def test_a_shared_browser_with_one_selected_page_is_recycled_at_once(
         key.command_args_hash, key.effective_env_hash, key.binary_version
     )
     assert hazards.retreat_codes(key.server_name, identity) == (hazards.HAZARD_SINGLE_PAGE_BROWSER,)
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["npx", "-y", "chrome-devtools-mcp@latest", "--no-page-id-routing"], True),
+        (["node", "/x/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"], True),
+        (["C:\\npm\\chrome-devtools-mcp.cmd", "--channel=canary"], True),
+        (["chrome-devtools-mcp", "--isolated=false"], True),
+        (["chrome-devtools-mcp", "--isolated", "--user-data-dir=/p"], True),
+        (["chrome-devtools-mcp", "--isolated"], False),
+        (["chrome-devtools-mcp", "--browserUrl", "http://127.0.0.1:9222"], False),
+        (["chrome-devtools-mcp", "--ws-endpoint=ws://127.0.0.1:9222/x"], False),
+        (["chrome-devtools-mcp", "-u", "http://127.0.0.1:9222"], False),
+        (["npx", "-y", "some-browser-mcp", "--no-page-id-routing"], False),
+    ],
+)
+def test_a_launch_on_one_saved_profile_is_recognised(argv: list[str], expected: bool) -> None:
+    assert tab_tenancy.saved_profile_launch(argv) is expected
+
+
+@pytest.mark.asyncio
+async def test_a_browser_on_one_saved_profile_stays_shared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Chrome refuses a second copy on that folder, so a copy per chat would not start."""
+    monkeypatch.setattr(hazards, "_sink", hazards.HazardLedger(tmp_path / "h.json"))
+    backend, *_ = await _two_chats(tmp_path, None)
+    backend.saved_profile = True
+    caller_scope.note_tools_list(
+        backend, backend_pending("tools/list"), {"result": {"tools": _selected_page_tools()}}
+    )
+    assert backend.dead_reason is None
+    key = backend.pool_key
+    identity = hazards.launch_identity(
+        key.command_args_hash, key.effective_env_hash, key.binary_version
+    )
+    assert hazards.retreat_codes(key.server_name, identity) == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [[], ["--isolated"]])
+async def test_a_started_backend_knows_its_saved_profile(tmp_path: Path, extra: list[str]) -> None:
+    args = ["-c", "pass", "chrome-devtools-mcp@latest", *extra]
+    backend = await spawn_backend(
+        _pool_key(), sys.executable, args, dict(os.environ), str(tmp_path)
+    )
+    await backend.process.wait()
+    assert backend._stderr_task is not None
+    await backend._stderr_task
+    assert backend.saved_profile is (not extra)

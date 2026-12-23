@@ -161,7 +161,7 @@ def note_tools_list(self: Backend, pending: "_PendingRequest", msg: dict[str, An
             )
             if st.call_gate is None and st.gated_tools:
                 st.call_gate = call_gate.CallGate(lambda fid, frame: _gated_write(self, fid, frame))
-            if tab_tenancy.single_page_browser(tools):
+            if tab_tenancy.single_page_browser(tools) and not self.saved_profile:
                 # No tab to give each chat: every chat gets its own copy. One
                 # already shared is recycled, and its stubs respawn privately.
                 self._record_hazard(hazards.HAZARD_SINGLE_PAGE_BROWSER, any_client=True)
