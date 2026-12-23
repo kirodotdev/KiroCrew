@@ -374,8 +374,26 @@ def test_a_stored_value_that_differs_from_the_default_is_kept(monkeypatch, tmp_p
         _invalidate_config_cache()
 
 
-#: The config.json main (MAIN_BASE) writes for a new home: its whole default set.
-_MAIN_CONFIG = Path(__file__).parent / "fixtures" / "config_main_768950a72a.json"
+def _main_config() -> dict:
+    """What main (MAIN_BASE) stores in a new home's config.json, the keys that decide a
+    cap or whether chats share an engine."""
+    return {
+        "agent": {
+            "chat_runtime_sharing_harnesses": {
+                "claude": False,
+                "codex": False,
+                "deepseek": False,
+                "goose": False,
+                "kas": True,
+            },
+            "chat_runtime_sharing_max_sessions": 10,
+            "spawn_min_memory_gb": 2.0,
+        },
+        "session": {"max_per_creator": 50},
+        "dashboard": {"feature_previews": {}},
+    }
+
+
 #: Caps whose default this branch changed, read as a number on a shared engine.
 _NUMBER_CAPS = ("agent.chat_runtime_sharing_max_sessions",)
 
@@ -408,12 +426,11 @@ def test_mains_default_is_one_of_each_caps_shipped_defaults():
     """A later default change cannot reopen the ``creator_slot_cap_reached`` refusal of
     the next test: main's stored value is today's default or the old default of a row
     that retires it once (``config.superseded_defaults``)."""
-    import json
 
     from kiro_crew.config import superseded_defaults as SD
     from kiro_crew.config.loader import KiroCrewConfig
 
-    main = json.loads(_MAIN_CONFIG.read_text(encoding="utf-8"))
+    main = _main_config()
     cfg = KiroCrewConfig()
     rows = {e.dotted_key: e for e in SD.SUPERSEDED_DEFAULTS if e.auto_adopt}
     for key in [k for _, k in _STORED_CAPS] + [_FLOOR_KEY] + list(_NUMBER_CAPS):
@@ -437,7 +454,7 @@ def test_a_home_main_wrote_has_every_cap_lifted(monkeypatch, tmp_path):
     from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
     from kiro_crew.config.sections_defaults import FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS
 
-    main = json.loads(_MAIN_CONFIG.read_text(encoding="utf-8"))
+    main = _main_config()
     assert _dig(main, "session.max_per_creator") == 50
     _write_home(monkeypatch, tmp_path, main)
     try:
@@ -468,7 +485,7 @@ def _first_start(monkeypatch, tmp_path, agent: dict, local: dict | None = None):
     from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
 
     real_shares = limits_off._shares
-    main = json.loads(_MAIN_CONFIG.read_text(encoding="utf-8"))
+    main = _main_config()
     main["agent"].pop("acp_backend", None)
     main["agent"].update(agent)
     _write_home(monkeypatch, tmp_path, main)
@@ -559,12 +576,11 @@ def test_every_main_written_home_reads_the_fabric_numbers_where_chats_share(
 
 
 def test_a_value_no_release_shipped_is_kept(monkeypatch, tmp_path):
-    import json
 
     from kiro_crew.acp.chat_runtime_sharing import chat_runtime_cap
     from kiro_crew.config.loader import _invalidate_config_cache
 
-    main = json.loads(_MAIN_CONFIG.read_text(encoding="utf-8"))
+    main = _main_config()
     main["session"]["max_per_creator"] = 51
     main["agent"]["spawn_min_memory_gb"] = 3.5
     main["agent"]["chat_runtime_sharing_max_sessions"] = 12

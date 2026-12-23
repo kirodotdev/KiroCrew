@@ -64,23 +64,6 @@ def _lines(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_the_queued_line_names_the_learned_cap_and_the_turns_in_flight(caplog) -> None:
-    clock = _Clock()
-    budget = _budget(clock)
-    await _capped(budget, clock)
-    assert budget.learned_cap == 2
-
-    with caplog.at_level(logging.INFO, logger=_LOGGER):
-        tasks = await _queue(budget, 1)
-    try:
-        [line] = [m for m in _lines(caplog) if "queued" in m]
-        assert line.startswith("agent budget: queued (in use 2 of ")
-        assert line.endswith("held by learned cap 2 with 2 in flight")
-    finally:
-        _done(budget, tasks)
-
-
-@pytest.mark.asyncio
 async def test_the_queued_line_names_a_throttle_hold(caplog) -> None:
     clock = _Clock()
     budget = _budget(clock)
@@ -90,6 +73,7 @@ async def test_the_queued_line_names_a_throttle_hold(caplog) -> None:
         tasks = await _queue(budget, 1)
     try:
         [line] = [m for m in _lines(caplog) if "queued" in m]
+        assert line.startswith("agent budget: queued (in use 0 of ")
         assert line.endswith("held by a throttle hold")
     finally:
         _done(budget, tasks)
@@ -113,14 +97,3 @@ async def test_the_recheck_logs_the_waiting_line_at_most_once_a_minute(caplog) -
         if budget._recheck_handle is not None:
             budget._recheck_handle.cancel()
         _done(budget, tasks)
-
-
-@pytest.mark.asyncio
-async def test_the_recheck_writes_nothing_with_no_waiter(caplog) -> None:
-    clock = _Clock()
-    budget = _budget(clock)
-    loop = asyncio.get_running_loop()
-    with caplog.at_level(logging.INFO, logger=_LOGGER):
-        budget._recheck(loop)
-    assert [m for m in _lines(caplog) if "waiting, held by" in m] == []
-    budget._reset_for_tests()

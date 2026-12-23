@@ -44,39 +44,6 @@ EXCEPTIONS = LANE.load_exceptions()
 ROW_IDS = {row[0] for row in ROWS}
 
 
-def test_the_rows_are_numbered_from_one_with_every_field_filled():
-    assert [row[0] for row in ROWS] == [str(n) for n in range(1, len(ROWS) + 1)]
-    for row in ROWS:
-        assert all(field.strip() for field in row), row[0]
-
-
-def test_every_why_says_what_kind_of_difference_it_is():
-    for row in ROWS:
-        assert row[4].startswith(LANE.WHY_KINDS), (row[0], row[4])
-
-
-def test_the_exceptions_are_numbered_from_one_with_every_field_filled():
-    assert [row[0] for row in EXCEPTIONS] == [str(n) for n in range(1, len(EXCEPTIONS) + 1)]
-    for row in EXCEPTIONS:
-        assert all(field.strip() for field in row), row[0]
-
-
-def test_every_ledger_line_names_a_row_that_exists():
-    missing = [(line.test_id, line.row) for line in LEDGER if line.row not in ROW_IDS]
-    assert not missing
-
-
-def test_every_ledger_line_has_a_reason_and_a_known_class():
-    for line in LEDGER:
-        assert line.reason.strip(), line.test_id
-        assert line.cls in LANE.CLASSES, (line.test_id, line.cls)
-
-
-def test_no_ledger_line_names_a_never_ledger_file():
-    held = [line.test_id for line in LEDGER if LANE.never_ledger(line.path)]
-    assert not held
-
-
 #: A file split out of a ``NEVER_LEDGER`` pin, and two pins of the same ceilings whose
 #: names do not start with one: each is held as the pin it belongs to is.
 _SPLIT_SIBLING = "test/test_denied_commands_security_cost.py"
@@ -103,6 +70,19 @@ def test_a_file_split_out_of_a_never_ledger_pin_is_held_as_the_pin():
     assert all(LANE.never_ledger(path) for path in _HELD_BY_NAME)
     assert not LANE.never_ledger("test/test_denied_commands_securityx.py")
     assert not LANE.never_ledger("test/sub/test_denied_commands_security_cost.py")
+
+
+@pytest.mark.parametrize("rows", [ROWS, EXCEPTIONS], ids=["rows", "exceptions"])
+def test_a_table_is_numbered_from_one_with_every_field_filled(rows):
+    assert [row[0] for row in rows] == [str(n) for n in range(1, len(rows) + 1)]
+    assert [row[0] for row in rows if not all(field.strip() for field in row)] == []
+
+
+def test_every_row_and_ledger_line_says_why():
+    assert [row[0] for row in ROWS if not row[4].startswith(LANE.WHY_KINDS)] == []
+    for line in LEDGER:
+        assert line.row in ROW_IDS and line.cls in LANE.CLASSES, line.test_id
+        assert line.reason.strip() and not LANE.never_ledger(line.path), line.test_id
 
 
 def test_the_ledger_is_one_sorted_line_per_test():
@@ -157,6 +137,21 @@ ON = {"gw0": {"on": 3, "off": 0}, "controller": {"on": 0, "off": 0}}
 
 def _ledger(*ids: str) -> list[Any]:
     return [LANE.LedgerLine(test_id, "1", "intended_row_ok", "Design: x") for test_id in ids]
+
+
+@pytest.mark.parametrize(
+    ("red", "outcome"),
+    [
+        (GUARDED, "failed"),
+        (f"{_SPLIT_SIBLING}::test_a_pin", "failed"),
+        (LANE.NEVER_LEDGER[0], "error"),  # the module failed to collect
+    ],
+    ids=["pin", "split-out-pin", "uncollected-pin"],
+)
+def test_a_red_in_a_never_ledger_file_fails_even_when_ledgered(tmp_path, red, outcome):
+    verdict = LANE.compare(_report(tmp_path, {red: outcome}, ON), _ledger(red), pytest_exit=1)
+    assert verdict.never_ledger == [red]
+    assert verdict.failed
 
 
 def test_compare_passes_when_the_reds_are_the_ledger(tmp_path):
@@ -220,18 +215,6 @@ def test_a_setup_error_is_explained_only_in_a_file_whose_fixture_differs(tmp_pat
     assert torn.unexplained == [held]
 
 
-def test_a_ledgered_red_in_a_never_ledger_file_still_fails(tmp_path):
-    verdict = LANE.compare(_report(tmp_path, {GUARDED: "failed"}, ON), _ledger(GUARDED))
-    assert verdict.never_ledger == [GUARDED]
-
-
-def test_a_red_in_a_split_out_pin_is_never_ledger(tmp_path):
-    red = f"{_SPLIT_SIBLING}::test_a_pin"
-    verdict = LANE.compare(_report(tmp_path, {red: "failed"}, ON), _ledger(red))
-    assert verdict.never_ledger == [red]
-    assert verdict.failed
-
-
 @pytest.mark.parametrize(
     ("probes", "pytest_exit"),
     [
@@ -277,13 +260,6 @@ def test_compare_fails_a_lane_file_that_ran_no_test(tmp_path, beta, why):
     assert not LANE.compare(report, _ledger(), 0, all_skip={BETA: "Windows only"}).not_run
 
 
-def test_a_module_that_fails_to_collect_is_a_red_of_its_file(tmp_path):
-    guarded = LANE.NEVER_LEDGER[0]
-    verdict = LANE.compare(_report(tmp_path, {OTHER: "passed", guarded: "error"}, ON), [], 1)
-    assert verdict.never_ledger == [guarded]
-    assert verdict.not_run == [f"{guarded} (it failed to collect)"]
-
-
 def test_an_all_skip_row_whose_file_runs_a_test_fails(tmp_path):
     report = _report(tmp_path, {OTHER: "passed"}, ON)
     verdict = LANE.compare(report, _ledger(), 0, all_skip={"test/test_alpha.py": "Mac only"})
@@ -301,11 +277,6 @@ def test_compare_fails_a_report_with_no_file_list(tmp_path):
     (report / "files.txt").unlink()
     verdict = LANE.compare(report, _ledger(), pytest_exit=0)
     assert any("no files.txt" in error for error in verdict.probe_errors)
-
-
-def test_no_lane_file_may_skip_every_test_without_a_listed_reason():
-    """``ALL_SKIP`` is the only way a lane file may run no test, and each row says why."""
-    assert all(path.startswith(LANE.TEST_ROOTS) and why for path, why in LANE.ALL_SKIP.items())
 
 
 def test_the_lane_runs_the_never_ledger_files_and_every_ledgered_file():

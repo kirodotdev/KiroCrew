@@ -1472,7 +1472,9 @@ class TestResolveChatShare:
             )
         assert placement is None
         assert reads == []
-        assert "reason=backend_not_chat_shareable" in caplog.text
+        (refusal,) = [r for r in caplog.records if "ineligible" in r.getMessage()]
+        assert "reason=backend_not_chat_shareable" in refusal.getMessage()
+        assert refusal.levelno == logging.INFO  # met on every start, so not a warning
 
     def test_an_ineligible_start_is_logged_by_reason_and_reads_nothing(self, monkeypatch, caplog):
         with caplog.at_level(logging.WARNING, logger="kiro_crew.providers.chat_share"):

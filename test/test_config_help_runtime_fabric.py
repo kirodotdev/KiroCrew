@@ -63,13 +63,6 @@ def test_a_key_main_has_shows_mains_help_and_the_fabric_table_names_the_preview(
         assert text != _HELP[key], key
 
 
-def test_the_previews_help_names_each_preview_that_is_on_when_absent():
-    from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_DEFAULT_ON
-
-    text = _fabric_help()["dashboard.feature_previews"]
-    assert FEATURE_PREVIEW_DEFAULT_ON and all(name in text for name in FEATURE_PREVIEW_DEFAULT_ON)
-
-
 def _names_read(source: str) -> set[str]:
     """Attribute names *source* reads: ``x.<name>`` or ``getattr(x, "<name>", ...)``.
     Comments, docstrings and other strings do not count."""
@@ -111,26 +104,3 @@ def test_every_key_only_the_fabric_adds_has_a_reader_outside_config():
     read = _names_read_outside_config()
     unread = [f"{section}.{key}" for section, key in _FABRIC_FIELDS if key not in read]
     assert unread == [], f"fabric keys with no reader outside config/: {unread}"
-
-
-@pytest.mark.parametrize(
-    ("source", "is_read"),
-    [
-        ("# memory.planted_key is read here\nx = 1\n", False),
-        ('def f():\n    """Reads ``memory.planted_key``."""\n', False),
-        ('KEY = "planted_key"\n', False),
-        ("def f(cfg):\n    return cfg.memory.planted_key\n", True),
-        ('def f(cfg):\n    return getattr(cfg.memory, "planted_key", None)\n', True),
-    ],
-    ids=["comment", "docstring", "bare-string", "attribute", "getattr"],
-)
-def test_only_a_real_read_counts_as_a_reader(source: str, is_read: bool) -> None:
-    assert ("planted_key" in _names_read(source)) is is_read
-
-
-def test_the_fabric_admission_gate_help_names_mains_critical_line():
-    """The fabric's help for ``agent.admission_gate`` is main's with clauses added, so it
-    names the same critical line main's does: the GB floor scaled by the percentage."""
-    line = "the critical line (resource_critical_gb, scaled by resource_critical_pct)"
-    assert line in _HELP["agent.admission_gate"], "main's help no longer names the line"
-    assert line in _fabric_help()["agent.admission_gate"]

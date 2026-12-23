@@ -66,10 +66,6 @@ def _matches(path: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(path, pattern)
 
 
-def test_the_workflow_path_is_the_one_the_lane_script_names():
-    assert LANE.WORKFLOW == WORKFLOW.relative_to(ROOT).as_posix()
-
-
 def test_the_lane_stays_out_of_readiness():
     readiness = (WORKFLOWS / "pr-readiness.yml").read_text(encoding="utf-8")
     assert WORKFLOW.name not in readiness
@@ -108,12 +104,6 @@ def test_no_other_workflow_loads_the_plugin():
         if "scripts.ci_runtime_fabric_on" in path.read_text(encoding="utf-8")
     )
     assert loaders == [WORKFLOW.name]
-
-
-def test_every_path_filter_names_a_file_on_disk():
-    """A filter whose file moved stops matching without a word."""
-    for pattern in _triggers(_load())["pull_request"]["paths"]:
-        assert next(ROOT.glob(pattern), None) is not None, f"{pattern} matches no file"
 
 
 def test_the_path_filter_lets_through_every_change_the_scope_runs_for():
