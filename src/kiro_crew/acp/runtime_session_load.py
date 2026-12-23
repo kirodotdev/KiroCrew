@@ -1405,6 +1405,9 @@ async def _wait_managed_mcp(
                 and self._host_sends_mcp_init
                 and not self._mcp_switched_off
             )
+            if runtime_fabric_on() and handle.crew_background:
+                # A tool-free one-liner on an engine chats share: it declared no server.
+                expects_report = False
             await handle.drain_init(
                 stale_report_frames=stale_report_frames,
                 no_report_ceiling=None if expects_report else 0.0,
