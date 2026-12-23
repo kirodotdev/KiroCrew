@@ -7,7 +7,6 @@ it. Those chats sent nothing yet: ``chat_share_fabric`` marks the failure and
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
