@@ -1097,18 +1097,20 @@ class WhatsAppRenderer(Renderer):
                 _approval_prompt, title, purpose, self.prompt_mcp_identity, tool_input
             )
             self._prompt_id = await self._transport.send_message(self._chat, prompt)
-        except Exception:
+            # The agent is now waiting on the OPERATOR, so "composing" asserts the
+            # opposite of the truth -- and for the whole 300-second window, since the
+            # refresh loop is otherwise only stopped by ``on_done``. Nothing reports a
+            # decision back to a renderer, so it restarts on the next event instead.
+            await self._pause_typing()
+        except BaseException:
             # The entry is opened before the send because the send is what can
             # fail. Leaving it behind would let the NEXT message the operator
             # types answer a prompt they never saw, for a turn that has already
             # unwound. Drop it, then let the failure fail the turn as before.
+            # A cancel (the client disconnecting) too: the decider, which closes
+            # the entry otherwise, never runs then.
             abandon_approval(self._approval_session_key, request_id)
             raise
-        # The agent is now waiting on the OPERATOR, so "composing" asserts the
-        # opposite of the truth -- and for the whole 300-second window, since the
-        # refresh loop is otherwise only stopped by ``on_done``. Nothing reports a
-        # decision back to a renderer, so it restarts on the next event instead.
-        await self._pause_typing()
 
     async def _announce_approval_timeout(self) -> None:
         """Resolve the prompt in place when the window closed with no answer.
