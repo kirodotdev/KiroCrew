@@ -504,6 +504,19 @@ async def test_the_feed_tells_a_failed_steer_from_an_engine_that_takes_none(stee
     assert "takes no mid-turn note" not in texts[0]
 
 
+@pytest.mark.asyncio
+async def test_a_steered_note_ends_a_bots_own_check_in() -> None:
+    """A note is hook-authored text, so a Bot's check-in loses its self-apply once it goes."""
+    client = SimpleNamespace(supports_refusal_steer=True, steer=AsyncMock(return_value=True))
+    slot = SimpleNamespace(key="chat-1-test", _turn_goal_checkin=True)
+    turn = SimpleNamespace(
+        client=client, state=MagicMock(), slot=slot, _pre_tool_hook_notes=[("size-check", _NOTE)]
+    )
+    await chat_runner._steer_pre_tool_hook_notes(turn)
+    client.steer.assert_awaited_once()
+    assert slot._turn_goal_checkin is False
+
+
 def test_a_credential_in_the_hook_name_is_redacted_in_the_note() -> None:
     from kiro_crew.testing.synthetic_credentials import github_classic
 

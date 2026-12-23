@@ -165,7 +165,9 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
         else:
             # The engine takes a steer, so a False here is a failed or timed-out write.
             # A True is a submitted write: the engine reads it at its next step.
-            sent = await _steer_repeat_loop_notice(turn.client, text)
+            # A note is hook-authored text, so the turn stops being a Bot's own
+            # check-in before it goes (*slot*).
+            sent = await _steer_repeat_loop_notice(turn.client, text, turn.slot)
             feed = "PreToolUse hook note " + (
                 "submitted to the model" if sent else "could not be sent to the model"
             )

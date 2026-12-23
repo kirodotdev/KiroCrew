@@ -184,8 +184,9 @@ async def test_a_host_notice_steered_into_a_check_in_ends_it(helper: str, steers
 
 def test_only_the_notices_that_name_the_call_end_a_check_in() -> None:
     # A refusal names the call, so every caller of the refusal helper names the
-    # turn's slot. Of the host-notice helper's callers, only the repeat-loop warning
-    # names the call; lessons and pinned memory are content the prompt carried.
+    # turn's slot. Of the host-notice helper's callers, the repeat-loop warning names
+    # the call and a PreToolUse hook note is hook-authored text, so both pass it;
+    # lessons and pinned memory are content the prompt carried.
     import ast
     from pathlib import Path
 
@@ -193,7 +194,7 @@ def test_only_the_notices_that_name_the_call_end_a_check_in() -> None:
 
     root = Path(kiro_crew.__file__).parent
     policy_calls = 0
-    host_callers: dict[str, bool] = {}
+    host_callers: dict[str, set[bool]] = {}
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -205,12 +206,12 @@ def test_only_the_notices_that_name_the_call_end_a_check_in() -> None:
                 policy_calls += 1
                 assert len(node.args) >= 5 or kw & {"slot", "checkin_slot"}, (path, node.lineno)
             elif name == "_steer_repeat_loop_notice":
-                host_callers[path.name] = len(node.args) >= 3 or "slot" in kw
+                host_callers.setdefault(path.name, set()).add(len(node.args) >= 3 or "slot" in kw)
     assert policy_calls >= 6
     assert host_callers == {
-        "tool_results.py": True,
-        "session_events.py": False,
-        "pre_tool_gate.py": False,
+        "tool_results.py": {True},
+        "session_events.py": {False},
+        "pre_tool_gate.py": {True, False},
     }
 
 
