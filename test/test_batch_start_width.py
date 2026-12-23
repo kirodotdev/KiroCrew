@@ -301,7 +301,7 @@ class _Slots:
 async def test_a_start_holds_its_seat_until_its_create_returns(monkeypatch):
     """Cap 1, not lifted: the second of two starts sees the first one's seat while that
     one creates, and waits for a seat instead of writing a failed start on its item."""
-    monkeypatch.setattr(batch, "SEAT_POLL_SECS", 0.0)
+    monkeypatch.setattr(batch, "SEAT_RECHECK_SECS", 0.0)
     monkeypatch.setattr(sc, "caller_slot_key", lambda state, key: key)
     monkeypatch.setattr(fabric_slot_directory, "creator_cap_lifted", lambda: False)
     monkeypatch.setattr(fabric_slot_directory, "fabric_max_slots_per_creator", lambda: 1)

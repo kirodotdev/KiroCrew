@@ -40,7 +40,8 @@ start, a grant or a ``worker_capabilities`` read is refused, and a turn shows no
 budget's price of a claim (:func:`record_price`, read through
 :func:`selection_of`, which the KAS start mounts from by :func:`session_scope`, and
 :func:`engine_shares_now`): an empty one with no grant is charged
-``agent_budget.LEAN_SESSION_COST_MB``.
+``agent_budget.LEAN_SESSION_COST_MB``, and each server given adds
+``agent_budget.SERVER_COST_MB``.
 
 How a withheld server is removed from a spec (:func:`narrowed_spec`): its entry is
 kept switched off (``disabled: true``) and every ``@server`` ref leaves ``tools`` and
@@ -648,8 +649,15 @@ PRICE_OWN_ENGINE = "own_engine"
 PRICE_EVERY_SERVER = "every_server"
 
 
+def lean_price(servers: int) -> str:
+    """The price of a lean worker's record that keeps *servers* servers: what each adds is
+    ``agent_budget_price.lean_weight``'s to say."""
+    return f"{PRICE_LEAN}+{servers}" if servers else PRICE_LEAN
+
+
 def record_price(session_key: str, backend_override: str | None = None) -> str:
-    """The agent-budget price *session_key*'s record reads: :data:`PRICE_LEAN`,
+    """The agent-budget price *session_key*'s record reads: :data:`PRICE_LEAN`, with what
+    each server the worker was given adds (:func:`lean_price`),
     :data:`PRICE_OWN_ENGINE` for a KAS session the placement keeps on an engine of its
     own (a refusal in ``limits_off.OWN_ENGINE_REFUSALS``), :data:`PRICE_EVERY_SERVER`
     for a KAS record that keeps every server (no selection), else ``""``. The harness
@@ -658,7 +666,8 @@ def record_price(session_key: str, backend_override: str | None = None) -> str:
     The half of the lean price a claim carries for its whole wait: the record is a
     worker's (:data:`LEAN_TEMPLATES`, persistent memory, which may share an
     engine), as any session's worker child that names no server records it
-    (:func:`takes_default`), whose selection is empty with no grant (:func:`selection_of`,
+    (:func:`takes_default`), whose selection names its servers, granted ones included, or
+    none (:func:`selection_of`,
     the function the KAS start mounts from through :func:`session_scope`), and it
     starts on KAS (*backend_override*, else ``agent.acp_backend``). Whether the engine
     shares chats NOW is the other half, read by the budget each time it weighs the
@@ -694,10 +703,11 @@ def record_price(session_key: str, backend_override: str | None = None) -> str:
         # claim is granted (``turn_class.engine_price``), in one place.
         if backend == ACP_BACKEND_KAS and selection_of(execution) is None:
             return PRICE_EVERY_SERVER
-        if execution.template_id not in LEAN_TEMPLATES or selection_of(execution) != ():
+        given = selection_of(execution)
+        if execution.template_id not in LEAN_TEMPLATES or given is None:
             return ""
         lean = backend == ACP_BACKEND_KAS and crew_servers_shared(cfg, backend)
-        return PRICE_LEAN if lean else ""
+        return lean_price(len(given)) if lean else ""
     except Exception:  # noqa: BLE001 - an unreadable config is not lean
         return ""
 

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import agent_budget
+from kiro_crew import agent_budget, start_waits_fabric
 from kiro_crew.subagent_wait_reasons import QUEUED_WAIT_EXPIRED_TEXT
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
@@ -107,24 +107,22 @@ def _throttled(monkeypatch) -> tuple[agent_budget.AgentBudget, dict[str, float]]
     return budget, clock
 
 
-def _count_waits(monkeypatch) -> list[object]:
-    """Every pass of the bound over a wait that is not over, as the wait itself reports it."""
-    passes: list[object] = []
-    real = asyncio.wait
+def _count_looks(monkeypatch, budget) -> list[str]:
+    """What each of the bound's looks at the wait read."""
+    looks: list[str] = []
+    real = budget.waits.on
 
-    async def wait(tasks, **kw):
-        done, pending = await real(tasks, **kw)
-        if kw.get("timeout") and not done:
-            passes.append(pending)
-        return done, pending
+    def on(key: str) -> str:
+        looks.append(real(key))
+        return looks[-1]
 
-    monkeypatch.setattr(agent_budget, "asyncio", SimpleNamespace(**{**vars(asyncio), "wait": wait}))
-    return passes
+    monkeypatch.setattr(budget.waits, "on", on)
+    return looks
 
 
 def test_a_throttles_hold_outlasts_the_bound(monkeypatch) -> None:
     budget, clock = _throttled(monkeypatch)
-    passes = _count_waits(monkeypatch)
+    looks = _count_looks(monkeypatch, budget)
     ran: list[bool] = []
 
     async def body() -> None:
@@ -134,8 +132,9 @@ def test_a_throttles_hold_outlasts_the_bound(monkeypatch) -> None:
     async def run() -> None:
         await budget.fresh_reading()  # the short bound measures the wait in line alone
         task = asyncio.ensure_future(body())
-        await async_wait_until(lambda: task.done() or len(passes) >= 2)
+        await async_wait_until(lambda: task.done() or len(looks) >= 3)
         assert not task.done(), "the bound for memory ended a wait for the account"
+        assert set(looks) == {start_waits_fabric.RATE_LIMIT}
         clock["now"] += 120  # the hold is over
         budget._wake()
         await finished(task, "the held start")

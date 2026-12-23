@@ -60,7 +60,7 @@ const CREW_NEEDS_YOU_KEYS = new Set(['pending_approval', 'subagent_awaiting', 'c
 // `crew_running`: idle, but every open item's worker waits in its own loop (CI).
 const CREW_RUNNING_KEYS = new Set(['running', 'goal_loop', 'subagents', 'snapshot_live_work', 'workflow', 'structured_monitor_action', 'crew_running'])
 // `admission_queued`: the root's own message waits in fair admission; unfinished, not Done.
-const CREW_WAITING_KEYS = new Set(['subagents_waiting', 'structured_monitor_passive', 'crew_waiting', 'admission_queued'])
+const CREW_WAITING_KEYS = new Set(['subagents_waiting', 'structured_monitor_passive', 'crew_waiting', 'admission_queued', 'seat_wait'])
 
 /** `working`: one of the crew's sessions is mid-turn (or the root's own live work).
  *  A branch that only says the root itself is idle -- a passive patrol, queued

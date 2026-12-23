@@ -222,6 +222,7 @@ src/kiro_crew/dashboard/state_parts/dashboard_state.py	L9
 src/kiro_crew/dashboard/state_parts/session_events.py	L7b
 src/kiro_crew/dashboard/state_parts/slot_directory.py	L9
 src/kiro_crew/dashboard/state_parts/slots_diff.py	L9
+src/kiro_crew/dashboard/state_parts/slots_frame.py	L9
 src/kiro_crew/dashboard/state_parts/slots_patch.py	L9
 src/kiro_crew/dashboard/state_parts/slots_push.py	L9
 src/kiro_crew/dashboard/transient_resume.py	L8a

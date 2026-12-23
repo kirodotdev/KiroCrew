@@ -177,7 +177,7 @@ def _blocking_hook(matcher: str, **kw):
 
 
 def _needs_person(monkeypatch) -> None:
-    async def term(event, *, soft_confirm: bool = False) -> str:
+    async def term(event, *, soft_confirm: bool = False, allowed=frozenset()) -> str:
         return "aws"
 
     monkeypatch.setattr(person_ask, "needs_person", term)
@@ -187,7 +187,7 @@ def _soft_confirm_holds(monkeypatch) -> None:
     """A person-only term only a caller that asks ``soft_confirm`` hears."""
     from kiro_crew.security import soft_confirm
 
-    async def held(event) -> str:
+    async def held(event, allowed=frozenset()) -> str:
         return soft_confirm.TERM
 
     monkeypatch.setattr(soft_confirm, "held", held)

@@ -495,7 +495,7 @@ async def test_a_start_waits_for_a_seat_instead_of_being_refused(monkeypatch):
         return answers[len(asked) - 1]
 
     monkeypatch.setattr(batch, "_seat_refusal", _refusal)
-    monkeypatch.setattr(batch, "SEAT_POLL_SECS", 0)
+    monkeypatch.setattr(batch, "SEAT_RECHECK_SECS", 0)
     await asyncio.wait_for(batch._wait_for_a_seat(object(), CONDUCTOR_A), default_timeout())
     # Asked again after each refusal, and returned once a seat was free.
     assert asked == [CONDUCTOR_A] * 3
@@ -860,7 +860,7 @@ async def test_a_conductor_at_its_own_seat_cap_does_not_hold_the_start_lane(monk
     from kiro_crew.testing.wait import async_wait_until, finished
 
     monkeypatch.setattr(batch, "STARTS", batch._Starts())
-    monkeypatch.setattr(batch, "SEAT_POLL_SECS", 0.0)
+    monkeypatch.setattr(batch, "SEAT_RECHECK_SECS", 0.0)
     full = {"chat-a": True}
     monkeypatch.setattr(
         batch, "_seat_refusal", lambda state, key: "its cap" if full.get(key) else None
@@ -908,7 +908,7 @@ async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeyp
 
     shutdown_event.clear()
     monkeypatch.setattr(batch, "STARTS", batch._Starts())
-    monkeypatch.setattr(batch, "SEAT_POLL_SECS", 0.0)
+    monkeypatch.setattr(batch, "SEAT_RECHECK_SECS", 0.0)
     held = [1]  # live sessions the creator holds; its cap is 1
     refused_after = [0]
     first_create = asyncio.Event()
