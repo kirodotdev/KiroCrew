@@ -9,6 +9,7 @@ person that wins over it.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -35,13 +36,13 @@ PERSON = "dashboard:a-person"
 
 
 @pytest.fixture(autouse=True)
-def saves(monkeypatch) -> AsyncMock:
+def saves() -> Iterator[AsyncMock]:
     """A disk that takes every strict save: these states have no transcript of their own."""
     from kiro_crew.dashboard import chat_persistence
 
     save = AsyncMock(return_value=True)
-    monkeypatch.setattr(chat_persistence, "save_slot_off_loop", save)
-    return save
+    with patch.object(chat_persistence, "save_slot_off_loop", save):
+        yield save
 
 
 def _state(*slots: _ChatSlot) -> Any:
