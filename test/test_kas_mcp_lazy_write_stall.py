@@ -142,10 +142,8 @@ def test_stopping_the_server_ends_its_writer_thread_and_child(relay):
     wait_until(lambda: lazy.backend is not None and lazy.backend._writer is not None)
     backend = lazy.backend
     writer = backend._writer
-    before = threading.active_count()
     backend.stop()
     wait_until(lambda: not writer.is_alive(), describe=lambda: "the writer thread")
-    assert threading.active_count() < before
     assert backend.proc.poll() is not None
     assert backend.write(b"{}") is False
     backend.proc.stdout.close()

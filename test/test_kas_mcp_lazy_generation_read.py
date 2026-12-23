@@ -31,7 +31,10 @@ import json, os, sys
 # deadline bounds it in time only.
 if sys.platform not in ("win32", "darwin"):
     import resource
-    resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    # Only the soft limit, and never above one the host set lower.
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    cap = min([1 << 30] + [n for n in (soft, hard) if n != resource.RLIM_INFINITY])
+    resource.setrlimit(resource.RLIMIT_AS, (cap, hard))
 from kiro_crew.acp.kas_mcp_lazy_launch import list_generation
 for line in sys.stdin:
     os.environ["KIROCREW_HOME"], key = json.loads(line)
@@ -312,10 +315,18 @@ def test_a_launcher_that_never_answers_does_not_hold_the_shared_ask(tmp_path, mo
     monkeypatch.setattr(kas_mcp_lazy, "_ASK_ANSWER_SECS", 0.05)  # flake-ok: the bound under test
     monkeypatch.setattr(kas_mcp_list_ask, "running_launchers", lambda key: [Path("a"), Path("b")])
 
+    real_ask_one = kas_mcp_list_ask._ask_one
+
+    async def _ask_one(path: Path):
+        if path.name == "b":
+            # The silent one was given up on; this one may take as long as the host needs.
+            monkeypatch.setattr(kas_mcp_lazy, "_ASK_ANSWER_SECS", 3600.0)  # flake-ok: never reached
+        return await real_ask_one(path)
+
+    monkeypatch.setattr(kas_mcp_list_ask, "_ask_one", _ask_one)
+
     async def _silent(reader, writer) -> None:
         await reader.read()  # until the asker hangs up; never answers
-        # Given up on, as it must be; the next one may take as long as the host needs.
-        monkeypatch.setattr(kas_mcp_lazy, "_ASK_ANSWER_SECS", 3600.0)  # flake-ok: never reached
 
     async def _answers(reader, writer) -> None:
         writer.write(b"1\n")

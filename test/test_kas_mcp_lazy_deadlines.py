@@ -202,9 +202,13 @@ def test_rf_row_53_the_ask_socket_waits_with_no_timeout_and_ends_when_closed(mon
     asker = kas_mcp_lazy._AskSocket(str(directory), "abc123")
     if asker.path is None:
         pytest.skip("temporary directory too long for a socket path")
-    before = set(threading.enumerate())
+    started: list[Any] = []
+    real_started = kas_mcp_lazy._started
+    monkeypatch.setattr(
+        kas_mcp_lazy, "_started", lambda *a: started.append(real_started(*a)) or started[-1]
+    )
     asker.open(lambda: True)
-    (loop,) = set(threading.enumerate()) - before
+    (loop,) = started  # its own thread, whatever else this worker runs
     asker.close()
     loop.join(FALLBACK_TIMEOUT_SECS)
     os.rmdir(directory / kas_mcp_lazy.LIVE_DIR)
@@ -289,12 +293,21 @@ def test_rf_row_49_another_chats_server_starts_once_the_stuck_ones_give_up(
     """Four of chat A's servers hold every turn of the engine; chat B's healthy one waits
     for the hold at most, not for the whole time it would wait for a turn."""
     cap = kas_mcp_lazy.START_CAP
-    stuck = [make(slots=kas_mcp_lazy._StartSlots(str(tmp_path), cap)) for _ in range(cap)]
-    for relay in stuck:
+    stuck: list[_Relay] = []
+    for _ in range(cap):
+        # Started before the next is made: ``make`` points the launcher at its own server.
+        relay = make(slots=kas_mcp_lazy._StartSlots(str(tmp_path), cap))
         relay.silent.add("initialize")
         relay.send(_request(1, "initialize", {}))
+        stuck.append(relay)
+
+    def held() -> list[bool]:
+        return [relay.lazy.backend.slot is not None for relay in stuck]
+
+    found: list[list[bool]] = []
 
     def pause(secs: float) -> None:
+        found.append(held())
         clock.now += secs
         for relay in stuck:
             relay.lazy.watch_step()
@@ -307,4 +320,5 @@ def test_rf_row_49_another_chats_server_starts_once_the_stuck_ones_give_up(
     waited = clock.now - began
     assert turn is not None
     kas_mcp_lazy._release(turn)
+    assert found and found[0] == [True] * cap, "every turn is taken when the chat asks"
     assert waited <= kas_mcp_lazy._SLOT_HOLD_SECS + 2 * kas_mcp_lazy._SLOT_POLL_SECS

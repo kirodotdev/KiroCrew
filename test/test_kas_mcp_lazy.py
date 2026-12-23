@@ -386,14 +386,13 @@ def test_a_launcher_starts_its_server_beside_another_engines_turn_files(shim_fac
     cache = tmp_path / "cache"
     starts = cache / "starts"
     starts.mkdir(parents=True)
-    gone = subprocess.Popen([sys.executable, "-c", ""])
-    gone.wait(timeout=_WAIT)
-    (starts / f"{gone.pid}.0").write_text("")
+    gone = starts / f"{(1 << 31) - 1}.0"  # past any POSIX pid_max, and still a C int
+    gone.write_text("")
     (starts / "1.0").write_text("")  # init: alive, and not this launcher's owner
     shim = shim_factory("session", ["--cache", str(cache), "--key", _KEY])
     shim.handshake()
     assert shim.request("tools/call", {"name": "count"})["result"]["content"][0]["text"] == "1"
-    assert not (starts / f"{gone.pid}.0").exists()
+    assert not gone.exists()
     assert (starts / "1.0").exists()
     assert shim.close() == 0
 
