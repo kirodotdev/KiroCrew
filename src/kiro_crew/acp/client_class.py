@@ -159,6 +159,8 @@ class AcpClient:
     _agent_turn_gate: asyncio.Lock | None = None
     # Prompts past that gate and not yet finished.
     _prompts_in_flight: int = 0
+    # The prompt written last, until the engine answers it, an error included.
+    _owed_prompt: int | None = None
 
     #: The subclass that serves a backend whose session contract lives in a client
     #: class of its own, keyed by backend and filled by ``__init_subclass__`` when
@@ -1620,6 +1622,7 @@ class AcpClient:
     background_launch = _client_turn_control.background_launch
     has_active_turn = _client_turn_control.has_active_turn
     has_unfinished_turn = _client_turn_control.has_unfinished_turn
+    prompt_owed = _client_turn_control.prompt_owed
 
     # The prompt request whose read loop takes ``_session/steering`` steers right
     # now, or None: set when a prompt turn's dispatch starts, cleared when its

@@ -519,6 +519,7 @@ def _emit_tool_interrupted_sel(self: AcpClient, site: str) -> None:
     correlation — covers all three call sites so none of them fire silently.
     """
     logger.warning("kiro-cli cancelled tool use(s) [site=%s session=%s]", site, self._session_id)
+    self._owed_prompt = None  # kiro-cli ended this prompt and never answers it
     try:
         # Re-imported at call time on purpose: the module-level binding is
         # captured at import time, so only this rebind resolves the CURRENT

@@ -385,6 +385,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "stage_slack_link": ("function", False, "1ce9b3adc1bd", "links"),
     "start_pool": ("function", True, "255a2f05f73c", "runtimes"),
     "starting_agent": ("function", False, "f1d40e624ae4", "claims"),
+    "start_in_flight": ("function", False, "1eda252b53bd", "teardown"),
     "stop_generation": ("function", False, "028659ce42ac", "teardown"),
     "stop_turn": ("function", True, "7ca4a9822b29", "teardown"),
     "suppress_replay_persistently": ("function", False, "958babeb61c8", "turn_context"),

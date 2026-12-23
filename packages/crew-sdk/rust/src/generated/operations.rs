@@ -100,6 +100,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "delete_owner_bot_key_result", id: "deleteOwnerBotKeyResult", spec_id: "delete_v1_crew_owner_bots_slug_goals_key_results_kr_id", method: "DELETE", path: "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "cancel_owner_bot_key_result_removal", id: "cancelOwnerBotKeyResultRemoval", spec_id: "post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore", method: "POST", path: "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_owner_bot_goal", id: "updateOwnerBotGoal", spec_id: "put_v1_crew_owner_bots_slug_goals_long_term", method: "PUT", path: "/v1/crew/owner/bots/{slug}/goals/long-term", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "get_owner_bot_health", id: "getOwnerBotHealth", spec_id: "get_v1_crew_owner_bots_slug_health", method: "GET", path: "/v1/crew/owner/bots/{slug}/health", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_owner_bot_wake", id: "createOwnerBotWake", spec_id: "post_v1_crew_owner_bots_slug_wake", method: "POST", path: "/v1/crew/owner/bots/{slug}/wake", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_cards", id: "listOwnerCards", spec_id: "get_v1_crew_owner_cards", method: "GET", path: "/v1/crew/owner/cards", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "decide_owner_card", id: "decideOwnerCard", spec_id: "post_v1_crew_owner_cards_card_id_decision", method: "POST", path: "/v1/crew/owner/cards/{card_id}/decision", tier: "owner", phase: "1b", status: "available", stream_event: None },
@@ -1746,6 +1747,28 @@ pub async fn update_owner_bot_goal(crew: &Crew, slug: &str, body: &types::OwnerG
     let mut call = Call::new("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term", vec![("slug", slug.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`get_owner_bot_health`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GetOwnerBotHealthParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+    pub member: Option<String>,
+}
+
+/// Whether a Bot's own chat is moving (Owner view)
+///
+/// `GET /v1/crew/owner/bots/{slug}/health`.
+///
+/// Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870. The state of the Bot's own chat, of its engine and, while a turn runs, when that turn started, when something last happened in it and what it waits for. stalled is the verdict of the dashboard's session health: no progress for stall_after_seconds. A turn that waits for a person is never stalled. A turn cut by the end of the gateway process does not read as running after the gateway starts again. Nothing is started or changed by this read, and no Crew API route ends a stuck turn: the owner does that on the dashboard, with Stop if a turn runs and then Reload session. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+pub async fn get_owner_bot_health(crew: &Crew, slug: &str, params: &GetOwnerBotHealthParams) -> Result<types::OwnerBotHealth, Error> {
+    let mut call = Call::new("GET", "/v1/crew/owner/bots/{slug}/health", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
     let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }

@@ -680,6 +680,9 @@ turn has claimed is not removed by the pre-warm limit or eviction
 finished one and one with no live process hold nothing.
 The idle chat sweep reads the same list (`slot_retention.kas_run_held`, in its
 selection and in its re-check before the close), so it never archives such a chat.
+The Crew API's Bot health asks it too, and answers `unknown` for such a Bot, not `idle`;
+it does the same while a reconnect turn after a crash is due (`kas_workflow_triggers.reconnect_due`)
+and, for every Bot, until the boot recovery task has ended, however it ends.
 The restart census counts each `running` run a live process here drives as one
 `workflow` holder, as it counts a running Crew engine run; a run paused on a person
 is not counted, since a restart stops no step of it and the boot pass reconnects it

@@ -638,6 +638,72 @@ paths:
         address is 404 in plain text; a compressed body is 415 with error, code unsupported_content_encoding and message
         at the top level; the relay''s own refusals are 403, or 400 for a bad header, with error and code at the top
         level. None of them runs or saves anything.'
+  /v1/crew/owner/bots/{slug}/health:
+    get:
+      operationId: get_v1_crew_owner_bots_slug_health
+      summary: Whether a Bot's own chat is moving (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name, the name field of the same row. Needed only when several Bots share the
+          slug (slugs are lossy).
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The state of the Bot's own chat
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotHealth'
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/crew_api_owner_bot_health.py (health_route)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870.
+        The state of the Bot''s own chat, of its engine and, while a turn
+        runs, when that turn started, when something last happened in it and what it waits for. stalled is the
+        verdict of the dashboard''s session health: no progress for stall_after_seconds. A turn that waits for a
+        person is never stalled. A turn cut by the end of the gateway process does not read as running after the
+        gateway starts again. Nothing is started or changed by this read, and no Crew API route ends a stuck turn: the
+        owner does that on the dashboard, with Stop if a turn runs and then Reload session. The host owner''s credential is required;
+        authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers
+        receive 403 owner_only.'
   /v1/crew/owner/bots/{slug}/goals:
     get:
       operationId: get_v1_crew_owner_bots_slug_goals
@@ -4099,6 +4165,72 @@ components:
         waiting:
           type: integer
           description: How many refs wait for this Bot, this one included; 0 when status is started.
+    OwnerBotHealth:
+      type: object
+      required:
+      - object
+      - bot
+      - status
+      - engine
+      - queued
+      - stall_after_seconds
+      - turn
+      properties:
+        object:
+          const: bot.health
+        bot:
+          type: string
+          description: The Bot's name.
+        status:
+          enum:
+          - idle
+          - running
+          - unknown
+          description: 'running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the
+            chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn
+            is idle. unknown: one of those runs or cannot be ruled
+            out, the Bot''s chat could not be read, or the gateway started again and has not brought it back yet. The
+            engine''s own background sub-agents make it unknown when the gateway knows of them; it does not know of
+            all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not
+            read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be
+            running: do not end or replace the Bot''s session on it.'
+        engine:
+          enum:
+          - running
+          - stopped
+          - starting
+          - not_started
+          - unknown
+          description: 'The engine session of the Bot''s chat. stopped: its process has ended. not_started: none
+            is held, so the next message starts one. unknown: the engine could not be asked.'
+        queued:
+          type:
+          - integer
+          - 'null'
+          description: Messages that wait for the running turn to end. null when the chat is not open or could not be
+            read.
+        stall_after_seconds:
+          type: integer
+          description: How long a turn may go without progress before stalled is true.
+        turn:
+          type:
+          - object
+          - 'null'
+          description: null when no turn runs.
+          required:
+          - started_at
+          - last_activity_at
+          - waiting_for
+          - stalled
+          properties:
+            started_at:
+              $ref: ./components.yaml#/components/schemas/Timestamp
+            last_activity_at:
+              $ref: ./components.yaml#/components/schemas/Timestamp
+            waiting_for:
+              $ref: ./components.yaml#/components/schemas/BotWaitingFor
+            stalled:
+              type: boolean
     OwnerBotGoals:
       type: object
       required:

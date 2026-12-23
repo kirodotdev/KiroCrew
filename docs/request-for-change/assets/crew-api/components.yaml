@@ -1223,6 +1223,21 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Model'
+    BotWaitingFor:
+      type: string
+      enum:
+      - none
+      - approval
+      - question
+      - workers
+      - timer
+      - rate_limit
+      - retry
+      - engine
+      description: 'What a Bot''s running turn waits for. Open enum. approval and question wait for a person. workers:
+        the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model
+        provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again.
+        engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled.'
     Capabilities:
       type: object
       required:
@@ -1284,6 +1299,10 @@ components:
               type: boolean
               description: 'Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be
                 used. False to an app credential: only the machine owner manages them.'
+            bot_health:
+              type: boolean
+              description: 'Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870: whether GET /v1/crew/owner/bots/{slug}/health is served.
+                False to an app credential.'
         agents:
           type: object
           additionalProperties:

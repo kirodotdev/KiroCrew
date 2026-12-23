@@ -275,6 +275,11 @@ export type BotRosterRow = {
     [key: string]: unknown;
 };
 
+/**
+ * What a Bot's running turn waits for. Open enum. approval and question wait for a person. workers: the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again. engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled.
+ */
+export type BotWaitingFor = 'none' | 'approval' | 'question' | 'workers' | 'timer' | 'rate_limit' | 'retry' | 'engine';
+
 export type BotWake = {
     bot: string;
     id: string;
@@ -353,6 +358,10 @@ export type Capabilities = {
     features: {
         approvals?: boolean;
         background?: boolean;
+        /**
+         * Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870: whether GET /v1/crew/owner/bots/{slug}/health is served. False to an app credential.
+         */
+        bot_health?: boolean;
         /**
          * Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.
          */
@@ -2169,6 +2178,39 @@ export type OwnerBotGoals = {
     slug: string;
     spend?: {
         [key: string]: unknown;
+    } | null;
+};
+
+export type OwnerBotHealth = {
+    /**
+     * The Bot's name.
+     */
+    bot: string;
+    /**
+     * The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked.
+     */
+    engine: 'running' | 'stopped' | 'starting' | 'not_started' | 'unknown';
+    object: 'bot.health';
+    /**
+     * Messages that wait for the running turn to end. null when the chat is not open or could not be read.
+     */
+    queued: number | null;
+    /**
+     * How long a turn may go without progress before stalled is true.
+     */
+    stall_after_seconds: number;
+    /**
+     * running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn is idle. unknown: one of those runs or cannot be ruled out, the Bot's chat could not be read, or the gateway started again and has not brought it back yet. The engine's own background sub-agents make it unknown when the gateway knows of them; it does not know of all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be running: do not end or replace the Bot's session on it.
+     */
+    status: 'idle' | 'running' | 'unknown';
+    /**
+     * null when no turn runs.
+     */
+    turn: {
+        last_activity_at: Timestamp;
+        stalled: boolean;
+        started_at: Timestamp;
+        waiting_for: BotWaitingFor;
     } | null;
 };
 
@@ -7762,6 +7804,71 @@ export type UpdateOwnerBotGoalResponses = {
 };
 
 export type UpdateOwnerBotGoalResponse = UpdateOwnerBotGoalResponses[keyof UpdateOwnerBotGoalResponses];
+
+export type GetOwnerBotHealthData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query?: {
+        /**
+         * The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+         */
+        member?: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/health';
+};
+
+export type GetOwnerBotHealthErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetOwnerBotHealthError = GetOwnerBotHealthErrors[keyof GetOwnerBotHealthErrors];
+
+export type GetOwnerBotHealthResponses = {
+    /**
+     * The state of the Bot's own chat
+     */
+    200: OwnerBotHealth;
+};
+
+export type GetOwnerBotHealthResponse = GetOwnerBotHealthResponses[keyof GetOwnerBotHealthResponses];
 
 export type CreateOwnerBotWakeData = {
     body: BotWakeRequest;

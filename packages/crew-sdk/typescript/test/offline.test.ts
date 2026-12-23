@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import * as sdk from '../src/index.js';
-import { createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, getConversation, listModels, StreamClosedError, unwrap } from '../src/index.js';
+import { createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, getConversation, getOwnerBotHealth, listModels, StreamClosedError, unwrap } from '../src/index.js';
 
 // Compiled to dist/test/, so the spec is three levels up.
 const spec = JSON.parse(
@@ -47,6 +47,17 @@ test('a call sends the credential, the version and the escaped path', async () =
   assert.equal(new URL(request.url).pathname, '/v1/conversations/conv%2F1');
   assert.equal(request.headers.get('authorization'), 'Bearer tok-1');
   assert.equal(request.headers.get('crew-api-version'), '1.0');
+});
+
+test('a Bot health with values added later is read', async () => {
+  const health = {
+    object: 'bot.health', bot: 'scout', status: 'later_status', engine: 'later_engine', queued: 0,
+    stall_after_seconds: 600,
+    turn: { started_at: 1, last_activity_at: 2, waiting_for: 'later_wait', stalled: false },
+  };
+  const { fetch } = fake(() => json(200, health));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  assert.deepEqual(unwrap(await getOwnerBotHealth({ client: crew.client, path: { slug: 'scout' } })), health);
 });
 
 test('createChat sends the key and no body and reads the row of the 201', async () => {

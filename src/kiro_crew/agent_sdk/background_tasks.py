@@ -1026,6 +1026,15 @@ class BackgroundTaskStore:
             sid for sid, s in self._records.items() if any(t.live for t in s.tasks.values())
         )
 
+    def live_session_keys(self) -> frozenset[str]:
+        """:meth:`live_session_ids` by session key, and those a job's wake runs in or may reach."""
+        live = self.live_session_ids()
+        return frozenset(
+            s.session_key
+            for sid, s in self._records.items()
+            if sid in live or s.wake_running or self.wake_may_follow(sid)
+        )
+
     def interrupted(self, session_key: str) -> list[BackgroundTask]:
         """The jobs of the chat *session_key* that an earlier gateway stop interrupted."""
         return list(self._interrupted.get(session_key, ()))

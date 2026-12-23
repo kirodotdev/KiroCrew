@@ -2523,6 +2523,20 @@
         ],
         "type": "object"
       },
+      "BotWaitingFor": {
+        "description": "What a Bot's running turn waits for. Open enum. approval and question wait for a person. workers: the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again. engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled.",
+        "enum": [
+          "none",
+          "approval",
+          "question",
+          "workers",
+          "timer",
+          "rate_limit",
+          "retry",
+          "engine"
+        ],
+        "type": "string"
+      },
       "BotWake": {
         "properties": {
           "bot": {
@@ -2681,6 +2695,10 @@
                 "type": "boolean"
               },
               "background": {
+                "type": "boolean"
+              },
+              "bot_health": {
+                "description": "Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870: whether GET /v1/crew/owner/bots/{slug}/health is served. False to an app credential.",
                 "type": "boolean"
               },
               "chat_close": {
@@ -7193,6 +7211,83 @@
         ],
         "type": "object"
       },
+      "OwnerBotHealth": {
+        "properties": {
+          "bot": {
+            "description": "The Bot's name.",
+            "type": "string"
+          },
+          "engine": {
+            "description": "The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked.",
+            "enum": [
+              "running",
+              "stopped",
+              "starting",
+              "not_started",
+              "unknown"
+            ]
+          },
+          "object": {
+            "const": "bot.health"
+          },
+          "queued": {
+            "description": "Messages that wait for the running turn to end. null when the chat is not open or could not be read.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stall_after_seconds": {
+            "description": "How long a turn may go without progress before stalled is true.",
+            "type": "integer"
+          },
+          "status": {
+            "description": "running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn is idle. unknown: one of those runs or cannot be ruled out, the Bot's chat could not be read, or the gateway started again and has not brought it back yet. The engine's own background sub-agents make it unknown when the gateway knows of them; it does not know of all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be running: do not end or replace the Bot's session on it.",
+            "enum": [
+              "idle",
+              "running",
+              "unknown"
+            ]
+          },
+          "turn": {
+            "description": "null when no turn runs.",
+            "properties": {
+              "last_activity_at": {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              "stalled": {
+                "type": "boolean"
+              },
+              "started_at": {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              "waiting_for": {
+                "$ref": "#/components/schemas/BotWaitingFor"
+              }
+            },
+            "required": [
+              "started_at",
+              "last_activity_at",
+              "waiting_for",
+              "stalled"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "object",
+          "bot",
+          "status",
+          "engine",
+          "queued",
+          "stall_after_seconds",
+          "turn"
+        ],
+        "type": "object"
+      },
       "OwnerBotRegister": {
         "additionalProperties": false,
         "description": "The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.",
@@ -8504,7 +8599,7 @@
     }
   },
   "info": {
-    "description": "The 102 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 103 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -18035,6 +18130,92 @@
         "x-crew-status": "available",
         "x-crew-tier": "owner",
         "x-crew-wraps": "PUT /api/members/{slug}/goals/long-term"
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/health": {
+      "get": {
+        "description": "Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870. The state of the Bot's own chat, of its engine and, while a turn runs, when that turn started, when something last happened in it and what it waits for. stalled is the verdict of the dashboard's session health: no progress for stall_after_seconds. A turn that waits for a person is never stalled. A turn cut by the end of the gateway process does not read as running after the gateway starts again. Nothing is started or changed by this read, and no Crew API route ends a stuck turn: the owner does that on the dashboard, with Stop if a turn runs and then Reload session. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "getOwnerBotHealth",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).",
+            "in": "query",
+            "name": "member",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotHealth"
+                }
+              }
+            },
+            "description": "The state of the Bot's own chat",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Whether a Bot's own chat is moving (Owner view)",
+        "tags": [
+          "bots"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:manage",
+        "x-crew-spec-operation-id": "get_v1_crew_owner_bots_slug_health",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner"
       }
     },
     "/v1/crew/owner/bots/{slug}/wake": {

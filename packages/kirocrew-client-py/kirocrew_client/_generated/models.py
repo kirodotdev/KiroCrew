@@ -197,6 +197,10 @@ class Features(BaseModel):
     }
     approvals: bool | None = None
     background: bool | None = None
+    bot_health: bool | None = None
+    """
+    Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870: whether GET /v1/crew/owner/bots/{slug}/health is served. False to an app credential.
+    """
     chat_close: bool | None = None
     """
     Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.
@@ -2679,6 +2683,54 @@ class OwnerApprovalList(BaseModel):
     has_more: bool
     last_id: str | None = None
     object: Literal["list"]
+
+
+class Turn(BaseModel):
+    """
+    null when no turn runs.
+    """
+
+    last_activity_at: int
+    """
+    Unix seconds.
+    """
+    stalled: bool
+    started_at: int
+    """
+    Unix seconds.
+    """
+    waiting_for: str
+    """
+    What a Bot's running turn waits for. Open enum. approval and question wait for a person. workers: the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again. engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled. Known values: none, approval, question, workers, timer, rate_limit, retry, engine. Open set: a later server may send others.
+    """
+
+
+class OwnerBotHealth(BaseModel):
+    bot: str
+    """
+    The Bot's name.
+    """
+    engine: str
+    """
+    The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked. Known values: running, stopped, starting, not_started, unknown. Open set: a later server may send others.
+    """
+    object: Literal["bot.health"]
+    queued: int | None
+    """
+    Messages that wait for the running turn to end. null when the chat is not open or could not be read.
+    """
+    stall_after_seconds: int
+    """
+    How long a turn may go without progress before stalled is true.
+    """
+    status: str
+    """
+    running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn is idle. unknown: one of those runs or cannot be ruled out, the Bot's chat could not be read, or the gateway started again and has not brought it back yet. The engine's own background sub-agents make it unknown when the gateway knows of them; it does not know of all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be running: do not end or replace the Bot's session on it. Known values: idle, running, unknown. Open set: a later server may send others.
+    """
+    turn: Turn | None
+    """
+    null when no turn runs.
+    """
 
 
 class Quota(BaseModel):

@@ -1282,6 +1282,53 @@ The setting is changed in the config file or with `kirocrew config set`. The set
 
 The Kiro relay is a separate path with its own rules and is outside this amendment.
 
+#### 8.1 A Bot that is stuck (amendment, 2026-12-23)
+
+Accepted by maintainer rayrayxu on 2026-12-24, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and, for the
+sentence on the engine's own sub-agents in item 4, on 2026-12-25, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8084440262.
+
+`GET /v1/crew/owner/bots/{slug}/health` tells the owner whether the Bot's own chat is moving. It
+answers the state of the chat, the state of its engine, how many messages are queued and, while a turn
+runs, when the turn started, when something last happened in it and what it waits for: an approval, an answer to a question, its workers, a timer
+it set, a rate limit, a retry, the engine, or nothing.
+
+1. `stalled` is the verdict the dashboard's session health already gives: no progress for
+   `stall_after_seconds`. The API adds no second threshold. A turn that waits for a person is never
+   `stalled`.
+2. `GET /v1/crew/owner/bots/{slug}` keeps its body.
+3. No event tells a change of this answer yet: a client reads it when it wants to know. An event
+   for it is a follow-up (#58489).
+4. `status` is `running` while a turn runs. It is `idle` only when no turn runs and no Kiro Crew
+   sub-agent or workflow of the chat runs, waits to start or still hands back its result; this is asked the
+   way the dashboard's Reload session asks it. When one of those runs or cannot be ruled out, `status` is
+   `unknown`, never `idle`. The engine's own background sub-agents make `status` `unknown` when the
+   gateway knows of them. It does not know of all of them, so `idle` does not rule them out (#58270
+   tracks how the owner sees them). `engine` is `unknown` when the engine could not be asked.
+
+   The same rule holds for every field: what could not be read, or has no record yet, is `unknown`
+   (`queued` is `null`), never `idle` or `0`. That is so when the Bot's chat record cannot be read, and
+   when the gateway has started again and has not brought the chat back yet. A client treats `unknown`,
+   and any value it does not know, as "work may be running": it does not end or replace the Bot's session
+   on that answer, reads again later, or has the owner look at the chat on the dashboard.
+5. The API shows a stuck Bot and does not end the turn. The owner does that on the dashboard: Stop if a
+   turn runs, then Reload session. Reload session is refused while a turn runs.
+
+After the gateway dies. This was measured on a real gateway that was ended with SIGKILL while a Bot's
+turn ran.
+
+6. No terminal event is sent for that turn, because nothing is left to send it.
+7. After the gateway starts again the turn does not read as running: `health` answers `unknown` until
+   the chat is brought back, then `idle` with no `turn`, and the chat's row in `GET /v1/crew/chats` is `idle`. The transcript holds a row that says the
+   turn was interrupted.
+8. The owner's instance stream may answer `410 resync_required` to an old cursor. The caller then reads
+   `health` and the transcript and goes on from `latest_seq`.
+9. The message is not sent again. The next message starts a new engine session.
+
+It is the machine owner's alone; an app reads the feature `bot_health` of `GET /v1/crew/capabilities`
+as `false`.
+
 ### 9. Versioning and compatibility
 
 | Level | Where | Changes when |

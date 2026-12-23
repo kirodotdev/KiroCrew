@@ -1953,7 +1953,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.events_queue import router_task_opener  # noqa: F401
     from kiro_crew.slack.events_queue import router_task_thread  # noqa: F401
     from kiro_crew.slack.events_queue import _take_queued  # noqa: F401
-    from kiro_crew.slack.events_queue import _unmark  # noqa: F401
+    from kiro_crew.slack.events_queue import _unmark, held_while_slack_down  # noqa: F401
     from kiro_crew.slack.events_queue import give_up_held_slack_work  # noqa: F401
     from kiro_crew.slack.events_queue import resume_held_slack_drains  # noqa: F401
     from kiro_crew.slack.events_queue import slack_stop_in_flight  # noqa: F401

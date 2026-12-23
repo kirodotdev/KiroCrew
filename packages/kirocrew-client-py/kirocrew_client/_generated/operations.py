@@ -735,6 +735,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "get_owner_bot_health": Operation(
+        "getOwnerBotHealth",
+        "get_v1_crew_owner_bots_slug_health",
+        "GET",
+        "/v1/crew/owner/bots/{slug}/health",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
     "create_owner_bot_wake": Operation(
         "createOwnerBotWake",
         "post_v1_crew_owner_bots_slug_wake",
@@ -3494,6 +3504,33 @@ def update_owner_bot_goal(
             500: m.Error,
             503: m.Error,
         },
+    )
+    return result
+
+
+def get_owner_bot_health(
+    t: Transport,
+    slug: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    member: str | None = None,
+) -> m.OwnerBotHealth:
+    """Whether a Bot's own chat is moving (Owner view)
+
+    Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870. The state of the Bot's own chat, of its engine and, while a turn runs, when that turn started, when something last happened in it and what it waits for. stalled is the verdict of the dashboard's session health: no progress for stall_after_seconds. A turn that waits for a person is never stalled. A turn cut by the end of the gateway process does not read as running after the gateway starts again. Nothing is started or changed by this read, and no Crew API route ends a stuck turn: the owner does that on the dashboard, with Stop if a turn runs and then Reload session. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerBotHealth = t.call(
+        "GET",
+        "/v1/crew/owner/bots/{slug}/health",
+        path_params={"slug": slug},
+        query={"member": member},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerBotHealth},
+        errors={401: m.Error, 403: m.Error, 404: m.Error, 409: m.Error, 500: m.Error, 503: m.Error},
     )
     return result
 

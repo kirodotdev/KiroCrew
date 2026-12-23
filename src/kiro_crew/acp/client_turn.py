@@ -1794,6 +1794,7 @@ async def _send_prompt(
     def before_write() -> None:
         start.under_lock()
         self.prompt_unanswered = True
+        self._owed_prompt = start._request_id
 
     req_id = await self._send_request(
         METHOD_PROMPT, params, on_id=start.reserved, before_write=before_write
