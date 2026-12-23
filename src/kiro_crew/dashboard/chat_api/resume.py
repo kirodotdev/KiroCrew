@@ -1146,14 +1146,18 @@ async def _resume_slot_from_history_noted(
     # loop, before the synchronous construction below.
     _prefetched_effort = meta.get("reasoning_effort")
     from kiro_crew.apps.hidden_sessions import resume_keeps_mode
+    from kiro_crew.dashboard.slot_persistence import restore_inputs as inputs
     from kiro_crew.dashboard.slot_persistence import write_guards
     from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
 
-    restore_cfg, effort_marker, keeps_mode = await asyncio.to_thread(
+    # None for an app's own resume, which restores no link (see the channel link below).
+    link_log = None if request_app and containment is None else state.conversation_log
+    restore_cfg, effort_marker, keeps_mode, (named_link, fresh_link) = await asyncio.to_thread(
         lambda: (
             _load_restore_cfg(),
             _has_validated_effort_marker(_prefetched_effort),
             resume_keeps_mode(meta.get("mode")),
+            inputs.reopened_link(link_log, name, history_key),
         )
     )
     # A line with no creation time takes its first row's, read off the loop too.
@@ -1376,8 +1380,9 @@ async def _resume_slot_from_history_noted(
     # On the loop the read's retries cannot pause, so a brief Windows hold on the
     # file can fail them all; an empty line read that way would build the slot
     # without its app, links and effort. A damaged line no retry will read
-    # resumes as empty, so the next save can rewrite it.
-    if (
+    # resumes as empty, so the next save can rewrite it. A link other than the judged one refuses.
+    line_link = str(post_read_meta.get("linked_session_key") or "")
+    if (link_log is not None and line_link != named_link) or (
         not post_read_readable
         and state.conversation_log.metadata_line_state(history_key) != METADATA_LINE_CORRUPT
     ):
@@ -1590,10 +1595,10 @@ async def _resume_slot_from_history_noted(
         # assignment, which a bare table read cannot do).
         # Without it a channel conversation resumed from the History tab comes back
         # unbound, and its next full save clears the persisted key. Restored
-        # from the FRESH re-read (``post_read_meta``), not the pre-transcript
-        # snapshot, so a link written to the line inside the read window is what a
-        # containment hook sees; a channel-born key marks the origin the way the
-        # surfacing path does.
+        # as judged off the loop after the transcript read (``reopened_link``), and
+        # equal to the FRESH re-read (``post_read_meta``), so a link written to the
+        # line inside the read window is what a containment hook sees; a
+        # channel-born key marks the origin the way the surfacing path does.
         #
         # Only a dashboard user (no app token) or a containment-hooked revive
         # restores the link. An APP resume does NOT: its token is scoped to the
@@ -1601,13 +1606,7 @@ async def _resume_slot_from_history_noted(
         # names would hand it a conversation whose own authorization this path
         # never checked. An app's slot keeps the link its OWN surfacing path sets,
         # not one read back from an operator-editable line.
-        restore_link = containment is not None or not request_app
         relinked = False
-        from kiro_crew.dashboard.slot_persistence import restore_inputs as inputs
-
-        fresh_link = (
-            inputs.reopened_link(post_read_meta, slot.key, history_key) if restore_link else ""
-        )
         if fresh_link and not getattr(slot, "linked_session_key", ""):
             slot.linked_session_key = fresh_link
             # Beside the assignment, as every link-setting site records it

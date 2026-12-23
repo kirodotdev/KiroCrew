@@ -58,19 +58,24 @@ def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
 
 
 def _origin_takes_no_link(run_id: str, origin: str) -> bool:
-    """True (and one warning logged) when the run's closed chat has a sandbox floor.
+    """Whether a fallback slot linked to *origin* is refused: that chat has a sandbox floor.
 
-    The fallback slot would be linked to that chat's session, which such a chat never
-    allows. The result stays on the run record, as at the slot ceiling.
+    Blocking. Refused too when that cannot be told.
     """
-    if not link_refused(origin, f"dashboard:workflow-{run_id}"):
-        return False
+    try:
+        return link_refused(origin, f"dashboard:workflow-{run_id}")
+    except OSError:
+        return True
+
+
+def _floored_origin_gets_no_tab(run_id: str) -> bool:
+    """False (and one warning logged): the result stays on the run record, as at the ceiling."""
     logger.warning(
-        "workflow %s: result not delivered, its chat is gone and has a sandbox floor;"
-        " read it with workflow_result",
+        "workflow %s: result not delivered, its chat is gone and has a sandbox floor, or"
+        " that cannot be read; read it with workflow_result",
         run_id,
     )
-    return True
+    return False
 
 
 # Matches absolute POSIX paths to a file with an extension (artifacts a workflow
@@ -233,6 +238,7 @@ def inject_workflow_result(
     *,
     on_injected: Optional[Callable[[Any, dict], None]] = None,
     minted_line: Optional[dict] = None,
+    takes_no_link: bool = False,
 ) -> bool:
     """Inject a terminal run's result into its ORIGINATING chat slot.
 
@@ -251,6 +257,9 @@ def inject_workflow_result(
     just minted the fallback slot: the linked transcript's metadata line it read,
     ``{}`` when unread. The fallback slot is titled and filed only by the delivery
     that minted it, so a re-fire leaves an existing one as it is.
+
+    ``takes_no_link`` is that caller's off-loop answer that the originating chat has a
+    sandbox floor: it gets no fallback slot.
 
     Returns True if injected, False if there was no originating session to route to
     (e.g. a UI-only run). Best-effort — never raises.
@@ -281,8 +290,8 @@ def inject_workflow_result(
             # key: linking it would hand that holder the originating session's transcript.
             if app_holds_gateway_key(state, f"workflow-{run_id}", "workflow.inject_result"):
                 return False
-            if _origin_takes_no_link(run_id, session_key):
-                return False
+            if takes_no_link:
+                return _floored_origin_gets_no_tab(run_id)
             # A re-fire reuses its existing fallback slot; only a NEW slot is
             # an allocation, and every allocation tests the live ceiling.
             minted = state.get_slot(f"workflow-{run_id}") is None
@@ -563,6 +572,10 @@ async def inject_bound_workflow_result(
         # sidebar row loads its window first, with the read off the loop; every
         # lookup below reads the slot again after this await.
         origin = snapshot.get("session_key", "")
+        # Off the loop, before every lookup below. A chat has its floor from its birth on.
+        takes_no_link = isinstance(origin, str) and await asyncio.to_thread(
+            _origin_takes_no_link, run_id, origin.strip()
+        )
         getter = getattr(state, "get_slot", None)
         if isinstance(origin, str) and origin and callable(getter):
             live = getter(_slot_key_from_session(origin))
@@ -572,7 +585,9 @@ async def inject_bound_workflow_result(
         if execution is None:
             if snapshot.get("memory_store") or snapshot.get("member_id"):
                 return False
-            return inject_workflow_result(state, run_id, snapshot, on_injected=on_injected)
+            return inject_workflow_result(
+                state, run_id, snapshot, on_injected=on_injected, takes_no_link=takes_no_link
+            )
         origin = snapshot.get("session_key", "")
         if not isinstance(origin, str) or not origin:
             return False
@@ -595,8 +610,8 @@ async def inject_bound_workflow_result(
         else:
             if execution.memory_mode != "persistent":
                 return False
-            if _origin_takes_no_link(run_id, origin):
-                return False
+            if takes_no_link:
+                return _floored_origin_gets_no_tab(run_id)
             agent, agent_kind = execution.template_id, "template"
             if execution.member_id is not None:
                 config = await asyncio.to_thread(KiroCrewConfig.load)
@@ -646,7 +661,12 @@ async def inject_bound_workflow_result(
         delivered = dict(snapshot)
         delivered["memory_mode"] = execution.memory_mode
         return inject_workflow_result(
-            state, run_id, delivered, on_injected=on_injected, minted_line=minted_line
+            state,
+            run_id,
+            delivered,
+            on_injected=on_injected,
+            minted_line=minted_line,
+            takes_no_link=takes_no_link,
         )
     except (OSError, ValueError, RuntimeError):
         return False

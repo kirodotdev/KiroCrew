@@ -568,21 +568,24 @@ def _is_app_owned_channel_row(meta: dict, history_key: str) -> bool:
     return False
 
 
-def reopened_link(meta: dict, slot_key: str, history_key: str) -> str:
-    """The line's link a History reopen of *history_key* as *slot_key* takes, else ``""``.
+def reopened_link(log: ConversationLog | None, slot_key: str, history_key: str) -> tuple[str, str]:
+    """The link *history_key*'s line names, and the one its reopen as *slot_key* takes. Blocking.
 
-    Refused where either side has a sandbox floor (``chat_sandbox_floor.link_refused``):
-    the chat then opens on its own session, as a restart opens it. Where that cannot be
-    told, the ``OSError`` fails the reopen: the chat stays closed and keeps its link.
+    The second is ``""`` where either side has a sandbox floor
+    (``chat_sandbox_floor.link_refused``): the chat then opens on its own session, as a
+    restart opens it. Where that cannot be told, the ``OSError`` fails the reopen: the chat
+    stays closed and keeps its link. The caller compares the first with the line it opens.
+    Both are ``""`` with no *log*, for a caller that restores no link.
     """
     from kiro_crew.chat_sandbox_floor import link_refused
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
-    link = str(meta.get("linked_session_key") or "")
+    line = log.get_metadata(history_key) if log is not None else {}
+    link = str(line.get("linked_session_key") or "")
     if link and link_refused(link, _history_key_for(slot_key), history_key):
         cp._refuse_foreign_link(history_key, link)
-        return ""
-    return link
+        return link, ""
+    return link, link
 
 
 def is_cron_link(link: str) -> bool:

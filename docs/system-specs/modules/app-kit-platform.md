@@ -15334,7 +15334,9 @@ mint do not yield.
 session's process, which the chat's record does not cover, so `link_refused` answers
 for both sides: the chat whose slot would be linked and the chat the link names. It
 asks only whether the record is there, so a damaged record counts. Where it cannot tell
-it raises, so the reopen fails with the chat closed and its link kept. Two doors ask it. Reopening from history (`restore_inputs.reopened_link`) drops the link the transcript's
+it raises, so the reopen fails with the chat closed and its link kept. Two doors ask it,
+in a worker thread; the reopen then refuses (`resume_conflict`) when the line names
+another link than the judged one. Reopening from history (`restore_inputs.reopened_link`) drops the link the transcript's
 line names, logs and audits it (`_refuse_foreign_link`) and opens the chat on its own
 session. A finished workflow whose chat is closed gets no `workflow-<run>` tab, which
 would be linked to that chat; the result stays on the run record

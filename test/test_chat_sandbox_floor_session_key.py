@@ -147,6 +147,7 @@ async def test_a_reopened_chat_takes_no_link_where_either_side_has_a_floor(
     if record == "cannot-tell":
         closed = Mock(side_effect=PermissionError("the record folder may not be searched"))
         monkeypatch.setattr(chat_sandbox_floor, "present", closed)
+    on_loop = _looks_on_the_loop(monkeypatch)
     log = state.conversation_log
     await asyncio.to_thread(log.append, own, "user", "saved")
     await asyncio.to_thread(log.update_metadata, own, {"linked_session_key": target})
@@ -157,6 +158,7 @@ async def test_a_reopened_chat_takes_no_link_where_either_side_has_a_floor(
             assert log.get_metadata(own)["linked_session_key"] == target
             return
         assert resp.status == 200
+    assert on_loop == [False] * len(on_loop) and on_loop
     slot = state._slots["floor-reopened"]
     linked = record == "none"  # a chat with no floor on either side keeps its link
     assert effective_session_key(slot) == (target if linked else own)
@@ -165,10 +167,51 @@ async def test_a_reopened_chat_takes_no_link_where_either_side_has_a_floor(
         await _starts_at_its_floor(own, record == "damaged")
 
 
+def _looks_on_the_loop(monkeypatch):
+    """One entry per look for a record or a transcript: whether the event loop made it."""
+    seen, real = [], chat_sandbox_floor.present
+
+    def look(path):
+        seen.append(threading.current_thread() is threading.main_thread())
+        return real(path)
+
+    monkeypatch.setattr(chat_sandbox_floor, "present", look)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_link_that_changed_after_it_was_judged_refuses_the_reopen(tmp_path, monkeypatch):
+    from aiohttp.test_utils import TestClient, TestServer
+    from chat_test_helpers import _make_app
+
+    from kiro_crew.dashboard.slot_persistence import restore_inputs
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    share_store(monkeypatch, state)
+    log, own = state.conversation_log, "dashboard:floor-reopened"
+    await asyncio.to_thread(log.append, own, "user", "saved")
+    await asyncio.to_thread(log.update_metadata, own, {"linked_session_key": "cron:judged"})
+    judge = restore_inputs.reopened_link
+
+    def judged_then_changed(*args):
+        judged = judge(*args)
+        log.update_metadata(own, {"linked_session_key": "cron:never-judged"})
+        return judged
+
+    monkeypatch.setattr(restore_inputs, "reopened_link", judged_then_changed)
+    async with TestClient(TestServer(_make_app(state))) as http:
+        resp = await http.post("/api/chat/slots/floor-reopened/resume", json={"key": own})
+        assert resp.status == 409 and (await resp.json())["code"] == "resume_conflict"
+    assert not state._slots
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bound", [False, True])
 @pytest.mark.parametrize("record", ["readable", "damaged", "none"])
-async def test_a_floored_chat_gets_no_linked_workflow_result_tab(world, caplog, record, bound):
+async def test_a_floored_chat_gets_no_linked_workflow_result_tab(
+    world, monkeypatch, caplog, record, bound
+):
     """The tab would run on the closed chat's session; the result stays on the run record."""
     from kiro_crew.dashboard.workflow_inject import inject_bound_workflow_result
     from kiro_crew.workflow_memory import WorkflowScope
@@ -187,7 +230,9 @@ async def test_a_floored_chat_gets_no_linked_workflow_result_tab(world, caplog, 
     if bound:
         snapshot["execution_context"] = scope.execution_context.to_record()
     state = State()
+    on_loop = _looks_on_the_loop(monkeypatch)
     delivered = await inject_bound_workflow_result(state, scope.run_id, snapshot)
+    assert on_loop == [False] * len(on_loop) and on_loop
     assert delivered is (record == "none")
     assert (state.get_slot("workflow-wf_floor") is not None) is delivered
     assert ("has a sandbox floor" in caplog.text) is not delivered
