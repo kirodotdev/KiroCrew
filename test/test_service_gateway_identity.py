@@ -228,3 +228,130 @@ def test_no_trusted_launchctl_is_unknown_and_runs_nothing(monkeypatch, tmp_path)
 def test_a_platform_without_a_service_manager_is_unknown(monkeypatch):
     monkeypatch.setattr(common, "current_platform", lambda: common.Platform.UNSUPPORTED)
     assert gateway_identity.service_identity() == "unknown"
+
+
+def _selected(monkeypatch, tmp_path, states, shows=None, *, booted=True, sudo=False, files=()):
+    """systemd as ``linux.stop()`` sees it: one ``_UnitState`` per scope, ``show`` for MainPID."""
+    from kiro_crew.service import linux_systemctl
+
+    monkeypatch.setattr(common, "current_platform", lambda: common.Platform.SYSTEMD)
+    booted_dir = tmp_path / "run-systemd-system"
+    if booted:
+        booted_dir.mkdir()
+    monkeypatch.setattr(linux, "_SYSTEMD_BOOTED_DIR", booted_dir)
+    monkeypatch.setattr(linux, "_user_scope_unreachable_reason", lambda: "sudo" if sudo else None)
+    unit_files = {name: tmp_path / f"{name}.service" for name in ("system", "user")}
+    for name in files:
+        unit_files[name].write_text("[Unit]\n", encoding="utf-8")
+    monkeypatch.setattr(linux, "UNIT_PATH", unit_files["system"])
+    monkeypatch.setattr(linux, "user_unit_file_path", lambda: unit_files["user"])
+
+    def _state(*, user):
+        scope = "user" if user else "system"
+        load, active = states[scope]
+        return linux_systemctl._UnitState(scope, load, active=active, unit_id="kirocrew.service")
+
+    monkeypatch.setattr(linux, "_unit_state", _state)
+    monkeypatch.setattr(gateway_restart, "_systemd_show", lambda user: (shows or {})[user])
+
+
+_NONE = ("not-found", "inactive")
+_GONE = (None, "")  # the scope did not answer
+
+
+class TestServiceMainPids:
+    """The strict reader ``kirocrew stop`` / ``restart`` use in a shell naming a gateway."""
+
+    def test_the_main_pid_of_each_selected_unit(self, monkeypatch, tmp_path):
+        _selected(
+            monkeypatch,
+            tmp_path,
+            {"system": ("loaded", "active"), "user": ("loaded", "active")},
+            {False: _shown("999"), True: _shown("4242")},
+        )
+        assert gateway_identity.service_main_pids() == [999, 4242]
+
+    def test_no_running_unit_is_empty(self, monkeypatch, tmp_path):
+        _selected(monkeypatch, tmp_path, {"system": ("loaded", "inactive"), "user": _NONE})
+        assert gateway_identity.service_main_pids() == []
+
+    def test_a_masked_unit_that_still_runs_is_selected(self, monkeypatch, tmp_path):
+        """``linux.stop()`` selects it by its active state, whatever the load state."""
+        _selected(
+            monkeypatch,
+            tmp_path,
+            {"system": ("masked", "active"), "user": _NONE},
+            {False: _shown("999", load="masked")},
+        )
+        assert gateway_identity.service_main_pids() == [999]
+
+    def test_a_selected_unit_with_no_main_pid_is_none(self, monkeypatch, tmp_path):
+        """``activating (auto-restart)``: no pid now, and a restart still selects it."""
+        _selected(
+            monkeypatch,
+            tmp_path,
+            {"system": ("loaded", "activating"), "user": _NONE},
+            {False: _shown("0")},
+        )
+        assert gateway_identity.service_main_pids() is None
+
+    def test_a_host_systemd_did_not_boot_is_empty(self, monkeypatch, tmp_path):
+        """A container with ``systemctl`` installed but no manager runs no unit."""
+        _selected(monkeypatch, tmp_path, {"system": _GONE, "user": _GONE}, booted=False)
+        assert gateway_identity.service_main_pids() == []
+
+    def test_an_unanswered_scope_with_no_unit_file_adds_nothing(self, monkeypatch, tmp_path):
+        _selected(monkeypatch, tmp_path, {"system": _NONE, "user": _GONE})
+        assert gateway_identity.service_main_pids() == []
+
+    @pytest.mark.parametrize("scope", ["system", "user"])
+    def test_an_unanswered_scope_with_a_unit_file_is_none(self, monkeypatch, tmp_path, scope):
+        states = {"system": _NONE, "user": _NONE, scope: _GONE}
+        _selected(monkeypatch, tmp_path, states, files=(scope,))
+        assert gateway_identity.service_main_pids() is None
+
+    def test_a_sudo_shell_that_cannot_see_the_user_scope_is_none(self, monkeypatch, tmp_path):
+        _selected(monkeypatch, tmp_path, {"system": _NONE, "user": _GONE}, sudo=True)
+        assert gateway_identity.service_main_pids() is None
+
+    def test_no_trusted_systemctl_for_the_pid_is_none(self, monkeypatch, tmp_path):
+        _selected(monkeypatch, tmp_path, {"system": ("loaded", "active"), "user": _NONE})
+
+        def _no_systemctl(user):
+            raise gateway_restart._Inconclusive("no systemctl")
+
+        monkeypatch.setattr(gateway_restart, "_systemd_show", _no_systemctl)
+        assert gateway_identity.service_main_pids() is None
+
+    def test_a_systemctl_that_fails_to_run_is_none(self, monkeypatch, tmp_path):
+        _selected(monkeypatch, tmp_path, {"system": _NONE, "user": _NONE})
+
+        def _fails(*, user):
+            raise OSError("gone")
+
+        monkeypatch.setattr(linux, "_unit_state", _fails)
+        assert gateway_identity.service_main_pids() is None
+
+    def test_a_launchd_agent(self, monkeypatch, tmp_path):
+        _launchd(monkeypatch, {"gui": _printed("999"), "user": _printed(None, 113)}, tmp_path)
+        assert gateway_identity.service_main_pids() == [999]
+
+    def test_no_launchd_job_loaded_is_empty(self, monkeypatch, tmp_path):
+        _launchd(monkeypatch, {"gui": _printed(None, 113), "user": _printed(None, 113)}, tmp_path)
+        assert gateway_identity.service_main_pids() == []
+
+    @pytest.mark.parametrize("answer", [_printed(None), _printed(None, 5)])
+    def test_a_launchd_job_with_no_pid_or_a_failed_print_is_none(
+        self, monkeypatch, tmp_path, answer
+    ):
+        _launchd(monkeypatch, {"gui": answer}, tmp_path)
+        assert gateway_identity.service_main_pids() is None
+
+    def test_no_trusted_launchctl_is_none(self, monkeypatch, tmp_path):
+        _launchd(monkeypatch, {"gui": _printed("999")}, tmp_path)
+        monkeypatch.setattr(gateway_identity.platform_compat, "trusted_system_bin", lambda n: None)
+        assert gateway_identity.service_main_pids() is None
+
+    def test_a_platform_without_a_service_manager_is_empty(self, monkeypatch):
+        monkeypatch.setattr(common, "current_platform", lambda: common.Platform.UNSUPPORTED)
+        assert gateway_identity.service_main_pids() == []

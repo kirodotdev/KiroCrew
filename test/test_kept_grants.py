@@ -704,8 +704,11 @@ class TestEveryUserStopMarks:
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from kiro_crew import cli, cli_server
+        from kiro_crew.service import gateway_identity
 
         monkeypatch.setattr(cli_server, "_stop", lambda *a, **k: None)
+        # No service runs, so this home's KIROCREW_HOME leaves the stop's port unset.
+        monkeypatch.setattr(gateway_identity, "service_main_pids", lambda: [])
         monkeypatch.setattr("sys.argv", ["kirocrew", "stop", "--port", "1", "--expect-pid", "2"])
         cli.main()
         assert not _record_path(home, kept_grants.USER_STOP_FILE).exists()

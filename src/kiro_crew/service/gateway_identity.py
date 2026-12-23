@@ -38,6 +38,7 @@ def service_identity() -> Identity:
 
     plat = common.current_platform()
     try:
+        pids: "list[int] | None"
         if plat == common.Platform.SYSTEMD:
             pids = _systemd_main_pids()
         elif plat == common.Platform.LAUNCHD:
@@ -47,7 +48,66 @@ def service_identity() -> Identity:
     except (OSError, subprocess.SubprocessError) as exc:
         logger.info("Service identity unknown: the service manager query failed (%s)", exc)
         return "unknown"
-    return judge(pids, {os.getpid(), os.getppid()})
+    return judge(pids or [], {os.getpid(), os.getppid()})
+
+
+def service_main_pids() -> "list[int] | None":
+    """Main pid of every unit a service stop or restart from here would act on.
+
+    ``[]`` when it would act on none (or the platform has no service manager),
+    ``None`` when that cannot be told: a scope that could hold our unit did not
+    answer, or a unit it selects has no main pid right now (a crash loop in its
+    auto-restart backoff, a launchd job between attempts). A caller deciding
+    whether a process is the service's must not read either as "no service".
+    """
+    from kiro_crew.service import common
+
+    plat = common.current_platform()
+    try:
+        if plat == common.Platform.SYSTEMD:
+            return _systemd_selected_pids()
+        if plat == common.Platform.LAUNCHD:
+            return _launchd_pids(strict=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return []
+
+
+def _systemd_selected_pids() -> "list[int] | None":
+    """The main pid of each scope's unit that ``linux.stop()`` / ``restart()`` select.
+
+    The scopes are chosen by the same :attr:`_UnitState.acts_on` those verbs use,
+    so a unit masked while it runs still counts. A host systemd did not boot has
+    no manager and runs no unit. A scope that does not answer is unknown only
+    when it could hold our unit: a ``sudo`` shell (whose user scope belongs to
+    the human), or an installed unit file.
+    """
+    from kiro_crew import gateway_restart
+    from kiro_crew.service import common, linux
+
+    if not linux._SYSTEMD_BOOTED_DIR.is_dir():
+        return []
+    pids: list[int] = []
+    for user in (False, True):
+        state = linux._unit_state(user=user)
+        if not state.reachable:
+            if user and linux._user_scope_unreachable_reason() is not None:
+                return None
+            unit_file = linux.user_unit_file_path() if user else linux.UNIT_PATH
+            if unit_file.is_file():
+                return None
+            continue
+        if not state.acts_on:
+            continue
+        try:
+            props = gateway_restart._systemd_show(user)
+        except gateway_restart._Inconclusive:
+            return None
+        pid = _as_pid(props.get("MainPID", [""])[0])
+        if props.get("Id") != [f"{common.SERVICE_NAME}.service"] or not pid:
+            return None
+        pids.append(pid)
+    return pids
 
 
 def judge(pids: list[int], mine: set[int]) -> Identity:
@@ -98,14 +158,15 @@ def _systemd_main_pids() -> list[int]:
     return pids
 
 
-def _launchd_pids() -> list[int]:
+def _launchd_pids(*, strict: bool = False) -> "list[int] | None":
     """``pid`` of the agent in the one domain ``macos.restart()`` would kickstart.
 
     The same walk as that restart: the domains in its order, skipping one that
     holds no job or does not exist, and stopping at the first other answer.
     A job in a later domain is never restarted, so it does not count. A domain
     whose ``print`` fails ends the walk with nothing read, as ``restart()``
-    would refuse there.
+    would refuse there; with *strict* that, a missing ``launchctl`` and a loaded
+    job with no pid (between ``KeepAlive`` attempts, still kickstarted) are ``None``.
     """
     from kiro_crew.pod import launchd as pod_launchd
     from kiro_crew.service import macos
@@ -117,7 +178,7 @@ def _launchd_pids() -> list[int]:
     # directory an agent can write to.
     launchctl = platform_compat.trusted_system_bin("launchctl")
     if launchctl is None:
-        return []
+        return None if strict else []
     for domain in macos._legacy_domains():
         try:
             res = subprocess.run(
@@ -129,13 +190,15 @@ def _launchd_pids() -> list[int]:
             )
         except (OSError, subprocess.SubprocessError) as exc:
             logger.info("Service identity: launchd domain %s did not answer (%s)", domain, exc)
-            return []
+            return None if strict else []
         if pod_launchd._service_absent(res) or macos._domain_unavailable(res):
             continue
         if res.returncode != 0:
-            return []
+            return None if strict else []
         pid = _as_pid(macos._launchctl_print_value(res.stdout or "", "pid") or "")
-        return [pid] if pid else []
+        if pid:
+            return [pid]
+        return None if strict else []
     return []
 
 

@@ -1507,6 +1507,25 @@ class TestRestart:
         assert "KIROCREW_WORKSPACE" not in env
         assert env.get("PATH") == os.environ.get("PATH")
 
+    @pytest.mark.parametrize("raw", [".kirocrew-dev", "~/dev-crew", "absolute"])
+    def test_spawn_detached_gateway_keeps_the_callers_data_home(self, tmp_path, monkeypatch, raw):
+        # The child runs from $HOME, so a relative home is passed as the absolute
+        # one this process resolved; "~" and absolute values already name it.
+        from kiro_crew.cli_server import _spawn_detached_gateway
+
+        resolved = tmp_path / "checkout" / ".kirocrew-dev"
+        resolved.mkdir(parents=True)
+        raw = str(tmp_path / "abs-home") if raw == "absolute" else raw
+        monkeypatch.setattr("kiro_crew.cli_server.config_dir", lambda: resolved)
+        monkeypatch.setenv("KIROCREW_HOME", raw)
+        with (
+            patch("shutil.which", return_value="/usr/local/bin/kirocrew"),
+            patch("kiro_crew.cli_server.subprocess.Popen", return_value=MagicMock()) as mock_popen,
+        ):
+            _spawn_detached_gateway(6777)
+        expected = str(resolved) if raw == ".kirocrew-dev" else raw
+        assert mock_popen.call_args.kwargs["env"]["KIROCREW_HOME"] == expected
+
     def test_spawn_detached_gateway_prefers_own_console_script(self, tmp_path, monkeypatch):
         # Two `kirocrew` scripts can exist at once — an edition composes this
         # core behind an entry point of the same name, and a stock editable

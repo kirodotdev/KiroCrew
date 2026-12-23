@@ -334,4 +334,7 @@ kirocrew gateway
 `KIROCREW_HOME` gives the instance its own data directory, so dev memory, crons,
 and sessions never touch your real `~/.kiro/crew`. `KIROCREW_PORT` lets a second
 gateway run alongside the first. The two together are what make it safe to run
-several Kiro Crew instances at once.
+several Kiro Crew instances at once. In that shell, `kirocrew stop` and
+`kirocrew restart` act on the dev gateway, not on an installed service. When
+they cannot tell which gateway the shell names, they stop nothing and ask for
+`--port`.
