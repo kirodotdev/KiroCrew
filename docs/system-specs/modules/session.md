@@ -3498,7 +3498,7 @@ The single refusal function compares the floor with the process's requested
 `sandbox_mode`. Only a lower request with an unknown or insufficient recorded
 `sandbox_level` is refused. A sufficient launch-time governance clamp passes,
 and a sufficient request keeps the operator's unsandboxed opt-in even when the
-applied record is empty or `off`. The diagnostic names both levels and says the
+applied record is empty or `off`. The diagnostic names the required level and says the
 message was not sent, followed by “Open a new chat.” `try_acquire` returns False
 without taking the permit; compaction probes retain their busy response and model
 switch probes remain deferred. `is_retiring` continues to mean account retirement.

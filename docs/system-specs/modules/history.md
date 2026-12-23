@@ -1311,11 +1311,7 @@ side is the irreversible false positive, which nothing undoes.
 - `delete_in_flight_window(key)` / `delete_in_flight(key)` — process-local
   marker for a permanent delete in progress, keyed by store directory and
   transcript lock stem (every spelling of one session shares it). Non-blocking,
-  so it is safe on the event loop. A single process-wide `delete_generation()` counter
-  advances under the same guard on every window's entry and exit, so an app's open
-  that creates a slot judges the saved owner again when a delete finished during its
-  floor read or write.
-  `delete_session` holds it for its whole
+  so it is safe on the event loop. `delete_session` holds it for its whole
   transaction, and `DELETE /api/sessions/{key}` opens it before it captures the
   slot to remove. History resume does not publish while it is held: the
   resume's lock-free existence re-check cannot see a delete that has the

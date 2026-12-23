@@ -379,8 +379,6 @@ class ConversationLog:
     # backstop for those.
     _deletes_in_flight: dict[str, int] = {}
     _deletes_in_flight_guard = threading.Lock()
-    # One shared cell keeps subclass windows on the same process-wide counter.
-    _delete_generation: list[int] = [0]
 
     # Count of flock RELEASES per lock_key, bumped under ``_flock_guard``. Part of
     # the unlocked-fill publish witness (:meth:`_flock_hold_witness`): "held" at
@@ -1195,7 +1193,6 @@ class ConversationLog:
     _locked_stem = _history_locks._locked_stem
     atomic_appends = _history_locks.atomic_appends
     _schedule_flock_release = _history_locks._schedule_flock_release
-    delete_generation = _history_locks.delete_generation
     delete_in_flight_window = _history_locks.delete_in_flight_window
     delete_in_flight = _history_locks.delete_in_flight
     _delete_in_flight_marks = _history_locks._delete_in_flight_marks

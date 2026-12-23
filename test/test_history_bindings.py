@@ -72,7 +72,6 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_content_text": ("staticmethod", "3c37f6d88434", "history"),
     "_count_messages": ("function", "c29ea0d1b59a", "history"),
     "_current_span_fields": ("function", "2dc818c6b1f1", "history_marker"),
-    "_delete_generation": ("data", "", ""),
     "_delete_in_flight_marks": ("function", "4be47402b13f", "history_locks"),
     "_deletes_in_flight": ("data", "", ""),
     "_deletes_in_flight_guard": ("data", "", ""),
@@ -133,7 +132,6 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "consolidated_offset": ("function", "028659ce42ac", "history_marker"),
     "consolidation_counts": ("function", "286ecf2c0fe3", "history_marker"),
     "consolidation_retry_state": ("function", "945c2956ab9c", "history_marker"),
-    "delete_generation": ("function", "fa6cfecd5574", "history_locks"),
     "delete_in_flight": ("function", "1eda252b53bd", "history_locks"),
     "delete_in_flight_window": ("function", "e1e3936a7475", "history_locks"),
     "delete_if_metadata_only": ("function", "3d87abfb463e", "history"),
@@ -222,7 +220,6 @@ _REGISTRIES = frozenset(
     {
         "_cache_gens",
         "_cache_gens_guard",
-        "_delete_generation",
         "_deletes_in_flight",
         "_deletes_in_flight_guard",
         "_file_locks",

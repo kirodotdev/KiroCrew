@@ -15299,13 +15299,15 @@ A live slot, saved app metadata **even without messages**, or a saved floor make
 this an existing chat. Its saved floor must already cover the request; otherwise
 `SandboxFloorRefused(code="sandbox_floor_fixed")` changes no record, cache or slot.
 No record means no floor. Legacy keys never create records. No HTTP route takes a
-floor, and the SDK cannot change an established floor. A key that equals a floored
-chat's key up to letter case is refused by `open` and starts at that floor
-without a record of its own (`case_alias_floor`), because on macOS and Windows both
-name one transcript.
+floor, and the SDK cannot change an established floor. A saved transcript whose
+metadata cannot be read is an existing chat too.
 
 Records live in `vouched-executions/<sha256>.floor.json`, separate from execution
-vouches; the digest and payload name the canonical session-key stem. This existing
+vouches. The digest names the canonical session-key stem without its letter case,
+and the payload the stem it was made for: on macOS and Windows two spellings name
+one transcript, so both are held to one record, on every volume. `open` refuses the
+other spelling, and a floor for a key a live slot has in another letter case
+(`live_case_alias_reason`). This existing
 directory is hidden from sandboxes and refused by agent file tools. `save_floor`
 creates an absent record with an atomic write, synced with its directory, or checks
 an existing record without overwriting it. A process lock is enough: `GatewayLock`
@@ -15316,13 +15318,12 @@ floor on a live slot reads no record and takes no lock: it answers as before lev
 
 SDK opens serialize disk judgment and slot publication. A creating open reserves
 its keys until publication, writes off-loop without publishing its cache, then
-checks that no slot or process won the key and no delete window changed ownership.
+checks that no slot, process or saved owner changed and no delete window is open.
 If another creator won, it undoes only its new record and retries ownership and
 fixed-floor judgment. A failed birth never removes a prior record. Concurrent
 floored opens therefore produce one birth and one fixed-floor check. Requested
-opens drain the transaction before delivering cancellation. Delete windows refuse
-open; the process-local delete generation also catches a deletion completed while
-an open awaited a read or write. Cache publication and mint do not yield.
+opens drain the transaction before delivering cancellation. Cache publication and
+mint do not yield.
 
 Boot restore warms valid records before publishing slots, off-loop in the async
 driver while `restoring_open_slots` is held. Failure or cancellation clears that
@@ -15341,7 +15342,7 @@ live-process decision: refuse only when the floor exceeds the **requested**
 A governance-clamped sufficient process passes. A sufficient requested mode with
 an empty or `off` applied tier still honors the operator's unwrapped-exec opt-in.
 The exception is `ChatBelowSandboxFloor(code="chat_below_sandbox_floor")`; it names
-the required and running levels, says the message was not sent, and ends with
+the required level, says the message was not sent, and ends with
 “Open a new chat.” It never restarts, evicts or retries the process. Allocation
 return gates release the turn permit and leave the process registered; a refused
 shared child closes only its own newly returned session. `try_acquire` returns
@@ -15349,8 +15350,9 @@ False without acquiring a permit. Its channel compaction callers retain their
 busy response, and deferred model switches remain deferred; `is_retiring` keeps
 its account-change meaning.
 
-The dashboard appends the typed diagnostic without recording a runtime failure
-or triggering recovery. App `chat_slots.send` raises it synchronously for a live
+The dashboard appends the typed diagnostic, localized through the
+`chat_below_sandbox_floor` notice, without recording a runtime failure or
+triggering recovery. App `chat_slots.send` raises it synchronously for a live
 below-floor provider, before appending the user message. A refusal found during
 allocation is delivered by the task's ordinary dashboard error-row path. The chat
 channels show the same sentence, because the exception is an `UnknownMemoryStore`,

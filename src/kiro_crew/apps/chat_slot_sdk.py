@@ -524,6 +524,7 @@ class ChatSlotSDK:
         from kiro_crew import chat_sandbox_floor as floors
         from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+        from kiro_crew.dashboard.slot_ownership import live_case_alias_reason
 
         key = _host("kiro_crew.dashboard.state_parts.slot_directory", "_normalize_slot_key")(key)
         # Normalize the request here; the gateway minimum applies only at birth.
@@ -536,7 +537,6 @@ class ChatSlotSDK:
                 await _load_window(existing)
                 return existing, False
         log = state.conversation_log
-        generation = log.delete_generation() if log is not None else 0
         meta: dict[str, Any] = {}
         birth_project = ""
         birth_workspace = ""
@@ -570,18 +570,28 @@ class ChatSlotSDK:
         provider = provider_for(own_key) if callable(provider_for) else None
         created_floor = ""
 
+        def check_key_is_free() -> None:
+            if log is not None and any(log.delete_in_flight(k) for k in keys):
+                raise ChatSlotRefused("this session is being deleted; try again")
+            if requested and existing is None:
+                alias = live_case_alias_reason(state, key, own_key)
+                if alias:
+                    raise ChatSlotRefused(alias)
+
         def prepare() -> str:
             nonlocal created_floor
             with floors._WRITE_LOCK:
                 saved = floors.read_floor(own_key)
-                if not saved and floors.case_alias_floor(own_key):
+                if floors.other_spelling(own_key):
                     raise ChatSlotRefused(
                         f"a chat with a sandbox floor has the key {key!r} up to letter case"
                     )
                 saved_meta = self._saved_meta(state, key) if existing is None else meta
                 if saved_meta and str(saved_meta.get("app") or "") != self._app:
                     raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
-                if existing is not None or provider is not None or saved_meta or saved:
+                known = existing is not None or provider is not None or saved_meta or saved
+                # A transcript whose metadata cannot be read is still a chat.
+                if known or (requested and log is not None and log.has_log(own_key)):
                     floors.check_fixed_floor(saved, requested)
                     return saved
                 if self.is_legacy_key(key):
@@ -604,8 +614,7 @@ class ChatSlotSDK:
             async with floors._OPEN_LOCK:
                 if state.get_slot(key) is not existing:
                     return None
-                if log is not None and any(log.delete_in_flight(k) for k in keys):
-                    raise ChatSlotRefused("this session is being deleted; try again")
+                check_key_is_free()
                 try:
                     reservation = (
                         floors.opening(state, keys)
@@ -623,11 +632,6 @@ class ChatSlotSDK:
                         )
                         changed = state.get_slot(key) is not existing or current_meta != meta
                         changed |= callable(provider_for) and provider_for(own_key) is not provider
-                        changed |= (
-                            existing is None
-                            and log is not None
-                            and log.delete_generation() != generation
-                        )
                         if changed or (
                             existing is not None and effective_session_key(existing) != session_key
                         ):
@@ -637,6 +641,7 @@ class ChatSlotSDK:
                                 )
                                 created_floor = ""
                             return None
+                        check_key_is_free()
                         if existing is not None:
                             return existing, False
                         # No await separates the final ownership check, cache and mint.
@@ -920,8 +925,8 @@ class ChatSlotSDK:
         session_key = effective_session_key(slot)
         provider_for = getattr(getattr(state, "sessions", None), "get_provider", None)
         provider = provider_for(session_key) if callable(provider_for) else None
-        # An exited process is the turn's to replace; its claim checks the new one.
-        if provider is not None and provider.is_process_alive():
+        # A dead process is the turn's to replace; its claim checks what it gets.
+        if provider is not None and provider.is_alive():
             refuse_below_floor(provider, session_key)
         meta = _with_usable_send_id(meta)
         if getattr(slot, "window_pending", False) is True:

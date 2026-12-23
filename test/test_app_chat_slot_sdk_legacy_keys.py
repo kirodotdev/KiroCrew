@@ -76,9 +76,6 @@ class _Log:
                 return {"app": app}
         return {}
 
-    def delete_generation(self) -> int:
-        return 0
-
     def delete_in_flight(self, key: str) -> bool:
         return False
 

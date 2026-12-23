@@ -57,6 +57,13 @@ class ChatBelowSandboxFloor(UnknownMemoryStore):
 
     code = "chat_below_sandbox_floor"
 
+    def __init__(self, floor: str) -> None:
+        super().__init__(
+            f"This chat needs sandbox level {floor}, but its running session has a looser one, "
+            "so the message was not sent. Open a new chat."
+        )
+        self.floor = floor
+
 
 def _scale() -> tuple[str, ...]:
     from kiro_crew.platform.governance import _ORDINAL_SCALES
@@ -110,11 +117,20 @@ def check_fixed_floor(saved: str, requested: str) -> None:
         )
 
 
-def _key(session_key: str) -> str:
+def _stem(session_key: str) -> str:
     from kiro_crew.history_files import transcript_stem
     from kiro_crew.messaging.link import canonical_key
 
     return transcript_stem(canonical_key(session_key))
+
+
+def _key(session_key: str) -> str:
+    """The floor identity: the transcript stem without its letter case.
+
+    On a case-insensitive volume (the macOS and Windows defaults) two spellings name
+    one transcript; folded on every volume, as ``live_case_alias_reason`` compares.
+    """
+    return _stem(session_key).casefold()
 
 
 def floor_path(session_key: str) -> Path:
@@ -128,23 +144,34 @@ def floor_path(session_key: str) -> Path:
 
 def read_floor(session_key: str) -> str:
     """Read a durable floor. Only absence means none; any other failure raises OSError."""
+    return _read_record(session_key)[1]
+
+
+def other_spelling(session_key: str) -> bool:
+    """Whether the saved record was made for this key in another letter case. Blocking."""
+    return _read_record(session_key)[0] not in ("", _stem(session_key))
+
+
+def _read_record(session_key: str) -> tuple[str, str]:
+    """The stem a record was made for, and its floor; two empty strings for no record."""
     try:
         raw = json.loads(floor_path(session_key).read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         if floor_path(session_key).is_symlink():
             raise OSError(f"Cannot read the sandbox floor for {session_key!r}") from exc
-        return ""
+        return "", ""
     except (OSError, ValueError, RecursionError) as exc:
         raise OSError(f"Cannot read the sandbox floor for {session_key!r}") from exc
     if (
         not isinstance(raw, dict)
-        or raw.get("session_key") != _key(session_key)
+        or not isinstance(raw.get("session_key"), str)
+        or _key(raw["session_key"]) != _key(session_key)
         or not isinstance(raw.get("floor"), str)
         or not raw["floor"]
         or tier_name(raw["floor"]) != raw["floor"]
     ):
         raise OSError(f"Invalid sandbox floor record for {session_key!r}")
-    return str(raw["floor"])
+    return raw["session_key"], raw["floor"]
 
 
 def _cache_floor(key: str, floor: str) -> None:
@@ -161,9 +188,9 @@ def warm_saved_floors() -> None:
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 key = raw.get("session_key") if isinstance(raw, dict) else None
-                if not isinstance(key, str) or _key(key) != key or floor_path(key) != path:
+                if not isinstance(key, str) or floor_path(key) != path:
                     raise ValueError("sandbox floor key does not match its file")
-                _cache_floor(key, read_floor(key))
+                _cache_floor(_key(key), read_floor(key))
             except (OSError, ValueError, RecursionError):
                 logger.warning("Cannot warm sandbox floor %s", path, exc_info=True)
 
@@ -190,7 +217,9 @@ def save_floor(
                 path.parent.mkdir(parents=True, exist_ok=True)
                 platform_compat.restrict_dir_to_owner(path.parent)
                 atomic_write.atomic_write(
-                    path, json.dumps({"session_key": key, "floor": saved}), fsync=True
+                    path,
+                    json.dumps({"session_key": _stem(session_key), "floor": saved}),
+                    fsync=True,
                 )
                 # The names too: a lost record would read as no floor.
                 atomic_write.fsync_dir(path.parent)
@@ -223,18 +252,6 @@ def bind_slot(state: Any, slot: Any) -> None:
     """Remember the live slot directory; link changes need no file IO on the loop."""
     _STATES[id(state)] = state
     note_floor(_slot_keys(slot)[1], slot_floor(slot))
-
-
-def case_alias_floor(session_key: str) -> str:
-    """The saved floor of other keys equal to this one up to letter case. Blocking.
-
-    On a case-insensitive volume (the macOS and Windows defaults) they name one
-    transcript; compared on every volume, as ``live_case_alias_reason`` does.
-    """
-    key = _key(session_key)
-    folded = key.casefold()
-    known = tuple(_FLOORS)
-    return strictest(*(read_floor(k) for k in known if k != key and k.casefold() == folded))
 
 
 def _sources(session_key: str) -> set[str]:
@@ -277,8 +294,7 @@ async def restore_saved_floor(session_key: str) -> None:
             inherited = strictest(*saved.values())
             if not saved[_key(session_key)] and inherited:
                 save_floor(session_key, inherited)
-            # An alias in another letter case keeps the one record it has.
-            note_floor(session_key, strictest(inherited, case_alias_floor(session_key)))
+            note_floor(session_key, inherited)
 
     while True:
         try:
@@ -315,18 +331,19 @@ def applied_tier(runtime: Any) -> str:
 
 
 def refuse_below_floor(runtime: Any, session_key: str | None) -> None:
-    """Refuse a too-loose process; never restart it or tighten the operator's opt-in."""
+    """Refuse a too-loose process; never restart it or tighten the operator's opt-in.
+
+    A process that asked for the floor passes even with no recorded tier: that is a host
+    whose operator allows unsandboxed runs. It cannot follow one that was confined, since
+    ``sandbox_wrap.detect_backend`` keeps a working backend for the gateway's life.
+    """
     from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
 
     floor = floor_for(session_key)
     applied = applied_tier(runtime)
     if floor and sandbox_tier_tightened(getattr(runtime, "sandbox_mode", None), floor):
         if not applied or sandbox_tier_tightened(applied, floor):
-            raise ChatBelowSandboxFloor(
-                f"This chat needs sandbox level {floor}, but its running session is at "
-                f"{applied or 'an unknown level'}, so the message was not sent. "
-                "Open a new chat."
-            )
+            raise ChatBelowSandboxFloor(floor)
 
 
 def slot_floor(slot: Any) -> str:
@@ -368,19 +385,26 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
     if log is None:
         return
 
-    def unlink(key: str) -> None:
+    def unlink(stem: str) -> None:
         # A Slack thread can have a second transcript under its older bare name.
-        if not any(log.has_log(stem) for stem in transcript_lock_stems(key)):
-            _unlink_floor(key)
+        if any(log.has_log(name) for name in transcript_lock_stems(stem)):
+            return
+        try:
+            if other_spelling(stem):
+                return
+        except OSError:
+            pass  # a damaged record goes with its chat
+        _unlink_floor(_key(stem))
 
     async def retire() -> None:
-        for key in {_key(k) for k in session_keys if k}:
-            with log.delete_in_flight_window(key):
+        for stem in {_stem(k) for k in session_keys if k}:
+            key = _key(stem)
+            with log.delete_in_flight_window(stem):
                 live = {_key(k) for k in state.sessions.session_keys()} if state.sessions else set()
                 for slot in tuple(state._slots.values()):
                     live.update(_slot_keys(slot))
                 if key not in live and not _OPENING[key]:
-                    await asyncio.to_thread(unlink, key)
+                    await asyncio.to_thread(unlink, stem)
 
     await run_to_completion(retire())
 

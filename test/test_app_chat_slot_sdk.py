@@ -84,9 +84,6 @@ class _Log:
     def get_metadata(self, key: str) -> dict[str, Any]:
         return {"app": self.owners[key]} if key in self.owners else {}
 
-    def delete_generation(self) -> int:
-        return 0
-
     def delete_in_flight(self, key: str) -> bool:
         return False
 
@@ -543,9 +540,7 @@ def test_send_refuses_a_looser_process_only_while_it_lives(runner, alive):
 
     slot = _Slot()
     state = _State(slot)
-    provider = SimpleNamespace(
-        sandbox_mode="auto", sandbox_level="", is_process_alive=lambda: alive
-    )
+    provider = SimpleNamespace(sandbox_mode="auto", sandbox_level="", is_alive=lambda: alive)
     state.sessions.get_provider = lambda key: provider
     floors.note_floor(effective_session_key(slot), "strict")
 

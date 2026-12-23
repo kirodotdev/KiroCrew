@@ -912,7 +912,11 @@ async def test_below_floor_claim_refuses_without_restarting_or_holding_a_permit(
             )
             await _on_error(turn, caught.value)
             assert "Open a new chat" in slot.append.call_args.args[1]
-            assert slot.append.call_args.kwargs["meta"] == {"code": "chat_below_sandbox_floor"}
+            assert slot.append.call_args.kwargs["meta"] == {
+                "code": "chat_below_sandbox_floor",
+                "notice": "chat_below_sandbox_floor",
+                "notice_args": {"level": "strict"},
+            }
             record_failure.assert_not_awaited()
         else:
             assert (await manager.get_or_create(key))[0] is provider

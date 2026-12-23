@@ -798,23 +798,6 @@ async def test_pending_open_survives_delete_between_write_and_mint(tmp_path, mon
     assert not chat_sandbox_floor._OPENING
 
 
-def test_delete_generation_tracks_nested_windows_across_logs(tmp_path):
-    from kiro_crew.history import ConversationLog
-
-    class OtherLog(ConversationLog):
-        pass
-
-    log = ConversationLog(tmp_path / "first")
-    other = OtherLog(tmp_path / "second")
-    before = log.delete_generation()
-    with log.delete_in_flight_window(SESSION):
-        assert other.delete_generation() == before + 1
-        with other.delete_in_flight_window("dashboard:another-chat"):
-            assert log.delete_generation() == before + 2
-        assert log.delete_generation() == before + 3
-    assert other.delete_generation() == before + 4
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hidden", [False, True])
 @pytest.mark.parametrize("requested", [None, "strict"])
@@ -1129,22 +1112,85 @@ async def test_existing_chat_only_accepts_a_request_covered_by_its_fixed_floor(
 
 
 @pytest.mark.asyncio
-async def test_a_key_in_another_letter_case_cannot_shed_the_floor(tmp_path, monkeypatch):
+@pytest.mark.parametrize("damaged", [False, True])
+async def test_a_key_in_another_letter_case_cannot_shed_the_floor(tmp_path, monkeypatch, damaged):
     from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
 
     state = _state(tmp_path, monkeypatch)
-    await asyncio.to_thread(chat_sandbox_floor.save_floor, f"dashboard:{APP}-Job-1", "strict")
-    monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
-    await asyncio.to_thread(chat_sandbox_floor.warm_saved_floors)
+    sdk = ChatSlotSDK(APP)
+    other = f"{APP}-Job-1"
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, f"dashboard:{other}", "strict")
+    if damaged:
+        _path().write_text("{not json")
+    before = _path().read_bytes()
+    monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})  # nothing was warmed
     for requested in (None, "strict"):
-        with pytest.raises(ChatSlotRefused, match="up to letter case"):
-            await ChatSlotSDK(APP).open(state, KEY, sandbox=requested)
-    assert state.get_slot(KEY) is None and not _path().exists()
-    # A start under that spelling is held to the floor and saves no record of its own.
+        with pytest.raises(OSError if damaged else ChatSlotRefused):
+            await sdk.open(state, KEY, sandbox=requested)
+    assert state.get_slot(KEY) is None
+    if damaged:
+        with pytest.raises(ValueError, match="the session was not started"):
+            await started_tier(SESSION)
+        return
     assert await started_tier(SESSION) == "strict"
-    assert not _path().exists()
+    # Deleting a chat of that spelling leaves the floor to the chat it was made for.
+    await chat_sandbox_floor.retire_floors(state, [SESSION])
+    assert _path().read_bytes() == before
+    assert (await sdk.open(state, other, sandbox="strict"))[1]
+
+
+@pytest.mark.asyncio
+async def test_a_floor_is_not_set_beside_a_live_chat_in_another_letter_case(tmp_path, monkeypatch):
+    from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
+
+    state = _state(tmp_path, monkeypatch)
+    sdk = ChatSlotSDK(APP)
+    await sdk.open(state, KEY)
     with pytest.raises(ChatSlotRefused, match="up to letter case"):
+        await sdk.open(state, f"{APP}-Job-1", sandbox="strict")
+    assert not _path().exists() and list(state._slots) == [KEY]
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_with_unreadable_metadata_gets_no_floor(tmp_path, monkeypatch):
+    state = _state(tmp_path, monkeypatch)
+    path = state.conversation_log._path(SESSION)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json\n")
+    with pytest.raises(chat_sandbox_floor.SandboxFloorRefused) as refused:
         await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
+    assert refused.value.code == "sandbox_floor_fixed"
+    assert state.get_slot(KEY) is None and not _path().exists()
+
+
+@pytest.mark.asyncio
+async def test_a_delete_during_a_reopen_refuses_the_reopen(tmp_path, monkeypatch):
+    from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
+
+    state = _state(tmp_path, monkeypatch)
+    sdk = ChatSlotSDK(APP)
+    await sdk.open(state, KEY, sandbox="strict")
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    read = chat_sandbox_floor.read_floor
+
+    def parked(key):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(30), "floor read never released"
+        return read(key)
+
+    monkeypatch.setattr(chat_sandbox_floor, "read_floor", parked)
+    task = asyncio.create_task(sdk.open(state, KEY, sandbox="strict"))
+    try:
+        await await_until(entered)
+        with state.conversation_log.delete_in_flight_window(SESSION):
+            release.set()
+            with pytest.raises(ChatSlotRefused, match="being deleted"):
+                await await_until(task)
+    finally:
+        release.set()
+        await await_until(asyncio.gather(task, return_exceptions=True))
+    assert _path().exists()
 
 
 @pytest.mark.asyncio

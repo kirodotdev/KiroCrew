@@ -896,7 +896,10 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     if isinstance(exc, ChatBelowSandboxFloor):
         logger.warning("Dashboard chat refused in slot %s: %s", slot.key, exc)
         turn._crew_log_error = type(exc).__name__
-        slot.append("error", redact(str(exc)), "msg msg-err", meta={"code": exc.code})
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        notice = gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CHAT_BELOW_SANDBOX_FLOOR, level=exc.floor)
+        slot.append("error", redact(str(exc)), "msg msg-err", meta={"code": exc.code, **notice})
         # A fixed floor cannot be repaired by retrying or resetting this process.
         return
     if _is_pre_spawn_refusal(exc):

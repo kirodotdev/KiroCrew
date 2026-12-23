@@ -11285,6 +11285,7 @@
         "harness_api_retry_status": "HTTP {{status}}",
         "first_event_wait": "El modelo no devolvió nada durante {{seconds}} s después de enviar el mensaje.",
         "crew_name_undispatchable": "No se puede usar el nombre de crew de este hilo. Cambia el nombre del Bot o vuelve a crearlo.",
+        "chat_below_sandbox_floor": "Este chat necesita el nivel de sandbox {{level}}, pero su sesión en curso tiene uno menos estricto, así que el mensaje no se envió. Abre un chat nuevo.",
         "code_channel_worktree_not_ready": "El worktree de este canal de código aún no está listo. Vuelve a enviar el mensaje en un momento.",
         "remote_crew_read_only": "Este chat se ejecutó en una crew remota y ahora es de solo lectura. Abre la sesión propia de la crew para continuar.",
         "cron_run_read_only": "La transcripción de esta ejecución de cron se puede leer aquí, pero no responder. Inicia un chat nuevo para darle seguimiento.",
