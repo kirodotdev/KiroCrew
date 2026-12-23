@@ -204,3 +204,25 @@ def test_an_unbound_call_under_python3_is_allowed(program):
 )
 def test_a_python_named_operand_is_not_read_as_the_interpreter(cmd):
     assert _denied_by(cmd) is None
+
+
+@pytest.mark.parametrize("name", ["id", "type", "list"])
+def test_a_builtin_name_only_assigned_is_allowed(name):
+    body = f"s = 'x'\n{name} = s.index('x * a{_BS}' {_TOK} r')"
+    assert _argv_floor._python_body_reaches_no_process(body, unbound_names_raise=True)
+    assert _denied_by(_py(body)) is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A name assigned and then read keeps the refusal, data builtin or not.
+        f"id = f\nid('x * a{_BS}' {_TOK} r')",
+        f"list = f\nprint(list('x * a{_BS}' {_TOK} r'))",
+        f"open = 1\nprint(open, 'x * a{_BS}' {_TOK} r')",
+        f"exec = print\nexec('x * a{_BS}' {_TOK} r')",
+    ],
+)
+def test_a_builtin_name_assigned_then_read_stays_refused(body):
+    assert not _argv_floor._python_body_reaches_no_process(body, unbound_names_raise=True)
+    assert (_denied_by(_py(body)) or "").startswith(_RULE_MINT)

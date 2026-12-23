@@ -47,6 +47,7 @@ from .argv_floor_self_python import (  # noqa: F401  (served under these names f
     _import_rebinds_accepted_name,
     _python_body_is_data,
     _python_body_reaches_no_process,
+    _runs_python3_only,
     _submitted_body,
 )
 from .inline_payload import (
@@ -1690,43 +1691,6 @@ def _heredoc_data_view(text_lower: str, *, python_programs: bool = False) -> str
 _GLOB_ONLY_WORD_RE = re.compile(r"[*?]+\Z")
 
 
-#: ``python3`` or ``python3.N``: an interpreter word that names Python 3.
-_PYTHON3_WORD_RE = re.compile(r"python3(?:\.[0-9]+)?\Z")
-
-
-#: Programs besides Python 3 that a line read here may run: the plain ``cd`` and the
-#: ``cat`` store the data view accepts. Neither runs another command.
-_PYTHON3_LINE_PROGRAMS = frozenset({"cd", "cat"})
-#: A program word of plain characters only: no quote, expansion, glob or assignment.
-_PLAIN_PROGRAM_WORD_RE = re.compile(r"[A-Za-z0-9_./+-]+\Z")
-
-
-def _runs_python3_only(commands: "list[ShellCommand]") -> bool:
-    """True if every command of *commands* runs ``python3``, ``python3.N``, ``cd`` or ``cat``.
-
-    Only the program word of each command is read, after an optional ``timeout
-    DURATION``; operands such as a ``src/python`` path are not. A bare ``python`` may
-    be Python 2 on some hosts, and a word this cannot place (a quote, an expansion, an
-    assignment, a wrapper such as ``env`` or ``xargs``) is not known to be Python 3,
-    so either gives False. At least one Python 3 command must be present.
-    """
-    seen = False
-    for cmd in commands:
-        words = [word.raw for word in cmd.argv]
-        if not words and not cmd.heredocs:
-            continue  # the empty command after a final separator runs nothing
-        if len(words) >= 3 and words[0] == "timeout" and _TIMEOUT_DURATION_RE.match(words[1]):
-            words = words[2:]
-        if not words or not _PLAIN_PROGRAM_WORD_RE.match(words[0]):
-            return False
-        name = words[0].rsplit("/", 1)[-1]
-        if _PYTHON3_WORD_RE.match(name):
-            seen = True
-        elif words[0] not in _PYTHON3_LINE_PROGRAMS:
-            return False
-    return seen
-
-
 def _python_body_misquoted(cased: str) -> bool:
     """True if only Python here-document bodies leave the shell quotes of *cased* unpaired.
 
@@ -1748,7 +1712,7 @@ def _python_body_misquoted(cased: str) -> bool:
     # The body is judged against this Python 3's builtins, and Python 2 has others (a
     # bare ``python`` may be one), so only a line whose Python words are all
     # ``python3`` / ``python3.N`` is read this way; any other keeps the refusal.
-    if not _runs_python3_only(commands):
+    if not _runs_python3_only(commands, _TIMEOUT_DURATION_RE):
         return False
     for cmd in commands:
         argv = [word.raw for word in cmd.argv]

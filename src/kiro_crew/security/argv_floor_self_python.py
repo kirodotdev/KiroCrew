@@ -16,6 +16,10 @@ import builtins
 import io
 import re
 from contextvars import ContextVar
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .shell_commands import ShellCommand
 
 #: The call names a ``python -`` body may invoke as a top-level statement and still
 #: be inert: ``print`` writes to stdout; a ``Path(...)`` / ``open(...)`` write stores
@@ -345,8 +349,11 @@ def _python_calls_resolve(tree: "ast.AST", *, unbound_names_raise: bool = False)
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             bound.update(node.names)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id in builtin_names:
-            if node.id not in _PYTHON_DATA_BUILTINS or node.id in bound | defined:
+        # A store or delete of a builtin's name reads nothing; a later load of it does.
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id in builtin_names and (
+                node.id not in _PYTHON_DATA_BUILTINS or node.id in bound | defined
+            ):
                 return False
         if not isinstance(node, ast.Call):
             continue
@@ -455,3 +462,40 @@ def _assign_target_rebinds(stmt: "ast.AST") -> bool:
         return True  # Attribute, Subscript, or anything unexpected: not provably safe
 
     return any(_bad(t) for t in targets)
+
+
+#: ``python3`` or ``python3.N``: an interpreter word that names Python 3.
+_PYTHON3_WORD_RE = re.compile(r"python3(?:\.[0-9]+)?\Z")
+
+
+#: Programs besides Python 3 that a line read here may run: the plain ``cd`` and the
+#: ``cat`` store the data view accepts. Neither runs another command.
+_PYTHON3_LINE_PROGRAMS = frozenset({"cd", "cat"})
+#: A program word of plain characters only: no quote, expansion, glob or assignment.
+_PLAIN_PROGRAM_WORD_RE = re.compile(r"[A-Za-z0-9_./+-]+\Z")
+
+
+def _runs_python3_only(commands: "list[ShellCommand]", duration: "re.Pattern[str]") -> bool:
+    """True if every command of *commands* runs ``python3``, ``python3.N``, ``cd`` or ``cat``.
+
+    Only the program word of each command is read, after an optional ``timeout
+    DURATION`` (*duration* matches the duration); operands such as a ``src/python`` path are not. A bare ``python`` may
+    be Python 2 on some hosts, and a word this cannot place (a quote, an expansion, an
+    assignment, a wrapper such as ``env`` or ``xargs``) is not known to be Python 3,
+    so either gives False. At least one Python 3 command must be present.
+    """
+    seen = False
+    for cmd in commands:
+        words = [word.raw for word in cmd.argv]
+        if not words and not cmd.heredocs:
+            continue  # the empty command after a final separator runs nothing
+        if len(words) >= 3 and words[0] == "timeout" and duration.match(words[1]):
+            words = words[2:]
+        if not words or not _PLAIN_PROGRAM_WORD_RE.match(words[0]):
+            return False
+        name = words[0].rsplit("/", 1)[-1]
+        if _PYTHON3_WORD_RE.match(name):
+            seen = True
+        elif words[0] not in _PYTHON3_LINE_PROGRAMS:
+            return False
+    return seen

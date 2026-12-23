@@ -339,9 +339,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GLOB_ONLY_WORD_RE,
         _HEREDOC_DATA_PROGRAMS,
         _HEREDOC_OPENER_RE,
-        _PLAIN_PROGRAM_WORD_RE,
-        _PYTHON3_LINE_PROGRAMS,
-        _PYTHON3_WORD_RE,
         _PYTHON_INERT_OPTIONS,
         _RAW_ASSIGNMENT_RE,
         _SELF_FLOOR_MACHINERY_RE,
@@ -375,7 +372,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _python_body_misquoted,
         _python_stdin_program,
         _quoted_assignment_scripts,
-        _runs_python3_only,
         _self_cli_operands,
         _self_floor_can_fire,
         _self_frames,
@@ -400,6 +396,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _written_chat_lead,
     )
     from kiro_crew.security.argv_floor_self_python import (  # noqa: F401
+        _PLAIN_PROGRAM_WORD_RE,
+        _PYTHON3_LINE_PROGRAMS,
+        _PYTHON3_WORD_RE,
         _PYTHON_ACCEPTED_NAMES,
         _PYTHON_BODY_NODE_CAP,
         _PYTHON_COMMENT_LINE_RE,
@@ -425,6 +424,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _python_escape_word,
         _python_normal_coding_name,
         _python_text_is_inert,
+        _runs_python3_only,
         _submitted_body,
     )
     from kiro_crew.security.argv_floor_self_service import (  # noqa: F401

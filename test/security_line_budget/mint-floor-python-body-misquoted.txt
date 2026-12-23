@@ -1,4 +1,4 @@
-+250
++258
 The credential-mint floor reads a `python -` here-document body as Python when an
 escaped quote such as `'a\'b'` leaves a shell quote open. The shell reader then splits
 the whole text on whitespace, and a lone `*` from a Python string became a word that
@@ -20,3 +20,5 @@ the line runs `python3`, `python3.N`, `cd` or `cat`, read by program word only
 (`_runs_python3_only`, `_PYTHON3_WORD_RE`, `_PYTHON3_LINE_PROGRAMS`,
 `_PLAIN_PROGRAM_WORD_RE`);
 the coding check reuses `_python_declared_coding`.
+The builtin-name check counts only loads, and the python3 gate helpers live in
+`argv_floor_self_python.py` so `argv_floor_self.py` stays under the file line cap.
