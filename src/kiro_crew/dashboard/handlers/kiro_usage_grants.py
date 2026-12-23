@@ -209,6 +209,20 @@ def _add_on_totals(entry: dict) -> dict[str, Any] | None:
     }
 
 
+def _total_grants(left: float, listed: list[Grant]) -> list[Grant]:
+    """The grants behind the *left* credits of a service total, given the packs it lists.
+
+    Each listed pack brings its own expiry. What they do not account for is in packs the
+    service left out, whose expiry is not known, so it is one more grant with none. A
+    listed pack that has expired still accounts for its credits; :func:`paying` skips it.
+    """
+    if left <= 0:
+        return []
+    beyond = left - sum(max(pack.total - pack.used, 0.0) for pack in listed)
+    # Under a hundredth of a credit is the rounding of a sum, not a pack.
+    return [*listed, Grant({}, 0.0, beyond)] if beyond >= 0.01 else listed
+
+
 def add_on_credits(
     breakdowns: list[dict], *, windows: bool
 ) -> tuple[dict[str, Any] | None, list[Grant]]:
@@ -216,8 +230,7 @@ def add_on_credits(
 
     The plan pool's own ``addOnMetadata`` totals win; another entry's, the organization's
     pool included, are never the user's. ``addOns[]`` lists at most five packs, so the sum
-    is never read from them, and a list that does not add up to it cannot say until when
-    the rest pays: the sum is then one grant with no expiry.
+    is never read from them (:func:`_total_grants` matches the two).
 
     Otherwise the packs listed under ``overageCredits`` are summed: a credit-pool admin's
     "Buy more credits" shows there, beside a seat plan's own overage packs. They are the
@@ -231,8 +244,7 @@ def add_on_credits(
     if bar is not None:
         listed = breakdowns[0][contract.ADD_ON_METADATA_KEY].get(contract.ADD_ONS_KEY)
         packs = _packs(_entries(listed, windows=windows))
-        whole = sum(pack.total for pack in packs) >= bar["total"]
-        grants = packs if whole else [Grant({}, bar["total"] - bar["left"], bar["total"])]
+        grants = _total_grants(bar["left"], _packs(_entries(listed, windows=False)))
     else:
         lists = (_packs(_entries(b.get("overageCredits"), windows=windows)) for b in breakdowns)
         grants = packs = next((found for found in lists if found), [])

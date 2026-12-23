@@ -660,17 +660,36 @@ class TestMoneyAmounts:
         packs += [_grant(5, 5, at=_NOW + 7200), *more]
         assert self._extra(monkeypatch, packs=packs) == [{"kind": "add_on", **until}]
 
-    @pytest.mark.parametrize(("total", "until"), [(10, True), (20, False)])
-    def test_the_services_total_pays_until_its_packs_expire_when_it_lists_them_all(
-        self, monkeypatch, total, until
+    @pytest.mark.parametrize(
+        ("used", "total", "listed", "extra"),
+        [
+            pytest.param(
+                1, 10, [(1, 10, 60)], [{"kind": "add_on", "until": int(_NOW + 60)}], id="lists all"
+            ),
+            pytest.param(
+                55,
+                60,
+                [(10, 10, 90), (10, 10, 91), (10, 10, 92), (10, 10, 93), (5, 10, 60)],
+                [{"kind": "add_on", "until": int(_NOW + 60)}],
+                id="leaves out a used-up pack",
+            ),
+            pytest.param(
+                1, 20, [(1, 10, 60)], [{"kind": "add_on"}], id="leaves out unused credits"
+            ),
+            pytest.param(1, 10, [], [{"kind": "add_on"}], id="lists none"),
+            pytest.param(5, 10, [(5, 10, -60)], None, id="its unused credits have expired"),
+            pytest.param(10, 10, [(9, 10, 60)], None, id="says none are left"),
+        ],
+    )
+    def test_the_services_total_pays_until_the_packs_that_hold_it_expire(
+        self, monkeypatch, used, total, listed, extra
     ):
         meta = {
-            contract.ADD_ON_TOTAL_USED_KEY: 1,
+            contract.ADD_ON_TOTAL_USED_KEY: used,
             contract.ADD_ON_TOTAL_LIMIT_KEY: total,
-            contract.ADD_ONS_KEY: [_grant(1, 10, at=_NOW + 60)],
+            contract.ADD_ONS_KEY: [_grant(u, t, at=_NOW + secs) for u, t, secs in listed],
         }
-        extra = self._extra(monkeypatch, meta=meta)
-        assert extra == [{"kind": "add_on", **({"until": int(_NOW + 60)} if until else {})}]
+        assert self._extra(monkeypatch, meta=meta) == extra
 
     def test_a_monthly_reading_still_counts_every_grant_the_service_lists(self, monkeypatch):
         ManualClock(start=_NOW).install(monkeypatch, grants)
