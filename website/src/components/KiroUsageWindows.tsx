@@ -39,11 +39,12 @@ export function UsageWindowsPillText({ windows }: { windows: KiroUsageWindow[] }
 }
 
 /** When a window resets: the time alone today, the day and time after that. No year: a
- *  reset is at most a few weeks out. */
+ *  reset is at most a few weeks out. Rounded up to the minute, so work never starts after it. */
 export function fmtResetTime(resetsAt: number): string {
-  return new Date(resetsAt).toDateString() === new Date().toDateString()
-    ? fmtTime(resetsAt)
-    : fmtDateFields(resetsAt, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+  const minute = Math.ceil(resetsAt / 60_000) * 60_000
+  return new Date(minute).toDateString() === new Date().toDateString()
+    ? fmtTime(minute)
+    : fmtDateFields(minute, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 }
 
 /** A money amount the service sent, in its currency: whole amounts with no decimals, others with two. */

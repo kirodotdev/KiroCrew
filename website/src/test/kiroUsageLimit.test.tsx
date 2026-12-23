@@ -156,6 +156,13 @@ describe('fmtResetTime', () => {
     expect(fmtResetTime(at(2) * 1000)).not.toContain('Dec')
     expect(fmtResetTime(at(72) * 1000)).toContain('Dec 25')
   })
+
+  it('never names a minute before the reset, over midnight too', () => {
+    expect(fmtResetTime(at(2) * 1000 + 50_000)).toContain('12:01')
+    const lateTonight = new Date(2026, 11, 22, 23, 59, 30).getTime()
+    expect(fmtResetTime(lateTonight)).toBe(fmtResetTime(lateTonight + 30_000))
+    expect(fmtResetTime(lateTonight)).toContain('Dec 23')
+  })
 })
 
 describe('a reached limit in the account popup', () => {
