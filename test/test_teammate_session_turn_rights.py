@@ -842,3 +842,40 @@ async def test_a_teammate_sets_the_new_chat_default_only_from_their_session(
         assert resp.status == 403
         assert answer["code"] == "default_approval_mode_owner_only"
         assert not written
+
+
+def test_a_continue_after_the_owners_regenerate_keeps_a_teammates_request_in_mode(
+    tmp_path,
+) -> None:
+    """A teammate's prompt in a session, the owner's Regenerate of it, a Stop, then a
+    Continue: the Continue still takes the chat's mode. An outside replay still marks
+    the row outside (``outside_text.note_row``)."""
+    from teammate_caller import TEAMMATE_ALIAS, TEAMMATE_INVITE
+
+    from kiro_crew.dashboard import outside_text
+    from kiro_crew.shared_crew.attribution import author_stamp
+    from kiro_crew.shared_crew.identity import ssm_principal
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    author = author_stamp(ssm_principal(TEAMMATE_INVITE, TEAMMATE_ALIAS))
+    row = {"role": "user", "content": "do it", "meta": {"author": author}}
+    assert outside_text.request_is_outside([row]) is True, "an unmarked row reads its author"
+
+    def turn(*, teammate: bool, owner: bool, outside: bool = False):
+        slot._turn_teammate_sent = teammate
+        return SimpleNamespace(
+            slot=slot,
+            _directive_user_origin=True,
+            _directive_owner_origin=owner,
+            _directive_teammate_origin=teammate,
+            _outside_text=outside,
+            _queued_entries=(),
+        )
+
+    outside_text.note_row(turn(teammate=True, owner=False), row)  # the teammate's prompt
+    outside_text.note_row(turn(teammate=False, owner=True), row)  # the owner's Regenerate
+    # Stop changes no row; the Continue reads the request it continues.
+    assert outside_text.request_is_outside([row]) is False
+    outside_text.note_row(turn(teammate=False, owner=False, outside=True), row)
+    assert outside_text.request_is_outside([row]) is True, "an outside replay still says so"

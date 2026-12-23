@@ -44,9 +44,10 @@ def note_row(turn: Any, row: Any) -> None:
 
     A user row says it only when it takes none, or when a Shared Crew teammate wrote it
     in a session (``_turn_teammate_sent``), whose author a Continue would otherwise read
-    as another person's. A row the crew wrote (a loop's, a cron delivery's, a sub-agent's
-    completion) says it either way, so a Continue of that turn does not read the user
-    row above it.
+    as another person's; a later run of that row that takes a mode too (the owner's
+    Regenerate) keeps that ``False``, and only an outside run turns it ``True``. A row
+    the crew wrote (a loop's, a cron delivery's, a sub-agent's completion) says it either
+    way, so a Continue of that turn does not read the user row above it.
     """
     if not isinstance(row, dict):
         return
@@ -59,7 +60,9 @@ def note_row(turn: Any, row: Any) -> None:
             return
         row["meta"] = meta
         meta[OUTSIDE_TEXT_META_KEY] = said
-    elif meta.pop(OUTSIDE_TEXT_META_KEY, None) is None:
+    elif meta.get(OUTSIDE_TEXT_META_KEY) is False or meta.pop(OUTSIDE_TEXT_META_KEY, None) is None:
+        # A ``False`` a teammate's run wrote stays: the row's author alone would read
+        # as another person's to a Continue (``request_is_outside``).
         return
     turn.slot._dirty = True
 
