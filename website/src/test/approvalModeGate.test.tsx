@@ -7,13 +7,18 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const viewer = vi.hoisted(() => ({
   owner: true,
+  /** `null`: the owner check failed, so neither answer is known. */
+  known: true,
   enabled: [] as unknown[],
   gate: { clears: false, failed: false },
   gateEnabled: [] as unknown[],
   slots: [] as { key: string; teammate_session?: boolean }[],
 }))
 vi.mock('../hooks/sharedCrew/useSharedCrew', () => ({
-  useViewerIsNotOwner: (_client: unknown, enabled: unknown) => { viewer.enabled.push(enabled); return { owner: viewer.owner } },
+  useViewerIsNotOwner: (_client: unknown, enabled: unknown) => {
+    viewer.enabled.push(enabled)
+    return { owner: viewer.known && viewer.owner, notOwner: viewer.known && !viewer.owner }
+  },
   useViewerClearsOwnerGate: (_client: unknown, enabled: unknown) => {
     viewer.gateEnabled.push(enabled)
     return { ...viewer.gate, retry: () => {} }
@@ -28,6 +33,7 @@ import { useApprovalModeGate, useCanSetApprovalModes } from '../components/appro
 
 beforeEach(() => {
   viewer.owner = true
+  viewer.known = true
   viewer.enabled = []
   viewer.gate = { clears: false, failed: false }
   viewer.gateEnabled = []
@@ -62,6 +68,14 @@ describe('useCanSetApprovalModes', () => {
     expect(renderHook(() => useCanSetApprovalModes(false, { sessionKey: 'dashboard:bot' })).result.current).toBe(false)
     expect(renderHook(() => useCanSetApprovalModes(false)).result.current).toBe(false)
     expect(renderHook(() => useCanSetApprovalModes(true, { sessionKey: 'dashboard:1' })).result.current).toBe(false)
+  })
+
+  it('opens nothing, owner or teammate, while the owner check has no answer', () => {
+    viewer.known = false
+    viewer.gate = { clears: true, failed: false }
+    viewer.slots = [{ key: 'dashboard:1', teammate_session: true }]
+    const { result } = renderHook(() => useApprovalModeGate(false, { sessionKey: 'dashboard:1' }))
+    expect(result.current).toMatchObject({ can: false, teammate: false })
   })
 
   it("asks the teammate check only where it can open the gate, and says when it failed", () => {

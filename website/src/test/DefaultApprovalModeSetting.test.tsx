@@ -135,11 +135,34 @@ describe('DefaultApprovalModeSetting', () => {
     renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
     const el = await select()
     expect(gate.sessionKey).toBe('dashboard:1')
+    // Before the pick the switch already says a pick applies to open chats, and is locked.
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'true')
     await act(async () => { fireEvent.change(el, { target: { value: 'trust_reads' } }) })
     expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('trust_reads', 'dashboard:1', 'off')
     expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
     await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
     expect((await select()).value).toBe('trust_reads')
+  })
+
+  it("a teammate's Normal press is sent back as normal, so the next press is not refused", async () => {
+    gate.teammate = true
+    server.hold = false
+    mocks.chatAllChatsMode.mockImplementation((mode: string) => Promise.resolve({ ok: true, mode, applied: 1 }))
+    renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
+    // The read after the first press never lands, so the next press reads the cache.
+    await select()
+    server.hold = true
+    await act(async () => { fireEvent.change(await select(), { target: { value: 'normal' } }) })
+    await waitFor(() => expect(mocks.chatAllChatsMode).toHaveBeenCalledTimes(1))
+    await act(async () => { fireEvent.change(await select(), { target: { value: 'trust' } }) })
+    await waitFor(() => expect(mocks.chatAllChatsMode).toHaveBeenLastCalledWith('trust', 'dashboard:1', 'normal'))
+  })
+
+  it("a teammate's field is locked while YOLO holds the whole gateway", async () => {
+    gate.teammate = true
+    renderSetting([], 'gateway', undefined, '/settings/chat/sessions?session=dashboard%3A1')
+    const el = await screen.findByRole('combobox', { name: 'Default Approval Mode' })
+    await waitFor(() => expect(el).toBeDisabled())
   })
 
   it("the owner's pick still saves the default only, with no session named", async () => {

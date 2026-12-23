@@ -125,8 +125,10 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
     onSuccess: (reply, m) => {
       // The press set the default to the mode it applied: the row shows it at once,
       // and the switch stands for it (a teammate's pick turns it on here).
+      // The press stores the mode itself (`normal` stays `normal`, unlike a save), which
+      // the next press sends back as `shown`.
       qc.setQueryData<DashboardConfig>(['dashboardConfig'], cached =>
-        cached ? { ...cached, default_approval_mode: stored(m) as DashboardConfig['default_approval_mode'] } : cached)
+        cached ? { ...cached, default_approval_mode: m as DashboardConfig['default_approval_mode'] } : cached)
       setOnFor(m)
       setApplied({ mode: m, saved: reply?.saved !== false, count: typeof reply?.applied === 'number' ? reply.applied : 0 })
       // Each chat's picker reads Approve for me from its own capabilities read.
@@ -155,13 +157,32 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       void qc.invalidateQueries({ queryKey: ['dashboardConfig'] })
     },
   })
+  // A pick in the field. The owner's saves the new-chat default only. A teammate's is an
+  // All chats press from their session, which sets the default and applies it to their
+  // sessions: their switch shows on and locked, so the row says so before they pick.
+  const onPick = (v: string) => {
+    if (refused(v as StartMode)) return
+    // A new default never rides the switch: it goes back off, so open chats keep their mode.
+    setOnFor(null)
+    if (gate.teammate) {
+      if (!statusKnown || gatewayYolo || !claimAllChatsPress()) return
+      setApplyFailed('')
+      setRefusedFrame(undefined)
+      setApplied(null)
+      apply.mutate(v as StartMode)
+      return
+    }
+    save.mutate(v as StartMode)
+  }
   // A pick still saving shows as picked: the owner's save, or a teammate's press.
   const pendingPick = save.isPending && save.variables ? save.variables
     : gate.teammate && apply.isPending && apply.variables ? apply.variables : null
   const value = !config.data ? '' : pendingPick ? pendingPick : refused(current) ? '' : current
   if (!canSet) {
     // A teammate's access check that failed: say so, with a retry, rather than drop
-    // the row without a word. The row stays hidden until the gateway confirms.
+    // the row without a word. The row stays hidden until the gateway confirms. No
+    // hand-off, for the same New Session Folders draft as the save notice: leaving the
+    // page to ask the agent would discard it.
     if (!gate.checkFailed) return null
     return (
       <ErrorNotice
@@ -211,23 +232,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
         value={value}
         options={options}
         optionLabels={options.map(modeLabel)}
-        onChange={v => {
-          if (refused(v as StartMode)) return
-          // A new default never rides the switch: it goes back off, so open chats keep their mode.
-          setOnFor(null)
-          if (gate.teammate) {
-            // A teammate's pick is an All chats press from their session: it sets the
-            // default and applies it to their sessions, and the switch then says so.
-            if (!statusKnown || gatewayYolo || !claimAllChatsPress()) return
-            setApplyFailed('')
-            setRefusedFrame(undefined)
-            setApplied(null)
-            apply.mutate(v as StartMode)
-            return
-          }
-          save.mutate(v as StartMode)
-        }}
-        disabled={disabled || !loaded || !statusKnown || pressPending}
+        onChange={onPick}
+        disabled={disabled || !loaded || !statusKnown || pressPending || (gate.teammate && gatewayYolo)}
         busy={save.isPending || (gate.teammate && apply.isPending)}
         // A literal: the settings-search extractor reads it from the source.
         configKey="dashboard.default_approval_mode"
@@ -250,9 +256,9 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
               <label htmlFor={switchId} className="text-[12.5px] text-text">{i18nT('settings.chat.defaultApprovalMode.apply_to_open_chats')}</label>
               <Toggle
                 id={switchId}
-                checked={applyOn}
+                checked={applyOn || gate.teammate}
                 onChange={setApplyToOpenChats}
-                disabled={disabled || !statusKnown || save.isPending || gatewayYolo}
+                disabled={disabled || !statusKnown || save.isPending || gatewayYolo || gate.teammate}
                 busy={pressPending}
                 label={i18nT('settings.chat.defaultApprovalMode.apply_to_open_chats')}
               />

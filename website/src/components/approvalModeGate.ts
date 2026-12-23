@@ -28,13 +28,14 @@ type GateOptions = {
  * then moves only with an All chats press from that session.
  */
 export function useApprovalModeGate(remote = false, { fetch = true, sessionKey = '' }: GateOptions = {}) {
-  const { owner } = useViewerIsNotOwner(dashboardQueryClient, fetch)
+  // Both answers explicit: an owner check that failed opens nothing, neither way.
+  const { owner, notOwner } = useViewerIsNotOwner(dashboardQueryClient, fetch)
   const teammateSession = useAppSelector(s => !!sessionKey && s.dashboard.slots?.find(r => r.key === sessionKey)?.teammate_session === true)
-  const needed = !remote && !owner && teammateSession
+  const needed = !remote && notOwner && teammateSession
   const gate = useViewerClearsOwnerGate(dashboardQueryClient, needed && fetch)
   return {
-    can: !remote && (owner || (teammateSession && gate.clears)),
-    teammate: !remote && !owner && teammateSession && gate.clears,
+    can: !remote && (owner || (needed && gate.clears)),
+    teammate: needed && gate.clears,
     checkFailed: needed && gate.failed,
     retry: gate.retry,
   }
