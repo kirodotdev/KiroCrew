@@ -77,6 +77,8 @@ export interface AppGuideHostStore {
   readonly setUi: (owner: symbol, ui: GuideUi | null) => void
   /** The page's guide mounted last, or null. */
   readonly guide: () => AppGuideProps | null
+  /** Which `AppGuide` that is, so a step of one is never taken for another's. */
+  readonly guideOwner: () => symbol | null
   readonly setGuide: (owner: symbol, guide: AppGuideProps | null) => void
   readonly failed: (part: GuidePart) => boolean
   readonly fail: (part: GuidePart) => void
@@ -119,6 +121,7 @@ export function createAppGuideHost(app: string): AppGuideHostStore {
       put(uis, owner, ui)
     },
     guide: () => last(guides),
+    guideOwner: () => [...guides.keys()].pop() ?? null,
     setGuide: (owner, guide) => {
       if (guide && !guides.has(owner) && guides.size > 0) {
         // eslint-disable-next-line no-console -- tells the app's author

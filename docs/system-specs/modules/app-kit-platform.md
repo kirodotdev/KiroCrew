@@ -7563,8 +7563,10 @@ is a sibling of the app's page, so a press there never reaches the page's React 
 and a throw never reaches `AppErrorBoundary`; a part that threw is drawn by the dashboard
 until the document reloads.
 
-- The host keeps the strip ("From &lt;app&gt;", the caution line, an agent's note, Close)
-  outside the app's element and stacked above it. Both elements carry
+- The host keeps the strip ("From &lt;app&gt;", Close, and an error after a failed Next)
+  outside the app's element and stacked above it. The caution line and an agent's note
+  are ours too: they sit right under the strip, above the app's element and outside it,
+  and are drawn not at all for a step that has neither. Both elements carry
   `data-guide-untrusted` and `contain: layout paint`; the highlight layer is the box of
   `#main-content` and is `inert`.
 - A page's guide panel, and an `app.show` card the app draws, never leave the box of
@@ -7576,7 +7578,8 @@ until the document reloads.
   is measured again whenever `#main-content` changes size while a step is up. In a card
   cut short, the dashboard's own card scrolls only the step's text, keeping Close at the
   top and Next at the bottom; in a card the app draws, our strip with Close stays at the
-  top and the app's part scrolls under it. Either scroller fades at the bottom
+  top, and the caution, the note and the app's part scroll under it together, so a long
+  note never leaves the app's part without room. Either scroller fades at the bottom
   (`MORE_BELOW_MASK`) while text is hidden below, and is a Tab stop while it hides any.
 - These guides (a page's, and an `app.show` part the app draws) are drawn at the page's
   own level (`guide/pageAreaLayer.tsx`): one `data-guide-layer` element, the last child of
@@ -7589,6 +7592,10 @@ until the document reloads.
 - `next()` and `close()` make the reports the dashboard's own buttons make. The app's page
   can already press those buttons, so this grants nothing. Each showing of a step has its
   own pair; one kept from an earlier showing, or from a guide that closed, does nothing.
+  A showing ends when the app stops drawing the step, or when the step's guide, number,
+  total, control or words change: another `AppGuide`, steps swapped for another tour, or
+  another agent guide (by its id) on the same control is a new showing. A re-render
+  with the same words keeps the pair, and the app's components are not drawn again.
 - When the app's card and ours swap in a page's guide, a keyboard that was in the card
   goes to the panel. `GuideLayer` moves no focus for this.
 - One guide at a time: a page's guide hides while `GuideLayer` shows anything, while an

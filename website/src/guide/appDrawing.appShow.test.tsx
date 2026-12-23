@@ -154,6 +154,35 @@ describe('an agent\'s app.show drawn by the app', () => {
     expect(outcomes).toEqual(['observed', 'observed'])
   })
 
+  it('scrolls the agent\'s note and the caution with the app\'s part, outside the app\'s box, and keeps Close in the strip', async () => {
+    current = guide({ actions: [show('export', 'Export', { note: 'Your boss asks for this file.', caution: true }), show('filter', 'Filter')] })
+    await start({ showStep: Bubble })
+    const strip = screen.getByTestId('guide-app-strip')
+    const scroll = screen.getByTestId('guide-app-scroll')
+    const box = screen.getByTestId('guide-app-step')
+    const note = screen.getByTestId('guide-app-note')
+    for (const id of ['guide-step-note', 'guide-step-caution']) {
+      const el = screen.getByTestId(id)
+      expect(scroll.contains(el)).toBe(true)
+      expect(note.contains(el)).toBe(true)
+      expect(box.contains(el)).toBe(false)
+      expect(strip.contains(el)).toBe(false)
+      expect(el.closest('[data-guide-untrusted]')).toBeNull()
+    }
+    // Above the app's box.
+    expect(note.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(strip.contains(screen.getByTestId('guide-app-close'))).toBe(true)
+    expect(scroll.contains(screen.getByTestId('guide-app-close'))).toBe(false)
+
+    fireEvent.click(screen.getByText('Go on'))
+    fireEvent.click(await screen.findByTestId('guide-continue'))
+    await waitFor(() => expect(screen.getByTestId('bubble').textContent).toContain('(2/2)'))
+    // No note and no caution: the block is empty, and so hidden.
+    const empty = screen.getByTestId('guide-app-note')
+    expect(empty.matches(':empty')).toBe(true)
+    expect(empty.className).toContain('empty:hidden')
+  })
+
   it('ignores a next() kept from a drawing whose control went away, also once it is drawn again', async () => {
     const setExportShown = await start({ showStep: Bubble })
     const late = seen.at(-1)!

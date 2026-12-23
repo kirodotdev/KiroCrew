@@ -1337,7 +1337,7 @@ export default function GuideLayer() {
     caution: stepCaution(appStep, null),
     next: () => { if (!offStepRoute(appStep)) ctx?.pressNext(false) },
     close: () => ctx?.cancel(),
-  } : null, anchor)
+  } : null, anchor, view?.guide.guide_id)
   const notePageSeen = ctx?.notePageSeen
   const seenTarget = !!rect && tracking
   // Re-run on arrival too: the target can be found in the render before the
@@ -1556,9 +1556,8 @@ export default function GuideLayer() {
       )
     } else if (view.step) {
       body = drawing.showStep ? (
-        <AppStepCard drawing={drawing} onFocus={onPanelFocus} onBlur={onPanelBlur}>
+        <AppStepCard drawing={drawing} onFocus={onPanelFocus} onBlur={onPanelBlur} error={error}>
           <StepNote view={view} />
-          {error}
         </AppStepCard>
       ) : (
         <>

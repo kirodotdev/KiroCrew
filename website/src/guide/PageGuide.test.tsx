@@ -373,6 +373,20 @@ describe('the app draws its own look', () => {
     expect(screen.queryByTestId('guide-step-caution')).toBeNull()
   })
 
+  it('scrolls the caution with the app\'s part, outside the app\'s box, and keeps Close in the strip', async () => {
+    render(<Host steps={[{ ...STEPS[0], caution: true }, STEPS[1]]} ui={{ showStep: Bubble }} />)
+    await start()
+    const caution = screen.getByTestId('guide-step-caution')
+    const strip = screen.getByTestId('guide-app-strip')
+    const scroll = screen.getByTestId('guide-app-scroll')
+    expect(scroll.contains(caution)).toBe(true)
+    expect(screen.getByTestId('guide-app-step').contains(caution)).toBe(false)
+    expect(strip.contains(caution)).toBe(false)
+    expect(caution.closest('[data-guide-untrusted]')).toBeNull()
+    expect(strip.contains(screen.getByTestId('guide-app-close'))).toBe(true)
+    expect(scroll.contains(screen.getByTestId('guide-app-close'))).toBe(false)
+  })
+
   it('uses our card while the control is not on screen', async () => {
     render(<Host ui={{ showStep: Bubble }} controls={[]} />)
     await start()
@@ -441,6 +455,72 @@ describe('the app draws its own look', () => {
     act(() => { late.next() })
     expect(onStep).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText('Go on'))
+    expect(onStep).toHaveBeenLastCalledWith(1, false)
+  })
+
+  it('ignores a next() kept from another AppGuide whose first step is on the same control', async () => {
+    const got: GuideStepProps[] = []
+    const Keeps = (props: GuideStepProps) => { got.push(props); return <button type="button" onClick={props.next}>Go on</button> }
+    // The same words on the same control: only which AppGuide it is differs.
+    function Tours() {
+      const [tour, setTour] = useState(0)
+      const [step, setStep] = useState<number | null>(0)
+      useGuideUi({ showStep: Keeps })
+      return (
+        <>
+          <button type="button" onClick={() => setTour(1)}>Other tour</button>
+          <Control id="filter" />
+          <Control id="export" />
+          <AppGuide key={tour} steps={STEPS} step={step} onStep={(next, finished) => { onStep(tour, next, finished); setStep(next) }} />
+        </>
+      )
+    }
+    render(<AppGuideHost app={APP} displayName="Ledger Lens" active><div {...guideAppRootProps(APP)}><Tours /></div></AppGuideHost>)
+    await tickTracker(2)
+    const late = got.at(-1)!
+    fireEvent.click(screen.getByText('Other tour'))
+    await tickTracker(2)
+    expect(screen.getByText('Go on')).toBeTruthy()
+    act(() => { late.next(); late.close() })
+    expect(onStep).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Go on'))
+    expect(onStep).toHaveBeenLastCalledWith(1, 1, false)
+  })
+
+  it.each<[string, readonly AppGuideStep[]]>([
+    ['other words', [{ target: 'filter', text: 'Another tour starts here.' }, STEPS[1]]],
+    ['another length', [...STEPS, { target: 'export', text: 'One more.' }]],
+  ])('ignores a next() kept from before the steps were swapped for a tour with %s on the same control', async (_name, other) => {
+    const got: GuideStepProps[] = []
+    const Keeps = (props: GuideStepProps) => { got.push(props); return <button type="button" onClick={props.next}>Go on</button> }
+    const view = render(<Host ui={{ showStep: Keeps }} />)
+    await start()
+    const late = got.at(-1)!
+    view.rerender(<Host ui={{ showStep: Keeps }} steps={other} />)
+    await tickTracker(2)
+    expect(got.at(-1)!.text).toBe(other[0].text)
+    onStep.mockReset()
+    act(() => { late.next(); late.close() })
+    expect(onStep).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Go on'))
+    expect(onStep).toHaveBeenLastCalledWith(1, false)
+  })
+
+  it('keeps next() and close() through a re-render with the same steps', async () => {
+    const got: GuideStepProps[] = []
+    const Keeps = (props: GuideStepProps) => { got.push(props); return <button type="button" onClick={props.next}>Go on</button> }
+    const view = render(<Host ui={{ showStep: Keeps }} />)
+    await start()
+    const kept = got.at(-1)!
+    const drawn = got.length
+    view.rerender(<Host ui={{ showStep: Keeps }} steps={STEPS.map(s => ({ ...s }))} />)
+    await tickTracker(2)
+    expect(got.length).toBeGreaterThan(drawn)
+    for (const props of got.slice(drawn)) {
+      expect(props.next).toBe(kept.next)
+      expect(props.close).toBe(kept.close)
+    }
+    act(() => { kept.next() })
     expect(onStep).toHaveBeenLastCalledWith(1, false)
   })
 

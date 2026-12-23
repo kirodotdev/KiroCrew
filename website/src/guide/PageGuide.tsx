@@ -59,6 +59,7 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
   const { t } = useTranslation()
   const reduceMotion = !!useReducedMotion()
   const guide = useAppGuideHostValue(host, h => h.guide(), null)
+  const guideOwner = useAppGuideHostValue(host, h => h.guideOwner(), null)
   const layerBusy = useGuideLayerBusy()
   const crewHidden = useLocalCrewHidden()
   const live = !!guide && active && !layerBusy && !crewHidden
@@ -111,7 +112,7 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
     caution: current.caution === true,
     next,
     close,
-  } : null, anchor)
+  } : null, anchor, guideOwner)
 
   // The person pressed the page's button, so the keyboard goes to the card, and
   // back when it closes; never away from somewhere they have moved to since.

@@ -7,7 +7,7 @@
  *
  * Used by `GuideLayer` (an agent's `app.show`) and `PageGuide` (the page's own).
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Compass, X } from 'lucide-react'
 import { OverlayPortal } from '../components/overlayRoot'
@@ -45,9 +45,11 @@ export interface AppDrawing {
 /**
  * Which parts of *step* the app on *host* draws, and the hand-off to it. Only
  * while its page is shown and the control is on screen (*anchor*, in viewport
- * pixels): in every other state our own card says what is going on.
+ * pixels): in every other state our own card says what is going on. *guide*
+ * names the guide the step is from (an `AppGuide`'s owner, an agent guide's
+ * id); it never reaches the app.
  */
-export function useAppDrawing(host: AppGuideHostStore | null, step: AppDrawnStep | null, anchor: GuideRect | null): AppDrawing {
+export function useAppDrawing(host: AppGuideHostStore | null, step: AppDrawnStep | null, anchor: GuideRect | null, guide: unknown = null): AppDrawing {
   const [owner] = useState(() => Symbol('guide-surface'))
   const [highlightBox, setHighlightBox] = useState<HTMLElement | null>(null)
   const [stepBox, setStepBox] = useState<HTMLElement | null>(null)
@@ -73,10 +75,12 @@ export function useAppDrawing(host: AppGuideHostStore | null, step: AppDrawnStep
   // late (a timer): they act only while the app still draws the step they were
   // given with, or do nothing. Each time the app starts drawing a step it gets
   // a new token, so a step drawn again does not take calls from its earlier
-  // drawing, and none is current while ours is shown or nothing is.
+  // drawing, and none is current while ours is shown or nothing is. A step of
+  // another guide, or with other words, is another step, even on the same
+  // control; a re-render with the same words keeps the token.
   const drawn = highlight || showStep
-  const key = step && drawn ? `${step.source}:${step.step}:${step.target}` : ''
-  const token = useMemo(() => ({ key }), [key])
+  const key = step && drawn ? JSON.stringify([step.source, step.step, step.total, step.target, step.text]) : ''
+  const token = useMemo(() => ({ key, guide }), [key, guide])
   const now = useRef<{ token: object; step: AppDrawnStep | null } | null>(null)
   useLayoutEffect(() => {
     now.current = { token, step }
@@ -159,21 +163,23 @@ export function GuideCaution() {
 /**
  * The card around an app's own `showStep`: our strip, stacked above the box the
  * app draws in. The step's line is read out from here, so it is announced
- * whatever the app draws. *children* are ours too (an agent's note, an error).
+ * whatever the app draws. *children* are ours too (an agent's note): with the
+ * caution they sit above the app's box, outside it, and scroll with it, so a
+ * long note never leaves the app's part no room. *error* stays in the strip.
  */
-export function AppStepCard({ drawing, onFocus, onBlur, children }: {
+export function AppStepCard({ drawing, onFocus, onBlur, error, children }: {
   drawing: AppDrawing
   /** Focus moving in the app's part, which React reports to the app's tree instead. */
   onFocus?: (e: FocusEvent) => void
   onBlur?: (e: FocusEvent) => void
+  error?: ReactNode
   children?: ReactNode
 }) {
   const { step, setStepBox } = drawing
   const [box, setBox] = useState<HTMLDivElement | null>(null)
-  // In a card cut short only the app's part scrolls, under our strip, and
-  // fades while more of it is below; whatever the app draws re-measures it.
+  // In a card cut short the note and the app's part scroll, under our strip,
+  // and fade while more is below; whatever either draws re-measures it.
   const [attachScroller, edges, , attachContent] = useScrollEdgesY<HTMLDivElement>()
-  const boxRef = useCallback((el: HTMLDivElement | null) => { setBox(el); attachContent(el) }, [attachContent])
   useLayoutEffect(() => {
     setStepBox(box)
     return () => setStepBox(null)
@@ -188,22 +194,29 @@ export function AppStepCard({ drawing, onFocus, onBlur, children }: {
     }
   }, [box, onFocus, onBlur])
   if (!step) return null
+  // The note block hides when empty (a note can render nothing); while it
+  // shows, the strip and it join into one block, with no gap between them.
   return (
     <>
-      <div className="sticky top-0 z-10 flex flex-col gap-1.5 rounded-xl border border-border bg-card px-3 py-2" data-testid="guide-app-strip">
+      <div className="sticky top-0 z-10 flex flex-col gap-1.5 rounded-xl border border-border bg-card px-3 py-2 [&:has(+div>div>[data-guide-note]:not(:empty))]:rounded-b-none [&:has(+div>div>[data-guide-note]:not(:empty))]:border-b-0 [&:has(+div>div>[data-guide-note]:not(:empty))]:pb-0" data-testid="guide-app-strip">
         <GuideFromHead app={step.app} onClose={step.close} />
         <p className="sr-only" aria-live="polite">{step.text}</p>
-        {step.caution && <GuideCaution />}
-        {children}
+        {error}
       </div>
       <div
         ref={attachScroller}
         data-testid="guide-app-scroll"
-        className={`min-h-0 overflow-y-auto ${edges.bottom ? MORE_BELOW_MASK : ''}`}
+        className={`min-h-0 overflow-y-auto has-[>div>[data-guide-note]:not(:empty)]:-mt-1.5 ${edges.bottom ? MORE_BELOW_MASK : ''}`}
         // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- while it hides text, the keyboard needs a stop to scroll it
         tabIndex={edges.top || edges.bottom ? 0 : undefined}
       >
-        <div ref={boxRef} data-testid="guide-app-step" {...guideUntrusted} className="relative isolate" style={{ contain: 'layout paint' }} />
+        <div ref={attachContent} className="flex flex-col gap-1.5">
+          <div data-guide-note="" data-testid="guide-app-note" className="flex flex-col gap-1.5 rounded-b-xl border border-t-0 border-border bg-card px-3 pt-1.5 pb-2 empty:hidden">
+            {step.caution && <GuideCaution />}
+            {children}
+          </div>
+          <div ref={setBox} data-testid="guide-app-step" {...guideUntrusted} className="relative isolate" style={{ contain: 'layout paint' }} />
+        </div>
       </div>
     </>
   )
