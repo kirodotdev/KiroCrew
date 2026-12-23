@@ -27,7 +27,10 @@ if TYPE_CHECKING:
         slot_switch_session_lock,
     )
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import _crew_log_model
-    from kiro_crew.dashboard.chat_turn.model_fallback import _sync_served_model
+    from kiro_crew.dashboard.chat_turn.model_fallback import (
+        _slot_backend_allocation_kwargs,
+        _sync_served_model,
+    )
     from kiro_crew.dashboard.chat_turn.tool_approval import _slot_is_trusted
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_stats import _turn_outcome
@@ -196,6 +199,7 @@ def _agent_pin_state(slot: Any) -> bool | None:
                 KiroCrewConfig.load(),
                 getattr(slot, "agent", "") or None,
                 selection_kind=getattr(slot, "agent_kind", "") or "",
+                backend=_slot_backend_allocation_kwargs(slot).get("backend_override"),
             )
         )
     except Exception:

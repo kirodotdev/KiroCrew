@@ -155,7 +155,9 @@ def _routed_default() -> bool:
     return agent.model_jev_route is True and not normalize_agent_model(agent.model)
 
 
-def _follow_target(agent: object, agent_kind: object, memory_mode: object) -> str:
+def _follow_target(
+    agent: object, agent_kind: object, memory_mode: object, backend: str | None
+) -> str:
     """What a cleared chat is set to: ``auto`` where a new chat would start routed, else ``""``.
 
     Under the routed default (read now, not at the count) a new chat that keeps
@@ -169,7 +171,7 @@ def _follow_target(agent: object, agent_kind: object, memory_mode: object) -> st
         return ""
     name = agent if isinstance(agent, str) and agent else None
     kind = agent_kind if isinstance(agent_kind, str) else ""
-    if resolve_agent_tier_model(KiroCrewConfig.load(), name, selection_kind=kind):
+    if resolve_agent_tier_model(KiroCrewConfig.load(), name, selection_kind=kind, backend=backend):
         return ""
     return "auto"
 
@@ -409,12 +411,17 @@ async def _clear_loaded(
     without rollback.
     """
     # circular import: session_control imports this package's modules at module level.
+    from kiro_crew.dashboard.chat_runner import _slot_backend_allocation_kwargs
     from kiro_crew.dashboard.session_control import arm_model_switch_reset
 
     session_key = effective_session_key(slot)
     async with slot_switch_session_lock(session_key), slot._model_pick_lock:
         target = await asyncio.to_thread(
-            _follow_target, slot.agent, slot.agent_kind, slot.memory_mode
+            _follow_target,
+            slot.agent,
+            slot.agent_kind,
+            slot.memory_mode,
+            _slot_backend_allocation_kwargs(slot).get("backend_override"),
         )
         if state._slots.get(name) is not slot or effective_session_key(slot) != session_key:
             return SKIPPED
@@ -513,11 +520,18 @@ async def _clear(
     # The close recorded before the rewrite, compared by value: a close is recorded
     # before its slot leaves ``_slots``, so a slot already gone has one here.
     close = slot_close_instant(state, name)
+    from kiro_crew.agent_sdk.backends import backend_from_stored
+
     try:
         seen, _readable = await asyncio.to_thread(conversation_log.get_metadata_status, kept.stem)
         seen = seen or {}
+        backend = backend_from_stored(seen.get("backend"))
         target = await asyncio.to_thread(
-            _follow_target, seen.get("agent"), seen.get("agent_kind"), seen.get("memory_mode")
+            _follow_target,
+            seen.get("agent"),
+            seen.get("agent_kind"),
+            seen.get("memory_mode"),
+            backend if isinstance(backend, str) else None,
         )
         written = await asyncio.to_thread(
             conversation_log.update_metadata_if,

@@ -264,8 +264,8 @@ class TestRefusalsKeepTheCurrentModel:
         answers("complex")
         asked: list[tuple] = []
 
-        def _pin(_cfg, name, *, selection_kind=""):
-            asked.append((name, selection_kind))
+        def _pin(_cfg, name, *, selection_kind="", backend=None):
+            asked.append((name, selection_kind, backend))
             return "model-a"
 
         monkeypatch.setattr("kiro_crew.config.loader.resolve_agent_tier_model", _pin)
@@ -275,7 +275,46 @@ class TestRefusalsKeepTheCurrentModel:
         client = await _run(tmp_path, slot)
 
         assert _switched_to(client) == []
-        assert asked == [(slot.agent or None, slot.agent_kind)]
+        assert asked == [(slot.agent or None, slot.agent_kind, None)]
+
+    def test_a_slot_backend_override_reads_its_templates_model_pin(self, monkeypatch):
+        from kiro_crew import model_registry
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.dashboard.chat_turn import decisions_hooks
+
+        template = "slot-template"
+        pin = "slot-model"
+        cfg = KiroCrewConfig()
+        cfg.agent.acp_backend = ACP_BACKEND_KAS
+        cfg.templates = {template: SimpleNamespace(model=pin)}
+        monkeypatch.setattr(
+            "kiro_crew.config.loader._materialized_kiro_agent",
+            lambda name, project_dir=None: template if name == template else "",
+        )
+        monkeypatch.setattr(
+            KiroCrewConfig,
+            "load",
+            classmethod(lambda cls, *args, **kwargs: cfg),
+        )
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {
+                capabilities_for(ACP_BACKEND_KAS).model_id_namespace: ["gateway-model"],
+                capabilities_for(ACP_BACKEND_CODEX).model_id_namespace: [pin],
+            },
+        )
+        slot = _routed_slot("chat-backend-override")
+        slot.agent = template
+        slot.agent_kind = "template"
+        slot.backend = ACP_BACKEND_CODEX
+
+        assert decisions_hooks._agent_pin_state(slot) is True
+
+        slot.backend = ""
+        assert decisions_hooks._agent_pin_state(slot) is False
 
     @pytest.mark.asyncio
     async def test_an_unreadable_agent_pin_routes_nothing(self, tmp_path, answers, monkeypatch):
