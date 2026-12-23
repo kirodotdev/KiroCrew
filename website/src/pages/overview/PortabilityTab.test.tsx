@@ -794,7 +794,7 @@ describe('PortabilityTab replace-import confirmation', () => {
       expect(screen.queryByText(/config\.json|hooks\.json/)).toBeNull()
       expect(screen.queryByText(i18nT('pages.overview.portabilityTab.replace_keeps_settings'))).toBeNull()
       const tip = i18nT('pages.overview.portabilityTab.import_include_settings_tip')
-      expect(tip).toContain('agent, approval, channel and automation settings')
+      expect(tip).toContain('agent, approval, channel and hook settings')
       expect(tip).not.toMatch(/\.json/)
     })
 
@@ -803,7 +803,7 @@ describe('PortabilityTab replace-import confirmation', () => {
       const keeps = within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_keeps_settings'), { selector: 'p' })
       // Only files this install already has are kept; a missing one still installs.
       // Not a second statement of what Replace overwrites: the paragraph begins with the exception.
-      expect(keeps.textContent).toMatch(/^Except your agent, approval, channel and automation settings, which stay as they are/)
+      expect(keeps.textContent).toMatch(/^Except your agent, approval, channel and hook settings, which stay as they are/)
       expect(keeps.textContent).toContain('taken from the archive')
       expect(keeps.textContent).not.toMatch(/\.json/)
       expect(within(dialog).queryByText(i18nT('pages.overview.portabilityTab.replace_settings_foreign_archive'), { selector: 'p' })).toBeNull()
@@ -852,7 +852,7 @@ describe('PortabilityTab replace-import confirmation', () => {
       await confirmAction('Import')
       const line = await screen.findByTestId('portability-import-warning')
       expect(line.textContent).toContain('agent and gateway settings')
-      expect(line.textContent).toContain('can change your sandbox, approval and channel settings')
+      expect(line.textContent).toContain('can change your agent, approval and channel settings')
     })
 
     it('names a kept hooks file in the result', () => {

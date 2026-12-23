@@ -68,7 +68,7 @@ describe('portability settings-document copy', () => {
   it('words the English dialog text by what the settings hold, with no file names', () => {
     const en = JSON.parse(readFileSync(path.join(LOCALES_DIR, 'en.manual.json'), 'utf-8'))
     for (const key of ['replace_keeps_settings', 'replace_overwrites_settings_dialog']) {
-      expect(lookup(en, key), key).toContain('agent, approval, channel and automation settings')
+      expect(lookup(en, key), key).toContain('agent, approval, channel and hook settings')
       expect(lookup(en, key), key).not.toMatch(/\.json/)
     }
     // Plain words: some settings wait for a restart, and the text names none of them.
@@ -81,7 +81,7 @@ describe('portability settings-document copy', () => {
     const en = JSON.parse(readFileSync(path.join(LOCALES_DIR, 'en.manual.json'), 'utf-8'))
     const tip = lookup(en, 'import_include_settings_tip') as string
     expect(tip).not.toMatch(/\.json/)
-    expect(tip).toMatch(/^Tick this to replace your agent, approval, channel and automation settings/)
+    expect(tip).toMatch(/^Tick this to replace your agent, approval, channel and hook settings/)
     expect(tip).toContain('Hooks and cron jobs that run commands come back disabled or paused')
   })
 })
