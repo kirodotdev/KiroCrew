@@ -309,6 +309,8 @@ class KeptStubs:
         self.called = ""
         #: What gatewayd would serve when a move was last tried and changed nothing.
         self.tried: frozenset[str] = frozenset()
+        #: Whether the re-send this turn makes is a move, not a config change.
+        self.moving = False
 
 
 #: stub session token -> the stubs its session kept. Dropped at the session's end; past the

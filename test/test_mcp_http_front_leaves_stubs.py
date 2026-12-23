@@ -18,8 +18,11 @@ import pytest
 import pytest_asyncio
 from acp_runtime_helpers import _feed, _make_runtime, _register, _start_reader, _stop_reader
 from mcp_http_front_helpers import release, start_front
+from test_kas_mcp_reinject_unchanged_set import _session
 
 from kiro_crew.acp import front_upgrade_fabric as upgrade
+from kiro_crew.acp.client import AcpError
+from kiro_crew.fabric_session_verdict import Tri
 from kiro_crew.mcp_gateway import http_front, http_front_probes, http_session
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.testing.wait import finished
@@ -157,10 +160,16 @@ async def test_rf_row_54_a_start_notes_the_stubs_the_front_could_serve():
     assert http_session.kept_stubs("tok") is None
 
 
+def _on_stubs(token: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        session_id="sid", stub_session_token=token, mcp_projection_fingerprint="sent"
+    )
+
+
 class _Provider:
     def __init__(self, key: str = "dashboard:c1") -> None:
         self._session_key = key
-        self._handle = SimpleNamespace(session_id="sid", stub_session_token="tok")
+        self._handle = _on_stubs("tok")
         self._mcp_reinject_pending = False
 
     def mark_mcp_config_changed(self) -> None:
@@ -315,10 +324,97 @@ async def test_rf_row_54_a_move_that_sent_nothing_is_not_the_chats_one(chat, sen
     await _turn(chat)
     assert await _turn(chat)
     if sent:  # the reload has a stub token of its own, and here a stub left again
-        chat.provider._handle = SimpleNamespace(session_id="sid", stub_session_token="new")
+        chat.provider._handle = _on_stubs("new")
         http_session._KEPT_STUBS["new"] = http_session.KeptStubs("/s", 4242, {"fourth": []})
         await _turn(chat)
     # The same answer is not tried again at every turn; another one is.
     assert not await _turn(chat)
     chat.ready = ["third", "fourth"]
     assert await _turn(chat) is not sent
+
+
+@pytest.fixture
+def running(chat, monkeypatch, runtime_fabric_on):
+    """A chat on one stub on a real runtime, past its first turn; its composes run ``hook``."""
+    provider, sent, _batch = _session(monkeypatch)
+    provider._handle.stub_session_token = "tok"
+    provider._handle.mcp_projection_fingerprint = "sent"
+    http_session._KEPT_STUBS["tok"].turned = True
+    now = SimpleNamespace(provider=provider, handle=provider._handle, sent=sent, tries=0, says=chat)
+
+    async def compose(*_a: Any, **_kw: Any) -> Any:
+        now.tries += 1
+        return now.hook()
+
+    def fails() -> None:
+        raise OSError("the spec is unreadable")
+
+    now.hook = fails
+    monkeypatch.setattr(provider._runtime, "_kas_custom_agents", compose)
+    return now
+
+
+@pytest.mark.asyncio
+async def test_rf_row_54_a_move_that_cannot_be_composed_refuses_no_turn(running):
+    """No config changed, so the set the session runs is the right one: the turns run on it."""
+    for _ in range(3):
+        await running.provider.apply_pending_mcp_reinjection()
+        assert running.sent == [] and running.provider._handle is running.handle
+        assert running.provider._mcp_reinject_pending is False
+    assert running.tries == 1  # the failure is not met again at every turn
+    # A config change that cannot be composed is refused still, as on main, each time.
+    for _ in range(2):
+        running.provider.mark_mcp_config_changed()
+        with pytest.raises(AcpError, match="could not be applied"):
+            await running.provider.apply_pending_mcp_reinjection()
+        assert running.provider._mcp_reinject_pending is True and running.sent == []
+
+
+@pytest.mark.asyncio
+async def test_rf_row_54_a_config_change_during_a_failed_move_is_owed(running):
+    def changed_meanwhile() -> None:
+        running.provider.mark_mcp_config_changed()
+        raise OSError("the spec is unreadable")
+
+    running.hook = changed_meanwhile
+    await running.provider.apply_pending_mcp_reinjection()
+    assert running.provider._mcp_reinject_pending is True
+    with pytest.raises(AcpError, match="could not be applied"):
+        await running.provider.apply_pending_mcp_reinjection()
+
+
+@pytest.mark.asyncio
+async def test_rf_row_54_a_cancelled_move_is_tried_at_the_next_turn(running):
+    def stopped() -> None:
+        raise asyncio.CancelledError
+
+    running.hook = stopped
+    for tries in (1, 2):
+        with pytest.raises(asyncio.CancelledError):
+            await running.provider.apply_pending_mcp_reinjection()
+        assert running.tries == tries and running.sent == []
+        assert running.provider._mcp_reinject_pending is False
+
+
+@pytest.mark.parametrize("native", [Tri.YES, Tri.UNKNOWN, OSError("unreadable")])
+@pytest.mark.asyncio
+async def test_rf_row_54_a_chat_the_resend_would_take_off_its_engine_is_not_moved(
+    running, monkeypatch, native
+):
+    def read(*_a: Any) -> Tri:
+        if isinstance(native, Exception):
+            raise native
+        return native
+
+    running.provider._shared_runtime = True
+    monkeypatch.setattr(upgrade, "read_engine_native", read)
+    await running.provider.apply_pending_mcp_reinjection()
+    assert running.tries == 0 and running.sent == [] and upgrade._MOVED == {}
+
+
+@pytest.mark.asyncio
+async def test_rf_row_54_a_session_with_no_recorded_set_is_not_moved(running):
+    """Main closes such a session before it composes: a failure would then cost it."""
+    running.handle.mcp_projection_fingerprint = ""
+    await running.provider.apply_pending_mcp_reinjection()
+    assert running.tries == 0 and running.sent == []

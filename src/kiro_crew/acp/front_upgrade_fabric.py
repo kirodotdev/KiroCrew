@@ -6,7 +6,9 @@ the start of a later turn gatewayd is asked whether it would serve those servers
 so the provider is marked and main's re-injection, which the caller runs next, closes the
 session and loads the same id with the servers on the front, replaying its history. That
 load is sent only when it carries another set, so a backend that went down meanwhile
-costs nothing.
+costs nothing. A set that cannot be composed is given up and the turn runs on the stubs
+(:func:`given_up`): main refuses such a turn because a config change may have taken access
+away, and here no config changed.
 
 That close ends every MCP server of the session: its stubs, what a stub ran itself while
 gatewayd was down, and the servers the engine started. A config change ends them too, but
@@ -17,19 +19,23 @@ It runs on its stubs, as on main, until its session ends. Kiro Crew's own server
 theirs on disk (``session_hibernate.holds_tool_state``), and one no call reached holds
 nothing of the chat's.
 
-Once per chat, and never where it could cost work: not at the first turn after a start,
-which a person already waited on; not with a sub-agent, a background command, a loop or a
+Once per chat, and never where it could cost work: not for a session whose start recorded
+no set to compare, which main closes before it composes the new one; not for one the
+re-injection would take off its shared engine; not at the first turn after a start, which a
+person already waited on; not with a sub-agent, a background command, a loop or a
 completion event of the chat live; not on a surface that does not run a turn again whose
 session was lost, a Slack or Discord chat among them (``engine_native_leave._must_stay``).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp._dispatch import _kiro_mcp_server_name
 from kiro_crew.acp.engine_native_leave import _must_stay
+from kiro_crew.fabric_session_verdict import Tri, read_engine_native
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway import http_session
 from kiro_crew.mcp_utils import mcp_server_alias
@@ -90,25 +96,39 @@ def note_call(runtime: Any, session_id: str, params: Any) -> None:
 
 
 async def upgrade_at_turn(self: AcpSessionProvider) -> None:
-    """Mark *self*'s session for a re-send when its stubs could leave now."""
+    """Mark *self*'s session for a re-send when its stubs could leave now. Never raises."""
+    try:
+        await _upgrade(self)
+    except Exception:  # noqa: BLE001 - the turn runs on the stubs, as on main
+        logger.warning("whether a chat's stubs can leave is unreadable; they stay", exc_info=True)
+
+
+async def _upgrade(self: AcpSessionProvider) -> None:
     key = getattr(self, "_session_key", "") or ""
     token = getattr(getattr(self, "_handle", None), "stub_session_token", "") or ""
     kept = http_session.kept_stubs(token) if token else None
-    if kept is None or not key or _MOVED.get(key, token) != token:
+    if kept is None or not key:
+        return
+    kept.moving = False
+    if _MOVED.get(key, token) != token:
         return
     first, kept.turned = not kept.turned, True
     if first or kept.called or getattr(self, "_mcp_reinject_pending", False):
         return  # a pending re-send asks for a grant of its own
+    if not getattr(self._handle, "mcp_projection_fingerprint", ""):
+        return
     # Still the session a move was marked on: the set composed for it was the running one,
     # so nothing was sent and the chat has its one move left. It is tried again only once
     # gatewayd would serve another set (``KeptStubs.tried``).
     _MOVED.pop(key, None)
     ready = frozenset(await http_session.ready_on_front(kept))
+    if not ready or ready == kept.tried or await _engine_native(self, key):
+        return
     # Live work is asked last, as the close follows it; ``called`` again, for a call made
     # while the two answers were awaited.
-    if not ready or ready == kept.tried or await _must_stay(key) or kept.called:
+    if await _must_stay(key) or kept.called:
         return
-    kept.tried = ready
+    kept.tried, kept.moving = ready, True
     _MOVED[key] = token
     if len(_MOVED) > _MOVED_MAX:
         del _MOVED[next(iter(_MOVED))]
@@ -121,4 +141,45 @@ async def upgrade_at_turn(self: AcpSessionProvider) -> None:
     self.mark_mcp_config_changed()
 
 
-__all__ = ["note_call", "upgrade_at_turn"]
+async def _engine_native(self: AcpSessionProvider, key: str) -> bool:
+    """Whether the re-injection would take the chat off its shared engine, or could not tell.
+
+    It asks that of every session it re-sends (``engine_native_leave.settle_engine_native``)
+    and closes one whose agent has the engine start servers itself.
+    """
+    if getattr(self, "_shared_runtime", False) is not True:
+        return False
+    old, runtime = self._handle, self._runtime
+    native = await asyncio.to_thread(
+        read_engine_native,
+        key,
+        runtime.acp_backend,
+        old.active_agent or runtime._agent or "",
+        old._bound_cwd or getattr(runtime, "_work_dir", None),
+    )
+    return native is not Tri.NO
+
+
+def given_up(old: Any, exc: BaseException) -> bool:
+    """Whether the re-send that failed, with *old*'s session still open, was a move.
+
+    The chat then runs on its stubs, and the move is not tried again until gatewayd would
+    serve another set: a failure that lasts costs one turn its compose and no later one.
+    A cancel says nothing about the set, so the next turn tries again.
+    """
+    kept = http_session.kept_stubs(getattr(old, "stub_session_token", "") or "")
+    if kept is None or not kept.moving:
+        return False
+    if isinstance(exc, Exception):
+        logger.warning(
+            "session %s: its new MCP set could not be composed (%s); it stays on its stubs",
+            old.session_id,
+            type(exc).__name__,
+            exc_info=exc,
+        )
+    else:
+        kept.tried = frozenset()
+    return True
+
+
+__all__ = ["given_up", "note_call", "upgrade_at_turn"]

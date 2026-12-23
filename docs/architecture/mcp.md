@@ -3067,7 +3067,12 @@ loads the same id with those servers on the front (`acp.front_upgrade_fabric`). 
 first turn after a start, not while the chat holds live work
 (`session_hibernate.holds_live_work`), not on a surface that runs no turn again whose
 session was lost (Slack and Discord chats keep their stubs), and once per chat; a
-re-injection that found nothing to change does not spend it. That close ends every MCP
+re-injection that found nothing to change does not spend it. A set that cannot be
+composed leaves the chat on its stubs and the turn runs: main refuses a turn whose
+config change could not be applied, and no config changed here
+(`front_upgrade_fabric.given_up`). A session with no recorded set, which main closes
+before it composes, and one the re-injection would take off its shared engine, are not
+moved. The move's close ends every MCP
 server of the session, so a chat that has called a server which is not Kiro Crew's own
 since its start is never moved: an open page or a login there would be gone with nobody
 told. It keeps its stubs until its session ends, as on main. The runtime's reader notes
