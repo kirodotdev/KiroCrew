@@ -32,3 +32,28 @@ def _reset_ssm_invite_store():
         yield
     finally:
         reset()
+
+
+@per_test_guard
+def _forget_shared_crew_boot_snapshot():
+    """Start each test with no Shared Crew boot snapshot taken.
+
+    ``kiro_crew.shared_crew.preview`` reads the stored switch once and keeps it for the
+    process (``_boot_stored``), with whether that home was a personal one
+    (``_boot_personal``), both from the data home of the test that first asked. Account
+    memory sync and restore refuse a home the snapshot does not call personal, so a
+    later test of them on the same worker was refused as a Shared Crew whenever the
+    first test to ask had a home without a directory, or one with invite stores.
+    Reset only when the module is already imported.
+    """
+
+    def reset():
+        module = sys.modules.get("kiro_crew.shared_crew.preview")
+        if module is not None:
+            module.reset_for_tests()
+
+    reset()
+    try:
+        yield
+    finally:
+        reset()
