@@ -21718,6 +21718,8 @@
       "bot_channels_remove_body": "После перезапуска {{productName}} {{name}} перестанет слушать {{channel}}. Сохранённые токены останутся в разделе {{settings}} > {{secrets}}, где их можно удалить.",
       "bot_channels_save_error": "Не удалось сохранить подключение",
       "bot_channels_err_local": "Настрой это на компьютере, где работает {{productName}}.",
+      "bot_channels_no_tools": "{{name}} работает на {{harness}}, а она не может отвечать в чат-приложении.",
+      "bot_channels_no_tools_fix": "Переключись на {{harnesses}}, чтобы отвечать",
       "bot_channels_err_bot_token": "Токен бота начинается с xoxb-.",
       "bot_channels_err_app_token": "Токен приложения начинается с xapp-.",
       "bot_channels_err_senders": "Добавь хотя бы один ID участника Slack, например U0123ABC.",

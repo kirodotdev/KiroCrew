@@ -407,9 +407,9 @@ longer its parent.
   ran) reloads once too (`BotMessaging.unrecorded`). A chat on a harness that carries
   no per-session spec, one still unrecorded after that reload, or one that reload
   did not give the facade, takes the post as it is, so nothing loops on a reload.
-  The facade rides the same seam as a Bot chat's app servers
-  (`bot_chat_app_tools.carries_app_tools`), so a Bot whose chat runs another agent
-  than the shared conductor gets neither. The
+  The facade rides the same seam as a Bot's grants (`bot_grant.granted_chat_spec`),
+  so a Bot whose chat runs another agent than the shared conductor (the reserved
+  `default` member, a Bot bound to an agent of the owner's own) gets it too. The
   facade serves that home channel
   alone (`connect --only-conversation home-<slug>`: the facade's `ChannelBridge`
   refuses any tool call naming another conversation, or none but
@@ -1434,18 +1434,35 @@ session to the Bot's own chat (its pinned thread, else the derived one; a slug
 bound to another Bot gives none), and `bot_chat_spec` adds the facade to that
 chat's MCP servers after its app servers
 (`bot_chat_app_tools.conductor_session_spec`), under the entry's `channel_type` as
-the alias, so the Bot's tools read `slack/...`; a server of the same name wins.
+the alias, so the Bot's tools read `slack/...`. The spec's own choices hold, since
+it may be an agent of the owner's own: a server of the same name wins, and a spec
+that grants no tool (no `tools`, or an empty list; `"*"` grants all), or whose
+`excludedTools` or `permissions` deny rules reach the alias or any tool of it
+(`agent_sdk.spec_narrows_server_tools`), or that selects single `@<alias>/<tool>`
+entries (not every harness holds a facade to single tools), does not get that
+grant. The home facade follows the same rule, and is not added over a server the
+spec declares under its name.
 The facade is kept out of the app servers that module records and reconciles,
 since a grant changes only at a restart, so an app change never reads it as
 taken away. It is mounted from the running host's start-time grants
 (`boot.host_grants`, built by `grant_facades` from the servers the host runs),
 matched by the Bot's exact name: a grant saved since or denied by the policy has
 no server to answer it, and one removed since still delivers until the restart,
-so a Bot's tools and its inbound messages change together. Only harnesses that
-carry a Bot chat's extra servers (`bot_chat_app_tools.carries_app_tools`) mount it.
+so a Bot's tools and its inbound messages change together. It is mounted whatever
+agent the Bot's chat runs on: on the shared conductor after its app servers
+(`bot_chat_spec`), on any other agent but the worker's with no app servers, which
+stay the conductor's (`granted_chat_spec`, from the KAS projection and
+`session_mcp_crewmate._crewmate_conductor_spec`). Only harnesses that carry a
+per-session spec (`ACP_BACKENDS_MATE_WORKER_KIT`) mount it. On any other one the
+Bot would hear the grant and have no tool to answer with, so the Bots page says so (with a
+connection too) and offers no Connect for that Bot, and refuses a new connection with
+`harness_without_channel_tools` (409, naming the harness; an existing one stays
+editable and removable), and the read names it as `no_tools_harness`
+(`bot_grant.chat_harness_without_tools`, the backend a cold start of the Bot's own
+chat selects).
 
-A Bot that holds a Slack grant (alias `slack` in `boot.host_grants`) gets
-`bot_grant.SLACK_BRIEF` in its desk identity (`context_assembly/member.py`,
+A Bot that holds a Slack grant (alias `slack` in `boot.host_grants`) and chats on
+a harness that mounts it gets `bot_grant.SLACK_BRIEF` in its desk identity (`context_assembly/member.py`,
 `slack_chat_brief`): text written outside a tool call reaches no one on Slack, so
 it answers a `[Channel message, ...]` line with `reply_in_thread` in that line's
 thread, and may end the turn without posting. The brief is session-level because

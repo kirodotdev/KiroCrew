@@ -21238,6 +21238,8 @@
       "bot_channels_remove_body": "{{name}} deixa de ouvir {{channel}} depois que o {{productName}} reinicia. Os tokens salvos ficam em {{settings}} > {{secrets}}, onde você pode excluí-los.",
       "bot_channels_save_error": "Não foi possível salvar a conexão",
       "bot_channels_err_local": "Configure isso no computador que executa o {{productName}}.",
+      "bot_channels_no_tools": "{{name}} roda em {{harness}}, que não consegue responder em um app de chat.",
+      "bot_channels_no_tools_fix": "Troque para {{harnesses}} para responder",
       "bot_channels_err_bot_token": "O token do bot começa com xoxb-.",
       "bot_channels_err_app_token": "O token do app começa com xapp-.",
       "bot_channels_err_senders": "Adicione pelo menos um ID de membro do Slack, como U0123ABC.",

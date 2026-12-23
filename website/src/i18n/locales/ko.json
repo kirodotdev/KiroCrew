@@ -20278,6 +20278,8 @@
       "bot_channels_remove_body": "{{productName}}을(를) 다시 시작하면 {{name}}은(는) 더 이상 {{channel}}을(를) 듣지 않습니다. 저장된 토큰은 {{settings}} > {{secrets}}에 남아 있으며 거기서 삭제할 수 있습니다.",
       "bot_channels_save_error": "연결을 저장하지 못했습니다",
       "bot_channels_err_local": "{{productName}}이(가) 실행 중인 컴퓨터에서 설정하세요.",
+      "bot_channels_no_tools": "{{name}}은(는) {{harness}}에서 실행되며, 이 하네스는 채팅 앱에서 답장할 수 없습니다.",
+      "bot_channels_no_tools_fix": "답장하려면 {{harnesses}}(으)로 전환하세요",
       "bot_channels_err_bot_token": "Bot 토큰은 xoxb-로 시작합니다.",
       "bot_channels_err_app_token": "앱 수준 토큰은 xapp-로 시작합니다.",
       "bot_channels_err_senders": "Slack 멤버 ID를 하나 이상 추가하세요(예: U0123ABC).",

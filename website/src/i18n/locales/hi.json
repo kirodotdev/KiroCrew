@@ -20758,6 +20758,8 @@
       "bot_channels_remove_body": "{{productName}} रीस्टार्ट होने के बाद {{name}} {{channel}} नहीं सुनेगा। इसके सेव किए टोकन {{settings}} > {{secrets}} में रहते हैं, वहाँ से उन्हें मिटा सकते हो।",
       "bot_channels_save_error": "कनेक्शन सहेजा नहीं जा सका",
       "bot_channels_err_local": "इसे उस कंप्यूटर पर सेट करो जिस पर {{productName}} चल रहा है।",
+      "bot_channels_no_tools": "{{name}} {{harness}} पर चलता है, जो चैट ऐप में जवाब नहीं दे सकता।",
+      "bot_channels_no_tools_fix": "जवाब देने के लिए {{harnesses}} पर स्विच करो",
       "bot_channels_err_bot_token": "Bot टोकन xoxb- से शुरू होता है।",
       "bot_channels_err_app_token": "ऐप-स्तर टोकन xapp- से शुरू होता है।",
       "bot_channels_err_senders": "कम से कम एक Slack सदस्य ID जोड़ो, जैसे U0123ABC।",

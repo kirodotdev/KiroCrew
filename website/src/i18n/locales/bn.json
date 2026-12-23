@@ -20758,6 +20758,8 @@
       "bot_channels_remove_body": "{{productName}} রিস্টার্ট হলে {{name}} আর {{channel}} শুনবে না। এর সেভ করা টোকেন {{settings}} > {{secrets}}-এ থেকে যায়, সেখান থেকে মুছতে পারো।",
       "bot_channels_save_error": "সংযোগ সংরক্ষণ করা যায়নি",
       "bot_channels_err_local": "যে কম্পিউটারে {{productName}} চলছে সেখানে এটি সেট করো।",
+      "bot_channels_no_tools": "{{name}} চলে {{harness}}-এ, যেটা চ্যাট অ্যাপে উত্তর দিতে পারে না।",
+      "bot_channels_no_tools_fix": "উত্তর দিতে {{harnesses}}-এ বদলাও",
       "bot_channels_err_bot_token": "Bot টোকেন xoxb- দিয়ে শুরু হয়।",
       "bot_channels_err_app_token": "অ্যাপ-স্তরের টোকেন xapp- দিয়ে শুরু হয়।",
       "bot_channels_err_senders": "অন্তত একটি Slack সদস্য ID যোগ করো, যেমন U0123ABC।",
