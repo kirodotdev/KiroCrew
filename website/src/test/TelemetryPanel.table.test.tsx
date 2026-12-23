@@ -380,6 +380,8 @@ describe('TelemetryPanel — share of spend', () => {
     // Both are real spend below half a percent, so both must say so the same way.
     expect(shareOf('seven')).toBe(shareOf('nine-point-five'))
     expect(shareOf('seven')).not.toBe('0%')
+    // 17262.5 of 17279 is part of the spend: it rounds up to the whole, but must not read it.
+    expect(shareOf('big')).toBe('99%')
   })
 })
 

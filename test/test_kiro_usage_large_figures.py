@@ -179,6 +179,7 @@ class TestKeptAsToday:
         [
             (1234.5, api._MAX_CREDITS + 1),
             (1234.5, 1e300),
+            pytest.param(1234.5, 10**400, id="int-past-float"),
             (1234.5, float("inf")),
             (1234.5, float("nan")),
             (1234.5, -1),
