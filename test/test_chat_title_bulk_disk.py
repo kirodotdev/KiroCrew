@@ -143,8 +143,8 @@ class TestRealSave:
 
     @pytest.mark.asyncio
     async def test_a_peer_renamed_after_the_write_keeps_its_name(self, tmp_path, monkeypatch):
-        log, state, (slot, peer), _writes, pushed, _gen = self._setup(
-            tmp_path, monkeypatch, "a", "b"
+        log, state, (slot, peer, other), _writes, pushed, _gen = self._setup(
+            tmp_path, monkeypatch, "a", "b", "c"
         )
         real_update = log.update_metadata_if
 
@@ -160,9 +160,155 @@ class TestRealSave:
 
         await run_bulk_titles(state, [slot], include_renamed=True, run=run)
 
-        assert (slot.title, peer.title, peer._title_origin) == ("New title", "Peer name", "user")
-        assert peer._dirty is True
-        assert pushed == [("a", "New title")]
+        assert (slot.title, peer.title, other.title) == ("Old a", "Peer name", "Old c")
+        assert peer._title_origin == "user"
+        assert (
+            ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")["title"] == "New title"
+        )
+        assert (slot._dirty, peer._dirty, other._dirty) == (False, True, False)
+        assert pushed == []
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_tab_that_joins_during_the_save_takes_the_title(self, tmp_path, monkeypatch):
+        log, state, (slot,), _writes, pushed, _gen = self._setup(tmp_path, monkeypatch, "a")
+        joiner = _slot("b")
+        joiner.title = slot.title
+        joiner._titled = True
+        joiner._binding = slot._binding
+        real_update = log.update_metadata_if
+
+        def join_before_write(*args, **kwargs):
+            state._slots["b"] = joiner
+            return real_update(*args, **kwargs)
+
+        log.update_metadata_if = join_before_write
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert (slot.title, joiner.title, joiner._title_origin) == (
+            "New title",
+            "New title",
+            "auto",
+        )
+        assert joiner._dirty is True
+        assert sorted(pushed) == [("a", "New title"), ("b", "New title")]
+        assert run.retitled == 1
+
+    @pytest.mark.asyncio
+    async def test_a_joined_tab_showing_the_line_title_takes_the_title(self, tmp_path, monkeypatch):
+        log, state, (slot,), _writes, pushed, _gen = self._setup(tmp_path, monkeypatch, "a")
+        await asyncio.to_thread(
+            log.update_metadata, "dashboard:t", {"title": "Line name", "title_origin": "auto"}
+        )
+        joiner = _slot("b")
+        joiner.title = "Line name"
+        joiner._titled = True
+        joiner._binding = slot._binding
+        real_update = log.update_metadata_if
+
+        def join_before_write(*args, **kwargs):
+            state._slots["b"] = joiner
+            return real_update(*args, **kwargs)
+
+        log.update_metadata_if = join_before_write
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert (slot.title, joiner.title) == ("New title", "New title")
+        assert sorted(pushed) == [("a", "New title"), ("b", "New title")]
+        assert run.retitled == 1
+
+    @pytest.mark.asyncio
+    async def test_a_joined_tab_with_its_own_title_keeps_it(self, tmp_path, monkeypatch):
+        log, state, (slot,), _writes, pushed, _gen = self._setup(tmp_path, monkeypatch, "a")
+        joiner = _slot("b")
+        joiner.title = "Joiner name"
+        joiner._titled = True
+        joiner._binding = slot._binding
+        real_update = log.update_metadata_if
+
+        def join_before_write(*args, **kwargs):
+            state._slots["b"] = joiner
+            return real_update(*args, **kwargs)
+
+        log.update_metadata_if = join_before_write
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert (slot.title, joiner.title) == ("Old a", "Joiner name")
+        assert (slot._dirty, joiner._dirty) == (False, True)
+        assert pushed == []
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_joined_tab_renamed_to_the_old_title_keeps_it(self, tmp_path, monkeypatch):
+        log, state, (slot,), _writes, pushed, _gen = self._setup(tmp_path, monkeypatch, "a")
+        joiner = _slot("b")
+        joiner.title = slot.title
+        joiner._titled = True
+        joiner._title_origin = "user"
+        joiner._title_epoch = 1
+        joiner._binding = slot._binding
+        real_update = log.update_metadata_if
+
+        def join_before_write(*args, **kwargs):
+            state._slots["b"] = joiner
+            return real_update(*args, **kwargs)
+
+        log.update_metadata_if = join_before_write
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=True, run=run)
+
+        assert (slot.title, joiner.title, joiner._title_origin) == ("Old a", "Old a", "user")
+        assert joiner._dirty is True
+        assert pushed == []
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_peer_renamed_after_the_write_counts_unchanged_for_the_same_title(
+        self, tmp_path, monkeypatch
+    ):
+        log, state, (slot, peer), _writes, _pushed, _gen = self._setup(
+            tmp_path, monkeypatch, "a", "b"
+        )
+        slot.title = "New title"
+        real_update = log.update_metadata_if
+
+        def rename_peer_after(*args, **kwargs):
+            landed = real_update(*args, **kwargs)
+            peer.title = "Peer name"
+            peer._title_origin = "user"
+            peer._title_epoch += 1
+            return landed
+
+        log.update_metadata_if = rename_peer_after
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=True, run=run)
+
+        assert (slot._dirty, peer._dirty) == (False, True)
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_notice_only_on_disk_is_cleared(self, tmp_path, monkeypatch):
+        log, state, (slot,), writes, _pushed, _gen = self._setup(tmp_path, monkeypatch, "a")
+        await asyncio.to_thread(
+            log.update_metadata, "dashboard:t", {"session_title_notice": dict(_NOTICE)}
+        )
+        assert slot.session_title_notice is None
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert writes[-1]["session_title_notice"] is None
+        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
+        assert (persisted["title"], persisted["session_title_notice"]) == ("New title", None)
+        assert run.retitled == 1
 
     @pytest.mark.asyncio
     async def test_a_peer_renamed_before_the_save_stops_the_transcript(self, tmp_path, monkeypatch):

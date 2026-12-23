@@ -159,25 +159,30 @@ async def save_regenerated_title(
     still_current: Callable[[], bool] | None = None,
     may_write: Callable[[], bool] | None = None,
     may_overwrite: Callable[[Mapping[str, Any]], bool] | None = None,
-) -> tuple[bool, int]:
+) -> tuple[bool, int | None]:
     tabs = [(tab, tab._title_epoch) for tab in binding_tabs(state, slot)]
+    old_title = slot.title
     slot._title_epoch += 1
     epoch = slot._title_epoch
+    applied: int | None = epoch
     fields: dict[str, Any] = {
         "title": title,
         "title_origin": _TITLE_ORIGIN_AUTO,
         "title_low_signal": False,
+        _TITLE_NOTICE_KEY: None,
     }
-    if any(tab.session_title_notice is not None for tab, _ in tabs):
-        fields[_TITLE_NOTICE_KEY] = None
     staged = (epoch, fields)
     slot._title_staged = staged
     cancelled = False
     saved = False
     write_refused = False
+    read = {old_title}
 
     def _write_gate(metadata: Mapping[str, Any]) -> bool:
         nonlocal write_refused
+        line_title = metadata.get("title")
+        if isinstance(line_title, str):
+            read.add(line_title)
         write_refused = (may_write is not None and not may_write()) or (
             may_overwrite is not None and not may_overwrite(metadata)
         )
@@ -201,25 +206,37 @@ async def save_regenerated_title(
                 raise
         if saved and slot._title_epoch == epoch:
             assigned = still_current is None or still_current()
-            if _TITLE_NOTICE_KEY in fields:
-                for tab in binding_tabs(state, slot):
-                    tab.session_title_notice = None
-            for tab, tab_epoch in tabs:
-                if tab is slot:
-                    if not assigned:
-                        continue
-                elif tab._title_epoch != tab_epoch:
-                    tab._dirty = True
+            live = binding_tabs(state, slot)
+            for tab in live:
+                tab.session_title_notice = None
+            moved = [
+                tab for tab, tab_epoch in tabs if tab is not slot and tab._title_epoch != tab_epoch
+            ]
+            known = {id(tab) for tab, _ in tabs}
+            stale: list[Any] = []
+            for tab in live:
+                if id(tab) in known or tab.title == title:
                     continue
-                elif state._slots.get(tab.key) is not tab or tab.is_closing:
-                    continue
-                else:
-                    tab._title_epoch += 1
-                tab.title = title
-                tab._titled = True
-                tab._title_origin = _TITLE_ORIGIN_AUTO
-                tab._title_low_signal = False
+                untouched = tab.title in read and tab._title_epoch == 0
+                (stale if untouched else moved).append(tab)
+            for tab in moved:
                 tab._dirty = True
+            if moved:
+                applied = None
+            else:
+                for tab in [*(tab for tab, _ in tabs), *stale]:
+                    if tab is slot:
+                        if not assigned:
+                            continue
+                    elif state._slots.get(tab.key) is not tab or tab.is_closing:
+                        continue
+                    else:
+                        tab._title_epoch += 1
+                    tab.title = title
+                    tab._titled = True
+                    tab._title_origin = _TITLE_ORIGIN_AUTO
+                    tab._title_low_signal = False
+                    tab._dirty = True
     finally:
         if slot._title_staged is staged:
             slot._title_staged = None
@@ -227,7 +244,7 @@ async def save_regenerated_title(
                 slot._dirty = True
     if cancelled:
         raise asyncio.CancelledError
-    return saved, epoch
+    return saved, applied
 
 
 async def api_chat_slot_generate_title(request: web.Request) -> web.Response:
