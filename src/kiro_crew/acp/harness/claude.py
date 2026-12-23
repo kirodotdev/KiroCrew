@@ -1348,10 +1348,11 @@ class ClaudeHarness(MembershipHarness):
             # The served pin was refused as well: fall back once to the model the
             # backend offers, since a session on it beats one that never starts.
             model = substitute
-        if model in walk.named or walk.left is not None:
+        # A backend that offers a new name each time gets no endless start: the list ends it.
+        if model in walk.named or walk.left is not None or len(walk.named) > 2:
             model = await state._next_listed_model(substitute)
             if not model:
-                if walk.source:
+                if walk.tier:
                     from kiro_crew.acp.session_handle import AcpRuntimeError
 
                     raise AcpRuntimeError(walk.refusal())

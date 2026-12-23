@@ -159,10 +159,6 @@ _ENTITLEMENT_PROBE_TIMEOUT = 30.0
 # A fresh answer is reused for this window so a burst of rejections (several
 # chats revalidating at once) costs one round-trip, not one per rejection.
 _ENTITLEMENT_PROBE_TTL_SECS = 20.0
-#: The most times one start re-sends ``session/new`` after a model-substitution
-#: refusal: a served pin, the model the backend offers, five from the user's own list
-#: (``_LISTED_MODEL_TRIES``), and one turn for the host to say that none is left.
-_SUBSTITUTION_RESENDS = 8
 
 #: Closes of ``session/new`` requests their caller abandoned (asyncio keeps only
 #: weak task references).
@@ -907,9 +903,10 @@ async def create_session(
             # serves: a host that adopts a model (claude) is asked again, with this
             # session's envelope rebuilt on it. The host names a served pin first
             # and the offered model after that pin is refused, so a start is
-            # re-sent at most twice before the user's own list. Any other error stands.
+            # re-sent at most twice before the user's own list, which the host ends at
+            # its deadline. Any other error stands.
             refusal = first_refusal
-            for attempt in range(_SUBSTITUTION_RESENDS):
+            while True:
                 substitute = _substitute_model_from_advisory(getattr(refusal, "rpc_error", None))
                 owned_before = harness_state is not None and self._harness.permission_surface_owned(
                     harness_state
@@ -948,8 +945,6 @@ async def create_session(
                     )
                     break
                 except AcpRuntimeError as retry_refusal:
-                    if attempt == _SUBSTITUTION_RESENDS - 1:
-                        raise
                     refusal = retry_refusal
         session_id = str(resp.get("sessionId") or "")
         permit.release()

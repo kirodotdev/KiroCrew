@@ -728,8 +728,8 @@ def user_models_a_family_entry_covers(
 
 
 #: The family word of a Claude model id: ``opus`` in ``global.anthropic.claude-opus-4-8[1m]``
-#: and ``sonnet`` in ``claude-3-5-sonnet-20241022``.
-_MODEL_FAMILY_RE = re.compile(r"claude-(?:[\d.-]+-)?([a-z]+)", re.IGNORECASE)
+#: and in the short ``opus-4-5``, ``sonnet`` in ``claude-3-5-sonnet-20241022``.
+_MODEL_FAMILY_RE = re.compile(r"(?:claude-|^(?!.*claude-))(?:[\d.-]+-)?([a-z]+)", re.IGNORECASE)
 
 
 def _model_family(model_id: str) -> str:
@@ -743,7 +743,8 @@ def listed_model_ids(
     config_dir: Path | None = None,
     managed_dir: Path | None = None,
 ) -> tuple[list[str], str]:
-    """The model ids the user's enforced ``availableModels`` names by version, and that file.
+    """The model ids the user's enforced ``availableModels`` names by version, and whose list
+    it is: ``"user"`` or ``"managed"``.
 
     A managed list replaces the user's, as in Claude Code. The project's list is not
     read: a cloned repository controls it. An alias (``opus``) is left out, since Claude
@@ -760,20 +761,19 @@ def listed_model_ids(
     entries: list[str] = []
     source = ""
     overrides: dict[str, Any] = {}
-    for tier in (user_files, _managed_settings_files(managed)):
-        tier_entries: list[str] = []
-        tier_source = ""
-        for path in tier:
+    for tier, files in (("user", user_files), ("managed", _managed_settings_files(managed))):
+        tier_entries: list[str] | None = None
+        for path in files:
             settings = _settings_object(path) or {}
             mapped = settings.get("modelOverrides")
             if isinstance(mapped, dict):
                 overrides.update(mapped)
             listed = settings.get("availableModels")
             if isinstance(listed, list):
-                tier_source = tier_source or path.as_posix()
+                tier_entries = tier_entries or []
                 tier_entries.extend(e.strip() for e in listed if isinstance(e, str))
-        if tier_source:
-            entries, source = tier_entries, tier_source
+        if tier_entries is not None:
+            entries, source = tier_entries, tier
     versioned = [e for e in entries if any(ch.isdigit() for ch in _split_window_marker(e)[0])]
     family = _model_family(offered)
     versioned.sort(key=lambda entry: _model_family(entry) != family)

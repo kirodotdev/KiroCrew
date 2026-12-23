@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew.acp.client import AcpAuthRequired, AcpClient, AcpError, AcpToolGateUnroutable
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
 from kiro_crew.testing.wait import await_until
 
 
@@ -369,3 +370,17 @@ class TestKiroStartupAttrs:
 
     def test_outcome_propagates_to_every_point(self):
         assert all(a["outcome"] == "auth_required" for a in self._emit("auth_required"))
+
+
+@pytest.mark.asyncio
+async def test_a_refused_model_list_is_its_own_outcome_and_not_retried():
+    """Claude refusing every listed model is not a sign-in failure."""
+    client = _client()
+    client._spawn = _spawn_ok(client)
+    client._initialize_session = AsyncMock(side_effect=AcpModelListRefused("refused"))
+    rec = _CapturingRecorder()
+    with patch("kiro_crew.metrics.provider.get_recorder", return_value=rec):
+        with pytest.raises(AcpModelListRefused):
+            await client.ensure_ready()
+    assert _last_outcome(rec)["outcome"] == "model_list_refused"
+    assert client._initialize_session.await_count == 1

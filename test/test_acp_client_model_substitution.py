@@ -16,7 +16,8 @@ from kiro_crew.acp.client import (
     _is_model_substitution_advisory,
     _substitute_model_from_advisory,
 )
-from kiro_crew.acp.no_model_provider import AcpNoModelProvider
+from kiro_crew.acp.client_claude_session_reissue import ListedModels
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
 
 
@@ -621,7 +622,7 @@ class TestSubstitutionFollow:
         client._wait_for_response = _wait  # type: ignore[assignment]
         try:
             await client._new_session_following_substitution()
-        except AcpNoModelProvider as exc:  # Its own arm in ensure_ready: not started twice.
+        except AcpModelListRefused as exc:
             return seeded, str(exc)
         notice = client.listed_model_notice()
         client._model = "claude-sonnet-4-6"  # A later pick: the notice is not about it.
@@ -638,7 +639,7 @@ class TestSubstitutionFollow:
         }
         seeded, notice = await self._start_with_list(tmp_path, monkeypatch, user, mapped)
         assert seeded == [None, "claude-opus-5-5", "claude-opus-4-8", mapped]
-        assert mapped in notice
+        assert mapped in notice and "the model list in your Claude Code settings" in notice
 
     @pytest.mark.asyncio
     async def test_no_notice_when_the_listed_model_is_the_chats_own(self, tmp_path, monkeypatch):
@@ -650,11 +651,11 @@ class TestSubstitutionFollow:
     @pytest.mark.parametrize(
         "budget, seed, named, says",
         [
-            (60.0, "", range(5), "Claude refused every model tried"),
-            (60.0, "claude-opus-4-0", range(1, 6), "Claude refused every model tried"),
+            (60.0, "", range(9), "Claude refused every model tried"),
+            (60.0, "claude-opus-4-0", range(1, 9), "Claude refused every model tried"),
             (-1.0, "", (), "not every model"),
         ],
-        ids=["cap", "restart-skips-its-refused-seed", "deadline"],
+        ids=["whole-list", "restart-skips-its-refused-seed", "deadline"],
     )
     async def test_a_list_with_nothing_served_is_named_in_the_error(
         self, tmp_path, monkeypatch, budget, seed, named, says
@@ -663,7 +664,13 @@ class TestSubstitutionFollow:
         user = {"availableModels": [f"claude-opus-4-{n}" for n in range(9)]}
         seeded, error = await self._start_with_list(tmp_path, monkeypatch, user, "none", seed=seed)
         assert seeded[1:] == ["claude-opus-5-5", *(f"claude-opus-4-{n}" for n in named)]
-        assert says in error and "claude-empty-tiers/settings.json" in error
+        assert says in error and "the model list in your Claude Code settings" in error
+        assert "settings.json" not in error
+
+    def test_an_organizations_list_is_named_as_such(self):
+        walk = ListedModels("", tier="managed", left=[])
+        assert "the model list your organization set" in walk.refusal()
+        assert "ask your organization to add" in walk.refusal()
 
     @pytest.mark.asyncio
     async def test_a_projects_list_is_never_used(self, tmp_path, monkeypatch):

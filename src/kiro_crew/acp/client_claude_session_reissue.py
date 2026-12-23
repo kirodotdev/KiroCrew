@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.claude_settings_sources import listed_model_ids
@@ -31,7 +30,7 @@ from kiro_crew.acp.client_claude_session import (
     logger,
 )
 from kiro_crew.acp.client_timeouts import _INIT_TIMEOUT
-from kiro_crew.acp.no_model_provider import AcpNoModelProvider
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
 from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied, AcpTimeoutError
 from kiro_crew.acp.types import (
     ACP_BACKENDS_FORK_AT_MESSAGE,
@@ -45,9 +44,6 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 if TYPE_CHECKING:
     from kiro_crew.acp.client import ClaudeAcpClient
 
-#: The most models from the user's list one start names: each is one more ``session/new``.
-_LISTED_MODEL_TRIES = 5
-
 
 @dataclass
 class ListedModels:
@@ -59,27 +55,31 @@ class ListedModels:
     named: set[str] = field(default_factory=set)
     #: The models still to name; None until the list is read.
     left: list[str] | None = None
-    #: The settings file that holds the list; ``""`` when there is none.
-    source: str = ""
+    #: Whose list it is, ``"user"`` or ``"managed"``; ``""`` when there is none.
+    tier: str = ""
     picked: str = ""
     #: No listed model is named past this.
     deadline: float = field(default_factory=lambda: time.monotonic() + _INIT_TIMEOUT)
 
-    def shown_source(self) -> str:
-        """The list's file for a message, with the home directory as ``~``."""
-        try:
-            return "~/" + Path(self.source).relative_to(Path.home()).as_posix()
-        except (RuntimeError, ValueError):
-            return self.source
+    def shown_list(self) -> str:
+        """The list for a message. No file: a managed list can span several."""
+        if self.tier == "managed":
+            return "the model list your organization set"
+        return "the model list in your Claude Code settings"
+
+    def how_to_add(self) -> str:
+        """How the person gets a model onto the list, which holds full names or aliases."""
+        return "ask your organization to add" if self.tier == "managed" else "add"
 
     def refusal(self) -> str:
         """The error once no listed model started."""
-        models = f"from `availableModels` in `{self.shown_source()}`"
+        models = f"from {self.shown_list()}"
         if self.left:
             return f"Claude was slow, so not every model {models} was tried. Start the chat again."
         return (
             f"Claude refused every model tried {models}. "
-            "Add a model your account can use to that list, then start the chat again."
+            f"To start this chat, {self.how_to_add()} a model your account can use to that "
+            "list by its full name, then start the chat again."
         )
 
 
@@ -107,7 +107,7 @@ async def _retry_after_model_substitution(
     cannot help: *session_resp* is returned unchanged. When the retry named the pin and the backend refuses that
     too, it falls back ONCE to the model the second advisory offers. When that is
     refused as well, the versioned models of the user's own enforced list are named in
-    turn (``_next_listed_model``), and :class:`AcpNoModelProvider`, which no start retries,
+    turn (``_next_listed_model``), and :class:`AcpModelListRefused`, which no start retries,
     names that list when none of them starts. Returns the last response, which the caller
     still treats as a failure when it carries no sessionId.
     """
@@ -127,8 +127,8 @@ async def _retry_after_model_substitution(
     while not resp.get("sessionId") and self._last_substitution_model:
         listed = await self._next_listed_model(self._last_substitution_model)
         if not listed:
-            if walk.source:
-                raise AcpNoModelProvider(walk.refusal())
+            if walk.tier:
+                raise AcpModelListRefused(walk.refusal())
             return resp
         resp = await self._reissue_naming_model(new_params, listed)
     return resp
@@ -146,8 +146,8 @@ async def _next_listed_model(self: ClaudeAcpClient, offered: str) -> str:
     if walk is None:
         return ""
     if walk.left is None:
-        ids, walk.source = await asyncio.to_thread(listed_model_ids, offered)
-        walk.left = [m for m in ids if m not in walk.named][:_LISTED_MODEL_TRIES]
+        ids, walk.tier = await asyncio.to_thread(listed_model_ids, offered)
+        walk.left = [m for m in ids if m not in walk.named]
     if not walk.left or time.monotonic() >= walk.deadline:
         return ""
     walk.picked = walk.left.pop(0)
@@ -162,7 +162,7 @@ def listed_model_notice(self: ClaudeAcpClient) -> str:
         return ""
     return (
         f"ℹ Claude refused another model, so this chat runs on {walk.picked}, from "
-        f"`availableModels` in `{walk.shown_source()}`. To use another model, add it there."
+        f"{walk.shown_list()}. To use another model, {walk.how_to_add()} its full name there."
     )
 
 

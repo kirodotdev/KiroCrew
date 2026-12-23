@@ -1206,12 +1206,13 @@ fold the offered id back onto an alias the list also holds, and Claude Code refu
 alias again, naming the same model. The list is `availableModels` of the managed
 settings, else of the user's `settings.json`, never the project's
 (`claude_settings_sources.listed_model_ids`): entries that name a version, each sent as
-its `modelOverrides` target, the offered model's family first, then list order. At most
-five are named (`_LISTED_MODEL_TRIES`), none already named by this start, and none after
-`_INIT_TIMEOUT` from the first refusal. So one start sends `session/new` at most eight
-times, and at most three times when no list is readable. A start that is not refused
-reads no list. A session on a listed model the chat did not ask for gets one notice row
-(`listed_model_notice`); when none starts, the error names the list and its file. The retry's
+its `modelOverrides` target, the offered model's family first, then list order. Each
+is named in turn, none already named by this start, and none after `_INIT_TIMEOUT` from
+the first refusal. With no readable list one start sends `session/new` at most three
+times. A start that is not refused reads no list. A session on a listed model the chat
+did not ask for gets one notice row (`listed_model_notice`); when none starts, the error
+(`AcpModelListRefused`, startup outcome `model_list_refused`) says whose list it is, the
+user's or the organization's, and whether names were left untried. The retry's
 model also rides the envelope's flag tier (`_meta.claudeCode.options.settings.model`,
 `_claude_session_meta`), since a seed a sibling session shares is not rewritten and
 the flag tier outranks the user's settings the refused default came from. The per-chat

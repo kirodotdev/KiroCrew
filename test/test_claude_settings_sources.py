@@ -376,19 +376,25 @@ def test_listed_ids_are_the_versioned_entries_offered_family_first(tmp_path):
     """Aliases are left out, ``opus[1m]`` too: its digit is the window, not a version."""
     entries = ["opus", "opus[1m]", "claude-sonnet-5", "claude-opus-4-8", "claude-3-5-haiku", 7]
     overrides = {"claude-opus-4-8": "global.claude-opus-4-8[1m]", "claude-sonnet-5": ""}
-    ids, file = _listed(tmp_path, {"availableModels": entries, "modelOverrides": overrides})
-    assert ids == ["global.claude-opus-4-8[1m]", "claude-sonnet-5", "claude-3-5-haiku"]
-    assert file == (tmp_path / "user" / "settings.json").as_posix()
+    listed = _listed(tmp_path, {"availableModels": entries, "modelOverrides": overrides})
+    ids = ["global.claude-opus-4-8[1m]", "claude-sonnet-5", "claude-3-5-haiku"]
+    assert listed == (ids, "user")
+
+
+def test_a_short_entry_counts_as_its_family(tmp_path):
+    user = {"availableModels": ["claude-sonnet-5", "sonnet-4-6", "opus-4-5", "claude-opus-4-8"]}
+    ids, _ = _listed(tmp_path, user)
+    assert ids == ["opus-4-5", "claude-opus-4-8", "claude-sonnet-5", "sonnet-4-6"]
 
 
 def test_a_managed_list_replaces_the_users(tmp_path):
     managed = _managed(tmp_path)
-    policy = _write(
+    _write(
         managed / "managed-settings.json",
         {"availableModels": ["claude-opus-4-8"], "modelOverrides": {"claude-opus-4-8": "policy"}},
     )
     user = {"availableModels": ["claude-opus-5"], "modelOverrides": {"claude-opus-4-8": "user"}}
-    assert _listed(tmp_path, user) == (["policy"], policy.as_posix())
+    assert _listed(tmp_path, user) == (["policy"], "managed")
 
 
 @pytest.mark.parametrize(
@@ -402,7 +408,7 @@ def test_a_managed_list_replaces_the_users(tmp_path):
     ],
     ids=["missing", "broken", "no-object", "no-list", "huge"],
 )
-def test_no_readable_list_names_no_model_and_no_file(tmp_path, raw):
+def test_no_readable_list_names_no_model_and_no_tier(tmp_path, raw):
     user = tmp_path / "user"
     user.mkdir()
     if raw is not None:
