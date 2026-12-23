@@ -524,13 +524,12 @@ _RECOVERED_WAKE_KEY = "_recovered_wake"
 _RESTORED_RETRY_KEY = "_restored_retry"
 
 
-def stamp_reported_agent(slot: _ChatSlot, queue_id: str, agent: str) -> None:
-    """Mark the queued entry *queue_id* with the *agent* its sub-agent run recorded.
-
-    That is the agent the cron turn that spawned the run was judged as
-    (``SubagentInfo.parent_agent``), under :data:`REPORT_AGENT_KEY`.
+def stamp_reported_agent(slot: _ChatSlot, queue_id: str, agent: str | None) -> None:
+    """Mark the queued entry *queue_id* with the *agent* its turn reports as
+    (``cron_turn_agents.report_agent_of``), under :data:`REPORT_AGENT_KEY`; ``None`` for
+    one that is no report to a scheduled job.
     """
-    if not agent:
+    if agent is None:
         return
     for entry in slot._queue:
         if entry.get("id") == queue_id:
@@ -538,28 +537,29 @@ def stamp_reported_agent(slot: _ChatSlot, queue_id: str, agent: str) -> None:
             return
 
 
-def reported_agent(entries: "tuple[dict, ...]") -> str:
-    """The agent a turn drained from *entries* reports as, or ``""``.
+def reported_agent(entries: "tuple[dict, ...]") -> str | None:
+    """The agent a turn drained from *entries* reports to a scheduled job as, ``""`` for a
+    report of a job with no agent name, ``None`` for any other turn.
 
     Only a turn drained from one sub-agent delivery entry has one: a person's or an
     app's message never carries the key, an edit removes it, and a delivery never
     merges.
     """
     if len(entries) != 1 or entries[0].get("kind") not in SUBAGENT_DELIVERY_KINDS:
-        return ""
+        return None
     agent = entries[0].get(REPORT_AGENT_KEY)
-    return agent if isinstance(agent, str) else ""
+    return agent if isinstance(agent, str) else None
 
 
-def turn_reported_agent(turn: _ChatTurn) -> str:
-    """The agent *turn* reports as (:func:`reported_agent`), or ``""``.
+def turn_reported_agent(turn: _ChatTurn) -> str | None:
+    """The agent *turn* reports as (:func:`reported_agent`), or ``None``.
 
     None once another sender's words were put in front of its prompt or reached it
     while it ran (``_carries_others_words``). A cold start's history replay counts,
     as it can hold a stopped request; gateway notices do not.
     """
     if turn._carries_others_words:
-        return ""
+        return None
     return reported_agent(turn._queued_entries)
 
 
@@ -1720,6 +1720,7 @@ async def _start_next_queued_turn(
     )
     _run_kwargs: dict[str, Any] = {
         "_current_message": current_row,
+        # Also what says whose words these are (``deny_override.opener_is_outside``).
         "_queued_entries": tuple(consumed),
         "_synthetic_payload": synthetic_payload,
         "_directive_user_origin": directive_user_origin,

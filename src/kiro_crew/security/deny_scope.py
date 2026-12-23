@@ -11,17 +11,21 @@ the rule turned off, kept where it always was (``enabled_ids`` for a built-in,
 Reads (``trust_reads``) has no stop of its own: it ranks with Normal.
 
 The stops live in ``denied_commands.json`` under ``scope``, keyed by built-in
-rule id or custom rule id. A rule on with no entry has its class's default stop
-(:func:`default_stop`). A rule with no override card at all (a floor, a
-self-guard key, a governance pin, an overlay pattern) has no stop: it refuses
-flatly in every mode, and the scope is never read for it. Nor is it read for a
-turn that is not the owner's own dashboard work (a cron, an app, a channel, a
-Slack-linked chat, a teammate's in a Bot's chat): those get no card and keep refusing.
+rule id or custom rule id. A rule on with no entry stops at Trust. Two bounds hold
+whatever the file says (docs/decisions, "what Trust and YOLO answer"):
+
+* a rule held for a person (:func:`held_for_a_person`) stops at YOLO, so its card
+  shows on every call in every mode, and nothing remembers an answer to it;
+* any other rule stops at Trust at most, so YOLO never shows its card.
+
+A rule with no override card at all (a floor, a self-guard key, a governance pin,
+an overlay pattern) has no stop: it refuses flatly in every mode, and the scope is
+never read for it.
 
 An organisation's policy can raise a rule's stop (``deny_rule_min_stop``,
-:func:`policy_min_stop`): a rule that is on reaches at least that stop, whatever
-the file says. It never turns a rule on; a policy keeps a rule on with a
-``commands`` pin.
+:func:`policy_min_stop`), up to YOLO: a rule that is on reaches at least that stop,
+whatever the file and the bounds above say. It never turns a rule on; a policy keeps
+a rule on with a ``commands`` pin.
 """
 
 from __future__ import annotations
@@ -51,12 +55,12 @@ _MODE_RANK = {
     STOP_YOLO: 4,
 }
 
-#: The default stop of a rule turned on with no stop of its own (the owner's
-#: ruling, https://github.com/kirodotdev/KiroCrew/issues/50546): every mode but
-#: YOLO shows its card.
+#: The stop of a rule turned on with no stop of its own, and the highest one the
+#: owner's file can give it: every mode but YOLO shows its card.
 DEFAULT_STOP_ORDINARY = STOP_TRUST
-#: The default stop of a rule held for a person (:func:`held_for_a_person`).
-DEFAULT_STOP_HELD = STOP_TRUST
+#: The stop of a rule held for a person (:func:`held_for_a_person`), whatever the
+#: file says: every mode shows its card.
+DEFAULT_STOP_HELD = STOP_YOLO
 
 #: Rules held for a person: a whole-disk or home wipe.
 HELD_FOR_A_PERSON_RULE_IDS = frozenset(
@@ -81,6 +85,14 @@ def held_for_a_person(key: str) -> bool:
 def default_stop(key: str) -> str:
     """The stop of the rule *key* names while it is on with no stop of its own."""
     return DEFAULT_STOP_HELD if held_for_a_person(key) else DEFAULT_STOP_ORDINARY
+
+
+def bounded(stop: str, key: str) -> str:
+    """The file's *stop* inside the bounds of the rule *key* names: a held rule reads
+    :data:`DEFAULT_STOP_HELD`, any other at most :data:`DEFAULT_STOP_ORDINARY`."""
+    if held_for_a_person(key):
+        return DEFAULT_STOP_HELD
+    return min(stop, DEFAULT_STOP_ORDINARY, key=lambda s: _RANK.get(s, _RANK[STOP_YOLO]))
 
 
 def higher(a: str, b: str) -> str:
@@ -131,12 +143,15 @@ def stop_in_state(state: Any, key: str, edition_rules: Iterable[Any] = ()) -> st
     *key* is a rule id or a pattern. Every rule that is on and that it can name
     counts: the built-in rule it resolves to, each *edition_rules* row and each
     custom rule with that pattern (the gate keeps one copy of equal patterns).
-    Each one reads its own entry or its default, raised to the policy's minimum
-    for it (:func:`policy_min_stop`), and the strictest stop wins.
+    Each one reads its own entry or its default, inside its bounds (:func:`bounded`)
+    and raised to the policy's minimum for it (:func:`policy_min_stop`), and the
+    strictest stop wins.
     """
     scope = scope_map(state)
     ids = rule_ids_in_state(state, key, edition_rules)
-    stops = [higher(scope.get(i) or default_stop(key), policy_min_stop(i)) for i in ids]
+    stops = [
+        higher(bounded(scope.get(i) or default_stop(key), key), policy_min_stop(i)) for i in ids
+    ]
     return max(stops, key=lambda stop: _RANK.get(stop, _RANK[STOP_YOLO]))
 
 

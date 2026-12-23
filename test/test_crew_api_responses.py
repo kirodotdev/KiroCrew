@@ -421,12 +421,24 @@ async def test_the_turn_runs_as_the_owners_on_a_slot_the_approval_routes_can_see
     (entered,) = client.turn.entered
     slot = entered["slot"]
     assert entered["message"] == "hello"
-    assert entered["kwargs"] == {"_directive_user_origin": True, "_message_is_typed": False}
+    assert entered["kwargs"] == {
+        "_directive_user_origin": True,
+        "_directive_owner_origin": True,
+        "_message_is_typed": False,
+    }
     assert entered["initiator"] == "p_owner_budget"
     assert entered["listed"] is True
     assert slot.agent == MODEL
     assert slot._dashboard_card_exempt is True
     assert slot.unattended is False
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_runs_no_turn(client) -> None:
+    """So a turn with no grant behind it is the owner's, and says so."""
+    response, _body = await _ask(client, headers={"X-Test-Teammate": "relay"})
+    assert response.status == 403
+    assert client.turn.entered == []
 
 
 @pytest.mark.asyncio

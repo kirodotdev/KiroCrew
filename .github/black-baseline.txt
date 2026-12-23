@@ -213,7 +213,6 @@ test/test_continuable_followups.py
 test/test_crash_dump_store.py
 test/test_cron.py
 test/test_cron_acp_retry.py
-test/test_cron_approval_mode.py
 test/test_cron_arbiter_items.py
 test/test_cron_count_from_disk.py
 test/test_cron_dedup.py

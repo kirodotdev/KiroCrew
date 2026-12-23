@@ -289,6 +289,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
               ...withReason(a.id, a.tool),
               _local: true,
               ...(a.deny_override_rule ? { deny_override: true } : {}),
+              ...(a.session_allow ? { session_allow: a.session_allow } : {}),
               ...(target.slot ? { slot: target.slot } : {}),
               ...crewApprovalTarget(target.slot),
             } as Notification))
@@ -353,6 +354,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
           ...withReason(target.id, data.tool),
           _local: true,
           ...(typeof data.deny_override_rule === 'string' && data.deny_override_rule ? { deny_override: true } : {}),
+          ...(typeof data.session_allow === 'string' && data.session_allow ? { session_allow: data.session_allow } : {}),
           ...(approvalSlot ? { slot: approvalSlot } : {}),
           ...crewTarget,
         } as Notification

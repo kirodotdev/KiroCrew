@@ -2541,8 +2541,8 @@
       "trust_label": "Confiança",
       "chat_mode_hint": "modo de chat",
       "trust_scope_tooltip": "Confiável por uma permissão de app para este chat; ela expira sozinha. Escolha Normal neste menu para encerrá-la agora; o app pode concedê-la de novo até você desativá-la nesse app.",
-      "yolo_desc": "Aprova tudo neste chat sem cartão, incluindo as regras de bloqueio que você ativou.",
-      "yolo_unlocked_deny_rules": "Só duas coisas ainda recusam: as regras que você colocou no nível YOLO e os limites fixos (apagar / ou sua pasta pessoal, e a autoproteção do {{productName}}).",
+      "yolo_desc": "Aprova neste chat sem cartão, incluindo a maioria das regras de bloqueio que você ativou.",
+      "yolo_unlocked_deny_rules": "Só duas coisas ainda param um comando: as regras marcadas como “Pergunta até em YOLO” que você ativou e os limites fixos (apagar / ou sua pasta pessoal, e a autoproteção do {{productName}}).",
       "yolo_expiration_timed": "Desativa sozinho após {{duration}} e volta a perguntar.",
       "yolo_expiration_until_shutdown": "Continua ativado até você parar o {{productName}} — sem expiração por tempo. Um reinício o mantém.",
       "yolo_label": "YOLO",
@@ -2572,7 +2572,7 @@
       "mode_not_saved": "Não foi possível salvar o modo, então ele não mudou. Tente novamente.",
       "pick_superseded": "Uma escolha de modo mais recente neste chat substituiu esta.",
       "yolo_confirm_title": "Ativar o YOLO?",
-      "yolo_approves_everything": "O YOLO aprova tudo sem cartão, incluindo as regras de bloqueio que você ativou."
+      "yolo_approves_everything": "O YOLO aprova sem cartão, incluindo a maioria das regras de bloqueio que você ativou."
     },
     "appstore": {
       "appListRow": {
@@ -3092,6 +3092,9 @@
       "add_files_options": "Adicionar arquivos e opções",
       "agent": "Agente: {{name}}",
       "allow_once": "Permitir uma vez",
+      "allow_session": "Permitir nesta sessão",
+      "scope_commands": "todos os comandos {{command}}",
+      "allow_session_for": "Permitir nesta sessão: {{scopes}}",
       "approve": "Aprovar",
       "approve_all": "Aprovar tudo",
       "approve_sub_agent": "Aprovar subagente: {{name}}",
@@ -6468,6 +6471,7 @@
       "trust_this_command": "Confiar em <mono/>",
       "trust_this_command_channel": "Confiar em <mono/> para @{{role}} — até {{productName}} reiniciar",
       "trust_unavailable": "Confiar não está disponível para esta solicitação. Permita uma vez ou rejeite.",
+      "trust_not_needed": "Não é necessário: permitir já vale para a sessão.",
       "duration_label": "Por quanto tempo",
       "duration_hour": "1 hora",
       "duration_hour_until": "Até {{time}}",
@@ -8337,6 +8341,16 @@
       "rule_label": "Regra: {{rule}}",
       "override": "Escolher como permitir",
       "allow_once": "Permitir uma vez — executar este comando só uma vez",
+      "scope": {
+        "cloud": "alterações em recursos de nuvem",
+        "permissions": "alterações de permissões de arquivos",
+        "wipe": "apagar arquivos",
+        "download_run": "baixar e executar scripts",
+        "database": "exclusões em bancos de dados",
+        "file_upload": "enviar arquivos para fora deste computador",
+        "discard_changes": "descartar alterações de código",
+        "rule": "o que esta regra bloqueia"
+      },
       "session": {
         "git_publish": "Permitir nesta sessão: esta regra deixa de bloquear pushes que poderiam ir direto para sua branch principal, até você fechar este chat (Opções da sessão → Fechar sessão) ou o {{productName}} reiniciar",
         "self_protection": "Permitir nesta sessão: esta regra deixa de bloquear comandos que poderiam assumir o controle do próprio {{productName}}, como pará-lo, reiniciá-lo ou atualizá-lo, até você fechar este chat (Opções da sessão → Fechar sessão) ou o {{productName}} reiniciar",
@@ -8832,6 +8846,7 @@
     },
     "softConfirm": {
       "high_risk": "Risco alto: este comando de nuvem não pode ser desfeito. Permitir uma vez libera só esta chamada.",
+      "high_risk_session": "Risco alto: este comando de nuvem não pode ser desfeito.",
       "manage_link": "Escolha nas Configurações quais comandos de nuvem perguntam antes",
       "always_allow": "Sempre permitir",
       "always_failed": "Não foi possível salvar esta permissão. Nada foi aprovado.",
@@ -8878,7 +8893,7 @@
       "reason_other": "Em pausa"
     },
     "yoloMigrationNotice": {
-      "message": "Seu YOLO antigo agora é Confiança em todos os chats, sem o temporizador de 6 horas. A Confiança ainda pergunta em regras retidas, exclusões na nuvem, cartões de subagentes e regras de bloqueio que você ativou. O novo YOLO fica em Configurações > Segurança e aprova tudo.",
+      "message": "Seu YOLO antigo agora é Confiança em todos os chats, sem o temporizador de 6 horas. A Confiança pergunta uma vez por sessão sobre exclusões na nuvem e a maioria das regras de bloqueio. O novo YOLO fica em Configurações > Segurança e pergunta só sobre algumas regras de bloqueio.",
       "message_normal": "O YOLO foi movido para Configurações > Segurança, onde está desativado. A política da sua organização não permite Confiança, então seus chats ficam em Normal e perguntam antes de cada ferramenta.",
       "dismiss_failed": "Não foi possível salvar que você fechou este aviso, então ele pode aparecer de novo."
     },
@@ -10127,7 +10142,8 @@
       "group_automation": "Automação",
       "group_knowledge_instructions": "Conhecimento e instruções",
       "templates_label": "Agentes personalizados",
-      "templates_description": "A base a partir da qual um Bot é construído. Escolha um ao adicionar um Bot."
+      "templates_description": "A base a partir da qual um Bot é construído. Escolha um ao adicionar um Bot.",
+      "automations_label": "Automações"
     },
     "channelPage": {
       "active": "ativos",
@@ -12438,7 +12454,7 @@
         "send": "Enviar resposta",
         "sent": "Enviado.",
         "queued": "Na fila. É enviado quando o agente terminar a etapa atual.",
-        "reply_not_approval": "As respostas vão para o chat. Use Aprovar ou Negar acima.",
+        "reply_not_approval": "As respostas vão para o chat. Para decidir, use os botões acima.",
         "reply_keys": "Enter para enviar · Shift+Enter para nova linha · Esc para fechar",
         "send_failed": "Não foi possível enviar a resposta.",
         "decide_on_conductor": "Decida isso no cartão de aprovação do maestro.",
@@ -13800,7 +13816,9 @@
         "conductor_worker_guidance_desc": "Um chat de conductor segue o conductor.md em {{rulesGlobal}} (por padrão) ou {{rulesProject}} do espaço de trabalho, e pode dar a um worker notas de {{global}} (por padrão) ou {{project}} do espaço de trabalho, escolhidas por tarefa pela descrição. Os arquivos só acrescentam notas, nunca ferramentas nem acessos.",
         "conductor_worker_guidance_doc": "Como funcionam o conductor.md e a pasta workers/",
         "bot_messaging": "Mensagens Bot",
-        "bot_messaging_desc": "Canais e mensagens diretas onde seus Bots e pessoas conversam. Reinicie o {{productName}} depois de ligar ou desligar."
+        "bot_messaging_desc": "Canais e mensagens diretas onde seus Bots e pessoas conversam. Reinicie o {{productName}} depois de ligar ou desligar.",
+        "automations": "Aba Automações",
+        "automations_desc": "Adiciona uma aba Automações em Personalizar: tudo o que começa a trabalhar sozinho, somente leitura, cada um com um link para onde é controlado."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",
@@ -19403,7 +19421,7 @@
         },
         "softConfirm": {
           "section_title": "Comandos de nuvem irreversíveis",
-          "desc": "Nos modos Normal e Confiança, o {{productName}} pergunta uma vez antes de executar um comando de CLI de nuvem que não pode ser desfeito. O YOLO nunca pergunta. Tarefas cron, o executor de tarefas e os fluxos de trabalho os executam sem perguntar e registram cada um.",
+          "desc": "No modo Normal, o {{productName}} pergunta antes de cada comando de CLI de nuvem que não pode ser desfeito. No modo Confiança, um sim cobre esse serviço (como aws ec2) durante a sessão. O YOLO, as tarefas cron, o executor de tarefas e os fluxos de trabalho nunca perguntam.",
           "more_verbs": "+{{number}} mais",
           "off_title": "Desativados por você",
           "all_title": "Todos os comandos",
@@ -21489,7 +21507,7 @@
       "no_crewmate_match": "Nenhum Bot corresponde",
       "profile_about": "Sobre",
       "held_limits_heading": "Pergunta a você primeiro",
-      "held_limits_lead": "Estes limites estavam nas configurações deste Bot quando o {{productName}} o passou para o novo formato, e lá eles não podem ser aplicados como estão escritos. Em vez disso, ele pergunta a você antes de qualquer ação que eles cubram, mesmo quando, de outra forma, seguiria por conta própria.",
+      "held_limits_lead": "Estes limites estavam nas configurações deste Bot quando o {{productName}} o passou para o novo formato, e lá eles não podem ser aplicados como estão escritos. Em vez disso, ele pergunta a você antes de qualquer ação que eles cubram: uma vez por sessão em Confiança, nunca em YOLO.",
       "held_limits_kiro_cli": "Ele roda no Kiro CLI, então ainda lê arquivos dentro da própria pasta sem perguntar a você.",
       "held_limits_cap_shell": "Pergunta antes de executar comandos",
       "held_limits_cap_fs_read": "Pergunta antes de ler arquivos",
@@ -22183,6 +22201,63 @@
       "system_added": "{{by}} adicionou {{member}} a #{{channel}}",
       "system_removed": "{{by}} removeu {{member}} de #{{channel}}",
       "add_reaction": "Reagir"
+    },
+    "automationsPage": {
+      "group_time": "Tempo",
+      "group_watches": "Vigilâncias",
+      "group_events": "Eventos",
+      "section_schedules": "Agendamentos",
+      "section_check_ins": "Check-ins",
+      "section_heartbeat": "Tarefas do HEARTBEAT.md",
+      "section_loops": "Loops",
+      "section_monitors": "Monitores",
+      "section_patrols": "Patrulhas",
+      "section_webhook_source": "Origens de webhook",
+      "section_register_hook": "Callbacks de webhook",
+      "section_resource_subscription": "Assinaturas de recursos",
+      "managed": "Gerenciado",
+      "col_kind": "Tipo",
+      "col_owner": "Proprietário",
+      "col_target": "Destino",
+      "col_next": "Próxima execução",
+      "col_last": "Última execução",
+      "col_state": "Estado",
+      "open": "Abrir",
+      "open_schedule": "Abrir em Agendamento",
+      "open_bot": "Abrir Bot",
+      "open_chat": "Abrir chat",
+      "open_webhooks": "Abrir em Webhooks",
+      "none": "Nenhum",
+      "store_fix": "Corrija {{file}} e recarregue a página.",
+      "store_access": "Permita que o {{productName}} leia {{file}} e recarregue a página.",
+      "store_fix_unknown": "O {{productName}} não encontrou esta lista. Verifique a pasta de dados e recarregue a página.",
+      "load_failed": "Não foi possível carregar as automações. Recarregue a página; se falhar de novo, verifique o log do gateway.",
+      "total": "Total: {{n}}",
+      "next_when": "Próxima {{when}}",
+      "last_when": "Última {{when}}",
+      "partial_files": "As contagens excluem arquivos ilegíveis.",
+      "incomplete": "incompleto",
+      "state_on": "Ativo",
+      "state_waiting": "Aguardando",
+      "state_paused": "Pausado",
+      "state_auto_paused": "Pausado automaticamente",
+      "state_held": "Retido",
+      "state_off": "Desligado",
+      "state_not_running": "Não está em execução",
+      "state_stopped": "Parado",
+      "state_failing": "Falhando",
+      "kind_agent": "Agente",
+      "kind_reminder": "Lembrete",
+      "kind_script": "Script",
+      "kind_command": "Comando",
+      "kind_check_in": "Check-in",
+      "kind_loop": "Loop",
+      "kind_monitor": "Monitor",
+      "kind_patrol": "Patrulha",
+      "kind_heartbeat_task": "Tarefa do HEARTBEAT.md",
+      "kind_webhook_source": "Origem de webhook",
+      "kind_webhook_callback": "Callback de webhook",
+      "kind_resource_subscription": "Assinatura de recurso"
     }
   },
   "privacyDisclosure": {

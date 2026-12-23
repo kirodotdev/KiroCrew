@@ -51,6 +51,12 @@ _OWNER_ONLY_READERS = {
     "dashboard/session_deliver.py",
     # Owner-origin only names the opener; the teammate's is passed as owner_origin too.
     "dashboard/deny_override.py",
+    # Session control's Continue: an agent or the gateway asks for it, never a person.
+    "dashboard/session_control_parts/turn_control.py",
+    # API requests (Crew API responses, the OpenAI-compatible route): a token caller,
+    # never a teammate's dashboard session.
+    "dashboard/crew_api_responses.py",
+    "dashboard/openai_compat.py",
 }
 
 
@@ -684,3 +690,35 @@ def test_a_worker_whose_record_could_not_be_read_stays_unresolved(tmp_path) -> N
     slot.agent = MATE_WORKER_AGENT
     bot_worker_cap.note_new_worker(slot_history_key(slot), None)
     assert bot_worker_cap.worker_identity_unresolved(slot) is True
+
+
+def test_a_teammates_text_in_a_session_is_not_outside_text(tmp_path) -> None:
+    """In a session a teammate's words open a turn that takes the chat's mode; in a
+    Bot's chat they do not (``deny_override.opener_is_outside``)."""
+    from kiro_crew.dashboard.deny_override import opener_is_outside
+
+    state = _make_state(tmp_path)
+    session = state.get_or_create_slot("s1")
+    bot = state.get_or_create_slot("bot-1")
+    bot.mode = "member"
+
+    def turn(slot, entries=()):
+        return SimpleNamespace(
+            slot=slot,
+            _directive_user_origin=True,
+            _directive_owner_origin=False,
+            _directive_teammate_origin=not entries,
+            _queued_entries=entries,
+        )
+
+    entry = {
+        "_directive_user_origin": True,
+        "_directive_owner_origin": False,
+        "_directive_teammate_origin": True,
+    }
+    assert opener_is_outside(turn(session)) is False
+    assert opener_is_outside(turn(session, (entry,))) is False
+    assert opener_is_outside(turn(bot)) is True, "a Bot's chat keeps a teammate's text outside"
+    assert opener_is_outside(turn(bot, (entry,))) is True
+    another = {**entry, "_directive_teammate_origin": False}
+    assert opener_is_outside(turn(session, (entry, another))) is True, "one outside entry is enough"

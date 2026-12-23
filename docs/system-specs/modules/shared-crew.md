@@ -879,14 +879,16 @@ and steer paths, the queue edit, regenerate, rewind, the steer take-back and
 requeue, the drain (every consumed entry the owner's or a teammate's) and the
 recovery requeue; never persisted. The turn's entry adopts it only for a user-sent
 turn in a session, never in a Bot's chat (`background_tasks.is_bot_slot`), and
-`deny_override.turn_is_owners` reads either mark, so in a session a teammate's turn
+`deny_override.turn_is_owners` reads either mark (and `opener_is_outside` reads a
+teammate's text in a session as the owner's), so in a session a teammate's turn
 gets the deny-rule override card, the YOLO and Trust answers, "Always allow" on a
 confirm card and Approve-for-me as the owner's does; a teammate's steer into such a
 turn keeps them (`deny_override.teammate_steer_keeps_rights`) and still marks the
 job wake. A teammate's Trust or YOLO pick in a session is owner-set
 (`slot_approval._teammate_outside_session`), the All chats pill admits a teammate,
 and `/api/auth/me`'s `owner_gate_ok` tells the picker to offer a teammate the pills and
-the per-chat YOLO row outside a Bot's chat. The trust-default tip stays the owner's:
+the per-chat YOLO row outside a Bot's chat. Outside a session a teammate's message
+opens a turn that does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). The trust-default tip stays the owner's:
 its promise is about the viewer's own new chats, and only the owner's take the
 default (`chat_default_mode`). The YOLO
 scope, the narrower "Always allow" tiers and the YOLO acknowledgement stay the

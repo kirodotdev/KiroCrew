@@ -4827,7 +4827,7 @@ for the turn's duration, as `_turn_owner_sent` on the slot (`slot_ladder`):
   result on the successor's own `_run_chat` call;
 - **adopted at every turn's outermost entry** (`turn_entry`): the call's value is
   read into `_turn_owner_sent` only when the opener is also user-sent, so a dispatch
-  that declares nothing (`openai_compat`, the spec-builder runtime, a loop wake, a
+  that declares nothing (the spec-builder runtime, a loop wake, a
   cron) starts from False and nothing an earlier dispatch or turn left on the slot is
   ever read; and **cleared on every turn exit** (`queue_cycle`), the
   handed-off depth-1 exit of a `/prompts get` expansion included, which the other
@@ -4853,9 +4853,10 @@ for the turn's duration, as `_turn_owner_sent` on the slot (`slot_ladder`):
   drops it.
 
 The arm's absence is a refusal, not an admission: a slot double from before the field
-existed reads as not-owner. `openai_compat` and the spec-builder runtime dispatch
-user-origin turns without declaring, so their turns consume a False declaration and
-cannot `crew=` read; that is the fail direction, and neither is the dashboard composer.
+existed reads as not-owner. The spec-builder runtime dispatches user-origin turns
+without declaring, so its turns consume a False declaration and cannot `crew=` read; that
+is the fail direction. The machine owner's own request on the OpenAI-compatible route, the
+Crew API and Continue declares.
 
 `crew` is a **query param** (not a `{id}` path segment) so the
 paths stay static and match the strict prefix set cleanly; the handler resolves

@@ -39,10 +39,12 @@ import stat
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.browser_harness import budgets as _budgets
 from kiro_crew.browser_harness import ops as _ops
+from kiro_crew.browser_harness.frames import Scans, cut_text, shown_text
+from kiro_crew.credential_cut import cut_head, state_without_unread_keys
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +83,8 @@ PICK_P_MIN = 0.6
 BOX_CONFIDENCE_MIN = 0.6
 #: Choice options per request; the strictest local decision server takes at most 100.
 MAX_OPTIONS = 100
+#: Nodes scanned at a time until the outline is full.
+OUTLINE_STEP = 50
 #: Longest image side the provider accepts.
 IMAGE_MAX_DIM = 1568
 
@@ -290,14 +294,12 @@ class BrowserDecisions:
         ctx: _ops.OpContext,
         op: str,
         target: str,
-        snap: tuple[str, str, list[Any]],
+        snap: Snap,
         armed: Armed,
     ) -> dict[str, Any] | None:
-        from kiro_crew.decisions import gate
         from kiro_crew.decisions.types import Choice, Noul, Question
 
-        outline, title, nodes = snap
-        cands = _prefilter(candidates(nodes), target)
+        cands = await _sent_candidates(snap, target)
         if not cands:
             return await self._box(ctx, op, target, armed)
         questions: list[Question] = [
@@ -320,9 +322,9 @@ class BrowserDecisions:
             Noul(id="bot_check", prompt="Is `page` asking the user to prove they are a human?"),
         ]
         # Candidate words are page text: they ride the fenced state, not the question.
-        state = {"goal": target, "page_title": title, "page": outline, "pick_options": dict(cands)}
-        answers = await gate.decide(
-            POINT,
+        page = {"page_title": snap.title, "page": snap.outline}
+        state = {"goal": target, **page, "pick_options": dict(cands)}
+        answers = await _ask(
             state,
             questions,
             session_key=self.session_key,
@@ -338,7 +340,8 @@ class BrowserDecisions:
         choice = answers.get("pick")
         if present > YES and not risky and choice is not None and choice.p >= PICK_P_MIN:
             ref = str(choice.value)
-            name = dict(cands).get(ref, "")
+            # The agent reads the element's first characters; only *cands* was sent.
+            name = dict(candidates(shown_text(snap.nodes))).get(ref, "")
             return {"args": {"ref": ref}, "hint": {"ref": ref, "element": name, "by": "outline"}}
         if present < NO and not risky:
             return await self._box(ctx, op, target, armed)
@@ -365,12 +368,10 @@ class BrowserDecisions:
         frame = await self._frame(ctx)
         if frame is None:
             return None
-        from kiro_crew.decisions import gate
         from kiro_crew.decisions.types import Box, ImageAsset, Noul
 
         screen = str(uuid.uuid4())
-        answers = await gate.decide(
-            POINT,
+        answers = await _ask(
             {"goal": target, "screen": screen},
             [
                 Noul(id="present", prompt="Is the thing `goal` describes visible in `screen`?"),
@@ -406,7 +407,6 @@ class BrowserDecisions:
         before_outline: str | None,
         before_frame: bytes | None,
     ) -> dict[str, Any] | None:
-        from kiro_crew.decisions import gate
         from kiro_crew.decisions.types import ImageAsset, Noul, Question
 
         expect = _expectation(op, args, result)
@@ -431,8 +431,7 @@ class BrowserDecisions:
             Noul(id="changed", prompt=f"Does `{a}` look different from `{b}`?"),
             Noul(id="error_shown", prompt=f"Does `{a}` show an error message?"),
         ]
-        answers = await gate.decide(
-            POINT,
+        answers = await _ask(
             state,
             questions,
             session_key=self.session_key,
@@ -575,17 +574,68 @@ def _inside(x: float, y: float, rect: Any) -> bool:
     return left <= x <= left + width and top <= y <= top + height
 
 
-async def _snapshot(ctx: _ops.OpContext) -> tuple[str, str, list[Any]] | None:
-    """``(outline, title, nodes)`` of the current page, or ``None``."""
+class Snap(NamedTuple):
+    """The current page: the outline and the title as a request may hold them, all its
+    nodes with each long text as a ``frames.LongText``, and the first of them as a request
+    may hold them (*sent*), up to the last one the outline has room for."""
+
+    outline: str
+    title: str
+    nodes: list[Any]
+    sent: list[Any]
+    scans: Scans
+
+
+async def _snapshot(ctx: _ops.OpContext) -> Snap | None:
+    """The current page, or ``None``."""
     try:
-        data = await _ops._page(ctx, "snapshot")
+        data = await _ops._page(ctx, "snapshot", long=True)
     except Exception:  # noqa: BLE001 - no outline means no decision, never a failed op
         logger.debug("browser decisions: snapshot failed", exc_info=True)
         return None
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
         return None
-    outline = _ops.format_outline(data["nodes"])[: _ops.TEXT_CAP]
-    return outline, str(data.get("title", "")), data["nodes"]
+    nodes, scans = data["nodes"], Scans()
+    page = await cut_text({"title": str(data.get("title", ""))}, scans)
+    # Only what the outline can hold is scanned: a page can have 1,500 long names.
+    sent: list[Any] = []
+    room = _ops.TEXT_CAP
+    while room >= 0 and len(sent) < len(nodes):
+        part = await cut_text(nodes[len(sent) : len(sent) + OUTLINE_STEP], scans)
+        sent += part
+        room -= len(_ops.format_outline(part)) + 1
+    # Page text is not redacted, and a cut at whole lines (``ops.fit_outline``) can part a
+    # credential from the line that names it. Off the event loop: the cut scans it.
+    outline = await asyncio.to_thread(cut_head, _ops.format_outline(sent), _ops.TEXT_CAP)
+    return Snap(outline, page["title"], nodes, sent, scans)
+
+
+async def _sent_candidates(snap: Snap, target: str) -> list[tuple[str, str]]:
+    """The options of a pick as a request may hold them. They are chosen by the page's own
+    words, here in this process, and then only the chosen names are scanned."""
+    chosen = {ref for ref, _text in _prefilter(candidates(shown_text(snap.nodes)), target)}
+    picked: list[int] = []
+    heading = None
+    for i, node in enumerate(snap.nodes):
+        if not isinstance(node, dict):
+            continue
+        if node.get("role") == "heading" and not node.get("ref"):
+            heading = i
+        elif node.get("ref") in chosen:
+            picked += [i] if heading is None else [heading, i]
+            heading = None
+    rest = await cut_text([snap.nodes[i] for i in picked if i >= len(snap.sent)], snap.scans)
+    return candidates([snap.sent[i] for i in picked if i < len(snap.sent)] + rest)
+
+
+async def _ask(state: dict[str, Any], questions: list[Any], **asked: Any) -> Any:
+    """Every request of this module: the gate's answer about *state*, each key replaced
+    that the gate would not read in it as JSON. An element's name comes here through
+    ``frames.cut_text``, which reads it in the words and quotes put around it too."""
+    from kiro_crew.decisions import gate
+
+    state = await asyncio.to_thread(state_without_unread_keys, state)
+    return await gate.decide(POINT, state, questions, **asked)
 
 
 def notes_may_leave() -> bool:
@@ -648,7 +698,6 @@ async def reflex_step(
     *wait_s* widens the per-call ceiling for a provider that declares itself slow;
     the gate still clamps it to the provider's own budget.
     """
-    from kiro_crew.decisions import gate
     from kiro_crew.decisions.types import Choice, ImageAsset, Noul, Question
 
     images = None
@@ -739,8 +788,7 @@ async def reflex_step(
                 ),
             )
         )
-    answers = await gate.decide(
-        POINT,
+    answers = await _ask(
         state,
         questions,
         session_key=session_key,
@@ -806,7 +854,6 @@ async def judge_run(
     told_how_to_answer, failure: (option, p), lessons: [...]}`` or ``None`` for every
     refusal; the caller decides.
     """
-    from kiro_crew.decisions import gate
     from kiro_crew.decisions.types import Choice, ImageAsset, Noul, Question
 
     images = None
@@ -861,8 +908,7 @@ async def judge_run(
                 false_means="That step went as expected, or it shows nothing clear.",
             )
         )
-    answers = await gate.decide(
-        POINT,
+    answers = await _ask(
         state,
         questions,
         session_key=session_key,

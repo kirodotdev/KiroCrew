@@ -68,6 +68,8 @@ async def api_chat_slot_repair_images(request: web.Request) -> web.Response:
     """
     from kiro_crew import session_image_repair
     from kiro_crew.config.paths import kiro_sessions_dir
+    from kiro_crew.dashboard.outside_text import asked_by_owner
+    from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
 
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
@@ -252,6 +254,8 @@ async def api_chat_slot_repair_images(request: web.Request) -> web.Response:
             state,
             slot,
             directive_user_origin=not bool(request.get("app", "")),
+            directive_owner_origin=asked_by_owner(request),
+            directive_teammate_origin=teammate_passes_owner_gate(request),
             # Same-name registration can change while the lock or child probe
             # waits, exactly as it can for the plain Continue endpoint.
             replaced=lambda: _slot_replaced_while_queued(

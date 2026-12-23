@@ -738,8 +738,8 @@ describe('ApprovalModePicker — All chats pills and the YOLO scope', () => {
     const yolo = modeRows().find(r => r.textContent === 'YOLO') as HTMLElement
     expect(yolo.querySelector('.text-danger.font-medium')?.textContent).toBe('YOLO')
     expect(screen.queryByTestId('approval-mode-all-chats-yolo')).toBeNull()
-    expect(describedBy(yolo)).toContain('Approves everything in this chat with no card, including deny rules you turned on.')
-    expect(describedBy(yolo)).toContain('rules you set to the YOLO stop')
+    expect(describedBy(yolo)).toContain('Approves with no card in this chat, including most deny rules you turned on.')
+    expect(describedBy(yolo)).toContain('rules marked “Asks even in YOLO” that you turned on')
     fireEvent.click(yolo)
     expect(api.chatMode).toHaveBeenCalledWith('yolo', 'dashboard:1')
   })
