@@ -167,9 +167,40 @@ def test_the_pins_are_the_checked_pairs():
     assert kas_bundle._ONE_BYTE_SOURCES == dict(_CHECKED_PAIRS.values())
 
 
+#: Engine release -> sha256 of an ``acp-server.js`` it ships with no character above
+#: U+00FF, so the escape is a no-op and no pair exists. 0.66.191: every tarball of
+#: both pins ships this one file; a scan found 0 such characters (it already holds
+#: 118,072 ``\uXXXX`` escapes).
+_SHIPPED_ONE_BYTE_RELEASES = {
+    "0.66.191": "29d0d93162c1ba00f3ceea8e82418f36c611ecb69c0902387190495c18c403cc",
+}
+
+
+def test_the_shipped_one_byte_sources_are_the_checked_ones():
+    assert kas_bundle._SHIPPED_ONE_BYTE == set(_SHIPPED_ONE_BYTE_RELEASES.values())
+    # A file is either rewritten or already one-byte, never both.
+    assert not kas_bundle._SHIPPED_ONE_BYTE & set(kas_bundle._ONE_BYTE_SOURCES)
+    assert not set(_SHIPPED_ONE_BYTE_RELEASES) & set(_CHECKED_PAIRS)
+
+
+def test_a_shipped_one_byte_source_is_left_as_shipped(tmp_path, monkeypatch):
+    text = _engine_like().encode("ascii", "backslashreplace").decode("ascii")
+    assert not kas_bundle._WIDE_CHAR_RE.search(text)
+    assert _escaped(text) == text.encode("utf-8")  # the escape is a no-op
+    monkeypatch.setattr(kas_bundle, "_SHIPPED_ONE_BYTE", frozenset({_sha(text.encode("utf-8"))}))
+    path = _source(tmp_path, text)
+    before = path.stat()
+    assert kas_bundle._store_source_one_byte(path, tmp_path / "no-node") is False
+    assert path.read_bytes() == text.encode("utf-8")
+    assert path.stat().st_ino == before.st_ino
+
+
 def test_the_pinned_engine_release_has_a_checked_pair():
     # Without a pair the pinned engine installs as shipped and every chat's engine
     # holds its source two bytes per character: about 18 MB more, with no error.
+    # A release that ships its source one-byte already needs none.
+    if KAS_PIN_ENGINE_RELEASE in _SHIPPED_ONE_BYTE_RELEASES:
+        return
     assert KAS_PIN_ENGINE_RELEASE in _CHECKED_PAIRS, (
         f"KAS {KAS_PIN_ENGINE_RELEASE} has no one-byte pair: install it, take the "
         "sha256 of its acp-server.js before and after _store_source_one_byte's escape, "
