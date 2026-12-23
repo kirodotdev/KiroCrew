@@ -291,7 +291,7 @@ def paying(bonuses: Iterable[Grant], packs: Iterable[Grant]) -> list[dict[str, o
 
     Kiro uses bonus credits before add-on packs. A kind is named when any of its grants has
     credits left and has not expired. ``until`` is when the last of those expires, in whole
-    epoch seconds, absent when one does not say.
+    epoch seconds, rounded up, absent when one does not say.
     """
     now = time.time()
     out: list[dict[str, object]] = []
@@ -300,5 +300,5 @@ def paying(bonuses: Iterable[Grant], packs: Iterable[Grant]) -> list[dict[str, o
         if not ends:
             continue
         last = max(ends)
-        out.append({"kind": kind} if last == math.inf else {"kind": kind, "until": int(last)})
+        out.append({"kind": kind} if last == math.inf else {"kind": kind, "until": math.ceil(last)})
     return out

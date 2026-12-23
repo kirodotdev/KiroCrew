@@ -190,7 +190,7 @@ def test_window_fields_rounds_and_omits_a_missing_reset():
         contract.UsageWindowReading("Weekly limit", 0.0),
     ]
     assert window_fields(windows) == [
-        {"name": "5-hour limit", "percent": 42.5, "resets_at": int(_RESET)},
+        {"name": "5-hour limit", "percent": 42.5, "resets_at": int(_RESET) + 1},
         {"name": "Weekly limit", "percent": 0.0},
     ]
     assert window_fields([]) == []
@@ -641,6 +641,16 @@ class TestMoneyAmounts:
     def test_bonus_credits_pay_before_add_on_credits(self, monkeypatch):
         extra = self._extra(monkeypatch, bonuses=[_grant(0, 5)], packs=[_grant(0, 5)])
         assert extra == [{"kind": "bonus"}, {"kind": "add_on"}]
+
+    def test_a_part_of_a_second_never_moves_a_time_earlier(self, monkeypatch):
+        ManualClock(start=_NOW).install(monkeypatch, grants)
+        body = self._body(meta="nope")
+        entry = body["usageBreakdownList"][0]
+        entry[contract.USAGE_WINDOWS_KEY][0][contract.WINDOW_RESET_KEY] = _NOW + 60.5
+        entry["overageCredits"] = [_grant(0, 5, at=_NOW + 90.5)]
+        usage = _read(monkeypatch, body).usage
+        assert usage["windows"][0]["resets_at"] == _NOW + 61
+        assert usage["extra_credits"][-1] == {"kind": "add_on", "until": _NOW + 91}
 
     def test_used_up_credits_do_not_pay(self, monkeypatch):
         assert self._extra(monkeypatch, bonuses=[_grant(5, 5)], packs=[_grant(6, 5)]) == []

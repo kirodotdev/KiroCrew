@@ -8,7 +8,7 @@ pool's time windows (:func:`with_windows`).
 
 The wire names live only in :mod:`kiro_crew.usage_limit_contract`; what leaves here
 is Kiro Crew's own shape, ``windows: [{"name", "percent", "resets_at"?}, ...]``
-(``resets_at`` in whole epoch seconds, absent while a window is not running), which
+(``resets_at`` in whole epoch seconds, rounded up, absent while a window is not running), which
 the dashboard reads without knowing any wire name.
 
 A plan pool that carries windows is shown in the window UI, and that UI never shows
@@ -23,6 +23,7 @@ stdlib-only pause rule, so the usage client keeps its import-light boot path.
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Mapping
@@ -134,7 +135,7 @@ def window_fields(windows: list[contract.UsageWindowReading]) -> list[dict[str, 
         shown = round(window.percent, 1) if window.spent else min(round(window.percent, 1), 99.9)
         bar: dict[str, object] = {"name": window.name, "percent": shown}
         if window.reset_at is not None:
-            bar["resets_at"] = int(window.reset_at)
+            bar["resets_at"] = math.ceil(window.reset_at)
         out.append(bar)
     return out
 
