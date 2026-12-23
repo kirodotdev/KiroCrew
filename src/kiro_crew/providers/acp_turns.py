@@ -63,6 +63,10 @@ def _to_llm_event(e: Any) -> LLMEvent:
         tool_purpose=e.tool_purpose,
         context_usage_pct=e.context_usage_pct,
         stop_reason=e.stop_reason,
+        # What the engine itself said and offered, for the owner's Crew API.
+        engine_stop_reason=e.engine_stop_reason,
+        engine_options=e.engine_options,
+        tool_facts=e.tool_facts,
         refusal=e.refusal,
         synthetic_completion=e.synthetic_completion,
         tool_interrupted=getattr(e, "tool_interrupted", False),

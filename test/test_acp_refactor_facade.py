@@ -737,18 +737,24 @@ _MODULE_SEAMS: list[tuple[str, str, dict[str, object], str, tuple[object, ...]]]
             ),
         )
     ],
-    # ``_get_start_time`` reads its Linux stat through ``platform_compat.read_proc_stat``,
-    # so only the other two reach ``Path`` on the facade.
-    *[
-        (
-            "kiro_crew.acp.client",
-            "Path",
-            {"platform_compat": _POSIX, "sys": _LINUX},
-            helper,
-            (1,),
-        )
-        for helper in ("_direct_children", "_read_basename")
-    ],
+    # ``_get_start_time`` reads its Linux stat through ``platform_compat.read_proc_stat``
+    # and the children walk reads through ``os``, so only ``_read_basename`` reaches
+    # ``Path`` on the facade.
+    (
+        "kiro_crew.acp.client",
+        "Path",
+        {"platform_compat": _POSIX, "sys": _LINUX},
+        "_read_basename",
+        (1,),
+    ),
+    # The Linux walk reads each task's ``children`` file through the facade's ``os``.
+    (
+        "kiro_crew.acp.client",
+        "os",
+        {"platform_compat": _POSIX, "sys": _LINUX},
+        "_direct_children",
+        (1,),
+    ),
     ("kiro_crew.acp.client", "platform_compat", {}, "_capture_child_records", ([1],)),
     ("kiro_crew.acp.client", "platform_compat", {}, "_is_our_child", (1, "start", b"node")),
     ("kiro_crew.acp.client", "platform_compat", {}, "_kill_escaped_children", ({1: None},)),
@@ -1330,7 +1336,7 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     ),
     ("kiro_crew.acp.runtime_process_tree", "_direct_children"): (
         "kiro_crew.acp.client",
-        ("Path", "platform_compat", "subprocess_mod", "sys"),
+        ("os", "platform_compat", "subprocess_mod", "sys"),
     ),
     ("kiro_crew.acp.runtime_process_tree", "_read_basename"): (
         "kiro_crew.acp.client",

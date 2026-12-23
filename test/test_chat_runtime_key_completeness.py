@@ -53,6 +53,9 @@ _SPAWN_INPUT_KEYED = {
     # The telemetry opt-out, judged once by the placement and sent in the founding
     # KAS initialize, which otherwise judges it at spawn.
     "kas_telemetry": "kas_telemetry",
+    # Read once by the placement and used by the founding spawn, which otherwise reads
+    # it from config at launch.
+    "codex_external_sandbox": "codex_external_sandbox",
     # Whether the session is a Bot's: off KAS a Bot session carries its member id and
     # store in its trust scope, so a Bot and a plain chat never share and two Bots never
     # do. On KAS each session sends its own projection, so the scope leaves them empty.

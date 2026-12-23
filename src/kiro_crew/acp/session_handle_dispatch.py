@@ -105,6 +105,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     claude_steer_runs,
 )
+from kiro_crew.acp.types_stop import engine_stop_reason
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -873,6 +874,7 @@ async def _dispatch_events(
                         yield AcpEvent(
                             kind=EVENT_COMPLETE,
                             stop_reason=reason,
+                            engine_stop_reason=engine_stop_reason("", refused=_refusal is not None),
                             refusal=_refusal,
                             usage=self.last_prompt_stats.to_turn_usage(),
                         )
@@ -897,6 +899,7 @@ async def _dispatch_events(
                 reason = ""
                 if isinstance(result, dict):
                     reason = result.get("stopReason", "") or ""
+                _stated = reason
                 if getattr(self, "_kas_compact_turn", False):
                     # ``_kiro/session/compact`` answers ``{success}`` with no
                     # stopReason; the answer IS the end of this turn.
@@ -923,6 +926,8 @@ async def _dispatch_events(
                         STOP_REASON_STALE_RECOVER,
                     )
                     reason = STOP_REASON_STALE_RECOVER
+                    # The engine only answered the gateway's own probe.
+                    _stated = ""
                     # Single-shot: the flag is consumed here so a later genuine
                     # cancel can never be misattributed to a stale probe.
                     self._stale_probe = False
@@ -966,6 +971,7 @@ async def _dispatch_events(
                 yield AcpEvent(
                     kind=EVENT_COMPLETE,
                     stop_reason=reason,
+                    engine_stop_reason=engine_stop_reason(_stated, refused=_refusal is not None),
                     refusal=_refusal,
                     usage=self.last_prompt_stats.to_turn_usage(),
                 )
@@ -1194,8 +1200,10 @@ async def _dispatch_events(
                     # The engine's own end of the turn it started: the
                     # observed turn's terminal, read like a prompt response's.
                     reason = _boundary[1] or STOP_REASON_END_TURN
+                    _stated = _boundary[1]
                     if self._stale_probe and reason == STOP_REASON_CANCELLED:
                         reason = STOP_REASON_STALE_RECOVER
+                        _stated = ""
                         self._stale_probe = False
                     reason, _refusal = self.last_prompt_stats.terminal_refusal(reason)
                     self._last_stop_reason = reason
@@ -1206,6 +1214,9 @@ async def _dispatch_events(
                     yield AcpEvent(
                         kind=EVENT_COMPLETE,
                         stop_reason=reason,
+                        engine_stop_reason=engine_stop_reason(
+                            _stated, refused=_refusal is not None
+                        ),
                         refusal=_refusal,
                         usage=self.last_prompt_stats.to_turn_usage(),
                     )

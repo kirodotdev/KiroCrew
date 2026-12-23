@@ -510,6 +510,8 @@ These paths share the model selection steps:
 1. `""` or `auto` sends nothing: the harness picks.
 2. A pin another harness's catalog owns (`model_scope.pin_applies`, judged with
    the session's own advertised list) is not sent, logs at INFO, and is no refusal.
+   A sub-agent whose own spawn pin this drops fails before its prompt with
+   `model_unavailable` instead ([subagent](../modules/subagent.md)).
 3. A pin the session did not advertise is folded onto the advertised spelling
    (`resolve_pin_spelling_on`). One the fold cannot place earns ONE forced
    revalidation (`refresh_available_models(force=True)`) before it is withheld; a

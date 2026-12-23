@@ -27,6 +27,7 @@ from kiro_crew.acp.types import (  # noqa: F401
     EVENT_THINKING_CHUNK,
     EVENT_TODO_UPDATE,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_FACTS,
     EVENT_TOOL_CALL_UPDATE,
     EVENT_TOOL_RESULT,
 )

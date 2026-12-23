@@ -524,9 +524,11 @@ class TestReviewFindingsOnTheSharedPath:
         assert dict(p.key.agent_env) == {"HTTPS_PROXY": "http://a:1"}
         start_src = inspect.getsource(start_mod)
         assert "agent_env=share.spawn_agent_env()," in start_src
+        assert "codex_external_sandbox=share.spawn_codex_external_sandbox()," in start_src
         launch_src = inspect.getsource(launch_mod)
         assert 'self._spawn_agent_env = getattr(self, "_agent_env_override", None)' in launch_src
         assert 'override = getattr(self, "_agent_env_override", None)' in launch_src
+        assert 'getattr(self, "_codex_external_sandbox_override", None)' in launch_src
 
     def test_the_runtime_keeps_the_frozen_agent_env(self):
         from kiro_crew.acp.runtime import AcpRuntime
@@ -535,6 +537,9 @@ class TestReviewFindingsOnTheSharedPath:
         assert frozen._agent_env_override == {"A": "1"}
         assert AcpRuntime(work_dir="/w", kas_telemetry=False)._kas_telemetry_override is False
         assert AcpRuntime(work_dir="/w")._agent_env_override is None
+        off = AcpRuntime(work_dir="/w", codex_external_sandbox=False)
+        assert off._codex_external_sandbox_override is False
+        assert AcpRuntime(work_dir="/w")._codex_external_sandbox_override is None
 
 
 class TestASharedCodexProcessClosesOnADeparture:
@@ -1091,7 +1096,7 @@ class TestChatSharePlacement:
         moving = iter(["gen-2", "gen-3", "gen-4", "gen-5"])
 
         async def read():
-            return next(moving), "acct-A", "auto", True, True
+            return next(moving), "acct-A", "auto", True, True, False
 
         async def scenario():
             p = make_placement(forward_ssh=True)
@@ -1115,7 +1120,7 @@ class TestChatSharePlacement:
         reads = iter(f"{prefix}{n}" for n in range(2, 6))
 
         async def read():
-            return next(reads), "acct-A", "auto", False, True
+            return next(reads), "acct-A", "auto", False, True, False
 
         async def scenario():
             p = make_placement(spec_generation=f"{prefix}1")

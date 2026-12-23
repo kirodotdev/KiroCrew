@@ -123,9 +123,10 @@ from kiro_crew.context import (
 )
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.cron_turn_agents import report_turn_note
+from kiro_crew.dashboard import full_chat_waits  # noqa: F401 -- read by elicitation_prompt
+from kiro_crew.dashboard import chat_tool_data
 from kiro_crew.dashboard import chat_turn as _chat_turn
 from kiro_crew.dashboard import deferred_steer as _deferred_steer
-from kiro_crew.dashboard import full_chat_waits  # noqa: F401 -- read by elicitation_prompt
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard import engine_fallback as _engine_fallback
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches
@@ -576,6 +577,7 @@ from kiro_crew.providers.base import (
     EVENT_THINKING_CHUNK,
     EVENT_TODO_UPDATE,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_FACTS,
     EVENT_TOOL_CALL_UPDATE,
     EVENT_TOOL_RESULT,
     LLMEvent,
@@ -1522,6 +1524,13 @@ async def _run_chat(
                 elif _tcid_first_source[_tcid_key] != _tcid_digest:
                     _tcid_collapsed.add(_tcid_key)
 
+            if event.kind == EVENT_TOOL_CALL_FACTS:
+                # It shows nothing, so it ends no phase: a flush here would send the
+                # start of a credential the redactors below still hold.
+                await chat_tool_data.note(turn, event)
+                chat_tool_data.stamp(turn, event)
+                continue
+
             # Leaving the thinking phase → flush any withheld thinking tail so a
             # credential split across thinking chunks can't cross the wire raw.
             if event.kind != EVENT_THINKING_CHUNK:
@@ -1540,6 +1549,9 @@ async def _run_chat(
                     event.kind,
                 )
 
+            if event.tool_call_id or event.kind == EVENT_COMPLETE:
+                await chat_tool_data.note(turn, event)
+
             if event.kind == EVENT_TEXT_CHUNK:
                 # An adapter notice rides a text chunk; it becomes a notice row.
                 if not _on_harness_notice(turn, event):
@@ -1550,10 +1562,13 @@ async def _run_chat(
                 await _settle_echo_hold(turn)
                 await _release_held_text(turn, before_tool=True)
                 await _on_tool_call(turn, event)
+                chat_tool_data.stamp(turn, event)
             elif event.kind == EVENT_TOOL_CALL_UPDATE:
                 await _on_tool_call_update(turn, event)
+                chat_tool_data.stamp(turn, event)
             elif event.kind == EVENT_TOOL_RESULT:
                 await _on_tool_result(turn, event)
+                chat_tool_data.stamp(turn, event)
                 # A tool call just finished: the next model step is the boundary a
                 # held peer steer is injected at. A task, not an await: this loop is
                 # also the reader of the steer's acknowledgement.

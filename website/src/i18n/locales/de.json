@@ -310,7 +310,7 @@
     "report_a_problem_with_diagnostics": "Problem melden — erfasst Protokolle und Absturzberichte, Geheimnisse entfernt",
     "report_issue": "Problem melden",
     "request_a_feature_2": "Eine Funktion anfragen",
-    "resets": "Zurücksetzungen",
+    "resets": "Zurücksetzung",
     "search_everywhere_k": "Überall suchen ({{shortcut}})",
     "search_sessions_files_and_commands": "Sitzungen, Dateien und Befehle suchen",
     "show_fewer_apps": "Weniger Apps anzeigen",
@@ -2285,7 +2285,13 @@
       "copy_user_id": "Benutzer-ID kopieren",
       "user_id_copied": "Kopiert",
       "user_id_copy_failed": "Kopieren fehlgeschlagen",
-      "usage_window_not_started": "Beginnt mit deiner nächsten Anfrage"
+      "usage_window_not_started": "Beginnt mit deiner nächsten Anfrage",
+      "see_plans": "Pläne auf app.kiro.dev ansehen",
+      "using_add_on_credits": "Zusätzliche Credits werden verwendet",
+      "using_bonus_credits": "Bonus-Credits werden verwendet",
+      "usage_limit_reached": "{{name}} erreicht. Du kannst nach {{time}} weitermachen.",
+      "see_add_on_credits": "Zusätzliche Credits auf app.kiro.dev ansehen",
+      "other_add_on_credits": "Übrige zusätzliche Credits"
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",
@@ -5447,6 +5453,9 @@
       "custom_answer": "Benutzerdefinierte Antwort",
       "dismiss": "Schließen",
       "dismiss_hint": "Das Verwerfen der Frage beendet das Warten des Agenten auf eine Antwort.",
+      "dismiss_hint_short": "Schließen: Der Agent macht ohne deine Antwort weiter.",
+      "dismiss_hint_short_all_one": "Schließen: Der Agent überspringt {{n}} Frage und macht weiter.",
+      "dismiss_hint_short_all_other": "Schließen: Der Agent überspringt alle {{n}} Fragen und macht weiter.",
       "dismiss_question_without_answering": "Frage ohne Antwort schließen",
       "n_still_unanswered": "{{count}} noch unbeantwortet",
       "next": "Weiter",
@@ -21877,6 +21886,7 @@
         "apply_failed": "Die offenen Chats konnten nicht geändert werden. Versuch es noch einmal.",
         "applied_not_saved_one": "Auf {{count}} offenen Chat angewendet, aber {{productName}} konnte die Voreinstellung nicht speichern.",
         "applied_not_saved_other": "Auf {{count}} offene Chats angewendet, aber {{productName}} konnte die Voreinstellung nicht speichern.",
+        "saved_not_synced": "Die Voreinstellung wurde geändert, aber ein Stromausfall kann das rückgängig machen.",
         "apply_changed": "Ein anderes Fenster hat den Standard geändert. Diese Seite zeigt ihn jetzt.",
         "policy_fallback": "Die Richtlinie deiner Organisation sperrt {{mode}}, daher starten neue Chats mit Normal.",
         "gateway_yolo": "YOLO ist für das ganze Gateway an, daher bleiben offene Chats darauf."
@@ -23586,10 +23596,17 @@
       "voice_setup": "Richte die Spracheingabe in den Einstellungen ein",
       "take_heard_words": "„{{words}}“ senden",
       "not_sent": "Nicht gesendet",
+      "not_sent_dropped": "Nicht gesendet. Wird in wenigen Sekunden verworfen, wenn du nicht auf Senden klickst.",
+      "kept_goes": "Wird in {{time}} verworfen",
+      "allow_at_end": "Zum Erlauben ans Ende scrollen",
+      "card_needs_ok": "Braucht dein OK",
+      "card_has_question": "Hat eine Frage",
+      "answer_not_sent": "Deine Antwort kam nicht an. Antworte noch einmal.",
       "stop_listening": "Zuhören beenden",
       "stop_voice": "Vorlesen stoppen",
       "listening_ended": "Zuhören beendet",
-      "status_speaking": "Wird vorgelesen"
+      "status_speaking": "Wird vorgelesen",
+      "voice_failed": "Spracheingabe fehlgeschlagen"
     },
     "step": {
       "an_app": "einer App",

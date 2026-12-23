@@ -26,7 +26,7 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 ``_mcp_secret_server`` and ``_mcp_prereg_sent``, and ``_with_mcp_apps`` writes
 ``_mcp_apps_declared``.
 
-Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
+Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_codex_external_sandbox_override``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
 ``_founder_hosts_other_sessions``, ``_founder_session_key``, ``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_ssh_auth_sock_forwarded``,
 ``_tool_search``, ``_work_dir``.
 """
@@ -433,6 +433,7 @@ async def _resolve_spawn_plan(self: AcpRuntime) -> SpawnPlan:
             harness_pin=self._harness_pin,
             extra_env=dict(self._extra_env or {}),
             agent_env=getattr(self, "_agent_env_override", None),
+            codex_external_sandbox=getattr(self, "_codex_external_sandbox_override", None),
         )
     )
     # The ONE derived-spec gate on this path, and the one host-level gate that is

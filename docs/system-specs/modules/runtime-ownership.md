@@ -510,7 +510,9 @@ spec generation, the account era, the governed sandbox tier, the
 SSH_AUTH_SOCK-forwarding consent and, with the runtime fabric on, whether the session has
 masks) are keyed before the acquisition and re-read
 after it; a mismatch releases and retries on the fresh key, and a joiner also
-passes the fork-governance admission the founder passed inside `spawn()`. At most
+passes the fork-governance admission the founder passed inside `spawn()`. On codex the key
+also holds `agent.codex_external_sandbox`, read and re-read the same way, because Codex is
+told at spawn whether to offer the mode. At most
 `START_BURST` (4) starts are in flight on one process, a founding included: a KAS
 engine opens every session on one node thread, so a burst of chats on one process
 waits for each other's starts (16 chats on one engine: first token at 55 s against

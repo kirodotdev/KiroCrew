@@ -601,6 +601,9 @@ Out-of-band lanes that never gate a PR:
   pinned" when no test changed between the judged head and the fix names the
   flagged file's module or imports it. Whether that test drives the finding's
   exact case is left to whoever reads the reply; no review prompt gates on it.
+  Both jobs hold `pull-requests: write` to post their reply, since `issues: write`
+  alone gets a 403 on a pull request; `validate-deferral` adds `issues: read` for
+  the follow-up issue.
 
 ### Scheduled workflows: failure surfacing
 

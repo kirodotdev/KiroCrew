@@ -329,6 +329,8 @@ class TestTheCodexEraIsCodexsOwnCredential:
             "codex_spawn_identity",
             lambda env=None: pending.pop(0) if len(pending) > 1 else pending[0],
         )
+        # These cases are about the sign-in: the sandbox setting holds still.
+        monkeypatch.setattr(share_fabric, "_codex_external_sandbox_for", lambda backend: False)
         monkeypatch.setattr(share_fabric, "agent_spec_generation", lambda w, a: "gen-1")
         monkeypatch.setattr(share_fabric, "_kas_telemetry_for", lambda *a: True)
         monkeypatch.setattr(sandbox_mod, "effective_sandbox_mode", lambda mode: "auto")

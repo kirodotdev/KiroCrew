@@ -776,16 +776,46 @@ Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar
 Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held a small
 **Ask Kiro Crew** app, and an update takes it away.
 
-- **The panel.** It opens as a small bar at the top of the screen: the Kiro ghost,
-  a field and the microphone. Once you ask, the same bar folds into a small capsule
-  under the menu bar: the ghost, a word that says Working, Paused or Stopping, a
-  Stop button, and under them the step it is on. Click the capsule to open the
-  steps, Pause, Stop and the field, where you can type to guide the run while it
-  works; click the ghost or press Escape to fold it back. The panel changes shape
-  in place and the ghost stays put, and with reduced motion on it changes at once.
-  A permission or a question opens it by itself. When the run is done, the ghost shows the reply for a few seconds and
-  the panel goes away; a run that did not get done keeps its caption until you
-  click it.
+- **The panel.** It rests as a small round button with the Kiro ghost, at the top
+  of the screen under the middle of the menu bar. Click the ghost to type. The panel
+  grows to the right and down from the ghost, and the ghost never moves.
+  1. Ask, and the panel folds back to the ghost. A ring around it turns while it
+     works, and **Stop** stays beside it, in the same place for the whole run. A
+     small arrow after it says a click opens the run.
+  2. Each new step shows next to Stop for a few seconds. Point at the panel to see
+     the newest step. **Pause** is in the open run.
+  3. Click it, or press the Down Arrow while the panel has the keyboard, to open the steps, Pause, Stop and the field, where you can type to
+     guide the run while it works. Click the ghost, or the top row with the small arrow pointing up, or press Escape to
+     fold it back.
+     The steps and the reply keep their newest line in view, and fade at the top
+     when there is more above; scroll up to read it.
+  4. A permission or a question opens a small card under the ghost by itself, with
+     Stop still beside it. A long request scrolls, with **Allow** at its end and
+     **Deny** always in view; words beside Deny say so until you are there. A long question scrolls in its own box, and Dismiss and
+     Submit stay in view under it. A choice that says more shows it under its name.
+     Dismiss lets the agent go on without your answers.
+     A cloud command that cannot be undone says so in red over the buttons, with the reason,
+     and its button reads **Allow once** and is not filled in.
+     A card with more to read fades at the edge where the rest is; scroll to see it.
+     **Allow**, **Allow once**, **Allow for this session**, **Submit** and **Next** take
+     no click for half a second after they show, move or scroll, and never the second
+     click of a double-click, so a click meant for something else does nothing; a click
+     they turn away leaves the button as it was, so click it again. **Stop**, **Deny**,
+     **Dismiss** and **Choose how to allow** always take a click. If an answer does not go
+     through, two lines under the card say why; point at them to read all of it.
+  5. When the run is done, the panel shows a check and the reply for a few seconds,
+     then goes away. Point at it, or move the keyboard focus to it, to keep it longer.
+     A run you have open as it ends stays open until you close it.
+     A run that did not get done shows a warning triangle and what failed, with the
+     error under it when there is one, and it stays until you open it or ask again.
+
+  Leave the field empty and click elsewhere, and the panel goes back to the ghost,
+  unless a permission is still off: then it stays open with its Permissions card.
+  With the keyboard, the focus stays in the panel when a button you press goes
+  away: Pause in the open run passes it to Resume, and a card's buttons pass it to
+  the ghost once the card goes, never to Allow or Submit.
+  With reduced motion on, it changes at once, the ring holds still and a word says
+  the state.
 - **Asking.** The panel names the app in front, other than Kiro Crew. What you type
   goes to the desktop agent's own chat, which you also find in the dashboard and in
   History, so you can read it there, follow up, or approve a tool call. What you
@@ -811,15 +841,27 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   and does not run AI Cleanup on it, so before that choice what it hears goes
   only to the speech recognizer. Speech it ignores, also speech that repeats what it
   just said, is not kept, logged or sent to the chat; the ghost pulses once, and
-  for 8 seconds **Send** with what you said in quotes takes its place: clicking it
-  sends those words. Clicking the capsule only opens it. If
+  for 8 seconds a **Send** button with what you said in quotes shows on a row of its
+  own at the bottom, with **Not sent** and when the words go away over it, and a line under it that runs
+  out (not with reduced motion on): clicking it sends those words, and otherwise they are dropped.
+  Clicking anywhere else on the panel only opens the run. If
   the panel keeps hearing its own voice on your speakers, talking over a reply
   stops working for that session; the shortcut still stops it. What it takes while
   the agent works guides it, as typed words do; if listening ends before a request
   it takes has gone to the agent, nothing is sent and your words come back into the
-  field. The capsule still says Working, Paused
-  or Stopping while it listens, and says Reading aloud while it reads a reply aloud. Listening ends with Stop or the **Stop listening** button (a stop sign in a circle) that takes the voice switch's place next to the field (while it reads a reply aloud it widens to say **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open),
-  your shortcut (which sends what you are saying), switching to typing, typing in
+  field. While it listens, the panel shows level bars and the words it hears.
+  During a run the ring turns and the newest step shows as it lands; between steps
+  only the ring shows, or the word Working with reduced motion on, and a pause and a
+  Stop say Paused and Stopping. The run's **Stop** (a
+  red square and its word) is at its start and **Stop listening** at its far end. While the
+  run is paused, once it is over, and under an approval or a question, **Stop listening**
+  has a row of its own below. Click anywhere on the panel that is no button, or press
+  the Down Arrow, to open the run. While it reads a reply
+  aloud, it says Reading aloud.
+  Listening ends with Stop or **Stop listening** (a small button with a stop sign
+  in a circle and its name, beside the ghost; while it reads a reply aloud it is
+  **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open),
+  your shortcut (which sends what you are saying, after any text you can see in the field; text a card or a reply covers stays there), switching to typing, typing in
   the field, Computer Use or **Streaming** turned off, the panel going away
   (turning the agent off, as Clear shortcut does, or anything else that hides
   it, which also stops a reply it reads aloud), locking the screen on a Mac or Windows PC (which does the same, and nothing starts listening until you unlock it), or 5 minutes without speech meant for it. Typing in the field keeps what the field
@@ -830,6 +872,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   while you are speaking, it waits a few seconds for you to finish, and what you
   were still saying then stays in the field. If listening cannot start again, the panel says **Listening stopped**,
   or shows the microphone's error instead, and a run that already answered still reads Done.
+  If voice fails while the field is empty, the panel says **Voice failed** with
+  **Retry**, which listens again, and **Type instead** beside it, and the error on the
+  line under it. When no speech model is downloaded yet, **Open settings** takes the
+  place of **Retry** and opens the page that downloads it. You can also just type.
   With Computer Use or **Streaming** off, the microphone records one request at a
   time.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
@@ -843,8 +889,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   agent cannot. It is **Screenshots from Ask Kiro Crew requests** in the setup card.
 - **Permissions.** The setup card's Permissions card has a row for Accessibility and
   one for Screen Recording, each with **Allow** or reading Allowed; the info icon
-  beside each name says what it lets the app do. The panel shows the same card
-  until both are on. A change you make in System Settings shows
+  beside each name says what it lets the app do. The panel shows a smaller copy
+  under its field, from when you open it until both are on. A change you make in System Settings shows
   when you open the panel or come back to the app. If the app could not check them,
   the card says so, with **Retry**. **Allow** has macOS show its own request for
   the app, opens that permission's pane in System Settings, and shows a small window
@@ -885,6 +931,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   waits. Reading the screen goes on while it is paused. If the panel closes or
   crashes during a run, Kiro Crew stops the run, and the menu bar's Stop stays until
   it has.
+- **The menu bar icon.** It shows how a run ended while the panel is out of sight:
+  a small check for done or a small triangle for not done. Each badge has its own
+  shape, and the icon's tooltip says the same in words. While a run goes, the panel
+  stays on screen and shows it. A badge stays until you open the panel or ask again.
+  When voice fails, the icon shows no badge: the panel shows the failure.
 - **Only you.** The panel answers only this computer's owner on this computer. A
   Shared Crew teammate, an app and the agent's own tools are refused, and on Windows
   and Linux the panel is not offered.

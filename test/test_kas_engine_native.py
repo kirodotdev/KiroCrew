@@ -287,6 +287,7 @@ def gateway(monkeypatch):
             self._sandbox_tier,
             self._forward_ssh,
             self._kas_telemetry,
+            self._codex_external_sandbox,
         )
 
     async def spawn():

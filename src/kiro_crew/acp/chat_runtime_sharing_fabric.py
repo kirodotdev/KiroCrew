@@ -549,6 +549,11 @@ class ChatRuntimeKey:
         KAS process (``kas_cli_settings.kiro_cli_telemetry_enabled``). KAS takes the
         opt-out once, in ``initialize``, so a chat whose folder opts out must not
         join a process started with telemetry on. Always True for other backends.
+    ``codex_external_sandbox``
+        On codex, whether ``agent.codex_external_sandbox`` was on. Codex is told at
+        spawn whether to offer the ``external-sandbox`` mode, so a chat that starts
+        after the setting changed must not join a process started before. Always False
+        for other backends.
     ``kas_code_intelligence``
         kiro-cli's ``chat.enableCodeIntelligence`` for the session's own folder
         (``kas_cli_settings.kiro_cli_code_intelligence_enabled``). KAS takes it once,
@@ -632,6 +637,7 @@ class ChatRuntimeKey:
     harness_pin: str
     agent_env: tuple[tuple[str, str], ...]
     kas_telemetry: bool
+    codex_external_sandbox: bool = False
     trust_scope: tuple[str, str, str] = ("", "", "")
     tool_surface_pinned: bool = False
     project_seal: tuple[str, ...] = ()
@@ -660,6 +666,7 @@ class ChatRuntimeKey:
         harness_pin: str | None = None,
         agent_env: dict[str, str] | None = None,
         kas_telemetry: bool = True,
+        codex_external_sandbox: bool = False,
         trust_scope: tuple[str, str, str] | None = None,
         tool_surface_pinned: bool = False,
         spawn_sandbox_mode: str | None = None,
@@ -709,6 +716,7 @@ class ChatRuntimeKey:
             harness_pin=harness_pin or "",
             agent_env=_freeze_env(agent_env),
             kas_telemetry=bool(kas_telemetry),
+            codex_external_sandbox=bool(codex_external_sandbox),
             trust_scope=trust_scope or ("", "", ""),
             tool_surface_pinned=bool(tool_surface_pinned),
             kas_code_intelligence=bool(kas_code_intelligence),

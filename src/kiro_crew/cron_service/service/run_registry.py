@@ -158,6 +158,11 @@ def claimed_run_count(self: CronService) -> int:
     return len(self._claims)
 
 
+def claimed_job_ids(self: CronService) -> frozenset[str]:
+    """The jobs with a claimed run now, from the claim to its end, a jitter wait included."""
+    return frozenset(self._claims)
+
+
 def hold_claims(self: CronService, held: bool) -> None:
     """Hold back, or let through again, every new run claim. Loop-only.
 

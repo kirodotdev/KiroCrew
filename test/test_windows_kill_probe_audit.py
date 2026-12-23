@@ -58,6 +58,10 @@ GATED_PROBES: dict[str, str] = {
     # The lazy MCP launcher runs as ``python -I -S`` and cannot import platform_compat;
     # its turn-file sweep asks a pid only where fcntl exists.
     "kas_mcp_lazy.py::_gone": "the turn-file sweep: called only where fcntl imports (POSIX)",
+    # Only the Linux ``/proc`` walk reaches these. EPERM alone may read as another user's
+    # process; ``pid_liveness`` also calls an unknown error unsignalable.
+    "platform_compat_ancestry.py::_is_another_users": "Linux only; needs EPERM alone",
+    "platform_compat_ancestry.py::_is_beyond_this_user": "Linux only; needs the call to succeed",
 }
 
 

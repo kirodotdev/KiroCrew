@@ -2239,7 +2239,13 @@
       "copy_user_id": "复制用户 ID",
       "user_id_copied": "已复制",
       "user_id_copy_failed": "复制失败",
-      "usage_window_not_started": "从你的下一个请求开始"
+      "usage_window_not_started": "从你的下一个请求开始",
+      "see_plans": "在 app.kiro.dev 查看套餐",
+      "using_add_on_credits": "正在使用额外额度",
+      "using_bonus_credits": "正在使用赠送额度",
+      "usage_limit_reached": "{{name}} 已用完。{{time}} 后可以继续。",
+      "see_add_on_credits": "在 app.kiro.dev 查看额外额度",
+      "other_add_on_credits": "其他额外额度"
     },
     "agentDropdownList": {
       "active_in_this_session": "在此会话中使用",
@@ -5347,6 +5353,8 @@
       "custom_answer": "自定义回答",
       "dismiss": "忽略",
       "dismiss_hint": "忽略问题后，智能体将不再等待回答。",
+      "dismiss_hint_short": "忽略后，智能体继续工作，不再等待回答。",
+      "dismiss_hint_short_all_other": "忽略后，智能体跳过全部 {{n}} 个问题，继续工作。",
       "dismiss_question_without_answering": "忽略问题而不回答",
       "n_still_unanswered": "{{count}} 个未回答",
       "next": "下一步",
@@ -21358,6 +21366,7 @@
         "apply_to_open_chats": "应用到已打开的聊天",
         "apply_failed": "无法更改已打开的聊天。请重试。",
         "applied_not_saved_other": "已应用到 {{count}} 个已打开的聊天，但 {{productName}} 无法保存默认模式。",
+        "saved_not_synced": "默认值已更改，但断电可能会撤销此更改。",
         "apply_changed": "另一个窗口更改了默认模式。此页面现在显示它。",
         "policy_fallback": "你的组织策略禁止{{mode}}，因此新聊天以常规模式开始。",
         "gateway_yolo": "整个网关已开启 YOLO，因此已打开的聊天保持 YOLO。"
@@ -23052,10 +23061,17 @@
       "voice_setup": "请在设置中设置语音输入",
       "take_heard_words": "发送“{{words}}”",
       "not_sent": "未发送",
+      "not_sent_dropped": "未发送。几秒内不点“发送”就会丢弃。",
+      "kept_goes": "{{time}}后丢弃",
+      "allow_at_end": "要允许，请滚动到末尾",
+      "card_needs_ok": "需要你允许",
+      "card_has_question": "有一个问题",
+      "answer_not_sent": "你的回答没有送达。请重新回答。",
       "stop_listening": "停止聆听",
       "stop_voice": "停止朗读",
       "listening_ended": "聆听已停止",
-      "status_speaking": "正在朗读"
+      "status_speaking": "正在朗读",
+      "voice_failed": "语音输入失败"
     },
     "step": {
       "an_app": "某个应用",

@@ -1070,8 +1070,11 @@ class ProfileStore:
         return self._snap
 
     def all_profiles(self) -> "list[Profile]":
-        """Every loaded profile (for the boot-time floor assertion)."""
-        self._ensure_fresh()
+        """Every profile in the current snapshot, WITHOUT refreshing.
+
+        Call :meth:`resolved` first: it refreshes, and this reads the state it
+        just made current, so one question walks the profiles directory once.
+        """
         return list(self._snap.by_name.values())
 
 
@@ -1334,7 +1337,9 @@ def all_profile_pinned_commands() -> "tuple[str, ...]":
     rather than under-locks). Empty on an ungoverned standalone host.
     """
     pins: list[str] = []
-    for profile in _store().all_profiles():
+    store = _store()
+    store.resolved()
+    for profile in store.all_profiles():
         pins.extend(profile.pinned_command_patterns())
     # Order-preserving de-dup.
     return tuple(dict.fromkeys(pins))
@@ -1368,7 +1373,9 @@ def assert_profile_floor(ceiling: "object") -> None:
 
     if not isinstance(ceiling, GovernanceCeiling):
         return
-    for profile in _store().all_profiles():
+    store = _store()
+    store.resolved()
+    for profile in store.all_profiles():
         assert_governance_floor(ceiling, profile)  # raises PlatformCompositionError on weakening
 
 

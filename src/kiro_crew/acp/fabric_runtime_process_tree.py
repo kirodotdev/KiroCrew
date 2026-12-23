@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import os as _kernel_os
 import pathlib as _pathlib
 from collections.abc import Callable, Mapping
 from concurrent.futures import Executor
@@ -23,7 +22,6 @@ from kiro_crew.acp.runtime_process_tree import (
     ChildRecord,
     TreePass,
     TreeProbes,
-    _read_task_children,
     _recorded_start,
 )
 
@@ -37,19 +35,6 @@ def _proc_bytes(path: str) -> bytes:
     """One unbuffered bytes read of a ``/proc`` file."""
     with open(path, "rb", buffering=0) as proc_file:
         return proc_file.read()
-
-
-def _lean_task_children(pid: int) -> list[int]:
-    """``_direct_children`` on ``/proc``; a file that is not ASCII is read the stock way."""
-    tasks = f"{_PROC_ROOT}/{pid}/task"
-
-    def read(tid: str) -> str:
-        raw = _proc_bytes(f"{tasks}/{tid}/children")
-        if raw.isascii():
-            return raw.decode("ascii")
-        return _pathlib.Path(tasks, tid, "children").read_text()
-
-    return _read_task_children(lambda: _kernel_os.listdir(tasks), read)
 
 
 def _lean_basename(pid: int) -> bytes | None:

@@ -278,7 +278,8 @@ class _Starts:
 
         async def holds(self: Any) -> tuple[Any, ...]:
             era, tier, ssh = self._raw_era, self._sandbox_tier, self._forward_ssh
-            return self._spec_generation, era, tier, ssh, self._kas_telemetry
+            read = self._kas_telemetry, self._codex_external_sandbox
+            return self._spec_generation, era, tier, ssh, *read
 
         monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: config)
         monkeypatch.setattr(

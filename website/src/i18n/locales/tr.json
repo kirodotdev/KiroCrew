@@ -5397,7 +5397,13 @@
       "copy_user_id": "Kullanıcı kimliğini kopyala",
       "user_id_copied": "Kopyalandı",
       "user_id_copy_failed": "Kopyalanamadı",
-      "usage_window_not_started": "Bir sonraki isteğinle başlar"
+      "usage_window_not_started": "Bir sonraki isteğinle başlar",
+      "see_plans": "app.kiro.dev'de planları gör",
+      "using_add_on_credits": "Ek kredi kullanılıyor",
+      "using_bonus_credits": "Bonus kredi kullanılıyor",
+      "usage_limit_reached": "{{name}} doldu. {{time}} sonrasında devam edebilirsin.",
+      "see_add_on_credits": "app.kiro.dev'de ek kredileri gör",
+      "other_add_on_credits": "Diğer ek krediler"
     },
     "kiroCliSignInInTerminal": {
       "copy_sign_in": "Oturum açma komutunu kopyala",
@@ -6855,6 +6861,9 @@
       "custom_answer": "Özel yanıt",
       "dismiss": "Kapat",
       "dismiss_hint": "Soruyu kapatmak, ajanın yanıt beklemesini durdurur.",
+      "dismiss_hint_short": "Kapat: ajan yanıtınız olmadan devam eder.",
+      "dismiss_hint_short_all_one": "Kapat: ajan {{n}} soruyu atlar ve devam eder.",
+      "dismiss_hint_short_all_other": "Kapat: ajan {{n}} sorunun tamamını atlar ve devam eder.",
       "dismiss_question_without_answering": "Soruyu yanıtlamadan kapat",
       "n_still_unanswered": "{{count}} soru hâlâ yanıtsız",
       "next": "İleri",
@@ -22884,6 +22893,7 @@
         "apply_failed": "Açık sohbetler değiştirilemedi. Yeniden dene.",
         "applied_not_saved_one": "{{count}} açık sohbete uygulandı, ancak {{productName}} varsayılanı kaydedemedi.",
         "applied_not_saved_other": "{{count}} açık sohbete uygulandı, ancak {{productName}} varsayılanı kaydedemedi.",
+        "saved_not_synced": "Varsayılan değişti, ancak bir elektrik kesintisi bunu geri alabilir.",
         "apply_changed": "Başka bir pencere varsayılanı değiştirdi. Bu sayfa artık onu gösteriyor.",
         "policy_fallback": "Kuruluşunun ilkesi {{mode}} modunu engelliyor, bu yüzden yeni sohbetler Normal ile başlar.",
         "gateway_yolo": "YOLO tüm ağ geçidi için açık, bu yüzden açık sohbetler onda kalır."
@@ -23586,10 +23596,17 @@
       "voice_setup": "Ayarlar'da sesli girişi kurun",
       "take_heard_words": "“{{words}}” gönderin",
       "not_sent": "Gönderilmedi",
+      "not_sent_dropped": "Gönderilmedi. Gönder’e basmazsanız birkaç saniye içinde silinir.",
+      "kept_goes": "{{time}} sonra silinir",
+      "allow_at_end": "İzin vermek için sona kaydırın",
+      "card_needs_ok": "Onayınız gerekiyor",
+      "card_has_question": "Bir sorusu var",
+      "answer_not_sent": "Yanıtınız iletilemedi. Yeniden yanıtlayın.",
       "stop_listening": "Dinlemeyi durdurun",
       "stop_voice": "Okumayı durdur",
       "listening_ended": "Dinleme durdu",
-      "status_speaking": "Sesli okunuyor"
+      "status_speaking": "Sesli okunuyor",
+      "voice_failed": "Sesli giriş başarısız oldu"
     },
     "step": {
       "an_app": "bir uygulama",
