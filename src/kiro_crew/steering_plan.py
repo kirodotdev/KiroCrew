@@ -36,6 +36,7 @@ which documents the bounded section kept. A member chat's folder guides are
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import logging
 import os
 import re
@@ -430,19 +431,22 @@ def _markdown_in(folder: Path) -> list[Path]:
     return [folder / name for name in names if name.endswith(".md") and name[0] != "."]
 
 
-def _claude_loads_whole(path: Path) -> bool:
-    """Whether Claude Code loads the rule at *path* whole, at a session's start.
+def _claude_whole_rule(path: Path) -> bytes | None:
+    """The bytes of the rule at *path* when Claude Code loads it whole at a session's
+    start, else ``None``.
 
     Not one whose front matter names ``paths`` (it loads only beside a matching file),
     nor one past the read cap.
     """
     if not _claude_import_admitted(str(path)):
-        return False
+        return None
     head = safe_read_prefix(str(path), _CLAUDE_MEMORY_READ_BYTES + 1)
     if head is None or len(head) > _CLAUDE_MEMORY_READ_BYTES:
-        return False
+        return None
     opened = head.decode("utf-8", errors="replace").removeprefix("\ufeff").lstrip()
-    return not (opened.startswith("---") and "paths" in opened[3:].partition("\n---")[0])
+    if opened.startswith("---") and "paths" in opened[3:].partition("\n---")[0]:
+        return None
+    return head
 
 
 def _shared_claude_rules(project: str | None, *, launched: bool) -> dict[str, Path]:
@@ -467,17 +471,16 @@ def _shared_claude_rules(project: str | None, *, launched: bool) -> dict[str, Pa
         return {}
     sent = {_plain_file(entry, home, masks) for entry in _markdown_in(steering)}
 
-    def stamp(rule: Path, file: Path) -> str:
-        state = file.stat()
-        way = [rule.lstat(), state, rules.stat()]
+    def times(rule: Path, file: Path) -> list[tuple[int, int, int]]:
+        way = [rule.lstat(), file.stat(), rules.stat()]
         # Claude Code itself writes in ``~/.claude``, and most programs in the home folder.
         if file.parent not in (home, claude):
             way.append(file.parent.stat())
         settings = claude / "settings.json"
         if settings.exists():
             way += [settings.lstat(), settings.stat()]
-        changed = max(step.st_ctime_ns for step in way)
-        return f"{state.st_mtime_ns}:{changed}:{state.st_size}:{file}"
+        # On Windows ``st_ctime_ns`` is when a file was made, so neither time is enough alone.
+        return [(step.st_ctime_ns, step.st_mtime_ns, step.st_size) for step in way]
 
     found: dict[str, Path] = {}
     for rule in _markdown_in(rules):
@@ -485,15 +488,16 @@ def _shared_claude_rules(project: str | None, *, launched: bool) -> dict[str, Pa
             file = _plain_file(rule, home, masks)
             if file is None or file not in sent:
                 continue
-            seen = stamp(rule, file)
+            seen = times(rule, file)
             # The system opens the link itself here: text such as ``team.md/`` names no file.
+            body = _claude_whole_rule(file) if os.path.samefile(rule, file) else None
             if (
-                os.path.samefile(rule, file)
-                and _claude_loads_whole(file)
+                body is not None
                 and _plain_file(rule, home, masks) == file
-                and stamp(rule, file) == seen
+                and times(rule, file) == seen
             ):
-                found[seen] = file
+                digest = hashlib.sha256(repr(seen).encode() + body).hexdigest()
+                found[f"{digest}:{file}"] = file
         except OSError:
             continue
     return found
@@ -554,16 +558,17 @@ def claude_user_memory_stamps(project: str | None) -> dict[str, Path]:
     """The :func:`claude_user_memory_files` of a running process, whose own environment
     its session answers for (``LLMProvider.user_memory_loaded``).
 
-    Each is under a stamp of its path, its size, and when it, its link, their folders and
-    the user's settings file last changed. So a file that was edited, or taken out and
-    put back, gets a new stamp: Claude Code may have read its folder in between.
+    Each is under a stamp: a digest of its bytes and of the times and sizes of it, its
+    link, their folders and the user's settings file, then its path. So a file that was
+    edited, or taken out and put back, gets a new stamp: Claude Code may have read its
+    folder in between.
     """
     return _read_in_time(lambda: _shared_claude_rules(project, launched=True))
 
 
 def stamped_paths(stamps: Iterable[str]) -> frozenset[str]:
     """The path in each of *stamps* (:func:`claude_user_memory_stamps`)."""
-    return frozenset(stamp.split(":", 3)[3] for stamp in stamps)
+    return frozenset(stamp.split(":", 1)[1] for stamp in stamps)
 
 
 def claude_memory_imports_agents_md(project: str | None) -> bool:

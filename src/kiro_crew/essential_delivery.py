@@ -66,6 +66,9 @@ _RETAINED: OrderedDict[tuple[str, str], dict[str, tuple[str, str]]] = OrderedDic
 _RETAINED_LOCK = threading.Lock()
 #: Conversations kept; the oldest goes first, and its next resume sends in full.
 _RETAINED_MAX = 512
+#: Bytes of file names kept for one conversation or live session. It guards the gateway's
+#: memory: :data:`_RETAINED` outlives the sessions, and a name can be long.
+LEFT_OUT_MAX_BYTES = 32_768
 
 
 def reset_retained_for_tests() -> None:
@@ -177,7 +180,12 @@ class EssentialDelivery:
     def _keep_left_out(self, files: frozenset[str], epoch: int) -> None:
         with self._lock:
             if self._epoch == epoch:
-                self._retain(LEFT_OUT_SLOT, "\0".join(sorted(files)), "")
+                names = "\0".join(sorted(files))
+                if len(names.encode("utf-8", "surrogatepass")) > LEFT_OUT_MAX_BYTES:
+                    # Not known, never a part of it: the next resume sends the steering again.
+                    self._drop_retained(LEFT_OUT_SLOT)
+                else:
+                    self._retain(LEFT_OUT_SLOT, names, "")
                 self.steering_owed = False
 
     def name_conversation(self, session_key: str | None, native_session_id: object) -> None:
@@ -228,6 +236,13 @@ class EssentialDelivery:
             _RETAINED[self._conversation] = kept
             while len(_RETAINED) > _RETAINED_MAX:
                 _RETAINED.popitem(last=False)
+
+    def _drop_retained(self, slot: str) -> None:
+        """Drop *slot*'s kept receipt alone."""
+        if self._conversation is None:
+            return
+        with _RETAINED_LOCK:
+            _RETAINED.get(self._conversation, {}).pop(slot, None)
 
     def _forget_retained(self) -> None:
         """Drop this conversation's kept receipts, once its history may lack what they name."""

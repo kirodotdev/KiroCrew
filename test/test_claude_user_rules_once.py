@@ -1,9 +1,8 @@
 """A steering file Claude Code loads itself from the user's config directory arrives once.
 
-``~/.claude/rules/*.md`` and ``~/.claude/CLAUDE.md`` reach a Claude Code session through
-its ``user`` setting source. When one of them is, links to or imports a file of
-``~/.kiro/steering``, Crew leaves its own copy out: at session start, after a compaction
-and in a member's essentials. A layout Claude Code does not load whole, and any doubt
+``~/.claude/rules/*.md`` reaches a Claude Code session through its ``user`` setting
+source. When the same file is directly in ``~/.kiro/steering`` too, Crew leaves its own
+copy out: at session start, after a compaction and in a member's essentials. A layout Claude Code does not load whole, and any doubt
 about it, keeps Crew's copy: a rule sent twice costs tokens, one sent never is lost.
 A file linked or edited after the session started keeps Crew's copy too: Claude Code has
 not read it. Driven through the real builder and a real Claude Code provider.
@@ -25,7 +24,7 @@ import pytest
 import test_claude_shared_runtime as shared
 from pinned_staging_helpers import _symlink_or_skip
 
-from kiro_crew import platform_compat
+from kiro_crew import essential_delivery, platform_compat
 from kiro_crew import steering_plan as plan
 from kiro_crew.acp import agent_env, claude_settings_sources, client, client_claude_session
 from kiro_crew.acp.claude_start_memory import user_memory_at_start
@@ -528,6 +527,37 @@ def test_a_rule_taken_out_and_put_back_keeps_crews_copy(home, tmp_path, change):
     assert _turn(tmp_path, provider, fresh=False).count(RULE) == 1
 
 
+class _MadeOnce:
+    """A stat whose ``st_ctime_ns`` is when the file was made, as on Windows."""
+
+    st_ctime_ns = 1
+
+    def __init__(self, real: os.stat_result) -> None:
+        self._real = real
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._real, name)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_edit_and_restore_the_time, _put_the_link_back, _write_the_settings_again],
+)
+def test_a_change_the_windows_change_time_does_not_show(home, tmp_path, monkeypatch, change):
+    _linked_rule(home)
+    _write_the_settings_again(home)
+    real = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda self, **how: _MadeOnce(real(self, **how)))
+    monkeypatch.setattr(Path, "lstat", lambda self: self.stat(follow_symlinks=False))
+    provider = _provider(tmp_path / "project")
+    assert RULE not in _turn(tmp_path, provider, fresh=False)
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "stat", real)
+        _let_the_file_clock_move(tmp_path)
+        change(home)
+    assert _turn(tmp_path, provider, fresh=False).count(RULE) == 1
+
+
 @pytest.mark.parametrize("change", [_link_after, _edit_after, _swap_the_link])
 def test_a_rule_changed_after_the_start_keeps_crews_copy(home, tmp_path, monkeypatch, change):
     """Claude Code reads its rules at a session's start, so it has not seen the change."""
@@ -613,6 +643,37 @@ def test_a_resume_that_still_loads_the_rule_sends_no_steering(home, tmp_path):
     assert RULE not in message and "Only Crew has this one." not in message
 
 
+@pytest.mark.parametrize("over", [False, True])
+def test_a_list_of_left_out_files_past_its_bound_is_not_kept(home, tmp_path, monkeypatch, over):
+    """An earlier list goes too, so the next resume sends the steering again."""
+    rule = _linked_rule(home).resolve()
+    provider = _native_session(tmp_path / "project")
+    _deliver(provider, _turn(tmp_path, provider))
+    assert provider.essential_delivery.kept_left_out() == {str(rule)}
+
+    size = len(str(rule).encode())
+    monkeypatch.setattr(essential_delivery, "LEFT_OUT_MAX_BYTES", size - over)
+    _deliver(provider, _turn(tmp_path, provider, fresh=False))
+    assert provider.essential_delivery.kept_left_out() == (None if over else {str(rule)})
+    monkeypatch.setattr(essential_delivery, "LEFT_OUT_MAX_BYTES", 10 * size)
+    message = _resumed(tmp_path, _native_session(tmp_path / "project"))
+    assert ("the steering is re-sent" in message) == over
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_a_session_records_as_many_rules_as_fit_its_bound(home, tmp_path, monkeypatch, over):
+    """Crew sends the ones past it, and still leaves out the ones before it."""
+    first = _write(home / ".kiro/steering/a.md", "# First\n\nThe first rule.\n")
+    _link(home / ".claude/rules/a.md", first)
+    _linked_rule(home)
+    size = sum(len(stamp.encode()) + 1 for stamp in plan.claude_user_memory_stamps(None))
+    monkeypatch.setattr(essential_delivery, "LEFT_OUT_MAX_BYTES", size - over)
+    provider = _provider(tmp_path / "project")
+    assert len(provider.user_memory_loaded) == 2 - over
+    message = _turn(tmp_path, provider)
+    assert message.count(RULE) == over and "The first rule." not in message
+
+
 def test_a_members_resume_brings_the_project_memory_nothing_loads_now(env):
     """The essentials do not hold the project's ``CLAUDE.md``, only the session start did."""
     home = Path.home()
@@ -685,7 +746,7 @@ def test_a_failed_read_before_the_start_keeps_crews_copy(home, tmp_path, monkeyp
     assert _turn(tmp_path, provider).count(RULE) == 1
 
 
-@pytest.mark.parametrize("loads", [frozenset({"1:2:/a b", "3:4:/c"}), frozenset()])
+@pytest.mark.parametrize("loads", [frozenset({"1f:/a b", "2e:/c"}), frozenset()])
 def test_a_shared_runtime_session_reports_its_own_record(harness, tmp_path, loads):
     plane = shared._Plane({"sessionId": "s-1", "modes": {"currentModeId": "default"}})
     runtime = shared._claude_runtime(plane)
@@ -955,7 +1016,7 @@ def test_a_rule_only_claude_code_has_is_not_counted(home, tmp_path):
 @pytest.mark.parametrize("moment", ["read", "link"])
 def test_a_rule_that_changes_while_it_is_read_keeps_crews_copy(home, monkeypatch, moment):
     steering = _linked_rule(home)
-    whole = plan._claude_loads_whole
+    whole = plan._claude_whole_rule
 
     def change(path):
         answer = whole(path)
@@ -966,7 +1027,7 @@ def test_a_rule_that_changes_while_it_is_read_keeps_crews_copy(home, monkeypatch
             _link(home / ".claude/rules/team.md", _write(home / "other.md", BODY))
         return answer
 
-    monkeypatch.setattr(plan, "_claude_loads_whole", change)
+    monkeypatch.setattr(plan, "_claude_whole_rule", change)
     assert plan.claude_user_memory_files(None) == frozenset()
 
 
@@ -1000,7 +1061,7 @@ def test_a_disk_that_does_not_answer_holds_one_read_and_keeps_crews_copy(
 ):
     _linked_rule(home)
     provider = _provider(tmp_path / "project")
-    answers, whole, reads = threading.Event(), plan._claude_loads_whole, []
+    answers, whole, reads = threading.Event(), plan._claude_whole_rule, []
 
     def wait(path):
         reads.append(path)
@@ -1009,7 +1070,7 @@ def test_a_disk_that_does_not_answer_holds_one_read_and_keeps_crews_copy(
 
     try:
         with monkeypatch.context() as patched:
-            patched.setattr(plan, "_claude_loads_whole", wait)
+            patched.setattr(plan, "_claude_whole_rule", wait)
             # The read waits on an event set below, so it is late at any limit.
             patched.setattr(plan, "_USER_MEMORY_READ_S", 0.01)  # flake-ok: an event decides
             assert _turn(tmp_path, provider).count(RULE) == 1
@@ -1069,7 +1130,7 @@ def test_a_failed_read_keeps_crews_copy(home, tmp_path, monkeypatch):
     def fail(*_):
         raise RuntimeError("unexpected")
 
-    monkeypatch.setattr(plan, "_claude_loads_whole", fail)
+    monkeypatch.setattr(plan, "_claude_whole_rule", fail)
     assert plan.claude_user_memory_files(None) == frozenset()
     assert _turn(tmp_path, _provider(tmp_path / "project")).count(RULE) == 1
 
