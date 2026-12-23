@@ -991,7 +991,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   legitimately serve results up to their TTL, and an undated "Online" reads as
   "now". A remote result may additionally carry **`authChallenge`** and, when
   the grant lookup produced a verdict, **`authGrantPresent`**. Both ride the
-  same cache and are described with `needs_auth` below.
+  same cache and are described with `needs_auth` below. With the Runtime Fabric
+  preview on, a remote handshake also tells `mcp_remote_session_fabric` whether the
+  server issued an `Mcp-Session-Id`: chats on one KAS engine share a connection only to
+  a server that issued none ([acp-client](../system-specs/modules/acp-client.md), "A
+  remote server that keeps a session keeps one per chat").
 - Timeout is `dashboard.mcp_probe_timeout_secs` (default 15s;
   `_PROBE_TIMEOUT_SECS` is the fallback if config is not loaded yet), widened
   for a local server as described above. Results
@@ -2101,7 +2105,7 @@ MCP Management; that choice is stored as an override and survives later
 ### With the Runtime Fabric off
 
 Kiro Crew's own servers are stubbed by default, served over the loopback HTTP front
-on KAS, and a person's stdio servers are scoped per session and launched lazily only
+on KAS, and a person's servers are scoped per session, the stdio ones launched lazily, only
 with the Runtime Fabric feature preview on (`edition_locks.runtime_fabric_on`, frozen at
 gateway start). With it off each is main's:
 
@@ -3286,7 +3290,9 @@ same reason), are appended to `<socket>.mcp-ended` (owner-only, digests only,
 when that write fails the DELETE is answered `500` and the subscribe with an error, unsent.
 The next daemon reads the file before its front serves (`open_ended`) and, when it cannot,
 resumes nothing. The file outranks what the gateway carries, and past 16,384 ids it forgets
-those of grants that are gone (`test_mcp_http_ended_sessions.py`).
+those of grants that are gone. A live chat that still loses one to that bound is marked
+whole in its place, so its engine opens each of its servers again after a restart and
+subscribes again (`_compact`, `test_mcp_http_ended_sessions.py`).
 Left over: when nothing was carried, until an engine process sends
 the restarted daemon one `initialize` (a new chat, a session load, or the first such
 reset), each of its sessions' first request per server still meets the `404` once.
@@ -3298,7 +3304,9 @@ lock and the gate place its handler waited in are freed for another chat's stub 
 server. The same holds for a frame taken off a session's queue: before the front waits
 for anything, a new frame is queued and each dropped server request's refusal is written,
 and an event a dropped stream took and never wrote goes back to the head of the queue.
-A request is its grant's from its arrival until it is sent (`_Grant.arriving`): a cancel,
+A request of a session is its grant's from its arrival until it is sent (`_Grant.arriving`,
+keyed by server, session and request id; a handshake names no session, and every server's
+is numbered 0 on the one grant, so none is held there): a cancel,
 or a session's hard stop, that comes while it waits for its session's rebuild or verdict
 withdraws it, so no stop reaches the server ahead of its call. A shared server's request
 is handed to the client under an id of the session's own, which names that run of the

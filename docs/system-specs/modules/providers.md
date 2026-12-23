@@ -2439,7 +2439,13 @@ adapted runtime harness neither bypasses the bound nor changes the Kiro path.
 - **A non-runtime backend (not a member)** → `AcpClient.ensure_ready()`, one
   process per session with no shared runtime. The branch is expressed as
   positive membership, not `not is_claude_backend`, so a harness added later
-  does not inherit the kiro-family path (harness-parity H5).
+  does not inherit the kiro-family path (harness-parity H5). A session of a member of
+  `ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS` (claude, goose, DeepSeek Harness) takes the
+  shared runtime when its start was given a place on one: a dashboard chat with the
+  harness's switch on, and with the runtime fabric on a cron run, an app turn or a workflow
+  step too, on a harness and a release recorded for it
+  ([runtime-ownership](runtime-ownership.md), "With Runtime Fabric on a harness shares only
+  what was recorded for it").
 
 `AcpProvider.is_acp_runtime_backend` reads `ACP_BACKENDS_ACP_RUNTIME` directly.
 There is no indirection function and no env switch in front of it, so the

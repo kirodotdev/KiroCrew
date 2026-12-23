@@ -1381,6 +1381,12 @@ class CodexHarness(MembershipHarness):
         if not servers:
             return params, agent
         params = {**params, "mcpServers": [_relayed(element) for element in servers]}
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.acp.codex_session_fabric import own_launches
+
+            params["mcpServers"] = own_launches(params["mcpServers"])
         if method not in (METHOD_SESSION_NEW, METHOD_SESSION_RESUME):
             return params, agent
         meta = {

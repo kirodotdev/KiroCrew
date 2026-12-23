@@ -213,7 +213,7 @@ asserts is safe), on KAS an engine `kas_chat_sharing_ready` accepts, no session
 environment, no working directory of its own (`session_mounts.confined`: a Crew API
 conversation run in its own folder is refused `session_workspace`, with the fabric on as
 off, because a shared process was spawned in another folder), persistent memory mode, an
-origin in `SHAREABLE_ORIGINS` (a dashboard
+origin in `SHAREABLE_ORIGINS` that the harness was recorded sharing (below; a dashboard
 chat, a Bot's chat, a conductor and its workers, a cron run, whose forced end kills only
 what the kill gate grants, an app's agent turn, a consolidation lane, or a workflow
 step), and for a Bot (crew member) session a member record that can be read.
@@ -312,18 +312,21 @@ hold no lease, so 64 counts leases only, and they die with it too. A person's st
 ("People and background on their own engines", above), so a worker engine's death does
 not reach a person's chat. An engine founded for people's starts still holds up to 64
 chats of the gateway's one pool, the owner's and every teammate's alike, so its death
-interrupts each of them that has a turn in flight, and each recovers as above. Those
-chats also share the engine's one connection to each remote MCP server, and with it the
-OAuth client that connection registered: when the server has forgotten that client, a
-mid-session re-sign-in from any of them, and from a chat that joins the engine later,
-reuses it and is refused (seen against a stand-in sign-in server; the link's routing is
-acp-client.md's mid-session sign-in). With the fabric off a new chat starts an engine of
-its own, which registers again; a chat whose own engine outlived the server's memory
-meets the same refusal there (read, not run).
+interrupts each of them that has a turn in flight, and each recovers as above. Each
+chat has its own connection to a remote MCP server, and so its own `Mcp-Session-Id`
+([acp-client](acp-client.md), "A remote server that keeps a session keeps one per
+chat"), and the OAuth client that connection registered. When the server has forgotten
+that client, a mid-session re-sign-in over that connection reuses it and is refused
+(seen against a stand-in sign-in server; the link's routing is acp-client.md's
+mid-session sign-in), while a chat that joins the engine later registers again, as on
+an engine of its own (run on the same stand-in). Chats share the connection and its
+client only to a server that keeps no session. With the fabric off a chat whose own
+engine outlived the server's memory meets the same refusal (read, not run).
 
 Who shares: every caller of the gateway takes the one pool (`share_principal_of`
 answers `POOL_PRINCIPAL`), with Shared Crew on or off, and app turns, consolidation
-lanes and workflow steps are shareable origins as chats are (`SHAREABLE_ORIGINS`).
+lanes and workflow steps are shareable origins as chats are (`SHAREABLE_ORIGINS`) on a
+harness in `ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS`.
 Nothing splits the pool by person or by app. A stored
 `agent.chat_runtime_sharing_isolate_people` is an unknown key: it loads without an
 error, is kept on save as main keeps any unknown key, and nothing reads it.
@@ -645,6 +648,60 @@ harness share chats is one row in that table. Both harness refusals
 (`backend_not_chat_shareable`, `harness_switched_off`) are logged at INFO while the
 preview is unset, since every chat on such a harness meets one, and at WARNING when
 the preview was turned on by hand; every other refusal is a WARNING.
+
+**With Runtime Fabric on a harness shares only what was recorded for it.** The recordings
+are named sets and one table in `agent_sdk.backends_sessions`, each with what was measured
+and on which release; with the fabric off nothing reads them.
+
+- `ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION`: one process keeps two sessions' MCP servers of
+  the same name apart. Crew mounts its servers under the same names in every session, each
+  with that session's own token. A harness outside it keeps an engine per session,
+  `same_name_mcp_unrecorded`. Measured for all five by the Real Adapter Contract lane
+  (`test_real_adapter_harness_probe.py`) and, on KAS, `test_kas_subagent_sharing_real.py`.
+- `CHAT_SHARING_MIN_VERSIONS`: the oldest release recorded. A harness with no row is
+  refused `harness_version_unrecorded`. The release a process runs is known only once it
+  answered `initialize`, so it is read then, before the lease table publishes the engine
+  (`HarnessAdapter.chat_sharing_version`: `agentInfo.version`, or for DeepSeek Harness,
+  whose handshake says 0.0.1 on every release, the version its launch read off disk). An
+  engine below the floor, or one that states no release, stays with the session that
+  started it and is closed to joins (`harness_below_recorded_floor`, `chat_joinable`), in
+  the instance slice it started in. For the next `BELOW_FLOOR_SECS` (10 minutes) that
+  harness's starts are refused before they spawn, so they start as main's do; after that
+  one start asks again, which is how an upgraded adapter begins to share without a restart.
+  KAS has no row: its floor is `KAS_CHAT_SHARING_MIN_ENGINE`, above.
+- `ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS`: cron runs, app turns, consolidation lanes and
+  workflow steps may share too. A harness outside it shares dashboard chats only, as main
+  does, and refuses the others with main's code (`origin_not_dashboard`).
+
+Each code is worked out from what is missing (`unrecorded_reason`), so there is no list of
+exceptions: a harness added to `CHAT_RUNTIME_SHARING_HARNESSES` alone shares with the
+fabric off and keeps an engine per session with it on until its recordings are added. Off
+KAS the sharing key carries the work directory, so two cron jobs share an engine only when
+they run in one project folder, and a job in its own folder has an engine of its own.
+Pinned by `test_shared_engine_recordings.py`.
+
+codex-acp 2.15.0 starts a session's servers again for each session, but while a neighbour
+calls one of them, a start that declares the very same launch waits for it up to the
+30-second `mcpStartupAwaitTimeoutMs` cap. With the fabric on each codex request makes its
+launches its own (`acp/codex_session_fabric.py`, one more env entry on each stdio server
+without a session token), so a start never waits for a neighbour's call; with it off the
+array is main's.
+
+A shared goose session's permission request reads which servers that session placed. Main's
+marker for such a session cannot answer, so with the fabric off the first tool call that
+asks ends the turn with an error; with it on the session is a `FabricGooseSession`
+(`acp/goose_session_fabric.py`), which answers as a goose session on its own process does.
+It also takes the agent spec's `toolsSettings` shell and write allowlists from the spec its
+array was projected from and stamps them on the session's handle, so the gate's
+`spec-shell-allowlist` and `spec-write-allowlist` rows refuse the same calls there,
+`AUTO_APPROVE` runs included. Those rows judge only a call goose asks about, so with the
+fabric on the shared process runs on a goose home Crew builds in its private-state
+directory (`build_shared_goose_home`), the one a per-chat goose process gets: no
+`permission.yaml`, `summon` (`delegate`) and `extensionmanager` off, the operator's session
+store linked in. A process that cannot be given one does not start (no private directory, an
+unreadable `config.yaml`, Windows), as a per-chat goose session does not. With the fabric
+off the shared process keeps the operator's home, as main's preview does. Pinned by
+`test_goose_shared_spec_gate.py`.
 
 The preview also moves KAS onto Crew's own pinned engine by itself
 (`kas_route.REASON_SHARING_PREVIEW`), so it works from the Feature previews row
@@ -1012,12 +1069,45 @@ Its contract:
 - **Keys.** A session's own key; a cron job's streak is keyed `cron:<job.id>`.
 - **Table bounds.** At most `_SHARED_STREAK_MAX_KEYS` (512) keys, evicting the
   least recently touched; a key longer than 256 characters is stored as a
-  `sha256:` digest, never truncated.
+  `sha256:` digest, never truncated. With the runtime fabric on one engine's death counts
+  up to 64 sessions, so a row past the 512th is evicted only an hour after its last death
+  (`runtime_recovery_fabric.STREAK_KEEP_SECS`), when no retry ladder still reads it.
 - **User-facing strings.** When the shared ceiling is reached the dashboard says
-  "The agent process this chat shares kept restarting — please retry."
+  "The agent process this chat shares kept restarting — please retry." With the fabric on
+  the retry row before it says "The agent process this chat shares restarted — retrying…";
+  a chat alone on its engine keeps main's "Connection lost" row. A failed sub-agent's
+  error names the shared engine to its parent (`subagent_shared_death_fabric`).
 - **Sub-agent guard.** A sub-agent whose provider died resets its parent only
   when `caused_by_this_session` is true; on a shared runtime's death the parent
   and its co-tenants are left alone.
+
+**When a shared engine dies, its chats come back on few engines** (fabric on,
+`runtime_recovery_fabric`). Every tenant re-queues its turn at once, and placed one by one
+each start found the open engines busy with the others' turns: 40 chats came back on 10
+engines (4.0 GiB) instead of 3 (1.8 GiB), with the last answer at 60 s either way. So the
+chats of one death are one wave:
+
+- The wave opens at most one engine for each `CHATS_PER_ENGINE` (16) of its chats, four for
+  a full engine. A chat takes the engine with a free start place that runs the fewest turns,
+  past `BUSY_TURNS` too; with none free and the wave's engines open, it waits for a place.
+  An engine whose heap has no room for it ("An engine's JavaScript heap") is passed over and
+  not counted as one of the wave's.
+- A chat leaves the wave when it is placed. After `WAVE_SECS` (120 s) a chat still in it is
+  placed as any other start. A chat an unconfirmed close sends back to its engine goes there
+  first.
+- A chat that loses its turn to `ALONE_AFTER` (2) shared deaths in a row may be what ends
+  them, so its next start gets an engine nothing joins (`starts_alone`), while
+  `ENGINE_COST_MB` fits the agent budget's room. The turn that lands clears its streak, and
+  so this too.
+- A start that waits on another start's launch leaves it after `LAUNCH_WAIT_SECS` (20 s; a
+  background start `BACKGROUND_LAUNCH_WAIT_SECS`, 120 s) and opens an engine; the launch goes
+  on for its own session and no other start joins it.
+- A chat whose Kiro workflow run another chat's new engine claimed is placed on that engine
+  ([kas-workflows](kas-workflows.md), "The dashboard").
+
+Every engine death still interrupts all of its up to 64 sessions, and each turn is re-queued
+once as described above. Pinned by `test_runtime_recovery_fabric.py` and
+`test_shared_engine_texts_fabric.py`.
 
 Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_a_shared_runtimes_death_is_nobodys_single_failure`,
@@ -1464,6 +1554,14 @@ recover.
 
 ## Known gaps
 
+- **A process a force-ended session detached stays until its engine ends.** On a shared
+  engine a force end stops the process tree of the command the session has running
+  ([learn-cron-dashboard](learn-cron-dashboard.md)). A process that left that tree on purpose
+  (`nohup … &` after its shell exited, a daemon) is under no session Kiro Crew can name, so
+  it waits for the engine's last tenant; the engine takes no new session from the force end
+  on. There is no process group or cgroup per chat, because the engine starts the tool
+  processes itself. On macOS and Windows the command tree is not signalled either: neither
+  can pin a process against pid reuse.
 - **Some of a Windows tree whose root exited is kept, not ended.** The next gateway ends
   the descendants an `AcpRuntime` recorded, by exact identity, but not an `AcpClient` tree,
   a descendant created after the last recorded pass, a token-less row, or a process the

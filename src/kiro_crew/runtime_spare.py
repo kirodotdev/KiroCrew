@@ -9,8 +9,9 @@ every engine again. It is killed after
 :data:`SPARE_IDLE_SECS` with nobody on it, so cold idle still reaches no agent
 process, at gateway shutdown (:func:`kill_spares`), and as soon as the host's free memory
 is at or below main's danger line (:func:`_look_at_memory`, which looks as the first spare is
-kept and then every :data:`PRESSURE_CHECK_SECS`): a spare is memory nobody uses. A process closed to joins,
-dead, not placed by sharing, or not KAS is never kept, nor on Windows one whose key
+kept and then every :data:`PRESSURE_CHECK_SECS`): a spare is memory nobody uses. A process
+closed to joins, dead, not placed by sharing, or of a harness outside
+``ACP_BACKENDS_WARM_SPARE`` is never kept, nor on Windows one whose key
 names its folder (:func:`_holds_folder`).
 """
 
@@ -37,10 +38,10 @@ PRESSURE_CHECK_SECS: Final = 5.0
 _state = {"closing": False}
 
 
-def _is_kas(runtime: Any) -> bool:
-    from kiro_crew.acp_backends import ACP_BACKEND_KAS
+def _keeps_spare(runtime: Any) -> bool:
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_WARM_SPARE
 
-    return getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS
+    return getattr(runtime, "acp_backend", None) in ACP_BACKENDS_WARM_SPARE
 
 
 def _holds_folder(entry: _Entry) -> bool:
@@ -73,7 +74,7 @@ def keep(table: RuntimeOwnership, entry: _Entry) -> bool:
         _state["closing"]
         or entry.closed
         or entry.key is entry.runtime
-        or not _is_kas(entry.runtime)  # harness-ok: KAS keeps a spare; every other host none
+        or not _keeps_spare(entry.runtime)
         or _holds_folder(entry)
         or not table._alive(entry)
         or table._drained_for_age(entry)  # past its age no chat is placed on it

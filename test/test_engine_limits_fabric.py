@@ -41,6 +41,8 @@ fabric = pytest.mark.usefixtures("runtime_fabric_on")
 
 _MEMORY_SHORT = runtime_spare._memory_short  # the fabric fixture plants its own
 _MIB = 1024 * 1024
+#: A pace no test lasts to the end of.
+_NEVER_SECS = 1e6
 #: A MiB of history in these tests' files: they would be 4 GiB otherwise.
 _SMALL_MIB = 1024
 
@@ -414,6 +416,23 @@ async def test_rf_row_52_an_engine_that_holds_the_session_is_no_place_for_its_se
 
 
 @pytest.mark.asyncio
+async def test_rf_row_52_a_stuck_launch_is_no_place_to_wait_for(table, place, budget, monkeypatch):
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 1)
+    budget.unread_host = True
+    budget.reading_at = 30.0
+    launch = rof._Founding(
+        key="k0", done=asyncio.get_running_loop().create_future(), sessions=["cron:a"], cap=64
+    )
+    table._foundings.append(launch)
+    with pytest.raises(_Parked):
+        # A launch under way is waited for: here its burst is full.
+        launch.sessions = [f"cron:{i}" for i in range(rof.start_burst())]
+        await place("k0", "cron:b")
+    launch.stuck = True
+    assert (await place("k0", "cron:b")).runtime.is_alive()
+
+
+@pytest.mark.asyncio
 async def test_rf_row_52_with_a_reading_the_ceiling_is_a_keys_own(table, start, monkeypatch):
     monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
     for i in range(6):
@@ -576,7 +595,7 @@ async def test_rf_row_60_a_host_short_of_memory_ends_every_spare(table, start, m
     assert busy.runtime.is_alive(), "only an engine nobody is on goes"
     await finished(table.spare_watch, "the watch, with no spare left")
     # A new one is looked at as it is kept, not a whole pace later.
-    monkeypatch.setattr(runtime_spare, "PRESSURE_CHECK_SECS", 1e6)
+    monkeypatch.setattr(runtime_spare, "PRESSURE_CHECK_SECS", _NEVER_SECS)
     assert await table.release(busy.lease, keep_spare=True) is None
     await finished(busy.runtime.ended.wait(), "the new spare ended")
 

@@ -544,7 +544,9 @@
           "values": [
             "auto_permission_mode",
             "backend_not_chat_shareable",
+            "harness_below_recorded_floor",
             "harness_switched_off",
+            "harness_version_unrecorded",
             "kas_engine_not_shareable",
             "mcp_registry_governed",
             "member_session",
@@ -553,6 +555,7 @@
             "none",
             "origin_not_dashboard",
             "other",
+            "same_name_mcp_unrecorded",
             "session_engine_native",
             "session_environment",
             "session_masks_unreadable",

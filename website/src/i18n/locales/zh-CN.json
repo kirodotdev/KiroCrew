@@ -10253,7 +10253,8 @@
         "superseded": "的登录已失效——新的请求已将其替换。请使用最新的“授权”按钮登录。",
         "expired": "的登录已失效——启动它的会话已结束。发送一条消息即可获取新的“授权”链接。",
         "timed_out": "的登录在完成前已超时。在消息中提到此服务器即可获取新的“授权”链接。",
-        "failed_next_step": "如需重新登录，请打开 MCP 服务器。"
+        "failed_next_step": "如需重新登录，请打开 MCP 服务器。",
+        "failed_new_chat": "请开始一个新聊天重新登录。这次登录没有完成。"
       },
       "notificationItem": {
         "acknowledged": "已确认",
@@ -10702,6 +10703,7 @@
         "tool_stalled_give_up": "工具似乎已停滞，请重试。",
         "session_stuck": "会话已卡住{{detail}}，请开始新的聊天。",
         "shared_runtime_restarting": "此聊天共用的智能体进程反复重启{{detail}}，请重试。",
+        "shared_runtime_retrying": "此聊天共用的智能体进程已重启{{detail}}，正在重试…",
         "empty_turn_give_up": "模型本轮未返回任何内容。重新发送你的消息即可继续。",
         "empty_turn_after_recovery": "模型本轮未返回任何内容（已尝试自动恢复）。重新发送你的消息即可继续。",
         "empty_turn_after_work": "本轮结束时没有给出最终回复。发送一条消息即可从中断处继续，已完成的步骤不会重新运行。",
@@ -10768,6 +10770,10 @@
         "mcp_organization_sign_in_needed_several": "你添加的这些 MCP 服务器未连接：{{names}}。它们使用你所在组织的登录，而 {{productName}} 聊天无法发起这种登录。要在这里使用它们，请从 MCP 配置中各服务器的条目里删除 oauth.mode，改为直接登录各服务器。",
         "mcp_organization_sign_in_needed_several_idp": "你添加的这些 MCP 服务器未连接：{{names}}。它们使用你所在组织的登录（{{idp}}），而 {{productName}} 聊天无法发起这种登录。要在这里使用它们，请从 MCP 配置中各服务器的条目里删除 oauth.mode，改为直接登录各服务器。",
         "mcp_client_secret_open": "添加客户端密钥",
+        "mcp_sign_in_elsewhere": "{{server}} 需要登录，登录卡片在聊天“{{chat}}”里。登录完成前，此聊天对 {{server}} 的调用会一直等待。",
+        "mcp_sign_in_in_line": "聊天“{{chat}}”中 {{other}} 的登录结束后，{{server}} 的登录会自动开始。",
+        "mcp_sign_in_queued": "另一个 MCP 服务器的登录或重新连接结束后，{{server}} 的登录会自动开始。",
+        "mcp_sign_in_worker": "工作聊天“{{chat}}”需要登录 {{server}}。请打开该聊天登录。",
         "harness_mode_changed": "此会话已切换到 {{mode}} 模式。",
         "harness_task_completed": "后台任务已完成：{{task}}{{detail}}",
         "harness_task_failed": "后台任务失败：{{task}}{{detail}}",

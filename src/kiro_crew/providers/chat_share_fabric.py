@@ -26,7 +26,12 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import fabric_session_verdict, runtime_ownership, turn_timing
+from kiro_crew import (
+    fabric_session_verdict,
+    runtime_ownership,
+    runtime_recovery_fabric,
+    turn_timing,
+)
 from kiro_crew.acp import chat_runtime_sharing_fabric, engine_native_leave
 from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_preview_on
 from kiro_crew.acp.chat_runtime_sharing_fabric import (
@@ -269,12 +274,17 @@ class ChatSharePlacement(main.ChatSharePlacement):
             # The Bot's own file, merged in per session, decides this worker's tool
             # surface, and no key field observes it.
             return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
+        if runtime_recovery_fabric.starts_alone(self.session_key):
+            return await self._place_alone(
+                spawn, "two shared processes in a row ended under this session's turns"
+            )
+        spawn_shared = _in_instance_slice(self._closed_below_the_floor(spawn))
         table = cast(FabricRuntimeOwnership, runtime_ownership.table())
         for _ in range(_PLACEMENT_ATTEMPTS):
             placed = await table.acquire(
                 self.key,
                 self.session_key,
-                _in_instance_slice(spawn),
+                spawn_shared,
                 cap=self.cap,
                 clock=self._clock,
                 loads=self._resumes(),
@@ -400,6 +410,35 @@ class ChatSharePlacement(main.ChatSharePlacement):
             return ""
         sid = getattr(self._provider._client, "_resume_session_id", "")
         return sid if isinstance(sid, str) else ""
+
+    def _closed_below_the_floor(
+        self, spawn: Callable[[], Awaitable[AcpRuntime]]
+    ) -> Callable[[], Awaitable[AcpRuntime]]:
+        """*spawn*, with an engine below its harness's recorded floor closed to joins.
+
+        The release is in the handshake, so it is read once the process answered and
+        before the table publishes it: this session keeps the engine and nobody joins it.
+        The next starts are refused before they spawn (``below_floor_reason``).
+        """
+
+        async def found() -> AcpRuntime:
+            runtime = await spawn()
+            backend = self._provider._client.backend
+            version = chat_runtime_sharing_fabric.chat_sharing_version_of(runtime)
+            refusal = chat_runtime_sharing_fabric.version_refusal(backend, version)
+            if refusal:
+                runtime.chat_joinable = False
+                logger.warning(
+                    "chat-runtime-sharing ineligible reason=%s backend=%s version=%s session=%s",
+                    refusal,
+                    backend,
+                    sanitize_sink_text(version, 40) or "unknown",
+                    self.session_key,
+                )
+                main.record_refused(refusal, backend=backend)
+            return runtime
+
+        return found
 
     async def _spec_needs_own_process_now(self) -> bool:
         """Re-read the spec-decided admission after the acquisition (fails closed).
