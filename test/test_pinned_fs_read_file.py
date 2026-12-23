@@ -47,7 +47,9 @@ def branch(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> s
         if not pinned_fs.supports_pinned_walk():
             pytest.skip("needs descriptor-relative opens")
     else:
-        monkeypatch.setattr(pinned_fs_files, "supports_pinned_walk", lambda: False)
+        # Through the facade: more than one module of the family binds this name.
+        monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
+        assert not pinned_fs_files.supports_pinned_walk(), "the patch must reach the reader"
     return str(request.param)
 
 
