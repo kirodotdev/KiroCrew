@@ -16,8 +16,10 @@ superseded-by: []
 
 **Status:** draft. Nothing of it is on main; it changes no code. The implementation is open
 as #56249 and is not merged. Acceptance is requested from a maintainer and has not been
-given. A maintainer decided one question on 2026-12-23: the upload is off by default
-([§12](#12-open-questions) Q1). The main baseline is `8e56740fae`. The design below
+given. A maintainer decided two questions on 2026-12-23: the upload is off by default
+([§12](#12-open-questions) Q1), and a delete chosen on removal also deletes the removed
+Crew's local memory on its next pass, under the hold on mass deletions
+([§12](#12-open-questions) Q5). The main baseline is `8e56740fae`. The design below
 describes #56249 as implemented at `f5aac8df64`, which holds the default off (§5.2), the
 creation load under it (§5.5) and the hold on removals taken down (§5.3).
 
@@ -206,6 +208,10 @@ in both directions.
 - **A put the account answers as deleted.** A record sent before whose put the account
   now refuses as deleted is the person's delete, not yet listed. It is not applied on the
   spot: the next pull applies it with the other removals, under the same hold.
+- **Removals from a delete on removal.** The hold applies to them too. A delete chosen
+  when a Crew is removed (§5.4) reaches that Crew's next pass as removals taken down, and
+  the pass treats them as any other: 20 or more that are more than half of what it sent
+  are held for the owner's action in **Settings → Memory**, and fewer apply at once.
 - **Deletions sent up.** They are held under the same bounds, and the account keeps the
   records. A later pass sends them once they are under the bounds. There is no owner
   action for these yet; that is a limit of #56249.
@@ -235,13 +241,15 @@ off may still delete the copy the account holds. With that setting off the remov
 runs no pass, so its local memory stays until the setting is turned on again; the first
 pass then treats the deletions as described next.
 
-**What it does to the removed Crew.** Remove does not stop that Crew, and the delete changes
-nothing on its machine. Its next pass reads these records as deleted in the account. They
-are every record it sent, so the hold on mass deletions (§5.3) applies. A Crew that keeps
-running with 20 or more memories keeps them until its owner applies the held removals in
-its own **Settings → Memory**. One with fewer than 20 deletes them at its next sync. The
-choice says so before the owner confirms. What is left to decide is
-[§12](#12-open-questions) Q5.
+**What it does to the removed Crew.** The delete also deletes that Crew's local memory,
+on its next pass. Remove does not stop that Crew, and the delete itself changes nothing on
+its machine: its next pass reads these records as deleted in the account and deletes the
+local item paired with each one. The hold on mass deletions (§5.3) applies to this path as
+it does to every removal taken down. The records are every record that Crew sent, so 20 or
+more of them are also more than half: they are held, and a Crew that keeps running keeps
+that memory until its owner applies the held removals in its own **Settings → Memory**.
+Fewer than 20 apply at once, at that Crew's next sync. The choice says so before the owner
+confirms. A maintainer decided this behaviour ([§12](#12-open-questions) Q5).
 
 ### 5.5 The one-time load into a new home
 
@@ -436,9 +444,13 @@ account is deleted: it is not built, and the service team tracks it.
    enough?
 4. **Edits in Kiro Files.** Out of scope here. Is read-only display enough for the first
    version?
-5. **Is the deletion on removal acceptable?** Delete on Remove (§5.4) reaches the removed
-   Crew as deletions made in the account. With the hold in §5.3 a running Crew with 20 or
-   more memories keeps them until its owner applies the held removals there; one with
-   fewer deletes them at its next sync. Left to decide: whether that is enough, or whether
-   a delete on removal should never be applied locally, which needs a rule §5.3 does not
-   have.
+5. **Does a delete on removal also delete the removed Crew's local memory?** Decided:
+   yes. Maintainer bolichen97 ruled on 2026-12-23, at `1f1165a0a1`, for option B
+   ([ruling](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-7987769917)):
+   when an owner removes a Crew in Remote Crew and picks delete, the account copy is
+   deleted and that Crew's local memory is deleted on its next pass (§5.4). The hold on
+   mass deletions (§5.3), which the ruling calls the bulk-delete brake, applies to this
+   path: 20 or more removals that are more than half of what the Crew sent are held for
+   the owner's action in **Settings → Memory**, and fewer apply at once. This is what
+   #56249 does at `f5aac8df64`. The ruling decides this question and leaves the document
+   `draft`.
