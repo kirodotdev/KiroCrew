@@ -3714,6 +3714,7 @@
       "remove": "Kaldır",
       "save": "Kaydet",
       "submit_all": "Tümünü gönder",
+      "submit_all_hint": "Göndermek için {{shortcut}}",
       "toggle_additional_prompt": "Genel talimat ekle",
       "write_a_comment": "Yorum yazın…"
     },
@@ -8994,6 +8995,7 @@
       "schedule_panel": "Zamanlama paneli (metin alanlarının dışında)",
       "stop_reply": "Yanıtı durdur",
       "stop_speaking": "Konuşmayı durdur",
+      "submit_all_comments": "Tüm yorumları gönder",
       "switch_to_local": "Yerel'e geç",
       "switch_to_remote_crew": "Uzak ekibe geç: {{n}}",
       "toggle_dictation_mute": "Dikteyi sessize al veya sesini aç",
