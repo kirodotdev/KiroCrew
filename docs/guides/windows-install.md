@@ -509,6 +509,10 @@ What to know before you rely on it:
   is installed from, or a folder with Kiro Crew's Python environment inside it.
   The harness could rewrite Kiro Crew there. Use another folder; a git worktree
   of the checkout works.
+- So is Kiro's own folder (`%USERPROFILE%\.kiro`, or `KIRO_HOME` when it is set),
+  and a project folder that is, or sits in, its `agents`, `hooks` or `settings`
+  folder. Kiro runs what it loads from there outside the mask. Use another folder;
+  its `skills` folder opened on its own works.
 - Kiro Crew's own tools that call the gateway (schedules, messages to other
   sessions) are refused inside these sessions: the channel that carries their
   credential into a masked child exists on Linux and macOS only. The harness's own

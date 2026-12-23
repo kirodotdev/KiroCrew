@@ -1355,7 +1355,10 @@ the app reads that header for the child it spawned
 (`gateway-stall-deadline.js`) and waits until the deadline has passed by 15 s.
 Only a probe that timed out waits: a refused connection or a 5xx does not. After
 thirty missed probes, about five minutes, the app restarts the gateway anyway.
-Without a readable deadline for that child the six probes decide alone.
+Without a readable deadline for that child the six probes decide alone. That is
+always so on a Windows source install: the app starts the virtual environment's
+`kirocrew.exe`, which runs the gateway as a child of its own, so the pid in the
+header is not the one the app knows.
 
 ### Restart gateway in Settings → About
 
