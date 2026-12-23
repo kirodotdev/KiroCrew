@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -493,6 +494,7 @@ def test_a_server_that_exits_on_its_own_ends_the_launcher_with_its_status(
     assert relay.lazy.done.is_set()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="no exit code names a signal on Windows")
 def test_a_server_killed_by_a_signal_ends_the_launcher_with_128_plus_the_signal(
     relay: _Relay,
 ) -> None:

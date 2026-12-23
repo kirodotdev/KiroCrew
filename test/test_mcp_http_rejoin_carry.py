@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import needs_listener_handoff, release, start_front
 from test_mcp_http_front_rejoin import ENGINE, OLD, TOKEN, VERSION, _Daemon, _headers, _post
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
@@ -521,6 +521,7 @@ async def _crashed(daemon: _Daemon, monkeypatch, *more: dict[str, Any]) -> tuple
     return dict(record.frame, regrant=True), sid
 
 
+@needs_listener_handoff
 @pytest.mark.asyncio
 async def test_a_session_is_resumed_after_a_crash_from_what_the_last_pong_carried(
     daemon, monkeypatch
@@ -539,6 +540,7 @@ async def test_a_session_is_resumed_after_a_crash_from_what_the_last_pong_carrie
         await http_front.stop()
 
 
+@needs_listener_handoff
 @pytest.mark.asyncio
 async def test_a_server_that_answers_its_handshake_differently_is_opened_afresh(
     daemon, monkeypatch
@@ -554,6 +556,7 @@ async def test_a_server_that_answers_its_handshake_differently_is_opened_afresh(
         await http_front.stop()
 
 
+@needs_listener_handoff
 @pytest.mark.asyncio
 async def test_a_session_the_gateway_never_heard_of_is_resumed_on_crews_servers_only(
     daemon, monkeypatch
