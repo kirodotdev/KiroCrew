@@ -148,12 +148,27 @@ async def test_sandboxed_caller_with_an_attested_session_runs_as_an_agent(tmp_pa
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("mode", "outside"), [("owner", False), ("teammate", True)])
 async def test_only_the_owners_request_takes_the_chats_mode(tmp_path, mode, outside):
+    """Outside a session (no slot to judge) a teammate's request takes no chat mode."""
     state = _make_state(tmp_path)
     _seed(state)
     seen, status, _ = await _complete(state, _app(state, mode=mode), {})
     assert status == 200
     assert seen["_directive_owner_origin"] is not outside
     assert opener_is_outside(SimpleNamespace(**seen)) is outside
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_request_carries_the_teammate_mark_into_their_session(tmp_path):
+    """In a session a teammate's completions request is the owner's turn as the
+    composer's send is: the dispatch carries the teammate mark, and the session
+    reads the request as no outside text."""
+    state = _make_state(tmp_path)
+    slot = _seed(state)
+    seen, status, _ = await _complete(state, _app(state, mode="teammate"), {})
+    assert status == 200
+    assert seen["_directive_owner_origin"] is False
+    assert seen["_directive_teammate_origin"] is True
+    assert opener_is_outside(SimpleNamespace(slot=slot, **seen)) is False
 
 
 @pytest.mark.asyncio

@@ -53,10 +53,8 @@ _OWNER_ONLY_READERS = {
     "dashboard/deny_override.py",
     # Session control's Continue: an agent or the gateway asks for it, never a person.
     "dashboard/session_control_parts/turn_control.py",
-    # API requests (Crew API responses, the OpenAI-compatible route): a token caller,
-    # never a teammate's dashboard session.
+    # Crew API responses: a token caller, never a teammate's dashboard session.
     "dashboard/crew_api_responses.py",
-    "dashboard/openai_compat.py",
 }
 
 
