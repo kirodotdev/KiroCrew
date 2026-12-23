@@ -468,7 +468,7 @@ _RESTART_EXECS = frozenset(
         "src/kiro_crew/mcp_relay_first.py::_answer_and_wait",
         "src/kiro_crew/service/live_target.py::maybe_reexec",
         "src/kiro_crew/pod/runtime_boot.py::exec_in_pod",
-        "src/kiro_crew/pod/runtime_boot.py::_boot_unguarded",
+        "src/kiro_crew/pod/provision.py::exec_venv",
     }
 )
 

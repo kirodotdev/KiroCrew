@@ -37,6 +37,7 @@ from kiro_crew import platform_compat
 from kiro_crew.code_fingerprint import hardened_git_env
 from kiro_crew.constants import env_flag_enabled
 from kiro_crew.env import find_node_tool, node_augmented_path, resolve_uv
+from kiro_crew.inherited_signal_ignores import kept_across_exec
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 #: How many trailing stderr lines of the step that FAILED provisioning are
@@ -326,11 +327,24 @@ def venv_bin_dir(checkout: Path) -> Path:
     return checkout / ".venv" / ("Scripts" if platform_compat.IS_WINDOWS else "bin")
 
 
-#: The errnos with which an exec says that the file itself cannot start: it or its
-#: interpreter is gone, no program for this system, not executable, and macOS's "Bad CPU
-#: type in executable" (86). Any other (ENOMEM, EAGAIN) is a host state that may pass.
-_CANNOT_START = frozenset(
-    {errno.ENOENT, errno.ENOEXEC, errno.EACCES} | ({86} if sys.platform == "darwin" else set())
+#: Each errno of execve(2) that speaks about the file or its interpreter (gone, not
+#: executable, no program for this system, a path that does not resolve), and macOS's
+#: EBADARCH, "Bad CPU type in executable" (86). A restart meets the same file. The others
+#: (ENOMEM, EAGAIN, EMFILE, ENFILE, ETXTBSY, EIO, E2BIG) are the host's, and may pass.
+_CANNOT_START_ERRNOS = frozenset(
+    {
+        errno.EACCES,
+        errno.EINVAL,
+        errno.EISDIR,
+        errno.ELOOP,
+        errno.ENAMETOOLONG,
+        errno.ENOENT,
+        errno.ENOEXEC,
+        errno.ENOTDIR,
+        errno.EPERM,
+        getattr(errno, "ELIBBAD", errno.ENOEXEC),  # Linux only
+        86 if sys.platform == "darwin" else errno.ENOEXEC,
+    }
 )
 
 
@@ -353,9 +367,28 @@ def venv_exec_problem(bin_path: Path) -> str | None:
         ) as started:
             started.kill()
     except OSError as exc:
-        if exc.errno in _CANNOT_START:
+        if exc.errno in _CANNOT_START_ERRNOS:
             return f"{exc.strerror} (errno {exc.errno})"
     return None
+
+
+class VenvUnstartable(Exception):
+    """:func:`exec_venv` failed on the file itself: a restart would meet the same venv."""
+
+    def __init__(self, bin_path: Path, problem: str) -> None:
+        super().__init__(problem)
+        self.bin_path = bin_path
+
+
+def exec_venv(bin_path: Path, argv: list[str], env: dict[str, str]) -> None:
+    """Become the venv's ``kirocrew``. Returns only by raising."""
+    try:
+        with kept_across_exec():
+            os.execve(str(bin_path), [str(bin_path), *argv], env)
+    except OSError as exc:
+        if exc.errno not in _CANNOT_START_ERRNOS:
+            raise
+        raise VenvUnstartable(bin_path, f"{exc.strerror} (errno {exc.errno})") from exc
 
 
 def venv_bin(checkout: Path) -> Path:

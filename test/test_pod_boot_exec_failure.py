@@ -47,7 +47,7 @@ def _pod(root: Path, monkeypatch: pytest.MonkeyPatch, script: bytes) -> tuple[Po
     bin_path.chmod(0o755)
 
     def access(path, mode, *args, **kwargs):  # noqa: ANN001, ANN202
-        # The venv script passes the boot's exists/X_OK check even on a noexec mount.
+        # The case is what the OS answers when it starts the file, not this earlier check.
         if Path(path) == bin_path and mode == os.X_OK:
             return True
         return _REAL_ACCESS(path, mode, *args, **kwargs)
@@ -55,6 +55,18 @@ def _pod(root: Path, monkeypatch: pytest.MonkeyPatch, script: bytes) -> tuple[Po
     monkeypatch.setattr(os, "access", access)
     monkeypatch.setattr(rt, "derive_port", lambda cfg, n: 7811)
     return c, bin_path
+
+
+@pytest.fixture
+def startable(tmp_path: Path) -> None:
+    """For a test whose venv has to start: skip where the temp folder forbids execution."""
+    script = tmp_path / "can-start"
+    script.write_bytes(b"#!/bin/sh\n")
+    script.chmod(0o755)
+    try:
+        subprocess.run([str(script)], check=True, timeout=60)
+    except PermissionError:
+        pytest.skip("the temp folder forbids execution (noexec)")
 
 
 def _boot_refused(c: PodConfig, bin_path: Path) -> None:
@@ -84,6 +96,8 @@ def _boot_refused(c: PodConfig, bin_path: Path) -> None:
         "interpreter-is-a-folder",
         "interpreter-for-another-cpu",
         "interpreter-path-too-long",
+        "interpreter-in-a-link-loop",
+        "interpreter-below-a-file",
         "windows-line-ending",
         "broken-program",
         "fifo",
@@ -109,6 +123,11 @@ def test_an_unstartable_venv_is_refused_before_the_sign_in_is_written(
         interpreter = tmp_path.joinpath(*["d" * 150] * 4, "python3")
         interpreter.parent.mkdir(parents=True)
         interpreter.symlink_to("/bin/sh")
+    if case == "interpreter-in-a-link-loop":
+        interpreter.symlink_to(interpreter)
+    if case == "interpreter-below-a-file":
+        interpreter.write_text("", encoding="utf-8")
+        interpreter = interpreter / "python3"
     scripts = {
         "no-shebang": b"print()\n",
         "windows-line-ending": b"#!/bin/sh\r\n",
@@ -138,6 +157,7 @@ def test_a_passing_host_problem_in_the_check_is_left_to_the_exec(
 
 
 @requires_posix_pod_lifecycle
+@pytest.mark.usefixtures("startable")
 def test_the_check_starts_the_file_the_boot_starts_with_no_environment_and_kills_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -160,7 +180,32 @@ def test_the_check_starts_the_file_the_boot_starts_with_no_environment_and_kills
 
 
 @requires_posix_pod_lifecycle
+@pytest.mark.usefixtures("startable")
+@pytest.mark.parametrize("booted_before", [False, True])
+def test_a_venv_that_breaks_after_the_check_is_refused_with_no_sign_in_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, booted_before: bool
+) -> None:
+    c, bin_path = _pod(tmp_path, monkeypatch, b"#!/bin/sh\n")
+    record = c.home_dir("x") / pod_sign_in.RECORD_NAME
+    if booted_before:
+        monkeypatch.setattr(os, "execve", lambda *a: None)
+        assert rt.boot(c, "x") == 0
+        assert record.exists()
+    written: list[bool] = []
+
+    def gone(path: str, argv: list[str], env: dict[str, str]) -> None:
+        written.append(record.exists())
+        raise OSError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+
+    monkeypatch.setattr(os, "execve", gone)
+    _boot_refused(c, bin_path)
+    assert written == [True], "the exec failed after the boot wrote its record"
+    assert not record.exists()
+
+
+@requires_posix_pod_lifecycle
 @pytest.mark.parametrize("exec_errno", [errno.ENOMEM, errno.EAGAIN], ids=["ENOMEM", "EAGAIN"])
+@pytest.mark.usefixtures("startable")
 def test_a_transient_exec_failure_still_escapes_for_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exec_errno: int
 ) -> None:
@@ -179,6 +224,7 @@ def test_a_transient_exec_failure_still_escapes_for_a_restart(
 
 
 @requires_posix_pod_lifecycle
+@pytest.mark.usefixtures("startable")
 def test_a_working_venv_still_execs_once_with_no_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

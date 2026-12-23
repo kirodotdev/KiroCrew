@@ -473,6 +473,16 @@ def boot(cfg: PodConfig, name: str) -> int:
         try:
             code = _boot_unguarded(cfg, name)
             certify = True
+        except prov.VenvUnstartable as exc:
+            # The venv passed the boot's check and broke before the exec, so the sign-in is
+            # written. Its record must not speak for a pod that never started.
+            try:
+                (cfg.home_dir(name) / pod_sign_in.RECORD_NAME).unlink(missing_ok=True)
+            except OSError as gone:
+                print(f"kirocrew-pod: sign-in: could not remove the mode's record ({gone})")
+            code = _refuse(
+                cfg, name, EXIT_PROVISIONING, _unstartable_reason(name, exc.bin_path, str(exc))
+            )
         except win_backend.DrainUnproven as exc:
             # The supervisor could not prove its Job empty, so the producer may
             # not certify that no child survives it; the record stays `preparing`.
@@ -496,6 +506,14 @@ def boot(cfg: PodConfig, name: str) -> int:
             # `stop` needs to retire this generation.
             win_backend.finish_boot(cfg, name, claimed, code, certify=certify)
     return code
+
+
+def _unstartable_reason(name: str, bin_path: Path, problem: str) -> str:
+    return (
+        f"could not exec {bin_path}: {problem}. Its venv cannot start -- the interpreter it "
+        f"was built with may be gone; remove {bin_path.parent.parent} so it is rebuilt, "
+        f"then `kirocrew pod up {name}`"
+    )
 
 
 def _boot_unguarded(cfg: PodConfig, name: str) -> int:
@@ -524,12 +542,7 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
     if unstartable:
         # A restart in 5s meets the same venv, so this is the missing-venv refusal.
         return _refuse(
-            cfg,
-            name,
-            EXIT_PROVISIONING,
-            f"could not exec {bin_path}: {unstartable}. Its venv cannot start -- the "
-            f"interpreter it was built with may be gone; remove {checkout / '.venv'} so it "
-            f"is rebuilt, then `kirocrew pod up {name}`",
+            cfg, name, EXIT_PROVISIONING, _unstartable_reason(name, bin_path, unstartable)
         )
     if not (checkout / "src" / "kiro_crew" / "static" / "dist").is_dir():
         return _refuse(cfg, name, 3, f"no built dist for {name} (build the worktree first)")
@@ -794,6 +807,5 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             pod_env,
             gateway_pid_record=runtime_attestation._pod_pid_record_path(cfg, name, port),
         )
-    with kept_across_exec():
-        os.execve(str(bin_path), [str(bin_path), *argv], pod_env)
+    prov.exec_venv(bin_path, argv, pod_env)
     return 0  # unreachable on success
