@@ -625,7 +625,7 @@ async def test_create_session_records_the_withheld_credentials_notice(
     extras = wire.runtime._kas_custom_agents.return_value
     notice = "notice naming gitlab-mcp"
     wire.runtime._kas_custom_agents.return_value = dataclasses.replace(
-        extras, withheld_credentials_notice=notice
+        extras, withheld_credentials_notice=notice, shell_refused_notice="shell line"
     )
     captured: list[AcpSessionHandle] = []
     constructed = AcpSessionHandle.__init__
@@ -645,6 +645,7 @@ async def test_create_session_records_the_withheld_credentials_notice(
             await asyncio.sleep(0)
         assert captured, "the real create path never constructed a handle"
         assert captured[-1].kas_withheld_credentials_notice == notice
+        assert captured[-1].shell_refused_notice == "shell line"
     finally:
         if start is not None:
             if not start.done():

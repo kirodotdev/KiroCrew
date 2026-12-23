@@ -255,6 +255,15 @@ class TestVocabularyIsNotEntitlement:
         monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {"codex": list(CODEX_SERVES)})
         assert model_scope.pin_applies(CODEX_PIN, "acp", advertised=self.KIRO_LIVE) is False
 
+    @pytest.mark.parametrize("pin", ["claude-opus-5-6", "claude-sonnet-5.6"])
+    def test_a_claude_only_registry_row_is_held_back_from_kiro(
+        self, monkeypatch: pytest.MonkeyPatch, pin: str
+    ) -> None:
+        """The 5.6 rows carry no kiro id, so a kiro session that has a list holds the pin back."""
+        monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
+        assert model_scope.pin_applies(pin, "acp", advertised=self.KIRO_LIVE) is False
+        assert model_scope.pin_applies(pin, "claude_code") is True
+
     def test_a_harness_is_never_foreign_to_itself(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Two namespaces list one model family, so the owner set must exclude self.
 
