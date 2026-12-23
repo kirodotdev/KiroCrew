@@ -32,7 +32,7 @@ from contextvars import copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from kiro_crew.skill_runtime import shared_walk
+from kiro_crew.skill_runtime import scoped_memo, shared_walk
 
 if TYPE_CHECKING:
     from kiro_crew.skill_search_index import SkillSearchIndex
@@ -138,9 +138,10 @@ def _builtin_dir_app_name(pkg_dir: str) -> str | None:
 
 
 _GLOB_CHARS = "*?["
-#: Catalog lists (one per scope) whose disabled-app filtering ``_iter_visible`` keeps.
+#: Catalog lists (one per scope) whose disabled-app filtering ``_iter_visible`` keeps,
+#: and the most ``_scoped_entries`` keeps its per-list memo for.
 _VISIBLE_MEMO_MAX = 16
-#: Catalog rows those kept lists may hold in total; a single larger catalog is
+#: Catalog rows each of those memos may hold in total; a single larger catalog is
 #: filtered per read, uncached, and never truncated.
 _VISIBLE_MEMO_MAX_ROWS = 32_768
 
@@ -1437,21 +1438,24 @@ def _scoped_entries(
     for key, path, _within in rows:
         winners.setdefault(key, path)
     admitted_copy_roots = loader._snapshot_admitted_roots()
-    if disabled or released:
-        _prime_gate_frontmatter(loader, rows)
-    entries = [
-        sk._ScopedSkillEntry(*row)
-        for row in rows
-        if not _hidden_by_app(loader, row, disabled, released)
-    ]
-    project_key = loader._trusted_project_key(project_dir) if project_dir else ""
-    heads = {
-        pattern: _canonical_prefix(pattern, project_dir)
-        or _project_prefix(pattern, project_dir, project_key)
-        for pattern in only
-    }
-    canonicals = {pattern: _glob_with_prefix(pattern, heads[pattern]) for pattern in only}
-    globs = list(dict.fromkeys([*only, *canonicals.values()]))
+    memo = scoped_memo.scoped_list_memo(
+        loader, rows, max_lists=_VISIBLE_MEMO_MAX, max_rows=_VISIBLE_MEMO_MAX_ROWS
+    )
+    gates = (disabled, released)
+    kept_gate = memo.gated if memo is not None else None
+    if kept_gate is not None and kept_gate[0] == gates:
+        gated = kept_gate[1]
+        selection_gates: scoped_memo.AppGates | None = gates
+    else:
+        selection_gates = None
+        if disabled or released:
+            _prime_gate_frontmatter(loader, rows)
+        gated = [row for row in rows if not _hidden_by_app(loader, row, disabled, released)]
+        if memo is not None:
+            memo.gated = (gates, gated)
+    entries = [sk._ScopedSkillEntry(*row) for row in gated]
+    match_inputs = scoped_memo.mapping_match_inputs(loader, only, project_dir)
+    heads, canonicals, globs = match_inputs
     loader_roots = [loader._dir, *loader._extra_paths]
     # Compared both as spelled and resolved: ``skills.extra_paths`` roots
     # are stored resolved while a ``~`` mapping may name them through a
@@ -1459,13 +1463,16 @@ def _scoped_entries(
     # UNC-gated fence as the glob prefix; the project root stays lexical
     # because a project path is never canonicalized before consent.
     real_roots = [real for root in loader_roots if (real := sk.validate_file_path(str(root)))]
-    matched = [entry for entry in entries if _matches_any(str(entry.path), globs)]
+    resolved = memo.resolved if memo is not None else None
+    matched = [entry for entry in entries if _matches_any(str(entry.path), globs, resolved)]
     aliased = _alias_selected(entries, matched, only, heads, canonicals, loader_roots, real_roots)
     chosen = {id(entry) for entry in (*matched, *aliased)}
     selected: list[_ScopedSkillEntry] = []
     selected_keys: set[str] = set()
-    for entry in entries:
-        if entry.key in selected_keys or id(entry) not in chosen:
+    for entry in scoped_memo.live_mapped_candidates(
+        loader, entries, chosen, only, project_dir, selection_gates, match_inputs
+    ):
+        if entry.key in selected_keys:
             continue
         if entry.project_root is None and entry.path != winners[entry.key]:
             # A key read resolves to the winning copy, so a selected losing
@@ -1684,6 +1691,7 @@ def _invalidate_iter_cache(loader: SkillsLoader) -> None:
     loader._disabled_apps_cache = None
     loader._released_apps_cache = None
     loader._visible_memo.clear()
+    loader._scoped_memo.clear()
     loader._shipped_root_memo.clear()
     loader._budget_realpath_memo.clear()
     with loader._catalog_lock:
@@ -1734,6 +1742,7 @@ def _retire_root_set(loader: SkillsLoader) -> None:
     emptied scope replaces it.
     """
     loader._visible_memo.clear()
+    loader._scoped_memo.clear()
     with loader._catalog_lock:
         trusted = _snapshot_trusted_locked(loader)
         loader._catalog_generation += 1

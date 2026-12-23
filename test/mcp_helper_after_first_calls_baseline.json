@@ -784,6 +784,7 @@
    "kiro_crew.skill_runtime.delivery",
    "kiro_crew.skill_runtime.listing",
    "kiro_crew.skill_runtime.read_credit",
+   "kiro_crew.skill_runtime.scoped_memo",
    "kiro_crew.skill_runtime.search",
    "kiro_crew.skill_runtime.shared_walk",
    "kiro_crew.skill_runtime.versions",
