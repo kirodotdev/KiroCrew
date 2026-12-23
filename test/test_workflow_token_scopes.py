@@ -42,13 +42,6 @@ ACKNOWLEDGED_UNKNOWN = {
     ("issue-gate-retrigger.yml", "gh api graphql"),
 }
 
-# Pull request comments GitHub refuses because the workflow holds only issues: write.
-# Shrink-only: an entry goes when its workflow gets pull-requests: write.
-KNOWN_REFUSED_PR_COMMENTS = {
-    ("main-macos-failure-watch.yml", "gh api POST repos/$REPO/issues/$pr_number/comments"),
-    ("main-red-pr-notice.yml", "gh api POST repos/$REPO/issues/$PR_NUMBER/comments"),
-}
-
 
 def _scoped_jobs(name: str):
     workflow = load_workflow(WORKFLOWS / name)
@@ -60,21 +53,11 @@ def _scoped_jobs(name: str):
 class TestEveryWorkflowGrantsTheScopesItsCallsNeed:
     @pytest.mark.parametrize("name", ALL_WORKFLOWS)
     def test_no_call_needs_a_scope_the_block_leaves_out(self, name: str) -> None:
-        missing = [
-            m
-            for m in missing_scopes(name, load_workflow(WORKFLOWS / name))
-            if (name, m.call) not in KNOWN_REFUSED_PR_COMMENTS
-        ]
+        missing = missing_scopes(name, load_workflow(WORKFLOWS / name))
 
         assert not missing, "\n".join(
             f"{m.where}: `{m.call}` needs {'/'.join(m.scopes)}: {m.level}" for m in missing
         )
-
-    @pytest.mark.parametrize(("name", "call"), sorted(KNOWN_REFUSED_PR_COMMENTS))
-    def test_a_known_refused_comment_is_still_refused(self, name: str, call: str) -> None:
-        missing = missing_scopes(name, load_workflow(WORKFLOWS / name))
-
-        assert call in [m.call for m in missing], "fixed: delete its KNOWN_REFUSED_PR_COMMENTS row"
 
     @pytest.mark.parametrize("name", ALL_WORKFLOWS)
     def test_no_call_shape_goes_unread(self, name: str) -> None:
@@ -177,13 +160,10 @@ class TestTheDeferralCheckStillCoversItsReads:
         ],
     )
     def test_each_job_can_reply_and_holds_nothing_more(self, job_name: str, expected: dict) -> None:
-        name = "disposition-deferral-check.yml"
-        workflow = load_workflow(WORKFLOWS / name)
-        needs = job_needs(name, workflow, job_name).needs
+        workflow = load_workflow(WORKFLOWS / "disposition-deferral-check.yml")
 
         assert workflow["permissions"] == {"contents": "read"}
         assert effective_permissions(workflow, workflow["jobs"][job_name]) == expected
-        assert (("pull-requests",), "write") in {(n.scopes, n.level) for n in needs}
 
 
 class TestTheReviewPublishersCoverTheirWrites:
@@ -235,27 +215,7 @@ class TestTheScannerItself:
 
         assert len(missing_scopes("w.yml", wf)) == 1
 
-    @pytest.mark.parametrize(
-        "run",
-        [
-            'gh api "repos/$REPO/issues/$PR_NUMBER/comments" -f body=x',
-            'gh api --method POST "repos/$REPO/issues/${PR}/comments" -f body=x',
-            'gh pr comment "$PR" --body x',
-        ],
-    )
-    def test_a_pull_request_comment_needs_pull_requests_write(self, run: str) -> None:
-        refused = self._wf(run, {"issues": "write", "pull-requests": "read"})
-        allowed = self._wf(run, {"pull-requests": "write"})
-
-        assert [m.scopes for m in missing_scopes("w.yml", refused)] == [("pull-requests",)]
-        assert missing_scopes("w.yml", allowed) == []
-
-    def test_reading_pull_request_comments_needs_no_write(self) -> None:
-        wf = self._wf('gh api "repos/$REPO/issues/$PR/comments"', {"issues": "read"})
-
-        assert missing_scopes("w.yml", wf) == []
-
-    def test_either_scope_covers_a_comment_whose_target_is_not_named(self) -> None:
+    def test_either_issues_or_pull_requests_write_covers_a_comment(self) -> None:
         for scope in ("issues", "pull-requests"):
             wf = self._wf(
                 'gh api --method POST "repos/$REPO/issues/$N/comments" -f body=x',

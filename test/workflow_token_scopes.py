@@ -35,11 +35,9 @@ _HTTP_WRITE = {"POST", "PUT", "PATCH", "DELETE"}
 
 # repos/<repo>/<first segment>[/<id>/<second segment>] -> candidate scopes. Each
 # entry is a tuple of alternatives: holding ANY ONE of them at the needed level is
-# enough. `_ISSUE_OR_PR` is for a call whose target the scan cannot tell apart.
+# enough (GitHub lets a pull-request comment be written with either issues or
+# pull-requests write).
 _ISSUE_OR_PR = ("issues", "pull-requests")
-# A shell variable that names a pull request: $PR, ${PR_NUMBER}, $pr_number. Writing a
-# comment on one needs pull-requests: write; GitHub answers issues: write with a 403.
-_PR_VARIABLE = re.compile(r"\$\{?(?:pr|pull)(?:_?(?:number|num|id))?\}?", re.IGNORECASE)
 
 
 def _api_scopes(path: str, method: str) -> list[tuple[str, ...]] | None:
@@ -67,10 +65,7 @@ def _api_scopes(path: str, method: str) -> list[tuple[str, ...]] | None:
     tail = segs[1:]
     if head == "issues":
         # issues/<n> is an issue read; a comment or label call on it may be a
-        # pull request's.
-        writes = _level(method) == WRITE
-        if writes and tail[1:] == ["comments"] and _PR_VARIABLE.fullmatch(tail[0]):
-            return [("pull-requests",)]
+        # pull request's, which either issues or pull-requests covers.
         if tail and (tail[0] == "comments" or "comments" in tail[1:] or "labels" in tail[1:]):
             return [_ISSUE_OR_PR]
         return [("issues",)]
@@ -121,7 +116,7 @@ _GH_SUB = {
     ("pr", "diff"): (("pull-requests",), READ),
     ("pr", "checks"): (("pull-requests",), READ),
     ("pr", "status"): (("pull-requests",), READ),
-    ("pr", "comment"): (("pull-requests",), WRITE),
+    ("pr", "comment"): (_ISSUE_OR_PR, WRITE),
     ("pr", "edit"): (("pull-requests",), WRITE),
     ("pr", "review"): (("pull-requests",), WRITE),
     ("pr", "merge"): (("pull-requests", "contents"), WRITE),
