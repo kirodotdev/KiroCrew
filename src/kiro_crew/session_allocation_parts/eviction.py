@@ -22,7 +22,7 @@ import asyncio
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.chat_sandbox_floor import session_tier
+from kiro_crew.chat_sandbox_floor import session_tier, tier_name
 from kiro_crew.metrics.sessions import (
     END_REASON_EVICTED,
     END_REASON_RETIRED,
@@ -41,6 +41,17 @@ def _sandbox_tightened(
     """Whether ``agent.sandbox``, or *key*'s chat floor, is now stricter than *provider*'s tier."""
     current = session_tier(self._owner._cfg.agent.sandbox, key)
     return sandbox_tier_tightened(provider.sandbox_mode, current)
+
+
+def _runtime_meets_tier(runtime: Any, required: str) -> bool:
+    """Only a live process reporting a known sufficient tier can keep its runs."""
+    try:
+        spawned = tier_name(runtime.sandbox_mode)
+        return bool(
+            spawned and runtime.is_alive() and not sandbox_tier_tightened(spawned, required)
+        )
+    except Exception:
+        return False
 
 
 async def _drain_despite_cancellation(work: Coroutine[Any, Any, None]) -> None:
@@ -66,8 +77,9 @@ async def _evict_stale_session(
     tier is a recycle: its queued follow-ups are parked for the successor, the runs
     sharing its process are stopped, its whole process tree is killed before the
     shutdown, unless an incognito or temporary shutdown must first delete its record
-    or the process is a shared chat runtime, and its companion runtime is released
-    after. A turn that took its permit since the claim refused it (``try_acquire``
+    or the process is a shared chat runtime. Only runs on live processes reporting
+    a known sufficient tier survive; a companion meeting that test stays registered.
+    A turn that took its permit since the claim refused it (``try_acquire``
     needs no claim) keeps it: the next claim recycles it. That turn is named in
     ``turn_owner``; a permit the refusing claim's release handed on to a parked
     claimant names no one and does not keep it. ``held_by_caller`` says the permit
@@ -76,6 +88,7 @@ async def _evict_stale_session(
     dead: LLMProvider | None = None
     tightened = False
     shared: tuple[Any, ...] = ()
+    retire_companion: Any = None
     async with self._lock:
         if self._sessions.get(key) is session:
             # An identity retirement keeps its own eviction, whatever the tier.
@@ -111,7 +124,17 @@ async def _evict_stale_session(
                 # Same lock hold as the pop, as ``reset`` parks and selects them.
                 lifecycle = self._owner._lifecycle_boundary()
                 lifecycle._park_reset_queue(key, session)
-                shared = lifecycle._select_shared_children(key)
+                required = session_tier(self._owner._cfg.agent.sandbox, key)
+                shared = tuple(
+                    info
+                    for info in lifecycle._select_shared_children(key)
+                    if not _runtime_meets_tier(
+                        getattr(info._shared_provider, "_runtime", None), required
+                    )
+                )
+                companion = self._subagent_runtimes.get(key)
+                if companion is not None and not _runtime_meets_tier(companion, required):
+                    retire_companion = companion
             # Same lock hold as the removal, before any await: a turn still
             # holding this permit is recorded and its parked claimants woken,
             # exactly as every lifecycle teardown verb does.
@@ -151,9 +174,9 @@ async def _evict_stale_session(
             await provider.shutdown()
         except Exception:
             deps.logger.warning("Failed to shut down stale provider for %s", key, exc_info=True)
-        if tightened and key in self._subagent_runtimes:
+        if retire_companion is not None:
             try:
-                await self.release_subagent_runtime(key)
+                await self.release_subagent_runtime(key, expected=retire_companion)
             except Exception:
                 deps.logger.debug("Recycle %s: subagent runtime cleanup failed", key, exc_info=True)
 

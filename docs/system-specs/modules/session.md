@@ -3515,8 +3515,13 @@ and never the harness.
   shared runtime (the `chat_runtime_sharing` preview) skips the release and the
   kill: its own shutdown evicts it and kills the process, through
   `AcpRuntime.kill` and its cleanup, only when it held the last lease, as a failed
-  start's `_end_started_provider` does. After the
-  shutdown it releases the parent's companion runtime. Under the pop's lock,
+  start's `_end_started_provider` does. Under the pop's lock, each shared run
+  is kept only if its own hosting process is alive and reports a known tier at
+  least as strict as the recycled chat requires. A companion meeting that test
+  stays registered; otherwise shutdown releases only the companion judged in
+  that lock hold, never a replacement installed meanwhile. A successor sharing
+  the kept companion's disposable work directory disowns the directory, as the
+  companion's original parent does. Under the pop's lock,
   a tier recycle clears a `FRESH` session's mapped id only if it is still that
   session's own id, preserving a deferred predecessor and every used or resumed
   conversation. The claim's cold start under the new factory therefore starts

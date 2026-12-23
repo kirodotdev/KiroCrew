@@ -766,6 +766,15 @@ class SessionAllocationService:
             return value if isinstance(value, str) else ""
 
         target_cwd = provider_cwd(provider)
+        companion = self._subagent_runtimes.get(key)
+        if (
+            target_cwd
+            and companion is not None
+            and target_cwd == str(getattr(companion, "_work_dir", ""))
+        ):
+            # shortcut: a kept companion has no work-dir claim; as at its birth,
+            # leave reclaim to the predecessor sweep until companions carry claims.
+            provider.disown_work_dir()
 
         @contextlib.asynccontextmanager
         async def claim():
