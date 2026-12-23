@@ -390,7 +390,24 @@ def a_source_keeps_commands_in_its_sandbox(
 
 #: Set to a true value, each keeps Claude Code from loading any memory file. An empty value
 #: does not; every other value counts here, since a doubt keeps Crew's own copy.
-_NO_MEMORY_ENV = ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_SIMPLE")
+_NO_MEMORY_ENV = (
+    "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+    "CLAUDE_CODE_SIMPLE",
+    "CLAUDE_CODE_SAFE_MODE",
+    "CLAUDE_CODE_RESTRICTED",
+)
+
+#: The variables that say where the user's config directory is.
+_CONFIG_DIR_ENV = ("CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE")
+
+
+def _names_no_memory(env: Mapping[str, Any]) -> bool:
+    """Whether *env* sets one of :data:`_NO_MEMORY_ENV`, or the entry point under which
+    Claude Code follows no link out of the user's config directory."""
+    return (
+        any(env.get(name) for name in _NO_MEMORY_ENV)
+        or env.get("CLAUDE_CODE_ENTRYPOINT") == "local-agent"
+    )
 
 
 #: Where an organization's device management puts a policy for Claude Code, beside the
@@ -404,9 +421,10 @@ _WINDOWS_POLICY_KEY = r"SOFTWARE\Policies\ClaudeCode"
 def _settings_withhold_user_memory(data: object) -> bool:
     """Whether parsed settings can keep Claude Code from a user memory file.
 
-    They can with ``claudeMdExcludes``, an ``env`` setting one of :data:`_NO_MEMORY_ENV`,
-    the ``managed-only`` project-instructions value, or a ``policyHelper``, whose program
-    computes settings Crew does not see. Anything that is not an object counts too: Crew
+    They can with ``claudeMdExcludes``, an ``env`` that turns them off
+    (:func:`_names_no_memory`) or moves the config directory, the ``managed-only``
+    project-instructions value, or a ``policyHelper``, whose program computes settings
+    Crew does not see. Anything that is not an object counts too: Crew
     then sends its own copy.
     """
     if not isinstance(data, dict):
@@ -414,7 +432,10 @@ def _settings_withhold_user_memory(data: object) -> bool:
     env = data.get("env")
     return (
         bool(data.get("claudeMdExcludes") or data.get("policyHelper"))
-        or (isinstance(env, dict) and any(env.get(name) for name in _NO_MEMORY_ENV))
+        or (
+            isinstance(env, dict)
+            and (_names_no_memory(env) or not env.keys().isdisjoint(_CONFIG_DIR_ENV))
+        )
         or "managed-only" in str(data.get("pluginConfigs"))
     )
 
@@ -441,11 +462,10 @@ def _withholds_user_memory(path: Path, *, follow_links: bool = True) -> bool:
 
 def environment_loads_user_memory(env: Mapping[str, str]) -> bool:
     """Whether a Claude Code process launched with *env* loads the user memory files Crew
-    reads: *env* sets none of :data:`_NO_MEMORY_ENV` and names the gateway's own home and
-    config directory, the one :func:`claude_config_dir` answers."""
-    return not any(env.get(name) for name in _NO_MEMORY_ENV) and all(
-        env.get(name) == os.environ.get(name)
-        for name in ("CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE")
+    reads: *env* does not turn them off (:func:`_names_no_memory`) and names the gateway's
+    own home and config directory, the one :func:`claude_config_dir` answers."""
+    return not _names_no_memory(env) and all(
+        env.get(name) == os.environ.get(name) for name in _CONFIG_DIR_ENV
     )
 
 
@@ -475,8 +495,14 @@ def _device_policy_withholds_user_memory() -> bool:
 
     On macOS the preferences for the device and for this account, on Windows the
     ``Settings`` value under both hives. An existing one that cannot be read counts, and
-    so does an account with no name, whose preferences cannot be found.
+    so does an account with no name, whose preferences cannot be found. Under WSL always
+    True: an administrator can extend the Windows side's policy to it, which Crew does
+    not read.
     """
+    from kiro_crew.sandbox import is_wsl
+
+    if is_wsl():
+        return True
     if platform_compat.IS_MACOS:
         account = _account_name()
         return not account or any(
@@ -511,9 +537,6 @@ def a_source_withholds_user_memory(project: str | None) -> bool:
     at the repository's root (it reads no ``settings.json`` there); or the device's own
     policy does (:func:`_device_policy_withholds_user_memory`). The environment is the
     process's, not the session's: :func:`environment_loads_user_memory`.
-
-    shortcut: under WSL the Windows side's policy, which an administrator can extend to
-    WSL, is not read; read it when a report shows one that excludes a rule.
     """
     if _device_policy_withholds_user_memory():
         return True

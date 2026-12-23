@@ -27,7 +27,7 @@ from pinned_staging_helpers import _symlink_or_skip
 
 from kiro_crew import platform_compat
 from kiro_crew import steering_plan as plan
-from kiro_crew.acp import agent_env, claude_settings_sources, client
+from kiro_crew.acp import agent_env, claude_settings_sources, client, client_claude_session
 from kiro_crew.acp.harness import claude as claude_harness
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, PROVIDER_LABEL_CODEX
@@ -45,6 +45,8 @@ PATHS_BODY = f"---\npaths:\n  - '**/*.py'\n---\n{BODY}"
 QUOTED_PATHS_BODY = f'---\n"paths": ["src/**/*.ts"]\n---\n{BODY}'
 NO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_CLAUDE_MDS"
 BARE_ENV = "CLAUDE_CODE_SIMPLE"
+SAFE_ENV = "CLAUDE_CODE_SAFE_MODE"
+RESTRICTED_ENV = "CLAUDE_CODE_RESTRICTED"
 
 harness = shared.harness
 env = member_essential_context_helpers.env
@@ -59,8 +61,8 @@ def _close_skills_loaders(close_skills_loaders):
 def _no_host_claude_settings(tmp_path, _floor_monkeypatch):
     """The host's own Claude Code settings and environment decide nothing here."""
     _floor_monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    _floor_monkeypatch.delenv(NO_MEMORY_ENV, raising=False)
-    _floor_monkeypatch.delenv(BARE_ENV, raising=False)
+    for name in (NO_MEMORY_ENV, BARE_ENV, SAFE_ENV, RESTRICTED_ENV, "CLAUDE_CODE_ENTRYPOINT"):
+        _floor_monkeypatch.delenv(name, raising=False)
     # The walk above the project reaches the folders that hold pytest's own temp folder.
     read = claude_settings_sources.read_claude_settings_bytes
 
@@ -80,6 +82,7 @@ def _no_host_claude_settings(tmp_path, _floor_monkeypatch):
         claude_settings_sources, "_WINDOWS_POLICY_KEY", r"SOFTWARE\KiroCrewTest"
     )
     _floor_monkeypatch.setattr(claude_settings_sources, "_account_name", lambda: "me")
+    _floor_monkeypatch.setattr("kiro_crew.sandbox.is_wsl", lambda: False)
     _floor_monkeypatch.setattr(
         claude_harness, "_resolve_claude_code_executable", lambda: "/opt/claude"
     )
@@ -137,6 +140,7 @@ def _provider(project: Path, envelope: str = "default") -> AcpProvider:
     launch = claude_harness.ClaudeLaunch()
     launch._session = provider._client
     launch.apply_spawn_env(_launch_env())
+    provider._client._agent_version = client_claude_session.CLAUDE_ACP_TESTED_VERSION
     if envelope != "none":
         _start_conversation(provider)
     return provider
@@ -211,6 +215,28 @@ def _same_text(home, monkeypatch):
     _write(home / ".claude/rules/team.md", BODY)
 
 
+def _kept_in(folder: str):
+    def build(home, monkeypatch):
+        monkeypatch.setenv("KIROCREW_HOME", str(home / ".kiro/crew"))
+        target = _write(home / folder / "team.md", BODY)
+        _link(home / ".kiro/steering/team.md", target)
+        _link(home / ".claude/rules/team.md", target)
+
+    return build
+
+
+def _through_a_masked_folder(home, monkeypatch):
+    target = _write(home / "dotfiles/team.md", BODY)
+    _link(home / ".docker/team.md", target)
+    _link(home / ".kiro/steering/team.md", target)
+    _link(home / ".claude/rules/team.md", home / ".docker/team.md")
+
+
+def _config_in_a_masked_folder(home, monkeypatch):
+    _link(home / ".docker/cc/rules/team.md", _write(home / ".kiro/steering/team.md", BODY))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".docker/cc"))
+
+
 def _settings(payload: str):
     def build(home, monkeypatch):
         _linked_rule(home)
@@ -243,6 +269,18 @@ _LAYOUTS = {
     "quoted-paths-key": (lambda home, mp: _linked_rule(home, QUOTED_PATHS_BODY), 1),
     "excludes": (_settings(json.dumps({"claudeMdExcludes": ["**/team.md"]})), 1),
     "settings-env": (_settings(json.dumps({"env": {NO_MEMORY_ENV: "1"}})), 1),
+    "settings-safe-mode": (_settings(json.dumps({"env": {SAFE_ENV: "1"}})), 1),
+    "settings-config-dir": (_settings(json.dumps({"env": {"CLAUDE_CONFIG_DIR": "/x"}})), 1),
+    "settings-entry-point": (
+        _settings(json.dumps({"env": {"CLAUDE_CODE_ENTRYPOINT": "local-agent"}})),
+        1,
+    ),
+    "other-settings": (_settings(json.dumps({"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}})), 0),
+    # Crew's sandbox can hide both folders from the Claude Code process.
+    "in-a-masked-folder": (_kept_in(".docker"), 1),
+    "through-a-masked-folder": (_through_a_masked_folder, 1),
+    "config-in-a-masked-folder": (_config_in_a_masked_folder, 1),
+    "in-crews-data-home": (_kept_in(".kiro/crew/scratch/x"), 1),
     "managed-only": (_settings(json.dumps(_MANAGED_ONLY)), 1),
     "unreadable-settings": (_settings("{not json"), 1),
     "settings-not-an-object": (_settings("[]"), 1),
@@ -313,6 +351,59 @@ def _edit_after(home: Path) -> None:
     _write(home / ".claude/rules/team.md", f"{BODY}\nOne line more.\n")
 
 
+def _edit_and_restore_the_time(home: Path) -> None:
+    rule = home / ".kiro/steering/team.md"
+    before = rule.stat()
+    _write(rule, BODY.replace("Team", "Crew"))
+    os.utime(rule, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+def _put_the_link_back(home: Path) -> None:
+    (home / ".claude/rules/team.md").unlink()
+    _linked_rule(home)
+
+
+def _put_the_folder_back(home: Path) -> None:
+    rules = home / ".claude/rules"
+    rules.rename(home / ".claude/off")
+    (home / ".claude/off").rename(rules)
+
+
+def _write_the_settings_again(home: Path) -> None:
+    """The settings that left the rule out for a while are the old ones again."""
+    _write(home / ".claude/settings.json", "{}")
+
+
+def _let_the_file_clock_move(tmp_path: Path) -> None:
+    """Return once a file changed now gets a later time than every change before the call."""
+    first = _write(tmp_path / "clock", "").stat().st_ctime_ns
+    for _ in range(1_000_000):
+        if _write(tmp_path / "clock", "").stat().st_ctime_ns > first:
+            return
+    pytest.fail("the filesystem's clock did not move")
+
+
+@pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="Windows keeps no time of last change")
+@pytest.mark.parametrize(
+    "change",
+    [
+        _edit_and_restore_the_time,
+        _put_the_link_back,
+        _put_the_folder_back,
+        _write_the_settings_again,
+    ],
+)
+def test_a_rule_taken_out_and_put_back_keeps_crews_copy(home, tmp_path, change):
+    """A compaction in between read the folder without it, and nothing else would tell."""
+    _linked_rule(home)
+    _write_the_settings_again(home)
+    provider = _provider(tmp_path / "project")
+    assert RULE not in _turn(tmp_path, provider, fresh=False)
+    _let_the_file_clock_move(tmp_path)
+    change(home)
+    assert _turn(tmp_path, provider, fresh=False).count(RULE) == 1
+
+
 @pytest.mark.parametrize("change", [_link_after, _edit_after])
 def test_a_rule_changed_after_the_start_keeps_crews_copy(home, tmp_path, change):
     """Claude Code reads its rules at a session's start, so it has not seen the change."""
@@ -344,6 +435,7 @@ def test_a_shared_runtime_session_reports_its_own_record(harness, tmp_path, load
     runtime = shared._claude_runtime(plane)
     session = asyncio.run(runtime.create_session(cwd=str(tmp_path), agent="kirocrew"))
     runtime._session_harness_states["s-1"]._claude_user_memory_loaded = loads
+    runtime._agent_version = client_claude_session.CLAUDE_ACP_TESTED_VERSION
     try:
         provider = AcpProvider.__new__(AcpProvider)
         provider._client = AcpSessionProvider(session, runtime)
@@ -354,7 +446,7 @@ def test_a_shared_runtime_session_reports_its_own_record(harness, tmp_path, load
 
 @pytest.mark.parametrize(("value", "loaded"), [("", True), ("1", False), ("0", False)])
 @pytest.mark.parametrize("where", ["gateway", "agent-env"])
-@pytest.mark.parametrize("name", [NO_MEMORY_ENV, BARE_ENV])
+@pytest.mark.parametrize("name", [NO_MEMORY_ENV, BARE_ENV, SAFE_ENV, RESTRICTED_ENV])
 def test_a_no_memory_variable_keeps_crews_copy_when_it_has_a_value(
     home, monkeypatch, name, where, value, loaded
 ):
@@ -395,6 +487,61 @@ def test_a_relative_config_directory_keeps_crews_copy(home, tmp_path, monkeypatc
     else:
         monkeypatch.setenv(variable, "home/.claude")
     assert not _provider(tmp_path / "project").user_memory_loaded
+
+
+def test_a_relative_home_keeps_crews_copy_of_an_import(home, tmp_path, monkeypatch):
+    """``~/`` in an import is that home, whatever the config directory says."""
+    _claude_md_import(home, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+    monkeypatch.chdir(tmp_path)
+    assert _provider(tmp_path / "project").user_memory_loaded
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("home")))
+    assert not _provider(tmp_path / "project").user_memory_loaded
+
+
+@pytest.mark.parametrize("entry, loaded", [("local-agent", False), ("cli", True)])
+def test_the_entry_point_that_follows_no_link_keeps_crews_copy(
+    home, tmp_path, monkeypatch, entry, loaded
+):
+    _linked_rule(home)
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entry)
+    assert bool(_provider(tmp_path / "project").user_memory_loaded) is loaded
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("_sandbox_hidden_dirs", ("/srv/other",)),
+        ("_agent_version", "0.83.0"),
+        ("_agent_version", ""),
+    ],
+    ids=["folders-hidden", "old-adapter", "no-adapter-version"],
+)
+@pytest.mark.parametrize("shares", [False, True], ids=["own-process", "shared-process"])
+def test_a_process_that_may_not_load_the_files_keeps_crews_copy(
+    home, tmp_path, harness, shares, field, value
+):
+    _linked_rule(home)
+    provider = _provider(tmp_path / "project")
+    process = provider._client
+    if shares:
+        process = shared._claude_runtime(shared._Plane({"sessionId": "s-1"}))
+        process._agent_version = client_claude_session.CLAUDE_ACP_TESTED_VERSION
+        stamps = provider._client.user_memory_stamps()
+        provider._client = AcpSessionProvider.__new__(AcpSessionProvider)
+        provider._client._runtime = process
+        provider._client._harness_state_text = lambda _name: stamps
+    assert provider.user_memory_loaded
+    setattr(process, field, value)
+    assert provider.user_memory_loaded == frozenset()
+
+
+def test_wsl_keeps_crews_copy(home, monkeypatch):
+    """The Windows side's policy can reach WSL, and Crew does not read it."""
+    steering = _linked_rule(home).resolve()
+    assert steering in plan.claude_user_memory_files(None)
+    monkeypatch.setattr("kiro_crew.sandbox.is_wsl", lambda: True)
+    assert plan.claude_user_memory_files(None) == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -579,7 +726,7 @@ def test_the_scan_takes_no_more_names_or_imports_than_its_bound(home, monkeypatc
     team = _write(home / ".kiro/steering/team.md", BODY)
     rule = _write(home / ".claude/rules/a.md", "# A\n")
     monkeypatch.setattr(plan, "_CLAUDE_IMPORT_TARGETS", 4)
-    monkeypatch.setattr(plan, "_claude_user_rules", lambda _rules: itertools.repeat(rule))
+    monkeypatch.setattr(plan, "_claude_user_rules", lambda *_: itertools.repeat((rule, 0)))
     monkeypatch.setattr(
         plan, "_standalone_claude_imports", lambda _holder, _text: itertools.repeat(team)
     )
@@ -614,7 +761,7 @@ def test_a_folder_link_the_path_gate_refuses_is_never_opened(home, tmp_path, mon
 def test_a_failed_read_keeps_crews_copy(home, tmp_path, monkeypatch):
     _linked_rule(home)
 
-    def fail(path):
+    def fail(*_):
         raise RuntimeError("unexpected")
 
     monkeypatch.setattr(plan, "_claude_whole_text", fail)

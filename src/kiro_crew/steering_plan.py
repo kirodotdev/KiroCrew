@@ -370,9 +370,9 @@ def _walk_claude_imports(
     return reached_all
 
 
-def _local_canonical(path: Path) -> str | None:
-    """*path* with its links followed, or ``None`` when the path gate refuses it or it is on
-    a network path. On Windows the gate reads each link itself, so a share it refuses is
+def _local_canonical(path: Path, masks: Collection[Path]) -> str | None:
+    """*path* with its links followed, or ``None`` when the path gate refuses it, it is on
+    a network path, or one of its links or its target is under one of *masks*. On Windows the gate reads each link itself, so a share it refuses is
     not contacted."""
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 
@@ -380,46 +380,77 @@ def _local_canonical(path: Path) -> str | None:
     if canonical is None:
         return None
     plain = Path(strip_extended_length_prefix(canonical)).as_posix()
-    return None if plain.startswith(("//", "/net/", "/Network/")) else canonical
+    if plain.startswith(("//", "/net/", "/Network/")):
+        return None
+    hop = path
+    while True:
+        spot = hop.parent.resolve() / hop.name
+        if any(spot.is_relative_to(mask) for mask in masks):
+            return None
+        if not spot.is_symlink():
+            return canonical
+        hop = spot.parent / os.readlink(spot)
 
 
-def _claude_user_rules(rules: Path) -> Iterator[Path]:
-    """Each ``.md`` file under *rules*, found as the caller asks for it, links followed.
+def _changed_ns(path: Path) -> int:
+    """When *path* itself, not what it links to, last changed or was put in place."""
+    return path.lstat().st_ctime_ns
+
+
+def _sandbox_masks() -> tuple[Path, ...]:
+    """The folders Crew's sandbox can hide from the Claude Code process in any tier: each
+    tier's own under the home folder, and Crew's data home, taken whole."""
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.platform.context import current_context
+
+    policy = current_context().sandbox
+    home = Path.home()
+    tiers = {*policy.strict_dirs(), *policy.cc_dirs()}
+    return tuple(path.resolve() for path in (config_dir(), *(home / name for name in tiers)))
+
+
+def _claude_user_rules(
+    rules: Path, since: int, masks: Collection[Path]
+) -> Iterator[tuple[Path, int]]:
+    """Each ``.md`` file under *rules*, found as the caller asks for it, links followed,
+    with the newest of *since* and the changes of each folder and folder link on the way.
 
     A folder is opened only at the path :func:`_local_canonical` answers. The bound keeps
     a link to a large tree from being walked whole.
     """
-    pending = [rules]
+    pending = [(rules, since)]
     walked: set[str] = set()
     while pending:
-        canonical = _local_canonical(pending.pop())
+        folder_path, changed = pending.pop()
+        canonical = _local_canonical(folder_path, masks)
         if canonical is None or canonical in walked:
             continue
         walked.add(canonical)
         try:
+            changed = max(changed, _changed_ns(folder_path), os.stat(canonical).st_ctime_ns)
             with os.scandir(canonical) as entries:
                 for entry in entries:
                     if entry.is_dir(follow_symlinks=False):
                         folder = True
                     elif entry.name.endswith(".md"):
-                        yield Path(entry.path)
+                        yield Path(entry.path), changed
                         continue
                     else:
                         folder = entry.is_symlink()
                     if folder and len(walked) + len(pending) < _CLAUDE_IMPORT_TARGETS:
-                        pending.append(Path(entry.path))
+                        pending.append((Path(entry.path), changed))
         except OSError:
             continue
 
 
-def _claude_whole_text(path: Path) -> tuple[Path, str] | None:
+def _claude_whole_text(path: Path, masks: Collection[Path]) -> tuple[Path, str] | None:
     """``(resolved path, text)`` of a user memory file Claude Code loads whole, or ``None``.
 
     ``None`` for a rule whose front matter names ``paths`` (Claude Code loads it only
-    beside a matching file), a file past the read cap, one the path gate refuses, and one
-    on a network path, whose link Claude Code does not follow.
+    beside a matching file), a file past the read cap, and one :func:`_local_canonical` refuses:
+    Claude Code follows no link to a network path, and cannot open one under *masks*.
     """
-    canonical = _local_canonical(path)
+    canonical = _local_canonical(path, masks)
     if not _claude_import_admitted(canonical):
         return None
     head = safe_read_prefix(canonical, _CLAUDE_MEMORY_READ_BYTES + 1)
@@ -462,60 +493,81 @@ def _standalone_claude_imports(holder: Path, text: str) -> Iterator[Path]:
         block = []
 
 
-def claude_user_memory_files(project: str | None, *, launched: bool = False) -> frozenset[Path]:
-    """Resolved files Claude Code is certain to load whole from the user's config directory.
-
-    ``CLAUDE.md`` and each ``rules/**/*.md`` there, links followed, and the files those
-    import directly (:func:`_standalone_claude_imports`). Empty when a settings file or
-    the environment can keep Claude Code from any of them. Read from disk on every call.
-    A file left out here is only sent twice; one wrongly listed would reach the chat never,
-    so every doubt leaves the file out.
-
-    *launched* leaves the environment out of the answer: a running process keeps the one
-    it was launched with, which its session answers for (``LLMProvider.user_memory_loaded``).
-    """
+def _claude_user_memory(project: str | None, *, launched: bool) -> dict[Path, int]:
+    """The files :func:`claude_user_memory_files` names, each with the newest change of the
+    user's settings file and of the links and folders Claude Code reaches it through."""
     from kiro_crew.agent_sdk.claude_user_memory import (
         a_source_withholds_user_memory,
         claude_config_dir,
         next_launch_loads_user_memory,
     )
 
+    base = claude_config_dir()
+    # Claude Code resolves a relative one against its own working directory.
+    if base is None or not base.is_absolute() or not Path.home().is_absolute():
+        return {}
+    if a_source_withholds_user_memory(project):
+        return {}
+    if not launched and not next_launch_loads_user_memory():
+        return {}
+    masks = _sandbox_masks()
+    settings = base / "settings.json"
+    since = _changed_ns(settings) if settings.exists() else 0
+    found: dict[Path, int] = {}
+    imports: list[tuple[Path, int]] = []
+
+    def load(name: Path, changed: int) -> str | None:
+        whole = _claude_whole_text(name, masks)
+        if whole is None:
+            return None
+        found[whole[0]] = max(changed, _changed_ns(name), found.get(whole[0], 0))
+        return whole[1]
+
+    names = chain([(base / "CLAUDE.md", since)], _claude_user_rules(base / "rules", since, masks))
+    for name, changed in islice(names, _CLAUDE_IMPORT_TARGETS):
+        text = load(name, changed)
+        if text is not None:
+            room = _CLAUDE_IMPORT_TARGETS - len(imports)
+            changed = max(changed, _changed_ns(name))
+            imports += [(t, changed) for t in islice(_standalone_claude_imports(name, text), room)]
+    for target, changed in imports:
+        load(target, changed)
+    return found
+
+
+def claude_user_memory_files(project: str | None) -> frozenset[Path]:
+    """Resolved files Claude Code is certain to load whole from the user's config directory.
+
+    ``CLAUDE.md`` and each ``rules/**/*.md`` there, links followed, and the files those
+    import directly (:func:`_standalone_claude_imports`). Empty when a settings file or
+    the environment of a process launched now can keep Claude Code from any of them. Read
+    from disk on every call. A file left out here is only sent twice; one wrongly listed
+    would reach the chat never, so every doubt leaves the file out.
+    """
     try:
-        base = claude_config_dir()
-        # Claude Code resolves a relative one against its own working directory.
-        if base is None or not base.is_absolute() or a_source_withholds_user_memory(project):
-            return frozenset()
-        if not launched and not next_launch_loads_user_memory():
-            return frozenset()
-        found: set[Path] = set()
-        imports: list[Path] = []
-        names = chain([base / "CLAUDE.md"], _claude_user_rules(base / "rules"))
-        for name in islice(names, _CLAUDE_IMPORT_TARGETS):
-            whole = _claude_whole_text(name)
-            if whole is not None:
-                found.add(whole[0])
-                room = _CLAUDE_IMPORT_TARGETS - len(imports)
-                imports += islice(_standalone_claude_imports(name, whole[1]), room)
-        for target in imports:
-            whole = _claude_whole_text(target)
-            if whole is not None:
-                found.add(whole[0])
-        return frozenset(found)
+        return frozenset(_claude_user_memory(project, launched=False))
     except Exception as exc:  # noqa: BLE001 - a steering read must never fail a turn
         logger.debug("claude user memory not read: %s", type(exc).__name__)
         return frozenset()
 
 
 def claude_user_memory_stamps(project: str | None) -> dict[str, Path]:
-    """:func:`claude_user_memory_files` for a session's own process, each under a stamp of
-    its path, size and modification time, so a file that changes gets a new stamp."""
+    """The :func:`claude_user_memory_files` of a running process, whose own environment
+    its session answers for (``LLMProvider.user_memory_loaded``).
+
+    Each is under a stamp of its path, its size, and when it and the way to it last
+    changed. So a file that was edited, or taken out and put back, gets a new stamp:
+    Claude Code may have read its folder in between.
+    """
     stamps: dict[str, Path] = {}
-    for path in claude_user_memory_files(project, launched=True):
-        try:
+    try:
+        for path, changed in _claude_user_memory(project, launched=True).items():
             state = path.stat()
-        except OSError:
-            continue
-        stamps[f"{state.st_mtime_ns}:{state.st_size}:{path}"] = path
+            changed = max(changed, state.st_ctime_ns)
+            stamps[f"{state.st_mtime_ns}:{changed}:{state.st_size}:{path}"] = path
+    except Exception as exc:  # noqa: BLE001 - a steering read must never fail a turn
+        logger.debug("claude user memory not read: %s", type(exc).__name__)
+        return {}
     return stamps
 
 
