@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from conftest import requires_symlinks
+from kiro_crew import platform_compat, task_reporter
 from kiro_crew.task_models import PROGRESS_FILE, Project, Task, TaskStatus
 from kiro_crew.task_reporter import load_checkpoint, save_progress
 from kiro_crew.testing.links import make_dir_link
@@ -145,6 +146,37 @@ def test_a_directory_at_the_name_is_left_alone(tmp_path, caplog):
 
     assert (folder / "kept.txt").read_bytes() == _ORIGINAL
     assert len(_refusals(caplog)) == 1
+
+
+@pytest.mark.skipif(
+    platform_compat.IS_WINDOWS,
+    reason="os.open cannot open a directory on Windows; the test above runs the real open there",
+)
+def test_a_directory_the_open_returns_is_refused_and_closed(tmp_path, monkeypatch, caplog):
+    """Windows can open a directory at the name, so the open is made to return one here."""
+    folder = tmp_path / PROGRESS_FILE
+    folder.mkdir()
+    run = _run(tmp_path)
+    opened: list[int] = []
+    closed: list[int] = []
+    real_close = os.close
+
+    def open_the_directory(path, mode=0o600):
+        opened.append(os.open(path, os.O_RDONLY))
+        return opened[-1]
+
+    def close_and_record(fd):
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(task_reporter.platform_compat, "open_create_no_reparse", open_the_directory)
+    with monkeypatch.context() as spied:
+        spied.setattr(os, "close", close_and_record)
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.task_reporter"):
+            save_progress(run)
+
+    assert len(_refusals(caplog)) == 1
+    assert opened and opened[0] in closed
 
 
 def test_a_regular_file_is_created_then_rewritten_in_place(tmp_path, caplog):

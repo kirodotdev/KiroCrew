@@ -194,15 +194,20 @@ def _rewrite_in_place(path: Path, text: str) -> None:
             raise
         logger.warning(refused, str(path))
         return
-    with open(fd, "wb") as fh:
+    try:
+        # Checked on the descriptor itself: Windows can open a directory at the
+        # name, and ``open`` raises on one before any check inside it could run.
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             logger.warning(refused, str(path))
             return
-        fh.write(b"\n" * (len(data) - fh.seek(0, os.SEEK_END)))
-        fh.flush()
-        fh.seek(0)
-        fh.write(data)
-        fh.truncate()
+        with open(fd, "wb", closefd=False) as fh:
+            fh.write(b"\n" * (len(data) - fh.seek(0, os.SEEK_END)))
+            fh.flush()
+            fh.seek(0)
+            fh.write(data)
+            fh.truncate()
+    finally:
+        os.close(fd)
 
 
 # ── Checkpoint Resume ──
