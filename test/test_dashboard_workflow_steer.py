@@ -63,6 +63,7 @@ from kiro_crew.dashboard.chat_delivery import (
     queue_for_next_turn,
     steer_into_running_turn,
 )
+from kiro_crew.dashboard.responsive_chat import RESPONSE_GUIDANCE
 from kiro_crew.providers import acp_turns
 from kiro_crew.session_lifecycle import SessionLifecycleService, SessionLifecycleState
 from kiro_crew.testing.wait import DEFAULT_INTERVAL_SECS, async_wait_until, default_timeout
@@ -172,9 +173,9 @@ async def test_the_message_runs_as_soon_as_the_agents_turn_gives_way(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("another_waits", [False, True])
-async def test_a_turn_ends_for_no_message_once_the_last_one_is_cancelled(
-    tmp_path, monkeypatch, another_waits
+@pytest.mark.parametrize("another", ["none", "refused", "queue-mode"])
+async def test_a_turn_ends_for_no_message_once_the_last_refused_one_is_cancelled(
+    tmp_path, monkeypatch, another
 ) -> None:
     state, session = _make_state(tmp_path)
     slot = _make_slot()
@@ -210,13 +211,15 @@ async def test_a_turn_ends_for_no_message_once_the_last_one_is_cancelled(
         client._maybe_start_idle_reader()
         _feed(reader, _workflow_started("s1"), _update(_call()))
         await async_wait_until(lambda: CALL in _tool_rows(slot))
-        for text in (TEXT, "and hurry") if another_waits else (TEXT,):
-            outcome = await steer_into_running_turn(state, slot, text, user_origin=True)
-            assert outcome == STEER_UNAVAILABLE
+        for text in (TEXT,) if another == "none" else ("and hurry", TEXT):
+            # Text sent in Queue mode asks for no steer, so it waits for the turn's own end.
+            if text == TEXT or another == "refused":
+                outcome = await steer_into_running_turn(state, slot, text, user_origin=True)
+                assert outcome == STEER_UNAVAILABLE
             queue_for_next_turn(
                 state, slot, text, directive_user_origin=True, composer_send=True, turn_actor=""
             )
-        queue_id = slot._queue[0]["id"]
+        [queue_id] = [entry["id"] for entry in slot._queue if entry["content"] == TEXT]
         request = make_mocked_request(
             "DELETE",
             f"/api/chat/slots/{slot.key}/queue/{queue_id}",
@@ -226,15 +229,19 @@ async def test_a_turn_ends_for_no_message_once_the_last_one_is_cancelled(
         assert (await chat_handlers.api_chat_slot_queue_cancel(request)).status == 200
         _append(_transcript(tmp_path), _use_row())
         await async_wait_until(lambda: _proven(client))
-        if another_waits:
+        if another == "refused":
             await async_wait_until(lambda: prompts and not slot.running)
             assert "and hurry" in prompts[0] and TEXT not in prompts[0]
         else:
             await _rounds(monkeypatch)
             assert slot.running
             _feed(reader, _chunk("Both are done."), _AUTONOMOUS_END)
-            await async_wait_until(lambda: not slot.running)
-            assert not prompts
+            if another == "none":
+                await async_wait_until(lambda: not slot.running)
+                assert not prompts
+            else:
+                await async_wait_until(lambda: prompts and not slot.running)
+                assert "and hurry" in prompts[0] and TEXT not in prompts[0]
     assert sent == []
     await client._stop_idle_reader()
 
@@ -242,12 +249,16 @@ async def test_a_turn_ends_for_no_message_once_the_last_one_is_cancelled(
 def test_a_message_the_turn_still_holds_keeps_the_wait() -> None:
     slot = _make_slot()
     slot._acp_client = SimpleNamespace(forget_refused_steer=MagicMock())
-    slot._pending_steers.append(TEXT)
-    steer_retract.forget_refused_steer(slot)
-    slot._acp_client.forget_refused_steer.assert_not_called()
-    slot._pending_steers.clear()
-    steer_retract.forget_refused_steer(slot)
-    slot._acp_client.forget_refused_steer.assert_called_once_with()
+    forget = slot._acp_client.forget_refused_steer
+    for waiting in (slot._pending_steers, slot._deferred_steers):
+        waiting.append(TEXT)
+        steer_retract.forget_refused_steer(slot, "another")
+        # Only the cancelled one is taken back, in either form the client was handed.
+        forget.assert_called_once_with("another", RESPONSE_GUIDANCE + "another")
+        waiting.clear()
+        forget.reset_mock()
+    steer_retract.forget_refused_steer(slot, "another")
+    forget.assert_called_once_with()
 
 
 def _task(status: str) -> dict[str, Any]:

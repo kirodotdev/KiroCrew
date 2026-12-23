@@ -9261,7 +9261,12 @@ plays on, as it does when a finished run's mark fades and hides the panel. A
 document that reports listening while the window is hidden or the screen is locked
 (a press it heard only after either) is told the same.
 
-**The Ask app** (`website/electron/native/ask-app/`). A small Mac app, Ask Kiro Crew
+**The Ask app** (`website/electron/native/ask-app/`). No build ships it now: the owner
+decided on 2026-12-22 that Kiro Crew must not install a second app that the person was
+not told about, so `package.json` neither builds nor copies it, and Settings draws Open
+only in an app whose bundle holds one (`getConfig().askApp`). The source, its build
+script and its signing checks stay for the day it is offered with the person's consent;
+what follows describes it as built. A small Mac app, Ask Kiro Crew
 (Ask Kiro Crew Nightly, Ask Kiro Crew LTS), nested at
 `Contents/Applications/Ask <display name>.app` in the desktop app, with the bundle id
 of the app it sits in plus `.ask`. It is a launcher on Foundation and AppKit only: it

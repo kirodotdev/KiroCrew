@@ -1108,6 +1108,11 @@ class LocalAuthorization:
         grant = self._working_grant(grant_id)
         return grant is not None and grant.get("status") == ACTIVE and not _app_off(grant)
 
+    def holds_scope(self, grant_id: str, scope: str) -> bool:
+        """Whether grant *grant_id* works now and its scopes in effect hold *scope*."""
+        grant = self._working_grant(grant_id)
+        return grant is not None and scope in _effective_scopes(grant)
+
     def memory_global(self, grant_id: str) -> bool:
         """Whether grant *grant_id*'s Global memory switch is on now. ``False`` for a
         grant this store does not hold, one recorded without the switch, and one that does
