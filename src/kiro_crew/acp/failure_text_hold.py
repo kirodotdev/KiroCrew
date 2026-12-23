@@ -90,10 +90,11 @@ async def hold_failure_text(
     """*events*, with a credential failure's text moved off the reply onto its error.
 
     A receipt that comes a second time (:func:`hold_read_receipts`) only releases the held
-    chunk: its steer's prompt was answered, so that chunk was a reply.
+    chunk: its steer's prompt was answered, so that chunk was a reply. It is always the
+    last receipt sent, because no later steer is reported before that answer.
     """
     held: AcpEvent | None = None
-    receipts: list[AcpEvent] = []
+    last_receipt: AcpEvent | None = None
     last_id = ""
     async with aclosing(events) as inner:
         try:
@@ -102,9 +103,9 @@ async def hold_failure_text(
                     released, held = held, None
                     yield released
                 if event.kind == EVENT_STEER_CONSUMED:
-                    if any(event is receipt for receipt in receipts):
+                    if event is last_receipt:
                         continue
-                    receipts.append(event)
+                    last_receipt = event
                 if _opens_message(event, last_id):
                     last_id = event.message_id
                     held = event

@@ -152,25 +152,26 @@ class ClaudeSteerRuns:
         #: How many frames of output Claude's own cycle has sent, as :meth:`observe`
         #: judges them: a sub-agent's or a Workflow agent's tool call does not count.
         self.own_output = 0
-        #: Whether the steer a held receipt reports was read, once its own prompt's
-        #: answer said so (:meth:`judge`), by the receipt's identity.
-        self._verdicts: list[tuple[object, bool]] = []
+        #: The receipt judged last (:meth:`judge`), with whether its steer was read.
+        self._verdict: tuple[object, bool] | None = None
 
     def start_turn(self, workflows: TurnWorkflows) -> None:
         """Start a turn with nothing noted; *workflows* is what its tool calls are
         judged by (:meth:`observe`)."""
         self.reset()
-        self._verdicts.clear()
+        self._verdict = None
         self._workflows = workflows
 
     def judge(self, receipt: object, read: bool) -> None:
         """Note whether the steer *receipt* reports was read, for a receipt that can
-        still be held (``failure_text_hold.hold_read_receipts``)."""
-        self._verdicts.append((receipt, read))
+        still be held (``failure_text_hold.hold_read_receipts``). One is kept: a
+        receipt judged while its turn goes on is sent again at once, which settles it."""
+        self._verdict = (receipt, read)
 
     def verdict(self, receipt: object) -> bool | None:
-        """What :meth:`judge` noted for *receipt*, or None for one not judged."""
-        return next((read for judged, read in self._verdicts if judged is receipt), None)
+        """What :meth:`judge` noted for *receipt*, or None for one not judged last."""
+        judged = self._verdict
+        return judged[1] if judged is not None and judged[0] is receipt else None
 
     def landed(self, wrapped: str) -> None:
         """Note an ``injected`` answer for *wrapped*, read at this point of the turn."""

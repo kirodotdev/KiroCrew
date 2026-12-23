@@ -81,8 +81,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.acp.client")
 
 _NO_EVENTS: tuple[AcpEvent, ...] = ()
-#: Stands for the receipt of an answered steer, so its text is not kept all turn.
-_SETTLED_RECEIPT = AcpEvent(kind=EVENT_STEER_CONSUMED)
 
 
 def ready(client: AcpClient) -> bool:
@@ -197,8 +195,9 @@ def note_unread(client: AcpClient, turn: _ConcurrentSteerTurn) -> None:
     A receipt that was held and then dropped is counted where it is dropped
     (``failure_text_hold.hold_read_receipts``). A second call notes nothing.
     """
-    if turn.accepted - turn.reported.keys():
+    if turn.unread or turn.accepted - turn.reported.keys():
         workflow_steer.note_unrun(client)
+    turn.unread = False
     dropped = [
         rid
         for rid in sorted(turn.accepted & turn.answers.keys())
@@ -261,7 +260,7 @@ async def _steer_answer(
     result = _result(msg)
     reason = result.get("stopReason") if msg.error is None else None
     receipt = turn.reported.get(rid)
-    if receipt is not None:
+    if receipt is not None and receipt.message_id:
         claude_steer_runs(client).judge(receipt, msg.error is None)
     events = _report(turn, rid) if reason == STOP_REASON_END_TURN else _NO_EVENTS
     if _outstanding(turn) and not (
@@ -277,9 +276,11 @@ async def _steer_answer(
             # event can be as far off as the later steer's first output.
             events = (receipt,)
         if reason != STOP_REASON_CANCELLED:
-            turn.steers[rid] = turn.raw[rid] = ""
-            if rid in turn.reported:
-                turn.reported[rid] = _SETTLED_RECEIPT
+            # Settled, so a long turn holds only the steers it still waits for.
+            turn.unread = turn.unread or rid not in turn.reported
+            turn.accepted.discard(rid)
+            for record in (turn.steers, turn.raw, turn.answers, turn.reported):
+                record.pop(rid, None)
         return "skip", msg, events
     if msg.error is not None:
         # The turn's work failed: its caller needs the error, a sign-in failure included.

@@ -136,7 +136,9 @@ class _ConcurrentSteerTurn:
     ``writing`` holds a future per ``steer()`` call still sending its frame, done once
     the steer is in ``accepted`` or will not be. ``ending`` says the turn's end was
     decided, so it takes no more steers. ``raw`` holds each text as ``steer()`` got it,
-    and ``stopped`` says the turn's own prompt was answered ``cancelled``.
+    and ``stopped`` says the turn's own prompt was answered ``cancelled``. A steer
+    answered while a later one keeps the turn open leaves the record, which frees its
+    place; ``unread`` says one that left was not reported.
     """
 
     steers: dict[int, str] = field(default_factory=dict)
@@ -150,6 +152,7 @@ class _ConcurrentSteerTurn:
     ending: bool = False
     raw: dict[int, str] = field(default_factory=dict)
     stopped: bool = False
+    unread: bool = False
 
 
 # Named by the path callers import it from, as it was before the split.
@@ -1341,7 +1344,7 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
 
     False, so the caller queues the text, when no prompt turn of ours is
     running, when the steer is past ``_MAX_CONCURRENT_STEER_CHARS`` or the
-    turn already holds ``_MAX_CONCURRENT_STEERS`` unanswered, and when the turn ended
+    turn already holds ``_MAX_CONCURRENT_STEERS``, and when the turn ended
     while the frame was being written. The id is registered on the turn's
     record before the write, and whoever closes that record -- the settle or
     the turn's own exit -- decides what is owed for it: nothing when it was
@@ -1352,10 +1355,7 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
     turn = getattr(self, "_steer_turn", None)
     if turn is None or turn.closed or turn.ending or not self.has_active_turn():
         return False
-    if len(text) > _MAX_CONCURRENT_STEER_CHARS:
-        return False
-    # An answered steer frees its place: a claude turn goes on past each answer.
-    if len(turn.steers.keys() - turn.answers.keys()) >= _MAX_CONCURRENT_STEERS:
+    if len(text) > _MAX_CONCURRENT_STEER_CHARS or len(turn.steers) >= _MAX_CONCURRENT_STEERS:
         return False
     wrapped = wrap_user_message(text)
     sent: list[int] = []

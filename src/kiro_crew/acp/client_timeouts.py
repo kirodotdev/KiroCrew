@@ -200,7 +200,7 @@ _CONCURRENT_STEER_GRACE_SECS = 2.0
 # How long a steer that ran a loop of its own is waited for after its cancel, so
 # none of that loop's frames reach the next turn.
 _CONCURRENT_STEER_CANCEL_SECS = 5.0
-# At most this many unanswered such steers per turn, each at most this long. A steer past
+# At most this many such steers held by a turn, each at most this long. A steer past
 # either bound takes the caller's queue path instead.
 _MAX_CONCURRENT_STEERS = 16
 _MAX_CONCURRENT_STEER_CHARS = 64_000

@@ -13,6 +13,7 @@ and the steer is reported consumed once, as soon as the turn has read it.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -29,6 +30,7 @@ from kiro_crew.acp.types import (
     EVENT_TEXT_CHUNK,
     METHOD_PROMPT,
     METHOD_SESSION_STEERING,
+    AcpEvent,
     JsonRpcMessage,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
@@ -863,34 +865,55 @@ async def test_a_steer_is_handed_back_when_the_process_dies(shown: bool):
 
 
 @pytest.mark.asyncio
-async def test_an_answered_steer_frees_its_place_in_the_turn(monkeypatch):
-    """A long turn takes a new steer however many it has already read; only the
-    unanswered ones count, and an answered one's text is not kept."""
-    monkeypatch.setattr(acp_client, "_MAX_CONCURRENT_STEERS", 1)
+@pytest.mark.parametrize("proof", ["text", "answer", "unread"])
+async def test_a_long_turn_holds_only_the_steers_it_still_waits_for(monkeypatch, proof: str):
+    """A turn takes a new steer however many were answered, and keeps neither the record
+    nor the receipt of an answered one."""
+    monkeypatch.setattr(acp_client, "_MAX_CONCURRENT_STEERS", 2)
     async with _Tasks() as spawned:
         client = _client()
         wire = _Wire(client)
-        turn = await _start(client, spawned)
-        steer_id = await _steer(client, wire, "step 0")
-        assert await client.steer("one too many") is False
-        wire.answer(PROMPT_ID)
-        for n in range(1, 4):
-            # The next steer is on its way when this one is answered, as in a real turn.
-            monkeypatch.setattr(acp_client, "_MAX_CONCURRENT_STEERS", 2)
-            next_id = await _steer(client, wire, f"step {n}")
-            monkeypatch.setattr(acp_client, "_MAX_CONCURRENT_STEERS", 1)
-            wire.answer(steer_id)
-            await async_wait_until(lambda: len(turn.consumed()) == n)
-            steer_id = next_id
+        read: list[str] = []
+
+        async def _drain() -> None:
+            async for event in client.stream_events("first", timeout=default_timeout()):
+                if event.kind == EVENT_STEER_CONSUMED:
+                    read.append(event.text)
+
+        task = asyncio.ensure_future(_drain())
+        spawned.append(task)
+        await async_wait_until(lambda: client._steer_turn is not None)
         record = client._steer_turn
         assert record is not None
-        assert [text for text in record.raw.values() if text] == ["step 3"]
-        monkeypatch.setattr(acp_client, "_MAX_CONCURRENT_STEERS", 2)
-        last_id = await _steer(client, wire, "step 4")
+        steer_id = await _steer(client, wire, "step 0")
+        wire.answer(PROMPT_ID)
+        for n in range(1, 20):
+            # The next steer is on its way when this one is answered, as in a real turn.
+            next_id = await _steer(client, wire, f"step {n}")
+            if proof == "unread":
+                # Refused, so it waits too; the other two cases must record no wait.
+                assert await client.steer("one too many") is False
+            if proof == "text":
+                wire.put(_text(f"reply {n}", f"msg-{n}"))
+            wire.answer(steer_id, "max_tokens" if proof == "unread" else "end_turn")
+            await _read_all(wire)
+            await async_wait_until(lambda: steer_id not in record.steers)
+            steer_id = next_id
+        for held in (record.steers, record.raw, record.answers, record.accepted, record.reported):
+            assert set(held) <= {steer_id}
+        await async_wait_until(lambda: proof == "unread" or len(read) == 19)
+        gc.collect()
+        receipts = [
+            obj
+            for obj in gc.get_objects()
+            if type(obj) is AcpEvent and obj.kind == EVENT_STEER_CONSUMED
+        ]
+        assert len(receipts) <= 1
         wire.answer(steer_id)
-        wire.answer(last_id)
-        await turn.done()
-        assert turn.consumed() == [_wrapped(f"step {n}") for n in range(5)]
+        await await_until(task, what="the turn")
+        steps = range(19, 20) if proof == "unread" else range(20)
+        assert read == [_wrapped(f"step {n}") for n in steps]
+        assert _waits(client) is (proof == "unread")
 
 
 @pytest.mark.asyncio
