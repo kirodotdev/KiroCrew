@@ -87,6 +87,8 @@ def test_any_other_failure_does_not(message):
 class _Runtime(SimpleNamespace):
     """A stand-in runtime that, as the real one, can key a weak table."""
 
+    __hash__ = object.__hash__  # type: ignore[assignment]
+
 
 def _handle(begun: list) -> AcpSessionHandle:
     def begin(session_id, name):
