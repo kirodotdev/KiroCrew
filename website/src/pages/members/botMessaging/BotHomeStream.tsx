@@ -214,7 +214,8 @@ export function BotHomeStream({ bot, slotKey, channelId, topInset, activity, cov
   return (
     <div
       className="relative flex h-full min-h-0 min-w-0"
-      style={{ '--mc-content-width': column.messages, '--mc-input-width': column.input } as CSSProperties}
+      // The Bot chat's own measure and type size (Settings > Chat), as ChatPane sets them.
+      style={{ '--mc-content-width': column.messages, '--mc-input-width': column.input, '--mc-message-font-size': `${chatConfig.messageFontSize}px` } as CSSProperties}
       data-testid="bot-home-stream"
     >
       <Conversation

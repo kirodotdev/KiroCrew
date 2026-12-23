@@ -80,6 +80,20 @@ describe('Bot home stream', () => {
     await act(async () => { await new Promise(r => setTimeout(r, 0)) })
   })
 
+  it('the reader\'s message font size reaches the home stream\'s rows and its draft', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ messageFontSize: 18 }))
+    try {
+      render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+      const stream = await screen.findByTestId('bot-messaging-messages')
+      await within(stream).findByText('Bump the version?')
+      expect(screen.getByTestId('bot-home-stream').style.getPropertyValue('--mc-message-font-size')).toBe('18px')
+      // The draft reads the same variable (message-font-size.css).
+      expect(screen.getByTestId('bot-messaging-input').classList.contains('mc-message-font-text')).toBe(true)
+    } finally {
+      localStorage.removeItem('mc-chat-config')
+    }
+  })
+
   it('draws no system row, so no "created #home-momo"', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
       { id: 1, by: 'system', ts: 1000, text: 'created', reacts: {}, system: true, event: { type: 'channel.created', by: 'momo' } },

@@ -376,7 +376,9 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
           value={text}
           aria-label={t('pages.botMessaging.composer_placeholder', { target })}
           placeholder={t('pages.botMessaging.composer_placeholder', { target })}
-          className="flex-1 resize-none bg-transparent text-[14px] text-text outline-none placeholder:text-muted"
+          // mc-message-font-text: the reader's message size where a host sets it
+          // (a Bot's home stream), else the 14px default.
+          className="flex-1 resize-none bg-transparent mc-message-font-text text-text outline-none placeholder:text-muted"
           data-testid="bot-messaging-input"
           {...ime.bindComposition<HTMLTextAreaElement>()}
           onChange={e => { edit(e.target.value); readQuery(e.target.value, e.target.selectionStart) }}
