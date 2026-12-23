@@ -3696,6 +3696,9 @@ pins the contract.
     Linux 2 runs `npx` servers on an nvm Node that does not load.
     `PATH` is the installer's, behind `~/.local/bin`, mise's shims, the nvm
     version bin dirs found on it, and the system dirs (`service_path()`).
+    An installer entry that is not absolute (`.`, `node_modules/.bin`), or
+    that has a control character, is left out, as the cutover's `PATH` leaves
+    it out (`inheritable_path_entry()`).
     Under `sudo`, whose `secure_path` names no nvm dir, entries under root's
     home are dropped and the `SUDO_USER` account's nvm Node is read from its
     passwd home instead: `~/.nvm`, then `~/.config/nvm`, the version
