@@ -1484,6 +1484,7 @@ async def _resume_slot_from_history_noted(
         _redact_history_rows(all_messages, window_limit=500),
         all_messages.archived,
         all_messages.contiguous,
+        all_messages.files,
     )
 
     if name in getattr(state, "_slots_under_construction", ()):

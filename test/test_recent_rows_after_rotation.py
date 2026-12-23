@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
@@ -767,10 +768,16 @@ def _steered(row: dict) -> bool:
     return bool(row["meta"].get("steer"))
 
 
-async def _continue(state, monkeypatch, window: list[bool] | None = []) -> dict:  # noqa: B006
+async def _continue(
+    state,
+    monkeypatch,
+    window: list[bool] | None = [],  # noqa: B006
+    meanwhile: Callable[[], object] | None = None,
+) -> dict:
     """The queue entry a Continue of the reopened tab ``chat-1`` makes.
 
-    *window* says of each user row its window holds whether it is a steer.
+    *window* says of each user row its window holds whether it is a steer. *meanwhile*
+    runs once the tab is open, before the Continue.
     """
     from unittest.mock import AsyncMock, MagicMock
 
@@ -782,6 +789,8 @@ async def _continue(state, monkeypatch, window: list[bool] | None = []) -> dict:
     slot = await asyncio.to_thread(_rehydrate_slot_from_history, state, "chat-1")
     if window is not None:
         assert [_steered(m) for m in slot.messages if m["role"] == "user"] == window
+    if meanwhile is not None:
+        await asyncio.to_thread(meanwhile)
     await chat_handlers.continue_slot_turn(
         state, slot, directive_user_origin=True, directive_owner_origin=True
     )
@@ -856,7 +865,7 @@ async def test_a_continue_whose_archived_request_cannot_be_read_takes_every_limi
 def _marks(log: ConversationLog, before: int) -> tuple[bool, bool]:
     from kiro_crew.dashboard.archived_prefix import older_request_marks
 
-    marks = older_request_marks(log, _KEY, before, "")
+    marks = older_request_marks(log, _KEY, before, "", {})
     return marks.is_card(), marks.is_outside()
 
 

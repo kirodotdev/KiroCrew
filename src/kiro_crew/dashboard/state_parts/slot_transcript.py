@@ -262,6 +262,9 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # after them (``restored_rows.window_start``): in the base and in the count above,
     # not in ``_disk_older_count``. A reader of the chained live rows adds them back.
     self._disk_older_chained_rows = 0
+    # The transcript files the window's rows were read from or saved to, by key and
+    # ``created_at`` (``restored_rows.note_files``). One that is gone took rows along.
+    self._disk_tab_files = {}
     # Odd while a save's worker thread re-bases the count and its generation, and
     # bumped twice by each re-base: a reader on the loop that sees it odd or moved
     # read a torn pair (``chat_api.resume_live``).

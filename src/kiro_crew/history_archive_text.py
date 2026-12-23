@@ -435,7 +435,7 @@ def _vouched_entries(base_dir: Path, live: Path) -> dict[str, list[int]] | None:
 def _lost(archive_dir: Path, known: Mapping[str, list[int]]) -> dict[str, list[int]]:
     """The entries of *known* that count rows in a segment that now holds none of them.
 
-    It is not in *archive_dir*, it is empty, or its header no longer says ``rotate``. A
+    It is not in *archive_dir*, it is empty, or its header does not say ``rotate``. A
     record keeps them, so a read can tell that rows are missing and where.
     """
     return {
@@ -484,8 +484,9 @@ _Verdict = tuple[int, bool]
 def _judge_segment(path: Path, recorded: int) -> _Verdict | None:
     """Whether *path* is clear, as the sensitive-session guard judges it.
 
-    A damaged or emptied segment, or one of fewer rows than the *recorded*, is not. ``None`` when it could not be read: it then
-    stays for the next sweep. The caller holds the chat's lock.
+    A damaged or emptied segment, or one of fewer rows than the *recorded*, is not.
+    ``None`` when it, or its header, could not be read: it then stays for the next
+    sweep. The caller holds the chat's lock.
     """
     from kiro_crew.history import _session_touched_sensitive
     from kiro_crew.history_archive_tail import segment_rows_newest_first
@@ -498,6 +499,11 @@ def _judge_segment(path: Path, recorded: int) -> _Verdict | None:
             seen += 1
             yield row
 
+    try:
+        _retained(path)  # raises for a header damaged since the sweep listed it
+    except OSError:
+        _LOGGER.warning("Expired segment %s kept: header unread", path.name)
+        return None
     try:
         clear = not _session_touched_sensitive(counted())
         return seen, clear

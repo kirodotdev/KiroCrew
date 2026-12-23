@@ -93,9 +93,8 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         # own transcript, so a switch through any of its tabs is judged alike; no
         # rows leave.
         ("kiro_crew/dashboard/chat_api/agent_switch.py", "read_oldest_first"),
-        # The chat handlers' resume-window and slot-detail owners, composed
-        # into chat_handlers: the same reconcile and render reads it made.
-        ("kiro_crew/dashboard/chat_api/resume_window.py", "read_messages_chained"),
+        # The chat handlers' slot-detail owner, composed into chat_handlers: the
+        # same render reads it made.
         ("kiro_crew/dashboard/chat_api/slot_detail.py", "read_messages_chained"),
         ("kiro_crew/dashboard/chat_api/slot_detail.py", "read_messages_chained_full"),
         ("kiro_crew/dashboard/chat_backfill.py", "read_messages_chained"),

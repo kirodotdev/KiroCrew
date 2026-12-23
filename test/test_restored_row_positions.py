@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from unittest.mock import MagicMock
 
 import pytest
@@ -17,6 +18,20 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from session_control_helpers import _enabled_fixture, _key, _slot  # noqa: F401 -- a fixture
+from test_recent_rows_after_rotation import (
+    _KEY,
+    _LIMITS,
+    _STRICT,
+    _continue,
+    _cut,
+    _expire,
+    _limits,
+    _request,
+    _row,
+    _segments_a_second_apart,
+    _tools,
+    _write_rows,
+)
 
 from kiro_crew import history
 from kiro_crew.cron import CronJob
@@ -660,3 +675,358 @@ async def test_a_cron_tabs_position_base_counts_only_durable_rows_left_out(home,
     slot = state._slots[f"cron-{CRON_JOB}"]
     assert (slot._disk_older_count, slot._disk_older_durable_count) == (11, 10)
     assert _read_cron(state, monkeypatch)["total"] == 60
+
+
+def _tab_of_files(
+    log: ConversationLog, sender: str, *, files: int, at: int, drops: Sequence[int]
+) -> str:
+    """The tab ``chat-1`` of *files* files, *sender*'s request in the one at *at*.
+
+    Each is longer than a window; an owner's request starts the oldest when it is not
+    that one. *drops* rows of each are archived. The key of the file with the request.
+    """
+    keys = [*(f"dashboard:chat-0-{n}" for n in range(files - 1)), _KEY]
+    start = 0
+    for n, (key, drop) in enumerate(zip(keys, drops)):
+        rows = _tools(start + 1, 600)
+        if n == at or n == 0:
+            rows.insert(0, _request(start, sender if n == at else "owner"))
+        rows.append(_row(start + 601, "assistant", "so far"))
+        _write_rows(log, rows, key=key, drop=drop, tab_id="tab", closed=key != _KEY)
+        start += 602
+    assert log.chained_keys(_KEY) == keys
+    return keys[at]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize("drops", [(0, 0, 0), (0, 0, 50), (0, 50, 0)], ids=str)
+@pytest.mark.parametrize("files, at", [(1, 0), (2, 0), (3, 1)])
+@pytest.mark.parametrize("sender", ["another person", "card"])
+async def test_a_continue_whose_request_went_with_its_file_takes_every_limit(
+    tmp_path, monkeypatch, sender, files, at, drops, when
+):
+    """Deleted under the open tab. An earlier file's request is not the one it goes on with."""
+    from kiro_crew import history_archive_tail
+
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 1000)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 1)
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    lost = _tab_of_files(log, sender, files=files, at=at, drops=drops[-files:])
+
+    def gone() -> None:
+        assert log.delete_session(lost)
+
+    if when == "before":
+        entry = await _continue(state, monkeypatch, meanwhile=gone)
+    else:
+        real = history_archive_tail.live_or_archived
+
+        def deleted_first(*args, **kwargs):
+            gone()
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(history_archive_tail, "live_or_archived", deleted_first)
+        entry = await _continue(state, monkeypatch)
+    assert _limits(entry) == _STRICT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "meanwhile",
+    ["nothing", "rotated", "not recorded", "appended", "expired", "cut", "damaged then rotated"],
+)
+@pytest.mark.parametrize("files, at", [(1, 0), (2, 0), (3, 1)])
+@pytest.mark.parametrize("sender", list(_LIMITS))
+async def test_a_chat_that_only_moved_or_grew_has_lost_no_row(
+    tmp_path, monkeypatch, sender, files, at, meanwhile
+):
+    """What a rotation, an append or a sweep does to an open tab makes no Continue strict."""
+    from kiro_crew.history_archive_text import forget_rotated_record
+
+    _segments_a_second_apart(monkeypatch)
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 1000)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 1)
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    # The request stays above what is swept or damaged below: that is an older part.
+    swept = meanwhile in ("expired", "cut", "damaged then rotated")
+    _tab_of_files(log, sender, files=files, at=at, drops=(0, 0, 0)[:files])
+    path = log._path(_KEY)
+    if swept:
+        rows = [*_tools(3000, 40), _request(3040, sender), *_tools(3041, 640)]
+        _write_rows(log, [*rows, _row(3681, "assistant", "so far")], tab_id="tab")
+        for drop in (20, 10 if "rotated" in meanwhile else 30):
+            assert log._maybe_rotate(path, _KEY, drop_at_most=drop) == drop
+
+    def act() -> None:
+        if meanwhile in ("rotated", "not recorded"):
+            assert log._maybe_rotate(path, _KEY, drop_at_most=40) == 40
+        if meanwhile == "not recorded":
+            forget_rotated_record(log._dir / "archive", path.stem)
+        elif meanwhile == "appended":
+            for n in range(3):
+                log.append(_KEY, "tool", f"a crew's own row {n}")
+        elif meanwhile == "expired":
+            assert _expire(log, 1) == 1
+        elif meanwhile == "cut":
+            _cut(rotated_segment_paths(log._dir, path.stem)[0], "read page 3")
+        elif meanwhile == "damaged then rotated":
+            # Neither segment is on record as it is then, and one row reads back no more.
+            segment = rotated_segment_paths(log._dir, path.stem)[0]
+            segment.write_bytes(segment.read_bytes()[:-10] + b"\n")
+            assert log._maybe_rotate(path, _KEY, drop_at_most=5) == 5
+
+    assert _limits(await _continue(state, monkeypatch, meanwhile=act)) == _LIMITS[sender]
+
+
+@pytest.mark.asyncio
+async def test_archived_rows_put_back_live_do_not_stand_for_a_lost_file(tmp_path, monkeypatch):
+    """A whole-file save after a rotation of the window's own rows leaves them in both."""
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 1000)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 1)
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    keys = ["dashboard:chat-0-0", "dashboard:chat-0-1", _KEY]
+    older = [_request(0, "owner"), _row(1, "assistant", "ok")]
+    lost = [_request(2, "card"), *_tools(3, 10)]
+    for key, rows in zip(keys, (older, lost, [*_tools(20, 600), _row(620, "assistant", "so far")])):
+        _write_rows(log, rows, key=key, tab_id="tab", closed=key != _KEY)
+    path = log._path(_KEY)
+
+    def act() -> None:
+        whole = path.read_bytes().split(b"\n", 1)[1]
+        assert log._maybe_rotate(path, _KEY, drop_at_most=200) == 200
+        path.write_bytes(path.read_bytes().split(b"\n", 1)[0] + b"\n" + whole)
+        log._invalidate_cache(_KEY)
+        assert log.delete_session(keys[1])
+
+    assert _limits(await _continue(state, monkeypatch, meanwhile=act)) == _STRICT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sweep", [False, True], ids=["as loaded", "one more expires"])
+@pytest.mark.parametrize("deleted", [False, True], ids=["kept", "deleted"])
+@pytest.mark.parametrize("how", ["gone", "cut"])
+@pytest.mark.parametrize("sender", ["another person", "card"])
+async def test_rows_lost_before_the_load_do_not_stand_for_a_deleted_file(
+    tmp_path, monkeypatch, sender, how, deleted, sweep
+):
+    """The oldest file's archive had lost more rows than the deleted file held."""
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 1000)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 1)
+    _segments_a_second_apart(monkeypatch)
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    keys = ["dashboard:chat-0-0", "dashboard:chat-0-1", _KEY]
+    oldest = [*_tools(0, 60), _request(60, "owner"), _row(61, "assistant", "ok")]
+    middle = [_request(62, sender), *_tools(63, 10)]
+    newest = [*_tools(80, 640), _row(720, "assistant", "so far")]
+    for key, rows in zip(keys, (oldest, middle, newest)):
+        _write_rows(log, rows, key=key, tab_id="tab", closed=key != _KEY)
+    path = log._path(keys[0])
+    for drop in (40, 15):
+        assert log._maybe_rotate(path, keys[0], drop_at_most=drop) == drop
+    lost, later = rotated_segment_paths(log._dir, path.stem)
+    if how == "gone":
+        lost.unlink()
+    else:
+        _cut(lost, '"m0"')
+
+    def act() -> None:
+        if sweep:
+            from kiro_crew.history_archive_text import remove_expired_segments
+
+            assert remove_expired_segments(log._dir, {path.stem: [later]}, 1e12) == 1
+        if deleted:
+            assert log.delete_session(keys[1])
+
+    limits = _limits(await _continue(state, monkeypatch, meanwhile=act))
+    assert limits == (_STRICT if deleted else _LIMITS[sender])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["another person", "card"])
+async def test_rows_another_writer_adds_do_not_stand_for_a_deleted_file(
+    tmp_path, monkeypatch, sender
+):
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    keys = ["dashboard:chat-0-0", "dashboard:chat-0-1", _KEY]
+    older = [_request(0, "owner"), _row(1, "assistant", "ok")]
+    lost = [_request(2, sender), *_tools(3, 10)]
+    for key, rows in zip(keys, (older, lost, [*_tools(20, 600), _row(620, "assistant", "so far")])):
+        _write_rows(log, rows, key=key, tab_id="tab", closed=key != _KEY)
+
+    def act() -> None:
+        for n in range(20):
+            log.append(_KEY, "tool", f"a crew's own row {n}")
+        assert log.delete_session(keys[1])
+
+    assert _limits(await _continue(state, monkeypatch, meanwhile=act)) == _STRICT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["another person", "card"])
+async def test_a_deleted_file_that_is_written_again_is_still_gone(tmp_path, monkeypatch, sender):
+    """Its key names a file again, and that one has as many rows as the first."""
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    _tab_of_files(log, sender, files=2, at=1, drops=(0, 0))
+
+    def act() -> None:
+        assert log.delete_session(_KEY)
+        log.append(_KEY, "tool", "a crew's own row", tab_id="tab")
+        with open(log._path(_KEY), "a", encoding="utf-8") as transcript:
+            transcript.writelines(json.dumps(row) + "\n" for row in _tools(2000, 700))
+        log._invalidate_cache(_KEY)
+
+    assert _limits(await _continue(state, monkeypatch, meanwhile=act)) == _STRICT
+
+
+def test_a_save_notes_the_file_it_wrote_and_not_one_written_there_later(tmp_path):
+    from kiro_crew.dashboard.restored_rows import file_gone, tab_files
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    slot = state.get_or_create_slot("chat-1")
+    slot.append("user", "hello", "msg")
+    assert slot._disk_tab_files == {}
+    assert _save_slot_to_history(state, slot, force=True)
+    noted = dict(slot._disk_tab_files)
+    assert noted == tab_files(log, _KEY)
+    ((key, created),) = noted
+    assert key == _KEY and created and not file_gone(log, _KEY, noted)
+
+    assert log.delete_session(_KEY)
+    assert file_gone(log, _KEY, noted)
+    log.append(_KEY, "user", "another chat")
+    slot.append("user", "more", "msg")
+    _save_slot_to_history(state, slot, force=True)
+    assert slot._disk_tab_files == noted and file_gone(log, _KEY, noted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loaded", ["window", "tail", "cron tab"])
+async def test_a_load_notes_every_file_of_the_tab(tmp_path, loaded):
+    from kiro_crew.dashboard.chat_persistence import (
+        _load_rehydrated_window,
+        _rehydrate_slot_from_history,
+    )
+    from kiro_crew.dashboard.restored_rows import tab_files
+    from kiro_crew.dashboard.slot_window_tail import read_window_tail
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    _tab_of_files(log, "owner", files=2, at=0, drops=(0, 0))
+    if loaded == "window":
+        slot = _rehydrate_slot_from_history(state, "chat-1")
+    else:
+        slot = state.get_or_create_slot("chat-1")
+        if loaded == "tail":
+            tail = read_window_tail(log, _KEY, 500)
+            assert tail is not None
+            _load_rehydrated_window(state, slot, tail, MagicMock())
+        else:
+            cron_inject.hydrate_slot_from_history(slot, *cron_inject.read_cron_tab_rows(log, _KEY))
+    assert [key for key, _ in slot._disk_tab_files] == ["dashboard:chat-0-0", _KEY]
+    assert slot._disk_tab_files == tab_files(log, _KEY)
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_joins_an_open_tab_is_noted_with_the_rows_it_gives(tmp_path):
+    from kiro_crew.dashboard.chat_api.resume_window import _reconcile_slot_window
+    from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+    from kiro_crew.dashboard.restored_rows import file_gone
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    _tab_of_files(log, "owner", files=1, at=0, drops=(0,))
+    slot = _rehydrate_slot_from_history(state, "chat-1")
+    joined = "dashboard:chat-2"
+    _write_rows(log, [_request(700, "card"), *_tools(701, 3)], key=joined, tab_id="tab")
+    log.invalidate_tab_id_cache()
+
+    await _reconcile_slot_window(state, slot)
+    assert slot.messages[-4]["role"] == "user"
+    assert [key for key, _ in slot._disk_tab_files] == [_KEY, joined]
+    assert log.delete_session(joined)
+    assert file_gone(log, _KEY, slot._disk_tab_files)
+
+    # One the slot read no row of went while the tab was open too, whatever it reads next.
+    state = _make_state(tmp_path)
+    other, log = _rehydrate_slot_from_history(state, "chat-1"), state.conversation_log
+    assert not file_gone(log, _KEY, other._disk_tab_files)
+    unread = "dashboard:chat-3"
+    _write_rows(log, [_request(800, "card")], key=unread, tab_id="tab")
+    log.invalidate_tab_id_cache()
+    assert log.delete_session(unread)
+    await _reconcile_slot_window(state, other)
+    assert file_gone(log, _KEY, other._disk_tab_files)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before the load", "after it", "both"])
+@pytest.mark.parametrize("sender", ["another person", "card"])
+async def test_a_file_that_joined_and_went_unread_may_have_held_the_request(
+    tmp_path, monkeypatch, sender, when
+):
+    """The open tab never read it. One gone before the load is no part of what was loaded."""
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    _tab_of_files(log, "owner", files=2, at=0, drops=(0, 0))
+    # The process remembers a delete by folder, and pytest gives a folder out again.
+    joined = f"dashboard:chat-0-{8 if sender == 'card' else 9}"
+
+    def act(start: int = 700) -> None:
+        rows = [_request(start, sender), *_tools(start + 1, 3)]
+        _write_rows(log, rows, key=joined, tab_id="tab")
+        log.note_tab_id(joined, "tab")
+        assert log.delete_session(joined)
+
+    if when != "after it":
+        act(600)
+    if when == "before the load":
+        assert _limits(await _continue(state, monkeypatch)) == _LIMITS["owner"]
+    else:
+        assert _limits(await _continue(state, monkeypatch, meanwhile=act)) == _STRICT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deleted_once", [False, True])
+async def test_a_delete_that_failed_takes_no_file_from_the_tab(tmp_path, monkeypatch, deleted_once):
+    """Of a file the open tab never read. An earlier one under its key stays gone."""
+    from kiro_crew import history_projection
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    _tab_of_files(log, "owner", files=2, at=0, drops=(0, 0))
+    joined = "dashboard:chat-0-9"
+
+    def refused(*_args):
+        raise OSError("busy")
+
+    def act() -> None:
+        if deleted_once:
+            _write_rows(log, _tools(700, 3), key=joined, tab_id="tab")
+            assert log.delete_session(joined)
+        _write_rows(log, _tools(800, 3), key=joined, tab_id="tab")
+        with monkeypatch.context() as patch:
+            patch.setattr(history_projection, "stage_archive_removal", refused)
+            assert log.delete_session(joined) is False
+
+    want = _STRICT if deleted_once else _LIMITS["owner"]
+    assert _limits(await _continue(state, monkeypatch, meanwhile=act)) == want
+
+
+def test_a_file_the_index_still_lists_after_its_delete_is_not_noted(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.restored_rows import tab_files
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    key = _tab_of_files(log, "owner", files=2, at=0, drops=(0, 0))
+    keys = log.chained_keys(_KEY)
+    assert log.delete_session(key)
+    monkeypatch.setattr(log, "chained_keys", lambda _key: keys)
+    assert [one for (one, _), there in tab_files(log, _KEY).items() if there] == [_KEY]

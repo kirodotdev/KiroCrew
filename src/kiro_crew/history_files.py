@@ -21,6 +21,7 @@ from pathlib import Path
 
 from kiro_crew.atomic_write import fsync_dir, rename_with_retry
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
+from kiro_crew.jsonl_util import RECORD_CAP
 from kiro_crew.messaging.link import canonical_key, is_legacy_slack_key, legacy_key
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
 from kiro_crew.platform_compat import remove_with_retry
@@ -297,15 +298,21 @@ def _retained(path: Path) -> bool:
     """Whether *path*'s archive header carries ``"retain": true`` (a slot save's rotation).
 
     Such a segment holds rows a dashboard chat would otherwise keep in its live
-    file, so retention leaves it to the chat's delete.
+    file, so retention leaves it to the chat's delete. Raises ``OSError`` for a header
+    that does not read as one, which may have carried it: retention keeps that segment
+    too. An empty file holds no row and carries nothing.
     """
     with open(path, "rb") as f:
-        head = f.readline(4096)
+        head = f.readline(RECORD_CAP)
+    if not head:
+        return False
     try:
         header = json.loads(head)
-    except ValueError:
-        return False
-    return isinstance(header, dict) and header.get("retain") is True
+    except (ValueError, RecursionError):
+        header = None
+    if not isinstance(header, dict) or "role" in header:  # a row: the header line is gone
+        raise OSError(f"archive segment {path.name} has a damaged header")
+    return header.get("retain") is True
 
 
 def _remove_expired_segments(

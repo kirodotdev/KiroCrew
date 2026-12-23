@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import mmap
 import re
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from kiro_crew.dashboard import restored_rows
@@ -44,13 +45,15 @@ TAIL_WINDOW_THRESHOLD_BYTES = 16 * 1024 * 1024
 class WindowTail(NamedTuple):
     """The newest *rows* of a transcript of *total* rows, *older_durable* of the older ones durable.
 
-    *archived* durable rows of the chat come before all of them (``restored_rows``).
+    *archived* durable rows of the chat come before all of them, and *files* are those of
+    its tab (``restored_rows``).
     """
 
     rows: list[dict]
     total: int
     older_durable: int
     archived: int = 0
+    files: Mapping[tuple[str, str], bool] = {}
 
 
 def _may_hold_transient_rows(conv_log: ConversationLog, key: str) -> bool:
@@ -136,6 +139,7 @@ def read_window_tail(conv_log: ConversationLog, key: str, window: int) -> Window
     """
     try:
         keys = conv_log.chained_keys(key) or [key]
+        files = restored_rows.tab_files(conv_log, key)
         page, counts = restored_rows.with_archived(
             conv_log, keys, lambda: conv_log.read_messages_chained_page(key, limit=window)
         )
@@ -151,7 +155,7 @@ def read_window_tail(conv_log: ConversationLog, key: str, window: int) -> Window
     older = page.total - len(page.messages)
     if older < 0:
         return None
-    return WindowTail(page.messages, page.total, older, counts[0])
+    return WindowTail(page.messages, page.total, older, counts[0], files)
 
 
 def chain_bytes(conv_log: ConversationLog, key: str) -> int:

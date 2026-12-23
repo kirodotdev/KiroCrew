@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         _metadata_line,
         _queue_snapshot_is_stale,
         _record_pending_memory_mode,
+        _restored_rows,
         _rotated_edit,
         _takeover_ordering,
         _transcript_merge,
@@ -951,6 +952,7 @@ def _save_slot_to_history(
                 # witnesses compare it against the live target to tell a routing
                 # drift apart from a delete-recreate.
                 slot._disk_meta_key = history_key
+                _restored_rows.note_files(slot, {(history_key, _post_write_created_at): True})
                 slot._frozen_prefix_cache = _post_write_cache
                 slot._append_basis = _post_write_basis
                 if queue_line_is_ours:

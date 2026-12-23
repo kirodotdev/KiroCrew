@@ -398,6 +398,7 @@ def _load_rehydrated_window(
         # Read through the page index: the older rows were counted, not loaded.
         slot._disk_older_count = messages.total - len(messages.rows)
         _restored_rows.set_position_base(slot, messages.older_durable, messages.archived)
+        _restored_rows.note_files(slot, messages.files)
         messages, older = messages.rows, 0
     else:
         # Only the recent window is loaded into memory; older on-disk lines become

@@ -406,3 +406,48 @@ def test_a_control_row_is_still_a_plain_skip(tmp_path: Path) -> None:
         + "\n",
     )
     assert [r["content"] for r in _read(proj)] == ["old-1"]
+
+
+#: A header a disk fault or a cut write leaves, over rows that are whole.
+_BAD_HEADERS = {
+    "not JSON": b'{"_type": "archive", "rea\n',
+    "not an object": b'["archive"]\n',
+    "not text": b"\xff\xfe\x00\n",
+    "gone": b"",
+}
+
+
+def _bad_header_segment(base, bad):
+    from kiro_crew.history_files import _archive_lines
+
+    path = _archive_lines(
+        "chat-1", ['{"role": "user", "content": "hi"}\n'], "rotate", base, retain=True
+    )
+    path.write_bytes(_BAD_HEADERS[bad] + path.read_bytes().split(b"\n", 1)[1])
+    os.utime(path, (0, 0))
+    return path
+
+
+@pytest.mark.parametrize("bad", list(_BAD_HEADERS))
+def test_a_segment_whose_header_is_damaged_is_not_swept(tmp_path, monkeypatch, bad):
+    """It may be one that a chat's own save cut, which only the chat's delete removes."""
+    from kiro_crew import history_files
+
+    damaged = _bad_header_segment(tmp_path, bad)
+    rows = damaged.read_bytes()
+    valid = history_files._archive_lines("chat-2", ['{"role": "user"}\n'], "rotate", tmp_path)
+    os.utime(valid, (0, 0))
+
+    monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
+    assert history_files._cleanup_old_archives(retention_days=7, base=tmp_path) == 1
+    assert damaged.read_bytes() == rows
+    assert not valid.exists()
+
+
+@pytest.mark.parametrize("bad", list(_BAD_HEADERS))
+def test_a_header_damaged_after_the_sweep_listed_it_keeps_its_segment(tmp_path, bad):
+    from kiro_crew.history_archive_text import remove_expired_segments
+
+    path = _bad_header_segment(tmp_path, bad)
+    assert remove_expired_segments(tmp_path, {"chat-1": [path]}, 1.0) == 0
+    assert path.exists()

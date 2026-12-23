@@ -382,6 +382,8 @@ class ConversationLog:
     # backstop for those.
     _deletes_in_flight: dict[str, int] = {}
     _deletes_in_flight_guard = threading.Lock()
+    #: (folder, tab id) -> the key and ``created_at`` of each file of the tab this process deleted.
+    _deleted_tab_files: dict[tuple[str, str], set[tuple[str, str]]] = {}
 
     # Count of flock RELEASES per lock_key, bumped under ``_flock_guard``. Part of
     # the unlocked-fill publish witness (:meth:`_flock_hold_witness`): "held" at
@@ -917,6 +919,26 @@ class ConversationLog:
             before=before,
             expected_revision=expected_revision,
         )
+
+    def deleted_tab_files(self, key: str) -> set[tuple[str, str]]:
+        """The key and ``created_at`` of each deleted file of the tab *key*'s own file names.
+
+        Those deleted by this process, a delete now under way included.
+        """
+        tab = (str(self._dir), str(self.get_metadata(key).get("tab_id") or ""))
+        with type(self)._deletes_in_flight_guard:
+            return set(self._deleted_tab_files.get(tab, ()))
+
+    def _note_tab_delete(self, key: str, *, undo: bool = False) -> None:
+        """Remember that *key*'s file goes, before any of it does. *undo*: it stayed."""
+        head = self.get_metadata(key)
+        if not head.get("tab_id"):
+            return
+        tab = (str(self._dir), str(head["tab_id"]))
+        file = (_index_key_for_stem(self._path(key).stem), str(head.get("created_at") or ""))
+        with type(self)._deletes_in_flight_guard:
+            files = self._deleted_tab_files.setdefault(tab, set())
+            (files.discard if undo else files.add)(file)
 
     def _rebuild_tab_id_index(self) -> None:
         self._read_projection._rebuild_tab_id_index()

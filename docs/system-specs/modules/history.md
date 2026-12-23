@@ -3268,7 +3268,8 @@ archived instead of being permanently deleted:
   explicit `retention_days`, and is rate-limited to once per hour. A segment a
   dashboard save cut, or one holding a row such a save dropped, has
   `"retain": true` in its header: the sweep leaves it, and deleting the chat
-  removes it. Session
+  removes it. A segment whose header is damaged may be one of those, so the sweep
+  leaves it too. Session
   search reads the `rotate` segments, and every search cache is keyed on the
   live file, which retention does not touch, so the sweep deletes segments
   through `history_archive_text.remove_expired_segments`, one chat at a time
@@ -3280,8 +3281,8 @@ archived instead of being permanently deleted:
   each segment as the sensitive-session guard does, in a hold of its own, and it
   writes the verdicts to the chat's record (`_note_verdicts`), synced, before the
   segments go: the guard reads them afterwards. A segment that could not be read or
-  noted, or that changed since, stays for the next sweep; a damaged or empty one is
-  noted as not clear. `_archive_lines` runs under the archived chat's
+  noted, or that changed since, stays for the next sweep; one with a damaged row, or an
+  empty one, is noted as not clear. `_archive_lines` runs under the archived chat's
   lock, so it does not sweep inline: `_start_cleanup` runs the due sweep on its
   own thread (`ARCHIVE_RETENTION_THREAD`, one at a time), which holds no lock
   when it starts. Inline, a writer holding chat A that waits for chat B while

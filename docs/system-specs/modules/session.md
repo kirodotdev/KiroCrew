@@ -82,8 +82,13 @@ window alone decides whether there is something to continue. The marks a read fo
 stand. A request that cannot be found takes both, except that a crew row that says its
 run took the chat's mode still answers. It cannot be found when the read fails, when the
 files keep changing, when it ends first (in a tab with no archive, more than
-`PROMPT_ABOVE_SCAN_ROWS` rows up; else, no such prompt in the whole tab), and when the
-walk comes to a segment that is gone or shorter than it was written. No request is taken
+`PROMPT_ABOVE_SCAN_ROWS` rows up; else, no such prompt in the whole tab), when the
+walk comes to a segment that is gone or shorter than it was written, and when a file of
+the tab was deleted while the tab was open, even one written again since: it may have held
+the request. The slot notes each file its rows were read from or saved to, with the
+file's `created_at` (`_disk_tab_files`, `restored_rows.note_files`), so a rotation or
+an append is no loss. A file that joined the tab later and went unread is known from the
+delete itself (`ConversationLog.deleted_tab_files`). No request is taken
 from beyond such a gap: a window does not reach over one either
 (`restored_rows.archive_gap`), and a short segment gives out none of its rows. The slot
 row carries the guard's answer as `has_conversation`, which

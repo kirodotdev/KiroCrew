@@ -367,6 +367,7 @@ async def continue_slot_turn(
                     slot_history_key(slot),
                     chained_older(slot),
                     _owner_id,
+                    dict(slot._disk_tab_files),
                 )
                 marks = marks.above(older)
             except Exception:

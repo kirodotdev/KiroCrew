@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from kiro_crew.dashboard import prompt_above
@@ -137,15 +137,22 @@ def request_marks(rows: Iterable[dict[str, Any]], owner_id: str) -> RequestMarks
 
 
 def older_request_marks(
-    conv_log: ConversationLog, key: str, before: int, owner_id: str
+    conv_log: ConversationLog,
+    key: str,
+    before: int,
+    owner_id: str,
+    files: Mapping[tuple[str, str], bool],
 ) -> RequestMarks:
     """The marks of the rows before a Continue's window, down to the prompt that opened its turn.
 
     The window starts at *key*'s chained live row *before* and holds no such prompt. A tab
     with no archive is read from its live rows, as far as ``PROMPT_ABOVE_SCAN_ROWS``; any
     other by :func:`_marks_before`. BLOCKING. Raises when the rows cannot be read as far
-    as the answer; the caller then takes every limit.
+    as the answer, or when one of the tab's noted *files* is gone
+    (``restored_rows.note_files``): a prompt found may then not be the one asked for. The
+    caller takes every limit.
     """
+    from kiro_crew.dashboard import restored_rows
     from kiro_crew.history_archive_tail import live_or_archived, lost_archive
 
     def live() -> RequestMarks:
@@ -157,7 +164,11 @@ def older_request_marks(
     def archived() -> RequestMarks:
         return _marks_before(conv_log, key, before, owner_id)
 
-    return live_or_archived(conv_log, key, live, archived, chained=True)
+    marks = live_or_archived(conv_log, key, live, archived, chained=True)
+    # Asked last, for a file that goes meanwhile.
+    if restored_rows.file_gone(conv_log, key, files):
+        raise OSError(f"a file of the tab of {key} is gone")
+    return marks
 
 
 class _KeptPages:

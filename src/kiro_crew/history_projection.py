@@ -406,6 +406,9 @@ class SessionMetadataProjection:
                 # canonical key's spelling, and the lock covers all of them. So is
                 # the stem a merged dashboard copy left its segments under.
                 archive_staged: list[tuple[Path, Path]] = []
+                # A move keeps the rows, so it takes none from the tab.
+                if existed and not keep_archive:
+                    self._log._note_tab_delete(key)
                 try:
                     adir = _history_facade()._archive_dir(path.parent)
                     if existed and not keep_archive:
@@ -444,6 +447,7 @@ class SessionMetadataProjection:
                             forget_rotated_record(adir, stem)
                     path.unlink(missing_ok=True)
                 except OSError:
+                    self._log._note_tab_delete(key, undo=True)
                     restore_staged_archive(archive_staged)
                     if staged is not None:
                         restore_staged_attachments(staged, path.parent, path.stem)

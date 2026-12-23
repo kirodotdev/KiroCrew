@@ -17,7 +17,7 @@ after it go on from.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -38,18 +38,29 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
+#: Transcript files of a tab, by key and ``created_at``, and whether each was there.
+TabFiles = dict[tuple[str, str], bool]
+
 
 class RestoredRows(list[dict[str, Any]]):
     """Live rows, oldest first, of a chat with *archived* durable rows in its archive.
 
     Every archived row comes before ``rows[contiguous]``. The rows before that are
-    earlier files' of the tab's chain, and lie among the archived ones.
+    earlier files' of the tab's chain, and lie among the archived ones. *files* is
+    :func:`tab_files` from before the read.
     """
 
-    def __init__(self, rows: list[dict[str, Any]], archived: int, contiguous: int = 0) -> None:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        archived: int,
+        contiguous: int = 0,
+        files: Mapping[tuple[str, str], bool] | None = None,
+    ) -> None:
         super().__init__(rows)
         self.archived = archived
         self.contiguous = contiguous
+        self.files = files or {}
 
 
 def read(conv_log: ConversationLog, key: str, *, chained: bool = True) -> RestoredRows:
@@ -57,18 +68,19 @@ def read(conv_log: ConversationLog, key: str, *, chained: bool = True) -> Restor
 
     The two describe one state of the chat, whatever rotation runs meanwhile.
     """
+    files = tab_files(conv_log, key)
     reader = conv_log.read_messages_chained if chained else conv_log.read_messages
     keys = (conv_log.chained_keys(key) if chained else None) or [key]
     if len(keys) == 1:
         rows, counts = with_archived(conv_log, keys, lambda: reader(key))
         if counts is not None:
-            return RestoredRows(rows, counts[0])
+            return RestoredRows(rows, counts[0], files=files)
     else:
         parts, counts = with_archived(
             conv_log, keys, lambda: [conv_log.read_messages(one) for one in keys]
         )
         if counts is not None:
-            return _joined(parts, _boundaries(conv_log, keys, counts), counts)
+            return _joined(parts, _boundaries(conv_log, keys, counts), counts, files)
     # The record does not vouch for an archive: count its rows against the very
     # live rows returned, so a row found in both files counts once.
     parts, counts = [], []
@@ -91,7 +103,61 @@ def read(conv_log: ConversationLog, key: str, *, chained: bool = True) -> Restor
             unread.add(one)
         parts.append(part)
         counts.append(count)
-    return _joined(parts, _boundaries(conv_log, keys, counts, unread), counts)
+    return _joined(parts, _boundaries(conv_log, keys, counts, unread), counts, files)
+
+
+def tab_files(conv_log: ConversationLog, key: str) -> TabFiles:
+    """The files of *key*'s tab. BLOCKING.
+
+    One deleted before is ``False``: the rows read now never had its own.
+    """
+    files: TabFiles = dict.fromkeys(conv_log.deleted_tab_files(key), False)
+    for one in conv_log.chained_keys(key) or [key]:
+        if (created := _created_at(conv_log, one)) or conv_log._path(one).exists():
+            files[one, created] = True
+    return files
+
+
+def _created_at(conv_log: ConversationLog, key: str) -> str:
+    return str(conv_log.get_metadata(key).get("created_at") or "")
+
+
+def note_files(slot: _ChatSlot, files: Mapping[tuple[str, str], bool]) -> None:
+    """Add *files* to those *slot*'s rows came from or went to.
+
+    One that was gone counts so only for the first load of the slot: later, it went while
+    the tab was open.
+    """
+    noted = slot._disk_tab_files
+    first = not noted
+    for file, there in files.items():
+        if there or first:
+            noted.setdefault(file, there)
+
+
+def read_noted(slot: _ChatSlot, conv_log: ConversationLog, key: str) -> list[dict[str, Any]]:
+    """*key*'s chained live rows, for *slot* to take rows from: it notes their files. BLOCKING."""
+    note_files(slot, tab_files(conv_log, key))
+    return conv_log.read_messages_chained(key)
+
+
+def file_gone(conv_log: ConversationLog, key: str, files: Mapping[tuple[str, str], bool]) -> bool:
+    """Whether a file of *key*'s tab went after its *files* were noted, or is going. BLOCKING.
+
+    One written again under its key is another file. One that joined the tab since is not
+    among *files*, so the log is asked for it.
+    """
+    if files and not conv_log.deleted_tab_files(key) <= files.keys():
+        return True
+    for (one, created), there in files.items():
+        if not there:
+            continue
+        # A delete moves the archive away before the live file goes.
+        if conv_log.delete_in_flight(one):
+            return True
+        if _created_at(conv_log, one) != created if created else not conv_log._path(one).exists():
+            return True
+    return False
 
 
 def _boundaries(
@@ -124,7 +190,10 @@ def archive_gap(conv_log: ConversationLog, key: str) -> bool:
 
 
 def _joined(
-    parts: list[list[dict[str, Any]]], boundaries: list[bool], counts: list[int]
+    parts: list[list[dict[str, Any]]],
+    boundaries: list[bool],
+    counts: list[int],
+    files: Mapping[tuple[str, str], bool],
 ) -> RestoredRows:
     """The chain whose files hold *parts* live and *counts* archived rows, oldest file first."""
     rows: list[dict[str, Any]] = []
@@ -133,7 +202,7 @@ def _joined(
         if boundary:
             contiguous = len(rows)
         rows.extend(part)
-    return RestoredRows(rows, sum(counts), contiguous)
+    return RestoredRows(rows, sum(counts), contiguous, files)
 
 
 def with_archived(
@@ -234,6 +303,8 @@ def set_frozen_prefix(slot: _ChatSlot, rows: list[dict[str, Any]], older: int) -
     archived, earlier = (
         (rows.archived, rows.contiguous) if isinstance(rows, RestoredRows) else (0, 0)
     )
+    if isinstance(rows, RestoredRows):
+        note_files(slot, rows.files)
     slot._disk_older_count = older - earlier
     slot._disk_older_chained_rows = earlier
     set_position_base(
@@ -248,9 +319,13 @@ __all__ = [
     "archive_gap",
     "chain_cut",
     "chained_older",
+    "file_gone",
+    "note_files",
     "read",
+    "read_noted",
     "set_frozen_prefix",
     "set_position_base",
+    "tab_files",
     "window_start",
     "with_archived",
 ]

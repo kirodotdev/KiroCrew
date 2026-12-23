@@ -1417,7 +1417,7 @@ def read_cron_tab_rows(log: "ConversationLog", key: str) -> CronTabRows:
     floor = read_display_floor(log, key)
     shown, start, _ = clip_to_floor(rows, 0, floor) if floor else (rows, 0, False)
     hidden = (start, durable_row_count(rows[:start]))
-    return restored_rows.RestoredRows(shown, rows.archived), hidden
+    return restored_rows.RestoredRows(shown, rows.archived, files=rows.files), hidden
 
 
 async def prefetch_cron_history(
@@ -1707,7 +1707,10 @@ def hydrate_slot_from_history(
     reconciliation selects the identity walk, no window id matches, and the
     whole hydrated history is served twice until the next flush rewrites it.
     """
-    archived = messages.archived if isinstance(messages, restored_rows.RestoredRows) else 0
+    archived = 0
+    if isinstance(messages, restored_rows.RestoredRows):
+        archived = messages.archived
+        restored_rows.note_files(slot, messages.files)
     capped = max(0, len(messages) - CRON_TAB_HYDRATE_ROWS)
     if hidden[0] or ((capped or archived) and not slot.messages):
         slot._disk_older_count = hidden[0] + capped

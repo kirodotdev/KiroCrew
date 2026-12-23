@@ -878,7 +878,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # applies to the next read instead of to half of this one. Only a ``cron:`` line
     # carries one. Imported here like ``slot_detail_delta`` above.
     from kiro_crew.dashboard.display_floor import clip_to_floor, read_display_floor
-    from kiro_crew.dashboard.restored_rows import chained_older
+    from kiro_crew.dashboard.restored_rows import chained_older, read_noted
 
     floor_key = slot_history_key(slot)
     floor = (
@@ -925,7 +925,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 history_key = slot_history_key(slot)
                 try:
                     disk_msgs = await asyncio.to_thread(
-                        state.conversation_log.read_messages_chained, history_key
+                        read_noted, slot, state.conversation_log, history_key
                     )
                 except Exception:
                     logger.warning(
