@@ -1495,6 +1495,94 @@ A server gatewayd keeps one copy per chat runs, once the chat has called it, as 
 
 `release` ends the copy only when no live grant holds its key (a chat and the sub-agents on its process share one copy), and `PerChatCopy.close` closes its daemon connection; `connection._teardown_connection` then hands the backend to the pool's tracked reap (`pool.spawn_shutdown`), the path every connection-private backend takes. A gatewayd restart ends every copy with the daemon (`pool.shutdown_all`, and the next daemon's reap of the backend record for one that died without it): the person loses that copy's state, a browser server's open page included, and the chat's next call after the re-grant starts a fresh copy. `test_http_per_chat_grant.py` pins the release on revoke, on the sweep, and the copy kept while a sub-agent's grant still holds it.
 
+## Sharing: harnesses, sign-in and extension points
+
+These hold with the runtime fabric on. The rules are spelled out above; this section says
+what a new harness, server kind, workspace or loading rule has to answer, and what sharing
+an engine opens between its sessions.
+
+### Harness parity table
+
+Which harness does what on a shared engine. A cell is membership in the set or table named
+beside it (`agent_sdk/backends_sessions.py`, `agent_sdk/backends_mcp.py`), never the
+absence of another harness ([harness-parity](harness-parity.md), H6). "Main's" means the
+harness keeps what main does there.
+
+| | KAS | codex | claude | goose | deepseek |
+|---|---|---|---|---|---|
+| Shares chats (`CHAT_RUNTIME_SHARING_HARNESSES`) | default on | switch, off | switch, off | switch, off | switch, off |
+| Oldest engine that shares | 0.66.117 (`KAS_CHAT_SHARING_MIN_ENGINE`) | 2.3.0 (`CHAT_SHARING_MIN_VERSIONS`) | 0.94.0 | 1.57.0 | 0.2.0 |
+| Two sessions' servers of one name stay apart (`ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION`) | recorded | recorded | recorded | recorded | recorded |
+| Cron runs, app turns and workflow steps share too (`ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS`) | yes | yes | yes | yes | yes |
+| Crew's servers over the HTTP front (`ACP_BACKENDS_HTTP_CREW_MCP`) | yes | main's | main's | main's | main's |
+| Stdio servers named per session, started at first use (`ACP_BACKENDS_SCOPED_LAZY_MCP`) | yes | main's | main's | main's | main's |
+| Leaves its engine while idle (`ACP_BACKENDS_IDLE_HIBERNATION`) | yes | main's | main's | main's | main's |
+| Emptied engine kept as a spare (`ACP_BACKENDS_WARM_SPARE`) | yes | no | no | no | no |
+| Bots share one engine (`ACP_BACKENDS_BOT_SHARED_RUNTIME`) | yes | no | no | no | no |
+| Default limit lifts (`SHARING_ON_BY_DEFAULT`) | yes | main's | main's | main's | main's |
+
+Every other harness runs one process per session, as on main. A codex engine takes no new
+session once one has left it (`chat_closes_on_departure`).
+
+### Sign-in on a shared engine
+
+- **One store per gateway.** MCP sign-ins live in one vault for the whole gateway
+  (`acp/kas_secret_storage.py`), keyed by the server's URL, headers and OAuth config and by
+  no person, with the fabric on or off. The last sign-in to a server is the one every
+  session uses, a teammate's on a Shared Crew gateway included.
+- **One sign-in at a time per engine.** A second one waits for the first and then starts by
+  itself; the waiting chat is told which chat holds the card.
+- **The card goes to the chat that called.** A remote server that keeps a session has one
+  connection per chat, so each chat meets its own 401. Where the engine names no caller (a
+  sub-agent called), a chat of the same pool that can draw the card gets it, a teammate's
+  possibly ([acp-client](acp-client.md), "KAS MCP OAuth sign-in").
+- **A failed sign-in closes the engine to new sessions**, when a live chat was shown its
+  link: the engine keeps the client the server may have forgotten, and only a new engine
+  registers again. The chats on it stay.
+
+### Extension points
+
+A new kind of thing plugs in where one question is asked, and the answer for a kind nobody
+registered is the conservative one.
+
+| Adding | Answer here | With no answer |
+|---|---|---|
+| an MCP server kind | Is it safe to share: the shareability rule and its per-server switch ([mcp-shareability](mcp-shareability.md)). May the HTTP front replace its entry: `fabric_session_verdict.http_replace_scope` | a person's stdio server follows main's sharing rule; one that is not shared runs once per chat (`acp/kas_mcp_session_scope.py`) |
+| a remote workspace | `SessionFacts.remote_workspace`, read by `join_refusal` and `may_hibernate_early` | its session keeps an engine of its own, at a whole engine's price, and is not hibernated early |
+| a loading rule (when a server starts, which servers a session gets) | The start: `kas_mcp_lazy.py` behind `ACP_BACKENDS_SCOPED_LAZY_MCP`. The set: `worker_mcp_selection` and its grants, kept on the execution record | the servers the agent's spec gives, started as the harness starts them |
+| a harness | A row in `CHAT_RUNTIME_SHARING_HARNESSES`, then its recordings in the sets above | one process per session, with a refusal code that names the missing recording (`unrecorded_reason`) |
+| a reason to stay off a shared engine | A field of `SessionFacts` with one owner, and a row in `JOIN_REFUSALS` | the fact is `None` and changes no answer |
+
+### What bounds automatic work
+
+Where chats share engines the count limits are lifted, so what holds a conductor's workers,
+cron runs and workflow steps back is the agent budget: memory, priced per turn and per
+engine ([adaptive-concurrency](adaptive-concurrency.md)). A create waits on the create-rate
+window and a Bot on its own worker limit; no count cap stands behind them. A conductor that
+dispatches 1,000 items gets 1,000 sessions, of which as many run at once as the budget
+holds.
+
+### What sessions of one engine can reach
+
+The gateway runs one pool, so these reach across every session it admits, the owner's and a
+teammate's alike. On main the same holds inside one session tree. The tool gate is not
+among them: it judges each call by its own session's policy and profile.
+
+- **Tokens.** A stub the HTTP front did not take over carries its session token in the
+  process environment, which any shell on that engine can read. A session that presents a
+  neighbour's token calls gateway routes as that neighbour, with the neighbour's profile,
+  its Bot's memory store and the rights of a turn the owner has running.
+- **Files.** Each chat has a scratch folder of its own on KAS, so equal names do not
+  collide, but the folders, `TMPDIR` and the engine's log are readable by the engine's
+  other sessions, and a file on disk is not redacted.
+- **Remote sign-ins**, as above.
+- **An engine's death, its heap and its one node thread** reach every session on it
+  (above). An engine that asks for the sandbox has it for all of them: the others' entries
+  go back to the engine once before their next turn
+  ([mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md)).
+- **No AWS access for a shared chat.** A process has one bearer and a record could not say
+  which chat asked, so the vend is refused, as main refuses it for a shared chat.
+
 ## Guards
 
 ### Two ratchets
@@ -1593,11 +1681,12 @@ recover.
   works as on main, and with only Runtime Fabric on the per-harness switches sit
   under the Runtime Fabric row. The members
   are KAS (its switch on by default), codex (off by default), claude (off by
-  default, dashboard chats only), goose (off by default, dashboard chats only; a
+  default), goose (off by default; a
   goose Side Chat never shares, because its goose home is the process-wide
-  `GOOSE_PATH_ROOT`) and deepseek (off by default, dashboard chats only; a
+  `GOOSE_PATH_ROOT`) and deepseek (off by default; a
   deepseek Side Chat never shares, because its READ_ONLY proof is recorded per
-  process); kiro-cli is not,
+  process). Off KAS only dashboard chats share with the runtime fabric off; with it on,
+  cron runs, app turns and workflow steps do too ("Harness parity table", above). kiro-cli is not a member,
   because some of its session-control frames name no session. A shared codex
   process takes no new chat once any chat leaves it and dies with its last chat
   (`chat_closes_on_departure`, read by `RuntimeOwnership.release`): codex's
