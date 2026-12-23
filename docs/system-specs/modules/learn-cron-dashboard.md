@@ -391,7 +391,9 @@ route, listener, provider, or data destination is involved.
 The dashboard restart endpoint (`POST /api/restart`, the Restart buttons) runs
 `handlers/updates_apply.py::_restart_gateway`; no update apply does. So does the
 CLI's in-place restart of a supervised gateway, through the restart mode of
-`POST /api/restart/when-idle` ([slack-gateway](slack-gateway.md)); both start it
+`POST /api/restart/when-idle` ([slack-gateway](slack-gateway.md)), and Slack's
+`/kirocrew restart` on a gateway the generated service definition did not launch
+(on one it launched, that command exits for the service manager); all start it
 through one helper,
 `_start_gateway_restart`. It coalesces duplicate requests and
 validates the composed stable launcher before saving history or closing sessions.
