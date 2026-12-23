@@ -40,9 +40,11 @@ from kiro_crew.cli_server_peer import (
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
 )
+from kiro_crew.cli_server_stop import _targeted_port
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.loopback_http import deadline_expired
 from kiro_crew.port_resolution import resolve_client_port
+from kiro_crew.service import env_target as service_env_target
 from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.work_holders import describe as _describe_holders
 from kiro_crew.work_holders import read_payload as _read_holders
@@ -304,6 +306,19 @@ def _refuse(reason: str) -> NoReturn:
     sys.exit(EXIT_GATE_REFUSED)
 
 
+def _refuse_two_scopes(port: int) -> None:
+    """Refuse when both scopes run our unit: a service restart reaches both, the check one.
+
+    Called before an ask, so no gateway's admission is paused for nothing.
+    """
+    if _service_scopes_running() > 1:
+        _refuse(
+            "kirocrew service units run in both the system and the user scope, and "
+            f"--when-idle can check only one gateway (port {port}). Restart one with --port, or "
+            "unset KIROCREW_HOME and KIROCREW_PORT and run `kirocrew restart` to restart both now."
+        )
+
+
 def _refuse_as_restart_would(cli_port: int | None, port: int) -> None:
     """Exit 1 with :func:`_restart`'s own refusal when it would refuse this restart.
 
@@ -351,21 +366,18 @@ def _restart_when_idle(cli_port: int | None, *, max_wait_secs: float | None = No
     whether the gateway is idle; none of those restarts anything.
     """
     port = resolve_client_port(cli_port)
-    if cli_port is None and _service_scopes_running() > 1:
-        # ``restart_service`` restarts the unit in every scope that runs it,
-        # and the idle check can ask only the gateway on one port. Refused
-        # before asking, so no gateway's admission is paused for nothing.
-        _refuse(
-            "kirocrew service units run in both the system and the user scope, and "
-            f"--when-idle can check only one gateway (port {port}). Restart one with "
-            "--port, or run `kirocrew restart` to restart both now."
-        )
+    if cli_port is None and service_env_target.env_target(port) == "unclear":
+        _refuse_two_scopes(port)
+    # Decided once, before the wait, so the gateway asked is the one restarted.
+    cli_port = _targeted_port("gateway_restart", cli_port, port)
     _refuse_as_restart_would(cli_port, port)
     wait = DEFAULT_MAX_WAIT_SECS if max_wait_secs is None else max(0.0, max_wait_secs)
     deadline = _now() + wait
     confirming = False
     committed = False
     while True:
+        if cli_port is None:  # before each ask: a second unit can start during the wait
+            _refuse_two_scopes(port)
         # Without --port the restart below goes to the running service, so only
         # the service's own gateway may answer for it. Asked as part of the
         # request, so a gateway that is not the service's answers without
@@ -456,7 +468,7 @@ def _restart_when_idle(cli_port: int | None, *, max_wait_secs: float | None = No
     from kiro_crew.cli_server import _restart
 
     try:
-        _restart(cli_port)
+        _restart(cli_port, decided=True)
     except BaseException as e:
         # A restart that did not replace the process leaves the gateway serving,
         # so the admission the commit closed must not outlive it. A clean exit

@@ -655,6 +655,7 @@ class TestRestartedMode:
         monkeypatch.setattr(cli_server, "_print_running_cron_runs", lambda: None)
         monkeypatch.setattr(cli_server, "sel", lambda: MagicMock())
         monkeypatch.setattr(cli_server.sys.stdout, "isatty", lambda: False)
+        monkeypatch.setattr("kiro_crew.service.env_target.env_target", lambda _: "service")
         monkeypatch.setattr(
             cli_server.service_controller, "restart_service", lambda: self._report("system")
         )

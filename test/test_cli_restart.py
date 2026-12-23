@@ -102,6 +102,11 @@ class TestRestart:
             yield
 
     @pytest.fixture(autouse=True)
+    def _no_service_to_compare(self, _floor_monkeypatch):
+        # ``_restart`` compares this shell's home with an installed service's.
+        _floor_monkeypatch.setattr("kiro_crew.service.env_target.env_target", lambda _: "service")
+
+    @pytest.fixture(autouse=True)
     def _tool_available(self):
         # ``_restart`` enters ``_stop`` when the port-lookup tool is ABSENT
         # (find_listening_pids() returns [] both for "nothing listening" and

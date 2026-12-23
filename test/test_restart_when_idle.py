@@ -347,9 +347,10 @@ def cli(monkeypatch):
     # No probe of the host's real service manager from a unit test.
     monkeypatch.setattr(idle_cli, "_service_scopes_running", lambda: 0)
     monkeypatch.setattr(idle_cli, "_service_active", lambda: False)
+    monkeypatch.setattr("kiro_crew.service.env_target.env_target", lambda _: "service")
     monkeypatch.setattr(service_controller, "service_alias_holder", lambda: None)
     monkeypatch.setattr(cli_server_stop, "desktop_app_supervisor", lambda *a, **k: None)
-    monkeypatch.setattr(cli_server, "_restart", lambda port: restarts.append(port))
+    monkeypatch.setattr(cli_server, "_restart", lambda port, decided: restarts.append(port))
     return SimpleNamespace(
         clock=clock,
         answers=answers,
@@ -425,7 +426,7 @@ class TestCli:
     def test_a_restart_that_fails_after_the_commit_reopens_admission(self, cli, monkeypatch):
         cli.answers.append(idle_cli._Verdict("idle"))
 
-        def _refused(_port):
+        def _refused(_port, decided):
             raise SystemExit(1)
 
         monkeypatch.setattr(cli_server, "_restart", _refused)
@@ -438,7 +439,7 @@ class TestCli:
     def test_a_restart_that_succeeds_does_not_release(self, cli, monkeypatch):
         cli.answers.append(idle_cli._Verdict("idle"))
 
-        def _done(_port):
+        def _done(_port, decided):
             raise SystemExit(0)
 
         monkeypatch.setattr(cli_server, "_restart", _done)
@@ -619,8 +620,10 @@ class TestCli:
 
         assert cli.restarts == [7004]
 
-    def test_units_in_both_scopes_are_refused_before_any_check(self, cli, monkeypatch):
+    @pytest.mark.parametrize("target", ["service", "unclear"])
+    def test_units_in_both_scopes_are_refused_before_any_check(self, cli, monkeypatch, target):
         monkeypatch.setattr(idle_cli, "_service_scopes_running", lambda: 2)
+        monkeypatch.setattr("kiro_crew.service.env_target.env_target", lambda port: target)
 
         with pytest.raises(SystemExit) as exc:
             idle_cli._restart_when_idle(None)
@@ -628,6 +631,17 @@ class TestCli:
         assert exc.value.code == idle_cli.EXIT_GATE_REFUSED
         # No answer was scripted, so asking the gate would have raised IndexError:
         # nothing was asked, and no gateway's admission was paused.
+        assert cli.restarts == []
+
+    def test_a_second_unit_that_starts_during_the_wait_is_refused(self, cli, monkeypatch):
+        scopes = iter([1, 2])
+        monkeypatch.setattr(idle_cli, "_service_scopes_running", lambda: next(scopes))
+        cli.answers.append(idle_cli._Verdict("idle"))
+
+        with pytest.raises(SystemExit) as exc:
+            idle_cli._restart_when_idle(None)
+
+        assert exc.value.code == idle_cli.EXIT_GATE_REFUSED
         assert cli.restarts == []
 
     def test_an_explicit_port_skips_the_scope_refusal(self, cli, monkeypatch):

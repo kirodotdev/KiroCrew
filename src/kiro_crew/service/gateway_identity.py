@@ -104,8 +104,10 @@ def _launchd_pids() -> list[int]:
     The same walk as that restart: the domains in its order, skipping one that
     holds no job or does not exist, and stopping at the first other answer.
     A job in a later domain is never restarted, so it does not count. A domain
-    whose ``print`` fails ends the walk with nothing read, as ``restart()``
-    would refuse there.
+    whose ``print`` fails ends the walk, as ``restart()`` would refuse there.
+
+    Empty only when no job is loaded. Raises ``OSError`` or ``SubprocessError``
+    when launchd did not answer, or holds the job with no process.
     """
     from kiro_crew.pod import launchd as pod_launchd
     from kiro_crew.service import macos
@@ -117,25 +119,21 @@ def _launchd_pids() -> list[int]:
     # directory an agent can write to.
     launchctl = platform_compat.trusted_system_bin("launchctl")
     if launchctl is None:
-        return []
+        raise FileNotFoundError("launchctl is not in a trusted system directory")
     for domain in macos._legacy_domains():
-        try:
-            res = subprocess.run(
-                [launchctl, "print", f"{domain}/{macos.LAUNCHD_LABEL}"],
-                capture_output=True,
-                check=False,
-                timeout=_LAUNCHCTL_TIMEOUT_SECS,
-                **UTF8_TEXT,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            logger.info("Service identity: launchd domain %s did not answer (%s)", domain, exc)
-            return []
+        res = subprocess.run(
+            [launchctl, "print", f"{domain}/{macos.LAUNCHD_LABEL}"],
+            capture_output=True,
+            check=False,
+            timeout=_LAUNCHCTL_TIMEOUT_SECS,
+            **UTF8_TEXT,
+        )
         if pod_launchd._service_absent(res) or macos._domain_unavailable(res):
             continue
-        if res.returncode != 0:
-            return []
         pid = _as_pid(macos._launchctl_print_value(res.stdout or "", "pid") or "")
-        return [pid] if pid else []
+        if res.returncode != 0 or not pid:
+            raise OSError(f"launchd names no process for the agent in {domain}")
+        return [pid]
     return []
 
 

@@ -43,6 +43,7 @@ from kiro_crew.cli_server_stop import (
     _refuse_service_alias,
     _report_authenticated_shutdown,
     _stop,
+    _targeted_port,
     _terminal_safe_name,
     _verified_loopback_gateway_pids,
     _wait_for_pids_exit,
@@ -1061,7 +1062,7 @@ def _print_resume_hint(started: float, cli_port: int | None, port: int) -> None:
     print(f"   {len(record[1])} chat(s) were cut by the stop. To resume them, run: {command}")
 
 
-def _restart(cli_port: int | None = None) -> None:
+def _restart(cli_port: int | None = None, *, decided: bool = False) -> None:
     """Restart a running Kiro Crew gateway.
 
     Service-aware, mirroring :func:`_stop`:
@@ -1100,7 +1101,10 @@ def _restart(cli_port: int | None = None) -> None:
 
     When ``cli_port is not None`` (user passed ``--port N``), branch (1) is
     bypassed: the systemd unit name is not bound to a specific port, so
-    short-circuiting through it would target the wrong gateway.
+    short-circuiting through it would target the wrong gateway. A shell whose
+    ``KIROCREW_HOME`` / ``KIROCREW_PORT`` name another gateway counts as passing it
+    (:func:`~kiro_crew.cli_server_stop._targeted_port`), unless the caller has
+    *decided* that already and *cli_port* is its answer.
 
     After either path succeeds it names ``kirocrew resume`` when the
     gateway's stop during this restart recorded cut chats (:func:`_print_resume_hint`).
@@ -1112,6 +1116,8 @@ def _restart(cli_port: int | None = None) -> None:
     from kiro_crew.dashboard.headless import print_client_access
 
     port = resolve_client_port(cli_port)
+    if not decided:
+        cli_port = _targeted_port("gateway_restart", cli_port, port)
     started = _now()
     # Before either path signals or refuses anything: both stop the gateway's cron
     # runs, and the line stays true when a refusal below follows it.

@@ -3175,7 +3175,7 @@ older build: a 401/403/404/405/503 without the route's own refusal code), with
 `kirocrew-restart-gate-refused` the same way when idleness cannot be
 established (no answer in time, a reset or other I/O error, a refused peer, or
 a refused connection while a service runs, since that service's port may not
-be the one asked). Without `--port` it also exits 78 before asking anything
+be the one asked). Without `--port` it also exits 78, checked before each ask,
 when kirocrew units run in both systemd scopes, because the service restart
 restarts both and the check can ask only one gateway. Before asking, it also
 runs the two refusals the restart below would hit (`_refuse_desktop_supervised`,
@@ -3217,7 +3217,9 @@ Without `--when-idle`, `restart` behaves as below.
 `stop`'s service-aware structure:
 
 1. If a systemd/launchd service is active **and** the caller did not
-   pass `--port` explicitly, ask the platform to restart it. On Linux:
+   pass `--port` explicitly **and** the shell's environment does not name another
+   gateway ([below](#a-shell-that-names-another-gateway)), ask the platform to
+   restart it. On Linux:
    `systemctl restart kirocrew.service` in every scope whose unit is running
    — `sudo systemctl` for the system unit, `systemctl --user` (never sudo) for
    the per-user one (single
@@ -4289,6 +4291,36 @@ gateway that would heal it never runs. The line names `kirocrew service install`
 `kirocrew stop` is service-aware: if the service is active it calls
 the platform's stop instead of SIGTERM, so the manager does not
 immediately restart the gateway under us.
+
+### A shell that names another gateway
+
+`stop`, `restart` and `restart --when-idle` go to the service first only when the
+environment does not name another gateway (`service/env_target.py`, asked through
+`cli_server_stop._targeted_port`). In a Dev Mode shell they act as if `--port` named
+the port, the desktop app check included, and `--when-idle` decides once, before it
+waits. With neither `KIROCREW_HOME` nor `KIROCREW_PORT` set nothing is
+compared and the service goes first. Otherwise each running service's main pid is
+compared with two live facts, never with the service's definition, which can be edited
+after the start and does not show a `--port`:
+
+- **Home**: who holds the `gateway.lock` of the shell's data home.
+- **Port**: who listens on the resolved port.
+
+The service is the target when its main pid listens there and, if the shell sets a
+home, holds that home's lock; if it sets only the port, nothing else may listen there.
+When the shell sets only a home and nothing listens, the lock alone decides. Another
+gateway is the target when it is the only listener, holds the lock of the shell's data
+home, and is neither a service's main pid nor its child, also while no service runs, so
+one that starts meanwhile is not reached. Without that proof the service goes first when
+none runs. Everything else is unclear: the command exits 1, signals nothing and audits
+`reason=environment_target_unclear` (`--when-idle` with units running in both scopes
+exits 78 instead, as above). That covers a listener that is not the data home's gateway
+(`KIROCREW_PORT` alone naming a dev gateway, whose home a restart needs;
+`KIROCREW_HOME` alone, whose port fell back to 5476); a dev gateway that is not running,
+since a service still starting looks the same; one scope's unit named while the other
+scope runs a different one, since a service verb reaches both (never an alias); and a
+port lookup, lock or service manager that does not answer (for a systemd scope, while
+its unit file is on disk).
 
 ## Logs Command
 

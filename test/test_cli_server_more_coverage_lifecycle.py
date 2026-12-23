@@ -39,6 +39,11 @@ from kiro_crew.usage_limit_dev_fakes import ENV_FAKE_USAGE_FILE
 class TestStopViaService:
     """No ``--port`` means the service manager gets first refusal."""
 
+    @pytest.fixture(autouse=True)
+    def _no_service_to_compare(self, _floor_monkeypatch):
+        """``_stop`` compares this shell's home with a service installed on the host."""
+        _floor_monkeypatch.setattr("kiro_crew.service.env_target.env_target", lambda _: "service")
+
     def test_service_stop_short_circuits_port_scan(self, monkeypatch, sel_rec, capsys) -> None:
         monkeypatch.setattr(cli_server, "resolve_client_port", lambda p: 5476)
         monkeypatch.setattr(cli_server.service_controller, "stop_service", lambda: True)

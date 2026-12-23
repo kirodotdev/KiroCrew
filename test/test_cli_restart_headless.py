@@ -512,6 +512,7 @@ def test_service_restart_reads_no_argv(restart, holder, monkeypatch, capsys, uni
     """
     monkeypatch.setattr(cli_server, "resolve_client_port", lambda port: 7000)
     monkeypatch.setattr(cli_server.sys.stdout, "isatty", lambda: False)
+    monkeypatch.setattr("kiro_crew.service.env_target.env_target", lambda _: "service")
     monkeypatch.setattr(cli_server.service_controller, "restart_service", lambda: True)
     monkeypatch.setattr(
         cli_server.service_controller, "restarted_headless", lambda report: unit_headless

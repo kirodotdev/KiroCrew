@@ -40,6 +40,7 @@ from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 from kiro_crew.port_resolution import _basename_stem, _is_kirocrew_process, resolve_client_port
 from kiro_crew.sel import sel
 from kiro_crew.service import controller as service_controller
+from kiro_crew.service import env_target as service_env_target
 
 _SHUTDOWN_RESPONSE_MAX_BYTES = 4096
 
@@ -533,6 +534,37 @@ def _refuse_service_alias(operation: str, port: int) -> bool:
     return True
 
 
+def _targeted_port(operation: str, cli_port: int | None, port: int) -> int | None:
+    """The ``--port`` that ``stop`` / ``restart`` act as if given; ``None``: service first.
+
+    *port* itself when this shell's ``KIROCREW_HOME`` or ``KIROCREW_PORT`` names
+    another gateway than the installed service (:mod:`kiro_crew.service.env_target`).
+    Exits 1 when that is unclear, since either path could then end a gateway this
+    shell does not name.
+    """
+    if cli_port is not None:
+        return cli_port
+    target = service_env_target.env_target(port)
+    if target != "unclear":
+        return None if target == "service" else port
+    sel().log_api_access(
+        caller="cli",
+        operation=operation,
+        outcome="denied",
+        source="cli",
+        resources=f"port={port} reason=environment_target_unclear",
+    )
+    print(
+        f"❌ This shell's KIROCREW_HOME and KIROCREW_PORT (data home {config_dir()}, port "
+        f"{port}) do not single out one gateway: the gateway on that port is not known to run "
+        "on that data home, none was found there, or an installed kirocrew service runs "
+        "beside the one named or cannot be checked. Nothing was stopped.\n"
+        "   For one gateway, set KIROCREW_HOME to its data home and pass --port with its port.\n"
+        "   For the installed service, unset KIROCREW_HOME and KIROCREW_PORT."
+    )
+    sys.exit(1)
+
+
 def _process_path(pid: int) -> str:
     """Where *pid* runs from, with ``/`` separators, or ``""`` when unreadable.
 
@@ -682,7 +714,8 @@ def _stop(
     Resolution and service-bypass are both derived from this single input:
 
     - ``cli_port is None``: user didn't pass ``--port``, so we resolve via
-      env/config/default AND try the systemd/launchd service first.
+      env/config/default AND try the systemd/launchd service first, unless the
+      environment names another gateway (:func:`_targeted_port`).
     - ``cli_port is not None``: user explicitly targeted a port, so we
       bypass the service short-circuit and SIGTERM the gateway bound to
       that port directly.
@@ -707,6 +740,7 @@ def _stop(
         _stop_expected_pid(port, expect_pid, shutdown_unpinnable=keeps_grants)
         return
     port = resolve_client_port(cli_port)
+    cli_port = _targeted_port("gateway_stop", cli_port, port)
     try:
         stopped_by_service = cli_port is None and service_controller.stop_service()
     except service_controller.ServiceStopRefused as exc:

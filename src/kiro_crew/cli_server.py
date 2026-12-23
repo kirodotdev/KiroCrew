@@ -618,6 +618,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop,
         _stop_expected_pid,
         _stop_mcp_gateway_daemon,
+        _targeted_port,
         _terminal_safe_name,
         _verified_loopback_gateway_pids,
         _wait_for_pids_exit,
@@ -649,3 +650,4 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.git_tmp_packs import UPDATE_FETCH_TIMEOUT_S, reap_stale_tmp_packs  # noqa: F401
     from kiro_crew.loopback_http import stale_socket_refused  # noqa: F401
     from kiro_crew.platform import release_apply  # noqa: F401
+    from kiro_crew.service import env_target as service_env_target  # noqa: F401

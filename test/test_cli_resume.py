@@ -392,6 +392,7 @@ def _restart_writing(stop_record, monkeypatch, recorded, mtime):
     from kiro_crew import cli_server_restart
 
     monkeypatch.setattr(cli_server_restart, "_now", lambda: RESTART_BEGAN)
+    monkeypatch.setattr("kiro_crew.service.env_target.env_target", lambda _: "service")
 
     def service_restart():
         if mtime is not None:

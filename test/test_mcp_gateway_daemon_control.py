@@ -776,6 +776,7 @@ class TestCliStopTakesTheDaemonDown:
         """A systemd-managed gateway still spawns its own daemon."""
         monkeypatch.setattr(cli_server, "resolve_client_port", lambda p: 5476)
         monkeypatch.setattr(cli_server.service_controller, "stop_service", lambda: True)
+        monkeypatch.setattr("kiro_crew.service.env_target.env_target", lambda _: "service")
         called: list[int] = []
         monkeypatch.setattr(dc, "stop_daemon", lambda: called.append(1) or "stopped")
         cli_server._stop(None)
