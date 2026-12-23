@@ -23,6 +23,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from mcp_ranked_pool_helpers import starve_the_ranked_pool_once
 from test_mcp_shared import _initialize
 from test_mcp_shared import _LoopHarness as _PlainLoopHarness
 from test_mcp_shared import _tools_call, _tools_call_with_caller
@@ -618,21 +619,6 @@ class TestDeferredToolCancellation:
             harness.close()
 
 
-def _starve_the_ranked_pool_once(monkeypatch, attempts: list) -> None:
-    """With the runtime fabric on the loop builds the fabric's ranked pool instead, so
-    that pool's first start fails as ``_StarvedOnce``'s does (one *attempts* for both)."""
-    from kiro_crew import mcp_shared_dispatch_fabric
-
-    class _StarvedRanked(mcp_shared_dispatch_fabric.RankedStepPool):
-        def __init__(self, workers: int, name: str) -> None:
-            attempts.append(1)
-            if len(attempts) == 1:
-                raise RuntimeError("can't start new thread")
-            super().__init__(workers, name)
-
-    monkeypatch.setattr(mcp_shared_dispatch_fabric, "RankedStepPool", _StarvedRanked)
-
-
 class TestLoopSurvivesStepFailures:
     def test_a_pool_that_cannot_start_fails_only_that_call(self, monkeypatch):
         """Not one thread for the step pool (the scope's task ceiling): the call
@@ -651,7 +637,7 @@ class TestLoopSurvivesStepFailures:
                 super().__init__(workers, name)
 
         monkeypatch.setattr(mcp_shared, "_StepPool", _StarvedOnce)
-        _starve_the_ranked_pool_once(monkeypatch, attempts)
+        starve_the_ranked_pool_once(monkeypatch, attempts)
         harness = _LoopHarness(monkeypatch, lambda n, a: parked.get(n, "ok"))
         try:
             harness.send(_tools_call_named(1, "wait-a"))
@@ -693,7 +679,7 @@ class TestLoopSurvivesStepFailures:
                 super().__init__(workers, name)
 
         monkeypatch.setattr(mcp_shared, "_StepPool", _StarvedOnce)
-        _starve_the_ranked_pool_once(monkeypatch, attempts)
+        starve_the_ranked_pool_once(monkeypatch, attempts)
         harness = _LoopHarness(monkeypatch, lambda n, a: parked.get(n, "ok"))
         try:
             harness.send(_identity_call(1, "spawn", "dashboard:spawner", "spawn-nonce"))

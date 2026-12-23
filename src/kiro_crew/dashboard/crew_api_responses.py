@@ -605,8 +605,7 @@ async def _record(
 
 
 def _no_conversation() -> Refusal:
-    # One answer for an id that never existed, one of another shape and one whose
-    # time is up.
+    # One answer for an id that never existed, one of another shape and one whose time is up.
     return Refusal(404, "not_found", "no such conversation, or it is no longer kept")
 
 
