@@ -6,6 +6,7 @@ waits its turn at its priority instead of being skipped.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -335,4 +336,4 @@ async def test_a_pre_warm_asks_for_a_place_in_its_own_folder():
             [(slot, state)] = _slots(1, sessions)
             slot.project = project
             await asyncio.wait_for(_eager_spawn(state, slot), _BOUND_SECS)
-    assert asked == ["/work/b", "/home/u/workspace"]
+    assert asked == [str(Path("/work/b")), str(Path("/home/u/workspace"))]

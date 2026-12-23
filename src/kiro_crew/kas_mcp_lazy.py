@@ -63,6 +63,7 @@ a new session is declared with the lists the server has at that moment.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import importlib.util
 import json
@@ -303,12 +304,19 @@ class _DiskCache:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(data, f, separators=(",", ":"))
-            os.replace(tmp, self.path)  # rename-ok: python -I -S script, imports no kiro_crew
+            # Windows refuses the rename while a session start reads the file. Nothing writes
+            # this answer again, so a refusal is waited out, for 0.2 s: the caller holds the lock.
+            for left in range(10, -1, -1):
+                try:
+                    os.replace(tmp, self.path)  # rename-ok: -I -S script, imports no kiro_crew
+                    break
+                except PermissionError:
+                    if os.name != "nt" or not left:
+                        raise
+                    time.sleep(0.02)
         except (OSError, TypeError, ValueError):
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp)
-            except OSError:
-                pass
 
 
 def list_key(method: str, params: Any) -> str:
@@ -389,10 +397,8 @@ class _AskSocket:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(self.path)
-            except OSError:
-                pass
             sock.bind(self.path)
             sock.listen(16)
             sock.setblocking(False)
@@ -433,10 +439,8 @@ class _AskSocket:
         closing, self.closing = self.closing, None
         if sock is None or self.path is None:
             return
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(self.path)
-        except OSError:
-            pass
         if closing is not None:
             closing.close()
 
@@ -488,10 +492,8 @@ class _StartSlots:
             pid = name.split(".", 1)[0]
             if not pid.isdigit() or (fcntl is not None and not self._gone(int(pid))):
                 continue
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(os.path.join(self.dir, name))
-            except OSError:
-                pass
 
     @staticmethod
     def _gone(pid: int) -> bool:
@@ -754,10 +756,8 @@ class _Backend:
             if not self.taskkill:
                 # No trusted path: a bare ``taskkill`` would be looked up in the
                 # current directory first, so only the server's own process ends.
-                try:
+                with contextlib.suppress(OSError):
                     self.proc.kill()
-                except OSError:
-                    pass
                 return
             subprocess.run(
                 [self.taskkill, "/T", "/F", "/PID", str(pid)],

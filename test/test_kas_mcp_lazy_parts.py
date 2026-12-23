@@ -14,6 +14,7 @@ import socket
 import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -53,6 +54,20 @@ def test_the_cache_file_is_private_and_whole(tmp_path: Path) -> None:
     if os.name != "nt":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert [p.name for p in path.parent.iterdir()] == ["key1.json"]
+
+
+def test_a_cache_write_waits_for_a_reader_of_the_file(tmp_path: Path, monkeypatch) -> None:
+    """Windows refuses to replace a file someone has open; the answer is written once only."""
+    cache = kas_mcp_lazy._DiskCache(str(tmp_path), "key1")
+    cache.save({"lists": {"l": 1}})
+    path = tmp_path / "key1.json"
+    with path.open(encoding="utf-8") as reader:
+        # The reader is done during the first wait. POSIX replaces an open file and waits for none.
+        clock = SimpleNamespace(sleep=lambda _secs: reader.close())
+        monkeypatch.setattr(kas_mcp_lazy, "time", clock)
+        cache.save({"lists": {"l": 2}})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"lists": {"l": 2}}
+    assert [p.name for p in tmp_path.iterdir()] == ["key1.json"]
 
 
 def test_a_cache_write_that_fails_leaves_no_temporary_file(tmp_path: Path) -> None:

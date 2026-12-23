@@ -24,6 +24,9 @@ async def _pool_of(*rows: tuple[str, int, bool]) -> pool_mod.BackendPool:
     for server, refcount, own in rows:
         backend = _make_mock_backend(_make_pool_key(server), refcount=refcount)
         backend.control_plane = own
+        # Older than the drain's clock read: the idle check is strict, and Windows' clock
+        # steps about 16 ms, so a backend made in the same step does not count as idle.
+        backend.last_used_at -= 60.0
         await pool.add(backend.pool_key, backend)
     return pool
 

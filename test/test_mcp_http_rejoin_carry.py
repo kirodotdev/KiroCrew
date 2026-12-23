@@ -544,6 +544,7 @@ async def test_a_session_the_gateway_never_heard_of_is_resumed_on_crews_servers_
         await http_front.stop()
 
 
+@needs_listener_handoff
 @pytest.mark.asyncio
 async def test_a_connect_the_restart_cut_after_its_initialize_is_closed_unanswered(
     daemon, monkeypatch
