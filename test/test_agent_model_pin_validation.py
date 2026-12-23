@@ -764,6 +764,32 @@ class TestSavePathRefusesAnUnusablePin:
         assert asked and asked[0][0] == "healed-model"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("pin", ["claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]"])
+    async def test_a_claude_bots_stale_snapshot_is_revalidated_for_a_pin_kiro_spells_otherwise(
+        self, pin: str
+    ) -> None:
+        """Kiro's own spelling of the model decides nothing on a Claude Bot, so it still heals."""
+        rows = [{"modelId": "claude-opus-5-5[1m]"}]
+
+        async def _heal(_catalog_ids: list[str]) -> list[dict[str, str]]:
+            rows.append({"modelId": pin})
+            return list(rows)
+
+        provider = SimpleNamespace(
+            client=SimpleNamespace(backend="claude"),
+            available_models=lambda: list(rows),
+            maybe_refresh_available_models=_heal,
+        )
+        app = _crud_app()
+        app["state"] = SimpleNamespace(
+            sessions=SimpleNamespace(active_providers=lambda: [provider])
+        )
+
+        async with TestClient(TestServer(app)) as client:
+            response = await client.put(f"/api/agents/{_bot('claude')}", json={"model": pin})
+            assert response.status == 200, await response.text()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("method", ["post", "put"])
     async def test_an_in_flight_revalidation_refuses_the_save(
         self, seeded_agent, method: str
