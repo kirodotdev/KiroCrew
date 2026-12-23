@@ -5,6 +5,9 @@ chat held a browser server, a thought history and the rest it never called
 (about 0.45 GiB per chat on a test host). ``kas_mcp_lazy`` relays the
 handshake, lets the process go, answers list requests from the server's own last
 answer, and starts the server again, handshake replayed, on the first call.
+
+Each launcher here is a real child on a clock that moves only when the test says so
+(``kas_mcp_lazy_clock``), so a slow host is never an idle session.
 """
 
 from __future__ import annotations
@@ -15,15 +18,19 @@ import queue
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import pytest
+from kas_mcp_lazy_clock import advance_line, clocked_argv, is_moved
 
 from kiro_crew import kas_mcp_lazy
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+#: Each case starts real children (a launcher, a server): one worker, so one case's at a time.
+pytestmark = [
+    pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups"),
+    pytest.mark.xdist_group("kas_mcp_lazy"),
+]
 
 _SERVER = r"""
 import json, os, sys, time
@@ -72,7 +79,7 @@ note(ev="eof")
 """
 
 _WAIT = 20.0
-_IDLE = 0.3
+_IDLE, _RECHECK = 20.0, 30.0
 
 
 class _Shim:
@@ -82,8 +89,8 @@ class _Shim:
         self.log = tmp_path / "server.jsonl"
         server = tmp_path / "server.py"
         server.write_text(_SERVER)
-        argv = [sys.executable, "-I", "-S", kas_mcp_lazy.__file__, "--mode", mode, *(opts or [])]
-        argv += ["--idle", str(_IDLE), "--", sys.executable, str(server), str(self.log)]
+        argv = clocked_argv("--mode", mode, *(opts or []), "--idle", str(_IDLE), "--")
+        argv += [sys.executable, str(server), str(self.log)]
         self.proc = subprocess.Popen(
             argv,
             stdin=subprocess.PIPE,
@@ -92,19 +99,32 @@ class _Shim:
             env={**os.environ, **(env or {})},
         )
         self.out: queue.Queue = queue.Queue()
+        self.moved: queue.Queue = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.next_id = 0
 
     def _read(self) -> None:
         assert self.proc.stdout is not None
         for line in iter(self.proc.stdout.readline, b""):
-            self.out.put(json.loads(line))
+            frame = json.loads(line)
+            (self.moved if is_moved(frame) else self.out).put(frame)
         self.out.put(None)
 
     def send(self, obj: dict) -> None:
         assert self.proc.stdin is not None
         self.proc.stdin.write((json.dumps(obj) + "\n").encode())
         self.proc.stdin.flush()
+
+    def advance(self, secs: float) -> None:
+        """Move the launcher's clock; returns once it did all that is due then."""
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(advance_line(secs))
+        self.proc.stdin.flush()
+        self.moved.get(timeout=_WAIT)  # flake-ok: bounded read of a child's stdout
+
+    def idle_stop(self) -> None:
+        self.advance(_IDLE)
+        self.wait_for(lambda e: _count(e, "eof") == 1, "the idle server to stop")
 
     def request(self, method: str, params: dict | None = None) -> dict:
         self.next_id += 1
@@ -168,7 +188,7 @@ def shim_factory(tmp_path):
 def test_a_session_server_runs_again_only_when_it_is_called(shim_factory):
     shim = shim_factory("session")
     shim.handshake()
-    shim.wait_for(lambda e: _count(e, "eof") == 1, "the idle server to stop")
+    shim.idle_stop()
     # A list request is answered from the server's own answer: nothing starts.
     assert shim.request("tools/list")["result"]["tools"][0]["name"] == "count"
     assert shim.request("ping")["result"] == {}
@@ -185,12 +205,40 @@ def test_a_session_server_runs_again_only_when_it_is_called(shim_factory):
     ]
     assert second[1]["params"]["capabilities"] == {"x": 1}
     # From its first call on, the server keeps its state until the session ends.
-    # nosemgrep: kirocrew.test-sleep-as-barrier -- a negative window: the child's idle stop must NOT happen within it, and no signal marks a stop that never comes
-    time.sleep(_IDLE * 6)
+    shim.advance(_IDLE * 6)
     assert shim.request("tools/call", {"name": "count"})["result"]["content"][0]["text"] == "2"
     assert _count(shim.events(), "start") == 2
     assert shim.close() == 0
     shim.wait_for(lambda e: _count(e, "eof") == 2, "the server to stop with the session")
+
+
+def test_an_idle_server_is_stopped_on_the_launchers_own_clock(tmp_path):
+    """The one case on the real clock: nothing is asked after the handshake, so
+    however slow the host is, the one server starts once and stops once."""
+    log, server = tmp_path / "server.jsonl", tmp_path / "server.py"
+    server.write_text(_SERVER)
+    argv = [sys.executable, "-I", "-S", kas_mcp_lazy.__file__, "--mode", "session"]
+    argv += ["--idle", "0.3", "--", sys.executable, str(server), str(log)]
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": _INIT}
+        proc.stdin.write((json.dumps(init) + "\n").encode())
+        proc.stdin.flush()
+        seen = lambda: log.exists() and [  # noqa: E731
+            json.loads(line)["ev"] for line in log.read_text().splitlines()
+        ]
+        wait_until(lambda: seen() == ["start", "in", "eof"], describe=seen)
+        assert proc.poll() is None
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=_WAIT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=_WAIT)
+            raise
+        finally:
+            proc.stdout.close()
 
 
 def test_an_older_shared_declaration_runs_as_a_session_server(shim_factory):
@@ -199,12 +247,11 @@ def test_an_older_shared_declaration_runs_as_a_session_server(shim_factory):
     shim = shim_factory("shared")
     shim.handshake()
     assert shim.request("tools/call", {"name": "count"})["result"]["content"][0]["text"] == "1"
-    # More than one when the idle stop came between the handshake and the first call.
-    starts = _count(shim.events(), "start")
+    shim.advance(_IDLE)
     assert shim.request("tools/call", {"name": "count"})["result"]["content"][0]["text"] == "2"
-    assert _count(shim.events(), "start") == starts
+    assert _count(shim.events(), "start") == 1
     assert shim.close() == 0
-    shim.wait_for(lambda e: _count(e, "eof") == starts, "the server to stop with the session")
+    shim.wait_for(lambda e: _count(e, "eof") == 1, "the server to stop with the session")
 
 
 def test_a_server_that_exits_on_its_own_ends_the_launcher(shim_factory):
@@ -222,7 +269,7 @@ def test_a_stateless_protocol_server_is_reopened_with_its_discover(shim_factory)
     discover = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}
     assert shim.request("server/discover", discover)["result"]["capabilities"] == {"tools": {}}
     assert shim.request("tools/list")["result"]["tools"][0]["name"] == "count"
-    shim.wait_for(lambda e: _count(e, "eof") == 1, "the idle server to stop")
+    shim.idle_stop()
     assert shim.request("tools/call", {"name": "count"})["result"]["content"][0]["text"] == "1"
     events = shim.events()
     second = [e for e in events if e["pid"] != events[0]["pid"] and e["ev"] == "in"]
@@ -241,7 +288,7 @@ def test_an_open_listen_stream_does_not_keep_the_process(shim_factory):
     shim.send({"jsonrpc": "2.0", "id": "listen:0", "method": "subscriptions/listen", "params": {}})
     assert shim.next_frame()["method"] == "notifications/subscriptions/acknowledged"
     assert shim.request("tools/list")["result"]["tools"][0]["name"] == "count"
-    shim.wait_for(lambda e: _count(e, "eof") == 1, "the idle server to stop")
+    shim.idle_stop()
     assert shim.request("tools/call", {"name": "count"})["result"]["content"][0]["text"] == "1"
     events = shim.events()
     second = [e for e in events if e["pid"] != events[0]["pid"] and e["ev"] == "in"]
@@ -443,10 +490,11 @@ def test_a_running_server_whose_tools_changed_is_announced(shim_factory, tmp_pat
     tools = tmp_path / "tools.txt"
     tools.write_text("nu_ping_v1")
     # Session mode and one call keep the server running (pinned) through the test.
-    shim = shim_factory("session", ["--recheck", "0.2"], {"FAKE_TOOLS_FILE": str(tools)})
+    shim = shim_factory("session", ["--recheck", str(_RECHECK)], {"FAKE_TOOLS_FILE": str(tools)})
     shim.handshake_with("nu_ping_v1")
     assert "result" in shim.request("tools/call", {"name": "nu_ping_v1"})
     tools.write_text("nu_ping_v2")
+    shim.advance(_RECHECK)
     _frames_until(shim, "notifications/tools/list_changed")
     assert shim.request("tools/list")["result"]["tools"][0]["name"] == "nu_ping_v2"
 
@@ -467,12 +515,11 @@ def test_a_list_asked_of_a_stopped_server_is_checked_again(shim_factory, tmp_pat
     starts it behind, and a changed list is announced."""
     tools = tmp_path / "tools.txt"
     tools.write_text("nu_ping_v1")
-    shim = shim_factory("session", ["--recheck", "0.2"], {"FAKE_TOOLS_FILE": str(tools)})
+    shim = shim_factory("session", ["--recheck", str(_RECHECK)], {"FAKE_TOOLS_FILE": str(tools)})
     shim.handshake_with("nu_ping_v1")
-    shim.wait_for(lambda e: _count(e, "eof") == 1, "the idle server to stop")
+    shim.idle_stop()
     tools.write_text("nu_ping_v2")
-    # nosemgrep: kirocrew.test-sleep-as-barrier -- the child's own 0.2 s recheck window must pass with no server running; it keeps that clock in another process and shows nothing to wait on
-    time.sleep(0.3)
+    shim.advance(_RECHECK - _IDLE)
     assert shim.request("tools/list")["result"]["tools"][0]["name"] == "nu_ping_v1"
     _frames_until(shim, "notifications/tools/list_changed")
     assert shim.request("tools/list")["result"]["tools"][0]["name"] == "nu_ping_v2"
@@ -511,8 +558,12 @@ def test_a_new_sessions_declaration_follows_the_servers_current_list(tmp_path, m
 
 
 def test_rechecking_the_lists_does_not_keep_an_idle_server_running(shim_factory):
-    shim = shim_factory("session", ["--recheck", "0.05"])
+    shim = shim_factory("session", ["--recheck", str(_IDLE / 2)])
     shim.handshake()
+    shim.advance(_IDLE / 2)
+    asked = lambda e: sum(1 for m in e if m.get("method") == "tools/list")  # noqa: E731
+    shim.wait_for(lambda e: asked(e) == 2, "the list to be asked again")
+    shim.advance(_IDLE / 2)
     shim.wait_for(lambda e: _count(e, "eof") == 1, "the idle server to stop")
     assert shim.close() == 0
 
@@ -545,6 +596,9 @@ def test_a_new_session_is_declared_with_the_list_a_running_server_has_now(
     cache = Path(tempfile.mkdtemp(prefix=SHORT_TMP_PREFIX + "ask-", dir=short_tmp_base()))
     try:
         monkeypatch.setattr(launch, "cache_dir", lambda: cache)
+        # The start's own wait for the answer is not what is asserted here.
+        monkeypatch.setattr(kas_mcp_list_ask, "ASK_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+        monkeypatch.setattr(kas_mcp_lazy, "_ASK_ANSWER_SECS", FALLBACK_TIMEOUT_SECS)
         entry = {"name": "numcp", "command": "numcp", "args": []}
         key = launch.cache_key(entry)
         tools = tmp_path / "tools.txt"

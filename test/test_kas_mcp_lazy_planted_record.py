@@ -19,10 +19,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from kas_mcp_lazy_clock import advance_line, clocked_argv, is_moved
 
 from kiro_crew import kas_mcp_lazy
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.testing.wait import default_timeout, wait_until
+
+#: Each case starts real children (a launcher, a server): one worker, so one case's at a time.
+pytestmark = pytest.mark.xdist_group("kas_mcp_lazy")
 
 _SERVER = r"""
 import json, sys
@@ -52,12 +56,14 @@ _WAIT_SECS = 30.0
 
 
 class _Launcher:
-    def __init__(self, tmp: Path, *options: str) -> None:
+    def __init__(self, tmp: Path, *options: str, clocked: bool = False) -> None:
         server = tmp / "server.py"
         server.write_text(_SERVER, encoding="utf-8")
         self.log = tmp / "server.log"
-        argv = [sys.executable, "-I", "-S", kas_mcp_lazy.__file__, "--mode", "session"]
-        argv += ["--cache", str(tmp), "--key", _KEY, *options, "--"]
+        argv = (
+            [sys.executable, "-I", "-S", kas_mcp_lazy.__file__] if not clocked else clocked_argv()
+        )
+        argv += ["--mode", "session", "--cache", str(tmp), "--key", _KEY, *options, "--"]
         argv += [sys.executable, str(server), str(self.log)]
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.frames: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -82,6 +88,14 @@ class _Launcher:
             frame = self.frames.get(timeout=default_timeout())
             if frame.get("id") == req_id:
                 return frame
+
+    def advance(self, secs: float) -> None:
+        """Move a *clocked* launcher's clock; returns once it did all that is due then."""
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(advance_line(secs))
+        self.proc.stdin.flush()
+        while not is_moved(self.frames.get(timeout=default_timeout())):
+            pass
 
     def events(self) -> list[str]:
         try:
@@ -209,12 +223,13 @@ def test_rf_row_49_a_broken_cache_file_changes_no_new_sessions_list(
 
 
 def test_an_idle_stopped_server_is_listed_from_memory_without_a_start(tmp_path: Path) -> None:
-    launcher = _Launcher(tmp_path, "--idle", "0.3")
+    launcher = _Launcher(tmp_path, "--idle", "20", clocked=True)
     try:
         launcher.ask(1, "initialize", _INIT)
         launcher.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         first = launcher.ask(2, "tools/list")["result"]
-        wait_until(lambda: launcher.events() == ["start", "exit"])
+        launcher.advance(20)
+        wait_until(lambda: launcher.events() == ["start", "exit"], describe=launcher.events)
         again = launcher.ask(3, "tools/list")["result"]
         assert again == first
         assert launcher.events() == ["start", "exit"]

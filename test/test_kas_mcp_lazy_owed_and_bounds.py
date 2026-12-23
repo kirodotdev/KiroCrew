@@ -469,7 +469,7 @@ def test_held_lines_are_bounded_in_bytes_and_one_longer_line_is_taken_alone():
 def test_a_line_there_is_no_room_for_is_refused_and_a_reply_behind_it_passes(monkeypatch):
     """The relay is stuck in the first line, as in a handshake that waits for the reply."""
     server, out = _server(None)
-    released = threading.Event()
+    entered, released = threading.Event(), threading.Event()
     replies: list[bytes] = []
 
     def _from_client(line: bytes) -> None:
@@ -477,6 +477,7 @@ def test_a_line_there_is_no_room_for_is_refused_and_a_reply_behind_it_passes(mon
             replies.append(line)
             released.set()
         else:
+            entered.set()
             released.wait(FALLBACK_TIMEOUT_SECS)
 
     monkeypatch.setattr(server, "from_client", _from_client)
@@ -484,7 +485,14 @@ def test_a_line_there_is_no_room_for_is_refused_and_a_reply_behind_it_passes(mon
     calls = [b'{"id":%d,"method":"tools/call"}\n' % n for n in range(9)]
     note = b'{"method":"notifications/progress"}\n'
     reply = b'{"id":"s1","result":{}}\n'
-    server.run(io.BytesIO(b"".join([*calls, note, reply])))
+
+    def _stdin():
+        yield calls[0]
+        # Off the queue and held, so the queue the rest meets only fills.
+        assert entered.wait(FALLBACK_TIMEOUT_SECS), "the relay never took the first call"
+        yield from (*calls[1:], note, reply, b"")
+
+    server.run(SimpleNamespace(readline=_stdin().__next__))
     assert replies == [reply]
     refused = _errors(out)
     assert refused and refused == list(range(9 - len(refused), 9))
