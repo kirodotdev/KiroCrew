@@ -102,6 +102,7 @@ class TestDeliveredSeqOff:
         _plant({ITEM: {"delivered": {"w": value}}})
         assert lw.delivered_seq(CONDUCTOR, ITEM, watcher="w") == 0
 
+    @pytest.mark.xdist_group(name="subprocess_spawn")
     def test_off_never_imports_the_fabric_module(self, tmp_path):
         _plant({ITEM: {"delivered": {"w": 7}}})
         code = (

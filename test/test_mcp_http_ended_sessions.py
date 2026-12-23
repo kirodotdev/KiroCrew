@@ -228,14 +228,16 @@ async def test_a_session_rebuilt_while_its_delete_is_written_is_ended_by_it(gate
 
     def _slow(path: Path, key: tuple[str, str]) -> None:
         loop.call_soon_threadsafe(writing.set)
-        written.wait(FALLBACK_TIMEOUT_SECS)
+        assert written.wait(FALLBACK_TIMEOUT_SECS), "the write was never let go"
         append(path, key)
 
     monkeypatch.setattr(http_front_carry, "_append", _slow)
     delete = asyncio.ensure_future(gateway.delete(sid))
-    await finished(asyncio.ensure_future(writing.wait()), "the write starting")
-    assert await gateway.call(sid) == 200  # not acknowledged yet
-    written.set()
+    try:
+        await finished(writing.wait(), "the write starting")
+        assert await gateway.call(sid) == 200  # not acknowledged yet
+    finally:
+        written.set()
     assert await finished(delete, "the DELETE") == 200
     assert await gateway.call(sid) == 404
     assert not any(grant.sessions for grant in http_front._GRANTS.values())

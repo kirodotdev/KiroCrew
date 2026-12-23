@@ -329,6 +329,7 @@ async def test_no_frame_type_the_daemon_dispatches_on_reaches_it_from_the_front(
     assert not any("type" in m for m in SEEN)
 
 
+@pytest.mark.xdist_group(name="subprocess_spawn")
 @pytest.mark.skipif(not http_listener.SUPPORTED, reason="the listener handoff is Linux/macOS only")
 def test_the_handed_listener_is_not_inherited_by_a_child_of_gatewayd():
     import subprocess
@@ -352,6 +353,7 @@ def test_the_handed_listener_is_not_inherited_by_a_child_of_gatewayd():
         held.close()
 
 
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_the_front_reads_as_long_a_frame_as_the_operator_allows_a_stub():
     import subprocess
     import sys

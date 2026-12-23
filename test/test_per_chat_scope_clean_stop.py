@@ -142,7 +142,9 @@ async def test_a_stop_that_hangs_past_the_bound_leaves_its_unit_on_the_record(
         return True
 
     monkeypatch.setattr(gw, "_COPY_SCOPE_STOPS_SECS", 0)
-    record, units = await _run_and_stop(tmp_path, short_sock_dir, monkeypatch, 2, _hung, asyncio.Event())
+    record, units = await _run_and_stop(
+        tmp_path, short_sock_dir, monkeypatch, 2, _hung, asyncio.Event()
+    )
     assert backend_record.parse_units(record.read_text(encoding="utf-8")) == units
     assert backend_record.parse(record.read_text(encoding="utf-8")) == []
     for task in list(per_chat_copy._WRAP_REAPS):
@@ -154,7 +156,12 @@ async def test_a_clean_stop_with_no_copies_removes_the_record(
     tmp_path: Path, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     record, units = await _run_and_stop(
-        tmp_path, short_sock_dir, monkeypatch, 0, lambda unit: _quick_stop([], unit), asyncio.Event()
+        tmp_path,
+        short_sock_dir,
+        monkeypatch,
+        0,
+        lambda unit: _quick_stop([], unit),
+        asyncio.Event(),
     )
     assert units == [] and not record.exists()
 
@@ -172,7 +179,9 @@ async def test_the_next_start_reaps_what_a_clean_stop_left(
         return True
 
     monkeypatch.setattr(gw, "_COPY_SCOPE_STOPS_SECS", 0)
-    record, units = await _run_and_stop(tmp_path, short_sock_dir, monkeypatch, 1, _hung, asyncio.Event())
+    record, units = await _run_and_stop(
+        tmp_path, short_sock_dir, monkeypatch, 1, _hung, asyncio.Event()
+    )
     for task in list(per_chat_copy._WRAP_REAPS):
         task.cancel()
     left = backend_record.detach(record)

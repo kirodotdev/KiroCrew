@@ -20,15 +20,21 @@ from work_ledger_helpers import WORKER
 from kiro_crew.dashboard import setup_failure_report as sfr
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.dashboard.chat_turn import turn_reply_seams as seams
-from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 def _wait_for(go: threading.Event) -> None:
     """Hold the read's thread until the test lets it go, and say so if it never does."""
-    if not go.wait(5):
+    if not go.wait(FALLBACK_TIMEOUT_SECS):
         raise AssertionError("the stalled read was never let go: it holds the loop")
+
+
+@pytest.fixture
+def read_unbounded(monkeypatch) -> None:
+    """The read's own bound never expires: what the case is about ends the wait."""
+    monkeypatch.setattr(wr, "BOUND_READ_SECS", 3600.0)
 
 
 def _dead(**kw: Any) -> SimpleNamespace:
@@ -45,7 +51,7 @@ def _dead(**kw: Any) -> SimpleNamespace:
 
 
 @pytest.fixture
-def reads(monkeypatch) -> list[int]:
+def reads(monkeypatch, read_unbounded) -> list[int]:
     """The thread of each binding read; the session reads as bound."""
     seen: list[int] = []
 
@@ -92,7 +98,9 @@ async def test_the_decisions_never_read_the_disk_themselves(reads, handed) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_cancel_during_the_read_is_held_until_the_answer_is_in(monkeypatch) -> None:
+async def test_a_cancel_during_the_read_is_held_until_the_answer_is_in(
+    monkeypatch, read_unbounded
+) -> None:
     started, go = threading.Event(), threading.Event()
 
     def stalled(_key: str) -> bool:
@@ -127,21 +135,27 @@ async def test_a_read_that_raises_reads_as_a_persons_chat(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_turn_cancelled_during_the_read_still_releases_and_hands_off(monkeypatch) -> None:
+async def test_a_turn_cancelled_during_the_read_still_releases_and_hands_off(
+    monkeypatch, read_unbounded
+) -> None:
     """The real turn: its error, the stalled read, a cancel there, then every exit duty."""
-    started, go = threading.Event(), threading.Event()
+    go = threading.Event()
     threads: list[int] = []
+    # Set through the loop: its time stands still while a thread works for it, so a poll
+    # of a thread's flag would never come round again.
+    started: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
 
     def stalled(_key: str) -> bool:
         threads.append(threading.get_ident())
-        started.set()
+        loop, reading = started[0]
+        loop.call_soon_threadsafe(reading.set)
         _wait_for(go)
         return False
 
     monkeypatch.setattr(wr, "is_bound", stalled)
 
     async def cancel_mid_read(ctx: TurnContext) -> None:
-        await async_wait_until(started.is_set)
+        await started[0][1].wait()  # the turn's harness bounds it
         ctx.slot.task.cancel()
         go.set()
 
@@ -151,6 +165,7 @@ async def test_a_turn_cancelled_during_the_read_still_releases_and_hands_off(mon
 
     def setup(ctx: TurnContext) -> None:
         loops.append(threading.get_ident())
+        started.append((asyncio.get_running_loop(), asyncio.Event()))
         ctx.slot.queue_insert(0, "next please")
         held.append(asyncio.get_running_loop().create_task(cancel_mid_read(ctx)))
 

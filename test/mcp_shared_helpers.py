@@ -32,6 +32,14 @@ def _framing_undetected(monkeypatch):
     detected a framing, cannot leak it into the next test.
     """
     monkeypatch.setattr(mcp_shared, "_framing", None)
+    yield
+    # A test that failed before its own close: its loop reads EOF before the patches go.
+    for harness in list(_OPEN):
+        harness.close()
+
+
+#: The harnesses no test has closed yet.
+_OPEN: list[_LoopHarness] = []
 
 
 class _LoopHarness:
@@ -82,6 +90,7 @@ class _LoopHarness:
             daemon=True,
         )
         self._thread.start()
+        _OPEN.append(self)
 
     def _record(self, req_id, result, error=None) -> None:
         self.responses.append((req_id, result, error))
@@ -118,6 +127,9 @@ class _LoopHarness:
         return True
 
     def close(self) -> None:
+        if self not in _OPEN:
+            return
+        _OPEN.remove(self)
         self._os.close(self._wfd)
         self._thread.join(timeout=5.0)
 

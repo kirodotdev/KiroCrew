@@ -201,6 +201,7 @@ def test_the_trial_reads_a_real_start(launch: _Launch, tmp_path: Path, needs_the
     assert ("PYTHONUSERBASE" in env) is needs_the_key
 
 
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_the_real_servers_help_loads_the_cli_and_writes_nothing(tmp_path: Path) -> None:
     """The trial's proof: ``--help`` loads the CLI, whose imports hold the servers'."""
     home = tmp_path / "crew"

@@ -163,8 +163,8 @@ async def test_refusals_counted_in_an_open_window_are_written_when_the_front_sto
         for _ in range(5):
             assert (await _send(_grant(), 4242, monkeypatch))["type"] == "http-refused"
         assert len(_front_rows(rows)) == 1
-        await http_front.stop()
     finally:
+        await http_front.stop()
         release()
     assert rows[-1]["error"] == "not the owner" and rows[-1]["resources"] == "repeated=4"
 

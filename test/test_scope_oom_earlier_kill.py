@@ -20,7 +20,7 @@ import pytest
 from test_update_provider import _UNALLOCATABLE_PID
 
 from kiro_crew.acp.runtime import AcpRuntime
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
 _UNIT = "kirocrew-rt-00000000feedface.scope"
 #: Read at import, before the Linux-only skip: Windows has no ``signal.SIGKILL``.
@@ -72,6 +72,9 @@ async def test_a_dead_roots_exit_stops_no_scope(
     started = asyncio.all_tasks() - before - {asyncio.current_task()}
     if started:
         await asyncio.wait(started, timeout=FALLBACK_TIMEOUT_SECS)
+    # The loop's own worker threads live as long as the loop: what they were handed is
+    # run to its end here, so only a thread the exit started itself is left to join.
+    await finished(asyncio.get_running_loop().shutdown_default_executor(), "the loop's workers")
     for thread in set(threading.enumerate()) - threads_before:
         thread.join(FALLBACK_TIMEOUT_SECS)
 

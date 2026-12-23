@@ -34,9 +34,7 @@ def _close(harness) -> None:
     module-global ``sys.stdin``, so a loop still running when the next test patches in
     its own pipe reads that test's requests (``mcp_shared_helpers._LoopHarness.close``
     gives it five seconds and does not check)."""
-    if not getattr(harness, "closed", False):
-        harness.closed = True
-        harness.close()
+    harness.close()
     harness._thread.join(FALLBACK_TIMEOUT_SECS)
     assert not harness._thread.is_alive(), "the loop thread outlived its test"
 

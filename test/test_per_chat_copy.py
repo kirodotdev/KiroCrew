@@ -397,7 +397,7 @@ async def test_a_start_cancelled_while_its_wrap_is_made_leaves_no_wrap_file(
 
     def wrap(launch: Any, cmd: str, args: list[str], **kw: Any) -> tuple[list[str], str]:
         wrapping.set()
-        may_finish.wait(FALLBACK_TIMEOUT_SECS)
+        assert may_finish.wait(FALLBACK_TIMEOUT_SECS), "the wrap was never let go"
         wrap_file.write_text("")
         return [cmd, *args], str(wrap_file)
 
