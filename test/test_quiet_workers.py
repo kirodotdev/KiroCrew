@@ -413,3 +413,14 @@ def test_an_open_worker_stays_opened_however_many_chats_are_opened_after_it(tmp_
         quiet_workers.note_person_opened(state, key)
     assert f"dashboard:{WORKER}" in quiet_consolidation_fabric._opened(cons)
     assert len(quiet_consolidation_fabric._opened(cons)) <= 3
+
+
+@pytest.mark.asyncio
+async def test_a_released_workers_key_is_an_ordinary_chats_again(tmp_path):
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+
+    state = _State(None)
+    fabric.note_bind(state, "bind", WORKER, False)
+    assert await quiet_workers.unopened_worker(state, SimpleNamespace(key=WORKER)) is True
+    fabric.note_bind(state, "release", WORKER, False)
+    assert await quiet_workers.unopened_worker(state, SimpleNamespace(key=WORKER)) is False

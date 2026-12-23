@@ -180,11 +180,12 @@ async def drop_item_grants(state: DashboardState, action: str, item: Any) -> Non
 
 
 def note_bind(state: DashboardState, action: str, worker_slot: str, remote: bool) -> None:
-    """Note a local ``bind``'s worker as quiet (``quiet_workers``)."""
-    if action == "bind" and worker_slot and not remote:
-        from kiro_crew.dashboard.quiet_workers import note_bound
+    """Note a local ``bind``'s worker as quiet, a ``release``'s as not (``quiet_workers``)."""
+    if action in ("bind", "release") and worker_slot and not remote:
+        from kiro_crew.dashboard import quiet_workers
 
-        note_bound(state, worker_slot)
+        note = quiet_workers.note_bound if action == "bind" else quiet_workers.note_released
+        note(state, worker_slot)
 
 
 async def _batch_record(
