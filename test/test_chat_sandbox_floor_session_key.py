@@ -1,21 +1,22 @@
-"""Durable floor restoration at session allocation, including changed transcript links."""
+"""Durable floor restoration at session allocation, and the links a floor refuses."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
-import weakref
 
 import pytest
 from chat_test_helpers import _make_state
-from sandbox_floor_helpers import delete_chat, session_manager, share_store, started_tier
+from sandbox_floor_helpers import session_manager, share_store, started_tier
+from test_workflows_private_outputs import State
+from test_workflows_private_outputs import world as _world
 
 from kiro_crew import chat_sandbox_floor
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
-from kiro_crew.history_files import transcript_stem
 from kiro_crew.testing.wait import async_wait_until, await_until
+
+world = _world
 
 
 def test_a_scratch_cwd_is_judged_by_its_chats_floor(tmp_path, monkeypatch):
@@ -80,100 +81,120 @@ async def test_a_runtime_scratch_cwd_uses_its_launch_identity(tmp_path, monkeypa
     assert seen == [key]
 
 
+async def _raise_floor(key):
+    """What a creating ``open`` does to a key whose start is still in flight."""
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
+    chat_sandbox_floor.note_floor(key, "strict")
+
+
 async def _strict_record(state, key):
     await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", [False, True])
 @pytest.mark.parametrize("link", ["cron:changed", ""])
-async def test_restart_after_a_link_edit_keeps_the_slots_floor(tmp_path, monkeypatch, link):
-    monkeypatch.setattr("kiro_crew.sandbox.configured_sandbox_mode", lambda: "auto")
+async def test_a_restart_restores_a_floored_chat_without_an_edited_link(
+    tmp_path, monkeypatch, link, damaged
+):
     state = _make_state(tmp_path)
     share_store(monkeypatch, state)
-    original = "cron:a1b2c3d4"
-    await _strict_record(state, "dashboard:floor-linked")
-    state.get_or_create_slot(name="floor-linked", app="floor", linked_session_key=original)
-    path = state.conversation_log._path(original)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "_type": "metadata",
-                "app": "floor",
-                "linked_session_key": link,
-                "sandbox_floor": "standard",
-            }
-        )
-        + "\n"
-    )
-    monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
-    monkeypatch.setattr(chat_sandbox_floor, "_STATES", weakref.WeakValueDictionary())
-    state._slots.clear()
-    state.conversation_log._meta_cache.clear()
-    meta = await asyncio.to_thread(state.conversation_log.get_metadata, original)
+    key = "dashboard:floor-linked"
+    await _strict_record(state, key)
+    if damaged:
+        chat_sandbox_floor.floor_path(key).write_text("{not json")
+    line = {"app": "floor", "linked_session_key": link, "sandbox_floor": "standard"}
+    await asyncio.to_thread(state.conversation_log.update_metadata, key, line)
+    meta = await asyncio.to_thread(state.conversation_log.get_metadata, key)
     chosen = codec.Restore(name="floor-linked")
     slot = state.get_or_create_slot("floor-linked", **codec.slot_args(meta, chosen))
     codec.apply(state, slot, meta, chosen)
-    key = effective_session_key(slot)
-    assert key == "dashboard:floor-linked"  # the codec refuses a foreign transcript link
-    assert await started_tier(key) == "strict"
-    assert chat_sandbox_floor.read_floor(key) == "strict"
-    state._slots.clear()
-    monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
-    assert await started_tier(key) == "strict"
+    assert effective_session_key(slot) == key
+    await _starts_at_its_floor(key, damaged)
+
+
+async def _starts_at_its_floor(key, damaged):
+    """No turn starts under a damaged record, so there is none to steer either."""
+    if damaged:
+        with pytest.raises(chat_sandbox_floor.ChatBelowSandboxFloor, match="Open a new chat"):
+            await started_tier(key)
+    else:
+        assert await started_tier(key) == "strict"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("record", ["readable", "damaged", "none"])
+@pytest.mark.parametrize("floored", ["own", "target"])
+async def test_a_reopened_chat_takes_no_link_where_either_side_has_a_floor(
+    tmp_path, monkeypatch, floored, record
+):
+    from aiohttp.test_utils import TestClient, TestServer
+    from chat_test_helpers import _make_app
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    share_store(monkeypatch, state)
+    own, target = "dashboard:floor-reopened", "dashboard:floor-other"
+    holder = own if floored == "own" else target
+    if record != "none":
+        await _strict_record(state, holder)
+    if record == "damaged":
+        chat_sandbox_floor.floor_path(holder).write_text("{not json")
+    log = state.conversation_log
+    await asyncio.to_thread(log.append, own, "user", "saved")
+    await asyncio.to_thread(log.update_metadata, own, {"linked_session_key": target})
+    async with TestClient(TestServer(_make_app(state))) as http:
+        resp = await http.post("/api/chat/slots/floor-reopened/resume", json={"key": own})
+        assert resp.status == 200
+    slot = state._slots["floor-reopened"]
+    linked = record == "none"  # a chat with no floor on either side keeps its link
+    assert effective_session_key(slot) == (target if linked else own)
+    assert slot.channel_origin is linked
+    if floored == "own" and record != "none":
+        await _starts_at_its_floor(own, record == "damaged")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bound", [False, True])
-async def test_channel_adoption_restores_the_transcripts_floor(tmp_path, monkeypatch, bound):
-    from kiro_crew.dashboard.channel_slots import surface_channel_session
+@pytest.mark.parametrize("record", ["readable", "damaged", "none"])
+async def test_a_floored_chat_gets_no_linked_workflow_result_tab(world, caplog, record, bound):
+    """The tab would run on the closed chat's session; the result stays on the run record."""
+    from kiro_crew.dashboard.workflow_inject import inject_bound_workflow_result
+    from kiro_crew.workflow_memory import WorkflowScope
 
-    state = _make_state(tmp_path)
-    share_store(monkeypatch, state)
-    key = "slack:1785370133.085471"
-    await _strict_record(state, key)
-    await asyncio.to_thread(state.conversation_log.append, key, "user", "saved conversation")
-    meta = await asyncio.to_thread(state.conversation_log.get_metadata, key)
-    slot = surface_channel_session(state, {"key": key}, meta, [], session_key=key if bound else "")
-    target = key if bound else "dashboard:slack_1785370133.085471"
-    assert slot is not None
-    assert effective_session_key(slot) == target
-    assert await started_tier(target) == "strict"
+    scope = await WorkflowScope.admit("wf_floor", world.builder, "dashboard:floor-closed")
+    if record != "none":
+        await _strict_record(None, scope.origin)
+    if record == "damaged":
+        chat_sandbox_floor.floor_path(scope.origin).write_text("{not json")
+    snapshot = {
+        "session_key": scope.origin,
+        "run_id": scope.run_id,
+        "status": "finished",
+        "result": "FLOOR_RESULT",
+    }
+    if bound:
+        snapshot["execution_context"] = scope.execution_context.to_record()
+    state = State()
+    delivered = await inject_bound_workflow_result(state, scope.run_id, snapshot)
+    assert delivered is (record == "none")
+    assert (state.get_slot("workflow-wf_floor") is not None) is delivered
+    assert ("has a sandbox floor" in caplog.text) is not delivered
 
 
-@pytest.mark.asyncio
-async def test_a_new_channel_shaped_name_does_not_adopt_an_unrelated_floor(tmp_path, monkeypatch):
-    state = _make_state(tmp_path)
-    share_store(monkeypatch, state)
-    await _strict_record(state, "slack:1785370133.085471")
-    slot = state.get_or_create_slot(name="slack_1785370133.085471")
-    assert not slot.channel_origin
-    assert await started_tier(effective_session_key(slot)) == "auto"
-
-
-@pytest.mark.asyncio
-async def test_a_link_to_a_live_looser_session_refuses_it(tmp_path, monkeypatch):
-    from kiro_crew.dashboard.transcript_binding import bind_transcript
-
-    state = _make_state(tmp_path)
-    share_store(monkeypatch, state)
-    manager = session_manager()
-    key = "cron:already-live"
-    provider, _, _ = await manager.get_or_create(key)
-    manager.release(key)
-    assert provider.sandbox_mode == "auto"
-    await _strict_record(state, "dashboard:linked")
-    slot = state.get_or_create_slot(name="linked")
-    slot.linked_session_key = key
-    bind_transcript(state, slot)
-    try:
-        with pytest.raises(chat_sandbox_floor.ChatBelowSandboxFloor, match="Open a new chat"):
-            await manager.get_or_create(key)
-        assert manager.get_provider(key) is provider
-        assert not manager._sessions[key].semaphore.locked()
-        provider.shutdown.assert_not_awaited()
-    finally:
-        await manager.close_all()
+@pytest.mark.parametrize(
+    "link,keys,refused",
+    [
+        ("cron:plain", ("dashboard:floored",), True),
+        ("dashboard:Floored", ("dashboard:plain",), True),
+        ("cron:plain", ("dashboard:plain", "dashboard_floored"), True),
+        ("dashboard_floored", ("dashboard:floored",), False),  # its own session
+        ("cron:plain", ("dashboard:plain",), False),
+    ],
+)
+def test_a_link_is_refused_by_the_record_of_either_side(link, keys, refused):
+    chat_sandbox_floor.save_floor("dashboard:floored", "strict")
+    assert chat_sandbox_floor.link_refused(link, *keys) is refused
 
 
 @pytest.mark.asyncio
@@ -201,56 +222,6 @@ async def test_the_saved_floor_is_read_off_loop_before_the_warm_pool(tmp_path, m
         assert reads and not any(reads)
     finally:
         await manager.close_all()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "key", ["slack:1785370133.085471", "slack_1785370133.085471", "1785370133.085471"]
-)
-async def test_a_closed_channel_delete_removes_the_canonical_record(tmp_path, monkeypatch, key):
-    state = _make_state(tmp_path)
-    share_store(monkeypatch, state)
-    await _strict_record(state, "slack:1785370133.085471")
-    await asyncio.to_thread(state.conversation_log.append, key, "user", "saved conversation")
-    state.sessions.session_keys.return_value = set()
-    assert await delete_chat(state, key)
-    assert chat_sandbox_floor.read_floor(key) == ""
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("first", ["1700000000.000100", "slack:1700000000.000100"])
-async def test_deleting_one_of_two_slack_transcripts_keeps_their_floor(
-    tmp_path, monkeypatch, first
-):
-    bare, canonical = "1700000000.000100", "slack:1700000000.000100"
-    state = _make_state(tmp_path)
-    share_store(monkeypatch, state)
-    for key in (bare, canonical):
-        path = state.conversation_log._dir / f"{transcript_stem(key)}.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('{"_type":"metadata"}\n')
-    await asyncio.to_thread(chat_sandbox_floor.save_floor, canonical, "strict")
-    assert await delete_chat(state, first)
-    assert chat_sandbox_floor.read_floor(canonical) == "strict"
-    assert await delete_chat(state, canonical if first == bare else bare)
-    assert chat_sandbox_floor.read_floor(canonical) == ""
-
-
-@pytest.mark.asyncio
-async def test_a_linked_chat_delete_retires_both_keys(tmp_path, monkeypatch):
-    state = _make_state(tmp_path)
-    state.sessions.session_keys.return_value = set()
-    share_store(monkeypatch, state)
-    own, linked = "dashboard:cron_linked", "cron:linked"
-    slot = state.get_or_create_slot(name="cron_linked", linked_session_key=linked)
-    await _strict_record(state, own)
-    assert await started_tier(linked) == "strict"
-    await asyncio.to_thread(
-        state.conversation_log.update_metadata, linked, {"linked_session_key": linked}
-    )
-    assert await delete_chat(state, linked)
-    assert slot not in state._slots.values()
-    assert chat_sandbox_floor.read_floor(own) == chat_sandbox_floor.read_floor(linked) == ""
 
 
 @pytest.mark.asyncio
@@ -492,46 +463,6 @@ async def test_a_teardown_keeps_the_floor_of_a_conversation_still_in_use(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_link_after_restore_before_factory_keeps_warmed_floor(tmp_path, monkeypatch):
-    from kiro_crew import execution_context
-    from kiro_crew.dashboard import chat_persistence
-    from kiro_crew.dashboard.transcript_binding import bind_transcript
-
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    state = _make_state(tmp_path / "sessions")
-    share_store(monkeypatch, state)
-    own, target = "dashboard:cold-link", "cron:late-link"
-    await _strict_record(state, own)
-    monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
-    await chat_persistence.restore_open_slots_async(state)
-    slot = state.get_or_create_slot(name="cold-link")
-    entered, release = asyncio.Event(), threading.Event()
-    loop = asyncio.get_running_loop()
-    read = execution_context.read_session_execution
-
-    def parked(key):
-        result = read(key)
-        if key == target:
-            loop.call_soon_threadsafe(entered.set)
-            assert release.wait(10), "identity read never released"
-        return result
-
-    monkeypatch.setattr(execution_context, "read_session_execution", parked)
-    manager = session_manager()
-    task = asyncio.create_task(manager.get_or_create(target))
-    try:
-        await await_until(entered)
-        slot.linked_session_key = target
-        bind_transcript(state, slot)
-    finally:
-        release.set()
-        provider, _, _ = await await_until(task)
-        manager.release(target)
-        await manager.close_all()
-    assert provider.sandbox_mode == "strict"
-
-
-@pytest.mark.asyncio
 async def test_a_start_that_read_no_record_keeps_a_floor_saved_meanwhile(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -570,49 +501,6 @@ async def test_a_start_that_read_no_record_keeps_a_floor_saved_meanwhile(tmp_pat
         await await_until(start)
         await await_until(opened)
     assert chat_sandbox_floor.floor_for(key) == "strict"
-
-
-@pytest.mark.asyncio
-async def test_a_closed_links_floor_leaves_the_session_it_was_on(tmp_path, monkeypatch):
-    from kiro_crew.dashboard.transcript_binding import bind_transcript
-
-    state = _make_state(tmp_path)
-    share_store(monkeypatch, state)
-    target = "cron:own-floor"
-    await asyncio.to_thread(chat_sandbox_floor.save_floor, target, "standard")
-    await _strict_record(state, "dashboard:linked")
-    slot = state.get_or_create_slot(name="linked")
-    slot.linked_session_key = target
-    bind_transcript(state, slot)
-    assert await started_tier(target) == "strict"
-    # The slot leaves while the start reads the records.
-    read = chat_sandbox_floor.read_floor
-
-    def leaves(key):
-        state._slots.clear()
-        return read(key)
-
-    monkeypatch.setattr(chat_sandbox_floor, "read_floor", leaves)
-    assert chat_sandbox_floor.tier_name(await started_tier(target)) == "standard"
-    assert chat_sandbox_floor.read_floor(target) == "standard"
-
-
-@pytest.mark.asyncio
-async def test_a_link_lends_its_floor_and_writes_none(tmp_path, monkeypatch):
-    from kiro_crew.dashboard.transcript_binding import bind_transcript
-
-    state = _make_state(tmp_path)
-    share_store(monkeypatch, state)
-    own, target = "dashboard:linked", "cron:no-floor"
-    await _strict_record(state, own)
-    slot = state.get_or_create_slot(name="linked")
-    slot.linked_session_key = target
-    bind_transcript(state, slot)
-    assert await started_tier(target) == "strict"
-    assert not chat_sandbox_floor.floor_path(target).exists()
-    state._slots.clear()
-    assert await started_tier(target) == "auto"
-    assert chat_sandbox_floor.read_floor(own) == "strict"
 
 
 def _handoff_manager(monkeypatch, *, shared=False):
@@ -689,7 +577,7 @@ async def test_new_provider_handoff_rechecks_the_current_floor(monkeypatch, at, 
     original = manager._provider_factory
 
     async def raise_floor():
-        await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
+        await _raise_floor(key)
 
     def factory(*args, **kwargs):
         provider = original(*args, **kwargs)
@@ -748,7 +636,7 @@ async def test_new_provider_handoff_ignores_an_unrelated_floor(monkeypatch):
         provider = original(*args, **kwargs)
 
         async def raise_other_floor():
-            await asyncio.to_thread(chat_sandbox_floor.save_floor, "dashboard:other", "strict")
+            await _raise_floor("dashboard:other")
 
         provider.start.side_effect = raise_other_floor
         return provider
@@ -782,7 +670,7 @@ async def test_task_provider_handoff_rechecks_the_current_floor(monkeypatch, at)
     handle = SimpleNamespace(kas_memory_mode="off")
 
     async def raise_floor():
-        await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
+        await _raise_floor(key)
 
     async def create(**kwargs):
         if at == "create":
@@ -819,79 +707,6 @@ async def test_task_provider_handoff_rechecks_the_current_floor(monkeypatch, at)
         assert manager.session_keys() == {key}
     finally:
         await manager.close_all()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("floor", ["", "strict"])
-async def test_try_acquire_refuses_only_a_chat_floor_raise(monkeypatch, floor):
-    manager, providers, rows, killed = _handoff_manager(monkeypatch)
-    key = "dashboard:compact-floor"
-    try:
-        provider, _, _ = await manager.get_or_create(key)
-        manager.release(key)
-        assert manager.is_retiring(key) is False
-        if floor:
-            await asyncio.to_thread(chat_sandbox_floor.save_floor, key, floor)
-        assert manager.is_retiring(key) is False
-        assert manager.is_retiring("dashboard:other") is False
-        acquired = await manager.try_acquire(key)
-        assert acquired is (not bool(floor))
-        assert manager.get_provider(key) is provider
-        assert rows[0].semaphore.locked() is acquired
-        assert not killed
-        provider.shutdown.assert_not_awaited()
-        if acquired:
-            manager.release(key)
-    finally:
-        await manager.close_all()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["save", "restore"])
-async def test_a_disk_refresh_preserves_a_floor_noted_during_io(tmp_path, monkeypatch, operation):
-    from kiro_crew.dashboard.transcript_binding import bind_transcript
-
-    state = _make_state(tmp_path)
-    share_store(monkeypatch, state)
-    own, target = "dashboard:late-source", "cron:refresh-target"
-    await asyncio.to_thread(chat_sandbox_floor.save_floor, own, "strict")
-    await asyncio.to_thread(chat_sandbox_floor.save_floor, target, "standard")
-    slot = state.get_or_create_slot(name="late-source")
-    entered, release = asyncio.Event(), threading.Event()
-    loop = asyncio.get_running_loop()
-    cache = chat_sandbox_floor._cache_floor
-    observed = []
-
-    def parked(key, floor):
-        worker_target = key == chat_sandbox_floor._key(target) and not (
-            threading.current_thread() is threading.main_thread()
-        )
-        if worker_target:
-            loop.call_soon_threadsafe(entered.set)
-            assert release.wait(30), "cache publication never released"
-        cache(key, floor)
-        if worker_target:
-            observed.append(chat_sandbox_floor.floor_for(target))
-
-    monkeypatch.setattr(chat_sandbox_floor, "_cache_floor", parked)
-    task = asyncio.create_task(
-        chat_sandbox_floor.restore_saved_floor(target)
-        if operation == "restore"
-        else asyncio.to_thread(chat_sandbox_floor.save_floor, target, "standard")
-    )
-    try:
-        await await_until(entered)
-        slot.linked_session_key = target
-        bind_transcript(state, slot)
-        assert chat_sandbox_floor.floor_for(target) == "strict"
-    finally:
-        release.set()
-        result = await await_until(task)
-    assert observed and set(observed) == {"strict"}
-    assert chat_sandbox_floor.floor_for(target) == "strict"
-    assert chat_sandbox_floor.read_floor(target) == "standard"
-    if operation == "save":
-        assert result == "standard"
 
 
 def test_unmeasured_provider_declares_an_empty_applied_tier():

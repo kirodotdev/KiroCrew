@@ -1,8 +1,9 @@
 """Creation-time chat sandbox floors, stored outside agent-writable transcripts.
 
-Records are immutable until the conversation is deleted. Starts restore their
-own record and linked sources; a process that cannot meet the floor is refused,
-never restarted by this module.
+Records are immutable until the conversation is deleted. Every start reads its
+chat's record; a process that cannot meet the floor is refused, never restarted
+by this module. A chat with a record is never linked to another session, in either
+direction (``link_refused``), so one record covers all of its turns.
 
 Owning spec: ``docs/system-specs/modules/app-kit-platform.md`` § 41.
 """
@@ -27,11 +28,9 @@ SANDBOX_LOOSER_THAN_GATEWAY = "sandbox_looser_than_gateway"
 SANDBOX_FLOOR_FIXED = "sandbox_floor_fixed"
 
 _FLOORS: dict[str, str] = {}
-_STATES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 # Every writer is in the one gateway process: ``GatewayLock`` refuses a second
 # gateway on the same data home, whatever its port.
 _WRITE_LOCK = threading.RLock()
-_CACHE_LOCK = threading.RLock()
 # One lock per chat in any letter case, through an SDK open's disk read, write and mint,
 # a start's read and a deleted chat's retirement. Weak, so an idle chat's lock goes with
 # its last holder.
@@ -48,15 +47,15 @@ class SandboxFloorRefused(ValueError):
 
 
 class ChatBelowSandboxFloor(UnknownMemoryStore):
-    """The message cannot use this chat's existing process.
+    """The chat's process is below its floor, or its floor cannot be read.
 
     An ``UnknownMemoryStore``: the start refusal the chat channels show as worded and
     never count as a runtime failure."""
 
     code = "chat_below_sandbox_floor"
 
-    def __init__(self, floor: str) -> None:
-        super().__init__(f"Open a new chat to send this. This one needs the {floor} sandbox.")
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"Open a new chat to send this. {reason}.")
 
 
 def _scale() -> tuple[str, ...]:
@@ -113,9 +112,8 @@ def check_fixed_floor(saved: str, requested: str) -> None:
 
 def _stem(session_key: str) -> str:
     from kiro_crew.history_files import transcript_stem
-    from kiro_crew.messaging.link import canonical_key
 
-    return transcript_stem(canonical_key(session_key))
+    return transcript_stem(session_key)
 
 
 def _key(session_key: str) -> str:
@@ -139,6 +137,17 @@ def floor_path(session_key: str) -> Path:
 def read_floor(session_key: str) -> str:
     """Read a durable floor. Only absence means none; any other failure raises OSError."""
     return _read_record(session_key)[1]
+
+
+def link_refused(link: str, *chat_keys: str) -> bool:
+    """Whether *link* may not be the session of the chat these keys name.
+
+    True when either side has a floor record: a turn on a linked session runs in that
+    session's process, which the chat's own record does not cover. A record that cannot
+    be read counts, so this asks for the file only, with no read.
+    """
+    keys = {_key(key) for key in chat_keys}
+    return keys != {_key(link)} and any(os.path.lexists(floor_path(key)) for key in (*keys, link))
 
 
 def other_spelling(session_key: str) -> bool:
@@ -181,33 +190,10 @@ def _read_record(session_key: str) -> tuple[str, str]:
     return raw["session_key"], raw["floor"]
 
 
-def _cache_floor(key: str, floor: str) -> None:
-    with _CACHE_LOCK:
-        raised = strictest(_FLOORS.get(key, ""), floor)
-        if raised:
-            _FLOORS[key] = raised
-
-
-def warm_saved_floors() -> None:
-    """Read valid records before boot restores slots. Blocking; starts recheck bad records."""
-    for path in floor_path("").parent.glob("*.floor.json"):
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            key = raw.get("session_key") if isinstance(raw, dict) else None
-            if not isinstance(key, str) or floor_path(key) != path:
-                raise ValueError("sandbox floor key does not match its file")
-            # Taken per record: every start waits for this lock.
-            with _WRITE_LOCK:
-                _cache_floor(_key(key), read_floor(key))
-        except (OSError, ValueError, RecursionError):
-            logger.warning("Cannot warm sandbox floor %s", path, exc_info=True)
-
-
-def save_floor(session_key: str, floor: str, *, cache: bool = True) -> str:
+def save_floor(session_key: str, floor: str) -> str:
     """Create one absent record, or check the existing immutable record. Blocking.
 
-    Only a creating ``open`` calls it. Cache refresh follows a successful read/write,
-    so a refused request changes nothing.
+    Only a creating ``open`` calls it, and caches the floor once its slot is minted.
     """
     from kiro_crew import atomic_write, platform_compat
 
@@ -230,48 +216,18 @@ def save_floor(session_key: str, floor: str, *, cache: bool = True) -> str:
                 # The names too: a lost record would read as no floor.
                 atomic_write.fsync_dir(path.parent)
                 atomic_write.fsync_dir(path.parent.parent)
-        if cache:
-            _cache_floor(key, saved)
         return saved
 
 
 def note_floor(session_key: str, floor: str) -> None:
-    """Publish a saved or inherited floor without losing another linked source."""
+    """Cache a saved or inherited floor, never below the one already cached."""
     if session_key and tier_name(floor):
-        _cache_floor(_key(session_key), floor)
+        _FLOORS[_key(session_key)] = strictest(floor_for(session_key), floor)
 
 
 def floor_for(session_key: str | None) -> str:
     """The cached floor for this process key, without IO or live parent traversal."""
     return _FLOORS.get(_key(session_key), "") if session_key else ""
-
-
-def _slot_keys(slot: Any) -> tuple[str, ...]:
-    from kiro_crew.dashboard.chat_utils_slots import (
-        _history_key_for,
-        effective_session_key,
-        slot_history_key,
-    )
-
-    own = _history_key_for(slot.key)
-    return tuple(map(_key, (own, effective_session_key(slot), slot_history_key(slot))))
-
-
-def bind_slot(state: Any, slot: Any) -> None:
-    """Remember the live slot directory; link changes need no file IO on the loop."""
-    _STATES[id(state)] = state
-    note_floor(_slot_keys(slot)[1], slot_floor(slot))
-
-
-def _sources(session_key: str) -> set[str]:
-    key = _key(session_key)
-    sources = {key}
-    for state in list(_STATES.values()):
-        for slot in tuple(state._slots.values()):
-            keys = _slot_keys(slot)
-            if keys[1] == key:
-                sources.update(keys)
-    return sources
 
 
 def open_lock(session_key: str) -> asyncio.Lock:
@@ -280,34 +236,23 @@ def open_lock(session_key: str) -> asyncio.Lock:
 
 
 async def restore_saved_floor(session_key: str) -> None:
-    """Read the key's record and those of the chats linked to it now; write none."""
+    """Read the chat's record for a start, which an unreadable one refuses."""
     if not session_key or session_key.startswith("subagent:"):
         return
 
-    def read(sources: set[str]) -> dict[str, str]:
+    def read() -> str:
         with _WRITE_LOCK:
-            saved = {key: read_floor(key) for key in sources}
-            for key, floor in saved.items():
-                _cache_floor(key, floor)
-            return saved
+            return read_floor(session_key)
 
-    key = _key(session_key)
     try:
         async with open_lock(session_key):
-            while True:
-                sources = _sources(session_key)
-                saved = await asyncio.to_thread(read, sources)
-                if _sources(session_key) == sources:
-                    break
-            # Only the links that exist now count, not those of a slot that left the session.
-            inherited = strictest(*saved.values())
-            with _CACHE_LOCK:
-                if inherited:
-                    _FLOORS[key] = inherited
-                else:
-                    _FLOORS.pop(key, None)
+            saved = await asyncio.to_thread(read)
+            if saved:
+                note_floor(session_key, saved)
+            else:
+                _FLOORS.pop(_key(session_key), None)
     except OSError as exc:
-        raise UnknownMemoryStore(f"{exc}; the session was not started") from exc
+        raise ChatBelowSandboxFloor(str(exc)) from exc
 
 
 def inherit_floor(child_key: str, parent_key: str | None) -> None:
@@ -348,12 +293,7 @@ def refuse_below_floor(runtime: Any, session_key: str | None) -> None:
     applied = applied_tier(runtime)
     if floor and sandbox_tier_tightened(getattr(runtime, "sandbox_mode", None), floor):
         if not applied or sandbox_tier_tightened(applied, floor):
-            raise ChatBelowSandboxFloor(floor)
-
-
-def slot_floor(slot: Any) -> str:
-    """The known floor of the slot and its current session and transcript, without IO."""
-    return strictest(*(floor_for(key) for key in _slot_keys(slot)))
+            raise ChatBelowSandboxFloor(f"This one needs the {floor} sandbox")
 
 
 def forget_floor(session_key: str, *, live_keys: Iterable[str]) -> None:
@@ -363,74 +303,63 @@ def forget_floor(session_key: str, *, live_keys: Iterable[str]) -> None:
         _FLOORS.pop(key, None)
 
 
-def _unlink_floor(key: str, *, expected: str | None = None) -> None:
+def remove_floor(session_key: str) -> None:
+    """Remove the chat's record. Blocking, under :func:`open_lock`; a failure keeps it."""
     from kiro_crew import atomic_write
 
-    path = floor_path(key)
+    path = floor_path(session_key)
     with _WRITE_LOCK:
         try:
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-            else:
-                atomic_write.fsync_dir(path.parent)
-            with _CACHE_LOCK:
-                if expected is None or _FLOORS.get(key) == expected:
-                    _FLOORS.pop(key, None)
+            path.unlink()
+            atomic_write.fsync_dir(path.parent)
+        except FileNotFoundError:
+            pass
         except OSError:
-            logger.warning("Cannot retire sandbox floor %r", key, exc_info=True)
+            logger.warning("Cannot retire sandbox floor %r", session_key, exc_info=True)
+            return
+        _FLOORS.pop(_key(session_key), None)
 
 
-def discard_open_floor(session_key: str, created: str) -> None:
-    """Undo only the unchanged record this creating open wrote. Blocking."""
-    with _WRITE_LOCK:
-        if read_floor(session_key) == created:
-            _unlink_floor(_key(session_key), expected=created)
-
-
-async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
-    """Remove the records of deleted chats, off-loop, each under its chat's open lock."""
+async def retire_floor(state: Any, session_key: str) -> None:
+    """Remove a deleted chat's record, off-loop, under the chat's open lock."""
     from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
-    from kiro_crew.history_files import transcript_lock_stems
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     log = state.conversation_log
     if log is None:
         return
 
-    def still_saved(stem: str) -> bool:
+    def still_saved() -> bool:
         """Whether the chat the record was made for has a transcript.
 
         Asked by the record's own spelling: where a volume ignores letter case the
         delete of either spelling took that file, and elsewhere it is another chat's."""
         try:
-            named = _read_record(stem)[0] or stem
+            named = _read_record(session_key)[0]
         except OSError:
             # A damaged record names no chat, so another spelling's may be its own.
-            if saved_in_another_case(log, stem):
+            if saved_in_another_case(log, session_key):
                 return True
-            named = stem
-        # A Slack thread can have a second transcript under its older bare name.
-        return any(log.has_log(name) for name in transcript_lock_stems(named))
+            named = ""
+        return log.has_log(named or session_key)
 
-    def unlink(stem: str) -> None:
+    def remove() -> None:
         try:
-            if still_saved(stem):
+            if still_saved():
                 return
         except OSError:
-            logger.warning("Cannot tell whether %r is still saved", stem, exc_info=True)
+            logger.warning("Cannot tell whether %r is still saved", session_key, exc_info=True)
             return
-        _unlink_floor(_key(stem))
+        remove_floor(session_key)
 
     async def retire() -> None:
-        for stem in {_stem(k) for k in session_keys if k}:
-            # Every spelling's open and start takes this lock, so none runs meanwhile.
-            async with open_lock(stem):
-                live = {_key(k) for k in state.sessions.session_keys()} if state.sessions else set()
-                for slot in tuple(state._slots.values()):
-                    live.update(_slot_keys(slot))
-                if _key(stem) not in live:
-                    await asyncio.to_thread(unlink, stem)
+        # Every spelling's open and start takes this lock, so none runs meanwhile.
+        async with open_lock(session_key):
+            live = {effective_session_key(slot) for slot in tuple(state._slots.values())}
+            if state.sessions:
+                live |= set(state.sessions.session_keys())
+            if _key(session_key) not in map(_key, live):
+                await asyncio.to_thread(remove)
 
     await run_to_completion(retire())
 

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import mcp_apps_render
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.chat_utils import _history_key_for, effective_session_key
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.session_agent_selection import session_agent_selection_name
@@ -566,6 +566,22 @@ def _is_app_owned_channel_row(meta: dict, history_key: str) -> bool:
         )
         return True
     return False
+
+
+def reopened_link(meta: dict, slot_key: str, history_key: str) -> str:
+    """The line's link a History reopen of *history_key* as *slot_key* takes, else ``""``.
+
+    Refused where either side has a sandbox floor (``chat_sandbox_floor.link_refused``):
+    the chat then opens on its own session, as a restart opens it.
+    """
+    from kiro_crew.chat_sandbox_floor import link_refused
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    link = str(meta.get("linked_session_key") or "")
+    if link and link_refused(link, _history_key_for(slot_key), history_key):
+        cp._refuse_foreign_link(history_key, link)
+        return ""
+    return link
 
 
 def is_cron_link(link: str) -> bool:

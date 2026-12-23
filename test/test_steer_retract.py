@@ -141,42 +141,6 @@ class TestTheOffer:
         assert STEER_RETRACTABLE_META not in row["meta"]
 
 
-class TestAChatsSandboxFloor:
-    """Text for a process below the chat's floor waits for its own turn, which is refused."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("applied", ["", "standard"])
-    async def test_no_steer_is_written_to_a_process_below_it(self, harness, applied):
-        from kiro_crew.chat_sandbox_floor import note_floor
-
-        client = harness.slot._acp_client
-        client.sandbox_mode, client.sandbox_level = "auto", applied
-        note_floor("dashboard:test", "strict")
-        async with TestClient(TestServer(harness.app)) as http:
-            resp = await http.post(
-                "/api/chat", json={"slot": "test", "message": "use the blue fleet", "steer": True}
-            )
-            assert resp.status == 200 and not (await resp.json()).get("steered")
-        assert [entry["content"] for entry in harness.slot._queue] == ["use the blue fleet"]
-        assert not harness.slot._pending_steers
-
-        harness.slot._pending_steers.append("sent before the link")
-        await steer_retract._send_again(harness.slot, ["sent before the link"])
-        client.steer.assert_not_awaited()
-        assert harness.slot._pending_steers == ["sent before the link"]
-
-    @pytest.mark.asyncio
-    async def test_a_process_that_runs_at_it_takes_the_steer(self, harness):
-        from kiro_crew.chat_sandbox_floor import note_floor
-
-        client = harness.slot._acp_client
-        client.sandbox_mode, client.sandbox_level = "auto", "strict"
-        note_floor("dashboard:test", "strict")
-        async with TestClient(TestServer(harness.app)) as http:
-            await _steer(http, "use the blue fleet")
-        client.steer.assert_awaited_once()
-
-
 class TestTheRoute:
     """What the route refuses changes nothing; what it accepts writes the clear."""
 

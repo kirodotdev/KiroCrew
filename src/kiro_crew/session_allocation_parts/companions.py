@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import agent_scratch_trees
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
-from kiro_crew.chat_sandbox_floor import floor_for, session_tier
+from kiro_crew.chat_sandbox_floor import floor_for, restore_saved_floor, session_tier
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.platform.governance import _ORDINAL_SCALES
 from kiro_crew.sandbox_tiers import _SANDBOX_MODE_ALIASES, _SANDBOX_MODE_FALLBACK
@@ -262,6 +262,7 @@ async def get_subagent_runtime(
             # task run that starts it (FOREGROUND). shortcut: a person's task run
             # that reuses a runtime a sub-agent started stays marked; a per-turn
             # switch would fix that, if measurement shows it matters.
+            await restore_saved_floor(parent_session_key)
             if floor_for(parent_session_key):
                 kwargs["sandbox_mode"] = session_tier(
                     kwargs.get("sandbox_mode", _SANDBOX_MODE_FALLBACK), parent_session_key

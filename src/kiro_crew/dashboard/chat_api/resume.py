@@ -1603,7 +1603,11 @@ async def _resume_slot_from_history_noted(
         # not one read back from an operator-editable line.
         restore_link = containment is not None or not request_app
         relinked = False
-        fresh_link = str(post_read_meta.get("linked_session_key") or "") if restore_link else ""
+        from kiro_crew.dashboard.slot_persistence import restore_inputs as inputs
+
+        fresh_link = (
+            inputs.reopened_link(post_read_meta, slot.key, history_key) if restore_link else ""
+        )
         if fresh_link and not getattr(slot, "linked_session_key", ""):
             slot.linked_session_key = fresh_link
             # Beside the assignment, as every link-setting site records it
@@ -1614,16 +1618,11 @@ async def _resume_slot_from_history_noted(
             relinked = True
         # A job's tab (its own ``cron:`` link) and a task's review tab (its own
         # ``taskrunner:`` link, line names no app) are never a channel's, whatever the line says.
-        from kiro_crew.dashboard.slot_persistence.restore_inputs import (
-            is_cron_link,
-            is_task_review_link,
-        )
-
         own_link = getattr(slot, "linked_session_key", "") or ""
         # An app's review tab keeps the mark. This reopen takes the slot's app from the
         # request, not from the line, so the mark is what keeps that chat off the chat list.
-        review_tab = is_task_review_link(own_link) and not post_read_meta.get("app")
-        unattended_tab = is_cron_link(own_link) or review_tab
+        review_tab = inputs.is_task_review_link(own_link) and not post_read_meta.get("app")
+        unattended_tab = inputs.is_cron_link(own_link) or review_tab
         if not unattended_tab and (fresh_link or post_read_meta.get("channel_origin")):
             slot.channel_origin = True
     except BaseException:

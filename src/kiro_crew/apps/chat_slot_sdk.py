@@ -506,6 +506,7 @@ class ChatSlotSDK:
         leaves the record, cache and slot unchanged. No record means no floor.
         An omitted floor changes nothing. Legacy keys never create a record.
         A key equal to a floored chat's up to letter case is refused.
+        Such a chat is never linked to another session, nor another chat to it.
         Every start restores the fixed floor; a process below it is refused with
         an instruction to open a new chat, never restarted. Where the operator
         allows an unwrapped spawn, :meth:`status` reports its unmeasured tier as
@@ -523,7 +524,6 @@ class ChatSlotSDK:
                 raise ValueError(f"{name} must be a string")
         from kiro_crew import chat_sandbox_floor as floors
         from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
         from kiro_crew.dashboard.slot_ownership import live_case_alias_reason
 
         key = _host("kiro_crew.dashboard.state_parts.slot_directory", "_normalize_slot_key")(key)
@@ -564,14 +564,12 @@ class ChatSlotSDK:
                 birth_workspace = await self._judged_agent(key, agent, birth_project)
 
         own_key = _host("kiro_crew.dashboard.chat_utils", "_history_key_for")(key)
-        session_key = effective_session_key(existing) if existing is not None else own_key
-        keys = (own_key, session_key)
         provider_for = getattr(getattr(state, "sessions", None), "get_provider", None)
         provider = provider_for(own_key) if callable(provider_for) else None
         created_floor = ""
 
         def check_key_is_free() -> None:
-            if log is not None and any(log.delete_in_flight(k) for k in keys):
+            if log is not None and log.delete_in_flight(own_key):
                 raise ChatSlotRefused("this session is being deleted; try again")
             if requested and existing is None:
                 alias = live_case_alias_reason(state, key, own_key)
@@ -612,7 +610,7 @@ class ChatSlotSDK:
                 if floor:
                     # Cache publication waits for the winning slot's mint on the loop.
                     created_floor = floor
-                    return floors.save_floor(own_key, floor, cache=False)
+                    return floors.save_floor(own_key, floor)
                 return ""
 
         async def publish() -> tuple[Any, bool] | None:
@@ -630,13 +628,9 @@ class ChatSlotSDK:
                     )
                     changed = state.get_slot(key) is not existing or current_meta != meta
                     changed |= callable(provider_for) and provider_for(own_key) is not provider
-                    if changed or (
-                        existing is not None and effective_session_key(existing) != session_key
-                    ):
+                    if changed:
                         if created_floor:
-                            await asyncio.to_thread(
-                                floors.discard_open_floor, own_key, created_floor
-                            )
+                            await asyncio.to_thread(floors.remove_floor, own_key)
                             created_floor = ""
                         return None
                     check_key_is_free()
@@ -646,8 +640,7 @@ class ChatSlotSDK:
                     if saved:
                         floors.note_floor(own_key, saved)
                     elif provider is None:
-                        with floors._CACHE_LOCK:
-                            floors._FLOORS.pop(floors._key(own_key), None)
+                        floors._FLOORS.pop(floors._key(own_key), None)
                     # An empty model leaves the choice to the chat runner, as the
                     # route does, and an empty agent or workspace leaves the slot's
                     # own default.
@@ -670,7 +663,7 @@ class ChatSlotSDK:
                     return slot, True
                 except Exception:
                     if created_floor:
-                        await asyncio.to_thread(floors.discard_open_floor, own_key, created_floor)
+                        await asyncio.to_thread(floors.remove_floor, own_key)
                     raise
 
         result = await (publish() if sandbox is None else run_to_completion(publish()))
@@ -904,8 +897,9 @@ class ChatSlotSDK:
         chat runner's own consumption callbacks, passed through. A slot restored as
         a sidebar row must come through :meth:`open` or :meth:`restore` first, which
         read its rows in off the event loop; one that has not raises
-        ``RuntimeError``. A process below the chat's fixed sandbox floor gets no message:
-        the turn ends with an error row whose ``code`` is ``chat_below_sandbox_floor``.
+        ``RuntimeError``. A process below the chat's fixed sandbox floor gets no message,
+        and one whose saved floor cannot be read is not started: the turn ends with an
+        error row whose ``code`` is ``chat_below_sandbox_floor``.
 
         A ``sendId`` in *meta* is checked by the dashboard's own rule
         (``chat_delivery.normalize_send_id``, seam level 21): an id outside its

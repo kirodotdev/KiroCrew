@@ -19,6 +19,7 @@ import re
 from typing import Any, Callable, Optional
 
 from kiro_crew import platform_compat
+from kiro_crew.chat_sandbox_floor import link_refused
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.state import (
@@ -52,6 +53,22 @@ def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
         " ceiling (%d) is reached; read it with workflow_result",
         run_id,
         MAX_LIVE_SLOTS,
+    )
+    return True
+
+
+def _origin_takes_no_link(run_id: str, origin: str) -> bool:
+    """True (and one warning logged) when the run's closed chat has a sandbox floor.
+
+    The fallback slot would be linked to that chat's session, which such a chat never
+    allows. The result stays on the run record, as at the slot ceiling.
+    """
+    if not link_refused(origin, f"dashboard:workflow-{run_id}"):
+        return False
+    logger.warning(
+        "workflow %s: result not delivered, its chat is gone and has a sandbox floor;"
+        " read it with workflow_result",
+        run_id,
     )
     return True
 
@@ -263,6 +280,8 @@ def inject_workflow_result(
             # Never adopt a slot an app owns or a script cron opened under the run's
             # key: linking it would hand that holder the originating session's transcript.
             if app_holds_gateway_key(state, f"workflow-{run_id}", "workflow.inject_result"):
+                return False
+            if _origin_takes_no_link(run_id, session_key):
                 return False
             # A re-fire reuses its existing fallback slot; only a NEW slot is
             # an allocation, and every allocation tests the live ceiling.
@@ -575,6 +594,8 @@ async def inject_bound_workflow_result(
                 return False
         else:
             if execution.memory_mode != "persistent":
+                return False
+            if _origin_takes_no_link(run_id, origin):
                 return False
             agent, agent_kind = execution.template_id, "template"
             if execution.member_id is not None:

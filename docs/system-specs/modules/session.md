@@ -3492,16 +3492,15 @@ The `get_or_create` return boundary calls `refuse_below_floor` after registratio
 and all awaited setup. `session_parts/runtimes.open_task_session` applies the same
 check once to every task-allocation return path. Refusal releases the caller's
 turn permit while leaving the process, session id and queue registered; it never
-restarts or evicts the process. Linked sources are read at start too.
+restarts or evicts the process. A chat with a record is never linked to another
+session, so its own record is the only one a start reads.
 
 The single refusal function compares the floor with the process's requested
 `sandbox_mode`. Only a lower request with an unknown or insufficient recorded
 `sandbox_level` is refused. A sufficient launch-time governance clamp passes,
 and a sufficient request keeps the operator's unsandboxed opt-in even when the
 applied record is empty or `off`. The diagnostic says to open a new
-chat and names the required level. `try_acquire` returns False
-without taking the permit; compaction probes retain their busy response and model
-switch probes remain deferred. `is_retiring` continues to mean account retirement.
+chat and names the required level, or the record that cannot be read.
 
 The dashboard's terminal error handler writes a `chat_below_sandbox_floor` row,
 shown as the translated `session_stuck` notice, without recording a runtime

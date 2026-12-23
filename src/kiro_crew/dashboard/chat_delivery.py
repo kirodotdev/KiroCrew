@@ -618,8 +618,8 @@ async def steer_into_running_turn(
     await steer_retract.wait_for_clear(slot)
     if _steer_target(slot) != aimed_turn or getattr(slot, "_kas_observing", False) is True:
         return STEER_UNAVAILABLE
-    client: Any = getattr(slot, "_acp_client", None)
-    if not steer_retract.takes_steer(slot, client):
+    client = getattr(slot, "_acp_client", None)
+    if client is None or not getattr(client, "supports_steer", False):
         return STEER_UNAVAILABLE
     loss_prone = getattr(client, "steer_needs_loss_recovery", False) is True
     if not user_origin and not held_peer and loss_prone:

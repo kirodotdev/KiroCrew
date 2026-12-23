@@ -15327,15 +15327,23 @@ floored opens therefore produce one birth and one fixed-floor check. Requested
 opens drain the transaction before delivering cancellation. Cache publication and
 mint do not yield.
 
-Boot restore warms valid records before publishing slots, off-loop in the async
-driver while `restoring_open_slots` is held. Failure or cancellation clears that
-guard without marking restoration complete. Starts recheck bad records skipped
-at boot. Every start reads its saved floor and linked source records off-loop.
-`bind_transcript` carries cached source floors to a linked key without IO. A link
-lends its floor while its slot is live and writes no record: only a creating `open`
-does, so the session it was linked to returns to its own floor. Sub-agents snapshot
-their parent's floor at start, with no live parent chain. Finished runs drop only
-unowned child cache entries. A later start restores and inherits again.
+**A chat with a floor takes no link.** A turn on a linked session runs in that
+session's process, which the chat's record does not cover, so `link_refused` answers
+for both sides: the chat whose slot would be linked and the chat the link names. It
+asks only whether the record file exists, so a damaged record counts. Two doors ask
+it. Reopening from history (`restore_inputs.reopened_link`) drops the link the transcript's
+line names, logs and audits it (`_refuse_foreign_link`) and opens the chat on its own
+session. A finished workflow whose chat is closed gets no `workflow-<run>` tab, which
+would be linked to that chat; the result stays on the run record
+(`workflow_inject._origin_takes_no_link`). The other doors cannot meet a floored chat:
+a restart takes only a link that names the chat's own transcript
+(`own_linked_session_key`), channel, cron and task-review tabs carry gateway names an
+app cannot take, and `open` sets none.
+
+Every start reads the chat's record off-loop (`restore_saved_floor`), a companion
+process its parent chat's. Sub-agents snapshot their parent's floor at start, with no
+live parent chain. Finished runs drop only unowned child cache entries. A later start
+restores and inherits again.
 
 The provider factory applies `session_tier` after the harness floor, and a floored
 key bypasses the warm pool. `refuse_below_floor(runtime, session_key)` is the single
@@ -15346,19 +15354,18 @@ an empty or `off` applied tier still honors the operator's unwrapped-exec opt-in
 The exception is `ChatBelowSandboxFloor(code="chat_below_sandbox_floor")`: “Open a new
 chat to send this. This one needs the strict sandbox.” It never restarts, evicts or retries the process. Allocation
 return gates release the turn permit and leave the process registered; a refused
-shared child closes only its own newly returned session. `try_acquire` returns
-False without acquiring a permit. Its channel compaction callers retain their
-busy response, and deferred model switches remain deferred; `is_retiring` keeps
-its account-change meaning.
+shared child closes only its own newly returned session. Such a process exists only
+when it was already starting while `open` created the chat, or hosts sub-agents from
+before; it never got a message of the chat, so no steer, compaction or model switch
+needs a check of its own. A start whose record cannot be read is refused with the same
+exception, its text naming the record, so no turn is there to steer either.
 
 The dashboard appends the typed diagnostic without recording a runtime failure or
 triggering recovery. The row keeps that sentence and its code; its notice is the existing
 `session_stuck`, so a dashboard shows “Session stuck — please start a new chat.” in the
 reader's language, without the level. A turn an app started with
 `chat_slots.send` ends the same way: its task finishes and the row carries the code. The chat
-channels show the same sentence. A steer into a running turn is not written to such
-a process either (`steer_retract.takes_steer`): it is queued and refused as its own
-turn. The channels can show the sentence because the exception is an `UnknownMemoryStore`,
+channels show the same sentence. They can because the exception is an `UnknownMemoryStore`,
 the start refusal they already show as worded and never charge to the session.
 
 History-route deletion retires unowned floors off-loop under that lock, through
@@ -15366,9 +15373,7 @@ cancellation too. The record stays while the chat it names has a transcript, ask
 the record's own spelling: where a volume ignores letter case the delete of either
 spelling took that file. A damaged record names no chat and stays while any letter case
 has one. Live slots and processes retain their floors; an unlink failure or a folder that
-cannot be read is logged and leaves the
-record, and so does a second transcript of the same Slack thread. Closing and
-archiving retain floors. A new unfloored birth clears an
+cannot be read is logged and leaves the record. Closing and archiving retain floors. A new unfloored birth clears an
 absent record's stale cache before mint. Other delete paths can retain a stricter
 record. Peer chats, cron jobs, tasks and workflows do not inherit this floor.
 

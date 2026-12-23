@@ -38,7 +38,6 @@ from kiro_crew import keepalive_route as _keepalive_route
 from kiro_crew.agent_sdk.kas_default_model import serve_kiro_cli_default_model
 from kiro_crew.agent_spec_format import iter_agent_spec_files
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
-from kiro_crew.chat_sandbox_floor import ChatBelowSandboxFloor, refuse_below_floor
 from kiro_crew.messaging.queue_drain import entry_channel, wake_other_drains
 from kiro_crew.metrics.sessions import discard_session_start, record_session_started
 from kiro_crew.runtime_ownership import PidRefcount
@@ -798,11 +797,6 @@ class SessionAllocationService:
         if session is None or session.semaphore.locked():
             return False
         if session.retire_on_identity_change:
-            return False
-        try:
-            refuse_below_floor(session.provider, key)
-        except ChatBelowSandboxFloor:
-            # Lease probes also serve deferred model switches and channel commands.
             return False
         registering = session.registering_task
         if registering is not None and not registering.done():
