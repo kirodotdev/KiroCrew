@@ -123,6 +123,7 @@ from kiro_crew.dashboard.chat_api import slot_lifecycle as _owner_slot_lifecycle
 from kiro_crew.dashboard.chat_api import slot_model as _owner_slot_model
 from kiro_crew.dashboard.chat_api import slot_nest_parent as _owner_slot_nest_parent
 from kiro_crew.dashboard.chat_api import slot_note as _owner_slot_note
+from kiro_crew.dashboard.chat_api import slot_nudge_retire as _owner_slot_nudge_retire
 from kiro_crew.dashboard.chat_api import slot_repair as _owner_slot_repair
 from kiro_crew.dashboard.chat_api import slot_settings as _owner_slot_settings
 from kiro_crew.dashboard.chat_api import slot_summary as _owner_slot_summary
@@ -403,13 +404,10 @@ from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _drain_file_changes_flush,
     _emit_archived_rows,
     _hand_off_cards_when_the_turn_ends,
-    _NudgeRetireFailed,
     _pending_guarded_history_writes,
     _release_closed_execution,
     _restore_original_after_failed_close,
-    _restore_slot_nudge_loop,
     _retire_resource_subscriptions,
-    _retire_slot_nudge_loop,
     _session_still_live,
     _slot_still_ours,
     _timed_close_stage,
@@ -451,6 +449,11 @@ from kiro_crew.dashboard.chat_api.slot_note import (  # noqa: F401
     api_chat_slot_note,
     deliver_note,
     write_slot_note,
+)
+from kiro_crew.dashboard.chat_api.slot_nudge_retire import (  # noqa: F401
+    _NudgeRetireFailed,
+    _restore_slot_nudge_loop,
+    _retire_slot_nudge_loop,
 )
 from kiro_crew.dashboard.chat_api.slot_repair import (  # noqa: F401
     api_chat_slot_repair_images,
@@ -1639,6 +1642,7 @@ _facade_compose(
         _owner_slot_model,
         _owner_slot_nest_parent,
         _owner_slot_note,
+        _owner_slot_nudge_retire,
         _owner_slot_repair,
         _owner_slot_settings,
         _owner_slot_summary,

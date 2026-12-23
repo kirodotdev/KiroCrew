@@ -698,7 +698,7 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   dispatches through `EventRouter`. A refusal or no route answers `False` (held,
   cursor kept), never `DROPPED`. The auto events shim does the same after its
   `mcp` ceiling (`event_handlers/mcp_events.py`, part `mcp_events`, one binding
-  `session_wake`). Guards come from `routing_boot.inbound_guards()` (none today).
+  `session_wake`). The router checks no guards: a refusal is no binding or the handler's own.
 - **Whose message.** In plain words: while the Bot's chat is on Trust or YOLO,
   anyone on the Bot's allowed senders list can run tools with no approval, as
   the owner can from the dashboard. An id written in the list is followed

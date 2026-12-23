@@ -579,9 +579,9 @@ resume_live | _live_slot_resume_payload | async function
 resume_window | _reconcile_slot_window | async function
 slot_repair | api_chat_slot_reset_conversation | async function
 slot_lifecycle | _slot_still_ours | function
-slot_lifecycle | _NudgeRetireFailed | class
-slot_lifecycle | _retire_slot_nudge_loop | async function
-slot_lifecycle | _restore_slot_nudge_loop | async function
+slot_nudge_retire | _NudgeRetireFailed | class
+slot_nudge_retire | _retire_slot_nudge_loop | async function
+slot_nudge_retire | _restore_slot_nudge_loop | async function
 slot_lifecycle | _release_closed_execution | function
 slot_lifecycle | _pending_guarded_history_writes | function
 slot_lifecycle | _await_guarded_history_write | async function
@@ -927,7 +927,7 @@ def test_module_and_qualname_still_name_the_facade() -> None:
         if target is not fn:
             wrong.append(label)
     assert wrong == []
-    assert ch._NudgeRetireFailed.__module__ == f"{_OWNER_PACKAGE}.slot_lifecycle"
+    assert ch._NudgeRetireFailed.__module__ == f"{_OWNER_PACKAGE}.slot_nudge_retire"
 
 
 def test_a_moved_function_reads_its_source_from_its_owner() -> None:

@@ -488,3 +488,42 @@ def test_a_process_with_no_config_watcher_reads_the_mode_from_disk(monkeypatch):
     assert routing_core.mode("watches") == "on"
     by_name = {tool["name"]: tool for tool in schemas()}
     assert "watch_id" in by_name["monitor_stop"]["inputSchema"]["properties"]
+
+
+@pytest.mark.asyncio
+async def test_a_session_close_answers_every_watch_it_retired(svc, monkeypatch):
+    _mode(monkeypatch, "on")
+    await svc.start()
+    primary = await _arm(svc, PR_A)
+    sibling = await svc.add(
+        slot_key=SLOT, message="check", idle_secs=1800, max_cycles=48, replace_existing=False
+    )
+    retired = await svc.retire_slot(SLOT)
+    assert [row.id for row in retired] == [primary.id, sibling.id]
+
+
+@pytest.mark.asyncio
+async def test_a_close_with_watches_off_drops_the_slots_held_watches(svc, monkeypatch, tmp_path):
+    _mode(monkeypatch, "on")
+    await svc.start()
+    await _arm(svc, PR_A)
+    await svc.add(
+        slot_key=SLOT, message="check", idle_secs=1800, max_cycles=48, replace_existing=False
+    )
+    svc.stop()
+    _mode(monkeypatch, "off")
+    held = AutoNudgeService(base_dir=tmp_path)
+    try:
+        await held.start()
+        assert len(held._store.held_watches) == 1
+        await held.retire_slot(SLOT)
+        assert held._store.held_watches == []
+    finally:
+        held.stop()
+    _mode(monkeypatch, "on")
+    reopened = AutoNudgeService(base_dir=tmp_path)
+    try:
+        await reopened.start()
+        assert not any(row.active for row in watches.find_all(reopened, SLOT))
+    finally:
+        reopened.stop()

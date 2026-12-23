@@ -45,16 +45,6 @@ class Handler(Protocol):
 
 
 @runtime_checkable
-class Guard(Protocol):
-    """A budget or cap the router checks before a handler runs.
-
-    Returns a refusal reason, or ``""`` to admit. A refusal ends the attempt.
-    """
-
-    def check(self, event: Event, binding: str) -> str: ...
-
-
-@runtime_checkable
 class OutcomeRecorder(Protocol):
     """Where attempt records go (memory, log, later a ledger)."""
 

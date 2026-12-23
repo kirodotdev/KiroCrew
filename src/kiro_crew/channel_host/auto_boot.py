@@ -374,7 +374,7 @@ class AutoEvents:
 
         registry = mcp_events.mcp_events_registry(wake=wake)
         runtime = routing_boot.gateway_runtime(self.orch)
-        router = EventRouter(registry, guards=routing_boot.inbound_guards(), runtime=runtime)
+        router = EventRouter(registry, runtime=runtime)
 
         return SpecEventsShim(
             server,

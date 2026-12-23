@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
-from kiro_crew import _facade_mirror, routing_boot, routing_core, running_bot_turns, webhooks
+from kiro_crew import _facade_mirror, routing_core, running_bot_turns, webhooks
 from kiro_crew.agent import (  # noqa: F401
     _VALID_HOOK_EVENTS,
     _shipped_defaults,
@@ -695,9 +695,7 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
                 # Asked here, in the request task that owns the claim and the
                 # permit, so a refusal releases both and still answers; the task
                 # below then dispatches.
-                refused = webhook_handlers.refusal(
-                    registry, hook_evt, routing_boot.inbound_guards()
-                )
+                refused = webhook_handlers.refusal(registry, hook_evt)
                 if refused:
                     _hook_inflight_sessions.discard(session_key)
                     permit_acquired = False
@@ -761,7 +759,7 @@ def _webhook_router() -> tuple[BindingRegistry, EventRouter]:
         return _run_hook_agent(*args, **kwargs)
 
     registry = webhook_handlers.webhooks_registry(run=run)
-    return registry, EventRouter(registry, guards=routing_boot.inbound_guards())
+    return registry, EventRouter(registry)
 
 
 def _route_refused(session_key: str, reason: str) -> web.Response:

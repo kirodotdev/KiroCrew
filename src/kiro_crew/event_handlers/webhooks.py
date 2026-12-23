@@ -21,12 +21,11 @@ the permit in the code that owns them, and still answers the caller.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew.event_core.adapters import CallableHandler
 from kiro_crew.event_core.envelope import Event, event
-from kiro_crew.event_core.ports import Guard
 from kiro_crew.event_core.registry import Binding, BindingRegistry
 from kiro_crew.event_core.router import NO_ROUTE
 
@@ -81,20 +80,11 @@ def webhooks_registry(*, run: Run) -> BindingRegistry:
     return registry
 
 
-def refusal(registry: BindingRegistry, evt: Event, guards: Sequence[Guard] = ()) -> str:
+def refusal(registry: BindingRegistry, evt: Event) -> str:
     """What the router would refuse *evt* with before its handler runs: ``""`` to
-    admit, :data:`~kiro_crew.event_core.router.NO_ROUTE` when nothing matches,
-    else the binding's or a guard's reason. Runs no handler; may raise what a
-    predicate or guard raises."""
-    binding = registry.resolve(evt)
-    if binding is None:
-        return NO_ROUTE
-    reason = (binding.authorize(evt) if binding.authorize is not None else "") or ""
-    for guard in guards:
-        if reason:
-            break
-        reason = guard.check(evt, binding.name)
-    return reason
+    admit, :data:`~kiro_crew.event_core.router.NO_ROUTE` when nothing matches.
+    Runs no handler; may raise what a predicate raises."""
+    return NO_ROUTE if registry.resolve(evt) is None else ""
 
 
 def build_for_conformance(make_run: Callable[[str], Run]) -> tuple[BindingRegistry, list[Event]]:

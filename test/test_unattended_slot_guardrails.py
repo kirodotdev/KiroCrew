@@ -617,11 +617,11 @@ class TestIdleCleanupSparesArmedLoops:
         svc = MagicMock()
         svc.get_by_slot = MagicMock(return_value=loop)
 
-        async def _remove_by_slot(slot_key: str) -> _Loop:
+        async def _retire_slot(slot_key: str) -> list[_Loop]:
             removed.append(slot_key)
-            return loop
+            return [loop]
 
-        svc.remove_by_slot = _remove_by_slot
+        svc.retire_slot = _retire_slot
         monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: svc)
 
         async with TestClient(TestServer(_make_app(state))) as client:

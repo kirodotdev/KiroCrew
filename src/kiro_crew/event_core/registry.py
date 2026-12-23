@@ -15,15 +15,11 @@ from kiro_crew.event_core.ports import Handler
 
 @dataclass(frozen=True)
 class Binding:
-    """One receiver a source may hand an event to.
-
-    ``authorize`` returns a refusal reason, or ``""`` / ``None`` to admit.
-    """
+    """One receiver a source may hand an event to."""
 
     name: str
     matches: Callable[[Event], bool]
     handler: Handler
-    authorize: Callable[[Event], str | None] | None = None
 
 
 class BindingRegistry:

@@ -1,13 +1,11 @@
 """The Event Router: resolve an event to one binding and await its handler.
 
 The router owns no source and no handler. It is built at boot with a source's
-:class:`~kiro_crew.event_core.registry.BindingRegistry`, the guards to check,
-the recorder to write attempts to, and the runtime port handlers receive.
+:class:`~kiro_crew.event_core.registry.BindingRegistry`, the recorder to write attempts to, and the runtime port handlers receive.
 
-:meth:`EventRouter.dispatch` resolves the first matching binding, asks its
-``authorize`` and every guard, then awaits ``handler.handle(event, runtime)`` in
-the caller's own task and returns its :class:`Outcome`. A refusal, from
-``authorize``, a guard or the handler itself, ends the attempt: no later binding
+:meth:`EventRouter.dispatch` resolves the first matching binding, then awaits
+``handler.handle(event, runtime)`` in the caller's own task and returns its
+:class:`Outcome`. A refusal (no binding, or the handler's own) ends the attempt: no later binding
 is tried, because a later one could run the work under another account.
 Cancellation propagates unchanged, so the caller keeps owning it.
 
@@ -25,12 +23,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from kiro_crew.event_core.envelope import Event
 from kiro_crew.event_core.outcome import Outcome
-from kiro_crew.event_core.ports import Guard, OutcomeRecorder, RuntimePort
+from kiro_crew.event_core.ports import OutcomeRecorder, RuntimePort
 from kiro_crew.event_core.recorder import FanoutRecorder, LogRecorder, MemoryRecorder
 from kiro_crew.event_core.registry import Binding, BindingRegistry
 
@@ -76,12 +74,10 @@ class ShadowStats:
 @dataclass(frozen=True)
 class ShadowReading:
     """What :meth:`EventRouter.dispatch` would have done: the binding it would pick
-    (a name, ``""`` for none, ``None`` when resolving raised) and the refusal its
-    ``authorize`` or a guard would give (``""``: none)."""
+    (a name, ``""`` for none, ``None`` when resolving raised)."""
 
     event_id: str
     picked: str | None
-    refusal: str = ""
 
 
 class NullRuntime:
@@ -104,14 +100,12 @@ class EventRouter:
         self,
         registry: BindingRegistry,
         *,
-        guards: Sequence[Guard] = (),
         recorder: OutcomeRecorder | None = None,
         runtime: RuntimePort | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.registry = registry
         self.source = registry.source
-        self._guards = tuple(guards)
         self.memory = MemoryRecorder()
         self._recorder: OutcomeRecorder = FanoutRecorder(
             [self.memory, LogRecorder()] + ([recorder] if recorder is not None else [])
@@ -140,16 +134,6 @@ class EventRouter:
             return self._end(attempt, OUTCOME_UNROUTED, Outcome.refused(NO_ROUTE))
         attempt.binding = binding.name
         self._stage(attempt, "routed")
-        try:
-            reason = binding.authorize(event) if binding.authorize is not None else ""
-            for guard in self._guards:
-                if reason:
-                    break
-                reason = guard.check(event, binding.name)
-        except Exception as exc:
-            return self._end(attempt, OUTCOME_FAILED, Outcome.failed(exc))
-        if reason:
-            return self._end(attempt, OUTCOME_REFUSED, Outcome.refused(reason))
         # shortcut: an in-process handler accepts by being called; a handler moved
         # out of process must report its own acceptance before this stage means more.
         self._stage(attempt, "accepted")
@@ -175,16 +159,9 @@ class EventRouter:
         """
         start = time.perf_counter_ns()
         picked: str | None
-        refusal = ""
         try:
             binding = self.registry.resolve(event)
             picked = binding.name if binding is not None else ""
-            if binding is not None:
-                refusal = (binding.authorize(event) if binding.authorize else "") or ""
-                for guard in self._guards:
-                    if refusal:
-                        break
-                    refusal = guard.check(event, binding.name)
         except Exception:
             picked = None
             self.shadow_stats.errors += 1
@@ -194,7 +171,7 @@ class EventRouter:
             self.shadow_stats.total_ns += spent
             self.shadow_stats.max_ns = max(self.shadow_stats.max_ns, spent)
         self.shadow_stats.resolved += 1
-        return ShadowReading(event_id=event.id, picked=picked, refusal=refusal)
+        return ShadowReading(event_id=event.id, picked=picked)
 
     def shadow_settle(self, reading: ShadowReading, taken: str) -> bool:
         """Whether *reading* agrees with the branch the source's own path *taken*.
@@ -204,15 +181,14 @@ class EventRouter:
         try:
             if reading.picked is None:
                 return False
-            if reading.picked == taken and not reading.refusal:
+            if reading.picked == taken:
                 return True
             self.shadow_stats.mismatches += 1
             logger.warning(
-                "%s router: shadow mismatch for %s: router %r (refusal %r), path %r",
+                "%s router: shadow mismatch for %s: router %r, path %r",
                 self.source,
                 reading.event_id or "an event",
                 reading.picked,
-                reading.refusal,
                 taken,
             )
             return False

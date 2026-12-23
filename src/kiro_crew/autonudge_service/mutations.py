@@ -1483,20 +1483,32 @@ async def _remove_admitted(
 
 
 async def remove_by_slot(self: AutoNudgeService, slot_key: str) -> NudgeLoop | None:
-    """Retire the current slot generation inside one maintenance transaction."""
+    """Retire the current slot generation; answers its first watch (see :func:`retire_slot`)."""
+    rows = await retire_slot(self, slot_key)
+    return rows[0] if rows else None
+
+
+async def retire_slot(self: AutoNudgeService, slot_key: str) -> list[NudgeLoop]:
+    """Retire the current slot generation inside one maintenance transaction.
+
+    Answers every row it retired, so a close that fails to persist can restore each.
+    With the ``watches`` part off, the slot's held watches (stored, never armed) are
+    dropped too, so a closed session has no row left to arm once the part is on.
+    """
     lock = _maintenance_lock(self._base_dir)
     async with lock:
         _claim_mutation_lock(lock)
         try:
             # Per-watch identity on: the session's every watch retires with it.
-            rows = (
-                watches.find_all(self, slot_key)
-                if watches.watches_on(self)
-                else [self._find_by_slot(slot_key)]
-            )
-            loop = rows[0] if rows else None
-            if loop is None:
-                return None
+            if watches.watches_on(self):
+                rows = watches.find_all(self, slot_key)
+            else:
+                one = self._find_by_slot(slot_key)
+                rows = [one] if one is not None else []
+            # shortcut: a held row is dropped, not restored, if the close then fails to
+            # persist; held rows exist only on a gateway running with watches off.
+            if watches.drop_held(self, slot_key) and not rows:
+                await self._persist_locked()
             for row in rows:
                 if is_structured_monitor_loop(row):
                     await self.retire_monitor_for_session_close(row.id)
@@ -1506,7 +1518,7 @@ async def remove_by_slot(self: AutoNudgeService, slot_key: str) -> NudgeLoop | N
                         stop_reason="session_closed",
                         mutation_lock=lock,
                     )
-            return loop
+            return rows
         finally:
             _unclaim_mutation_lock(lock)
 

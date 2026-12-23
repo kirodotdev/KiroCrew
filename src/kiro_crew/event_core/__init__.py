@@ -11,7 +11,6 @@ from kiro_crew.event_core.policies import DeferWhenBusy, SkipWhenBusy
 from kiro_crew.event_core.ports import (
     BusyPolicy,
     DueSink,
-    Guard,
     Handler,
     LoopDrivesQuery,
     OutcomeRecorder,
@@ -56,7 +55,6 @@ __all__ = [
     "Event",
     "EventRouter",
     "FanoutRecorder",
-    "Guard",
     "Handler",
     "LogRecorder",
     "LoopDrivesQuery",

@@ -151,7 +151,7 @@ _NOW = datetime(2026, 10, 1, tzinfo=timezone.utc)
 class _FakeNudge:
     def __init__(self, looped: str) -> None:
         self._loops = [MagicMock(active=True, slot_key=looped)]
-        self.remove_by_slot = AsyncMock(return_value=None)
+        self.retire_slot = AsyncMock(return_value=[])
 
     def arm(self, slot_key: str) -> None:
         self._loops.append(MagicMock(active=True, slot_key=slot_key))
@@ -486,7 +486,7 @@ async def test_sweep_keeps_a_slot_whose_loop_was_armed_after_selection(tmp_path,
     never_done.cancel()
     assert archived == []
     assert "idle" in state._slots
-    nudge.remove_by_slot.assert_not_awaited()
+    nudge.retire_slot.assert_not_awaited()
 
 
 def test_unreadable_pin_read_past_the_budget_keeps_the_reopen_seed(tmp_path, monkeypatch):
@@ -537,7 +537,7 @@ async def test_sweep_keeps_a_slot_whose_loop_is_paused(tmp_path, monkeypatch):
     never_done.cancel()
     assert archived == []
     assert "idle" in state._slots
-    nudge.remove_by_slot.assert_not_awaited()
+    nudge.retire_slot.assert_not_awaited()
 
 
 @pytest.mark.parametrize("driver", ["sync", "async"])

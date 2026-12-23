@@ -29,7 +29,7 @@ _NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 @pytest.fixture
 def state(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    nudge = MagicMock(list_all=MagicMock(return_value=[]), remove_by_slot=AsyncMock())
+    nudge = MagicMock(list_all=MagicMock(return_value=[]), retire_slot=AsyncMock(return_value=[]))
     monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: nudge)
     st = _make_state(tmp_path)
     st._folders = [

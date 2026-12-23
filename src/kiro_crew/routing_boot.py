@@ -11,7 +11,6 @@ from typing import Any
 
 from kiro_crew import routing_core
 from kiro_crew.deadline_clock import DeadlineClock, DueFanout
-from kiro_crew.event_core.ports import Guard
 from kiro_crew.runtime_port import Runtime
 from kiro_crew.watch_queries import AutoNudgeLoopDrives
 
@@ -31,26 +30,6 @@ def gateway_runtime(gateway: Any) -> Runtime:
         return getattr(sessions, "admission_closed", False) is not True
 
     return Runtime(loop_drives=loop_drives_query(), admission_open=admission_open)
-
-
-def cron_guards() -> tuple[Guard, ...]:
-    """The budget and cap guards the cron router checks before a handler runs.
-
-    None today: a cron run's caps (timeout, auto-pause, admission) are the cron
-    service's own and run inside the handler, as they do with the core off.
-    """
-    return ()
-
-
-def inbound_guards() -> tuple[Guard, ...]:
-    """The guards the inbound routers (``mcp_events``, ``channel_host``, ``webhooks``)
-    check before a handler runs.
-
-    None today: each inbound source's gates (the ``mcp`` ceiling, the server-ready
-    gate, the webhook's auth, claim and capacity) run before the router, as they do
-    with the core off.
-    """
-    return ()
 
 
 def deadline_clock() -> tuple[DeadlineClock, DueFanout]:

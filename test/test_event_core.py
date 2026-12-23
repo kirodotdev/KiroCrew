@@ -199,33 +199,16 @@ async def test_cancelling_the_caller_cancels_the_handler_and_passes_through() ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("refuser", ["authorize", "guard", "handler"])
-async def test_a_refusal_ends_the_attempt_and_never_tries_the_next_binding(refuser: str) -> None:
-    class Refuse:
-        def check(self, evt, binding: str) -> str:
-            return "over budget"
-
-    owner = _Fixed(
-        "owner", Outcome.refused("wrong account") if refuser == "handler" else Outcome.accepted()
-    )
+async def test_a_refusal_ends_the_attempt_and_never_tries_the_next_binding() -> None:
+    owner = _Fixed("owner", Outcome.refused("wrong account"))
     other = _Fixed("other", Outcome.accepted("ran under another account"))
-    router = _router(
-        Binding(
-            "owner",
-            _yes,
-            owner,
-            authorize=(lambda e: "wrong account") if refuser == "authorize" else None,
-        ),
-        Binding("other", _yes, other),
-        guards=[Refuse()] if refuser == "guard" else [],
-    )
+    router = _router(Binding("owner", _yes, owner), Binding("other", _yes, other))
     outcome = await router.dispatch(_evt())
     assert outcome.is_refused
-    assert other.calls == 0
-    assert owner.calls == (1 if refuser == "handler" else 0)
+    assert (owner.calls, other.calls) == (1, 0)
     (attempt,) = router.attempts()
     assert (attempt.binding, attempt.outcome) == ("owner", OUTCOME_REFUSED)
-    assert ("accepted" in attempt.stages) is (refuser == "handler")
+    assert "accepted" in attempt.stages
 
 
 @pytest.mark.asyncio
@@ -279,18 +262,11 @@ def test_shadow_resolve_swallows_a_raising_binding_and_counts_it() -> None:
     assert stats.total_ns > 0 and stats.max_ns <= stats.total_ns
 
 
-def test_shadow_counts_a_disagreement_and_a_would_be_refusal() -> None:
-    class Refuse:
-        def check(self, evt, binding: str) -> str:
-            return "over budget" if evt.id == "big" else ""
-
-    router = _router(Binding("a", _yes, _Fixed("a", Outcome.accepted())), guards=[Refuse()])
+def test_shadow_counts_a_disagreement() -> None:
+    router = _router(Binding("a", _yes, _Fixed("a", Outcome.accepted())))
     assert router.shadow_settle(router.shadow_resolve(_evt("small")), "a") is True
     assert router.shadow_settle(router.shadow_resolve(_evt("small")), "b") is False
-    reading = router.shadow_resolve(_evt("big"))
-    assert reading.refusal == "over budget"
-    assert router.shadow_settle(reading, "a") is False
-    assert (router.shadow_stats.resolved, router.shadow_stats.mismatches) == (3, 2)
+    assert (router.shadow_stats.resolved, router.shadow_stats.mismatches) == (2, 1)
 
 
 # ── busy policies ──

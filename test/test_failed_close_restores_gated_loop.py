@@ -203,7 +203,7 @@ async def test_a_failed_retire_keeps_the_loop_it_rolled_back(tmp_path, monkeypat
         async def _refuse(_slot_key):
             raise RuntimeError("autonudge.json write failed")
 
-        monkeypatch.setattr(svc, "remove_by_slot", _refuse)
+        monkeypatch.setattr(svc, "retire_slot", _refuse)
         state = _state_with_slot(tmp_path)
         resp = await handlers.api_chat_slot_delete(_Req(state, NAME))
 

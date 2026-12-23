@@ -16,7 +16,7 @@ from test_cron_host_sign_in_hold import _fire, _gateway_callback
 from test_cron_merge_result_busy_store import _ADMITTED, _service, _tick
 
 import kiro_crew.cron as cron_mod
-from kiro_crew import routing_boot, routing_core
+from kiro_crew import routing_core
 from kiro_crew.config.service_sections import RoutingConfig
 from kiro_crew.cron import CronJob, CronSchedule
 from kiro_crew.cron_service import claims as claims_mod
@@ -24,7 +24,13 @@ from kiro_crew.cron_service import schedule as schedule_mod
 from kiro_crew.cron_service.execution import run_parks_one_shot
 from kiro_crew.cron_service.schedule import compute_next_run_ts
 from kiro_crew.dashboard import stale_wake
-from kiro_crew.event_core import OUTCOME_CANCELLED, OUTCOME_COMPLETED, OUTCOME_REFUSED
+from kiro_crew.event_core import (
+    NO_ROUTE,
+    OUTCOME_CANCELLED,
+    OUTCOME_COMPLETED,
+    OUTCOME_UNROUTED,
+    EventRouter,
+)
 from kiro_crew.event_handlers import cron as cron_handlers
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import await_until
@@ -97,18 +103,27 @@ async def test_a_fallback_sends_cron_back_to_todays_path(monkeypatch) -> None:
     assert gw._cron_router is None
 
 
-class _RaisingGuard:
-    def check(self, evt, binding: str) -> str:
-        raise RuntimeError("shadow bug")
+def _router_resolves(monkeypatch, resolve) -> None:
+    """The cron router's own resolve answers through *resolve*; the path's own
+    registry read (which picks today's binding) is untouched."""
+    built = EventRouter.__init__
+
+    class _Registry:
+        def __init__(self, registry) -> None:
+            self.source = registry.source
+
+        def resolve(self, evt):
+            return resolve(evt)
+
+    def init(self, registry, **kw) -> None:
+        built(self, registry, **kw)
+        self.registry = _Registry(registry)
+
+    monkeypatch.setattr(EventRouter, "__init__", init)
 
 
-class _RefusingGuard:
-    def check(self, evt, binding: str) -> str:
-        return "over the run budget"
-
-
-def _guards(monkeypatch, *guards) -> None:
-    monkeypatch.setattr(routing_boot, "cron_guards", lambda: tuple(guards))
+def _raise(evt):
+    raise RuntimeError("shadow bug")
 
 
 @pytest.mark.asyncio
@@ -118,7 +133,7 @@ async def test_a_shadow_that_raises_never_reaches_the_run(monkeypatch) -> None:
     base_result, _, _ = await _fire(base_gw, base_job)
 
     _set_mode(monkeypatch, "shadow")
-    _guards(monkeypatch, _RaisingGuard())
+    _router_resolves(monkeypatch, _raise)
     gw, job = _make_gw_for_llm(), _make_llm_job()
     result, stream, _ = await _fire(gw, job)
     assert result == base_result
@@ -135,7 +150,7 @@ async def test_a_shadow_would_be_refusal_is_counted_and_the_old_path_still_acts(
     monkeypatch,
 ) -> None:
     _set_mode(monkeypatch, "shadow")
-    _guards(monkeypatch, _RefusingGuard())
+    _router_resolves(monkeypatch, lambda evt: None)
     gw, job = _make_gw_for_llm(), _make_llm_job()
     _, stream, _ = await _fire(gw, job)
     stream.assert_awaited_once()
@@ -143,9 +158,9 @@ async def test_a_shadow_would_be_refusal_is_counted_and_the_old_path_still_acts(
 
 
 @pytest.mark.asyncio
-async def test_a_guard_refusal_under_on_keeps_the_run_unstarted(monkeypatch) -> None:
+async def test_a_router_refusal_under_on_keeps_the_run_unstarted(monkeypatch) -> None:
     _set_mode(monkeypatch, "on")
-    _guards(monkeypatch, _RefusingGuard())
+    _router_resolves(monkeypatch, lambda evt: None)
     gw = _make_gw_for_llm()
     job = _make_llm_job(schedule=CronSchedule(kind="at", at_ts=1.0))
     service = cron_mod.CronService(base_dir=None)
@@ -154,9 +169,9 @@ async def test_a_guard_refusal_under_on_keeps_the_run_unstarted(monkeypatch) -> 
         await service._execute(job)
     stream.assert_not_awaited()
     assert job.run_never_started is True
-    assert job.last_error == "over the run budget"
+    assert job.last_error == NO_ROUTE
     assert run_parks_one_shot(job) is False and job.enabled is True
-    assert gw._cron_router.attempts()[0].outcome == OUTCOME_REFUSED
+    assert gw._cron_router.attempts()[0].outcome == OUTCOME_UNROUTED
 
 
 @pytest.mark.asyncio

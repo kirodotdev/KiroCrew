@@ -256,11 +256,14 @@ async def background_wake_pending(state: DashboardState, slot: _ChatSlot, operat
     if workflows is not None and workflows.registry.has_pending_work_for(session_key):
         return True
     # Avoid a circular import: autonudge's slot lookup imports dashboard.state.
+    from kiro_crew import autonudge_watches
     from kiro_crew.autonudge import get_instance
 
     service = get_instance()
-    loop = service.get_by_slot(slot.key) if service is not None else None
-    return bool(loop is not None and loop.active)
+    # Every watch on the session (off: exactly its one loop, as before), so a paused
+    # first watch does not hide a sibling that will wake it.
+    rows = autonudge_watches.slot_rows(service, slot.key) if service is not None else []
+    return any(loop.active for loop in rows)
 
 
 async def background_wake_absent(state: DashboardState, slot: _ChatSlot) -> bool:
@@ -471,11 +474,12 @@ def idle_compaction_blocker(
     if workflows is not None and workflows.registry.has_pending_work_for(session_key):
         return "workflow"
     # Avoid a circular import: autonudge's slot lookup imports dashboard.state.
+    from kiro_crew import autonudge_watches
     from kiro_crew.autonudge import get_instance
 
     service = get_instance()
-    loop = service.get_by_slot(slot.key) if service is not None else None
-    if loop is not None and loop.active and _loop_fires_before(loop, cache_left_secs):
+    rows = autonudge_watches.slot_rows(service, slot.key) if service is not None else []
+    if any(loop.active and _loop_fires_before(loop, cache_left_secs) for loop in rows):
         return "monitor_loop"
     return None
 

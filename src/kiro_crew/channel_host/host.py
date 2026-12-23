@@ -29,7 +29,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from kiro_crew import routing_boot, routing_core
+from kiro_crew import routing_core
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
@@ -860,7 +860,7 @@ class ChannelHost:
             direct=direct,
         )
         runtime = NullRuntime()
-        router = EventRouter(registry, guards=routing_boot.inbound_guards(), runtime=runtime)
+        router = EventRouter(registry, runtime=runtime)
 
         async def take(event: dict[str, Any]) -> bool | str:
             if not server.ready.is_set():

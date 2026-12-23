@@ -561,9 +561,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     def _router() -> EventRouter:
         router = self._cron_router
         if router is None:
-            router = EventRouter(
-                _cron_registry, runtime=_cron_runtime, guards=routing_boot.cron_guards()
-            )
+            router = EventRouter(_cron_registry, runtime=_cron_runtime)
             # For inspection (attempts, shadow counts).
             self._cron_router = router
         return router

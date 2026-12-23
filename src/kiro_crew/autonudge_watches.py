@@ -435,6 +435,29 @@ def arm_existing(
     return None, watch_id
 
 
+def drop_held(svc: Any, slot_key: str) -> bool:
+    """Drop *slot_key*'s held watch rows (stored, never armed); whether any were.
+
+    The slot match is the controller's: exact, else its fold, as ``find_all`` reads.
+    """
+    store = getattr(svc, "_store", None)
+    if store is None:
+        return False
+    held = list(getattr(store, "held_watches", None) or [])
+    controller = controller_of(svc)
+    fold = controller._fold if controller is not None else (lambda key: key)
+
+    def on_slot(row: Any) -> bool:
+        key = str(row.get("slot_key") or "") if isinstance(row, dict) else ""
+        return key == slot_key or fold(key) == fold(slot_key)
+
+    kept = [row for row in held if not on_slot(row)]
+    if len(kept) == len(held):
+        return False
+    store.held_watches = kept
+    return True
+
+
 def refuse_resume_over_capacity(svc: AutoNudgeService, loop: Any) -> None:
     """Raise when resuming *loop* would push its slot past ``MAX_WATCHES_PER_SLOT``.
 

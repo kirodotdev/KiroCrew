@@ -168,6 +168,9 @@ class TestShimRun:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(shim, "RETRY_FIRST_SECS", 0)
+        # Today's ``tools/call`` poll: with routing part ``channel_host`` on the shim
+        # polls ``events/poll`` instead (test_inbound_routing_core.py pins that).
+        monkeypatch.setattr("kiro_crew.routing_core.mode", lambda part, cfg=None: "off")
         seen: list[dict[str, Any]] = []
         drained = asyncio.Event()
         results: list[Any] = [

@@ -21,7 +21,7 @@ from chat_test_helpers import _make_state
 from webhooks_api_helpers import wired_fixture  # noqa: F401
 from webhooks_api_helpers import _payload, _req
 
-from kiro_crew import routing_boot, routing_core, webhooks
+from kiro_crew import routing_core, webhooks
 from kiro_crew.channel_host import auto_boot, deliver
 from kiro_crew.channel_host import host as host_mod
 from kiro_crew.channel_host import settings, shim
@@ -42,18 +42,49 @@ def _set_mode(monkeypatch: pytest.MonkeyPatch, core: str, fallback: tuple[str, .
 
 
 class _Refuse:
-    def check(self, event: Any, binding: str) -> str:
-        return "refused here"
+    """The router finds no binding (``no_route``), its refusal before any handler."""
+
+    def decide(self, binding: Any) -> Any:
+        return None
 
 
 class _Boom:
-    def check(self, event: Any, binding: str) -> str:
-        raise RuntimeError("the router broke")
+    """A router whose resolve raises (a broken shadow)."""
 
 
 def _guard(monkeypatch: pytest.MonkeyPatch, guard: Any) -> None:
-    """Every inbound router checks *guard*; the sources' own paths never do."""
-    monkeypatch.setattr(routing_boot, "inbound_guards", lambda: (guard,))
+    """Every inbound router meets *guard* when it resolves; the sources' own paths never do.
+
+    ``_Boom`` breaks only a router's own resolve; any other *guard* rules on each
+    resolve the registry answers, through its ``decide(binding)``.
+    """
+    if isinstance(guard, _Boom):
+        built = EventRouter.__init__
+
+        class _Raising:
+            def __init__(self, registry: Any) -> None:
+                self._registry = registry
+                self.source = registry.source
+
+            def resolve(self, event: Any) -> Any:
+                raise RuntimeError("the router broke")
+
+            def __len__(self) -> int:
+                return len(self._registry)
+
+        def init(self: EventRouter, registry: Any, **kw: Any) -> None:
+            built(self, registry, **kw)
+            self.registry = _Raising(registry)  # type: ignore[assignment]
+
+        monkeypatch.setattr(EventRouter, "__init__", init)
+        return
+    real = BindingRegistry.resolve
+
+    def resolve(self: BindingRegistry, event: Any) -> Any:
+        binding = real(self, event)
+        return guard.decide(binding) if binding is not None else None
+
+    monkeypatch.setattr(BindingRegistry, "resolve", resolve)
 
 
 def _capture(monkeypatch: pytest.MonkeyPatch, module: Any) -> list[EventRouter]:
@@ -385,14 +416,14 @@ async def test_a_refused_webhook_releases_its_claim_and_permit(
 async def test_a_refusal_inside_the_task_still_releases_claim_and_permit(
     wired, tmp_path, monkeypatch
 ) -> None:
-    """A guard that admits in the request task and refuses when the task runs."""
+    """A route that admits in the request task and refuses when the task runs."""
     _set_mode(monkeypatch, "on")
     asked: list[str] = []
 
     class Late:
-        def check(self, event: Any, binding: str) -> str:
-            asked.append(binding)
-            return "" if len(asked) == 1 else "refused late"
+        def decide(self, binding: Any) -> Any:
+            asked.append(binding.name)
+            return binding if len(asked) == 1 else None
 
     _guard(monkeypatch, Late())
     before = _free()
@@ -403,7 +434,7 @@ async def test_a_refusal_inside_the_task_still_releases_claim_and_permit(
 
 
 @pytest.mark.asyncio
-async def test_a_guard_that_raises_inside_the_task_still_releases_claim_and_permit(
+async def test_a_resolve_that_raises_inside_the_task_still_releases_claim_and_permit(
     wired, tmp_path, monkeypatch
 ) -> None:
     """The router's ERROR outcome before its handler ran never reached the runner's
@@ -412,11 +443,11 @@ async def test_a_guard_that_raises_inside_the_task_still_releases_claim_and_perm
     asked: list[str] = []
 
     class LateBoom:
-        def check(self, event: Any, binding: str) -> str:
-            asked.append(binding)
+        def decide(self, binding: Any) -> Any:
+            asked.append(binding.name)
             if len(asked) > 1:
-                raise RuntimeError("the guard broke")
-            return ""
+                raise RuntimeError("the resolve broke")
+            return binding
 
     _guard(monkeypatch, LateBoom())
     before = _free()
@@ -516,7 +547,6 @@ def test_no_route_is_a_refusal_the_route_answers() -> None:
     assert webhook_handlers.refusal(BindingRegistry(webhook_handlers.SOURCE), evt) == NO_ROUTE
     registry, _router = H._webhook_router()
     assert webhook_handlers.refusal(registry, evt) == ""
-    assert webhook_handlers.refusal(registry, evt, (_Refuse(),)) == "refused here"
 
 
 @pytest.mark.asyncio
