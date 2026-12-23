@@ -130,8 +130,15 @@ from kiro_crew import decisions as core
 from kiro_crew.credential_cut import MARK, cut_head
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions import prompt_budget as _budget
 from kiro_crew.decisions.local_models import is_loopback_endpoint
-from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text, clip_message
+from kiro_crew.decisions.points import (
+    MAX_KEY_CHARS,
+    as_text,
+    clip_message,
+    message_at,
+    trim_plan,
+)
 from kiro_crew.decisions.scan_text import UNREAD, redact_readings
 from kiro_crew.decisions.types import Answer, Choice, Question
 
@@ -172,6 +179,11 @@ MAX_MESSAGE_CHARS = 2000
 #: is whether this row is worth its place in the block, and the opening of a
 #: fragment is what answers it. Applied AFTER redaction — see :func:`scrubbed`.
 MAX_SNIPPET_CHARS = 200
+
+#: Snippet lengths a trimmed request steps through, longest LAST, before its
+#: message is cut (``prompt_budget.fit_prompt``). Every candidate keeps its question, so a
+#: trimmed request still judges the whole menu.
+SNIPPET_RUNGS = (50, 100, MAX_SNIPPET_CHARS)
 
 #: The two answers one candidate may carry, as one two-option ``Choice``; the
 #: probability the threshold is applied to is the one the provider reports for
@@ -405,8 +417,23 @@ async def keep_decision(
     if deadline is not None and time.monotonic() >= deadline:
         logger.debug("memory.recall: the call would start past the deadline")
         return None
-    state = build_state(text, rows)
-    questions = build_questions(rows)
+    plan = trim_plan(0, MAX_MESSAGE_CHARS, menu=len(SNIPPET_RUNGS), menu_floor=1)
+    state, questions, rung = _budget.fit_prompt(
+        lambda i: (
+            build_state(
+                message_at(text, plan[i][2], MAX_MESSAGE_CHARS),
+                rows if i == 0 else _clipped(rows, SNIPPET_RUNGS[plan[i][1] - 1]),
+            ),
+            build_questions(rows),
+        ),
+        len(plan),
+        max_wait_s=None if deadline is None else deadline - time.monotonic(),
+    )
+    if rung:
+        extra["prompt_trim"] = rung
+        extra["message_chars"] = message_chars(message_at(text, plan[rung][2], MAX_MESSAGE_CHARS))
+        if trace is not None:
+            trace.update(extra)
     # The LAST line before the network call, deliberately: the state above is built
     # and redacted locally and costs nothing if this refuses, while everything after
     # this line has already left.
@@ -422,6 +449,14 @@ async def keep_decision(
     if trace is not None:
         trace["p"] = mean_keep_probability(answers, rows)
     return keys
+
+
+def _clipped(rows: Sequence[Mapping[str, str]], limit: int) -> list[dict[str, str]]:
+    """*rows* with each snippet cut to *limit* characters."""
+    return [
+        {"key": as_text(row.get("key")), "snippet": cut_head(as_text(row.get("snippet")), limit)}
+        for row in rows
+    ]
 
 
 def question_id(index: int) -> str:

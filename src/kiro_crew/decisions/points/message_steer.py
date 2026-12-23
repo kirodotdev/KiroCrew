@@ -83,6 +83,8 @@ from typing import Any, Mapping, Sequence
 from kiro_crew import decisions as core
 from kiro_crew.credential_cut import cut_tail
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions import points as _points
+from kiro_crew.decisions import prompt_budget as _budget
 from kiro_crew.decisions.points import clip_message
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.scan_text import redact_readings
@@ -353,6 +355,35 @@ def probability_of(answers: Any) -> float | None:
     return answer.p if isinstance(answer, Answer) else None
 
 
+def _trim_plan(running_message: str, activity: str) -> list[tuple[str, int, int]]:
+    """``(running message, activity chars, message chars)`` at each rung, least trimmed
+    first.
+
+    The activity goes first, halved down to ``points.MIN_MESSAGE_CHARS`` with its
+    newest text kept, then dropped, then the running turn's request, then the new
+    message (``points.trim_plan``'s order and floor).
+    """
+    rungs = _points.trim_plan(0, MAX_MESSAGE_CHARS)
+    plan: list[tuple[str, int, int]] = []
+    size = len(activity)
+    if size:
+        plan.append((running_message, size, MAX_MESSAGE_CHARS))
+        while size // 2 >= _points.MIN_MESSAGE_CHARS:
+            size //= 2
+            plan.append((running_message, size, MAX_MESSAGE_CHARS))
+        if size > _points.MIN_MESSAGE_CHARS:
+            plan.append((running_message, _points.MIN_MESSAGE_CHARS, MAX_MESSAGE_CHARS))
+    plan.append((running_message, 0, MAX_MESSAGE_CHARS))
+    if running_message:
+        plan.append(("", 0, MAX_MESSAGE_CHARS))
+    plan += [("", 0, chars) for _, _, chars in rungs[1:]]
+    return plan
+
+
+def _activity_at(activity: str, chars: int) -> str:
+    return activity if chars >= len(activity) else cut_tail(activity, chars) if chars else ""
+
+
 async def steer_or_queue(
     text: str,
     *,
@@ -386,15 +417,29 @@ async def steer_or_queue(
             running_message, activity = await off_loop(running_turn_excerpts, rows, budget)
         else:
             running_message, activity = "", ""
-        state = build_state(text, running_message=running_message, activity=activity)
+        plan = _trim_plan(running_message, activity)
+        state, asked, rung = _budget.fit_prompt(
+            lambda i: (
+                build_state(
+                    _points.message_at(text, plan[i][2], MAX_MESSAGE_CHARS),
+                    running_message=plan[i][0],
+                    activity=_activity_at(activity, plan[i][1]),
+                ),
+                questions(),
+            ),
+            len(plan),
+            config=config,
+        )
         extra: dict[str, Any] = {
             "turn_id": turn_id,
-            "turn_chars": len(running_message) + len(activity),
+            "turn_chars": len(plan[rung][0]) + len(_activity_at(activity, plan[rung][1])),
         }
+        if rung:
+            extra["prompt_trim"] = rung
         answers = await core.decide(
             POINT,
             state,
-            questions(),
+            asked,
             session_key=session_key,
             config=config,
             extra=extra,

@@ -71,10 +71,13 @@ from kiro_crew import decisions as core
 from kiro_crew.credential_cut import cut_head, without_unread_keys
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions import prompt_budget as _budget
 from kiro_crew.decisions.local_models import is_loopback_endpoint
 from kiro_crew.decisions.points import MAX_KEY_CHARS, build_history, clip_message
 from kiro_crew.decisions.points import history_budget as _history_budget
+from kiro_crew.decisions.points import history_chars, message_at
 from kiro_crew.decisions.points import prior_turns as _prior_turns
+from kiro_crew.decisions.points import trim_plan
 from kiro_crew.decisions.types import Answer, Choice, Question
 from kiro_crew.frontmatter import user_only
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of
@@ -96,7 +99,11 @@ MAX_CANDIDATES = 99
 #: on the owner's CPU takes longer for every option it reads -- about 25 s for 99
 #: options and 2.8 s for 10, measured on a 48-vCPU host -- while a turn waits at
 #: most :data:`MAX_WAIT_SECS`, so a full menu would time out on every turn. The menu
-#: is sorted best-scoring first, so the cut keeps the strongest candidates.
+#: is sorted best-scoring first, so the cut keeps the strongest candidates. This is
+#: a ceiling: on a slower machine 10 options can still outlast the wait (8.4 s at
+#: the median for 10 skills plus "no skill applies", a 2B model in fp32 on 8
+#: vCPUs), so once the local model's cost is
+#: measured the menu is cut further to fit (``prompt_budget.fit_prompt``).
 LOCAL_MAX_CANDIDATES = 10
 
 #: Probability a pick needs when word overlap matched NO skill. With nothing
@@ -312,8 +319,9 @@ async def select_skills(
 
     ONE question, deliberately: the answer is consumed, and a second question
     would be a second thing to reconcile with a cap of one pick. The menu is
-    bounded by :data:`MAX_CANDIDATES` and :data:`MAX_DESCRIPTION_CHARS`, so the
-    request has a ceiling without a budget of its own.
+    bounded by :data:`MAX_CANDIDATES` and :data:`MAX_DESCRIPTION_CHARS`, and the
+    request is trimmed as needed to fit the call's wait
+    (:func:`prompt_budget.fit_prompt`).
 
     *deadline* is a ``time.monotonic()`` reading the call must start inside. It
     is checked BEFORE the call rather than raced against: a call started past the
@@ -331,18 +339,42 @@ async def select_skills(
     history_rows = build_history(
         history, text, history_budget_chars=history_budget_chars, trace=state_trace
     )
+    plan = _trim_plan(len(history_rows), len(rows))
+    _state, _questions, rung = _budget.fit_prompt(
+        lambda i: (
+            build_state_rows(
+                message_at(text, plan[i][2], MAX_MESSAGE_CHARS),
+                rows[: plan[i][1]],
+                history_rows[: plan[i][0]],
+            ),
+            build_questions(rows[: plan[i][1]]),
+        ),
+        len(plan),
+        max_wait_s=None if deadline is None else deadline - time.monotonic(),
+    )
+    kept_history, kept_rows, message_limit = plan[rung]
+    rows = rows[:kept_rows]
+    history_rows = history_rows[:kept_history]
     extra: dict[str, Any] = {
         "turn_id": turn,
         "candidates": len(rows),
-        "message_chars": message_chars(text),
-        "history_chars": state_trace["history_chars"],
+        "message_chars": message_chars(message_at(text, message_limit, MAX_MESSAGE_CHARS)),
+        "history_chars": history_chars(history_rows) if rung else state_trace["history_chars"],
         "truncated": state_trace["truncated"],
     }
+    if rung:
+        extra["prompt_trim"] = rung
     if trace is not None:
         trace.update(extra)
         trace["p"] = None
     picked, p = await _ask_one(
-        text, rows, history_rows, session_key=session_key, extra=extra, deadline=deadline
+        text,
+        rows,
+        history_rows,
+        session_key=session_key,
+        extra=extra,
+        deadline=deadline,
+        message_limit=message_limit,
     )
     if picked is None:
         return None
@@ -359,13 +391,16 @@ async def _ask_one(
     session_key: str | None,
     extra: dict[str, Any],
     deadline: float | None,
+    message_limit: int = MAX_MESSAGE_CHARS,
 ) -> tuple[list[str] | None, float | None]:
     """The pick: ``([key] | [], p)``, or ``(None, None)`` for keep-the-baseline."""
     if deadline is not None and time.monotonic() >= deadline:
         logger.debug("skills.select: the call would start past the deadline")
         return None, None
     keys = [row["key"] for row in batch]
-    state = build_state_rows(text, batch, history_rows)
+    state = build_state_rows(
+        message_at(text, message_limit, MAX_MESSAGE_CHARS), batch, history_rows
+    )
     questions = build_questions(batch)
     answers = await core.decide(
         POINT, state, questions, session_key=session_key, extra=extra, unclipped=text
@@ -393,6 +428,11 @@ def build_questions(rows: Sequence[Mapping[str, str]]) -> list[Question]:
             criteria=criteria,
         )
     ]
+
+
+def _trim_plan(history_rows: int, menu: int) -> list[tuple[int, int, int]]:
+    """:func:`~kiro_crew.decisions.points.trim_plan` for this point's menu."""
+    return trim_plan(history_rows, MAX_MESSAGE_CHARS, menu=menu, menu_floor=1)
 
 
 def _probability_of(answers: Any) -> float | None:

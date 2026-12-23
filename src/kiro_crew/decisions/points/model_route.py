@@ -69,7 +69,15 @@ from typing import Any, Callable, Mapping, Sequence
 from kiro_crew import decisions as core
 from kiro_crew import model_registry
 from kiro_crew.decisions import log as _log
-from kiro_crew.decisions.points import build_history, clip_message, history_budget, prior_turns
+from kiro_crew.decisions.points import (
+    build_history,
+    clip_message,
+    history_budget,
+    history_chars,
+    message_at,
+    prior_turns,
+    trim_plan,
+)
 from kiro_crew.decisions.pool import off_loop
 
 # The prompt a turn SENDS adds its tokens to what a context meter reports, and
@@ -715,16 +723,32 @@ async def routed_model(
         budget = await off_loop(history_budget)
         rows = await off_loop(prior_turns, history_source) if budget > 0 else []
         history_rows = build_history(rows, text, history_budget_chars=budget, trace=trace)
-        state = build_state(text, history_rows)
+        from kiro_crew.decisions.prompt_budget import fit_prompt
+
+        plan = trim_plan(len(history_rows), MAX_MESSAGE_CHARS)
+        state, asked, rung = fit_prompt(
+            lambda i: (
+                build_state(
+                    message_at(text, plan[i][2], MAX_MESSAGE_CHARS), history_rows[: plan[i][0]]
+                ),
+                questions(),
+            ),
+            len(plan),
+            config=config,
+        )
         extra: dict[str, Any] = {
             "turn_id": turn_id,
             "history_chars": trace.get("history_chars", 0),
             "truncated": trace.get("truncated", 0),
         }
+        if rung:
+            trace["history_chars"] = history_chars(state.get("history", ()))
+            extra["prompt_trim"] = rung
+            extra["history_chars"] = trace["history_chars"]
         answers = await core.decide(
             POINT,
             state,
-            questions(),
+            asked,
             session_key=session_key,
             config=config,
             extra=extra,

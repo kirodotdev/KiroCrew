@@ -38,7 +38,7 @@ import re
 import stat
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
 from kiro_crew.browser_harness import budgets as _budgets
@@ -87,6 +87,10 @@ MAX_OPTIONS = 100
 OUTLINE_STEP = 50
 #: Longest image side the provider accepts.
 IMAGE_MAX_DIM = 1568
+#: The shortest page outline a trimmed request still sends (``prompt_budget.fit_prompt``).
+MIN_OUTLINE_CHARS = 500
+#: The fewest pick options a trimmed request still offers.
+MIN_OPTIONS = 10
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
@@ -169,16 +173,69 @@ def candidates(nodes: list[Any]) -> list[tuple[str, str]]:
     return out
 
 
-def _prefilter(cands: list[tuple[str, str]], target: str) -> list[tuple[str, str]]:
-    """At most :data:`MAX_OPTIONS`, the ones sharing most words with *target*, in page order."""
-    if len(cands) <= MAX_OPTIONS:
+def pick_rungs(options: int) -> list[int]:
+    """Option counts a trimmed pick steps through, least trimmed first.
+
+    Halved by the same word overlap with the target :func:`_prefilter` ranks
+    them by, and last to :data:`MIN_OPTIONS`. The outline is never cut: the
+    pick's error, not-found and bot-check questions clear the page only when
+    they read all of it.
+    """
+    plan = [options]
+    while plan[-1] // 2 >= MIN_OPTIONS:
+        plan.append(plan[-1] // 2)
+    if plan[-1] > MIN_OPTIONS:
+        plan.append(MIN_OPTIONS)
+    return plan
+
+
+def outline_rungs(chars: int) -> list[int]:
+    """Outline lengths a trimmed request steps through: *chars*, then halved.
+
+    The last is :data:`MIN_OUTLINE_CHARS`. The head is kept, because an outline
+    lists the page from its top.
+    """
+    sizes = [chars]
+    while sizes[-1] // 2 >= MIN_OUTLINE_CHARS:
+        sizes.append(sizes[-1] // 2)
+    if sizes[-1] > MIN_OUTLINE_CHARS:
+        sizes.append(MIN_OUTLINE_CHARS)
+    return sizes
+
+
+async def _heads(
+    texts: list[str], sizes: list[int], state: dict[str, Any], questions: list[Any]
+) -> tuple[int | None, list[dict[int, str]]]:
+    """The room, and each of *texts* at each of *sizes* cut by
+    ``credential_cut.cut_head`` off the event loop. With no room, or a request that
+    already fits it, no rung past 0 is built, so nothing is cut."""
+    from kiro_crew.decisions import prompt_budget
+
+    room = prompt_budget.prompt_room(max_wait_s=TEXT_WAIT_S)
+    if room is None or prompt_budget.prompt_size(state, questions) <= room:
+        return room, [{} for _text in texts]
+    cuts = await asyncio.to_thread(
+        lambda: [{size: cut_head(text, size) for size in sizes} for text in texts]
+    )
+    return room, cuts
+
+
+def _head(heads: dict[int, str], text: str, size: int) -> str:
+    return heads.get(size, text)
+
+
+def _prefilter(
+    cands: list[tuple[str, str]], target: str, limit: int = MAX_OPTIONS
+) -> list[tuple[str, str]]:
+    """At most *limit*, the ones sharing most words with *target*, in page order."""
+    if len(cands) <= limit:
         return cands
     words = set(_WORD_RE.findall(target.lower()))
     scored = sorted(
         range(len(cands)),
         key=lambda i: -len(words & set(_WORD_RE.findall(cands[i][1].lower()))),
     )
-    keep = sorted(scored[:MAX_OPTIONS])
+    keep = sorted(scored[:limit])
     return [cands[i] for i in keep]
 
 
@@ -302,15 +359,15 @@ class BrowserDecisions:
         cands = await _sent_candidates(snap, target)
         if not cands:
             return await self._box(ctx, op, target, armed)
-        questions: list[Question] = [
-            Choice(
-                id="pick",
-                prompt=(
-                    "Which control on `page` should the user use next to do `goal`? "
-                    "Each option is described under `pick_options`."
-                ),
-                options=[ref for ref, _text in cands],
+        pick = Choice(
+            id="pick",
+            prompt=(
+                "Which control on `page` should the user use next to do `goal`? "
+                "Each option is described under `pick_options`."
             ),
+            options=[ref for ref, _text in cands],
+        )
+        guards: list[Question] = [
             Noul(
                 id="present",
                 prompt="Does `page` have a control that does `goal`?",
@@ -323,12 +380,26 @@ class BrowserDecisions:
         ]
         # Candidate words are page text: they ride the fenced state, not the question.
         page = {"page_title": snap.title, "page": snap.outline}
-        state = {"goal": target, **page, "pick_options": dict(cands)}
+        plan = pick_rungs(len(cands))
+
+        def _request(rung: int) -> tuple[dict[str, Any], list[Question]]:
+            kept = _prefilter(cands, target, plan[rung])
+            asked: list[Question] = [replace(pick, options=[ref for ref, _text in kept]), *guards]
+            return {"goal": target, **page, "pick_options": dict(kept)}, asked
+
+        from kiro_crew.decisions import prompt_budget
+
+        state, questions, rung = prompt_budget.fit_prompt(
+            _request, len(plan), max_wait_s=TEXT_WAIT_S
+        )
+        extra: dict[str, Any] = {"kind": "pick", "op": op}
+        if rung:
+            extra["prompt_trim"] = rung
         answers = await _ask(
             state,
             questions,
             session_key=self.session_key,
-            extra={"kind": "pick", "op": op},
+            extra=extra,
             max_wait_s=TEXT_WAIT_S,
         )
         if answers is None:
@@ -431,11 +502,31 @@ class BrowserDecisions:
             Noul(id="changed", prompt=f"Does `{a}` look different from `{b}`?"),
             Noul(id="error_shown", prompt=f"Does `{a}` show an error message?"),
         ]
+        extra: dict[str, Any] = {"kind": "verify", "op": op, "by": by}
+        if not images:
+            from kiro_crew.decisions import prompt_budget
+
+            pages = dict(state)
+            sizes = outline_rungs(max(len(pages[b]), len(pages[a])))
+            room, cuts = await _heads([pages[b], pages[a]], sizes, state, questions)
+
+            def _check(rung: int) -> tuple[dict[str, Any], list[Question]]:
+                size = sizes[rung]
+                kept = {b: _head(cuts[0], pages[b], size), a: _head(cuts[1], pages[a], size)}
+                if kept[b] == kept[a] and pages[b] != pages[a]:
+                    raise ValueError("the cut leaves out every change")
+                return {**pages, **kept}, questions
+
+            state, questions, rung = prompt_budget.fit_prompt(
+                _check, len(sizes), max_wait_s=TEXT_WAIT_S, room=room
+            )
+            if rung:
+                extra["prompt_trim"] = rung
         answers = await _ask(
             state,
             questions,
             session_key=self.session_key,
-            extra={"kind": "verify", "op": op, "by": by},
+            extra=extra,
             scopes=(IMAGE_SCOPE,) if images else (),
             images=images,
             max_wait_s=IMAGE_WAIT_S if images else TEXT_WAIT_S,
@@ -446,6 +537,10 @@ class BrowserDecisions:
             qid: _band(_noul_value(answers, qid))
             for qid in ("as_expected", "changed", "error_shown")
         }
+        if extra.get("prompt_trim"):
+            for qid in ("as_expected", "error_shown"):
+                if hint[qid] == "no":
+                    hint[qid] = "unsure"
         return {**hint, "by": by}
 
     async def _frame(self, ctx: _ops.OpContext) -> bytes | None:

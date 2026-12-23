@@ -99,7 +99,8 @@ class LocalModel:
     #: Peak resident memory of the server, measured, in GB.
     peak_ram_gb: float
     #: Median seconds per decision on 10 CPU cores. Also the preset's declared
-    #: typical answer time where it is above the local spec's (``gate.capabilities``).
+    #: typical answer time where it is above the local spec's (``gate.capabilities``),
+    #: until this process has measured its own (``prompt_fit.typical_ms``).
     p50_secs: float
     #: 95th-percentile seconds per decision on 10 CPU cores.
     p95_secs: float

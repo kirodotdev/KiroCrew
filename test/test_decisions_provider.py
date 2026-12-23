@@ -572,7 +572,10 @@ def test_the_browser_stack_imports_nothing_from_decisions():
 
 
 def test_the_browser_hooks_reach_the_seam_only_through_the_gate():
-    """No provider implementation is named from browser code: only ``gate``/``types``."""
+    """Browser code names no provider implementation.
+
+    Only ``gate``, ``prompt_budget`` and ``types``.
+    """
     tree = ast.parse((REPO_SRC / _BROWSER_DECISION_HOOKS).read_text(encoding="utf-8"))
     modules = {
         node.module
@@ -587,5 +590,5 @@ def test_the_browser_hooks_reach_the_seam_only_through_the_gate():
         if isinstance(node, ast.ImportFrom) and node.module == "kiro_crew.decisions"
         for alias in node.names
     }
-    assert names == {"gate"}
+    assert names == {"gate", "prompt_budget"}
     assert "jev" not in (REPO_SRC / _BROWSER_DECISION_HOOKS).read_text(encoding="utf-8").lower()

@@ -98,6 +98,51 @@ def clip_message(text: str | None, limit: int) -> str:
     return head + MESSAGE_JOIN + cut_tail(end, limit - len(head) - len(MESSAGE_JOIN))
 
 
+#: The shortest excerpt of the current message a trimmed request still sends. A
+#: request this short that still outlasts the wait is left to the gate's skip.
+MIN_MESSAGE_CHARS = 250
+
+
+def trim_plan(
+    history_rows: int, message_chars: int, *, menu: int = 0, menu_floor: int = 1
+) -> list[tuple[int, int, int]]:
+    """``(history rows, menu rows, message chars)`` kept at each rung, least trimmed first.
+
+    The order a point gives up its request in when a local model's measured cost
+    says the whole of it outlasts the wait (``prompt_budget.fit_prompt``): prior turns
+    first, oldest first, because the message alone is what the shipped default
+    sends; then the menu's tail, which is its lowest-scoring rows, down to
+    *menu_floor*; then the message, halved and last cut to :data:`MIN_MESSAGE_CHARS`.
+    *history_rows* is a count of rows held newest first, so keeping ``k`` keeps
+    the newest ``k``. Rung 0 is the request untrimmed.
+    """
+    menu = max(0, menu)
+    floor = min(menu, max(0, menu_floor))
+    plan = [(kept, menu, message_chars) for kept in range(max(0, history_rows), -1, -1)]
+    plan += [(0, rows, message_chars) for rows in range(menu - 1, floor - 1, -1)]
+    size = message_chars
+    while size // 2 >= MIN_MESSAGE_CHARS:
+        size //= 2
+        plan.append((0, floor, size))
+    if size > MIN_MESSAGE_CHARS:
+        plan.append((0, floor, MIN_MESSAGE_CHARS))
+    return plan
+
+
+def message_at(text: str, chars: int, whole: int) -> str:
+    """*text* as a rung that keeps *chars* of it sends it.
+
+    *text* itself at *whole* or more, so rung 0 is the point's own clip. A shorter
+    rung is :func:`clip_message`, which never sends part of a key.
+    """
+    return text if chars >= whole else clip_message(text, chars)
+
+
+def history_chars(rows: Sequence[Mapping[str, Any]]) -> int:
+    """Characters of prior-turn text in *rows*, the ``history_chars`` a row records."""
+    return sum(len(str(row.get("text", ""))) for row in rows)
+
+
 def as_text(text: object) -> str:
     """*text* as a string, with ``None`` reading as empty rather than ``"None"``.
 
