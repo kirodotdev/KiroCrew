@@ -24,6 +24,8 @@ type GateOptions = {
  *
  * `checkFailed`: a teammate's own access check failed with no answer yet, so the
  * controls stay hidden and the surface says so (`retry` reads it again).
+ * `teammate`: the gate is open for a teammate, not the owner: the new-chat default
+ * then moves only with an All chats press from that session.
  */
 export function useApprovalModeGate(remote = false, { fetch = true, sessionKey = '' }: GateOptions = {}) {
   const { owner } = useViewerIsNotOwner(dashboardQueryClient, fetch)
@@ -32,6 +34,7 @@ export function useApprovalModeGate(remote = false, { fetch = true, sessionKey =
   const gate = useViewerClearsOwnerGate(dashboardQueryClient, needed && fetch)
   return {
     can: !remote && (owner || (teammateSession && gate.clears)),
+    teammate: !remote && !owner && teammateSession && gate.clears,
     checkFailed: needed && gate.failed,
     retry: gate.retry,
   }

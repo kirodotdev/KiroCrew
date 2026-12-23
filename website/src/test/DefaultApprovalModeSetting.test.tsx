@@ -25,12 +25,12 @@ import { ApiError } from '../api/apiError'
 vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => true }))
 
 const server = vi.hoisted(() => ({ mode: 'off', hold: false }))
-const gate = vi.hoisted(() => ({ open: true, failed: false, retry: vi.fn(), sessionKey: '' as string | undefined }))
+const gate = vi.hoisted(() => ({ open: true, teammate: false, failed: false, retry: vi.fn(), sessionKey: '' as string | undefined }))
 vi.mock('../components/approvalModeGate', () => ({
   APPROVAL_SESSION_PARAM: 'session',
   useApprovalModeGate: (_remote?: boolean, opts?: { sessionKey?: string }) => {
     gate.sessionKey = opts?.sessionKey
-    return { can: gate.open, checkFailed: gate.failed, retry: gate.retry }
+    return { can: gate.open, teammate: gate.teammate, checkFailed: gate.failed, retry: gate.retry }
   },
 }))
 const mocks = vi.hoisted(() => ({
@@ -68,6 +68,7 @@ beforeEach(() => {
   server.mode = 'off'
   server.hold = false
   gate.open = true
+  gate.teammate = false
   gate.failed = false
   gate.retry.mockReset()
   mocks.updateDashboardConfig.mockReset().mockImplementation((patch: { default_approval_mode: string }) => {
@@ -124,15 +125,28 @@ describe('DefaultApprovalModeSetting', () => {
     expect(gate.retry).toHaveBeenCalledTimes(1)
   })
 
-  it('names the session the chat menu came from on both writes, for a teammate', async () => {
-    server.mode = 'trust'
+  it("a teammate's pick is an All chats press from their session, and the switch shows it applied", async () => {
+    gate.teammate = true
+    // The press writes the new-chat default, as the gateway's does.
+    mocks.chatAllChatsMode.mockImplementation((mode: string) => {
+      server.mode = mode
+      return Promise.resolve({ ok: true, mode, applied: 2 })
+    })
     renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
-    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    const el = await select()
     expect(gate.sessionKey).toBe('dashboard:1')
-    await act(async () => { fireEvent.click(applySwitch()) })
-    expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('trust', 'dashboard:1', 'trust')
+    await act(async () => { fireEvent.change(el, { target: { value: 'trust_reads' } }) })
+    expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('trust_reads', 'dashboard:1', 'off')
+    expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
+    expect((await select()).value).toBe('trust_reads')
+  })
+
+  it("the owner's pick still saves the default only, with no session named", async () => {
+    renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
     fireEvent.change(await select(), { target: { value: 'trust_reads' } })
-    await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads', slot: 'dashboard:1' }))
+    await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' }))
+    expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
   })
 
   it('stores Normal as All chats off', async () => {

@@ -560,7 +560,8 @@ def teammate_in_session(request: Any, slot: Any) -> bool:
     """Whether *request* is a Shared Crew teammate's own, on *slot*, one of their sessions.
 
     The check a route runs when a teammate names the session they act from (the All
-    chats press, Settings' new-chat default): :func:`is_teammate_session`. Never raises.
+    chats press, Settings' Default Approval Mode row): :func:`is_teammate_session`.
+    Never raises.
     """
     try:
         from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate

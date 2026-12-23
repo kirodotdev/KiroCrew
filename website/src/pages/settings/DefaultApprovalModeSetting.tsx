@@ -10,7 +10,9 @@
  * The row is drawn for whoever passes `useCanSetApprovalModes`, the gate the
  * chat menu's "Change default mode" link uses; anyone else's save is refused. A
  * Shared Crew teammate passes only when the link named the session they came from
- * (`?session=`); both writes then name it, and the gateway checks it is theirs.
+ * (`?session=`). Their pick is an All chats press from that session: it sets the
+ * default and applies the mode to their own sessions, as the owner's "Apply to open
+ * chats" does, so the switch shows it applied. The gateway checks the session.
  * Modes the `approval_modes` policy disables are not offered. A stored one shows
  * no value, with a note naming the blocked mode, so picking Normal stores `off`.
  */
@@ -92,8 +94,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const yoloRefused = refusedFrame !== undefined
   const pressPending = useAllChatsPressInFlight()
   const save = useMutation({
-    mutationFn: (m: StartMode) => api.updateDashboardConfig(
-      sessionKey ? { default_approval_mode: stored(m), slot: sessionKey } : { default_approval_mode: stored(m) }),
+    mutationFn: (m: StartMode) => api.updateDashboardConfig({ default_approval_mode: stored(m) }),
     onSuccess: (_data, m) => {
       qc.setQueryData<DashboardConfig>(['dashboardConfig'], cached =>
         cached ? { ...cached, default_approval_mode: stored(m) as DashboardConfig['default_approval_mode'] } : cached)
@@ -107,7 +108,6 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   // A stored mode the policy disables shows no value (the note under the row names
   // it), so picking Normal is a real change and stores `off`.
   // No config yet means an unknown default, not Normal.
-  const value = !config.data ? '' : save.isPending && save.variables ? save.variables : refused(current) ? '' : current
   const options = OPTIONS.filter(m => !refused(m))
   const loaded = config.isSuccess
 
@@ -123,6 +123,11 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const apply = useMutation({
     mutationFn: (m: StartMode) => api.chatAllChatsMode(m, sessionKey, shown),
     onSuccess: (reply, m) => {
+      // The press set the default to the mode it applied: the row shows it at once,
+      // and the switch stands for it (a teammate's pick turns it on here).
+      qc.setQueryData<DashboardConfig>(['dashboardConfig'], cached =>
+        cached ? { ...cached, default_approval_mode: stored(m) as DashboardConfig['default_approval_mode'] } : cached)
+      setOnFor(m)
       setApplied({ mode: m, saved: reply?.saved !== false, count: typeof reply?.applied === 'number' ? reply.applied : 0 })
       // Each chat's picker reads Approve for me from its own capabilities read.
       void qc.invalidateQueries({ queryKey: ['slot-selection-capabilities'] })
@@ -150,6 +155,10 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       void qc.invalidateQueries({ queryKey: ['dashboardConfig'] })
     },
   })
+  // A pick still saving shows as picked: the owner's save, or a teammate's press.
+  const pendingPick = save.isPending && save.variables ? save.variables
+    : gate.teammate && apply.isPending && apply.variables ? apply.variables : null
+  const value = !config.data ? '' : pendingPick ? pendingPick : refused(current) ? '' : current
   if (!canSet) {
     // A teammate's access check that failed: say so, with a retry, rather than drop
     // the row without a word. The row stays hidden until the gateway confirms.
@@ -206,10 +215,20 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
           if (refused(v as StartMode)) return
           // A new default never rides the switch: it goes back off, so open chats keep their mode.
           setOnFor(null)
+          if (gate.teammate) {
+            // A teammate's pick is an All chats press from their session: it sets the
+            // default and applies it to their sessions, and the switch then says so.
+            if (!statusKnown || gatewayYolo || !claimAllChatsPress()) return
+            setApplyFailed('')
+            setRefusedFrame(undefined)
+            setApplied(null)
+            apply.mutate(v as StartMode)
+            return
+          }
           save.mutate(v as StartMode)
         }}
         disabled={disabled || !loaded || !statusKnown || pressPending}
-        busy={save.isPending}
+        busy={save.isPending || (gate.teammate && apply.isPending)}
         // A literal: the settings-search extractor reads it from the source.
         configKey="dashboard.default_approval_mode"
       />

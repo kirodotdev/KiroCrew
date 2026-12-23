@@ -118,7 +118,9 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "default_session_folder",
             "model_picker_hidden_models_add",
             "model_picker_hidden_models_remove",
-            # The session a teammate sets the new-chat default from; read, never written.
+            # The session a chat menu link named (Settings' ``?session=``). Read for
+            # nothing here: the new-chat default stays the machine owner's, and a
+            # teammate's reaches it only through an All chats press in a session.
             "slot",
         }
         # One-release backward-compat shim for removed key; delete after all clients update.
@@ -265,31 +267,16 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=400,
                 )
             updates["default_memory_mode"] = val
-        # Who the write's audit names: the dashboard, or a teammate who set the default.
-        audit_key = "dashboard"
         if "default_approval_mode" in body:
-            from kiro_crew.dashboard import deny_override
             from kiro_crew.dashboard.handlers.source_providers import (
                 is_host_owner_dashboard_request,
             )
 
             # The start mode of the machine owner's own new chats, Trust included,
-            # is the owner's to set, and in a session a Shared Crew teammate's too:
-            # the request names that session (``slot``), which must be one of the
-            # teammate's sessions (``is_teammate_session``: never a Bot's), as the
-            # All chats route requires (the decision record "a Shared Crew teammate
-            # gets the owner's permission settings and turn rights in a session").
-            # A relayed pane (which the relay already refuses this route) gives no
-            # standing grant.
-            raw_slot = body.get("slot")
-            slots = getattr(request.app.get("state"), "_slots", {})
-            session = slots.get(raw_slot) if isinstance(raw_slot, str) and raw_slot else None
-            teammate_ok = deny_override.teammate_in_session(request, session)
-            if teammate_ok:
-                audit_key = ":".join(("dashboard", str(request.get("user") or "teammate")))
-            if relayed_by_pane(request) or not (
-                is_host_owner_dashboard_request(request) or teammate_ok
-            ):
+            # is theirs to set: a Shared Crew teammate passes the owner gate above
+            # but may not choose it for them, and a relayed pane (which the relay
+            # already refuses this route) gives no standing grant.
+            if not is_host_owner_dashboard_request(request) or relayed_by_pane(request):
                 _sel().log_tool_invocation(
                     session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
                 )
@@ -895,7 +882,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 status=500,
             )
         _sel().log_tool_invocation(
-            session_key=audit_key, tool_name="dashboard_config_write", outcome="success"
+            session_key="dashboard", tool_name="dashboard_config_write", outcome="success"
         )
         chips_written = updates.get("session_card_source_links")
         if isinstance(chips_written, bool):

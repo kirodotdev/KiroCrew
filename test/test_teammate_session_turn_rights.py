@@ -15,6 +15,7 @@ source, so a new seam that carries one and not the other fails here.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import tokenize
 from pathlib import Path
@@ -95,6 +96,31 @@ def test_every_owner_mark_site_carries_the_teammate_mark() -> None:
                 missing.append(f"{rel}: {owner} without {teammate}")
             elif owner == "_steer_owner_origin" and counts[owner] != counts[teammate]:
                 missing.append(f"{rel}: {counts[owner]} {owner} but {counts[teammate]} {teammate}")
+    assert not missing, "\n".join(missing)
+
+
+def test_every_call_that_passes_the_owner_mark_passes_the_teammate_mark() -> None:
+    """Per call, not per module: a send, steer, queue or turn dispatch that names the
+    owner mark names the teammate mark beside it, outside the owner-only readers."""
+    import ast
+
+    call_pairs = {
+        "_directive_owner_origin": "_directive_teammate_origin",
+        "directive_owner_origin": "directive_teammate_origin",
+        "owner_origin": "teammate_origin",
+    }
+    missing: list[str] = []
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        if rel in _OWNER_ONLY_READERS:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            names = {kw.arg for kw in node.keywords if kw.arg}
+            for owner, teammate in call_pairs.items():
+                if owner in names and teammate not in names:
+                    missing.append(f"{rel}:{node.lineno}: {owner} without {teammate}")
     assert not missing, "\n".join(missing)
 
 
@@ -798,15 +824,10 @@ async def test_a_teammates_all_chats_press_reaches_only_their_sessions(tmp_path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("named", "allowed"),
-    [("s1", True), ("bot-1", False), ("", False), ("gone", False)],
-)
-async def test_a_teammate_sets_the_new_chat_default_only_from_their_session(
-    tmp_path, named: str, allowed: bool
-) -> None:
-    """Settings' Default Approval Mode row names the session the teammate came from;
-    the gateway takes it only for a teammate's session, never a Bot's or none."""
+@pytest.mark.parametrize("named", ["s1", "bot-1", "", "gone"])
+async def test_a_teammate_never_saves_the_new_chat_default_on_its_own(tmp_path, named: str) -> None:
+    """The new-chat default is the owner's write: a teammate's reaches it only through
+    an All chats press in a session, never a stand-alone save, with or without a key."""
     from kiro_crew.dashboard.handlers import files as files_mod
 
     path = tmp_path / "config.json"
@@ -819,27 +840,13 @@ async def test_a_teammate_sets_the_new_chat_default_only_from_their_session(
     body: dict = {"default_approval_mode": "trust"}
     if named:
         body["slot"] = named
-    audit = MagicMock()
-    with (
-        patch("kiro_crew.config.loader.config_path", return_value=path),
-        patch.object(files_mod, "_sel", return_value=audit),
-    ):
+    with patch("kiro_crew.config.loader.config_path", return_value=path):
         async with TestClient(TestServer(app)) as client:
             resp = await client.put("/api/dashboard/config-test", json=body)
             answer = await resp.json()
-    written = "default_approval_mode" in path.read_text(encoding="utf-8")
-    if allowed:
-        assert resp.status == 200, answer
-        assert written
-        # The audit names the teammate, not the dashboard the owner's writes name.
-        from teammate_caller import TEAMMATE_SUBJECT
-
-        keys = [c.kwargs.get("session_key") for c in audit.log_tool_invocation.call_args_list]
-        assert f"dashboard:{TEAMMATE_SUBJECT}" in keys
-    else:
-        assert resp.status == 403
-        assert answer["code"] == "default_approval_mode_owner_only"
-        assert not written
+    assert resp.status == 403
+    assert answer["code"] == "default_approval_mode_owner_only"
+    assert "default_approval_mode" not in path.read_text(encoding="utf-8")
 
 
 def test_a_continue_after_the_owners_regenerate_keeps_a_teammates_request_in_mode(
@@ -877,3 +884,66 @@ def test_a_continue_after_the_owners_regenerate_keeps_a_teammates_request_in_mod
     assert outside_text.request_is_outside([row]) is False
     outside_text.note_row(turn(teammate=False, owner=False, outside=True), row)
     assert outside_text.request_is_outside([row]) is True, "an outside replay still says so"
+
+
+@pytest.mark.parametrize("teammate", [False, True])
+def test_a_teammates_approve_for_me_press_is_audited_under_their_own_name(
+    monkeypatch, teammate: bool
+) -> None:
+    """The Approve for me switch names who pressed it, as a mode pick does."""
+    from aiohttp.test_utils import TestClient, TestServer
+    from teammate_caller import TEAMMATE_SUBJECT
+
+    from kiro_crew.dashboard import chat_handlers
+    from kiro_crew.dashboard.chat_api import slot_effort
+    from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+    callers: list[str] = []
+
+    def _deny(*, caller, **_kw):
+        callers.append(caller)
+        return web.json_response({"ok": False}, status=403)
+
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_handlers, "approve_for_me_offered_on", lambda _slot: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_refresh_engine_support", lambda: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_permitted", lambda: False)
+    monkeypatch.setattr(chat_handlers, "_switch_target_busy", lambda *_a: False)
+    monkeypatch.setattr(chat_handlers, "_deny_approval_mode", _deny)
+    monkeypatch.setattr(
+        slot_effort,
+        "_configured_backend_for_slot",
+        AsyncMock(return_value=next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))),
+    )
+    slot = _ChatSlot("test")
+    state = MagicMock()
+    state._slots = {slot.key: slot}
+    state.sessions.get_provider = MagicMock(return_value=None)
+    state._approve_for_me_keys = set()
+
+    @web.middleware
+    async def _who(request: web.Request, handler):
+        if teammate:
+            publish_teammate(request)
+        else:
+            request["app"] = ""
+            request["is_dashboard_user"] = True
+            request["user"] = "local-app"
+        return await handler(request)
+
+    app = web.Application(middlewares=[_who])
+    app["state"] = state
+    app.router.add_post(
+        "/api/chat/slots/{slot}/approve-for-me", chat_handlers.api_chat_slot_approve_for_me
+    )
+
+    async def _run() -> int:
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/slots/test/approve-for-me", json={"enabled": True})
+            return resp.status
+
+    assert asyncio.run(_run()) == 403
+    expected = (
+        f"dashboard:approve_for_me:{TEAMMATE_SUBJECT}" if teammate else "dashboard:approve_for_me"
+    )
+    assert callers == [expected]
