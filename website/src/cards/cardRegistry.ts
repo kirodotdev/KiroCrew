@@ -297,13 +297,6 @@ function themeAction(card: Pick<Card, 'changes'>): 'install' | 'update' | null {
 function themeRow(c: CardChange): CardChange {
   switch (c.field) {
     case 'theme': return { ...c, label: i18nT('components.changeCards.theme_row_theme') }
-    case 'action': return {
-      ...c,
-      label: i18nT('components.changeCards.theme_action_label'),
-      after: i18nT(c.action === 'update'
-        ? 'components.changeCards.theme_action_update'
-        : 'components.changeCards.theme_action_install'),
-    }
     case 'source': return {
       ...c,
       label: i18nT('components.changeCards.theme_row_source'),
@@ -404,7 +397,10 @@ export function cardChanges(card: Pick<Card, 'kind' | 'params' | 'changes'> & Pa
   // A memory card's rows are drawn as its ticked list (MemoryChangesBody).
   if (card.kind === 'crewmate.memory' || card.kind === 'memory.send') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
   // A theme card's rows, which are what the owner approves, in the reader's language.
-  if (card.kind === 'theme.install' && themeAction(card)) return card.changes.map(themeRow)
+  // Its title and button already say install or update, so the action row is not drawn.
+  if (card.kind === 'theme.install' && themeAction(card)) {
+    return card.changes.filter(c => c.field !== 'action').map(themeRow)
+  }
   const wording = listOp(card)?.wording
   if (!wording || card.changes.length !== 1) return card.changes
   return [{ ...card.changes[0], label: wording.label() }]

@@ -77,7 +77,10 @@ describe('theme.install card', () => {
   it('renders update and declared-Level-2 rows without tree statistics', () => {
     mount(card())
     expect(screen.getByText('Update theme “LCARS”')).toBeInTheDocument()
-    expect(screen.getByText('Update installed theme')).toBeInTheDocument()
+    expect(screen.getByTestId('change-card-apply')).toHaveTextContent('Update theme')
+    // The title and button say install or update; no row says it a third time.
+    expect(screen.queryByText('Action')).not.toBeInTheDocument()
+    expect(screen.queryByText('Update installed theme')).not.toBeInTheDocument()
     // Level 2 is said once, by the risk note.
     expect(screen.getByText('Level 2 themes may run script inside the dashboard.')).toBeInTheDocument()
     expect(screen.queryByText('May run script')).not.toBeInTheDocument()
@@ -85,12 +88,11 @@ describe('theme.install card', () => {
     expect(screen.queryByText('Size')).not.toBeInTheDocument()
   })
 
-  it('says install or update in the reader\'s language: title, action row and button', async () => {
+  it('says install or update in the reader\'s language: title and button', async () => {
     await i18next.changeLanguage('de')
     try {
       const update = mount(card())
       expect(screen.getByText('Theme „LCARS“ aktualisieren')).toBeInTheDocument()
-      expect(screen.getByText('Installiertes Theme aktualisieren')).toBeInTheDocument()
       expect(screen.getByTestId('change-card-apply')).toHaveTextContent('Theme aktualisieren')
       update.unmount()
       const install = card()
@@ -100,7 +102,6 @@ describe('theme.install card', () => {
         : c)
       mount(install)
       expect(screen.getByText('Theme „LCARS“ installieren')).toBeInTheDocument()
-      expect(screen.getByText('Neues Theme installieren')).toBeInTheDocument()
       expect(screen.getByTestId('change-card-apply')).toHaveTextContent('Theme installieren')
     } finally {
       await i18next.changeLanguage('en')
