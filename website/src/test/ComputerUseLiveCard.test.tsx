@@ -19,9 +19,17 @@ import { relaySessionKey } from '../hooks/useComputerUseFrame'
 import { dashboardAutomationSlotKey } from '../monitoring/automation'
 import { TOP_OVERLAY_ATTR } from '../pages/chat/browserLiveClearance'
 import { renderWithProviders } from './helpers'
+import { useDesktopAgentOffered } from '../hooks/useDesktopAgent'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 import { settingsRoute } from '../components/commandPalette/settingsRoute'
-import { LIVE_VIEW_SETTING_ID } from '../pages/chat/ComputerUseLiveParts'
+import { COMPUTER_USE_SETTING_ID, LIVE_VIEW_SETTING_ID } from '../pages/chat/computerUseLiveCaption'
+import { DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR } from '../hooks/settingHighlightIds'
+
+// The desktop agent's setup shows only in its Mac app, which this page is not unless a test says so.
+vi.mock('../hooks/useDesktopAgent', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/useDesktopAgent')>(),
+  useDesktopAgentOffered: vi.fn(() => false),
+}))
 
 /**
  * The live desktop card in the chat: where TurnBlock puts it (in the transcript, at
@@ -73,6 +81,7 @@ let visibility: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
   computerUseLiveStore.__resetForTests()
+  vi.mocked(useDesktopAgentOffered).mockReturnValue(false)
   observed = []
   vi.stubGlobal('IntersectionObserver', FakeIO)
   ctx = { drawImage: vi.fn() }
@@ -198,7 +207,7 @@ describe('the card\'s faces', () => {
     expect(screen.getByTestId('cu-live-app')).toHaveTextContent(/^TextEdit$/)
     expect(inlineCanvas().className).not.toContain('hidden')
     expect(screen.getByTestId('cu-live-frame-box').style.aspectRatio).toBe('640 / 400')
-    expect(screen.getByTestId('cu-live-status')).toHaveTextContent('Live · read-only')
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent('Read-only')
   })
 
   it('paused: the frame stays, the badge goes, and the line says why', async () => {
@@ -213,8 +222,8 @@ describe('the card\'s faces', () => {
     expect(state()).toBe('paused')
     expect(screen.queryByTestId('cu-live-badge')).toBeNull()
     expect(inlineCanvas().className).not.toContain('hidden')
-    expect(screen.getByTestId('cu-live-status')).toHaveTextContent('Paused: screen locked')
-    expect(screen.getByTestId('cu-live-time')).toHaveTextContent(`updated ${fmtTimeNumeric(at(30))}`)
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent('Live view paused: screen locked')
+    expect(screen.getByTestId('cu-live-time')).toHaveTextContent(`Last live picture ${fmtTimeNumeric(at(30))}`)
   })
 
   it('waiting for another chat\'s window: the frame stays, the badge goes, and the line says so', async () => {
@@ -230,13 +239,13 @@ describe('the card\'s faces', () => {
     expect(screen.queryByTestId('cu-live-badge')).toBeNull()
     expect(inlineCanvas().className).not.toContain('hidden')
     expect(screen.getByTestId('cu-live-status')).toHaveTextContent(/^Paused: waiting for another chat's window$/)
-    expect(screen.getByTestId('cu-live-time')).toHaveTextContent(`updated ${fmtTimeNumeric(at(30))}`)
+    expect(screen.getByTestId('cu-live-time')).toHaveTextContent(`Last live picture ${fmtTimeNumeric(at(30))}`)
     // Its own next tick returned: live again on the same stream.
     await act(async () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'live', reason: '' })
     })
     expect(state()).toBe('live')
-    expect(screen.getByTestId('cu-live-status')).toHaveTextContent('Live · read-only')
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent('Read-only')
   })
 
   it('off: the relayed screenshots, a line that says the view is off, and the way to turn it on', async () => {
@@ -267,20 +276,24 @@ describe('the card\'s faces', () => {
     expect(screen.getByTestId('computer-use-live-card')).not.toHaveTextContent(/relayed|screenshot/i)
   })
 
-  it('a stream that ran and then stopped as the view went off says it stopped', async () => {
+  it.each([
+    ['live_off', 'Live view stopped: turned off in Settings', LIVE_VIEW_SETTING_ID, 'Turn on in Settings'],
+    ['disabled', 'Live view stopped: Computer Use off', COMPUTER_USE_SETTING_ID, 'Turn on Computer Use in Settings'],
+  ])('a stream that ran and stopped as a switch went off (%s) links to that switch, over its last frame', async (reason, line, setting, words) => {
     await show()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
     await settle()
-    await act(async () => {
-      computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'ended', reason: 'live_off' })
-    })
-    await settle()
-    expect(screen.getByTestId('cu-live-status')).toHaveTextContent(/^Stopped: live view off$/)
-    expect(screen.queryByTestId('cu-live-settings')).toBeNull()
+    await act(async () => { computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'ended', reason }) })
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent(line)
+    // The words name Computer Use where that is the switch: it allows more than a live view.
+    expect(screen.getByTestId('cu-live-settings').textContent).toBe(words)
+    const row = SETTINGS_REGISTRY.find(r => r.id === setting)!
+    expect(screen.getByTestId('cu-live-settings')).toHaveAttribute('href', settingsRoute(row))
+    expect(screen.getByTestId('cu-live-time')).toHaveTextContent(/^Last live picture /)
   })
 
   it('relay and waiting: the relayed screenshot, else the line that says when one comes', async () => {
-    visibility.mockImplementation(async () => ({ ok: false, code: 'computer_use_disabled' }))
+    visibility.mockImplementation(async () => ({ ok: false, code: 'unknown_session' }))
     await show()
     expect(state()).toBe('waiting')
     expectNoPictureYet()
@@ -290,8 +303,35 @@ describe('the card\'s faces', () => {
     await act(async () => { pushRelayFrame() })
     await settle()
     expect(state()).toBe('relay')
-    expect(screen.getByTestId('cu-live-status')).toHaveTextContent(/^Not updating$/)
-    expect(screen.getByTestId('cu-live-time')).toHaveTextContent(/^updated /)
+    // The picture says all there is: whose look it is, and when.
+    expect(screen.queryByTestId('cu-live-status')).toBeNull()
+    expect(screen.getByTestId('cu-live-time')).toHaveTextContent(/^Agent's screenshot \d/)
+  })
+
+  it('screenshots denied links to that switch, by name, only in the app that shows it', async () => {
+    const denied = async () => {
+      const view = await show()
+      await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
+      await settle()
+      await act(async () => {
+        computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'paused', reason: 'observation_withheld' })
+      })
+      await settle()
+      expect(screen.getByTestId('cu-live-status')).toHaveTextContent(/^Live view stopped: screenshots denied$/)
+      return view
+    }
+    const browser = await denied()
+    expect(screen.queryByTestId('cu-live-settings')).toBeNull()
+    browser.unmount()
+    vi.mocked(useDesktopAgentOffered).mockReturnValue(true)
+    await denied()
+    const link = screen.getByTestId('cu-live-settings')
+    expect(link).toHaveTextContent(/^Allow screenshots in Settings$/)
+    const to = new URL(link.getAttribute('href')!, 'http://x')
+    expect(to.pathname).toBe('/settings/computer-use')
+    // The setup's own switch, never the page's "Attach screenshots" (`DesktopAgentCard.test.tsx`
+    // holds the anchor to that row, `useSettingHighlight.test.ts` waits for it to mount).
+    expect(to.searchParams.get('highlight')).toBe(`key:${DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR}`)
   })
 
   it('waiting with the live view on: the empty picture over a footer that names no screenshot', async () => {
@@ -317,7 +357,9 @@ describe('the card\'s faces', () => {
     expect(inlineCanvas()).toBe(canvas)
     expect(canvas.width).toBe(640)
     expect(canvas.className).not.toContain('hidden')
-    expect(screen.getByTestId('cu-live-done-meta')).toHaveTextContent(`Ended · updated ${fmtTimeNumeric(at(30))}`)
+    expect(screen.getByTestId('cu-live-done-meta')).toHaveTextContent(`Ended · Last live picture ${fmtTimeNumeric(at(30))}`)
+    // It wraps in a narrow card, as the footer does, so the time is never cut.
+    expect(screen.getByTestId('cu-live-done-meta').className).not.toMatch(/truncate|nowrap/)
     expect(screen.queryByTestId('cu-live-badge')).toBeNull()
     // It stopped watching, and watches no more.
     expect(visibility.mock.calls.slice(calls)).toEqual([[KEY, false]])
@@ -493,7 +535,7 @@ describe('the turn ends in a transcript that follows its tail', () => {
     expect(canvas.width).toBe(800)
     expect(canvas.className).not.toContain('hidden')
     expect(screen.queryByTestId('cu-live-relayed')).toBeNull()
-    expect(screen.getByTestId('cu-live-done-meta')).toHaveTextContent(`Ended · updated ${fmtTimeNumeric(at(20))}`)
+    expect(screen.getByTestId('cu-live-done-meta')).toHaveTextContent(`Ended · Last live picture ${fmtTimeNumeric(at(20))}`)
   })
 
   it('shows the turn\'s relayed screenshot when no live frame ever painted', async () => {
@@ -511,7 +553,7 @@ describe('the turn ends in a transcript that follows its tail', () => {
     expect(state()).toBe('ended')
     expect(screen.getByTestId('cu-live-relayed')).toBeInTheDocument()
     expect(inlineCanvas().className).toContain('hidden')
-    expect(screen.getByTestId('cu-live-done-meta')).toHaveTextContent(`Ended · updated ${fmtTimeNumeric(at(5))}`)
+    expect(screen.getByTestId('cu-live-done-meta')).toHaveTextContent(`Ended · Agent's screenshot ${fmtTimeNumeric(at(5))}`)
   })
 })
 

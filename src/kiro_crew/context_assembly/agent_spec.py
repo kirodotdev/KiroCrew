@@ -182,6 +182,30 @@ def harness_reads_agents_md(
     return claude_memory_imports_agents_md(project)
 
 
+def claude_loaded_user_files(
+    provider_type: str | None, project: str | None, *, user_memory_loaded: frozenset[str]
+) -> frozenset[Path]:
+    """Resolved steering files the session's Claude Code loads whole from
+    ``~/.claude/rules``, so Crew sends none of them again.
+
+    Empty on every other harness. *user_memory_loaded* is the live provider's record of
+    the files this session loaded when it started (``LLMProvider.user_memory_loaded``).
+    Claude Code does not read them again until a compaction, so a file counts only while
+    the disk still answers the same (:func:`kiro_crew.steering_plan.claude_user_memory_stamps`):
+    one linked or edited since is sent by Crew.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    if not isinstance(user_memory_loaded, frozenset) or not user_memory_loaded:
+        return frozenset()
+    if not ctx.is_claude_code(provider_type):
+        return frozenset()
+    from kiro_crew.steering_plan import claude_user_memory_stamps
+
+    now = claude_user_memory_stamps(project)
+    return frozenset(path for stamp, path in now.items() if stamp in user_memory_loaded)
+
+
 def _parent_claude_memory(project_root: Path | None) -> list[str]:
     """``file://`` entries for the ``CLAUDE.md`` files of each folder above *project_root*,
     up to and including its repository root (the nearest folder with a ``.git`` entry).
@@ -300,6 +324,7 @@ def _load_steering_resources(
     claude_memory: bool = False,
     claude_memory_only: bool = False,
     claude_local_memory: bool = False,
+    harness_loaded: Collection[Path] = frozenset(),
 ) -> str:
     """The steering text :func:`steering_resource_documents` keeps, joined.
 
@@ -318,6 +343,7 @@ def _load_steering_resources(
             claude_memory=claude_memory,
             claude_memory_only=claude_memory_only,
             claude_local_memory=claude_local_memory,
+            harness_loaded=harness_loaded,
         )
         if body is not None and str(resolved) not in off
     ]
@@ -335,6 +361,7 @@ def steering_resource_documents(
     claude_memory: bool = False,
     claude_memory_only: bool = False,
     claude_local_memory: bool = False,
+    harness_loaded: Collection[Path] = frozenset(),
 ) -> list[tuple[Path, Path, str | None]]:
     r"""``(path, resolved, body)`` for each document the steering load admits.
 
@@ -356,6 +383,8 @@ def steering_resource_documents(
     itself, through the same admission gate. *claude_memory_only* loads those files
     alone, for a member or named-agent session whose own steering arrives elsewhere.
     *claude_local_memory* adds ``CLAUDE.local.md`` (:func:`crew_loads_claude_local_memory`).
+    *harness_loaded* are resolved files the harness loads itself
+    (:func:`claude_loaded_user_files`), left out as ``AGENTS.md`` is.
 
     Loads steering files from the agent config's resources array.
 
@@ -393,7 +422,7 @@ def steering_resource_documents(
             return _admitted_documents(
                 [*resources, *_claude_memory_imports(resources, project_root)],
                 project_root,
-                set(),
+                set(harness_loaded),
                 linked_anywhere=frozenset(resources),
             )
         cfg_path = ctx.kiro_agents_dir() / "kirocrew.json"
@@ -434,16 +463,16 @@ def steering_resource_documents(
         # that reaches the same file another way is the same file. Folded like
         # every identity compare here, so a resolve that kept the ``\\?\``
         # prefix cannot admit a second copy of a document.
-        read_by_harness = (
-            {strip_extended_length_prefix((project_root / "AGENTS.md").resolve())}
-            if harness_reads_agents_md and project_root is not None
-            else set()
-        )
+        read_by_harness = set(harness_loaded)
+        if harness_reads_agents_md and project_root is not None:
+            read_by_harness.add(
+                strip_extended_length_prefix((project_root / "AGENTS.md").resolve())
+            )
     except Exception as exc:
         logger.debug("steering load failed: %s", type(exc).__name__)
         return []
     return _admitted_documents(
-        resources, project_root, set(read_by_harness), linked_anywhere=frozenset(memory)
+        resources, project_root, read_by_harness, linked_anywhere=frozenset(memory)
     )
 
 

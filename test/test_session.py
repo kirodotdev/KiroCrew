@@ -736,8 +736,10 @@ class TestWarmPool:
 
     @pytest.mark.asyncio
     async def test_background_session_not_expired(self, cfg):
-        """Background session is never expired by idle cleanup."""
+        """Where every one-liner runs on it, ``_bg`` is never expired by idle cleanup."""
         import time
+
+        cfg.agent.acp_backend = "claude"
 
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         await mgr.start_pool()

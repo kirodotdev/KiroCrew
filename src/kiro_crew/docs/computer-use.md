@@ -683,7 +683,10 @@ theirs. The side chat, a chat inside an app and the crew chat window show no car
 sub-agent works in a session of its own, so the window it drives shows in no chat.
 
 For a live picture, turn on **Live view of the agent's window** in
-Settings > Computer Use > **More**. It is off by default. While the card is on screen
+Settings > Computer Use > **More**. It is off by default. On Linux, first check your
+screen locker: one that tells nobody that the screen is locked, such as i3lock, slock or
+xsecurelock started without xss-lock, pauses the live view only while its own window
+covers the agent's window. While the card is on screen
 (or expanded) in a tab you can see and the agent works, Kiro Crew captures that window
 itself, up to the **Max frame rate** you pick (1, 2 or 5 frames a second). Capturing
 takes at most a quarter of the time, so a large window updates more slowly. Up to three
@@ -692,28 +695,49 @@ one chat alone. Each frame passes the same checks as the agent's own screenshot,
 window is read again right after each capture, so a password field that appears during
 one holds that frame too. Frames are never saved or shown to the agent.
 
-- The line under the picture says **Live**, or why the stream paused or stopped: a
-  password field on screen, an app that is off limits, a locked screen, and so on.
-  When three other chats are already streaming, the card says **Starts when another
-  chat's live view ends.** When another chat's window is slow to answer, that chat's own
-  card says **Stopped: capture too slow**. The other chats' cards say **Paused: waiting
-  for another chat's window** until each takes its next picture, a few seconds after that
-  window answers. On Linux the agents and the live view share one connection to the
-  desktop's accessibility service, so a card also says **Paused: waiting for another
-  chat's window** while another chat's agent uses it, until its next picture. With many
-  chats driving at once, a card may say so most of the time. On Windows a minimized
-  window says **Paused: window minimized**; on a Mac a minimized or hidden window says
-  **Paused: window unavailable**. When it pauses or stops, the card keeps the last live picture
-  and its time until a newer screenshot of the agent arrives. When you scroll the card far
-  away or open another chat and come back, it can first show the agent's newest
-  screenshot of this turn until the next live picture. **Not updating** means the picture is from the time shown beside it,
-  not the window now. Before the first picture the card says **No picture yet.**, and
+- While the live view runs, the card's top row says **Live**. The line under the picture
+  always speaks of the live view, never of the agent's work, which goes on. A line that
+  says **paused**, **waits** or **starts** ends by itself; **Live view stopped** and **Live
+  view is off** need you. Where a switch brings it back, a link beside the line opens
+  Settings at that switch: **Turn on in Settings**, **Turn on Computer Use in Settings**
+  or, in the Mac app, **Allow screenshots in Settings**.
+- It pauses for a password field on screen, an app that is off limits, a locked screen, a
+  minimized window and so on, and the line names the reason. **Live view paused: agent
+  idle** ends when the agent acts again, and **Live view paused: capture too slow** with
+  the agent's next screenshot. On Windows a minimized window says **window minimized**; on
+  a Mac a minimized or hidden window says **window unavailable**.
+- It stops when the live view or Computer Use is turned off, and **Computer Use not allowed
+  here** says that your organization's policy or this edition keeps it off, whatever the
+  switch says. The line stays until that is
+  undone; from then on, until the agent acts again, the card says only which picture it
+  shows and when that was taken. A card that stayed on screen notices within ten seconds.
+- It stops, or never starts, when the desktop agent may not see screenshots, and with **can't reach a
+  desktop** when Kiro Crew was started over SSH or as a service, when nobody is signed in,
+  or when the private desktop cannot start again by itself: start Kiro Crew from inside
+  your desktop, or see what Settings > Computer Use says about the private desktop. A
+  private desktop that is starting, or that starts with the agent's next action, does not
+  give this line. The card says so from the agent's first Computer Use action
+  on, also before any picture, for as long as the turn runs. Once it is undone, the live
+  view starts with the agent's next action; until then the card says **agent idle**.
+- When three other chats are already streaming, the card says **Starts when another
+  chat's live view ends.** When another chat's window is slow to answer, the card says
+  **Paused: waiting for another chat's window**, until its own next picture, a few seconds
+  after that window answers. On Linux the agents and the live view share one connection to
+  the desktop's accessibility service, so a card also says so while another chat's agent
+  uses it, and with many chats driving at once it may say so most of the time.
+- The line also names a picture that is not live, with its time. **Last live
+  picture** is the last one the live view showed, kept until a newer screenshot of the
+  agent arrives. **Agent's screenshot** is what the agent itself last looked at. When you
+  scroll the card far away or open another chat and come back, the last live picture is
+  gone: the card first shows the agent's newest screenshot of this turn, until the next
+  live picture.
+- Before the first picture the card says **No picture yet.**, and
   its info icon says that windows with a password field are never shown. With the live
   view off (the
   default), the line says **Live view is off**, and **Turn on in Settings** opens
   Settings at that switch for you to turn on; the chat never turns it on itself.
-  **Stopped: live view off** means a stream ran and then stopped because the setting
-  was turned off.
+  **Live view stopped: turned off in Settings** means it ran and then stopped because the
+  setting was turned off, and has the same link.
 - The stream stops once no tab shows the card (you scroll it away or hide the tab), ten
   seconds after the agent's last action, and at the end of its turn.
 - Every dashboard signed in as this computer's owner gets the frames, including one you
@@ -732,12 +756,23 @@ one holds that frame too. Frames are never saved or shown to the agent.
   the window is not responding. A window that stops responding while a frame is being
   read stops the stream instead, until the agent's next screenshot of that window.
 - On Linux the stream pauses while the screen is locked, and while another window
-  covers the agent's window. It asks the desktop's screen saver before each frame (the
-  GNOME, MATE, Cinnamon and Xfce screen savers, and any that answers as the freedesktop
-  one); when it cannot get an answer, it pauses as if the screen were locked. A screen
-  locker that does not answer on the session bus, such as xscreensaver, is not asked,
-  so the stream pauses only while its lock covers the agent's window. The private
-  desktop has no lock screen, so it never pauses for one.
+  covers the agent's window. Before each frame it asks everyone who may know: the GNOME,
+  MATE, Cinnamon and Xfce screen savers and any that answers as the freedesktop one,
+  xscreensaver, and the login manager, which xss-lock tells. One of them saying locked is
+  enough, and when it cannot get an answer it pauses as if the screen were locked. So a
+  Kiro Crew that may not open the system's message bus
+  (`/run/dbus/system_bus_socket`), as under AppArmor or in a rootless container, stays
+  paused as **screen locked** all the time, since a lock recorded there cannot be ruled
+  out: let it open that socket, or run it outside the confinement. With
+  two desktops of yours on one computer, a lock on either pauses both, unless only
+  xscreensaver knows of it: that one speaks for its own display. A message
+  bus of another user, which a gateway started with that user's environment can hold, is
+  passed over, as long as your own session's bus answers. An xscreensaver that was killed
+  while the screen was locked leaves its lock behind: start it again. An xss-lock that was
+  killed then does too: start it again, then lock the screen and unlock it once. A screen
+  locker that
+  tells none of them is not seen, so the stream then pauses only while its lock covers the
+  agent's window. The private desktop has no lock screen, so it never pauses for one.
 - On a computer whose driver cannot stream, the card says so and keeps showing the
   agent's screenshots.
 - To watch from another computer, forward the dashboard's port over SSH
