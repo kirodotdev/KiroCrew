@@ -17,7 +17,13 @@ from unittest.mock import AsyncMock, MagicMock
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import (
+    echo_daemon,
+    grant_frame,
+    registers_name_only,
+    release,
+    start_front,
+)
 
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import http_front, http_per_chat, socketsec
@@ -57,28 +63,10 @@ def _front_rows(seen: list[dict]) -> list[tuple]:
     ]
 
 
-async def _daemon(reader, writer, identity) -> None:
-    json.loads(await reader.readline())
-    writer.write(b'{"type":"registered"}\n')
-    json.loads(await reader.readline())
-    writer.write(b'{"type":"ready"}\n')
-    await writer.drain()
-    while line := await reader.readline():
-        msg = json.loads(line)
-        if "id" in msg and "method" in msg:
-            writer.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}).encode())
-            writer.write(b"\n")
-            await writer.drain()
-
-
 @pytest_asyncio.fixture
 async def front(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
-    port = await start_front(_daemon)
+    registers_name_only(monkeypatch)
+    port = await start_front(echo_daemon)
     try:
         yield port
     finally:
@@ -88,15 +76,7 @@ async def front(monkeypatch: pytest.MonkeyPatch):
 
 
 def _grant(**extra: Any) -> dict[str, Any]:
-    frame = {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": ME,
-        "pid_start_id": None,
-        "stub_session_token": "stub-a",
-        "caller": {"session_key": KEY},
-        "servers": {"kirocrew-core": []},
-    }
+    frame = grant_frame(TOKEN, "stub-a", KEY)
     return {**frame, **extra}
 
 
@@ -178,7 +158,7 @@ async def test_requests_refused_401_and_404_are_coalesced_and_a_served_one_write
 async def test_refusals_counted_in_an_open_window_are_written_when_the_front_stops(
     rows, monkeypatch
 ):
-    await start_front(_daemon)
+    await start_front(echo_daemon)
     try:
         for _ in range(5):
             assert (await _send(_grant(), 4242, monkeypatch))["type"] == "http-refused"

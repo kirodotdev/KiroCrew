@@ -11,6 +11,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from runtime_fabric_fakes import Clock
 
 from kiro_crew import agent_budget, learned_throttle_cap
 from kiro_crew.adaptive.policy import (
@@ -36,15 +37,7 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 _BOUND_SECS = 10.0
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def _budget(clock: _Clock, on: bool = True) -> AgentBudget:
+def _budget(clock: Clock, on: bool = True) -> AgentBudget:
     return AgentBudget(
         read_free=lambda: 200,
         read_machine=lambda: 4000,  # a machine of 4,000 slots, whatever this host has
@@ -64,7 +57,7 @@ async def _run(budget: AgentBudget, n: int, prefix: str, priority: int) -> None:
 
 @pytest.mark.asyncio
 async def test_with_no_throttle_admission_is_unchanged():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _run(budget, 150, "w", PRIORITY_BACKGROUND)
     assert budget.learned_cap is None and budget.state()["waiting"] == 0
@@ -73,7 +66,7 @@ async def test_with_no_throttle_admission_is_unchanged():
 
 @pytest.mark.asyncio
 async def test_a_rate_throttle_caps_agent_turns_and_never_a_person_or_conductor():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _run(budget, 10, "w", PRIORITY_BACKGROUND)
     budget.note_throttle(key="w-0", per_account=True)
@@ -163,7 +156,7 @@ def test_a_quiet_level_is_probed_past_by_agents_one_step_at_a_time():
 
 @pytest.mark.asyncio
 async def test_a_turn_asleep_before_its_retry_is_off_the_cap_and_waits_on_waking():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     assert budget.learned_cap is None
     await _run(budget, 4, "w", PRIORITY_BACKGROUND)
@@ -209,7 +202,7 @@ def test_another_account_starts_over_and_no_agent_turn_means_no_cap():
 
 @pytest.mark.asyncio
 async def test_the_setting_off_keeps_todays_hold():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock, on=False)
     await _run(budget, 4, "w", PRIORITY_BACKGROUND)
     budget.note_throttle(key="w-0", per_account=True)
@@ -218,7 +211,7 @@ async def test_the_setting_off_keeps_todays_hold():
 
 @pytest.mark.asyncio
 async def test_a_retry_after_holds_for_that_long():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     budget.note_throttle(retry_after=5.0)
     assert budget.throttle_held()
@@ -295,7 +288,7 @@ def test_the_cap_follows_the_harness_the_gateway_runs(name, on, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_place_stays_free_for_a_person_and_a_persons_throttle_makes_more():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _run(budget, 8, "w", PRIORITY_BACKGROUND)
     budget.note_throttle(key="w-0", per_account=True)
@@ -397,7 +390,7 @@ async def test_a_workflow_or_cron_step_teaches_from_stream_and_collect(taught):
 
 @pytest.mark.asyncio
 async def test_a_turn_waiting_on_the_cap_after_its_retry_wakes_when_the_cap_lifts():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _run(budget, 3, "w", PRIORITY_BACKGROUND)
     budget.note_throttle(key="w-0", per_account=True)
@@ -478,7 +471,7 @@ async def test_a_chat_throttle_reaches_the_budget_under_its_session_key(monkeypa
     assert [call["key"] for call in taught] == ["dashboard:chat-1-1"]
 
 
-async def _parked(budget: AgentBudget, clock: _Clock) -> asyncio.Task:
+async def _parked(budget: AgentBudget, clock: Clock) -> asyncio.Task:
     """Four agent turns, a throttle (cap 2, agents run at 1), and ``w-0`` back from its
     retry sleep, parked on the cap. The returned task ends when it is let through."""
     await _run(budget, 4, "w", PRIORITY_BACKGROUND)
@@ -496,7 +489,7 @@ async def _parked(budget: AgentBudget, clock: _Clock) -> asyncio.Task:
 
 @pytest.mark.asyncio
 async def test_an_admitted_turn_parked_on_the_cap_does_not_hold_off_the_lift():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     task = await _parked(budget, clock)
     clock.now += DEFAULT_IDLE_RECOVERY_SECS + 1
@@ -509,7 +502,7 @@ async def test_an_admitted_turn_parked_on_the_cap_does_not_hold_off_the_lift():
 
 @pytest.mark.asyncio
 async def test_a_new_turn_waiting_on_the_cap_still_holds_off_the_lift():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _run(budget, 4, "w", PRIORITY_BACKGROUND)
     budget.note_throttle(key="w-0", per_account=True)
@@ -527,7 +520,7 @@ async def test_a_new_turn_waiting_on_the_cap_still_holds_off_the_lift():
 @pytest.mark.asyncio
 async def test_the_recheck_lets_a_parked_turn_through_once_the_lift_is_due():
     """Nobody else asks for a place: the line's own recheck lifts the cap on time."""
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     task = await _parked(budget, clock)
     loop = asyncio.get_running_loop()
@@ -542,7 +535,7 @@ async def test_the_recheck_lets_a_parked_turn_through_once_the_lift_is_due():
 
 @pytest.mark.asyncio
 async def test_the_recheck_runs_only_while_a_turn_is_parked():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _run(budget, 4, "w", PRIORITY_BACKGROUND)
     budget.note_throttle(key="w-0", per_account=True)

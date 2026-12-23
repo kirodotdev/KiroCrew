@@ -7,6 +7,7 @@ here the test process plays both, with a ``dup`` standing for the handed copy.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import socket
 from types import SimpleNamespace
@@ -14,7 +15,13 @@ from typing import Any, Callable, Optional
 
 import pytest
 
-from kiro_crew.mcp_gateway import http_front, http_listener, http_rule
+from kiro_crew.mcp_gateway import (
+    http_front,
+    http_listener,
+    http_per_chat,
+    http_rule,
+    per_chat_record,
+)
 
 #: A second front on one held listener is a gatewayd restart on the socket the gateway
 #: handed it. Only Linux and macOS hand one (``http_listener.spawn_args``); elsewhere no
@@ -86,3 +93,63 @@ async def name_no_rule(stub_session_token: str, session_id: str = "kas-session")
     http_rule.note_frame(runtime, http_rule.GOVERNANCE, frame)
     http_rule.bind(runtime, session_id, stub_session_token)
     await asyncio.gather(*list(http_rule._SENDS))
+
+
+@pytest.fixture(autouse=True)
+def _held_listeners():
+    """Close what a test left held; autouse in a module that imports it."""
+    yield
+    release()
+
+
+@pytest.fixture
+def record_dir(tmp_path, monkeypatch):
+    """The per-chat record folder in *tmp_path*; every copy a test opened is closed."""
+    monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    yield tmp_path
+    for copy in list(http_per_chat._COPIES.values()):
+        copy.close()
+    http_per_chat._COPIES.clear()
+    http_per_chat._HOLDERS.clear()
+
+
+def registers_name_only(patch: pytest.MonkeyPatch) -> None:
+    """A granted server's register frame holds its name alone, so no launch is built."""
+
+    def named(name: str, argv: Any, pid: int, tok: str) -> dict[str, Any]:
+        return {"type": "register", "server_name": name}
+
+    patch.setattr(http_front, "_register_for", named)
+
+
+async def echo_daemon(reader: Any, writer: Any, identity: Any) -> None:
+    """gatewayd's side of one front connection: registered, ready, then every request is
+    answered with the method it named."""
+    assert json.loads(await reader.readline())["type"] == "register"
+    writer.write(b'{"type":"registered"}\n')
+    assert json.loads(await reader.readline())["type"] == "ensure_backend"
+    writer.write(b'{"type":"ready"}\n')
+    await writer.drain()
+    while line := await reader.readline():
+        msg = json.loads(line)
+        if "id" in msg and "method" in msg:
+            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": {"m": msg["method"]}}
+            writer.write(json.dumps(reply).encode() + b"\n")
+            await writer.drain()
+
+
+def grant_frame(
+    token: str, stub_session_token: str, session_key: str = "", **fields: Any
+) -> dict[str, Any]:
+    """The ``http_grant`` frame a gateway sends for one session of this process's engine:
+    ``kirocrew-core`` alone, unless *fields* says otherwise."""
+    return {
+        "type": "http_grant",
+        "token": token,
+        "pid": os.getpid(),
+        "pid_start_id": None,
+        "stub_session_token": stub_session_token,
+        "caller": {"session_key": session_key},
+        "servers": {"kirocrew-core": []},
+        **fields,
+    }

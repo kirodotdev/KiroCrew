@@ -124,15 +124,6 @@ MAINS_TEXT_SHAS = {
 }
 
 
-@pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric(request) -> bool:
-    if request.param:
-        request.getfixturevalue("runtime_fabric_on")
-    else:
-        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    return request.param
-
-
 def _renderings(tmp_path, monkeypatch) -> dict[str, str]:
     from kiro_crew import conductor_patrol, crewmate_prompts, ledger_wake
     from kiro_crew.agent_files import CONDUCTOR_AGENT_FILENAME, TEAM_LEAD_AGENT_FILENAME

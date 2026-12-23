@@ -55,8 +55,9 @@ async def test_a_sweep_reports_what_it_removed_and_a_failed_pass_raises_nothing(
     failing = _cleanup(**{dep: _fails})
     await sweep(failing)
     failing._deps.logger.info.assert_not_called()
-    # A line about the failure, where the sweep writes one, carries its type only.
-    assert {call.args[1:] for call in failing._deps.logger.debug.call_args_list} <= {("OSError",)}
+    # The failure is logged by its type only; the session-root sweep swallows it silently.
+    logged = [call.args[1:] for call in failing._deps.logger.debug.call_args_list]
+    assert logged == ([] if sweep is sweeps._sweep_session_roots else [("OSError",)])
 
 
 def _pycache(now: float, last: float | None, prune: Callable[[], Any]) -> SimpleNamespace:

@@ -22,7 +22,7 @@ from typing import Any, Optional
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import grant_frame, registers_name_only, release, start_front
 
 from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_copy, per_chat_record
 from kiro_crew.testing.wait import finished
@@ -141,11 +141,7 @@ class _Daemon:
 
 @pytest.fixture
 def daemon(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     d = _Daemon()
     yield d
     release()
@@ -160,18 +156,16 @@ def _frame(
     servers: tuple = ("fetch",),
     start_id: Optional[str] = None,
 ) -> dict[str, Any]:
-    frame = {
-        "type": "http_grant",
-        "token": token,
-        "pid": pid or os.getpid(),
-        "pid_start_id": start_id,
-        "stub_session_token": f"stub-{token[:4]}",
-        "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
-        "servers": {name: [] for name in servers},
-        # No organization sandbox rule is in force for these sessions: the verdict
-        # the gateway names (``http_rule``), which a re-grant carries.
-        "rule": "not_in_force",
-    }
+    frame = grant_frame(
+        token,
+        f"stub-{token[:4]}",
+        caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+        servers={name: [] for name in servers},
+        pid=pid or os.getpid(),
+        pid_start_id=start_id,
+        # No organization sandbox rule is in force (``http_rule``); a re-grant carries it.
+        rule="not_in_force",
+    )
     if regrant:
         frame["regrant"] = True
     return frame
@@ -339,34 +333,19 @@ async def test_the_session_cap_evicts_the_oldest_rebuilt_session(daemon, monkeyp
         await http_front.stop()
 
 
+@pytest.mark.parametrize("fails", ["error", "hang up", "refused register"])
 @pytest.mark.asyncio
-async def test_a_failed_handshake_answers_404_and_keeps_nothing(daemon):
+async def test_a_failed_handshake_answers_404_and_keeps_nothing(daemon, fails):
+    """And a later request under the same id is rebuilt once the daemon answers."""
     port = await _front(daemon, _frame())
-    daemon.init_reply = {"jsonrpc": "2.0", "error": {"code": -32603, "message": "no"}}
+    error = {"jsonrpc": "2.0", "error": {"code": -32603, "message": "no"}}
+    daemon.refuse = fails == "refused register"
+    daemon.init_reply = {"error": error, "hang up": "hang up"}.get(fails)
     try:
         assert (await _post(port, _headers()))[0] == 404
-        grant = http_front._GRANTS[http_front.token_digest(TOKEN)]
-        assert grant.sessions == {}
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
-async def test_a_daemon_that_hangs_up_in_the_handshake_answers_404(daemon):
-    port = await _front(daemon, _frame())
-    daemon.init_reply = "hang up"
-    try:
-        assert (await _post(port, _headers()))[0] == 404
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
-async def test_a_refused_register_answers_404(daemon):
-    port = await _front(daemon, _frame())
-    daemon.refuse = True
-    try:
-        assert (await _post(port, _headers()))[0] == 404
+        assert http_front._GRANTS[http_front.token_digest(TOKEN)].sessions == {}
+        daemon.refuse, daemon.init_reply = False, None
+        assert (await _post(port, _headers()))[0] == 200
     finally:
         await http_front.stop()
 
@@ -436,11 +415,7 @@ async def test_delete_of_an_old_id_rebuilds_nothing(daemon):
 
 @pytest.mark.asyncio
 async def test_a_per_chat_server_is_rebuilt_on_the_chats_copy_under_the_old_id(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(
         http_front, "_per_chat_keys", lambda name, register, launch: (f"c-{name}", "r", launch)
     )
@@ -711,18 +686,6 @@ async def test_the_cap_evicting_an_id_in_its_handshake_answers_its_waiters(
 
 
 @pytest.mark.asyncio
-async def test_an_id_whose_rebuild_failed_is_rebuilt_by_a_later_request(daemon):
-    port = await _front(daemon, _frame())
-    daemon.init_reply = {"jsonrpc": "2.0", "error": {"code": -32603, "message": "no"}}
-    try:
-        assert (await _post(port, _headers()))[0] == 404
-        daemon.init_reply = None
-        assert (await _post(port, _headers()))[0] == 200
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
 async def test_a_rebuilt_session_closed_before_its_waiter_resumes_answers_as_unknown(daemon):
     await _front(daemon, _frame())
     try:
@@ -738,11 +701,7 @@ async def test_a_rebuilt_session_closed_before_its_waiter_resumes_answers_as_unk
 
 @pytest.mark.asyncio
 async def test_a_per_chat_rebuild_never_takes_another_grants_entry_in_the_copy(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     # Both grants hold the one copy of the chat's server.
     monkeypatch.setattr(
         http_front, "_per_chat_keys", lambda name, register, launch: ("c-shared", "r", launch)
@@ -880,11 +839,7 @@ async def test_a_session_that_closes_after_a_good_handshake_answers_404_and_keep
 
 @pytest.mark.asyncio
 async def test_a_per_chat_rebuild_on_a_revoked_grant_runs_no_handshake(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(
         http_front, "_per_chat_keys", lambda name, register, launch: ("c-rev", "r", launch)
     )
@@ -926,11 +881,7 @@ async def test_a_per_chat_rebuild_on_a_revoked_grant_runs_no_handshake(monkeypat
 
 @pytest.mark.asyncio
 async def test_a_per_chat_initialize_on_a_grant_revoked_while_its_body_was_read(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(
         http_front, "_per_chat_keys", lambda name, register, launch: ("c-rev", "r", launch)
     )

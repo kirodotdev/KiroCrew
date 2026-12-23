@@ -19,7 +19,7 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import grant_frame, registers_name_only, release, start_front
 
 from kiro_crew.mcp_gateway import http_front, http_front_events
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -66,23 +66,15 @@ class _Daemon:
 
 @pytest_asyncio.fixture
 async def daemon(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", _NEVER)  # flake-ok: never waited out
     d = _Daemon()
     port = await start_front(d.serve)
-    frame = {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": os.getpid(),
-        "pid_start_id": None,
-        "stub_session_token": "stub-token-replaced",
-        "caller": {"session_key": "dashboard:chat-replaced", "session_type": "dashboard"},
-        "servers": {"kirocrew-core": []},
-    }
+    frame = grant_frame(
+        TOKEN,
+        "stub-token-replaced",
+        caller={"session_key": "dashboard:chat-replaced", "session_type": "dashboard"},
+    )
     assert http_front.apply_grant(frame, os.getpid(), os.getpid())["type"] == "http-granted"
     d.url = f"http://127.0.0.1:{port}/mcp/kirocrew-core"  # type: ignore[attr-defined]
     try:

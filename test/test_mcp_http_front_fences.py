@@ -18,7 +18,14 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import needs_listener_handoff, release, start_front
+from mcp_http_front_helpers import (  # noqa: F401
+    _held_listeners,
+    grant_frame,
+    needs_listener_handoff,
+    registers_name_only,
+    release,
+    start_front,
+)
 
 from kiro_crew.mcp_gateway import http_front, http_listener
 from kiro_crew.testing.wait import finished
@@ -28,23 +35,10 @@ _WAIT = 20.0
 SEEN: list[dict[str, Any]] = []
 
 
-@pytest.fixture(autouse=True)
-def _held_listeners():
-    """Every listener a test holds is closed after it."""
-    yield
-    release()
-
-
 def _frame() -> dict[str, Any]:
-    return {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": os.getpid(),
-        "pid_start_id": None,
-        "stub_session_token": "stub-f",
-        "caller": {"session_key": "dashboard:chat-f", "session_type": "dashboard"},
-        "servers": {"kirocrew-core": []},
-    }
+    return grant_frame(
+        TOKEN, "stub-f", caller={"session_key": "dashboard:chat-f", "session_type": "dashboard"}
+    )
 
 
 async def _daemon(reader, writer, identity) -> None:
@@ -65,11 +59,7 @@ async def _daemon(reader, writer, identity) -> None:
 @pytest_asyncio.fixture
 async def front(monkeypatch):
     SEEN.clear()
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     port = await start_front(_daemon)
     try:
         yield port

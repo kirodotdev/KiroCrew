@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from mcp_http_front_helpers import grant_frame
 
 from kiro_crew import platform_compat
 from kiro_crew.mcp_caller import CallerContext
@@ -61,15 +62,9 @@ def _claim(token: str, key: str, folder: Path) -> None:
 
 
 def _grant(token: str, key: str, folder: Path) -> str:
-    frame: dict[str, Any] = {
-        "token": secrets.token_hex(32),
-        "pid": ENGINE,
-        "pid_start_id": START,
-        "caller": {"session_key": key},
-        "servers": {"kirocrew-core": []},
-        "stub_session_token": token,
-        "work_dir": str(folder),
-    }
+    frame: dict[str, Any] = grant_frame(
+        secrets.token_hex(32), token, key, pid=ENGINE, pid_start_id=START, work_dir=str(folder)
+    )
     assert hf.apply_grant(frame, ENGINE, ENGINE)["type"] == "http-granted"
     return hf.token_digest(frame["token"])
 

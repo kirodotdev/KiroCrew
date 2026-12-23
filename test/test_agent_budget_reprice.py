@@ -17,6 +17,7 @@ import asyncio
 import random
 
 import pytest
+from runtime_fabric_fakes import Clock
 
 from kiro_crew.agent_budget import (
     OWN_ENGINE_WEIGHT,
@@ -32,14 +33,6 @@ from kiro_crew.testing.wait import finished
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 class _Engine:
     """What the last KAS start noted: None before any, then True or False."""
 
@@ -52,12 +45,12 @@ class _Engine:
         return self.shares is not True
 
 
-def _budget(free: int = 240, clock: _Clock | None = None, cap: bool = False) -> AgentBudget:
+def _budget(free: int = 240, clock: Clock | None = None, cap: bool = False) -> AgentBudget:
     return AgentBudget(
         read_free=lambda: free,
         read_machine=lambda: 0,
         floor=0,
-        clock=clock or _Clock(),
+        clock=clock or Clock(),
         cap_enabled=lambda: cap,
         memory_lifted=lambda: False,
         engine_shares=lambda: False,
@@ -158,7 +151,7 @@ def test_the_budget_stays_exact_over_random_interleavings(seed):
     ends, readiness cleared (a restart) and noted again, given back: after each step
     ``in_use`` is what the claims hold, and once every claim ends everything is 0."""
     rng = random.Random(seed)
-    clock = _Clock()
+    clock = Clock()
     engine = _Engine()
 
     async def run() -> None:
@@ -245,7 +238,7 @@ def test_the_budget_stays_exact_over_random_interleavings(seed):
 
 
 def test_a_parked_and_a_retrying_claim_are_reweighed_and_their_counts_stay():
-    clock = _Clock()
+    clock = Clock()
     engine = _Engine()
 
     async def run() -> None:

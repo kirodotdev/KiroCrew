@@ -12,6 +12,7 @@ import os
 from typing import Any
 
 import pytest
+from mcp_http_front_helpers import grant_frame, registers_name_only
 
 from kiro_crew.mcp_gateway import http_front, per_chat_copy
 
@@ -44,11 +45,7 @@ def asked(monkeypatch):
     monkeypatch.setattr(per_chat_copy, "declares_a_secret", declares)
     monkeypatch.setattr(per_chat_copy, "reproducible", lambda launch: True)
     monkeypatch.setattr(http_front, "http_port", lambda: 1)
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(http_front, "_kept_per_chat", lambda register: True)
     monkeypatch.setattr(
         http_front,
@@ -62,16 +59,13 @@ def asked(monkeypatch):
 
 
 def _frame(per_chat_names: Any = None, *, regrant: bool = True, absent: bool = False) -> dict:
-    frame: dict[str, Any] = {
-        "type": "http_grant",
-        "token": "a" * 64,
-        "pid": ME,
-        "pid_start_id": None,
-        "stub_session_token": "stub-s",
-        "caller": {"session_key": "dashboard:chat-s", "session_type": "dashboard"},
-        "servers": {name: [] for name in SERVERS},
-        "launch": LAUNCH,
-    }
+    frame: dict[str, Any] = grant_frame(
+        "a" * 64,
+        "stub-s",
+        caller={"session_key": "dashboard:chat-s", "session_type": "dashboard"},
+        servers={name: [] for name in SERVERS},
+        launch=LAUNCH,
+    )
     if regrant:
         frame["regrant"] = True
     if not absent:

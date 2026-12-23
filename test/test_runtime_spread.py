@@ -8,26 +8,17 @@ capped the run (a test host: 2641 s on one engine against 988 s on 16).
 from __future__ import annotations
 
 import asyncio
-import itertools
 
 import pytest
+from runtime_fabric_fakes import runtime_spawner
 
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import runtime_spread
-from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import finished
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
-
-
-class _Runtime:
-    def __init__(self, offset: int) -> None:
-        self.pid = UNALLOCATABLE_PID + offset
-
-    def is_alive(self) -> bool:
-        return True
 
 
 @pytest.fixture
@@ -40,17 +31,8 @@ def fresh(monkeypatch):
     ro._reset_for_tests()
 
 
-def _spawner():
-    counter = itertools.count(1)
-
-    async def spawn():
-        return _Runtime(next(counter))
-
-    return spawn
-
-
 def _place_one_by_one(keys, _now):
-    spawn = _spawner()
+    spawn = runtime_spawner()
 
     async def run():
         out = []
@@ -108,7 +90,7 @@ def test_at_the_memory_ceiling_a_step_joins_the_open_engine_with_the_fewest(
     not allow, while both engines have room and nothing is starting on them."""
     monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
     full = runtime_spread.busy_per_engine()
-    spawn = _spawner()
+    spawn = runtime_spawner()
 
     async def run():
         out = []

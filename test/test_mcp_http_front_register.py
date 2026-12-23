@@ -14,6 +14,7 @@ import threading
 from typing import Any
 
 import pytest
+from mcp_http_front_helpers import grant_frame
 
 from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON
 from kiro_crew.mcp_gateway import http_front as hf
@@ -38,13 +39,9 @@ def _front(_floor_monkeypatch):
 
 def _grant(origin: str) -> dict[str, Any]:
     token = secrets.token_hex(32)
-    frame: dict[str, Any] = {
-        "token": token,
-        "pid": ME,
-        "caller": {"session_key": "dashboard:chat-a", "origin": origin},
-        "servers": {"kirocrew-core": []},
-        "stub_session_token": "stub-a",
-    }
+    frame: dict[str, Any] = grant_frame(
+        token, "stub-a", caller={"session_key": "dashboard:chat-a", "origin": origin}
+    )
     assert hf.apply_grant(frame, ME, ME)["type"] == "http-granted"
     return hf._GRANTS[hf.token_digest(token)].registers["kirocrew-core"]
 
@@ -66,14 +63,9 @@ async def test_the_daemon_builds_a_grant_s_registers_off_its_loop(monkeypatch):
 
     monkeypatch.setattr(hf, "_register_for", build)
     token = secrets.token_hex(32)
-    frame: dict[str, Any] = {
-        "type": "http_grant",
-        "token": token,
-        "pid": ME,
-        "caller": {"session_key": "dashboard:chat-a", "origin": ORIGIN_PERSON},
-        "servers": {"kirocrew-core": []},
-        "stub_session_token": "stub-a",
-    }
+    frame: dict[str, Any] = grant_frame(
+        token, "stub-a", caller={"session_key": "dashboard:chat-a", "origin": ORIGIN_PERSON}
+    )
     # What the daemon's control handler does with the frame (``daemon/control.py``).
     prepared = await hf.prepare_per_chat(frame, ME, ME)
     assert hf.apply_grant(frame, ME, ME, prepared)["type"] == "http-granted"

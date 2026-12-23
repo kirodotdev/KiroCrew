@@ -18,7 +18,13 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import (  # noqa: F401
+    _held_listeners,
+    grant_frame,
+    registers_name_only,
+    release,
+    start_front,
+)
 
 from kiro_crew.mcp_gateway import http_front, http_front_events, http_per_chat
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -34,22 +40,12 @@ pytestmark = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def _held_listeners():
-    yield
-    release()
-
-
 def _grant_frame() -> dict[str, Any]:
-    return {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": os.getpid(),
-        "pid_start_id": None,
-        "stub_session_token": "stub-token-stop",
-        "caller": {"session_key": "dashboard:chat-stop", "session_type": "dashboard"},
-        "servers": {"kirocrew-core": []},
-    }
+    return grant_frame(
+        TOKEN,
+        "stub-token-stop",
+        caller={"session_key": "dashboard:chat-stop", "session_type": "dashboard"},
+    )
 
 
 async def _fake_daemon(reader, writer, identity) -> None:
@@ -69,11 +65,7 @@ async def _fake_daemon(reader, writer, identity) -> None:
 
 @pytest_asyncio.fixture
 async def front(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", _NEVER)  # flake-ok: never waited out
     port = await start_front(_fake_daemon)
     try:

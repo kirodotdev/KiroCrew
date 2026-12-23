@@ -11,11 +11,15 @@ from __future__ import annotations
 import asyncio
 import copy as copy_mod
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
+import mcp_http_front_helpers
 import pytest
 
 from kiro_crew.mcp_gateway import http_per_chat, per_chat_record
+
+#: The shared fixture, bound here by name so pytest registers it for this module.
+record_dir = mcp_http_front_helpers.record_dir
 
 _INIT = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "kas"}}
 _SERVER_INIT = {
@@ -89,16 +93,6 @@ class _Engine:
             note = self.session.events.get_nowait()
             if note.get("method") in self.handlers and "tools" in note["method"]:
                 self.tools = (await self.ask("tools/list", {}))["result"]
-
-
-@pytest.fixture
-def record_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
-    yield tmp_path
-    for copy in list(http_per_chat._COPIES.values()):
-        copy.close()
-    http_per_chat._COPIES.clear()
-    http_per_chat._HOLDERS.clear()
 
 
 def _copy(chat: str, log: list[Any], tools: dict[str, Any]) -> Any:

@@ -9,12 +9,12 @@ in the engine's key and such an engine is never kept.
 from __future__ import annotations
 
 import importlib.util
-import itertools
 import sys
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from runtime_fabric_fakes import runtime_spawner
 
 import kiro_crew.runtime_ownership as ro
 from kiro_crew import limits_off, runtime_spare
@@ -73,15 +73,6 @@ def table(runtime_fabric_on):
     ro._reset_for_tests()
 
 
-def _spawner():
-    counter = itertools.count(1)
-
-    async def spawn():
-        return _Runtime(next(counter))
-
-    return spawn
-
-
 @pytest.mark.asyncio
 async def test_rf_row_13_two_folders_are_two_engines_and_the_last_chat_ends_its_own(
     monkeypatch, table, tmp_path
@@ -89,7 +80,7 @@ async def test_rf_row_13_two_folders_are_two_engines_and_the_last_chat_ends_its_
     windows = _module_on(monkeypatch, sharing_fabric, "win32")
     monkeypatch.setattr(runtime_spare, "sys", SimpleNamespace(platform="win32"))
     one, two = (_key(windows, str(tmp_path / n)) for n in ("one", "two"))
-    spawn = _spawner()
+    spawn = runtime_spawner(_Runtime)
     a = await table.acquire(one, "dashboard:chat-1-1", spawn, cap=64)
     b = await table.acquire(two, "dashboard:chat-2-1", spawn, cap=64)
     again = await table.acquire(one, "dashboard:chat-3-1", spawn, cap=64)
@@ -116,7 +107,9 @@ async def test_rf_row_72_only_windows_keeps_no_spare_for_a_folder(
 ):
     sharing = _module_on(monkeypatch, sharing_fabric, platform)
     monkeypatch.setattr(runtime_spare, "sys", SimpleNamespace(platform=platform))
-    acq = await table.acquire(_key(sharing, "/one"), "dashboard:chat-1-1", _spawner(), cap=64)
+    acq = await table.acquire(
+        _key(sharing, "/one"), "dashboard:chat-1-1", runtime_spawner(_Runtime), cap=64
+    )
     left = await table.release(acq.lease, keep_spare=True)
     assert (left is None) is kept
     assert len(runtime_spare._spares(table)) == int(kept)
