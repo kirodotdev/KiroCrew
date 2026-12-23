@@ -297,7 +297,7 @@ It happens only for a recall made in a chat you have open in the dashboard. A sc
 
 What leaves the machine for one of these questions is the question the assistant asked its memory (up to 2000 characters) and, for each of at most twenty shortlisted entries (two for a model on this machine), its id and the first 200 characters of its text. Credentials and data-collecting URLs are replaced in that text BEFORE it is shortened, so a shortened snippet cannot end in half a key. The remembered entries are already the earlier conversation, so this question sends no separate conversation history at all, whatever `history_budget_chars` says.
 
-Waiting for the decision model cannot hold up a recall for long. The request gets the same budget as the other decisions -- `timeout_ms`, 1000 milliseconds by default -- and the wait is capped at ten seconds whatever that value says. When the time is up, every close match comes back as before.
+Waiting for the decision model cannot hold up a recall for long. The request gets the same budget as the other decisions -- `timeout_ms`, 1000 milliseconds by default -- and the wait is capped at seven seconds whatever that value says. When the time is up, every close match comes back as before.
 
 If the request fails, the receipt says so and credits the fallback rather than the decision model: the line reads "kept after fallback" and the list is titled "Kept (fallback)", because every close match went in and the decision model chose none of it.
 

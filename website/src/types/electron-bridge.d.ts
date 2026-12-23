@@ -262,6 +262,10 @@ declare global {
 
   type DesktopAgentMicStatus = 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown'
 
+  /** The menu bar item's face, the app's closed list
+   *  (`runtime/desktop-agent/tray-face.js`). */
+  type DesktopAgentTrayFace = 'rest' | 'done' | 'notdone'
+
   /** The desktop agent's bridge (`electron/` desktop agent owner): its
    *  shortcut, the panel window, the microphone and the tray Stop. macOS
    *  desktop app that spawned its own gateway only; every listener returns its
@@ -277,12 +281,13 @@ declare global {
     /** The Ask app was clicked: the field takes the keys, never a listen, a send or a
      *  stop. Absent in an app that predates it. */
     onSummon?: (cb: () => void) => () => void
-    /** What the panel is doing, for the tray Stop item and the shortcut.
+    /** What the panel is doing, for the tray Stop item, the shortcut and the
+     *  menu bar item's face (`tray`; without it the app shows `rest`).
      *  Resolves true once the app has applied it, false when it refused it
      *  (the panel's document went away while it waited, or the app's gate
      *  refused the sender): the panel asks for a run only after a live report
      *  the app took, so the app can stop that run if the panel goes away. */
-    reportState: (state: { live: boolean; listening: boolean }) => Promise<boolean>
+    reportState: (state: { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace }) => Promise<boolean>
     hidePanel: () => void
     /** Never prompts. */
     getMicStatus: () => Promise<DesktopAgentMicStatus>
@@ -294,15 +299,24 @@ declare global {
     /** The panel's window hid, whatever hid it: the panel ends its listening.
      *  Absent in an app that predates it. */
     onPanelHidden?: (cb: () => void) => () => void
+    /** The panel is in the person's view again: its window shows and no lock
+     *  covers it. Absent in an app that predates it. */
+    onPanelShown?: (cb: () => void) => () => void
     /** The panel started listening: a dashboard window's dictation stops. */
     onStopOtherVoice: (cb: () => void) => () => void
     /** The panel takes the microphone; the app tells every other window. */
     claimMic: () => void
     /** The size of what the panel shows; the app clamps it and resizes the
-     *  panel window, top edge and horizontal center fixed. Resolves true once
-     *  the window has taken it, false when it was refused. Absent in an app
-     *  that predates it. */
-    setPanelSize?: (size: { width: number; height: number }) => Promise<boolean>
+     *  panel window: its top-left corner fixed when `pinsPanelOrigin`, else
+     *  its top edge and center. Resolves true once the window has taken it,
+     *  the room it has in CSS pixels when its display holds less, and
+     *  false when it was refused. Absent in an app that predates it. */
+    setPanelSize?: (size: { width: number; height: number }) => Promise<boolean | { width: number; height: number }>
+    /** This app keeps the panel window's top-left corner on a new size, so
+     *  the page pins its orb there and grows right and down. Absent in an
+     *  older app, whose window keeps its top edge and center: the page there
+     *  grows from the center. */
+    pinsPanelOrigin?: boolean
   }
 
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in

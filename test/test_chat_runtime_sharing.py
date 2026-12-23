@@ -1286,6 +1286,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
             "pre_spawn_identity(self._identity_reader)",
             "_forward_ssh_auth_sock, self._sandbox_mode",
             "effective_sandbox_mode, self._sandbox_mode",
+            "asyncio.to_thread(self._read_backend_settings)",
         ):
             assert reread in read, f"the placement no longer re-reads {reread!r} after acquiring"
         # The comparison and its fail-closed era rule live in ``place``; their
@@ -1883,7 +1884,8 @@ class TestTheCodexSpawnEnvIsCoveredByTheKey:
     """codex adds env at spawn that ``extra_env`` does not carry; none of it varies
     between two chats that share a key.
 
-    ``DISABLE_MCP_CONFIG_FILTERING`` and ``CODEX_ACP_EXTERNAL_SANDBOX`` are constants.
+    ``DISABLE_MCP_CONFIG_FILTERING`` is a constant. ``CODEX_ACP_EXTERNAL_SANDBOX``, with
+    the terminal switch in ``CODEX_CONFIG``, follows a setting that is a field of the key.
     ``CODEX_CONFIG`` turns Codex's ``update_plan`` tool on for every spawn; its
     ``mcp_servers`` table (every configured MCP server disabled) is added only for the
     background agent and for a spec that mounts nothing. ``agent`` and
