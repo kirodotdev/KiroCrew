@@ -74,8 +74,9 @@ async def test_the_sub_agent_runs_of_every_cut_chat_are_recorded(home, monkeypat
         seen["cut"] = cut_chats
         return ["run-1"]
 
-    def write_record(run_ids, *, stop, build):
+    def write_record(run_ids, *, stop, build, user_stop=False):
         seen["ids"] = run_ids
+        seen["user_stop"] = user_stop
 
     monkeypatch.setattr("kiro_crew.subagent_restart_resume.running_ids", running_ids)
     monkeypatch.setattr("kiro_crew.subagent_restart_resume.write_record", write_record)
@@ -93,6 +94,8 @@ async def test_the_sub_agent_runs_of_every_cut_chat_are_recorded(home, monkeypat
     await restart_resume.record_running_slots(state)
     assert seen["cut"] == frozenset({"k-tool", "k-approval"})
     assert seen["ids"] == ["run-1"]
+    # A planned restart is no stop, so it never carries a user-stop mark.
+    assert seen["user_stop"] is False
 
 
 def test_the_record_is_taken_in_its_written_order_once(home):
@@ -142,7 +145,7 @@ def test_the_resume_run_dispatches_candidates_in_the_given_order(monkeypatch):
         lambda state, **kw: [("a", object()), ("b", object()), ("c", object())],
     )
 
-    async def run(state, candidates, claims, outcome, *, user_origin):
+    async def run(state, candidates, claims, outcome, *, user_origin, on_resumed=None):
         started.append([name for name, _slot in candidates])
 
     monkeypatch.setattr(chat_resume_all, "_run_in_background", run)

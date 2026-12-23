@@ -120,9 +120,10 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         self._shutdown_step = "closing dashboard sockets"
         await self.dashboard_state.close_ws_for_shutdown()
     # The chats this stop cuts go to the last-stop record. `kirocrew resume`
-    # resumes them, and the next boot does only when an update ran in between,
-    # so a stop and start on one version never re-runs a turn on its own.
-    # Recorded before the memory stop below can fail a turn in flight, and
+    # resumes them, and the next boot does when the stop left no user-stop mark
+    # (a service manager's stop, a host reboot) or an update ran in between, so a
+    # stop the user chose and a start on one version never re-runs a turn on its
+    # own. Recorded before the memory stop below can fail a turn in flight, and
     # rewritten by every stop (removed when no chat runs).
     from kiro_crew.dashboard import restart_resume
 

@@ -818,9 +818,9 @@ class TestRestart:
         ):
             cli_server._restart(5999)
         assert (
-            "1 chat(s) were cut by the stop. To resume them, run: kirocrew resume --port 5999\n"
-            in capsys.readouterr().out
-        )
+            "1 chat(s) were cut by the stop. The gateway resumes them on its own. "
+            "For any it leaves interrupted, run: kirocrew resume --port 5999\n"
+        ) in capsys.readouterr().out
 
     @contextlib.contextmanager
     def _probe_missed_gateway(self, holder_pid: int, *, kirocrew: bool):

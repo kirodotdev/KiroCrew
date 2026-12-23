@@ -170,15 +170,25 @@ finished runs: the newest 50 from the last day. Dismissing a card is recorded
 durably, so it stays dismissed after a restart. A dismissal that answers HTTP 503
 `dismissal_unwritable` could not be saved, and the card may come back.
 
-A planned restart, or a stop whose next start runs another build (an update),
-records the sub-agent runs it cuts off; a crash records nothing. On the next start,
-each recorded run whose conversation survived continues the way `spawn_continue`
-would, with its own model and turn limit, when its parent chat's tab was restored.
+A planned restart (the dashboard or desktop Restart, Slack's `/kirocrew restart`,
+the overnight restart, the desktop relaunch) or a stop records the sub-agent runs
+it cuts off; a crash records nothing. The next start, if it comes within 30
+minutes, resumes them after a planned restart, and after a stop on another build
+(an update). On the same build it resumes them unless the user chose the stop:
+`kirocrew stop`, the desktop Quit and Ctrl+C mark the stop as the user's, and a
+start on the same build then resumes none. A service manager's stop or restart, a
+host reboot and the `kirocrew restart` command leave no such mark, so a start
+within 30 minutes of them resumes the runs on any build. Each resumed run whose
+conversation survived continues the way `spawn_continue` would, with the model
+named for it when it started, if one was, and its own turn limit, when its parent
+chat is open in a dashboard tab again (a Slack thread counts only when a dashboard
+tab shows it).
 The run is told its last tool call may not have finished. Only the parent agent is
 told, with the new run id, so it tracks that run instead of starting the work
-again. A finished, stopped or parentless run, one with a live child of its own,
-one on a shared crew, and one already resumed twice in the last day get the usual
-interrupted-run notice with its `spawn_continue` hint instead.
+again. A finished, stopped or parentless run, one whose parent chat had a turn
+the same restart or stop cut, one with a live child of its own, one on a shared
+crew, and one already resumed twice in the last day get the usual interrupted-run
+notice with its `spawn_continue` hint instead.
 
 ## Limits
 
