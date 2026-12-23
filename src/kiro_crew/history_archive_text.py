@@ -173,13 +173,15 @@ def _segment_message_rows(lines: list[str]) -> list[dict] | None:
 #: ``[size, mtime_ns, rows, transient]`` (*transient* of those rows are not durable;
 #: absent in a record that did not count them). Retention adds a fifth number before it
 #: removes a segment: 1 when the segment showed no sensitive tool call, else 0
-#: (:func:`_note_verdicts`). ``live_head`` names the first row of
-#: the live file that those rows all come before. It is derived data: every read checks it
-#: against the files as they are, so a lost or stale record costs one full read.
+#: (:func:`_note_verdicts`). A segment that lost rows has a sixth, the most rows it was
+#: ever recorded with, and 0 as its fifth (:func:`_save_record`). ``live_head`` names the
+#: first row of the live file that those rows all come before. It is derived data but for the
+#: fifth and sixth numbers: every read checks it against the files as they are, so a lost or
+#: stale record costs one full read.
 RECORD_DIR = ".rotated"
 
 #: How many numbers a segment's entry in the record may have.
-_ENTRY_LENGTHS = (3, 4, 5)
+_ENTRY_LENGTHS = (3, 4, 5, 6)
 
 
 def _record_file(base_dir: Path, key: str) -> Path:
@@ -221,7 +223,21 @@ def _load_record(path: Path) -> tuple[str, dict[str, list[int]]]:
     return "", {f"{path.stem}{ARCHIVE_SEGMENT_DELIMITER}{_UNREAD_STAMP}": [0, 0, 1, 0]}
 
 
+def _most_rows(entry: object) -> int:
+    """The most rows a record's *entry* says its segment ever held; 0 when it does not say."""
+    if not isinstance(entry, list) or len(entry) not in _ENTRY_LENGTHS:
+        return 0
+    most = entry[5] if len(entry) == 6 else entry[2]
+    return most if type(most) is int else 0
+
+
 def _save_record(path: Path, head: str, segments: dict[str, list[int]]) -> None:
+    """Write the record at *path*. What it said of rows that are gone stays in it.
+
+    A segment is never made shorter, so one that holds fewer rows than before, or none,
+    lost them. Its entry then has both counts: the new one places the rows that are left,
+    the old one tells a reader that needs them all.
+    """
     with _RECORD_LOCK:
         current_head, current = _load_record(path)
         if _NOT_READ in current.values():
@@ -229,7 +245,15 @@ def _save_record(path: Path, head: str, segments: dict[str, list[int]]) -> None:
         # A reader without the chat's lock may have read the record before retention noted
         # a segment and removed it.
         gone = _lost(path.parent.parent, current)
-        segments = {**segments, **{n: e for n, e in gone.items() if len(e) == 5}}
+        segments = dict(segments)
+        for name, entry in current.items():
+            most, new = _most_rows(entry), segments.get(name)
+            if most and (new is None or (name in gone and len(entry) == 5)):
+                segments[name] = entry
+            elif new is not None and most > _most_rows(new):
+                segments[name] = [*new[:4], 0, most] if len(new) > 3 else entry
+                if len(entry) != 6:
+                    _LOGGER.error("Archive segment %s lost rows: it had %d", name, most)
         if (current_head, current) == (head, segments):
             return
         with contextlib.suppress(OSError):  # a lost write only costs one full read
@@ -343,8 +367,7 @@ def rotated_durable_count(
     if uncounted:
         entries.update({name: [*entries[name], 0] for name in uncounted})
         record = _record_file(base_dir, live.stem)
-        head, known = _load_record(record)
-        _save_record(record, head, {**entries, **_lost(archive_dir, known)})
+        _save_record(record, _load_record(record)[0], entries)
     return sum(entry[2] - entry[3] for entry in entries.values())
 
 
@@ -399,37 +422,38 @@ def _vouched_entries(base_dir: Path, live: Path) -> dict[str, list[int]] | None:
     if any(entry[2] for entry in entries.values()) and (not head or head != _live_head(live)):
         return None
     if learned:
-        lost = _lost(record.parent.parent, known)
-        _save_record(record, head, {**known, **learned, **lost})
+        _save_record(record, head, {**known, **learned})
     return entries
 
 
 def _lost(archive_dir: Path, known: Mapping[str, list[int]]) -> dict[str, list[int]]:
-    """The entries of *known* that count rows in a segment now empty or not in *archive_dir*.
+    """The entries of *known* that count rows in a segment that now holds none of them.
 
-    A record keeps them, so a read can tell that rows are missing and where.
+    It is not in *archive_dir*, it is empty, or its header no longer says ``rotate``. A
+    record keeps them, so a read can tell that rows are missing and where.
     """
     return {
         name: entry
         for name, entry in known.items()
-        if isinstance(entry, list)
-        and any(entry[2:3])
-        and not (_stamp(archive_dir / name) or [0])[0]
+        if _most_rows(entry) and _holds_none(archive_dir / name, entry)
     }
+
+
+def _holds_none(path: Path, entry: list[int]) -> bool:
+    stamp = _stamp(path)
+    if not stamp or not stamp[0]:
+        return True
+    return not entry[2] if stamp == entry[:2] else _discarded_segment(path)
 
 
 def recorded_segments(
     base_dir: Path, stem: str, *, unless_clear: bool = False
 ) -> tuple[dict[str, int], list[Path]]:
-    """The rows *stem*'s record counts in each segment, by name, and :func:`lost_segment_paths`."""
+    """The most rows *stem*'s record knows of each segment, and :func:`lost_segment_paths`."""
     record = _record_file(base_dir, stem)
     archive_dir = record.parent.parent
     _head, known = _load_record(record)
-    counts = {
-        name: entry[2]
-        for name, entry in known.items()
-        if isinstance(entry, list) and len(entry) in _ENTRY_LENGTHS and type(entry[2]) is int
-    }
+    counts = {name: _most_rows(entry) for name, entry in known.items()}
     lost = [
         archive_dir / name
         for name, entry in _lost(archive_dir, known).items()
@@ -493,10 +517,11 @@ def _note_verdicts(base_dir: Path, stem: str, verdicts: Mapping[Path, _Verdict])
         if not seen:
             continue  # no row of the chat's older history is in it
         entry = known.get(path.name)
-        if not (isinstance(entry, list) and len(entry) in (4, 5) and any(entry[2:3])):
+        most = _most_rows(entry)
+        if not (entry and most and len(entry) > 3):
             # Matches no file: were the segment to stay, a full read counts it.
-            entry = [0, 0, seen, 0]
-        noted[path.name] = [*entry[:4], int(clear)]
+            entry = [0, 0, max(seen, most), 0]
+        noted[path.name] = [*entry[:4], int(clear), *entry[5:]]
     try:
         if noted:
             _write_record(record, head, {**known, **noted}, fsync=True)
@@ -541,8 +566,7 @@ def record_rotation(base_dir: Path, key: str, segment: Path, plan: tuple[int, in
     stamp = _stamp(segment)
     if stamp is not None:
         on_disk = {name: e for name, e in known.items() if (segment.parent / name).exists()}
-        kept = {**_lost(segment.parent, known), **on_disk}
-        _save_record(record, plan[2], {**kept, segment.name: [*stamp, *plan[:2]]})
+        _save_record(record, plan[2], {**on_disk, segment.name: [*stamp, *plan[:2]]})
 
 
 def record_full_read(
@@ -556,8 +580,7 @@ def record_full_read(
     segments = {path.name: [*stamp, *n] for path, *n in counts if (stamp := _stamp(path))}
     if len(segments) == len(counts):
         record = _record_file(base_dir, key)
-        lost = _lost(record.parent.parent, _load_record(record)[1])
-        _save_record(record, head_identity(first_live), {**segments, **lost})
+        _save_record(record, head_identity(first_live), segments)
 
 
 def row_identity(row: dict, line: str) -> str | bytes:

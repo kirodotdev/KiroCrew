@@ -1365,6 +1365,154 @@ def test_a_shortened_segment_leaves_other_reads_as_they_were(log):
     assert (given, whole) == (101, True)
 
 
+# -- a plain read between the damage and the check --------------------------------
+
+
+def _uncount(path, reason: str = "rotate") -> None:
+    """Take the row count out of *path*'s header, as an older build wrote it."""
+    header, rest = path.read_text(encoding="utf-8").split("\n", 1)
+    fields = {k: v for k, v in json.loads(header).items() if k != "count"}
+    path.write_text(json.dumps({**fields, "reason": reason}) + "\n" + rest, encoding="utf-8")
+
+
+def _entry(log: ConversationLog) -> list[int]:
+    from kiro_crew.history_archive_text import _load_record, _record_file
+
+    stem = log._path(_KEY).stem
+    return _load_record(_record_file(log._dir, stem))[1][
+        rotated_segment_paths(log._dir, stem)[0].name
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reads", [0, 1, 2])
+async def test_a_reopened_tab_does_not_hide_a_shortened_segment_from_a_continue(
+    tmp_path, monkeypatch, small, reads
+):
+    from chat_test_helpers import _make_state
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    rows = [_request(0, "owner"), *_tools(1, 5), _request(6, "card"), *_tools(7, 100)]
+    _write_rows(log, [*rows, _row(107, "assistant", "so far")], drop=7)
+    (path,) = rotated_segment_paths(log._dir, log._path(_KEY).stem)
+    _cut(path, '"m0"')
+    _uncount(path)
+    for _ in range(reads):
+        ConversationLog(base_dir=log._dir).read_messages_chained_full(_KEY)
+
+    assert _limits(await _continue(state, monkeypatch)) == _STRICT
+
+
+@pytest.mark.parametrize("reads", [0, 1, 2])
+@pytest.mark.parametrize("how", ["cut", "all but its header", "discarded", "cut, then emptied"])
+def test_a_plain_read_does_not_hide_lost_rows_from_the_guard(log, caplog, how, reads):
+    from kiro_crew.history_archive_text import rotated_row_count
+
+    _worked(log)
+    live = log._path(_KEY)
+    (path,) = rotated_segment_paths(log._dir, live.stem)
+    if how != "discarded":
+        _cut(path, "no row holds this" if how == "all but its header" else "message 1")
+    _uncount(path, "rewind" if how == "discarded" else "rotate")
+    left = len(path.read_bytes().splitlines()) - 1 if how == "cut" else 0
+    for _ in range(reads):
+        ConversationLog(base_dir=log._dir).read_messages_chained_full(_KEY)
+        rotated_row_count(log._dir, live.stem, live)
+    if how == "cut, then emptied":
+        path.write_bytes(b"")
+        rotated_row_count(log._dir, live.stem, live)
+
+    if reads:
+        # The rows that are left are still counted without a read of the archive.
+        assert rotated_row_count(log._dir, live.stem, live) == left
+        assert caplog.text.count("lost rows: it had 20") == 1
+    assert _sensitive(log) is True
+
+
+@pytest.mark.parametrize(
+    "writer", ["a rotation", "a save's mark", "a durable count", "a late write"]
+)
+def test_no_writer_of_the_record_lowers_a_count(log, monkeypatch, writer):
+    from kiro_crew import history_archive_text as archive
+
+    _segments_a_second_apart(monkeypatch)
+    _worked(log)
+    live = log._path(_KEY)
+    (path,) = rotated_segment_paths(log._dir, live.stem)
+    record = archive._record_file(log._dir, live.stem)
+    _cut(path, "message 1")
+    _uncount(path)
+    log.read_messages_chained_full(_KEY)
+    left = _entry(log)[2]
+    assert _entry(log)[2:] == [left, 0, 0, 20] and left < 20
+
+    if writer == "a rotation":
+        assert log._maybe_rotate(live, _KEY, drop_at_most=5) == 5
+    elif writer == "a save's mark":
+        archive.retain_segments(log._dir, live.stem, [path])
+        log.read_messages_chained_full(_KEY)
+    elif writer == "a durable count":
+        assert archive.rotated_durable_count(log._dir, live, lambda _path: False) == left
+    else:
+        archive._save_record(record, "mid:m20", {path.name: _entry(log)[:4]})
+
+    assert _entry(log)[2:] == [left, 0, 0, 20]
+    assert _sensitive(log) is True
+
+
+@pytest.mark.parametrize("counted", [3, 4])
+def test_a_cut_segment_that_could_not_be_removed_keeps_its_count(log, monkeypatch, counted):
+    """An older build wrote three numbers an entry."""
+    from kiro_crew import history_archive_text as archive
+
+    _worked(log)
+    live = log._path(_KEY)
+    (path,) = rotated_segment_paths(log._dir, live.stem)
+    record = archive._record_file(log._dir, live.stem)
+    head, known = archive._load_record(record)
+    archive._write_record(record, head, {path.name: known[path.name][:counted]})
+    _cut(path, "message 1")
+    _uncount(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(archive, "_unlink_all", lambda _paths: 0)
+        assert _expire(log) == 0
+    log.read_messages_chained_full(_KEY)
+
+    assert _entry(log)[5:] == [20]
+    assert _sensitive(log) is True
+
+
+def test_a_segment_put_back_whole_is_whole_again(log):
+    _worked(log)
+    (path,) = rotated_segment_paths(log._dir, log._path(_KEY).stem)
+    _uncount(path)
+    whole = path.read_bytes()
+    _cut(path, "message 1")
+    log.read_messages_chained_full(_KEY)
+    assert _sensitive(log) is True
+
+    path.write_bytes(whole)
+    log.read_messages_chained_full(_KEY)
+    assert _entry(log)[2:] == [20, 0]
+    assert _sensitive(log) is False
+
+
+@pytest.mark.parametrize("marks", [1, 2])
+def test_a_save_that_marks_a_segment_leaves_it_whole(log, marks):
+    """The one action that rewrites a segment on purpose changes its header alone."""
+    from kiro_crew.history_archive_text import retain_segments
+
+    _worked(log)
+    stem = log._path(_KEY).stem
+    for _ in range(marks):
+        retain_segments(log._dir, stem, rotated_segment_paths(log._dir, stem))
+        log.read_messages_chained_full(_KEY)
+
+    assert _entry(log)[2:] == [20, 0]
+    assert _sensitive(log) is False
+
+
 # -- what retention says of a segment it removes --------------------------------
 
 
