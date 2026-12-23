@@ -805,7 +805,7 @@ export type Error = {
          */
         latest_seq?: number;
         /**
-         * Only on concurrency_limit and on a wake's rate_limited: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. Open enum: later limits use this field too, and a client treats a value it does not know as turns.
+         * Only on concurrency_limit and on a wake's rate_limited: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, or too many sessions are live, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. Open enum: later limits use this field too, and a client treats a value it does not know as turns.
          */
         limit?: 'event_streams' | 'turns' | 'bot_wakes' | 'grant_wakes';
         message: string;
@@ -5025,7 +5025,7 @@ export type CreateChatErrors = {
      */
     422: Error;
     /**
-     * 429: rate_limited, too many Idempotency-Key results are kept for this caller. Nothing was created.
+     * 429: rate_limited, too many Idempotency-Key results are kept for this caller. concurrency_limit, 500 chats are live, the most this Kiro Crew keeps open; close one and try again. Nothing was created.
      */
     429: Error;
     /**

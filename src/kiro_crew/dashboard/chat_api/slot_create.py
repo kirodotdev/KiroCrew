@@ -814,6 +814,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     exc,
                 )
             return web.json_response({"error": str(exc)}, status=409)
+        from kiro_crew.dashboard.crew_api_chat_create import ON_REGISTERED
+
+        # A caller that held a place for this chat gives it up: the chat now counts itself.
+        if (registered := request.get(ON_REGISTERED)) is not None:
+            registered()
         joined = is_new_slot and joined_agent_holder(slot, held)
         if joined:
             # Minted onto a live conversation, so it holds that conversation's agent:

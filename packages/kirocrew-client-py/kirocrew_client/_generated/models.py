@@ -1939,7 +1939,7 @@ class Error1(BaseModel):
     """
     limit: str | None = None
     """
-    Only on concurrency_limit and on a wake's rate_limited: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes. Open set: a later server may send others.
+    Only on concurrency_limit and on a wake's rate_limited: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, or too many sessions are live, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes. Open set: a later server may send others.
     """
     message: str
     oldest_seq: int | None = None

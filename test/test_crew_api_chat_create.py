@@ -49,6 +49,7 @@ from kiro_crew.dashboard.server_internal_paths import _STRICT_INTERNAL_API_PATHS
 from kiro_crew.dashboard.server_runtime.crewmate_prune import _register_crewmate_prune_gate
 from kiro_crew.dashboard.slot_persistence import restore_inputs
 from kiro_crew.dashboard.slowloris import reject_compressed_body_middleware
+from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
 from kiro_crew.dashboard.token_auth import token_auth_middleware
 from kiro_crew.history import ConversationLog
 from kiro_crew.relay_client import lease
@@ -57,7 +58,7 @@ from kiro_crew.shared_crew import owner as shared_owner
 from kiro_crew.shared_crew import people, preview, teammate_access
 from kiro_crew.shared_crew.contracts import ACTOR_REQUEST_KEY, Provenance
 from kiro_crew.shared_crew.identity import publish_actor, tailnet_principal
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 OWNER = "U_HOST_OWNER"
 KEY = {"Idempotency-Key": "one-chat"}
@@ -197,6 +198,24 @@ def seen(monkeypatch) -> list[web.Request]:
     return requests
 
 
+async def _reached(event: asyncio.Event, request: asyncio.Future[Any]) -> None:
+    """Wait until *request* sets *event*; one that ends without it fails with its answer."""
+    waiting = asyncio.ensure_future(event.wait())
+    try:
+        await asyncio.wait(
+            {waiting, request}, timeout=default_timeout(), return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        waiting.cancel()
+    if event.is_set():
+        return
+    assert request.done(), "the request neither reached the event nor ended"
+    answer = request.result()
+    if not isinstance(answer, bytes):
+        answer = f"{answer.status} {await answer.text()}"
+    pytest.fail(f"the request ended before the event: {answer!r}")
+
+
 # ── what is made ─────────────────────────────────────────────────────────────
 
 
@@ -334,10 +353,13 @@ async def test_a_chunked_body_is_judged_by_what_it_holds(
     reader, writer = await asyncio.open_connection(server.host, server.port)
     head = f"POST {names.PATH} HTTP/1.1\r\nHost: {server.host}:{server.port}\r\n{kind}"
     writer.write(f"{head}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n".encode())
-    await begun.wait()
-    writer.write(chunks)
-    answer = await reader.read()
-    writer.close()
+    reading = asyncio.ensure_future(reader.read())
+    try:
+        await _reached(begun, reading)
+        writer.write(chunks)
+        answer = await await_until(reading, what="the answer")
+    finally:
+        writer.close()
     assert int(answer.split(b" ", 2)[1]) == (json_status if kind else status), answer
 
 
@@ -467,10 +489,12 @@ async def test_a_client_that_leaves_gets_its_chat_on_a_retry(crew, monkeypatch) 
     # A gateway does not cancel a handler whose client left; aiohttp's test server does.
     crew.http.server.runner.server.handler_cancellation = False
     left = asyncio.ensure_future(crew.http.post(names.PATH, headers=KEY))
-    await entered.wait()
-    left.cancel()
-    await asyncio.gather(left, return_exceptions=True)
-    go.set()
+    try:
+        await _reached(entered, left)
+        left.cancel()
+        await asyncio.gather(left, return_exceptions=True)
+    finally:
+        go.set()
     await async_wait_until(lambda: not crew.http.app[idem.STORE_KEY].claims)
     # Made with nobody there to read the answer; the retry gets that chat.
     [first] = await crew.listed()
@@ -667,6 +691,164 @@ async def test_a_chat_list_that_cannot_be_read_makes_nothing(crew, seen, monkeyp
         broken.setattr(chats, "_Context", MagicMock(side_effect=OSError("x")))
         await crew.refused({}, 503, "instance_unavailable", headers=KEY)
     assert seen == []
+    await crew.post({}, headers=KEY)
+
+
+# ── the ceiling on live chats ────────────────────────────────────────────────
+
+
+def _filled(crew: _Crew, count: int) -> None:
+    """*count* live chats, counted by the gateway's own count and never listed."""
+    for n in range(count):
+        crew.state.begin_slot_construction(f"chat-{n}-1")
+    assert crew.state.live_slot_count() == count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("live", "status"), [(499, 201), (500, 429), (501, 429)])
+async def test_a_create_stops_at_the_live_chat_ceiling(crew, seen, live, status) -> None:
+    assert MAX_LIVE_SLOTS == 500
+    _filled(crew, live)
+    resp = await crew.http.post(names.PATH, headers=KEY)
+    answer = await resp.json()
+    assert resp.status == status, answer
+    if status == 201:
+        assert crew.state.live_slot_count() == 500
+        return
+    _contract(resp, answer, 429, "concurrency_limit")
+    assert answer["error"]["limit"] == "turns" and answer["error"]["type"] == "rate_limit_error"
+    assert resp.headers["Retry-After"] == str(answer["error"]["retry_after"]) == "5"
+    assert seen == [] and crew.lines() == [] and crew.nothing_kept()
+    assert crew.state._slots == {} and crew.state.live_slot_count() == live
+
+
+@pytest.mark.asyncio
+async def test_two_creates_for_the_last_place_make_one_chat(crew, monkeypatch) -> None:
+    """The first is held in the dashboard's create until the second is in it or answered."""
+    _filled(crew, MAX_LIVE_SLOTS - 1)
+    real = chat_handlers.api_chat_slot_create
+    first_in, second_done = asyncio.Event(), asyncio.Event()
+
+    async def _held(request: web.Request) -> web.StreamResponse:
+        if first_in.is_set():
+            second_done.set()
+        first_in.set()
+        await second_done.wait()
+        return await real(request)
+
+    monkeypatch.setattr(chat_handlers, "api_chat_slot_create", _held)
+    first = asyncio.ensure_future(crew.http.post(names.PATH, headers=KEY))
+    try:
+        await _reached(first_in, first)
+        second = await crew.http.post(names.PATH, headers={idem.HEADER: "another-chat"})
+        # The place is in the count every other check of the ceiling reads.
+        held = crew.state.live_slot_count()
+    finally:
+        second_done.set()
+    made = await await_until(first, what="the first create")
+    assert (made.status, second.status, held) == (201, 429, MAX_LIVE_SLOTS)
+    assert len(crew.state._slots) == 1 and crew.state.live_slot_count() == MAX_LIVE_SLOTS
+
+
+@pytest.mark.asyncio
+async def test_a_registered_chat_and_its_place_are_not_both_counted(crew, monkeypatch) -> None:
+    _filled(crew, MAX_LIVE_SLOTS - 2)
+    real = chat_handlers.api_chat_slot_create
+    made, go = asyncio.Event(), asyncio.Event()
+
+    async def _slow_end(request: web.Request) -> web.StreamResponse:
+        response = await real(request)
+        if not made.is_set():
+            made.set()
+            await go.wait()
+        return response
+
+    monkeypatch.setattr(chat_handlers, "api_chat_slot_create", _slow_end)
+    first = asyncio.ensure_future(crew.http.post(names.PATH))
+    try:
+        await _reached(made, first)
+        second = await crew.http.post(names.PATH)
+    finally:
+        go.set()
+    ended = await await_until(first, what="the first create")
+    assert (ended.status, second.status) == (201, 201)
+    assert crew.state.live_slot_count() == MAX_LIVE_SLOTS
+
+
+@pytest.mark.asyncio
+async def test_a_restart_keeps_no_held_place(crew, monkeypatch) -> None:
+    """The held create ends with its gateway, so it makes no chat in the next one."""
+    _filled(crew, MAX_LIVE_SLOTS - 2)
+    saved = await crew.post()
+    real = chat_handlers.api_chat_slot_create
+    entered, go = asyncio.Event(), asyncio.Event()
+
+    async def _held(request: web.Request) -> web.StreamResponse:
+        if entered.is_set():
+            return await real(request)
+        entered.set()
+        await go.wait()
+        raise RuntimeError("its gateway is gone")
+
+    monkeypatch.setattr(chat_handlers, "api_chat_slot_create", _held)
+    held = asyncio.ensure_future(crew.http.post(names.PATH))
+    try:
+        await _reached(entered, held)
+        assert crew.state.live_slot_count() == MAX_LIVE_SLOTS
+        crew.restart()
+        assert crew.state.live_slot_count() == 1
+        made = await crew.post()
+    finally:
+        go.set()
+    assert (await await_until(held, what="the held create")).status == 503
+    assert {row["id"] for row in await crew.listed()} == {saved["id"], made["id"]}
+    assert crew.state.live_slot_count() == 2
+
+
+@pytest.mark.asyncio
+async def test_at_the_ceiling_a_retry_gets_its_chat_and_a_close_makes_room(
+    crew, monkeypatch
+) -> None:
+    _filled(crew, MAX_LIVE_SLOTS - 1)
+    first = await crew.post({}, headers=KEY)
+    assert await crew.post({}, headers=KEY) == first
+    other = {idem.HEADER: "another-chat"}
+    await crew.post({}, status=429, headers=other)
+    assert await crew.post({}, headers=KEY) == first
+    assert crew.state.live_slot_count() == MAX_LIVE_SLOTS
+    [key] = crew.state._slots
+    assert (await crew.http.delete(f"/api/chat/slots/{key}")).status == 200
+    # The refusal was not kept for the key.
+    second = await crew.post({}, headers=other)
+    assert second["id"] != first["id"]
+    assert crew.state.live_slot_count() == MAX_LIVE_SLOTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["raises", "refused", "after the chat is registered"])
+async def test_a_create_that_fails_gives_its_place_back(crew, monkeypatch, fails) -> None:
+    from kiro_crew import crew_mode
+
+    _filled(crew, MAX_LIVE_SLOTS - 1)
+    held: list[int] = []
+
+    async def _fail(request: web.Request) -> web.StreamResponse:
+        held.append(crew.state.live_slot_count())
+        if fails == "raises":
+            raise RuntimeError("x")
+        body = {"error": "no", "code": "agent_choice_unavailable"}
+        return web.json_response(body, status=409)
+
+    with monkeypatch.context() as broken:
+        if fails == "after the chat is registered":
+            failing = MagicMock(side_effect=RuntimeError("x"))
+            broken.setattr(crew_mode, "stamp_for_switch", failing)
+        else:
+            broken.setattr(chat_handlers, "api_chat_slot_create", _fail)
+        await crew.post({}, status=409 if fails == "refused" else 503, headers=KEY)
+    assert held in ([], [MAX_LIVE_SLOTS])
+    assert crew.state._slots == {}
+    assert crew.state.live_slot_count() == MAX_LIVE_SLOTS - 1
     await crew.post({}, headers=KEY)
 
 
@@ -930,7 +1112,7 @@ ERRORS = {
     "413": {"payload_too_large"},
     "415": {"unsupported_media_type", "unsupported_content_encoding"},
     "422": {"idempotency_key_reused", "capability_unavailable"},
-    "429": {"rate_limited"},
+    "429": {"rate_limited", "concurrency_limit"},
     "500": {"internal_error"},
     "503": {"instance_unavailable", "prune_in_progress"},
 }

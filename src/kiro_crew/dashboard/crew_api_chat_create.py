@@ -14,6 +14,12 @@ applied (``learn-cron-dashboard.md`` lists them). The body is empty or ``{}``: a
 refused, so no request picks a chat's key or its working directory. A body must say it is
 JSON, as the dashboard's create asks.
 
+At ``MAX_LIVE_SLOTS`` live chats a new create is ``429 concurrency_limit`` and makes
+nothing. The dashboard's create awaits before it registers its chat, so this route takes a
+place first (:func:`_through_the_dashboard`): creates that run at once never pass the
+ceiling together, and one that fails gives its place back. A retry of a kept answer is
+answered before any of this and takes no place.
+
 ``Idempotency-Key`` is ``crew_api_idempotency.run_once``'s, as on the other create routes:
 a retry gets the first answer within 24 hours of the first request's arrival, while the
 gateway has not stopped. One write makes the chat (the
@@ -28,8 +34,10 @@ another. No ``503`` is remembered here, each request looks again
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
+import uuid
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final
@@ -39,6 +47,7 @@ from aiohttp import web
 from kiro_crew.dashboard import crew_api_chat_rows, crew_api_idempotency
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.crew_api_chats import _Context
@@ -49,17 +58,42 @@ logger = logging.getLogger(__name__)
 OPERATION: Final = "crew_api.chats.create"
 #: The largest body read before it is judged. A number we chose; ``{}`` is two bytes.
 BODY_MAX: Final = 64 * 1024
+#: On the request handed to the dashboard's create: what it calls, with no arguments, as
+#: soon as its new chat is registered and so counted by itself.
+ON_REGISTERED: Final = "crew_api_chat_registered"
+#: What a full Kiro Crew asks the caller to wait: the number a Bot wake answers there.
+FULL_RETRY_AFTER_SECS: Final = 5
 
 
 def _unavailable(request: web.Request, message: str) -> web.Response:
     return contract_error(503, "instance_unavailable", message, request_id_for(request))
 
 
+def _full(request: web.Request) -> web.Response:
+    """The live-chat ceiling, in the shape a Bot wake answers it."""
+    return contract_error(
+        429,
+        "concurrency_limit",
+        "too many chats are open: close one and try again",
+        request_id_for(request),
+        headers={"Retry-After": str(FULL_RETRY_AFTER_SECS)},
+        extra={"retry_after": FULL_RETRY_AFTER_SECS, "limit": "turns"},
+    )
+
+
 async def _through_the_dashboard(template: web.Request) -> web.StreamResponse:
-    """Create the chat as ``POST /api/chat/slots`` does, on a clone of the request."""
+    """Create the chat as ``POST /api/chat/slots`` does, on a clone of the request.
+
+    Until the new chat is registered, a place is held for it in ``live_slot_count``, which
+    every other check of the ceiling reads too. The caller has just found room, with no
+    await in between.
+    """
     from kiro_crew.dashboard.chat_handlers import api_chat_slot_create
     from kiro_crew.dashboard.handlers.change_cards import _replay_payload
 
+    state = template.app["state"]
+    # No chat's key holds a colon, so the place is never taken for a chat.
+    place = f"crew-api-create:{uuid.uuid4().hex}"
     raw = b"{}"
     dropped = {"content-length", "content-type", crew_api_idempotency.HEADER.lower()}
     sub = template.clone(
@@ -74,7 +108,13 @@ async def _through_the_dashboard(template: web.Request) -> web.StreamResponse:
         remote=template.remote or "",
     )
     _replay_payload(sub, raw)
-    return await api_chat_slot_create(sub)
+    release = functools.partial(state.end_slot_construction, place)
+    sub[ON_REGISTERED] = release
+    state.begin_slot_construction(place)
+    try:
+        return await api_chat_slot_create(sub)
+    finally:
+        release()  # nothing to do when the chat was registered
 
 
 def _would_be_listed(
@@ -160,6 +200,9 @@ async def _created(
     # on disk, and one that still cannot read it writes nothing: the read-back tells.
     if state.restoring_open_slots:
         return _unavailable(request, "the gateway is still opening the saved chats")
+    if state.live_slot_count() >= MAX_LIVE_SLOTS:
+        await audit(request, OPERATION, "live_chats=full", "concurrency_limit")
+        return _full(request)
     try:
         response = await _through_the_dashboard(template)
     except web.HTTPException:

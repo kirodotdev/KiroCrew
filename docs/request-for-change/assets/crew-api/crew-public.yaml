@@ -3041,7 +3041,8 @@ paths:
                       param: null
                       request_id: req_01JBXQ4K7Y2M
         '429':
-          description: '429: rate_limited, too many Idempotency-Key results are kept for this caller. Nothing was created.'
+          description: '429: rate_limited, too many Idempotency-Key results are kept for this caller. concurrency_limit,
+            500 chats are live, the most this Kiro Crew keeps open; close one and try again. Nothing was created.'
           headers:
             X-Request-Id:
               $ref: ./components.yaml#/components/headers/X-Request-Id
@@ -3063,6 +3064,17 @@ paths:
                       message: Too many Idempotency-Key results are kept for this caller.
                       param: null
                       request_id: req_01JBXQ4K7Y2M
+                concurrency_limit:
+                  summary: Too many chats are open (limit turns); close one and try again.
+                  value:
+                    error:
+                      type: rate_limit_error
+                      code: concurrency_limit
+                      message: 'too many chats are open: close one and try again'
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                      retry_after: 5
+                      limit: turns
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -3103,7 +3115,9 @@ paths:
         stopped. After 24 hours the same key makes another chat. A gateway that stops
         before it keeps the answer can leave an empty chat, and a retry after the restart makes another. So can a create
         that ends in 404, 409 session_rebound or 5xx after the chat was made. A request without a key is
-        never matched to an earlier one.'
+        never matched to an earlier one. (5) While 500 chats are live, a create is 429 concurrency_limit with limit
+        turns and makes nothing. Creates that run at once do not pass that number together. A retry of a create that
+        already answered 201 still gets its chat. Closing a chat makes room.'
   /v1/crew/chats/{chat_id}/items:
     get:
       operationId: get_v1_crew_chats_chat_id_items
