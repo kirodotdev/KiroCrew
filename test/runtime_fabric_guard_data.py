@@ -645,6 +645,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # L7b, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.adaptive.controller", "probe_host"),
         ("kiro_crew.agent_parts.spec_lookup", "_scanned_name"),
+        ("kiro_crew.dashboard.crewmate_worker_reload", "reload_if_idle"),
         ("kiro_crew.agent_scratch_trees", "_admit_tree_binding"),
         # Where a chat's scratch files still are: its writer and its hold.
         ("kiro_crew.session_allocation_parts.scratch_ownership", "_settle_ownership"),
