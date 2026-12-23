@@ -102,7 +102,7 @@ import { KeptPaneCard, armHold, forgetKept, holdKeptSrc, keptPaneView, releaseKe
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
 import { instancesPollInterval } from '../utils/instancesDisabled'
-import { canProbePanePort, panePortUrl, probePanePort, sshForwardCommand, type PanePortProbe } from '../utils/panePortProbe'
+import { canProbePanePort, panePortUnreachableMessage, panePortUrl, probePanePort, type PanePortProbe } from '../utils/panePortProbe'
 import { RELAY_PANE_SANDBOX, loopbackPaneUrl, relayPaneUrl } from '../utils/instancePaneRelayUrl'
 import type { ErrorReport } from '../utils/errorReport'
 import type { DragGap } from '../lib/dragGaps'
@@ -137,16 +137,6 @@ const REFRESH_MIN_INTERVAL_MS = 10_000
 // deps below precisely so that a re-mint arriving inside the window cannot
 // postpone it.
 const PANE_LOAD_TIMEOUT_MS = 15_000
-// What the panel says when this browser cannot reach the pane's port. Worded as
-// the likely cause next to the restart one, because a same-host forward whose
-// far end is down fails the probe the same way. The command forwards every
-// crew's pane port, so one paste fixes every pane.
-function panePortUnreachableMessage(port: number, forwardPorts: number[]): string {
-  return i18nT('components.instancesViewport.pane_port_unreachable', {
-    port,
-    command: sshForwardCommand([...forwardPorts, port]),
-  })
-}
 // Gap between successive auto-warm iframe mounts on first load (see the
 // auto-warm effect). Long enough for a tunnel's shell + entry bundle to land
 // before the next pane starts pulling its own; short enough that four panes

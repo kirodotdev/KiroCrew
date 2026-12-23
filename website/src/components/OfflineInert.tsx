@@ -37,10 +37,13 @@ function Lockable({ children, hint }: { children: ReactNode; hint: boolean }) {
   return (
     <div data-offline-inert={offline ? '' : undefined} className={offline ? undefined : 'contents'}>
       {/* Not `inert`: that would take the card's text out of the accessibility
-          tree. OfflineWatcher refuses every press inside this region instead. */}
+          tree. OfflineWatcher refuses every press inside this region instead.
+          Only the controls dim: the question and the card's text keep full
+          contrast. No filter on this wrapper either: a filter here changes
+          what a Glass card's backdrop blur samples, and greys the card. */}
       <div
         aria-disabled={offline ? 'true' : undefined}
-        className={offline ? 'opacity-55 saturate-50 transition-[opacity,filter] duration-300 motion-reduce:transition-none' : 'contents'}
+        className={offline ? '[&_:is(button,input,textarea,select)]:opacity-60 [&_:is(button,input,textarea,select)]:saturate-50 [&_:is(button,input,textarea,select)]:cursor-not-allowed' : 'contents'}
       >
         {children}
       </div>

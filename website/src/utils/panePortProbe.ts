@@ -24,6 +24,7 @@
  * `*.localhost` host is framable but not connectable, so a probe there would be
  * refused by CSP and read as unreachable; `canProbePanePort` says no for it.
  */
+import { i18nT } from '../i18n/t'
 
 export const PANE_PORT_PROBE_TIMEOUT_MS = 3_000
 
@@ -49,6 +50,19 @@ export function panePortUrl(host: string, port: number): string {
 export function sshForwardCommand(ports: number[]): string {
   const forwards = [...new Set(ports)].map(p => `-L ${p}:127.0.0.1:${p}`).join(' ')
   return `ssh ${forwards} <gateway-host>`
+}
+
+/**
+ * What the panel says when this browser cannot reach the pane's port. Worded as
+ * the likely cause next to the restart one, because a same-host forward whose
+ * far end is down fails the probe the same way. The command forwards every
+ * crew's pane port, so one paste fixes every pane.
+ */
+export function panePortUnreachableMessage(port: number, forwardPorts: number[]): string {
+  return i18nT('components.instancesViewport.pane_port_unreachable', {
+    port,
+    command: sshForwardCommand([...forwardPorts, port]),
+  })
 }
 
 /** Probe the URL once. See the module note for what each verdict can prove. */

@@ -86,6 +86,14 @@ describe('surfaces open when the pane goes offline', () => {
     expect(screen.getByLabelText('Dictate').hasAttribute('data-offline')).toBe(true)
   })
 
+  it('dims only the controls of a held card, so its text keeps full contrast', () => {
+    const { store } = renderWithProviders(<OfflineInert><p>Which order?</p><button>Ship it</button></OfflineInert>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    const held = screen.getByText('Which order?').closest('[aria-disabled="true"]') as HTMLElement
+    expect(held.className).not.toMatch(/(^|\s)opacity-\d/)
+    expect(held.className).toContain('[&_:is(button,input,textarea,select)]:opacity-60')
+  })
+
   it('refuses a double-click inside a held card', () => {
     const onDouble = vi.fn()
     const { store } = renderWithProviders(<><OfflineWatcher /><OfflineInert><button onDoubleClick={onDouble}>Option</button></OfflineInert></>)
