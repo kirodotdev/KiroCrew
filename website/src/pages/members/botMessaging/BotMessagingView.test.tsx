@@ -96,6 +96,23 @@ describe('Bot messaging channel pane', () => {
     await act(async () => {})
   })
 
+  it('with Ctrl/Cmd+Enter as the new-line key, Ctrl+Enter adds a line and posts nothing; Return posts', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ sendOnEnter: 'enter-ctrl-newline' }))
+    onTestFinished(() => { localStorage.removeItem('mc-chat-config') })
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue({ id: 9, by: 'owner', ts: 2, text: 'draft', reacts: {} })
+    renderPane()
+    await screen.findByText('hi')
+    const box = await typeInBox('draft')
+    box.setSelectionRange(5, 5)
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true }) })
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter', metaKey: true }) })
+    expect(post).not.toHaveBeenCalled()
+    expect(box.value).toBe('draft\n\n')
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    expect(post).toHaveBeenCalledWith('team', 'draft')
+    await act(async () => {})
+  })
+
   it('a picked mention inserts the Bot id, which is what the server matches', async () => {
     renderPane()
     await screen.findByText('hi')

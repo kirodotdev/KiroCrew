@@ -402,7 +402,17 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
             }
             // Nor a send: an IME commit Enter would post a half-typed message.
             // The reader's send key (Settings > Chat; Return is a new line on a
-            // phone): with Ctrl/Cmd+Enter chosen, a plain Return is a new line.
+            // phone): with Ctrl/Cmd+Enter chosen, a plain Return is a new line;
+            // with Ctrl/Cmd+Enter as the new-line key, it adds one and never sends.
+            if (sendMode === 'enter-ctrl-newline' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault()
+              const box = e.currentTarget
+              const at = box.selectionStart
+              const next = box.value.slice(0, at) + '\n' + box.value.slice(box.selectionEnd)
+              edit(next)
+              requestAnimationFrame(() => { box.selectionStart = box.selectionEnd = at + 1 })
+              return
+            }
             const sendKey = sendMode !== 'ctrl-enter' || e.ctrlKey || e.metaKey
             if (e.key === 'Enter' && !e.shiftKey && sendKey) { if (ime.claimEnter(e)) void send() }
           }}
