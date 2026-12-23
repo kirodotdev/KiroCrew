@@ -259,6 +259,19 @@ it.each([
   expect(screen.queryByRole('button', { name: /new code|start sign-in/i })).toBeNull()
 })
 
+it('a removal the list knows takes the card away although the polled copy is older', async () => {
+  const before = job({ launched_by: 'host-check', signin_detected: false, updated_at: nowS() - 600 })
+  vi.mocked(api.cloudLaunchStatus).mockResolvedValue(before as never)
+  vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [{ ...before, removal_requested_at: nowS(), updated_at: nowS() }] } as never)
+  const u = userEvent.setup()
+  renderWithProviders(<RemoteCrewPanel />)
+  await openSetup(u)
+  await waitFor(() => expect(api.cloudLaunchStatus).toHaveBeenCalledWith('aaaaaaaaaaaa'))
+  await act(async () => { await vi.mocked(api.cloudLaunchStatus).mock.results[0].value })
+  expect(screen.queryByText('Kiro Crew Cloud (kc-00fcd1)')).toBeNull()
+  expect(screen.queryByRole('button', { name: /new code|start sign-in/i })).toBeNull()
+})
+
 describe('every other launch card is as before', () => {
   it.each([
     ['a launch still waiting on its sign-in', { signin_detected: false }],

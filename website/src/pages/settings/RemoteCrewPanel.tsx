@@ -512,6 +512,14 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       return job && (launchIsInFlight(job.status) || isRemoving(job)) ? 3000 : false
     },
   })
+  // The one copy of that launch the whole panel reads: whichever of the polled detail
+  // and the list was written later. The poll stops when a launch ends, so what happens
+  // to its host after that (a removal) shows in the list alone.
+  const launchDetail = useMemo(() => {
+    const polled = launchStatusQuery.data ?? null
+    const listed = polled ? launches.find(j => j.id === polled.id) : undefined
+    return listed && polled && listed.updated_at > polled.updated_at ? listed : polled
+  }, [launches, launchStatusQuery.data])
 
   // Which provisioners this gateway offers, and which of them this frontend can
   // draw. The stock build gets exactly one row (`aws_ec2`, drawn by the cards
@@ -664,20 +672,20 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // redone. Only the newest job per instance counts (the list is created-at
   // descending), whatever its state: a re-launch onto the same stack that signed
   // in or skipped the sign-in must not let an older unsigned job, with its stale
-  // code, stand in for it. The polled copy of the active job outranks the list's
-  // snapshot of it: the list is refetched on demand, the poll every few seconds,
-  // and the row must show the code the moment the gateway publishes it.
+  // code, stand in for it. The active job is read from `launchDetail`: the list is
+  // refetched on demand, the poll every few seconds, and the row must show the code
+  // the moment the gateway publishes it.
   const signinJobByInstanceId = useMemo(() => {
     const seen = new Set<string>()
     const m = new Map<string, LaunchJob>()
     for (const j of launches) {
       if (!j.instance_id || seen.has(j.instance_id)) continue
       seen.add(j.instance_id)
-      const live = launchStatusQuery.data?.id === j.id ? launchStatusQuery.data : j
+      const live = launchDetail?.id === j.id ? launchDetail : j
       if (needsSignin(live) || (!isTerminal(live) && isRegistered(live))) m.set(j.instance_id, live)
     }
     return m
-  }, [launches, launchStatusQuery.data])
+  }, [launches, launchDetail])
 
   const reloadInstances = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['instances'] })
@@ -1113,7 +1121,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // Prefer the polled detail, but fall back to the list's copy so the card (and its
   // device code) is present on the very first render after a remount, before the
   // status query has resolved.
-  const activeJob = launchStatusQuery.data ?? inProgress[0] ?? null
+  const activeJob = launchDetail ?? inProgress[0] ?? null
 
   // A finished launch's card (it needs nothing more) closes by its button, or by
   // itself LAUNCH_CARD_SHOWN_MS after its last write, and stays closed after a
@@ -1680,7 +1688,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
               {launchRows.map(listed => {
                 // The polled copy outranks the list's snapshot, as for a crew
                 // row: the sign-in code must show the moment the gateway has it.
-                const job = launchStatusQuery.data?.id === listed.id ? launchStatusQuery.data : listed
+                const job = launchDetail?.id === listed.id ? launchDetail : listed
                 return (
                   <SettingUpRow
                     key={job.id}
