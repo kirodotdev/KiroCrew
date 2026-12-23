@@ -1,4 +1,4 @@
-"""A child its own call already returned does not wake the parent chat (B#51).
+"""A child its own call already returned does not wake the parent chat.
 
 With the runtime fabric on, ``kirocrew-core`` is a shared stub for every chat, so each
 ``spawn_sub_agents`` reply is a relayed one. Main confirms a relayed mark from kiro-cli's

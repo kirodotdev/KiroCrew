@@ -48,16 +48,17 @@ HELP: dict[str, str] = {
         "Applies from the next turn."
     ),
     "agent.chat_runtime_sharing_harnesses": (
-        "Which harnesses may share one agent process between dashboard chats "
-        "while the runtime_fabric feature preview is on, by harness name, each "
-        "true or false. A harness switched off keeps one process per chat. A "
+        "Which harnesses may share one agent process between sessions (dashboard "
+        "chats, workers, cron runs, app turns, workflow steps) while the "
+        "runtime_fabric feature preview is on, by harness name, each true or "
+        "false. A harness switched off keeps one process per session. A "
         "harness that is absent takes its default (KAS: on, codex: off, claude: "
         "off, goose: off, deepseek: off). Has no effect while the preview is off."
-        " Applies to chats started after the change."
+        " Applies to sessions started after the change."
     ),
     "agent.chat_runtime_sharing_max_sessions": (
-        "How many dashboard chat sessions one shared agent process may serve "
-        "before the next session starts another, while the runtime_fabric feature"
+        "How many sessions (chats, workers, cron runs) one shared agent process may "
+        "serve before the next session starts another, while the runtime_fabric feature"
         " preview is on. This is the blast radius of one process dying: a larger "
         "value pools more sessions onto one process and loses more of them at "
         "once. 0 is no cap. Left at 10, the runtime fabric uses 64. Has no effect"
