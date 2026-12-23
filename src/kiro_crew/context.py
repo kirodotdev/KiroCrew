@@ -1324,10 +1324,13 @@ class _ReplayRoles:
         left = self._conv_max
         for row in rows:
             # The role is tested here first: most rows are tool steps.
-            if left > 0 and row.get("role") in roles and _replay.is_conversation_row(row):
+            if row.get("role") in roles and _replay.is_conversation_row(row):
                 left -= 1
             self._wanted = roles if left > 0 else _NOTE_ROLES
             yield row
+            if left <= 0:
+                break
+        yield from rows  # the quota is full: nothing is left to count
 
     def skip(self, raw: bytes) -> bool:
         return bool(self._wanted) and history_archive_tail.other_role(raw, self._wanted)

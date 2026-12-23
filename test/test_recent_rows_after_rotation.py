@@ -309,6 +309,39 @@ def test_archived_rotation_notices_change_no_read(log, site):
     assert read() == whole
 
 
+@pytest.mark.parametrize("site", ["replay", "live window", "recall"])
+@pytest.mark.parametrize("older", ["nothing", "steer", "inject", "notice"])
+def test_what_lies_behind_a_full_conversation_quota(log, site, older):
+    from kiro_crew.context import _recall_rows, _replay_rows
+    from kiro_crew.session_compaction_methods import ROTATION_NOTICE_META_KEY
+
+    behind = [_row(n, *what) for n, what in enumerate([("user", "too old"), ("assistant", older)])]
+    if older == "nothing":
+        behind = []  # the quota fills on the oldest row
+    elif older == "steer":
+        behind[1]["role"] = "user"
+        behind[1]["meta"].update({"steer": True, "steerState": "retracted"})
+    elif older == "inject":
+        behind[1]["role"] = "inject"
+    else:
+        behind[1]["meta"].update({"kind": "compaction", ROTATION_NOTICE_META_KEY: "soft"})
+    count = 499 if site == "live window" else 500
+    rows = behind + [_row(10 + n, "user", f"message {n}") for n in range(count)]
+    want = [older] * (older == "inject") + [f"message {n}" for n in range(count)]
+    live = [_row(5000, "user", "new")] if site == "live window" else None
+    if live:
+        want.append("new")
+    for drop in (0, len(rows) - 100, len(rows) - 1):
+        _write_rows(log, rows, drop=drop)
+        if site == "recall":
+            read = _recall_rows(log, _KEY, conv_max=count)
+        else:
+            read = _replay_rows(log, _KEY, pending_messages=live)
+        assert _contents(read) == want, drop
+        for path in rotated_segment_paths(log._dir, log._path(_KEY).stem):
+            path.unlink()
+
+
 @pytest.mark.parametrize(
     ("site", "live_read"),
     [
