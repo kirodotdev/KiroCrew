@@ -157,7 +157,7 @@ def _row(frame: dict, key: str) -> dict:
 
 @pytest.mark.asyncio
 async def test_no_slice_runs_while_a_persons_many_step_turn_waits_on_its_first_frame(
-    monkeypatch, pass_clock
+    monkeypatch, pass_clock, lane_clock
 ):
     built: list[str] = []
     state = _state(monkeypatch, pass_clock, built)
@@ -553,7 +553,7 @@ async def test_a_rounds_second_wait_times_out_on_what_its_budget_has_left(monkey
 
 @pytest.mark.asyncio
 async def test_a_send_whose_push_starts_the_pass_before_dispatch_opens_the_gate_before_any_row(
-    tmp_path, monkeypatch, pass_clock
+    tmp_path, monkeypatch, pass_clock, lane_clock
 ):
     """chat_send.py's order: the admission ``finally`` pushes (a leading edge, so the sliced
     pass task exists first), then the turn is dispatched, then the push after dispatch

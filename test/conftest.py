@@ -268,6 +268,7 @@ from conftest_limits_on import (  # noqa: E402,F401 -- bound for pytest
     budget_reads_planted_memory,
     fabric,
     fabric_off_and_on,
+    reading_lands,
     runtime_fabric_off,
     runtime_fabric_on,
 )

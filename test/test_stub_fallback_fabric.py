@@ -70,6 +70,7 @@ class _Launch:
         *,
         server: str = "kirocrew-core",
         command: str = "/opt/kc/bin/kirocrew",
+        target_args: tuple[str, ...] = ("mcp-core",),
     ) -> dict[str, str]:
         for key, value in inherited.items():
             self.monkeypatch.setenv(key, value)
@@ -77,7 +78,7 @@ class _Launch:
         env_file.write_text(json.dumps(declared or {}), encoding="utf-8")
         args = stub._parse_args(
             ["--server", server, "--agent", "a", "--target-command", command]
-            + ["--target-args-b64=" + base64.b64encode(b'["mcp-core"]').decode()]
+            + ["--target-args-b64=" + base64.b64encode(json.dumps(target_args).encode()).decode()]
             + ["--work-dir", str(self.tmp_path), "--env-file", str(env_file)]
         )
         started: list[dict[str, str]] = []
@@ -187,13 +188,14 @@ def test_the_switch_off_keeps_mains_answer(
 @pytest.mark.parametrize("needs_the_key", [True, False])
 def test_the_trial_reads_a_real_start(launch: _Launch, tmp_path: Path, needs_the_key: bool) -> None:
     """A server that exits without its library path, as one with a shared libpython does."""
-    server = tmp_path / "kirocrew"
+    server = tmp_path / "kirocrew"  # read by the host's shell: a temp folder may be noexec
     check = '[ -n "$PYTHONUSERBASE" ] || exit 127' if needs_the_key else "exit 0"
-    server.write_text(f"#!/bin/sh\n{check}\n", encoding="utf-8")
-    server.chmod(0o755)
+    server.write_text(f"{check}\n", encoding="utf-8")
     # A stalled host must not read as a slow start here: only the exit status may answer.
     launch.monkeypatch.setattr(stub_fallback_fabric, "_TRIAL_START_SECS", wait.default_timeout())
-    env = launch.run({"PYTHONUSERBASE": "/opt/python/userbase"}, command=str(server))
+    env = launch.run(
+        {"PYTHONUSERBASE": "/opt/python/userbase"}, command="/bin/sh", target_args=(str(server),)
+    )
     assert (STUB_SESSION_TOKEN_ENV in env) is not needs_the_key
     assert ("PYTHONUSERBASE" in env) is needs_the_key
 

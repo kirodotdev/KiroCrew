@@ -100,7 +100,7 @@ def stored_floor(runtime_fabric_on, _floor_monkeypatch: pytest.MonkeyPatch, tmp_
 @pytest.mark.asyncio
 @pytest.mark.timeout(30)
 async def test_without_a_stored_floor_nothing_is_deferred(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reading_lands: None
 ) -> None:
     """The control: a host below the gate's floor and above main's danger line, with
     nothing stored, defers no spawn. At or below the line the floor holds as on main."""
@@ -115,6 +115,8 @@ async def test_without_a_stored_floor_nothing_is_deferred(
     (home / "config.json").write_text(json.dumps({"agent": {}}), encoding="utf-8")
     _invalidate_config_cache()
     assert _floor_lifted()
+    # Windows' reading of the danger line goes past the patched check below.
+    monkeypatch.setattr(subagent_mod, "_available_memory_gb", lambda *_a, **_k: 2.5)
     mgr = await _manager(monkeypatch, pump_off_loop=True)
     try:
         with patch.object(subagent_mod, "check_memory_available", short_above_the_line):
@@ -131,7 +133,7 @@ async def test_without_a_stored_floor_nothing_is_deferred(
 @pytest.mark.timeout(30)
 @pytest.mark.parametrize("low", [False, True])
 async def test_a_spawn_with_no_reading_yet_is_judged_on_one_taken_on_a_thread(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, low: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reading_lands: None, low: bool
 ) -> None:
     """The first spawn, or the first in over a minute: the gate stops, the host is read on
     a worker, and the re-entry lifts the floor only above main's danger line."""

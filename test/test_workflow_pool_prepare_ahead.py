@@ -151,7 +151,10 @@ class _Sessions:
 
 @pytest.fixture
 def delay(monkeypatch):
-    value = {"secs": 0}
+    # The clock is held, so a prepared conversation has no age unless the case gives it one.
+    clock = ManualClock(monotonic_start=100.0)
+    clock.install(monkeypatch, agent_pool)
+    value = {"secs": 0, "clock": clock}
 
     async def configured(self):
         return value["secs"]
@@ -233,15 +236,13 @@ def test_the_workflow_pool_prepares_ahead_with_half_the_width_spare():
 
 
 @pytest.mark.asyncio
-async def test_a_prepared_conversation_left_idle_takes_the_full_reset(delay, monkeypatch):
+async def test_a_prepared_conversation_left_idle_takes_the_full_reset(delay):
     """A worker prepared at the end of one phase can sit idle until the next; its
     session-start projection (agent spec, steering, MCP mounts) is from then. Past
     ``PREPARED_MAX_AGE_SECS`` the step makes its conversation again."""
-    clock = ManualClock(monotonic_start=100.0)
-    clock.install(monkeypatch, agent_pool)
     sessions = _Sessions()
     worker = await _prepared_worker(sessions)
-    clock.advance(agent_pool.PREPARED_MAX_AGE_SECS + 1)
+    delay["clock"].advance(agent_pool.PREPARED_MAX_AGE_SECS + 1)
     await worker.reset()
     assert sessions.provider.conversations == 2
 

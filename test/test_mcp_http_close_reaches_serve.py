@@ -24,7 +24,7 @@ import pytest
 
 from kiro_crew.mcp_gateway import http_front, http_front_events, http_rule
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
 
 _REQ = {"jsonrpc": "2.0", "id": "srv-1", "method": "elicitation/create", "params": {}}
 
@@ -117,9 +117,18 @@ async def _opened(daemon: _Daemon) -> http_front._VirtualSession:
     return session
 
 
+@pytest.fixture(autouse=True)
+def _the_test_ends_the_bound(_floor_monkeypatch) -> None:
+    """The close's bound never passes on its own: a case about it moves the clock on
+    (:func:`_an_hour_on`), however long the machine stands still."""
+    _floor_monkeypatch.setattr(http_front, "_SERVE_END_SECS", 1200.0)  # flake-ok: never waited out
+
+
 async def _settled(session: http_front._VirtualSession) -> None:
-    """Every task the session started has ended, within the close's own bound."""
-    await asyncio.wait(session.tasks, timeout=getattr(http_front, "_SERVE_END_SECS", 0) + 5)
+    """Every task the session started has ended."""
+    # The close adds its own last task in the turn that says the session ended.
+    await finished(session.ended.wait(), "the session's end")
+    await asyncio.wait(session.tasks, timeout=default_timeout())
     assert all(t.done() for t in session.tasks)
     assert asyncio.all_tasks() == {asyncio.current_task()}
 
@@ -185,7 +194,7 @@ async def _an_hour_on() -> None:
     """Move the loop's clock an hour on and let every timer due sooner fire."""
     loop = asyncio.get_running_loop()
     passed = asyncio.Event()
-    loop.call_later(60, passed.set)  # ours, due before the hour: it fires after theirs
+    loop.call_later(1800, passed.set)  # ours, due before the hour: it fires after theirs
     real_time = loop.time
     loop.time = lambda: real_time() + 3600  # type: ignore[method-assign]
     try:
@@ -332,6 +341,7 @@ async def test_a_reset_during_the_read_to_eof_ends_it_cleanly(
     await asyncio.wait([reading], timeout=30)
     assert reading.done() and reading.exception() is None
     assert session.writer is not None and session.writer.is_closing()
+    await _an_hour_on()  # serve never reads on: the close's bound ends it
     await _settled(session)
 
 

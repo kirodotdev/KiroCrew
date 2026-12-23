@@ -26,7 +26,17 @@ from kiro_crew.config import live
 from kiro_crew.config.section_builders import _build_mcp_gateway_config
 from kiro_crew.config.sections_shared_crew import SharedCrewConfig
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
+
+
+@pytest.fixture
+def class_clock(monkeypatch) -> ManualClock:
+    """``turn_class``'s clock, held: a class cached in the case is as fresh when it is read."""
+    clock = ManualClock()
+    clock.install(monkeypatch, turn_class)
+    return clock
+
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -200,7 +210,7 @@ def test_the_start_path_records_the_readiness_it_computes():
     assert "note_kas_ready(pin, kas_ready)" in source
 
 
-def test_a_claim_never_probes_the_engine(world, monkeypatch):
+def test_a_claim_never_probes_the_engine(world, monkeypatch, class_clock):
     def probe(*_a, **_k):
         raise AssertionError("the claim probed the engine")
 
@@ -224,7 +234,7 @@ def _count_hops(monkeypatch) -> list[object]:
     return hops
 
 
-def test_a_cached_class_reads_the_durable_record_in_one_hop(monkeypatch):
+def test_a_cached_class_reads_the_durable_record_in_one_hop(monkeypatch, class_clock):
     """A persistent worker has no in-memory carrier; the cached arm reads the
     record from its one source, in one hop, like the cold arm."""
     execution_context.bind_session_execution(KEY, _record())
@@ -241,7 +251,7 @@ def test_a_cached_class_reads_the_durable_record_in_one_hop(monkeypatch):
 
 
 @pytest.mark.parametrize("case", ["conductor", "not kas"])
-def test_what_rules_lean_out_takes_no_hop(monkeypatch, case):
+def test_what_rules_lean_out_takes_no_hop(monkeypatch, class_clock, case):
     hops = _count_hops(monkeypatch)
     turn_class._CACHE[KEY] = (
         turn_class.time.monotonic(),
@@ -326,7 +336,7 @@ def test_lean_only_for_a_dashboard_chat_bound_to_an_item(monkeypatch, key, lean)
         "something-else",
     ],
 )
-def test_any_other_key_form_is_never_lean_and_reads_no_record(monkeypatch, key):
+def test_any_other_key_form_is_never_lean_and_reads_no_record(monkeypatch, class_clock, key):
     """A derived key never reaches its starter's binding or record."""
 
     def record(*_a, **_k):

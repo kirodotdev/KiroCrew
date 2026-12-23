@@ -19,6 +19,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+from guard_child_bound import _children_end_first  # noqa: F401 -- autouse, by import
 
 from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
