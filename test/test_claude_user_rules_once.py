@@ -248,6 +248,16 @@ def _a_step_up_inside_the_link(home, monkeypatch):
     _link(home / ".claude/rules/team.md", Path(f"{home}/.docker/../dotfiles/team.md"))
 
 
+def _a_link_no_program_can_open(ending):
+    def build(home, monkeypatch):
+        target = _write(home / ".kiro/steering/team.md", BODY)
+        rule = home / ".claude/rules/team.md"
+        rule.parent.mkdir(parents=True)
+        os.symlink(f"{target}{ending}", rule)
+
+    return build
+
+
 def _config_dir(home, monkeypatch):
     _link(home / "cc/rules/team.md", _write(home / ".kiro/steering/team.md", BODY))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / "cc"))
@@ -340,6 +350,8 @@ _LAYOUTS = {
     "through-two-links": (_through_two_links, 1),
     "relative-links": (_relative_links, 0),
     "a-step-up-inside-the-link": (_a_step_up_inside_the_link, 1),
+    "a-slash-at-the-links-end": (_a_link_no_program_can_open("/"), 1),
+    "a-dot-at-the-links-end": (_a_link_no_program_can_open("/."), 1),
     "config-dir": (_config_dir, 1),
     "claude-md-import": (_claude_md_import, 1),
     "claude-md-link": (_claude_md_link, 1),

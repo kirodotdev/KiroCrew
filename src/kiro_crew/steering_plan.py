@@ -486,8 +486,10 @@ def _shared_claude_rules(project: str | None, *, launched: bool) -> dict[str, Pa
             if file is None or file not in sent:
                 continue
             seen = stamp(rule, file)
+            # The system opens the link itself here: text such as ``team.md/`` names no file.
             if (
-                _claude_loads_whole(file)
+                os.path.samefile(rule, file)
+                and _claude_loads_whole(file)
                 and _plain_file(rule, home, masks) == file
                 and stamp(rule, file) == seen
             ):
