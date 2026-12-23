@@ -273,7 +273,11 @@ Kiro Crew's own servers on the front. A frame that says `not_in_force` ends it.
 
 A session still `pending` at its first turn is handed back. So is one whose start took
 longer than the front holds a request (below): the engine has dropped the servers the
-front refused meanwhile. A server that declares `waitForReady` never goes on the front
+front refused meanwhile. A reload just before a turn gets no such second chance: that
+turn runs without those servers. So `create_session` and `load_session` name the verdict
+with no thread hop after the engine's answer (the watchdog settings come from the adopted
+config, `config.live.snapshot`), since a busy default pool held it past that limit
+(`test_kas_front_reattempt_paths.py`). A server that declares `waitForReady` never goes on the front
 (`http_session.serve_over_http` keeps its stub): KAS answers `session/new`, and sends
 both frames, only once such a server is ready, so its handshake would wait for a verdict
 that waits for it.

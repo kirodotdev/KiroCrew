@@ -1486,7 +1486,14 @@ async def _finish_create_session(
     # identity is canonical (a cfg.agents key) — the kiro ``agent`` name
     # is a different namespace and is not stored on the handle.
     _crew = crew_agent if crew_agent is not None else self._crew_agent
-    _wd = await asyncio.to_thread(_load_watchdog_settings, _crew)
+    # On, from the adopted config, with no hop: this session's servers on the HTTP front
+    # wait at most 20 s for ``note_http_start`` below, and the pool can be busier.
+    _cfg = live.snapshot() if runtime_fabric_on() else None
+    _wd = (
+        await asyncio.to_thread(_load_watchdog_settings, _crew)
+        if _cfg is None
+        else _load_watchdog_settings(_crew, _cfg)
+    )
     handle = AcpSessionHandle(
         session_id=session_id,
         queue=queue,

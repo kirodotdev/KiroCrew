@@ -9,6 +9,10 @@ answer, ``session/new`` / ``session/load``) and look at both from inside the bar
 
 from __future__ import annotations
 
+import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _make_runtime
@@ -26,8 +30,11 @@ from kiro_crew.acp import (
 from kiro_crew.acp.runtime import AcpSessionHandle
 from kiro_crew.acp.types import METHOD_SESSION_LOAD, METHOD_SESSION_NEW
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.config import live
 from kiro_crew.config.integration_sections import MANAGED_STUB_LEADER
-from kiro_crew.mcp_gateway import http_session
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.mcp_gateway import http_rule, http_session
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -125,3 +132,58 @@ async def test_the_token_and_its_front_grant_exist_when_the_barrier_runs(
     token, served = seen[0]
     assert token and token == handle.stub_session_token
     assert served, "the session's front grant was not in the table when the barrier ran"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume", [False, True], ids=["create", "load"])
+async def test_the_rule_reaches_the_grant_while_the_thread_pool_is_full(front, monkeypatch, resume):
+    """The front holds the session's own servers 20 s for the rule, then refuses them.
+
+    The engine has answered the start by then. With 256 chats the default pool had
+    hundreds of calls in line, and a start that waited there first lost those servers for
+    its whole first turn.
+    """
+    rt, _, _ = _make_runtime()
+    rt._acp_backend = ACP_BACKEND_KAS
+    rt._can_load_session = True
+    rt._mcp_gateway_socket = "/sock"
+    monkeypatch.setattr(live, "snapshot", lambda: KiroCrewConfig())
+    sid = "sid-full-load" if resume else "sid-full-new"
+    release, bound = threading.Event(), asyncio.Event()
+    pool = ThreadPoolExecutor(max_workers=1)
+    asyncio.get_running_loop().set_default_executor(pool)
+
+    async def fake_send(method, params, timeout=None):
+        if method not in (METHOD_SESSION_LOAD, METHOD_SESSION_NEW):
+            return {}
+        pool.submit(release.wait)
+        if method == METHOD_SESSION_LOAD:
+            return {"modes": {"currentModeId": "kirocrew"}, "models": []}
+        return {"sessionId": sid}
+
+    real_bind = http_rule.bind
+
+    def bind(runtime, session_id, stub):
+        real_bind(runtime, session_id, stub)
+        if session_id == sid:
+            bound.set()
+
+    async def no_barrier(self, required, timeout, **_kw):
+        return None
+
+    monkeypatch.setattr(rt, "_send_and_await", fake_send)
+    monkeypatch.setattr(http_rule, "bind", bind)
+    monkeypatch.setattr(AcpSessionHandle, "wait_mcp_ready", no_barrier)
+    if resume:
+        start = rt.load_session(
+            "", sid, cwd="/work", agent="kirocrew", session_key="dashboard:chat-1"
+        )
+    else:
+        start = rt.create_session(cwd="/work", agent="kirocrew", session_key="dashboard:chat-1")
+    task = asyncio.create_task(start)
+    try:
+        await asyncio.wait_for(bound.wait(), FALLBACK_TIMEOUT_SECS)
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), FALLBACK_TIMEOUT_SECS)
+    assert task.result().session_id == sid
