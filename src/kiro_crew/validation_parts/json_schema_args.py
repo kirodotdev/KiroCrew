@@ -17,6 +17,7 @@ import json
 import subprocess
 import sys
 import urllib.parse
+from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.validation_parts.field_engine import ValidationError
@@ -51,7 +52,11 @@ _PATTERN_CHILD_SRC = (
 
 
 def _bounded_pattern_search(
-    pattern: str, value: str, *, max_value_len: int = _PATTERN_VALUE_MAX_LEN
+    pattern: str,
+    value: str,
+    *,
+    max_value_len: int = _PATTERN_VALUE_MAX_LEN,
+    on_timeout: Callable[[], None] | None = None,
 ) -> bool | None:
     """``re.search`` with hard input-size caps and a killable wall-clock bound.
 
@@ -60,7 +65,7 @@ def _bounded_pattern_search(
     pattern, or timeout) — callers treat ``None`` as fail-closed. A value
     longer than *max_value_len* is oversized; the default is the cap for an
     app-controlled tool argument, and a caller whose value is a whole message
-    passes its own. The match
+    passes its own. *on_timeout* is called when the match ran out of time. The match
     runs in a short-lived subprocess that is KILLED on timeout, so a
     server-supplied ReDoS pattern cannot burn CPU beyond the bound (an
     in-process thread cannot be stopped and would hold the GIL for the whole
@@ -77,6 +82,8 @@ def _bounded_pattern_search(
             timeout=_PATTERN_TIMEOUT_SECS,
         )
     except subprocess.TimeoutExpired:
+        if on_timeout is not None:
+            on_timeout()
         return None  # runaway match killed — fail closed
     except (OSError, subprocess.SubprocessError):
         return None
@@ -188,8 +195,8 @@ _MCP_ARGS_MAX_STEPS = 100_000
 _MCP_ARGS_STEP_SIZE = 32
 #: What one pattern child costs: at most 500 of them below a ``$ref`` or an alternative.
 _MCP_ARGS_PATTERN_STEPS = 200
-#: And one that ends with no answer, which can take all of ``_PATTERN_TIMEOUT_SECS``: at most 4.
-_MCP_ARGS_PATTERN_LOST_STEPS = 25_000
+#: And one that runs for all of ``_PATTERN_TIMEOUT_SECS``: the fourth one ends the call.
+_MCP_ARGS_PATTERN_TIMEOUT_STEPS = 25_000
 #: How many characters of a string are compared or copied as fast as one member is.
 _MCP_ARGS_CHARS_PER_MEMBER = 1024
 #: Most ``$ref`` and alternatives followed in a row for one value; past it is a loop.
@@ -611,10 +618,11 @@ def _check(
         if isinstance(pattern, str):
             if (pattern, arguments) not in walk.matched:
                 walk.spend(_MCP_ARGS_PATTERN_STEPS, _path)
-                verdict = _bounded_pattern_search(pattern, arguments)
-                walk.matched[pattern, arguments] = verdict
-                if verdict is None and len(arguments) <= _PATTERN_VALUE_MAX_LEN:
-                    walk.spend(_MCP_ARGS_PATTERN_LOST_STEPS, _path)
+                walk.matched[pattern, arguments] = _bounded_pattern_search(
+                    pattern,
+                    arguments,
+                    on_timeout=lambda: walk.spend(_MCP_ARGS_PATTERN_TIMEOUT_STEPS, _path),
+                )
             verdict = walk.matched[pattern, arguments]
             if verdict is None:
                 # Oversized input, invalid pattern, or wall-clock timeout

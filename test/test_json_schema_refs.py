@@ -138,7 +138,9 @@ def test_a_free_form_object_that_may_be_null_costs_no_steps_for_its_size(monkeyp
 
 def test_alternatives_match_one_pattern_against_one_string_once(monkeypatch):
     asked = []
-    monkeypatch.setattr(jsa, "_bounded_pattern_search", lambda p, v: asked.append((p, v)) or True)
+    monkeypatch.setattr(
+        jsa, "_bounded_pattern_search", lambda p, v, **_: asked.append((p, v)) or True
+    )
     word = {"type": "string", "pattern": "^a$"}
     schema = {"type": "object", "properties": {"a": {"anyOf": [word] * 9}, "b": word}}
     validate_mcp_tool_arguments({"a": "a", "b": "a"}, schema)
@@ -414,7 +416,7 @@ _WORDS = {"type": "array", "items": {"type": "string", "pattern": "^x"}}
 )
 def test_the_budget_holds_below_a_ref_through_properties_and_items(monkeypatch, sub, metered):
     asked = []
-    monkeypatch.setattr(jsa, "_bounded_pattern_search", lambda p, v: asked.append(v) or True)
+    monkeypatch.setattr(jsa, "_bounded_pattern_search", lambda p, v, **_: asked.append(v) or True)
     most = jsa._MCP_ARGS_MAX_STEPS // jsa._MCP_ARGS_PATTERN_STEPS
     schema = _one(sub, **{"$defs": {"o": {"properties": {"words": _WORDS}}}})
     value = {"a": {"words": [f"x{i}" for i in range(most + 1)]}}
@@ -456,7 +458,7 @@ def test_a_true_schema_below_a_ref_is_charged(monkeypatch):
     ],
 )
 def test_a_step_that_grows_with_the_value_costs_more_steps(monkeypatch, branch, value):
-    monkeypatch.setattr(jsa, "_bounded_pattern_search", lambda p, v: True)
+    monkeypatch.setattr(jsa, "_bounded_pattern_search", lambda p, v, **_: True)
     schema = _one({"anyOf": [branch, {"type": "null"}]})
     monkeypatch.setattr(jsa, "_MCP_ARGS_MAX_STEPS", 90)
     with pytest.raises(ValidationError, match="too many steps"):
@@ -536,9 +538,14 @@ def test_comparing_a_long_text_costs_more_steps(monkeypatch, keyword):
         validate_mcp_tool_arguments({"a": text}, schema)
 
 
-def test_a_pattern_child_that_gives_no_answer_uses_up_the_budget_fast(monkeypatch):
+def test_a_pattern_that_runs_out_of_time_uses_up_the_budget_fast(monkeypatch):
     asked = []
-    monkeypatch.setattr(jsa, "_bounded_pattern_search", lambda p, v: asked.append(v))
+
+    def run(argv, **_kwargs):
+        asked.append(argv)
+        raise jsa.subprocess.TimeoutExpired(argv, 2)
+
+    monkeypatch.setattr(jsa.subprocess, "run", run)
     words = {"type": "array", "items": {"pattern": "^(a+)+$"}}
     schema = _one({"anyOf": [words, {"type": "array"}]})
     validate_mcp_tool_arguments({"a": ["a!0"]}, schema)
@@ -546,6 +553,17 @@ def test_a_pattern_child_that_gives_no_answer_uses_up_the_budget_fast(monkeypatc
     with pytest.raises(ValidationError, match="too many steps"):
         validate_mcp_tool_arguments({"a": [f"a!{i}" for i in range(20)]}, schema)
     assert len(asked) == 4
-    asked.clear()
-    long = [f"{i}" + "a" * jsa._PATTERN_VALUE_MAX_LEN for i in range(20)]
-    validate_mcp_tool_arguments({"a": long}, schema)
+
+
+@pytest.mark.parametrize(
+    "pattern, value",
+    [
+        pytest.param("(", "s", id="invalid"),
+        pytest.param("^" + "a" * jsa._PATTERN_MAX_LEN, "s", id="long-pattern"),
+        pytest.param("^a", "a" * jsa._PATTERN_VALUE_MAX_LEN, id="long-text"),
+    ],
+)
+def test_a_pattern_that_never_ran_is_no_timeout(pattern, value):
+    words = {"type": "array", "items": {"pattern": pattern}}
+    schema = _one({"anyOf": [words, {"type": "array"}]})
+    validate_mcp_tool_arguments({"a": [f"{value}{i}" for i in range(6)]}, schema)
