@@ -435,14 +435,15 @@ def arm_existing(
     return None, watch_id
 
 
-def drop_held(svc: Any, slot_key: str) -> bool:
-    """Drop *slot_key*'s held watch rows (stored, never armed); whether any were.
+def drop_held(svc: Any, slot_key: str) -> list[dict[str, Any]]:
+    """Drop *slot_key*'s held watch rows (stored, never armed) from memory; the rows dropped.
 
     The slot match is the controller's: exact, else its fold, as ``find_all`` reads.
+    The caller persists the drop.
     """
     store = getattr(svc, "_store", None)
     if store is None:
-        return False
+        return []
     held = list(getattr(store, "held_watches", None) or [])
     controller = controller_of(svc)
     fold = controller._fold if controller is not None else (lambda key: key)
@@ -451,11 +452,10 @@ def drop_held(svc: Any, slot_key: str) -> bool:
         key = str(row.get("slot_key") or "") if isinstance(row, dict) else ""
         return key == slot_key or fold(key) == fold(slot_key)
 
-    kept = [row for row in held if not on_slot(row)]
-    if len(kept) == len(held):
-        return False
-    store.held_watches = kept
-    return True
+    dropped = [row for row in held if on_slot(row)]
+    if dropped:
+        store.held_watches = [row for row in held if not on_slot(row)]
+    return dropped
 
 
 def refuse_resume_over_capacity(svc: AutoNudgeService, loop: Any) -> None:

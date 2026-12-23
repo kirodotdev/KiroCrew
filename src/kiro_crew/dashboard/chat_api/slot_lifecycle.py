@@ -7,17 +7,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, TypeAlias, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from aiohttp import web
 
 if TYPE_CHECKING:
+    from kiro_crew.dashboard.chat_api.slot_nudge_retire import RetiredLoops
     from kiro_crew.dashboard.chat_handlers import (
         _FILE_CHANGES_DRAIN_SECS,
         _GUARDED_WRITE_WAIT_SECS,
         _SLOW_CLOSE_STAGE_SECS,
         DashboardState,
-        NudgeLoop,
         SlotCloseError,
         SlotRegistry,
         _ChatSlot,
@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         _sync_dashboard_slots,
         _teardown_drain_basis,
         _unblock_pending_waits,
+        _union_retired,
         body_int,
         close_as_person,
         close_in_flight,
@@ -52,9 +53,6 @@ if TYPE_CHECKING:
         slot_not_found,
         time,
     )
-
-    #: What a close retires: every watch on the slot, or (a stand-in) one loop or none.
-    RetiredLoops: TypeAlias = "list[NudgeLoop] | NudgeLoop | None"
 
 _T = TypeVar("_T")
 
@@ -653,7 +651,9 @@ async def _close_slot(
                 name, "late nudge-loop retire", _retire_slot_nudge_loop(name)
             )
         except _NudgeRetireFailed as exc:
-            await _restore_slot_nudge_loop(exc.loop, lambda: state.get_slot(name) is slot)
+            await _restore_slot_nudge_loop(
+                _union_retired(retired_loop, exc.loop), lambda: state.get_slot(name) is slot
+            )
             from kiro_crew.apps.teardown import (
                 notify_slot_close_undone,  # circular: apps.teardown -> apps.bridges
             )
@@ -670,7 +670,8 @@ async def _close_slot(
             state.push_slots_update()
             raise SlotCloseError("failed to retire nudge loop", code="nudge_retire_failed")
         if late_retired_loop:
-            retired_loop = late_retired_loop
+            # Both passes: the first pass's removed watches are not in the second's.
+            retired_loop = _union_retired(retired_loop, late_retired_loop)
     # The retirements await the AutoNudge lock, and the pop below is by key too.
     refuse_if_replaced()
     if pre_pop_check is not None:

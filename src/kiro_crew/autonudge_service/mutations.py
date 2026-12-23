@@ -1485,15 +1485,16 @@ async def _remove_admitted(
 async def remove_by_slot(self: AutoNudgeService, slot_key: str) -> NudgeLoop | None:
     """Retire the current slot generation; answers its first watch (see :func:`retire_slot`)."""
     rows = await retire_slot(self, slot_key)
-    return rows[0] if rows else None
+    return next((row for row in rows if isinstance(row, NudgeLoop)), None)
 
 
-async def retire_slot(self: AutoNudgeService, slot_key: str) -> list[NudgeLoop]:
+async def retire_slot(self: AutoNudgeService, slot_key: str) -> list[NudgeLoop | dict[str, Any]]:
     """Retire the current slot generation inside one maintenance transaction.
 
-    Answers every row it retired, so a close that fails to persist can restore each.
-    With the ``watches`` part off, the slot's held watches (stored, never armed) are
-    dropped too, so a closed session has no row left to arm once the part is on.
+    Answers every row it retired, so a close that fails to persist can restore each
+    (:func:`restore_held` puts a held row back). With the ``watches`` part off, the
+    slot's held watches (stored, never armed) are dropped and that drop is persisted,
+    so a closed session has no row left to arm once the part is on.
     """
     lock = _maintenance_lock(self._base_dir)
     async with lock:
@@ -1505,10 +1506,8 @@ async def retire_slot(self: AutoNudgeService, slot_key: str) -> list[NudgeLoop]:
             else:
                 one = self._find_by_slot(slot_key)
                 rows = [one] if one is not None else []
-            # shortcut: a held row is dropped, not restored, if the close then fails to
-            # persist; held rows exist only on a gateway running with watches off.
-            if watches.drop_held(self, slot_key) and not rows:
-                await self._persist_locked()
+            held_before = list(self._store.held_watches)
+            dropped = watches.drop_held(self, slot_key)
             for row in rows:
                 if is_structured_monitor_loop(row):
                     await self.retire_monitor_for_session_close(row.id)
@@ -1518,9 +1517,27 @@ async def retire_slot(self: AutoNudgeService, slot_key: str) -> list[NudgeLoop]:
                         stop_reason="session_closed",
                         mutation_lock=lock,
                     )
-            return rows
+            if dropped:
+                # A retired row's own write may have carried the drop; a terminal
+                # primary writes nothing, so the drop is persisted here either way.
+                try:
+                    await self._persist_locked()
+                except Exception:
+                    self._store.held_watches = held_before
+                    raise
+            retired: list[NudgeLoop | dict[str, Any]] = [*rows, *dropped]
+            return retired
         finally:
             _unclaim_mutation_lock(lock)
+
+
+async def restore_held(self: AutoNudgeService, row: dict[str, Any]) -> None:
+    """Put back a held watch row a failed session close dropped (:func:`retire_slot`)."""
+    async with self._lock:
+        if row in self._store.held_watches:
+            return
+        self._store.held_watches.append(row)
+    await self._persist_locked()
 
 
 async def clear_terminal_monitor(self: AutoNudgeService, monitor_id: str) -> bool:

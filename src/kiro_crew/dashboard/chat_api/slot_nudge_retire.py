@@ -6,13 +6,14 @@ persists (``_retire_slot_nudge_loop``), and give each back when the persist fail
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import NudgeLoop, logger
 
     #: What a close retires: every watch on the slot, or (a stand-in) one loop or none.
-    RetiredLoops: TypeAlias = "list[NudgeLoop] | NudgeLoop | None"
+    #: A held row (a dict) is a stored watch the gateway never armed.
+    RetiredLoops: TypeAlias = "list[NudgeLoop | dict[str, Any]] | NudgeLoop | dict[str, Any] | None"
 
 
 class _NudgeRetireFailed(Exception):
@@ -121,6 +122,17 @@ async def _restore_slot_nudge_loop(
         return
     if loop is None:
         return
+    if isinstance(loop, dict):
+        # A held watch row (stored, never armed) the close dropped: put it back as is.
+        try:
+            from kiro_crew.autonudge import get_instance  # circular: autonudge -> dashboard
+
+            svc = get_instance()
+            if svc is not None:
+                await svc.restore_held(loop)
+        except Exception:
+            logger.warning("held watch restore after failed slot close failed", exc_info=True)
+        return
     from kiro_crew.autonudge_service.model import MonitorUpdateConflict, is_structured_monitor_loop
     from kiro_crew.probes import WORK_LEDGER
 
@@ -208,3 +220,24 @@ async def _restore_slot_nudge_loop(
         # too. The 500 already tells the caller the close did not happen; the
         # retired loop is visible as gone in the dashboard, not silently dead.
         logger.warning("autonudge loop restore after failed slot close failed", exc_info=True)
+
+
+def _union_retired(first: "RetiredLoops", later: "RetiredLoops") -> "RetiredLoops":
+    """Every row either retire pass changed, first pass first, each once.
+
+    A close that retires twice (around an app hook) restores from this union: the
+    later pass finds only what the first left (a retained stopped monitor), never the
+    prompt watch the first removed.
+    """
+    rows: list[Any] = []
+    for part in (first, later):
+        items: list[Any] = list(part) if isinstance(part, (list, tuple)) else [part]
+        for row in items:
+            if row is None or any(
+                row is seen
+                or (getattr(row, "id", None) or row) == (getattr(seen, "id", None) or seen)
+                for seen in rows
+            ):
+                continue
+            rows.append(row)
+    return rows

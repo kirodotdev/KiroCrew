@@ -527,3 +527,86 @@ async def test_a_close_with_watches_off_drops_the_slots_held_watches(svc, monkey
         assert not any(row.active for row in watches.find_all(reopened, SLOT))
     finally:
         reopened.stop()
+
+
+async def _held_restart(svc, monkeypatch, tmp_path):
+    """A primary PR watch plus a sibling prompt watch, then a restart with watches off."""
+    _mode(monkeypatch, "on")
+    await svc.start()
+    primary = await _arm(svc, PR_A)
+    await svc.add(
+        slot_key=SLOT, message="check", idle_secs=1800, max_cycles=48, replace_existing=False
+    )
+    svc.stop()
+    _mode(monkeypatch, "off")
+    held = AutoNudgeService(base_dir=tmp_path)
+    await held.start()
+    return held, primary
+
+
+@pytest.mark.asyncio
+async def test_a_close_over_a_terminal_primary_still_persists_the_held_drop(
+    svc, monkeypatch, tmp_path
+):
+    held, primary = await _held_restart(svc, monkeypatch, tmp_path)
+    try:
+        await held.retire_monitor_for_session_close(primary.id)
+        assert len(held._store.held_watches) == 1
+        retired = await held.retire_slot(SLOT)
+        assert [row for row in retired if isinstance(row, dict)] and not held._store.held_watches
+    finally:
+        held.stop()
+    reread = AutoNudgeService(base_dir=tmp_path)
+    try:
+        await reread.start()
+        assert reread._store.held_watches == []
+    finally:
+        reread.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_close_puts_a_dropped_held_watch_back(svc, monkeypatch, tmp_path):
+    from kiro_crew.dashboard.chat_api.slot_nudge_retire import _restore_slot_nudge_loop
+
+    held, _primary = await _held_restart(svc, monkeypatch, tmp_path)
+    try:
+        monkeypatch.setattr(autonudge, "get_instance", lambda: held)
+        retired = await held.retire_slot(SLOT)
+        assert not held._store.held_watches
+        await _restore_slot_nudge_loop(retired, lambda: True)
+        assert len(held._store.held_watches) == 1
+    finally:
+        held.stop()
+
+
+def test_both_retire_passes_are_restored_each_once():
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.chat_api.slot_nudge_retire import _union_retired
+
+    monitor, prompt = SimpleNamespace(id="m"), SimpleNamespace(id="p")
+    late_monitor = SimpleNamespace(id="m")
+    merged = _union_retired([monitor, prompt, {"id": "h"}], [late_monitor])
+    assert merged == [monitor, prompt, {"id": "h"}]
+    assert _union_retired(None, [late_monitor]) == [late_monitor]
+
+
+@pytest.mark.asyncio
+async def test_a_paused_first_watch_does_not_hide_an_active_sibling(svc, monkeypatch):
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import chat_utils_completion as completion
+    from kiro_crew.dashboard import stop_report_hold
+
+    _mode(monkeypatch, "on")
+    await svc.start()
+    first = await svc.add(
+        slot_key=SLOT, message="first", idle_secs=1800, max_cycles=48, replace_existing=False
+    )
+    await _arm(svc, PR_A)
+    await svc.update(first.id, active=False, stopped_reason="manual")
+    monkeypatch.setattr(stop_report_hold, "holds", lambda slot: True)
+    monkeypatch.setattr(completion, "effective_session_key", lambda slot: SLOT)
+    slot = SimpleNamespace(key=SLOT, _pending_synthesis=False)
+    state = SimpleNamespace(workflow_service=None)
+    assert await completion.background_wake_pending(state, slot, "test") is True

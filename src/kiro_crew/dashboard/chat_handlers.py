@@ -454,6 +454,7 @@ from kiro_crew.dashboard.chat_api.slot_nudge_retire import (  # noqa: F401
     _NudgeRetireFailed,
     _restore_slot_nudge_loop,
     _retire_slot_nudge_loop,
+    _union_retired,
 )
 from kiro_crew.dashboard.chat_api.slot_repair import (  # noqa: F401
     api_chat_slot_repair_images,

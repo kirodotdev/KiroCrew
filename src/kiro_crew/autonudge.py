@@ -1547,6 +1547,7 @@ class AutoNudgeService:
     remove = _mutations.remove
     remove_by_slot = _mutations.remove_by_slot
     retire_slot = _mutations.retire_slot
+    restore_held = _mutations.restore_held
     clear_terminal_monitor = _mutations.clear_terminal_monitor
     _remove_unserialized = _mutations._remove_unserialized
     _revoke_provider_credentials_before_removal = staticmethod(
