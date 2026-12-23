@@ -651,3 +651,31 @@ def test_a_damaged_page_record_reads_as_unreadable_not_as_no_page(monkeypatch) -
     monkeypatch.setattr(instance_store, "read", lambda _slug: damaged)
     with pytest.raises(page_refresh.PageUnreadable):
         page_refresh.applied_package("ada-bot")
+
+
+def test_a_sync_that_fails_on_an_unreadable_store_leaves_no_job_on_unseen_bytes(
+    monkeypatch, tmp_path
+) -> None:
+    """A store read failure stops the sync before the package's bytes return, and the
+    retry turns the job off before writing them: no enabled job ever runs bytes the
+    owner did not see."""
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    path = page_refresh._spec_file(job.script)
+    swap = "def refresh(ctx):\n    pass\n"
+    path.write_text(swap)  # the swap the owner reviewed and turned on
+    job.enabled = True
+
+    def unreadable() -> None:
+        raise OSError("the cron store could not be read")
+
+    monkeypatch.setattr(store, "raise_if_store_unreadable", unreadable)
+    with pytest.raises(OSError):
+        asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    # Nothing was written: the enabled job still holds the bytes its owner saw.
+    assert path.read_text() == swap and store.jobs[0].enabled is True
+    monkeypatch.setattr(store, "raise_if_store_unreadable", lambda: None)
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))  # the retry
+    assert path.read_text() == _SRC and store.jobs[0].enabled is False
