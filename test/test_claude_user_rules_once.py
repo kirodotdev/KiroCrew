@@ -11,6 +11,7 @@ not read it. Driven through the real builder and a real Claude Code provider.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import plistlib
@@ -96,7 +97,6 @@ def _no_host_claude_settings(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setattr(claude_settings_sources, "_account_name", lambda: "me")
     _floor_monkeypatch.setattr("kiro_crew.sandbox.is_wsl", lambda: False)
     _floor_monkeypatch.setattr(plan, "_USER_MEMORY_READ_S", FALLBACK_TIMEOUT_SECS)
-    _floor_monkeypatch.setattr(claude_settings_sources, "_found_claude_is_program", True)
     program = tmp_path / "claude-program"
     program.write_bytes(b"\x7fELF")
     _floor_monkeypatch.setattr(
@@ -952,6 +952,52 @@ def test_a_claude_the_user_names_keeps_crews_copy(home, tmp_path, monkeypatch, h
     else:
         assert _turn(tmp_path, _provider(tmp_path / "project")).count(RULE) == 1
     assert plan.claude_user_memory_files(None) == frozenset()
+
+
+@pytest.mark.parametrize("windows", [True, False], ids=["windows", "posix"])
+@pytest.mark.parametrize("name", [NO_MEMORY_ENV, PROGRAM_ENV, "CLAUDE_CONFIG_DIR", "USERPROFILE"])
+def test_a_launch_variable_in_lower_case_counts_on_windows(home, monkeypatch, name, windows):
+    """Windows takes a variable's name in any letter case; a job's own ``env`` keeps its."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    launched = {**_launch_env(), name.lower(): "/x"}
+    assert claude_harness._name_claude_code(launched) is not windows
+
+
+def test_a_launch_answers_for_its_own_claude(home, tmp_path, monkeypatch):
+    """Launches run on threads: one that finds a program while this one reads its script
+    does not change this one's answer."""
+    script = _write(tmp_path / "found-claude", "#!/bin/sh\n")
+
+    class OtherLaunchOnClose(io.BytesIO):
+        def __exit__(self, *exc):
+            claude_settings_sources.note_found_claude(None)
+            return super().__exit__(*exc)
+
+    monkeypatch.setattr(
+        claude_settings_sources,
+        "open",
+        lambda path, _mode: OtherLaunchOnClose(Path(path).read_bytes()),
+        raising=False,
+    )
+    assert claude_settings_sources.note_found_claude(str(script)) is False
+
+
+def test_a_required_runs_own_build_says_nothing_about_the_next_chat(home, tmp_path, monkeypatch):
+    """It runs the adapter's build, and the next chat runs the ``claude`` Crew finds."""
+    _linked_rule(home)
+    script = _write(tmp_path / "found-claude", "#!/bin/sh\n")
+    monkeypatch.setattr(claude_harness, "_resolve_claude_code_executable", lambda: str(script))
+    _provider(tmp_path / "project")
+    assert claude_harness._name_claude_code(_launch_env(), str(tmp_path / "claude-program")) is True
+    assert plan.claude_user_memory_files(None) == frozenset()
+
+
+@pytest.mark.xdist_group("found_claude_reset")
+@pytest.mark.parametrize("turn", ["first", "second"])
+def test_what_a_launch_found_does_not_reach_the_next_test(tmp_path, turn):
+    assert claude_settings_sources._found_claude_is_program, f"the {turn} test found a script"
+    assert claude_settings_sources.note_found_claude(str(tmp_path / "missing")) is False
+    assert claude_settings_sources._found_claude_is_program is False
 
 
 def test_the_adapters_own_claude_is_a_program(home, tmp_path, monkeypatch):

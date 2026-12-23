@@ -487,15 +487,16 @@ def note_found_claude(path: str | None) -> bool:
     A script counts as no: it can start Claude Code with ``--bare``, which loads no rule.
     """
     global _found_claude_is_program  # noqa: PLW0603
-    try:
-        if path is None:
-            _found_claude_is_program = True
-        else:
+    is_program = path is None
+    if path is not None:
+        try:
             with open(path, "rb") as file:
-                _found_claude_is_program = file.read(4).startswith(_PROGRAM_MAGIC)
-    except OSError:
-        _found_claude_is_program = False
-    return _found_claude_is_program
+                is_program = file.read(4).startswith(_PROGRAM_MAGIC)
+        except OSError:
+            pass
+    _found_claude_is_program = is_program
+    # Not read back: launches run on threads, and another may have written since.
+    return is_program
 
 
 def environment_loads_user_memory(env: Mapping[str, str]) -> bool:
@@ -504,6 +505,9 @@ def environment_loads_user_memory(env: Mapping[str, str]) -> bool:
     own home and config directory, the one :func:`claude_config_dir` answers, and names no
     program of the user's, which can start Claude Code with ``--bare``. Asked before Crew
     names the program itself."""
+    if platform_compat.IS_WINDOWS:
+        # Windows takes a variable's name in any letter case.
+        env = {name.upper(): value for name, value in env.items()}
     return (
         not _names_no_memory(env)
         and not env.get("CLAUDE_CODE_EXECUTABLE")

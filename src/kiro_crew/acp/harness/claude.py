@@ -941,8 +941,9 @@ def _name_claude_code(env: dict[str, str], pinned: str | None = None) -> bool:
     named = env.get("CLAUDE_CODE_EXECUTABLE")
     loads = environment_loads_user_memory(env)
     _point_at_claude_code(env, pinned)
-    if named:
-        return False
+    if named or pinned:
+        # A pinned build is the adapter's own, and not what the next chat finds.
+        return loads
     return note_found_claude(env.get("CLAUDE_CODE_EXECUTABLE")) and loads
 
 
