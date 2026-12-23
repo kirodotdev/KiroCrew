@@ -35,7 +35,9 @@ def _fresh_decision_provider_error_warnings():
 def _forget_local_decision_prompt_costs():
     """No local model's cost per prompt token measured yet: ``prompt_fit`` keeps one
     per endpoint and model, and a cost an earlier test on the same worker measured
-    would skip this test's long prompt. Cleared only when the module is imported."""
+    would skip this test's long prompt. ``prompt_fit.reset()`` clears ``_samples``,
+    ``_timeouts``, ``_in_flight`` and ``_probing`` in place, only when the module is
+    already imported."""
 
     def clear():
         module = sys.modules.get("kiro_crew.decisions.prompt_fit")
