@@ -13,7 +13,7 @@ price follows the harness the session runs on:
   worker's with the default), a record that keeps every server two slots, any other
   one slot.
 
-The engine is the session's own pin's (``chat_runtime_sharing.last_kas_ready``), and
+The engine is the session's own pin's (``chat_runtime_sharing_fabric.last_kas_ready``), and
 ``""`` for a session with no pin. A pin that is not KAS is never noted: only a KAS
 start notes readiness.
 """

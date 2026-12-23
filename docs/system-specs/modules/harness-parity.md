@@ -433,7 +433,7 @@ The memory and count limits the runtime fabric lifts by default
 chats share (KAS, by positive identity). A session that arrives on another backend
 on such a gateway (a Bot pin, `spawn_run backend=`, a crewmate pin) names its own at
 each guard it passes (`limits_off.arriving`), and the lift holds only while that
-backend is in `chat_runtime_sharing.SHARING_ON_BY_DEFAULT`. An arrival can only take
+backend is in `chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT`. An arrival can only take
 a lift away. Pinned by `test_nonkas_lifts.py`
 (`test_a_non_kas_arrival_keeps_every_main_limit`,
 `test_an_arrival_never_adds_a_lift_the_gateway_does_not_make`).

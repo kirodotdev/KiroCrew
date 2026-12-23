@@ -7,12 +7,12 @@ gateway's one sharing pool (:func:`~kiro_crew.acp.chat_runtime_sharing_fabric.sh
 instead of its session tree (a session with masks keeps the tree beside it,
 ``mask_tree``), a KAS start records its readiness, a lease-table wait is
 timed as queue time, a joiner whose MCP init failed closes a poisoned engine to joins,
-and a KAS engine at the native sub-agent floor lets such a chat share. Every unchanged
-method of main's placement is inherited from :mod:`kiro_crew.providers.chat_share`, and
-each of main's helpers is read through that module when it is called (``main.<name>``),
-as main's own code reads it there: a patch of ``chat_share.<name>``, or main binding the
-name to another function, reaches this path too. The native sub-agent floor read is the
-fabric's own (``chat_runtime_sharing_fabric.kas_chat_sharing_ready``).
+and a KAS engine at the native sub-agent floor lets such a chat share. The placement
+stands on its own: it inherits nothing from main's class, whose unchanged methods it
+carries (``test_fabric_copies_follow_main.py`` holds them equal), and it imports the rules
+it shares with main from their owner. From :mod:`kiro_crew.providers.chat_share` it takes
+only the helpers main's class does not own (a harness's own sign-in era among them), which
+stay there once that class is gone.
 """
 
 from __future__ import annotations
@@ -33,12 +33,21 @@ from kiro_crew import (
     turn_timing,
 )
 from kiro_crew.acp import chat_runtime_sharing_fabric, engine_native_leave
-from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_preview_on
+from kiro_crew.acp.chat_runtime_sharing import (
+    agent_pins_tool_surface,
+    agent_spawns_native_subagents,
+    agent_spec_generation,
+    chat_runtime_sharing_harness_enabled,
+    keys_tool_surface,
+    share_tree_root_of,
+)
 from kiro_crew.acp.chat_runtime_sharing_fabric import (
     KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE,
     ChatRuntimeKey,
     chat_runtime_cap,
     chat_sharing_ineligible_reason,
+    kas_chat_sharing_ready,
+    member_scope_of,
     note_kas_ready,
     per_session_fields,
     project_seal_of,
@@ -50,8 +59,16 @@ from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.claims_fabric import SHARED_ENGINE_DIED
 from kiro_crew.fabric_session_verdict import SESSION_ENGINE_NATIVE, SessionFacts, Tri
-from kiro_crew.providers import chat_share as main
-from kiro_crew.providers.chat_share import _PLACEMENT_ATTEMPTS, _UNIQUE_GENERATION_PREFIXES
+from kiro_crew.metrics.chat_runtime_share import record_placed, record_refused
+from kiro_crew.providers.chat_share import (
+    _PLACEMENT_ATTEMPTS,
+    _UNIQUE_GENERATION_PREFIXES,
+    _kas_telemetry_for,
+    _kill_stranded,
+    _names_owner,
+    _seeds_auto_permission_mode,
+    _self_signed_era,
+)
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, Acquisition
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
@@ -97,11 +114,8 @@ def _in_instance_slice(
     return found
 
 
-class ChatSharePlacement(main.ChatSharePlacement):
-    """Main's placement with the fabric's key and start path; every other method is main's."""
-
-    #: The fabric's key, a class of its own: it never equals a key of main's.
-    key: ChatRuntimeKey  # type: ignore[assignment]
+class ChatSharePlacement:
+    """One eligible chat start's placement: its key, its lease, and whether it joined."""
 
     def __init__(
         self,
@@ -198,7 +212,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
         self.leases_on_runtime = 0
         self.key = self._build_key()
 
-    def _build_key(self) -> ChatRuntimeKey:  # type: ignore[override]
+    def _build_key(self) -> ChatRuntimeKey:
         """This session's key from the state as it stands NOW."""
         p = self._provider
         return ChatRuntimeKey.build(
@@ -227,6 +241,55 @@ class ChatSharePlacement(main.ChatSharePlacement):
             kas_code_intelligence=self._kas_code_intelligence,
             mask_tree=mask_tree(_facts_of(p), self.session_key),
         )
+
+    @property
+    def tree_kind(self) -> str:
+        """``bot`` for a Bot's tree, ``chat`` otherwise: the placement metric's label."""
+        return "bot" if self._member_scope[0] else "chat"
+
+    def spawn_agent_env(self) -> dict[str, str]:
+        """The ``agent.env`` snapshot a founding spawn launches with: the one keyed on."""
+        return dict(self._agent_env)
+
+    def spawn_kas_telemetry(self) -> bool:
+        """The telemetry opt-out a founding KAS spawn sends: the one keyed on."""
+        return self._kas_telemetry
+
+    def spawn_forward_ssh(self) -> bool | None:
+        """The forwarding request a founding spawn uses: frozen on a joinable key, else fresh."""
+        return self._forward_ssh if self.joinable else None
+
+    async def _read_confirmation(self) -> tuple[str, str, str, bool, bool]:
+        """Re-read the five unsheddable inputs after the acquisition."""
+        from kiro_crew.kiro_prerequisite import pre_spawn_identity
+        from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
+
+        generation = (
+            await asyncio.to_thread(agent_spec_generation, self._work_dir, self._agent)
+            if self._keys_spec
+            else ""
+        )
+        if self._self_signed_backend:
+            era = (
+                await asyncio.to_thread(
+                    _self_signed_era, self._self_signed_backend, self._extra_env
+                )
+                or ""
+            )
+        elif self._identity_reader is not None:
+            era = await pre_spawn_identity(self._identity_reader)
+        else:
+            era = self._raw_era
+        forward = await asyncio.to_thread(_forward_ssh_auth_sock, self._sandbox_mode, ())
+        tier = await asyncio.to_thread(effective_sandbox_mode, self._sandbox_mode)
+        telemetry = await asyncio.to_thread(
+            _kas_telemetry_for,
+            self._provider._client.backend,
+            self._work_dir,
+            self._agent_env,
+            self._extra_env,
+        )
+        return generation, era, tier, forward, telemetry
 
     async def place(
         self,
@@ -260,7 +323,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
             # propagates -- as ``_admit_joiner`` does.
             lease, self.lease = self.lease, None
             if lease is not None:
-                await main._kill_stranded(
+                await _kill_stranded(
                     await _settle_release(lease),
                     "chat runtime sharing: scratch retention cancelled",
                 )
@@ -311,7 +374,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 )
                 turn_timing.lap("place", "_read_facts")
             except BaseException:
-                await main._kill_stranded(
+                await _kill_stranded(
                     await _settle_release(placed.lease),
                     "chat runtime sharing: placement cancelled before confirm",
                 )
@@ -362,7 +425,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                     # turned on, an engine that starts MCP servers itself), so this
                     # session takes a process nothing else can join.
                     why = "spec changed" if native else refusal
-                    await main._kill_stranded(
+                    await _kill_stranded(
                         await _settle_release(placed.lease),
                         f"chat runtime sharing: {why} during placement",
                     )
@@ -386,7 +449,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 not masks_hold,
                 not folder_holds,
             )
-            await main._kill_stranded(
+            await _kill_stranded(
                 await _settle_release(placed.lease),
                 "chat runtime sharing: placement moved before confirm",
             )
@@ -428,7 +491,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                     sanitize_sink_text(version, 40) or "unknown",
                     self.session_key,
                 )
-                main.record_refused(refusal, backend=backend)
+                record_refused(refusal, backend=backend)
             return runtime
 
         return found
@@ -448,10 +511,10 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 self._provider, self._work_dir, self._agent, backend
             ):
                 return True
-            if not main.keys_tool_surface(backend):
+            if not keys_tool_surface(backend):
                 return False
             return await asyncio.to_thread(
-                main.agent_pins_tool_surface,
+                agent_pins_tool_surface,
                 self._work_dir,
                 self._agent,
                 self._provider._tool_search_settings(),
@@ -501,7 +564,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
             placed.leases_on_runtime,
             self.session_key,
         )
-        main.record_placed(
+        record_placed(
             joined=placed.joined,
             tenants=placed.leases_on_runtime,
             tree=self.tree_kind,
@@ -542,7 +605,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
         finally:
             lease, self.lease = self.lease, None
             if lease is not None:
-                await main._kill_stranded(
+                await _kill_stranded(
                     await _settle_release(lease), "failed session setup cleanup (last holder)"
                 )
 
@@ -559,12 +622,12 @@ class ChatSharePlacement(main.ChatSharePlacement):
         try:
             await asyncio.to_thread(require_fork_governance, self._agent, self._work_dir)
         except ForkGovernanceUnresolved as exc:
-            await main._kill_stranded(
+            await _kill_stranded(
                 await _settle_release(placed.lease), "chat runtime sharing: join refused"
             )
             raise AcpRuntimeError(str(exc)) from exc
         except BaseException:
-            await main._kill_stranded(
+            await _kill_stranded(
                 await _settle_release(placed.lease), "chat runtime sharing: join cancelled"
             )
             raise
@@ -612,10 +675,10 @@ class ChatSharePlacement(main.ChatSharePlacement):
         from kiro_crew import agent_scratch
 
         outcome = await asyncio.to_thread(agent_scratch.adopt_owner, recorded, pid)
-        if outcome != "recorded" or not await asyncio.to_thread(main._names_owner, recorded, pid):
+        if outcome != "recorded" or not await asyncio.to_thread(_names_owner, recorded, pid):
             lease, self.lease = self.lease, None
             if lease is not None:
-                await main._kill_stranded(
+                await _kill_stranded(
                     await _settle_release(lease),
                     "chat runtime sharing: recorded scratch could not be kept",
                 )
@@ -654,8 +717,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
 
 
 #: Refusals that say only that the start's harness does not share. Sharing is on
-#: by default, so every chat on such a harness meets one: INFO, unless the preview
-#: was turned on by hand, when the operator asked for sharing and is told why not.
+#: by default, so every chat on such a harness meets one: INFO.
 _HARNESS_REFUSALS = frozenset({"backend_not_chat_shareable", "harness_switched_off"})
 
 
@@ -821,7 +883,12 @@ def mask_tree(facts: SessionFacts | None, session_key: str) -> str:
     """
     if facts is None or facts.masks is not Tri.YES:
         return ""
-    return main.share_tree_root_of(session_key)
+    return share_tree_root_of(session_key)
+
+
+def prejoined_placement(held: Any) -> Any:
+    """*held* when it is a placement the start's arm choice resolved here, else ``None``."""
+    return held if isinstance(held, ChatSharePlacement) else None
 
 
 def carry_refusal(provider: AcpProvider, runtime: AcpRuntime) -> None:
@@ -846,11 +913,9 @@ async def resolve_chat_share(
     """This start's placement, or ``None`` to spawn its own process as before.
 
     A refusal is also kept on *provider* for its launch (:func:`carry_refusal`).
-    ``None`` whenever the preview is off (one config read, nothing else), and for
-    every start the eligibility rules refuse; a refusal is logged at WARNING only
-    while the preview is on, naming the rule. Only an eligible start makes the
-    placement reads (KAS engine readiness, spec generation, sandbox tier,
-    forwarding consent), in one hop off the event loop.
+    ``None`` for every start the eligibility rules refuse, logged naming the rule. Only an
+    eligible start makes the placement reads (KAS engine readiness, spec generation,
+    sandbox tier, forwarding consent), in one hop off the event loop.
     """
     setattr(provider, "_join_refusal", "")
     _keep_facts(provider, None)
@@ -861,10 +926,8 @@ async def resolve_chat_share(
         cfg = live.snapshot()
         if cfg is None:
             cfg = await asyncio.to_thread(KiroCrewConfig.load)
-        enabled = main.chat_runtime_sharing_enabled(cfg)
         backend = provider._client.backend
-        harness_enabled = main.chat_runtime_sharing_harness_enabled(cfg, backend)
-        preview_on = chat_runtime_sharing_preview_on(cfg)
+        harness_enabled = chat_runtime_sharing_harness_enabled(cfg, backend)
         configured_cap = int(
             getattr(cfg.agent, "chat_runtime_sharing_max_sessions", CHAT_RUNTIME_CAP)
         )
@@ -872,8 +935,6 @@ async def resolve_chat_share(
         # An unreadable config leaves sharing OFF: absence must not enable a
         # feature nobody turned on.
         logger.debug("chat runtime sharing: config unreadable", exc_info=True)
-        return None
-    if not enabled:
         return None
     session_key = provider._owning_session_key()
     # The rules that need no reads first, with the read-backed inputs at their
@@ -884,7 +945,7 @@ async def resolve_chat_share(
     refusal = chat_sharing_ineligible_reason(
         session_key=session_key,
         memory_mode=provider.memory_mode,
-        sharing_enabled=enabled,
+        sharing_enabled=True,
         backend=backend,
         member_context=provider.member_context,
         remote_workspace=remote_workspace,
@@ -894,29 +955,29 @@ async def resolve_chat_share(
     )
     if refusal:
         logger.log(
-            (logging.INFO if refusal in _HARNESS_REFUSALS and not preview_on else logging.WARNING),
+            logging.INFO if refusal in _HARNESS_REFUSALS else logging.WARNING,
             "chat-runtime-sharing ineligible reason=%s backend=%s session=%s",
             refusal,
             backend,
             session_key,
         )
-        main.record_refused(refusal, backend=backend)
+        record_refused(refusal, backend=backend)
         setattr(provider, "_join_refusal", refusal)
         return None
     principal = share_principal_of(session_key)
     kas_ready = False
     if backend == ACP_BACKEND_KAS and harness_enabled:
         pin = getattr(provider, "_harness_pin", "") or ""
-        kas_ready = await asyncio.to_thread(main.kas_chat_sharing_ready, pin)
+        kas_ready = await asyncio.to_thread(kas_chat_sharing_ready, pin)
         # The agent budget's lean price reads this answer (``last_kas_ready``).
         note_kas_ready(pin, kas_ready)
     # The member record: a Bot session whose record is unreadable is refused, and
     # off KAS the Bot and store split the key (``trust_scope_for``). Read off the loop.
-    member_scope = await asyncio.to_thread(main.member_scope_of, session_key)
+    member_scope = await asyncio.to_thread(member_scope_of, session_key)
     refusal = chat_sharing_ineligible_reason(
         session_key=session_key,
         memory_mode=provider.memory_mode,
-        sharing_enabled=enabled,
+        sharing_enabled=True,
         backend=backend,
         member_context=provider.member_context,
         remote_workspace=remote_workspace,
@@ -924,7 +985,7 @@ async def resolve_chat_share(
         member_scope_known=bool(member_scope[0]),
         harness_enabled=harness_enabled,
     )
-    if not refusal and main._seeds_auto_permission_mode(provider, backend):
+    if not refusal and _seeds_auto_permission_mode(provider, backend):
         refusal = "auto_permission_mode"
     if not refusal and await _refuses_native_subagents(provider, work_dir, agent, backend):
         refusal = "native_subagents"
@@ -954,13 +1015,13 @@ async def resolve_chat_share(
         tuple[str, str, bool, dict[str, str], bool, bool, str | None, tuple[str, ...], bool]
     ):
         configured_env = agent_env_overlay()
-        telemetry = main._kas_telemetry_for(backend, work_dir, configured_env, extra_env)
-        pinned = main.keys_tool_surface(backend) and main.agent_pins_tool_surface(
+        telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
+        pinned = keys_tool_surface(backend) and agent_pins_tool_surface(
             work_dir, agent, provider._tool_search_settings(), session_key=session_key
         )
         return (
             (
-                main.agent_spec_generation(work_dir, agent)
+                agent_spec_generation(work_dir, agent)
                 if pinned or "spec_generation" not in per_session
                 else ""
             ),
@@ -969,7 +1030,7 @@ async def resolve_chat_share(
             configured_env,
             telemetry,
             pinned,
-            main._self_signed_era(backend, extra_env),
+            _self_signed_era(backend, extra_env),
             *_folder_inputs(work_dir, backend),
         )
 
@@ -1026,7 +1087,7 @@ def _refuse(provider: AcpProvider, refusal: str, backend: str, session_key: str)
         backend,
         session_key,
     )
-    main.record_refused(refusal, backend=backend)
+    record_refused(refusal, backend=backend)
     setattr(provider, "_join_refusal", refusal)
 
 
@@ -1055,7 +1116,7 @@ async def _refuses_native_subagents(
 
         if kas_subagents_preview_on(live.snapshot()):
             return True
-    return await asyncio.to_thread(main.agent_spawns_native_subagents, work_dir, agent, backend)
+    return await asyncio.to_thread(agent_spawns_native_subagents, work_dir, agent, backend)
 
 
-__all__ = ["ChatSharePlacement", "carry_refusal", "resolve_chat_share"]
+__all__ = ["ChatSharePlacement", "carry_refusal", "prejoined_placement", "resolve_chat_share"]

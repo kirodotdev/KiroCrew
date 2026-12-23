@@ -717,6 +717,7 @@ class _PlacedRuntime(FakeRuntime):
 @pytest.fixture(name="fresh_table")
 def fresh_table_fixture(monkeypatch):
     import kiro_crew.providers.chat_share as share_mod
+    from kiro_crew.providers import chat_share_fabric as share_fabric
 
     table = FabricRuntimeOwnership()
     monkeypatch.setattr(share_mod, "RUNTIME_OWNERSHIP", table)
@@ -724,8 +725,8 @@ def fresh_table_fixture(monkeypatch):
     monkeypatch.setattr("kiro_crew.runtime_ownership.table", lambda: table)
     # The post-acquisition admission re-read (a KAS key carries no spec): no
     # native subagents, as the fake agents here grant none.
-    monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)
-    monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t, **_kw: False)
+    monkeypatch.setattr(share_fabric, "agent_spawns_native_subagents", lambda w, a, b="": False)
+    monkeypatch.setattr(share_fabric, "agent_pins_tool_surface", lambda w, a, t, **_kw: False)
     return table
 
 
@@ -1372,9 +1373,9 @@ class TestResolveChatShare:
         return SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews), agent=agent)
 
     def _resolve(self, monkeypatch, previews, provider, **kw):
-        import kiro_crew.providers.chat_share as share_mod
         from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
         from kiro_crew.config import live
+        from kiro_crew.providers import chat_share
         from kiro_crew.providers import chat_share_fabric as share_fabric
 
         cfg = self._cfg(previews, kw.get("harnesses"))
@@ -1396,15 +1397,17 @@ class TestResolveChatShare:
             self.kas_probes += 1
             return kw.get("kas_ready", False)
 
-        monkeypatch.setattr(share_mod, "agent_spec_generation", spec_generation)
-        monkeypatch.setattr(share_mod, "kas_chat_sharing_ready", kas_ready)
+        monkeypatch.setattr(share_fabric, "agent_spec_generation", spec_generation)
+        monkeypatch.setattr(share_fabric, "kas_chat_sharing_ready", kas_ready)
         # The fabric's own read of the native sub-agent floor.
         monkeypatch.setattr(sharing_fabric, "kas_chat_sharing_ready", kas_ready)
         monkeypatch.setattr(
-            share_mod, "agent_spawns_native_subagents", lambda w, a, b="": kw.get("native", False)
+            share_fabric,
+            "agent_spawns_native_subagents",
+            lambda w, a, b="": kw.get("native", False),
         )
         monkeypatch.setattr(
-            share_mod, "agent_pins_tool_surface", lambda w, a, t, **_kw: kw.get("pinned", False)
+            share_fabric, "agent_pins_tool_surface", lambda w, a, t, **_kw: kw.get("pinned", False)
         )
         import kiro_crew.sandbox as sandbox_mod
 
@@ -1421,7 +1424,7 @@ class TestResolveChatShare:
             launch_agent="",
             remote_workspace=kw.get("remote", False),
         )
-        return asyncio.run(share_fabric.resolve_chat_share(provider, **args)), reads
+        return asyncio.run(chat_share.resolve_chat_share(provider, **args)), reads
 
     def test_preview_off_places_nothing_and_reads_nothing(self, monkeypatch):
         placement, reads = self._resolve(monkeypatch, _OFF, _PlacementProvider())
@@ -1529,11 +1532,11 @@ class TestResolveChatShare:
         assert self.kas_probes == 0
 
     def test_a_kas_refusal_is_counted_under_its_harness(self, monkeypatch):
-        import kiro_crew.providers.chat_share as share_mod
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         counted: list[tuple] = []
         monkeypatch.setattr(
-            share_mod, "record_refused", lambda reason, **kw: counted.append((reason, kw))
+            share_fabric, "record_refused", lambda reason, **kw: counted.append((reason, kw))
         )
         self._resolve(
             monkeypatch,
@@ -1625,13 +1628,12 @@ class TestResolveChatShare:
     )
     def test_only_kas_lifts_the_native_subagent_refusal(self, monkeypatch, backend, refused):
         """The lift is KAS's positive identity; every other harness keeps the refusal."""
-        import kiro_crew.providers.chat_share as share_mod
         from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
         from kiro_crew.providers import chat_share_fabric as share_fabric
 
         # The native sub-agent floor is the fabric's own read.
         monkeypatch.setattr(sharing_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): True)
-        monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": True)
+        monkeypatch.setattr(share_fabric, "agent_spawns_native_subagents", lambda w, a, b="": True)
         provider = _PlacementProvider(backend=backend)
         answer = asyncio.run(share_fabric._refuses_native_subagents(provider, "/w", "a", backend))
         assert answer is refused
@@ -1673,7 +1675,7 @@ class TestResolveChatShare:
     def test_a_claude_chat_shares_whatever_agent_started_turns_says(self, monkeypatch, agent_turns):
         """The shared session handle reads a turn claude starts on its own
         (``session_handle_agent_turns``), so the setting places no claude chat."""
-        import kiro_crew.providers.chat_share as share_mod
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         real_cfg = self._cfg
 
@@ -1683,7 +1685,7 @@ class TestResolveChatShare:
             return c
 
         monkeypatch.setattr(self, "_cfg", cfg)
-        monkeypatch.setattr(share_mod, "_self_signed_era", lambda backend, env=None: "claude:x")
+        monkeypatch.setattr(share_fabric, "_self_signed_era", lambda backend, env=None: "claude:x")
         placement, _ = self._resolve(
             monkeypatch,
             {"chat_runtime_sharing": True},
@@ -1702,8 +1704,8 @@ class TestResolveChatShare:
         """Only the per-chat client audits the calls Claude's classifier approves
         unasked, so an ``auto`` chat (its own ask, or the operator's lever) never takes
         the shared process; asking whether says nothing about another mode."""
-        import kiro_crew.providers.chat_share as share_mod
         from kiro_crew.agent_sdk.backends_models import CC_PERMISSION_MODE_ENV
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         real_cfg = self._cfg
 
@@ -1716,7 +1718,7 @@ class TestResolveChatShare:
         monkeypatch.delenv(CC_PERMISSION_MODE_ENV, raising=False)
         if env:
             monkeypatch.setenv(CC_PERMISSION_MODE_ENV, env)
-        monkeypatch.setattr(share_mod, "_self_signed_era", lambda backend, env=None: "claude:x")
+        monkeypatch.setattr(share_fabric, "_self_signed_era", lambda backend, env=None: "claude:x")
         provider = _PlacementProvider(backend=ACP_BACKEND_CLAUDE)
         provider._client._permission_mode = mode
         with caplog.at_level("WARNING"):

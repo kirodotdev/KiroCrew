@@ -25,7 +25,7 @@ from kiro_crew.acp import chat_runtime_sharing as sharing
 from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.dashboard.crew_api_responses import session_key_for
-from kiro_crew.providers import chat_share
+from kiro_crew.providers import chat_share, chat_share_fabric
 
 #: The fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -125,10 +125,10 @@ def _resolve(key: str, refused: MagicMock, engine_read: MagicMock):
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=cfg),
-            patch.object(chat_share, "kas_chat_sharing_ready", engine_read),
-            patch.object(chat_share, "agent_spawns_native_subagents", return_value=False),
-            patch.object(chat_share, "member_scope_of", return_value=("", "")),
-            patch.object(chat_share, "record_refused", refused),
+            patch.object(chat_share_fabric, "kas_chat_sharing_ready", engine_read),
+            patch.object(chat_share_fabric, "agent_spawns_native_subagents", return_value=False),
+            patch.object(chat_share_fabric, "member_scope_of", return_value=("", "")),
+            patch.object(chat_share_fabric, "record_refused", refused),
         ):
             return await chat_share.resolve_chat_share(
                 _Provider(key),

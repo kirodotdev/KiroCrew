@@ -22,7 +22,7 @@ from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.config import loader as L
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.providers import chat_share, chat_share_fabric
+from kiro_crew.providers import chat_share_fabric
 
 #: The head's sharing rules are the runtime fabric's; main's preview answer is
 #: pinned by main's own copy of these tests (Guard 3).
@@ -107,9 +107,9 @@ def _resolve(provider):
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=sharing_cfg),
-            patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
-            patch.object(chat_share, "agent_spawns_native_subagents", return_value=False),
-            patch.object(chat_share, "member_scope_of", return_value=("", "")),
+            patch.object(chat_share_fabric, "kas_chat_sharing_ready", return_value=True),
+            patch.object(chat_share_fabric, "agent_spawns_native_subagents", return_value=False),
+            patch.object(chat_share_fabric, "member_scope_of", return_value=("", "")),
         ):
             return await chat_share_fabric.resolve_chat_share(
                 provider,

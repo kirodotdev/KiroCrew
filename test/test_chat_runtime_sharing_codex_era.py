@@ -321,6 +321,7 @@ class TestTheCodexEraIsCodexsOwnCredential:
     def _real_confirmation(self, monkeypatch, codex_eras):
         import kiro_crew.providers.chat_share as share_mod
         import kiro_crew.sandbox as sandbox_mod
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         pending = list(codex_eras)
         monkeypatch.setattr(
@@ -328,8 +329,8 @@ class TestTheCodexEraIsCodexsOwnCredential:
             "codex_spawn_identity",
             lambda env=None: pending.pop(0) if len(pending) > 1 else pending[0],
         )
-        monkeypatch.setattr(share_mod, "agent_spec_generation", lambda w, a: "gen-1")
-        monkeypatch.setattr(share_mod, "_kas_telemetry_for", lambda *a: True)
+        monkeypatch.setattr(share_fabric, "agent_spec_generation", lambda w, a: "gen-1")
+        monkeypatch.setattr(share_fabric, "_kas_telemetry_for", lambda *a: True)
         monkeypatch.setattr(sandbox_mod, "effective_sandbox_mode", lambda mode: "auto")
         monkeypatch.setattr(sandbox_mod, "_forward_ssh_auth_sock", lambda mode, hidden: False)
 
@@ -390,7 +391,6 @@ def test_an_older_kas_route_refuses_while_the_engine_mount_may_be_on(monkeypatch
     carry the engine's sub-agent mount, which the spec read does not see."""
     from types import SimpleNamespace
 
-    import kiro_crew.providers.chat_share as share_mod
     from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
     from kiro_crew.acp import kas_engine_subagents as engine
     from kiro_crew.config import live
@@ -398,7 +398,7 @@ def test_an_older_kas_route_refuses_while_the_engine_mount_may_be_on(monkeypatch
 
     # The native sub-agent floor is the fabric's own read.
     monkeypatch.setattr(sharing_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): False)
-    monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)
+    monkeypatch.setattr(share_fabric, "agent_spawns_native_subagents", lambda w, a, b="": False)
     previews = {engine.KAS_SUBAGENTS_PREVIEW: True}
     cfg = SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews))
     monkeypatch.setattr(live, "snapshot", lambda: cfg)

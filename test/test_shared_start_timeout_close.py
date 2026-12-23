@@ -284,6 +284,23 @@ async def test_a_shared_failed_start_says_it_leaves_the_runtime(monkeypatch, cap
     rt.kill.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fabric", ["0", "1"], ids=["off", "on"])
+async def test_a_start_takes_the_placement_its_arm_choice_resolved(monkeypatch, fabric):
+    """Each switch side's own placement class is taken, so the start resolves no second one."""
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, fabric)
+    provider = _kiro_provider()
+    share = make_placement(cap=10)
+    share.place = AsyncMock(side_effect=_SessionUp)
+    provider._prejoined_chat_share = share
+    again = AsyncMock(side_effect=AssertionError("resolved a second placement"))
+    with patch("kiro_crew.providers.chat_share.resolve_chat_share", again):
+        with pytest.raises(_SessionUp):
+            await provider._start_kiro_runtime()
+    share.place.assert_awaited_once()
+    assert provider._prejoined_chat_share is None
+
+
 class _SessionUp(Exception):
     """Raised where the start builds its provider: the session is up by then."""
 

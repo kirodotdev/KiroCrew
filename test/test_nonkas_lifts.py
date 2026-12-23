@@ -2,7 +2,7 @@
 
 The default lifts (``limits_off.OFF_BY_DEFAULT``) and the raised defaults follow the
 gateway's backend; a session arriving on Claude, Codex or any other backend outside
-``chat_runtime_sharing.SHARING_ON_BY_DEFAULT`` names its own (``limits_off.arriving``),
+``chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT`` names its own (``limits_off.arriving``),
 which can only take a lift away. A limit sized for the whole gateway reads the
 gateway's answer (``limits_off.gateway_lifted``).
 """
@@ -84,7 +84,7 @@ def test_an_arrival_never_adds_a_lift_the_gateway_does_not_make(monkeypatch, bac
 
 @pytest.mark.parametrize("backend", NON_KAS)
 def test_the_raised_defaults_read_mains_numbers_for_a_claude_arrival(kas_gateway, backend):
-    from kiro_crew.acp.chat_runtime_sharing import chat_runtime_cap
+    from kiro_crew.acp.chat_runtime_sharing_fabric import chat_runtime_cap
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.state_parts import slot_directory
     from kiro_crew.subagent_parts.host_memory import _auto_ceiling

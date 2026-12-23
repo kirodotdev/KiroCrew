@@ -576,15 +576,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.worker_pool", "WorkerPool._get_or_create"),
         ("kiro_crew.acp.session_handle_agent_turns", "new_session_queue"),
         ("kiro_crew.acp.session_handle_native_children", "_note_never_parks"),
-        ("kiro_crew.acp.chat_runtime_sharing", "chat_runtime_cap"),
         ("kiro_crew.acp.chat_runtime_sharing", "chat_runtime_sharing_enabled"),
-        ("kiro_crew.acp.chat_runtime_sharing", "chat_runtime_sharing_preview_on"),
         ("kiro_crew.acp.chat_runtime_sharing", "engine_shares_chats"),
-        ("kiro_crew.acp.chat_runtime_sharing", "kas_chat_sharing_ready"),
-        ("kiro_crew.acp.chat_runtime_sharing", "last_kas_ready"),
-        ("kiro_crew.acp.chat_runtime_sharing", "member_scope_of"),
-        ("kiro_crew.acp.chat_runtime_sharing", "per_session_fields"),
-        ("kiro_crew.acp.chat_runtime_sharing", "share_principal_of"),
         ("kiro_crew.acp.kas_engine_subagents", "engine_subagents_on"),
         ("kiro_crew.acp.kas_hook_coverage", "hook_held_grants"),
         ("kiro_crew.acp.runtime_reader_loop", "_reader_loop"),
@@ -615,7 +608,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.session_provider", "AcpSessionProvider._work_dir"),
         ("kiro_crew.acp.session_provider_shared", "shutdown_shared"),
         ("kiro_crew.acp.session_start_withheld", "withheld_for_scope"),
-        ("kiro_crew.agent_sdk.chat_runtime_sharing", "__getattr__"),
         ("kiro_crew.agent_sdk.kas_project_hooks", "person_turn_reprojects"),
         ("kiro_crew.consolidation_gate", "keys"),
         ("kiro_crew.llm_helpers_parts.backend_errors", "throttle_retry_delay"),
@@ -1058,14 +1050,6 @@ OFF_PROCESS_ENTRIES: tuple[str, ...] = (
 #: Main's names stay, in main's order, and each added name resolves.
 #: ``test_off_all_is_mains_plus_the_written_additions`` pins this exactly.
 OFF_ALL_ADDED: dict[str, frozenset[str]] = {
-    "kiro_crew.acp.chat_runtime_sharing": frozenset(
-        {
-            "SHARING_ON_BY_DEFAULT",
-            "chat_runtime_sharing_preview_on",
-            "last_kas_ready",
-            "share_principal_of",
-        }
-    ),
     "kiro_crew.acp.client": frozenset({"liveness_executor"}),
     "kiro_crew.agent_sdk.kas_subagent_runs": frozenset(
         {"own_agents_keep_their_servers", "parent_places_capped", "settled_unconfirmed_teardowns"}

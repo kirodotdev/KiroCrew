@@ -101,19 +101,6 @@ def chat_runtime_sharing_enabled(cfg: Any) -> bool:
     return isinstance(previews, Mapping) and previews.get(CHAT_RUNTIME_SHARING_PREVIEW) is True
 
 
-def chat_runtime_sharing_preview_on(cfg: Any) -> bool:
-    """Whether the ``chat_runtime_sharing`` preview turned sharing on by hand.
-
-    With the runtime fabric off, :func:`chat_runtime_sharing_enabled`; with it on,
-    never: sharing then follows the fabric whatever is stored, so a start's harness
-    refusal is not logged as one the stored preview asked for
-    (``providers.chat_share_fabric``).
-    """
-    if runtime_fabric_on():
-        return False
-    return chat_runtime_sharing_enabled(cfg)
-
-
 def chat_runtime_sharing_harness_enabled(cfg: Any, backend: str) -> bool:
     """Whether *backend*'s own switch under the preview is on in *cfg*.
 
@@ -174,12 +161,6 @@ def kas_chat_sharing_ready(pin: str = "") -> bool:
     logged with its cause. Blocking (reads config and files); call it off the
     event loop.
     """
-    if runtime_fabric_on():
-        from kiro_crew.acp.chat_runtime_sharing_fabric import (  # noqa: PLC0415 -- on only
-            kas_chat_sharing_ready as on,
-        )
-
-        return on(pin)
     try:
         from kiro_crew.acp.kas_route import resolve_kas_route
         from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
@@ -230,12 +211,6 @@ def chat_runtime_cap(*, sharing_enabled: bool, configured: int) -> int:
     recoverable direction for a nonsensical cap is the behaviour that shipped
     before sharing existed.
     """
-    if runtime_fabric_on():
-        from kiro_crew.acp.chat_runtime_sharing_fabric import (  # noqa: PLC0415 -- on only
-            chat_runtime_cap as on,
-        )
-
-        return on(sharing_enabled=sharing_enabled, configured=configured)
     if not sharing_enabled:
         return CHAT_RUNTIME_CAP
     return max(CHAT_RUNTIME_CAP, int(configured))
@@ -416,12 +391,6 @@ def member_scope_of(session_key: str) -> tuple[str, str]:
     allocation reads ``member_context`` from. An unreadable record is
     ``("", "")``. Blocking (reads disk); call it off the event loop.
     """
-    if runtime_fabric_on():
-        from kiro_crew.acp.chat_runtime_sharing_fabric import (  # noqa: PLC0415 -- on only
-            member_scope_of as on,
-        )
-
-        return on(session_key)
     from kiro_crew.execution_context import read_session_execution
 
     try:
@@ -768,12 +737,6 @@ def keys_tool_surface(backend: str) -> bool:
 
 def per_session_fields(backend: str) -> frozenset[str]:
     """The key fields *backend* takes per session (empty for an unlisted harness)."""
-    if runtime_fabric_on():
-        from kiro_crew.acp.chat_runtime_sharing_fabric import (  # noqa: PLC0415 -- on only
-            per_session_fields as on,
-        )
-
-        return on(backend)
     return PER_SESSION_FIELDS_BY_BACKEND.get(backend, frozenset())
 
 
@@ -1089,37 +1052,6 @@ def agent_spawns_native_subagents(
     return True
 
 
-# -- Runtime fabric names other modules import from here (kept until INT moves the
-# callers to :mod:`kiro_crew.acp.chat_runtime_sharing_fabric`). Off they hold no state and answer as if no
-# start ever asked; on they are the fabric module's.
-
-#: Harnesses whose chats share by default with the runtime fabric on; any other shares
-#: only once its own switch (``agent.chat_runtime_sharing_harnesses``) is stored on.
-SHARING_ON_BY_DEFAULT: Final[frozenset[str]] = frozenset({ACP_BACKEND_KAS})
-
-
-def last_kas_ready(pin: str = "") -> bool | None:
-    """The last readiness a KAS start computed for *pin*: ``None`` off, where no start records it."""
-    if runtime_fabric_on():
-        from kiro_crew.acp.chat_runtime_sharing_fabric import (  # noqa: PLC0415 -- on only
-            last_kas_ready as on,
-        )
-
-        return on(pin)
-    return None
-
-
-def share_principal_of(session_key: str) -> str:
-    """The pool *session_key*'s process is shared in; off, the key itself (a scope of one)."""
-    if runtime_fabric_on():
-        from kiro_crew.acp.chat_runtime_sharing_fabric import (  # noqa: PLC0415 -- on only
-            share_principal_of as on,
-        )
-
-        return on(session_key)
-    return session_key
-
-
 __all__ = [
     "CHAT_RUNTIME_SHARING_PREVIEW",
     "KAS_CHAT_SHARING_MIN_ENGINE",
@@ -1127,7 +1059,6 @@ __all__ = [
     "FOUNDER_TOOL_SURFACE_BACKENDS",
     "KAS_PER_SESSION_FIELDS",
     "PER_SESSION_FIELDS_BY_BACKEND",
-    "SHARING_ON_BY_DEFAULT",
     "TOOL_SURFACE_FIELDS",
     "ChatRuntimeKey",
     "agent_pins_tool_surface",
@@ -1135,7 +1066,6 @@ __all__ = [
     "agent_spec_generation",
     "chat_runtime_cap",
     "chat_runtime_sharing_enabled",
-    "chat_runtime_sharing_preview_on",
     "chat_runtime_sharing_harness_enabled",
     "chat_sharing_ineligible_reason",
     "keys_tool_surface",
@@ -1143,9 +1073,7 @@ __all__ = [
     "eligible_for_chat_sharing",
     "engine_shares_chats",
     "kas_chat_sharing_ready",
-    "last_kas_ready",
     "member_scope_of",
-    "share_principal_of",
     "share_tree_root_of",
     "spec_grants_native_subagents",
 ]

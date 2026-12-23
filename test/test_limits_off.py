@@ -17,7 +17,7 @@ import pytest
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import limits_off
-from kiro_crew.acp.chat_runtime_sharing import chat_runtime_cap
+from kiro_crew.acp.chat_runtime_sharing_fabric import chat_runtime_cap
 from kiro_crew.agent_budget import AgentBudget
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
@@ -430,7 +430,7 @@ def test_a_home_main_wrote_has_every_cap_lifted(monkeypatch, tmp_path):
     no choice: the caps lift and a shared engine serves 64. Nothing is rewritten."""
     import json
 
-    from kiro_crew.acp.chat_runtime_sharing import chat_runtime_cap
+    from kiro_crew.acp.chat_runtime_sharing_fabric import chat_runtime_cap
     from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
     from kiro_crew.config.sections_defaults import FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS
 
@@ -558,7 +558,7 @@ def test_every_main_written_home_reads_the_fabric_numbers_where_chats_share(
 def test_a_value_no_release_shipped_is_kept(monkeypatch, tmp_path):
     import json
 
-    from kiro_crew.acp.chat_runtime_sharing import chat_runtime_cap
+    from kiro_crew.acp.chat_runtime_sharing_fabric import chat_runtime_cap
     from kiro_crew.config.loader import _invalidate_config_cache
 
     main = json.loads(_MAIN_CONFIG.read_text(encoding="utf-8"))

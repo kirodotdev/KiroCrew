@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING, Final
 from kiro_crew.acp.chat_runtime_sharing import (
     _SHAREABLE_MEMORY_MODES,
     CLAUDE_PER_SESSION_FIELDS,
-    SHARING_ON_BY_DEFAULT,
     TOOL_SURFACE_FIELDS,
     _bundle_engine_version,
     _freeze_env,
@@ -185,6 +184,11 @@ def below_floor_reason(backend: str) -> str:
     seen = _BELOW_FLOOR_AT.get(backend)
     recent = seen is not None and time.monotonic() - seen < BELOW_FLOOR_SECS
     return "harness_below_recorded_floor" if recent else ""
+
+
+#: Harnesses whose chats share by default; any other shares only once its own switch
+#: (``agent.chat_runtime_sharing_harnesses``) is stored on.
+SHARING_ON_BY_DEFAULT: Final[frozenset[str]] = frozenset({ACP_BACKEND_KAS})
 
 
 #: The share principal every session takes: one pool for every caller of the gateway.

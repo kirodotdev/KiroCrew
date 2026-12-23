@@ -34,7 +34,7 @@ def main_cap(start_backend: str | None) -> int | None:
     a start on the sharing backend (KAS), the owner's own number (main's too), or an
     unreadable one."""
     from kiro_crew import limits_off
-    from kiro_crew.agent_sdk.chat_runtime_sharing import SHARING_ON_BY_DEFAULT
+    from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import SHARING_ON_BY_DEFAULT
     from kiro_crew.config import live
     from kiro_crew.subagent import _auto_ceiling, _configured_max_subagents
 

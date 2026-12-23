@@ -143,7 +143,7 @@ def unshared_permit(sem: Any, backend: object, priority: Any) -> Any:
     if not runtime_fabric_on():
         return contextlib.nullcontext()
     from kiro_crew import limits_off  # noqa: PLC0415 -- on only
-    from kiro_crew.agent_sdk.chat_runtime_sharing import SHARING_ON_BY_DEFAULT
+    from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import SHARING_ON_BY_DEFAULT
     from kiro_crew.config import live
     from kiro_crew.session_allocation import new_cold_start_semaphore
 

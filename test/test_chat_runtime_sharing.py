@@ -664,18 +664,13 @@ class TestTheCapIsGovernedByTheSwitch:
         stored preview decides both, as on main."""
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
         on = fabric == "1"
-        by_hand = False if on else stored
         on = on or stored
         from types import SimpleNamespace
 
-        from kiro_crew.acp.chat_runtime_sharing import (
-            chat_runtime_sharing_enabled,
-            chat_runtime_sharing_preview_on,
-        )
+        from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
 
         cfg = SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews))
         assert chat_runtime_sharing_enabled(cfg) is on
-        assert chat_runtime_sharing_preview_on(cfg) is by_hand
 
     def test_an_lts_build_reads_a_stored_true_as_off(self, monkeypatch):
         # An LTS build locks every preview off; a true carried over from another
@@ -1399,10 +1394,8 @@ class TestNoPlacementReadsWhenIneligible:
             ), f"{symbol} is read before the eligibility gate; only config may be"
 
     def test_a_refusal_returns_before_the_placement_reads(self):
-        # The refusal branch (``if refusal:``) and the preview-off branch both
-        # return before the first placement read, so neither reaches one.
+        # The refusal branch (``if refusal:``) returns before the first placement read.
         src = self._start_source()
-        off = src.index("if not enabled:")
         refused = src.index("if refusal:")
         first_read = min(
             src.index(s)
@@ -1412,8 +1405,7 @@ class TestNoPlacementReadsWhenIneligible:
                 "_forward_ssh_auth_sock(",
             )
         )
-        assert off < refused < first_read
-        assert "return None" in src[off:refused]
+        assert refused < first_read
         assert "return None" in src[refused:first_read]
 
 

@@ -316,13 +316,13 @@ def test_a_refused_start_is_counted_with_its_reason(rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.providers import chat_share
+    from kiro_crew.providers import chat_share_fabric
     from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=_cfg(True)),
-            patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
+            patch.object(chat_share_fabric, "kas_chat_sharing_ready", return_value=True),
         ):
             return await resolve_chat_share(
                 _PlacementProvider(backend=ACP_BACKEND_KAS),
@@ -354,7 +354,7 @@ def test_a_harness_switched_off_is_counted_under_that_harness(rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.providers import chat_share
+    from kiro_crew.providers import chat_share_fabric
     from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 
     cfg = _cfg(True)
@@ -363,7 +363,7 @@ def test_a_harness_switched_off_is_counted_under_that_harness(rec):
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=cfg),
-            patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
+            patch.object(chat_share_fabric, "kas_chat_sharing_ready", return_value=True),
         ):
             return await resolve_chat_share(
                 _PlacementProvider(backend=ACP_BACKEND_KAS),
@@ -394,7 +394,7 @@ def test_the_preview_off_counts_no_placement(rec, monkeypatch):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from chat_runtime_sharing_helpers import _PlacementProvider
 
-    from kiro_crew.providers.chat_share_fabric import resolve_chat_share
+    from kiro_crew.providers.chat_share import resolve_chat_share
 
     async def scenario():
         with patch("kiro_crew.config.live.snapshot", return_value=_cfg(False)):

@@ -81,13 +81,13 @@ class _MainPrice:
 
 def main_price(backend: object) -> OwnEngine:
     """The price of a claim whose session runs on *backend*, outside the sharing one
-    (KAS, ``chat_runtime_sharing.SHARING_ON_BY_DEFAULT``), on a gateway whose memory
+    (KAS, ``chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT``), on a gateway whose memory
     limits are lifted: main's ``agent.subagent_cost_gb`` in slots (4 at the default),
     a whole process, on a gateway whose chats share. ``False`` (today's price) anywhere
     else: an unknown backend, a Claude or Codex gateway (main's own guards stand there,
     where their chats share no process)."""
     from kiro_crew import limits_off
-    from kiro_crew.agent_sdk.chat_runtime_sharing import SHARING_ON_BY_DEFAULT
+    from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import SHARING_ON_BY_DEFAULT
     from kiro_crew.config import live
     from kiro_crew.subagent import _spawn_memory_floor_and_cost as cost_of
 

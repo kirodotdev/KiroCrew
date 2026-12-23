@@ -22,7 +22,7 @@ import logging
 from collections.abc import Hashable
 from typing import Any, cast
 
-from kiro_crew.acp.chat_runtime_sharing import share_principal_of
+from kiro_crew.acp.chat_runtime_sharing_fabric import share_principal_of
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.runtime_ownership import table
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership

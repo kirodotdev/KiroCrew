@@ -166,7 +166,7 @@ def test_hard_limits_turned_on_during_a_placement_leave_the_shared_engine(config
 def test_a_hard_limits_gateway_keeps_mains_limits_and_prices(config, monkeypatch, hard):
     """Every chat has an engine of its own there, which is what main's limits are for."""
     config.hard_limits = hard
-    # The names agent_sdk.chat_runtime_sharing reads from their owner are patched on the
+    # The names agent_sdk.chat_runtime_sharing_fabric reads from their owner are patched on the
     # owner: undoing a patch on that module would leave the name set there.
     monkeypatch.setattr(chat_runtime_sharing_fabric, "last_kas_ready", lambda pin="": True)
     monkeypatch.setattr(live, "snapshot", config.adopted)

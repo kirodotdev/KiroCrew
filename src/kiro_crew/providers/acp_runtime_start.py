@@ -997,6 +997,10 @@ async def _start_kiro_runtime_impl(
     # Only a placement this provider's arm choice resolved is taken.
     prejoined = self._prejoined_chat_share
     share = prejoined if isinstance(prejoined, ChatSharePlacement) else None
+    if runtime_fabric_on():
+        from kiro_crew.providers import chat_share_fabric
+
+        share = chat_share_fabric.prejoined_placement(prejoined)
     self._prejoined_chat_share = None
     if share is None:
         share = await resolve_chat_share(
@@ -1018,9 +1022,7 @@ async def _start_kiro_runtime_impl(
             "started; start it again"
         )
     if share is None and runtime_fabric_on():
-        from kiro_crew.providers.chat_share_fabric import carry_refusal
-
-        carry_refusal(self, runtime)
+        chat_share_fabric.carry_refusal(self, runtime)
 
     async def _found_shared_runtime() -> AcpRuntime:
         """The registry's miss path for a shared placement: one fresh process."""

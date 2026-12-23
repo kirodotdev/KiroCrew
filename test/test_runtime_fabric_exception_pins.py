@@ -3,8 +3,7 @@
 Each test goes red when its exception widens: S2 (the five stored fabric setting
 keys), S5 (the one environment variable an off gateway hands its children), S6 (the
 private names that moved out of their old modules) and the in-flight report a server
-declares only together with offloaded calls, and S12 (the names the agent_sdk sharing
-module answers), and S16 (at a depth-1 checkout of CI's merge (macOS), what needs
+declares only together with offloaded calls, and S16 (at a depth-1 checkout of CI's merge (macOS), what needs
 main's side is not judged there: the G4 rows main moved, a pin of main's value that does
 not match, and a check of the tree against main; the depth-2 jobs judge them). The tests
 that read main's source (S6, S15 and the constants an exception reads) read the main this
@@ -369,23 +368,6 @@ def test_s6_nothing_imports_a_moved_name_from_its_old_module():
     assert found == []
 
 
-# ── S12: the names the agent_sdk sharing module answers that main's module lacks ──
-
-
-def test_s12_the_agent_sdk_sharing_module_answers_exactly_the_ruled_seven():
-    from kiro_crew.agent_sdk import chat_runtime_sharing
-
-    assert set(chat_runtime_sharing._OWNED) == {
-        "SHARING_ON_BY_DEFAULT",
-        "chat_runtime_sharing_harness_enabled",
-        "last_kas_ready",
-        "chat_sharing_ineligible_reason",
-        "KAS_PER_SESSION_FIELDS",
-        "share_principal_of",
-        "SHAREABLE_ORIGINS",
-    }
-
-
 # ── S7-S13: what an exception's off path reads outside its pinned function body ──
 # A Guard 4 row holds one function's off projection. These pin the module constants it
 # reads, the attributes other functions write for it, and the lock S8 adds.
@@ -402,7 +384,6 @@ CLASS_BODIES = (
     ("S11", "acp.harness.kas", "KasHarness.session_extras"),
     ("S11", "acp.harness.kas_spec_projection", "withheld_servers"),
     ("S11", "acp.kas_agents", "_project_tools"),
-    ("S12", "agent_sdk.chat_runtime_sharing", "__getattr__"),
     ("S13", "acp.runtime_session_registry", "evict_session"),
     ("S13", "acp.session_handle_turn", "_run_turn"),
     ("S13", "acp.session_handle_updates", "_handle_update_frame"),

@@ -4,7 +4,7 @@ The claim carries what its record says (``worker_mcp_selection.record_price``:
 a dispatched worker's record with an empty selection and no grant, read through the
 function the KAS start mounts from, on KAS). Whether the engine shares chats now
 (``engine_shares_now``: chat sharing on, and the start path's own readiness answer,
-``chat_runtime_sharing.last_kas_ready``) is read by the budget each time it weighs
+``chat_runtime_sharing_fabric.last_kas_ready``) is read by the budget each time it weighs
 the claim. Nothing on the claim path probes the engine.
 """
 
@@ -637,7 +637,7 @@ def test_a_session_pinned_to_another_harness_weighs_one_slot(world):
     ],
 )
 def test_the_price_is_the_placements_answer(world, monkeypatch, reason, price):
-    from kiro_crew.agent_sdk import chat_runtime_sharing as facade
+    from kiro_crew.agent_sdk import chat_runtime_sharing_fabric as facade
 
     assert sel.record_price(KEY) == sel.PRICE_LEAN
     monkeypatch.setattr(crs_fabric, "chat_sharing_ineligible_reason", lambda **_kw: reason)

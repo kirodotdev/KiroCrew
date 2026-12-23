@@ -420,7 +420,7 @@ below the sharing floor or KAS machine mode, and `mcp_registry_governed`) keeps 
 `unless_unshared` keeps count limits lifted there, and the agent budget prices each
 own-engine start (pinned by `test_subagent_auto_cap_bound.py::
 test_a_kas_engine_that_cannot_share_keeps_64`). A start, root or nested, on a backend outside
-`chat_runtime_sharing.SHARING_ON_BY_DEFAULT` (a `spawn_run backend=claude`, a crewmate
+`chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT` (a `spawn_run backend=claude`, a crewmate
 pin) on such a gateway also waits (`fairness.root_start_ok`; the child reserve stays the roots' alone), at the gate and in the pump's pick, at main's cap for its own backend
 (`admission/start_backend.main_cap`: 32, or the owner's number), against which only running sub-agents that
 are main-capped themselves count (`fairness_fabric.waits_for_main_cap`: a KAS run, and a run that yielded

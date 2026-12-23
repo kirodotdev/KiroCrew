@@ -815,11 +815,11 @@ def _placement_refuses(session_key: str, execution: Any, cfg: Any, backend: str)
     share: ``chat_sharing_ineligible_reason`` asked with this record's own inputs.
     Readiness is :func:`engine_shares_now`'s half. Blocking (reads the session's
     environment choice)."""
-    from kiro_crew.agent_sdk.chat_runtime_sharing import (
-        chat_runtime_sharing_enabled,
+    from kiro_crew.agent_sdk.chat_runtime_sharing import chat_runtime_sharing_enabled
+    from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import (
         chat_runtime_sharing_harness_enabled,
+        chat_sharing_ineligible_reason,
     )
-    from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import chat_sharing_ineligible_reason
     from kiro_crew.coder.session_launch import SessionEnvironmentChoices
     from kiro_crew.session_environment import choices_path, session_environments_enabled
 
@@ -846,15 +846,15 @@ def _placement_refuses(session_key: str, execution: Any, cfg: Any, backend: str)
 def engine_shares_now() -> bool:
     """Whether a lean claim's engine shares chats now: chat sharing on for KAS in the
     live config snapshot, and the last KAS start found an engine that shares chats
-    (``chat_runtime_sharing.last_kas_ready``, for the default pin; ``own_scope`` asks a
+    (``chat_runtime_sharing_fabric.last_kas_ready``, for the default pin; ``own_scope`` asks a
     Bot's pin), and Shared Crew's hard mode off. Memory only, never blocks: the agent budget reads it on the loop each time it
     weighs a lean claim. No snapshot, or no KAS start yet in this process, is False.
     """
     from kiro_crew import fabric_session_verdict
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.agent_sdk.chat_runtime_sharing import (
+    from kiro_crew.agent_sdk.chat_runtime_sharing import chat_runtime_sharing_enabled
+    from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import (
         KAS_PER_SESSION_FIELDS,
-        chat_runtime_sharing_enabled,
         chat_runtime_sharing_harness_enabled,
         last_kas_ready,
     )

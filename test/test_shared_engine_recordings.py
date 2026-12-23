@@ -50,7 +50,7 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.metrics import chat_runtime_share
-from kiro_crew.providers import chat_share, chat_share_fabric
+from kiro_crew.providers import chat_share_fabric
 
 _SRC = Path(kiro_crew.__file__).resolve().parent
 CHAT = "dashboard:chat-1-1790000000"
@@ -274,15 +274,15 @@ class _Gateway(PlacementGateway):
         share = await self.share(n)
         if isinstance(share, str):
             return share, None
-        with patch.object(chat_share, "record_refused", self.refused):
+        with patch.object(chat_share_fabric, "record_refused", self.refused):
             return share, await self.place(share)
 
 
 @pytest.fixture
 def shared_era(monkeypatch, runtime_fabric_on):
     """Every chat signed in as one account, with every harness switched on, on a fresh table."""
-    monkeypatch.setattr(chat_share, "_self_signed_era", lambda *_a: "era-1")
-    monkeypatch.setattr(chat_share, "chat_runtime_sharing_harness_enabled", lambda *_a: True)
+    monkeypatch.setattr(chat_share_fabric, "_self_signed_era", lambda *_a: "era-1")
+    monkeypatch.setattr(chat_share_fabric, "chat_runtime_sharing_harness_enabled", lambda *_a: True)
     ro._reset_for_tests()
     yield
     ro._reset_for_tests()
@@ -353,7 +353,7 @@ async def test_rf_row_143_chats_waiting_on_a_launch_do_not_join_a_low_release(
     monkeypatch.setattr(placement, "_read_confirmation", _holds)
     monkeypatch.setattr(chat_share_fabric, "_refuses_native_subagents", _native_never)
     monkeypatch.setattr("kiro_crew.agent.require_fork_governance", lambda *_a: None)
-    monkeypatch.setattr(chat_share, "record_refused", gateway.refused)
+    monkeypatch.setattr(chat_share_fabric, "record_refused", gateway.refused)
     chats = [asyncio.ensure_future(share.place(held)) for share in shares]
     while len(ro.table()._foundings) == 0 or len(ro.table()._foundings[0].sessions) < 3:
         await asyncio.sleep(0)

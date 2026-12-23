@@ -36,7 +36,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
 )
-from kiro_crew.providers import chat_share
+from kiro_crew.providers import chat_share, chat_share_fabric
 from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
@@ -106,8 +106,8 @@ def _place_all(
         on_table.start()
         try:
             with (
-                patch.object(chat_share, "agent_spawns_native_subagents", native),
-                patch.object(chat_share, "agent_pins_tool_surface", pins),
+                patch.object(chat_share_fabric, "agent_spawns_native_subagents", native),
+                patch.object(chat_share_fabric, "agent_pins_tool_surface", pins),
             ):
                 return [await p.place(spawn) for p in placements]
         finally:
@@ -583,10 +583,10 @@ def _resolve(provider, *, on=True, scopes=None, work_dir="/w"):
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=_cfg(on)),
-            patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
-            patch.object(chat_share, "agent_spawns_native_subagents", return_value=False),
+            patch.object(chat_share_fabric, "kas_chat_sharing_ready", return_value=True),
+            patch.object(chat_share_fabric, "agent_spawns_native_subagents", return_value=False),
             patch.object(
-                chat_share,
+                chat_share_fabric,
                 "member_scope_of",
                 side_effect=lambda k: scopes.get(k, ("", "")),
             ),
@@ -717,7 +717,7 @@ def test_two_bots_share_a_kas_key_in_one_pool():
 
 
 def test_a_resolved_loader_free_worker_keys_its_agent():
-    with patch.object(chat_share, "agent_pins_tool_surface", return_value=True):
+    with patch.object(chat_share_fabric, "agent_pins_tool_surface", return_value=True):
         placement = _resolve(_Provider(WORKER_A, member=False))
     assert placement is not None and placement.key.agent == "kirocrew-worker"
 
@@ -729,7 +729,7 @@ def test_a_backend_that_never_shares_reads_no_member_record():
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=_cfg(True)),
-            patch.object(chat_share, "member_scope_of") as scope,
+            patch.object(chat_share_fabric, "member_scope_of") as scope,
         ):
             placed = await resolve_chat_share(
                 provider,

@@ -149,9 +149,9 @@ def arriving(backend: str | None, refusal: str = "") -> Iterator[None]:
 def _arrival_keeps() -> bool:
     """Whether the session arriving here, if any, may take the gateway's default lifts:
     none is arriving, or its backend is one whose chats share by default (KAS, by
-    positive identity, ``chat_runtime_sharing.SHARING_ON_BY_DEFAULT``) and no refusal
+    positive identity, ``chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT``) and no refusal
     keeps it on an engine of its own."""
-    from kiro_crew.agent_sdk.chat_runtime_sharing import SHARING_ON_BY_DEFAULT
+    from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import SHARING_ON_BY_DEFAULT
 
     arrival = _ARRIVING.get()
     return not arrival or (arrival[0] in SHARING_ON_BY_DEFAULT and not arrival[1])
@@ -219,7 +219,7 @@ def _backend_shares(backend: str) -> bool:
 def _backend_refusal(backend: str, unknown_ready: bool = True, pin: str = "") -> str | None:
     """Why the placement keeps a default worker off shared processes, ``""`` when it shares.
 
-    ``None`` for a backend outside ``chat_runtime_sharing.SHARING_ON_BY_DEFAULT`` (KAS,
+    ``None`` for a backend outside ``chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT`` (KAS,
     by positive identity) or an unreadable config. Otherwise the placement's answer
     (``chat_sharing_ineligible_reason``) for a persistent dashboard chat with no Bot,
     run here, on the engine the last KAS start found (none yet counts as sharing,
@@ -235,9 +235,9 @@ def _backend_refusal(backend: str, unknown_ready: bool = True, pin: str = "") ->
     _reentry.active = True
     try:
         from kiro_crew import fabric_session_verdict
-        from kiro_crew.agent_sdk.chat_runtime_sharing import (
+        from kiro_crew.agent_sdk.chat_runtime_sharing import chat_runtime_sharing_enabled
+        from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import (
             SHARING_ON_BY_DEFAULT,
-            chat_runtime_sharing_enabled,
             chat_runtime_sharing_harness_enabled,
             chat_sharing_ineligible_reason,
             last_kas_ready,
