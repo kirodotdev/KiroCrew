@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from kiro_crew.dashboard import prompt_above
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES
@@ -146,22 +146,60 @@ def older_request_marks(
     other by :func:`_marks_before`. BLOCKING. Raises when the rows cannot be read as far
     as the answer; the caller then takes every limit.
     """
-    from kiro_crew.dashboard import card_send, outside_text
     from kiro_crew.history_archive_tail import live_or_archived, lost_archive
 
     def live() -> RequestMarks:
-        card = card_send.older_request_is_card(conv_log, key, before)
-        outside = outside_text.older_request_is_outside(conv_log, key, before, owner_id)
+        marks = _live_marks_before(conv_log, key, before, owner_id)
         if lost_archive(conv_log, key, chained=True):
             return archived()  # none is left on disk, and the live rows are not the whole chat
-        if card is None:
-            return RequestMarks(unknown=before > prompt_above.PROMPT_ABOVE_SCAN_ROWS)
-        return RequestMarks(card, outside, opened=True)
+        return marks
 
     def archived() -> RequestMarks:
         return _marks_before(conv_log, key, before, owner_id)
 
     return live_or_archived(conv_log, key, live, archived, chained=True)
+
+
+class _KeptPages:
+    """The pages *conv_log* reads for a prompt scan, their rows kept newest first."""
+
+    def __init__(self, conv_log: ConversationLog) -> None:
+        self._conv_log = conv_log
+        self.rows: list[dict[str, Any]] = []
+
+    def read_messages_chained_page(self, key: str, **page_args: Any) -> TranscriptPage:
+        page = self._conv_log.read_messages_chained_page(key, **page_args)
+        self.rows.extend(reversed(page.messages))
+        return page
+
+
+def _live_marks_before(
+    conv_log: ConversationLog, key: str, before: int, owner_id: str
+) -> RequestMarks:
+    """:func:`older_request_marks` for a tab with no archive.
+
+    The rows between the window and the prompt count too: the crew's own row that woke
+    the chat, and a steer, which only joined the turn. BLOCKING.
+    """
+    from kiro_crew.dashboard import card_send
+
+    # One read serves both: the card lookup's own pages hold the rows down to the prompt.
+    pages = _KeptPages(conv_log)
+    card = card_send.older_request_is_card(cast("ConversationLog", pages), key, before)
+    marks = request_marks(pages.rows, owner_id)
+    end = before - len(pages.rows)
+    stop = max(0, before - prompt_above.PROMPT_ABOVE_SCAN_ROWS)
+    while not marks.opened and end > stop:
+        pages = _KeptPages(conv_log)
+        found = prompt_above.newest_durable_prompt_before(
+            cast("ConversationLog", pages), key, end, budget=end - stop
+        )
+        rows = pages.rows or ([found[1]] if found else [])
+        if not rows:
+            break
+        marks = marks.above(request_marks(rows, owner_id))
+        end -= len(rows)
+    return marks._replace(card=marks.card or card is True, unknown=not marks.opened and stop > 0)
 
 
 def _marks_before(conv_log: ConversationLog, key: str, before: int, owner_id: str) -> RequestMarks:

@@ -1118,18 +1118,43 @@ async def test_a_steer_keeps_its_own_stricter_mark(tmp_path, monkeypatch, small,
 
 
 @pytest.mark.asyncio
-async def test_a_mark_of_the_crews_own_archived_row_counts(tmp_path, monkeypatch, small):
+@pytest.mark.parametrize("archive", [True, False], ids=["archived", "never rotated"])
+@pytest.mark.parametrize("asker", ["owner", "another person", "card"])
+@pytest.mark.parametrize("mark", [True, False])
+async def test_a_mark_of_the_crews_own_older_row_answers_first(
+    tmp_path, monkeypatch, small, mark, asker, archive
+):
+    """Over the mark of the request before it. A card's request keeps the card's limits."""
     from chat_test_helpers import _make_state
 
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
 
     state = _make_state(tmp_path)
     wake = _row(1, "inject", "a loop woke the chat")
-    wake["meta"][OUTSIDE_TEXT_META_KEY] = True
-    rows = [_request(0, "owner"), wake, *_tools(2, 20), _row(22, "assistant", "so far")]
-    _write_rows(state.conversation_log, rows, drop=3)
+    wake["meta"][OUTSIDE_TEXT_META_KEY] = mark
+    count = 20 if archive else 700
+    rows = [_request(0, asker), wake, *_tools(2, count), _row(count + 2, "assistant", "so far")]
+    _write_rows(state.conversation_log, rows, drop=3 if archive else 0)
 
-    assert _limits(await _continue(state, monkeypatch)) == _LIMITS["another person"]
+    meta = (await _continue(state, monkeypatch))["meta"]
+
+    assert meta[OUTSIDE_TEXT_META_KEY] is mark
+    assert (meta.get(CARD_ORIGIN_META_KEY) is True) is (asker == "card")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["another person", "card"])
+async def test_a_steer_in_the_older_rows_does_not_hide_the_request(
+    tmp_path, monkeypatch, small, sender
+):
+    from chat_test_helpers import _make_state
+
+    state = _make_state(tmp_path)
+    rows = [_request(0, sender), *_tools(1, 300), _steer(301, "owner"), *_tools(302, 700)]
+    _write_rows(state.conversation_log, [*rows, _row(1002, "assistant", "so far")], drop=0)
+
+    assert _limits(await _continue(state, monkeypatch)) == _LIMITS[sender]
 
 
 @pytest.mark.asyncio

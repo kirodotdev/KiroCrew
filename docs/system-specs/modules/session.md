@@ -72,8 +72,8 @@ Window and older rows are read as one run, newest first, down to that prompt. A 
 mark on any prompt or steer in it counts. The newest row that says whether its run took
 the chat's mode answers for the second, so a crew row (a loop's, a cron delivery's) that
 says it did is not overridden by an older one; without any, the prompt's author does.
-A tab with no archive is read through `card_send.older_request_is_card` and
-`outside_text.older_request_is_outside`. For a tab with an archive the order is each
+A tab with no archive is read a page at a time by the same rule
+(`archived_prefix._live_marks_before`). For a tab with an archive the order is each
 file's live rows, then its archive, then the file before it. On a window with no
 floor, a chat with no request at all (a heartbeat prompt opened the turn) is taken
 as a card's, so the continuation never gets a person's authority the request may not
