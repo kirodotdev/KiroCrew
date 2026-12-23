@@ -371,10 +371,12 @@ rendered with empty cells.
 
 What differs is who may author one and when it is checked, and that is the part
 this document asks maintainers to accept. The security posture does not move:
-the gateway still runs no agent-authored code and evaluates no agent-authored
-expression. A crewmate supplies typed VALUES through `dashboard_write`, checked
-against the manifest's declared types, and a template's HTML is inert layout the
-frame renders with the network blocked.
+the gateway evaluates no agent-authored expression, and the only agent-authored
+code it runs is a page's own `refresh` scripts,
+each a managed cron that passes the `cron_add` body scan, stays off until the
+owner turns it on and runs only digest-checked bytes. A crewmate supplies typed
+VALUES through `dashboard_write`, checked against the manifest's declared types,
+and a template's HTML is inert layout the frame renders with the network blocked.
 
 ### How the page is drawn
 
