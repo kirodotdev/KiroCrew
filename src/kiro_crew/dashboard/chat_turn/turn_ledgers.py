@@ -199,10 +199,17 @@ def _queue_recovery(
     )
     # The teammate mark the same way, with who sent it: the retry of a teammate's turn
     # in a session keeps the owner's turn rights it held while they are admitted.
+    # A retry of a turn no person sent (a conductor's, say) names the teammates who
+    # steered it, so the retry is checked against their access too; it cannot make
+    # that retry a teammate's, which needs a person-sent turn (``turn_entry``).
     _recovery_teammate_origin: tuple[str, ...] = (
         tuple(getattr(turn.slot, "_turn_teammate_who", ()) or ())
         if getattr(turn.slot, "_turn_teammate_sent", False) is True and bool(_directive_user_origin)
-        else ()
+        else (
+            tuple(getattr(turn.slot, "_turn_contributors", ()) or ())
+            if not _directive_user_origin
+            else ()
+        )
     )
     _on_consumed = turn._on_consumed
     _on_irreversibly_consumed = turn._on_irreversibly_consumed

@@ -309,6 +309,21 @@ def teammate_turn_admitted(slot: Any) -> bool:
     return still_admitted(getattr(slot, "_turn_teammate_who", ()))
 
 
+def contributors_admitted(slot: Any) -> bool:
+    """Whether every teammate whose words *slot*'s running turn runs is still admitted.
+
+    ``_turn_contributors``: teammates who sent or steered words into the turn, whoever
+    opened it (a conductor's turn a teammate steered, a batch, a retry). True when
+    there are none, so the owner's own turn is never asked. Never raises.
+    """
+    contributors = getattr(slot, "_turn_contributors", ())
+    if not contributors:
+        return True
+    from kiro_crew.shared_crew.turn_sender import still_admitted
+
+    return still_admitted(contributors)
+
+
 def turn_is_owners(slot: Any) -> bool:
     """Whether *slot*'s running turn holds the owner's turn rights, with no channel text in it.
 
@@ -324,6 +339,8 @@ def turn_is_owners(slot: Any) -> bool:
     admitted (:func:`teammate_turn_admitted`), asked again at each call.
     """
     if getattr(slot, "_turn_owner_sent", False) is not True and not teammate_turn_admitted(slot):
+        return False
+    if not contributors_admitted(slot):
         return False
     return not (
         getattr(slot, "_turn_channel_origin", False)
@@ -698,6 +715,10 @@ def turn_follows_chat_mode(slot: Any) -> bool:
         getattr(slot, name, False)
         for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_foreign_steered")
     ):
+        return False
+    if not contributors_admitted(slot):
+        # A teammate whose words entered the turn lost access: refused as before,
+        # whoever opened it.
         return False
     if (
         getattr(slot, "_turn_teammate_sent", False) is True

@@ -909,7 +909,12 @@ carried through the queue, steers, retries and the drain beside the mark, and
 call, from memory: the SSM invite store's copy and the live Tailscale overlay's
 revoked logins. A revoke during the turn ends its rights from the next call (the deny
 rule refuses it, as before); a mark with nobody named, or a check that cannot answer,
-gives none, and the owner's own turns are never asked. Nothing in memory records a
+gives none, and the owner's own turns are never asked. A teammate's words that enter
+a turn someone else opened (a steer into a conductor's turn, a drained batch, a retry
+of such a turn) name the teammate too (`_turn_contributors`), and
+`deny_override.contributors_admitted` ends the turn's mode once one of them lost
+access. A sub-agent's call reads its parent turn's answer; a spawned child of a
+teammate's turn is never vouched for by it (the turn marks the job wake). Nothing in memory records a
 person removed outside Crew (the Tailscale console) or a relay grant withdrawn, so
 those keep the rights until the turn ends (#57644). Outside a session a teammate's message opens a turn that
 does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). The

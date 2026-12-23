@@ -812,6 +812,12 @@ async def steer_into_running_turn(
         )
         slot._turn_owner_sent = False
         slot._turn_teammate_sent = keeps_rights
+    if teammate_origin:
+        # A teammate's words now steer this turn, whoever opened it: the turn keeps the
+        # chat's mode only while they are still admitted (``deny_override``).
+        slot._turn_contributors = merge_senders(
+            getattr(slot, "_turn_contributors", ()), teammate_origin
+        )
         vouched = creator_vouches(state, slot, sender_key)
         in_session = bool(teammate_origin) and is_teammate_session(slot)
         out = bool(app_actor) or another_persons(

@@ -415,6 +415,13 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_teammate_who = (
             merge(turn._directive_teammate_origin) if slot._turn_teammate_sent else ()
         )
+        # Every teammate whose words this turn runs, whatever gave it its mode: a
+        # batch whose other entries are not the owner's or a teammate's, or a retry
+        # of a turn someone else opened. Each is checked again at every call.
+        slot._turn_contributors = merge(
+            turn._directive_teammate_origin,
+            *(entry.get("_directive_teammate_origin") for entry in turn._queued_entries),
+        )
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)

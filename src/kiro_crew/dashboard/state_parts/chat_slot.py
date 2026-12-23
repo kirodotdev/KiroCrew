@@ -414,6 +414,7 @@ class _ChatSlot:
         "_turn_owner_sent",
         "_turn_teammate_sent",
         "_turn_teammate_who",
+        "_turn_contributors",
         "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
@@ -857,6 +858,9 @@ class _ChatSlot:
     #: Who sent the running teammate turn's words (``turn_sender.Senders``): its
     #: rights hold only while each is still admitted (``deny_override.turn_is_owners``).
     _turn_teammate_who: tuple[str, ...]
+    #: Every teammate whose words the running turn runs, whoever opened it: its mode
+    #: holds only while each is still admitted (``deny_override.turn_follows_chat_mode``).
+    _turn_contributors: tuple[str, ...]
     #: The turn running now is one of a Bot's own check-ins (``goal_reminder.fire``).
     _turn_goal_checkin: bool
     #: The turn running now is one the agent started on its own between prompts
