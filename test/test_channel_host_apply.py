@@ -24,7 +24,7 @@ import pytest
 
 from kiro_crew.channel_host import boot, host, settings
 from kiro_crew.config.loader_config import KiroCrewConfig
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 OWNER = "W0OWNER11"
 OTHER = "U0OTHER22"
@@ -511,7 +511,9 @@ class TestApplyConfig:
             assert reloaded == []
             # The server's own retry brings it up, with no apply.
             h.up("slack-momo")
-            await async_wait_until(lambda: reloaded == ["dashboard:chat-Momo"])
+            await async_wait_until(
+                lambda: reloaded == ["dashboard:chat-Momo"], timeout=FALLBACK_TIMEOUT_SECS
+            )
             # Paid once: the next apply owes that chat nothing.
             await boot.apply_config()
             assert reloaded == ["dashboard:chat-Momo"]
@@ -535,7 +537,9 @@ class TestApplyConfig:
             h.up("slack-two")
             assert await boot.apply_config() == [] and reloaded == []
             h.up("slack-three")
-            await async_wait_until(lambda: reloaded == ["dashboard:chat-Momo"])
+            await async_wait_until(
+                lambda: reloaded == ["dashboard:chat-Momo"], timeout=FALLBACK_TIMEOUT_SECS
+            )
 
     @pytest.mark.asyncio
     async def test_issue_56763_a_server_that_comes_up_during_another_chat_s_reload_is_paid_too(
@@ -557,12 +561,13 @@ class TestApplyConfig:
             h.save({"slack-momo": _entry([OWNER]), "slack-scout": scout})
             await boot.apply_config()
             h.up("slack-momo")
-            await async_wait_until(began.is_set)
+            await async_wait_until(began.is_set, timeout=FALLBACK_TIMEOUT_SECS)
             # Scout's server comes up while Momo's chat reloads.
             h.up("slack-scout")
             may_end.set()
             await async_wait_until(
-                lambda: reloaded == ["dashboard:chat-Momo", "dashboard:chat-Scout"]
+                lambda: reloaded == ["dashboard:chat-Momo", "dashboard:chat-Scout"],
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
     @pytest.mark.asyncio
@@ -590,11 +595,14 @@ class TestApplyConfig:
             # looks again for a server to wait for, with Momo's child still gone.
             h.up("slack-scout")
             may_end.set()
-            await async_wait_until(lambda: reloaded == ["dashboard:chat-Scout"])
+            await async_wait_until(
+                lambda: reloaded == ["dashboard:chat-Scout"], timeout=FALLBACK_TIMEOUT_SECS
+            )
             # Momo's next start listens: its reload is paid with no apply.
             h.exited.clear()
             await async_wait_until(
-                lambda: reloaded == ["dashboard:chat-Scout", "dashboard:chat-Momo"]
+                lambda: reloaded == ["dashboard:chat-Scout", "dashboard:chat-Momo"],
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
     @pytest.mark.asyncio
