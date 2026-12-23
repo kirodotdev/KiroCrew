@@ -256,3 +256,16 @@ def test_control_an_edit_that_is_not_saved_asks_for_nothing(
         assert code == 0
     assert _stored()["agent"]["admit_wait_secs"] == 60
     assert _restart_lines(capsys.readouterr().out) == []
+
+
+def test_an_overlay_nested_past_the_decoder_limit_still_gets_the_restart_line(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """``json.loads`` raises ``RecursionError`` on it; the overlay then counts as empty."""
+    depth = 100_000
+    (config_dir() / "config.local.json").write_text(
+        '{"x": ' + "[" * depth + "]" * depth + "}", encoding="utf-8"
+    )
+    _edit(monkeypatch, lambda doc: doc["agent"].update(admit_wait_secs=120))
+    assert _stored()["agent"]["admit_wait_secs"] == 120
+    assert _restart_lines(capsys.readouterr().out) == [_line(WAIT)]

@@ -1201,9 +1201,10 @@ def _read_overlay() -> dict:
     # endorsed (or a deleted file with an endorsed copy) answers like the load.
     try:
         raw = json.loads(read_endorsed_config_text(config_local_path()))
-    except (OSError, ValueError):
-        # ValueError covers malformed JSON and invalid UTF-8 alike; either way the
-        # overlay is treated as carrying nothing.
+    except (OSError, ValueError, RecursionError):
+        # ValueError covers malformed JSON and invalid UTF-8 alike, RecursionError a
+        # document nested past the decoder's limit; as for the loader, the overlay
+        # is treated as carrying nothing.
         return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -1212,7 +1213,7 @@ def _read_base() -> dict:
     """Return ``config.json`` as a dict, or ``{}`` when absent or unreadable."""
     try:
         raw = json.loads(read_endorsed_config_text(config_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return raw if isinstance(raw, dict) else {}
 
