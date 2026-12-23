@@ -223,8 +223,6 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     the close it waits on, with the start path's lock backoff
     (``providers.acp_runtime_start``). When the load still fails:
 
-    * nothing was closed yet and no config changed (``front_upgrade_fabric``, a chat
-      leaving its stubs): the turn runs on the resident session, its set unchanged;
     * nothing was closed yet (the compose raised before the close, so the new set
       is not known): the mark is set again and the turn is refused. The resident
       session must not run the old set, because the change may have taken access
@@ -365,7 +363,8 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
             from kiro_crew.acp.front_upgrade_fabric import given_up  # noqa: PLC0415
 
             if given_up(old, exc):
-                # No config changed, so the set the session runs is still the right one.
+                # A chat leaving its stubs: no config changed, so the set the session runs
+                # is still the right one and the turn runs on it.
                 if isinstance(exc, Exception):
                     return
                 raise
