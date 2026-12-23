@@ -6,7 +6,7 @@ created: 2026-12-12
 last-audited: 2026-12-22
 audited-at: 7eba187a2e
 doc-pr: 51661
-implementation-prs: []
+implementation-prs: [57107]
 tracking-issues: [51618]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,8 @@ superseded-by: []
 
 # RFC: Computer Use on a locked Mac
 
-**Status:** `draft`. Nothing here is built. Measured against main `7eba187a2e`. It answers
+**Status:** `draft`. Phase 1's dispatch seam is built with an empty refusal set, so no call is
+refused yet; nothing else is built. Current state was measured before Phase 1, against main `7eba187a2e`. It answers
 [#51618](https://github.com/kirodotdev/KiroCrew/issues/51618) (`tier:T3`, parked). Maintainer
 bolichen97's triage there calls it a design change and names three points a design must answer: an
 unattended unlock changes what a locked screen protects, an unlock secret would be kept on the Mac,
