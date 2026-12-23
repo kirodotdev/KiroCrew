@@ -1191,7 +1191,7 @@ async def test_a_replaced_backend_no_handshake_reached_leaves_its_start_place(mo
         init_done=asyncio.Event(),
         init_state=lambda: "unsent",
         process_exited=exited.wait,
-        timeout=FALLBACK_TIMEOUT_SECS * 10,
+        timeout=FALLBACK_TIMEOUT_SECS * 10,  # flake-ok: never waited out
     )
     freed: list[str] = []
 
