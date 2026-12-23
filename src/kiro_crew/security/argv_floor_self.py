@@ -1694,20 +1694,36 @@ _GLOB_ONLY_WORD_RE = re.compile(r"[*?]+\Z")
 _PYTHON3_WORD_RE = re.compile(r"python3(?:\.[0-9]+)?\Z")
 
 
-def _runs_python3_only(commands: "list[ShellCommand]") -> bool:
-    """True if a ``python3`` or ``python3.N`` word is in *commands* and no other Python is.
+#: Programs besides Python 3 that a line read here may run: the plain ``cd`` and the
+#: ``cat`` store the data view accepts. Neither runs another command.
+_PYTHON3_LINE_PROGRAMS = frozenset({"cd", "cat"})
+#: A program word of plain characters only: no quote, expansion, glob or assignment.
+_PLAIN_PROGRAM_WORD_RE = re.compile(r"[A-Za-z0-9_./+-]+\Z")
 
-    Each word is read with its quote and backslash characters dropped, by its last path
-    part. A bare ``python`` may be Python 2 on some hosts, so it does not count.
+
+def _runs_python3_only(commands: "list[ShellCommand]") -> bool:
+    """True if every command of *commands* runs ``python3``, ``python3.N``, ``cd`` or ``cat``.
+
+    Only the program word of each command is read, after an optional ``timeout
+    DURATION``; operands such as a ``src/python`` path are not. A bare ``python`` may
+    be Python 2 on some hosts, and a word this cannot place (a quote, an expansion, an
+    assignment, a wrapper such as ``env`` or ``xargs``) is not known to be Python 3,
+    so either gives False. At least one Python 3 command must be present.
     """
     seen = False
     for cmd in commands:
-        for word in cmd.argv:
-            name = re.sub(r"[\'\"\\]", "", word.raw).rsplit("/", 1)[-1]
-            if _PYTHON3_WORD_RE.match(name):
-                seen = True
-            elif _PYTHON_PROGRAM_RE.match(name.lower()):
-                return False
+        words = [word.raw for word in cmd.argv]
+        if not words and not cmd.heredocs:
+            continue  # the empty command after a final separator runs nothing
+        if len(words) >= 3 and words[0] == "timeout" and _TIMEOUT_DURATION_RE.match(words[1]):
+            words = words[2:]
+        if not words or not _PLAIN_PROGRAM_WORD_RE.match(words[0]):
+            return False
+        name = words[0].rsplit("/", 1)[-1]
+        if _PYTHON3_WORD_RE.match(name):
+            seen = True
+        elif words[0] not in _PYTHON3_LINE_PROGRAMS:
+            return False
     return seen
 
 

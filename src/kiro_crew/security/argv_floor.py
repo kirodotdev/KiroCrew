@@ -339,6 +339,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GLOB_ONLY_WORD_RE,
         _HEREDOC_DATA_PROGRAMS,
         _HEREDOC_OPENER_RE,
+        _PLAIN_PROGRAM_WORD_RE,
+        _PYTHON3_LINE_PROGRAMS,
         _PYTHON3_WORD_RE,
         _PYTHON_INERT_OPTIONS,
         _RAW_ASSIGNMENT_RE,

@@ -179,6 +179,9 @@ def test_a_call_to_an_unbound_name_resolves_only_for_python3():
         _py(_STAR, "timeout 5 python -"),
         f"cat > s.py <<'EOF'\n{_STAR}\nEOF\npython s.py",
         f"cat > s.py <<'EOF'\n{_STAR}\nEOF\npython2 s.py",
+        # A Python that is not python3 in command position, after another command.
+        f"cd /w && {_py(_STAR, 'python2 -')}",
+        f"cd src/python && {_py(_STAR, 'python -')}",
     ],
 )
 def test_an_unbound_call_stays_refused_unless_the_program_is_python3(cmd):
@@ -188,3 +191,16 @@ def test_an_unbound_call_stays_refused_unless_the_program_is_python3(cmd):
 @pytest.mark.parametrize("program", ["python3 -", "python3.12 -", "timeout 5 python3.12 -"])
 def test_an_unbound_call_under_python3_is_allowed(program):
     assert _denied_by(_py(_STAR, program)) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # An operand named like a Python is no interpreter: only program words count.
+        f"cd src/python && {_py(_LOOKUP)}",
+        f"cd /w/python2 && {_py(_STAR)}",
+        f"cat > python <<'EOF'\n{_STAR}\nEOF\npython3 python",
+    ],
+)
+def test_a_python_named_operand_is_not_read_as_the_interpreter(cmd):
+    assert _denied_by(cmd) is None
