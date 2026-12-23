@@ -149,7 +149,7 @@ check-ins. A failed sync does not undo the apply: the reply's `refresh` names it
 
 The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose
 model wake waits for a host sign-in still runs them, `goal_reminder.refresh_without_wake`), and when the
-person presses the Dashboard tab's Refresh button (`POST
+person presses the Dashboard tab's **Refresh data** button (`POST
 /api/members/{slug}/dashboard/refresh`, owner only, one press per 30 s per page;
 `GET` returns each script's latest `at`, `stale_after` and `failed_at`, the label of the
 field that shows it, and the seconds left before the next press). The state read marks an off job `off` and names each source's `job`, and the owner's

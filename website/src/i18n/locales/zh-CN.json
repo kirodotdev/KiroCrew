@@ -20977,7 +20977,7 @@
       "bots_resume_result_done": "已继续：{{names}}",
       "bots_resume_result_failed": "无法继续：{{names}}",
       "dashboardRefresh": {
-        "button": "刷新",
+        "button": "刷新数据",
         "updated": "{{source}} · 更新于{{ago}}",
         "never": "{{source}} · 暂无数据",
         "too_soon": "{{seconds}} 秒后可再次手动刷新",

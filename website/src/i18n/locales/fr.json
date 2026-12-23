@@ -21985,7 +21985,7 @@
       "bots_resume_result_done": "Repris : {{names}}",
       "bots_resume_result_failed": "Impossible de reprendre : {{names}}",
       "dashboardRefresh": {
-        "button": "Actualiser",
+        "button": "Actualiser les données",
         "updated": "{{source}} · mis à jour {{ago}}",
         "never": "{{source}} · pas encore de données",
         "too_soon": "Actualisation possible dans {{seconds}} s",

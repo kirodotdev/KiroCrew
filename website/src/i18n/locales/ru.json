@@ -22489,7 +22489,7 @@
       "bots_resume_action_many": "Возобновить {{count}} Bot",
       "bots_resume_action_other": "Возобновить {{count}} Bot",
       "dashboardRefresh": {
-        "button": "Обновить",
+        "button": "Обновить данные",
         "updated": "{{source}} · обновлено {{ago}}",
         "never": "{{source}} · данных пока нет",
         "too_soon": "Обновить снова можно через {{seconds}} с",

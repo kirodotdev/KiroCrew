@@ -7040,7 +7040,7 @@
       "profile_harness_source_worker_spec": "This bot's workers use settings {{settings}} can't carry, so this is {{harness}}. Your notifications list what to change.",
       "checkins_reports_on_goals": "Reports appear on the Goals tab",
       "dashboardRefresh": {
-        "button": "Refresh",
+        "button": "Refresh data",
         "updated": "{{source}} · updated {{ago}}",
         "never": "{{source}} · no data yet",
         "too_soon": "Can refresh again in {{seconds}}s",

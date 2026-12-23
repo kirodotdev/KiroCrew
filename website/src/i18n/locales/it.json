@@ -21985,7 +21985,7 @@
       "bots_resume_action_many": "Riprendi {{count}} Bot",
       "bots_resume_action_other": "Riprendi {{count}} Bot",
       "dashboardRefresh": {
-        "button": "Aggiorna",
+        "button": "Aggiorna dati",
         "updated": "{{source}} · aggiornato {{ago}}",
         "never": "{{source}} · ancora nessun dato",
         "too_soon": "Potrai aggiornare di nuovo tra {{seconds}} s",

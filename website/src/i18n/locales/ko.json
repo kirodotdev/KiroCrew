@@ -20977,7 +20977,7 @@
       "bots_resume_result_done": "재개됨: {{names}}",
       "bots_resume_result_failed": "재개하지 못함: {{names}}",
       "dashboardRefresh": {
-        "button": "새로 고침",
+        "button": "데이터 새로 고침",
         "updated": "{{source}} · {{ago}} 업데이트됨",
         "never": "{{source}} · 아직 데이터 없음",
         "too_soon": "{{seconds}}초 후 다시 새로 고칠 수 있음",

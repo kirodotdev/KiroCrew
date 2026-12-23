@@ -60,6 +60,8 @@ describe('DashboardRefreshBar', () => {
     // A failing script is an error notice, with its error and the agent hand-off.
     expect(screen.getByTestId('dashboard-refresh-script-failed')).toHaveTextContent('deploys refresh failed: upstream 503')
     const button = screen.getByTestId('dashboard-refresh-button')
+    // Named apart from the page's own hover Refresh, which reloads the view.
+    expect(button).toHaveTextContent('Refresh data')
     expect(button).not.toBeDisabled()
     fireEvent.click(button)
     await waitFor(() => expect(press).toHaveBeenCalledWith('ada', 'Ada'))

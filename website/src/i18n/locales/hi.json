@@ -21481,7 +21481,7 @@
       "bots_resume_result_done": "फिर शुरू किए गए: {{names}}",
       "bots_resume_result_failed": "फिर शुरू नहीं किए जा सके: {{names}}",
       "dashboardRefresh": {
-        "button": "रीफ़्रेश करो",
+        "button": "डेटा रीफ़्रेश करो",
         "updated": "{{source}} · {{ago}} अपडेट हुआ",
         "never": "{{source}} · अभी कोई डेटा नहीं",
         "too_soon": "{{seconds}} सेकंड बाद फिर से रीफ़्रेश कर सकते हो",

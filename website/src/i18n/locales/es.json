@@ -21985,7 +21985,7 @@
       "bots_resume_result_done": "Reanudados: {{names}}",
       "bots_resume_result_failed": "No se pudo reanudar: {{names}}",
       "dashboardRefresh": {
-        "button": "Actualizar",
+        "button": "Actualizar datos",
         "updated": "{{source}} · actualizado {{ago}}",
         "never": "{{source}} · aún sin datos",
         "too_soon": "Podrás actualizar de nuevo en {{seconds}} s",

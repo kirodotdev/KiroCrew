@@ -21481,7 +21481,7 @@
       "bots_resume_result_done": "আবার চালু হয়েছে: {{names}}",
       "bots_resume_result_failed": "আবার চালু করা গেল না: {{names}}",
       "dashboardRefresh": {
-        "button": "রিফ্রেশ করো",
+        "button": "ডেটা রিফ্রেশ করো",
         "updated": "{{source}} · {{ago}} আপডেট হয়েছে",
         "never": "{{source}} · এখনও কোনো ডেটা নেই",
         "too_soon": "{{seconds}} সেকেন্ড পরে আবার রিফ্রেশ করা যাবে",

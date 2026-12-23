@@ -16267,7 +16267,7 @@
       "webview_retry": "Tekrar dene",
       "your_schedules": "Zamanlamalarınız",
       "dashboardRefresh": {
-        "button": "Yenile",
+        "button": "Verileri yenile",
         "updated": "{{source}} · {{ago}} güncellendi",
         "never": "{{source}} · henüz veri yok",
         "too_soon": "{{seconds}} sn sonra yeniden yenileyebilirsiniz",

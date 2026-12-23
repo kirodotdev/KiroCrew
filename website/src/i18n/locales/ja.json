@@ -20977,7 +20977,7 @@
       "bots_resume_result_done": "再開しました：{{names}}",
       "bots_resume_result_failed": "再開できませんでした：{{names}}",
       "dashboardRefresh": {
-        "button": "更新",
+        "button": "データを更新",
         "updated": "{{source}} · {{ago}}に更新",
         "never": "{{source}} · まだデータがありません",
         "too_soon": "{{seconds}} 秒後に再度更新できます",

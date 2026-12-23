@@ -21481,7 +21481,7 @@
       "bots_resume_result_done": "Fortgesetzt: {{names}}",
       "bots_resume_result_failed": "Konnte nicht fortgesetzt werden: {{names}}",
       "dashboardRefresh": {
-        "button": "Aktualisieren",
+        "button": "Daten aktualisieren",
         "updated": "{{source}} · aktualisiert {{ago}}",
         "never": "{{source}} · noch keine Daten",
         "too_soon": "Erneut aktualisierbar in {{seconds}} s",
