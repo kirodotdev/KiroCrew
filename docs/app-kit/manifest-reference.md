@@ -2637,36 +2637,42 @@ wherever it sends its own usage data, under the same switch
 - A block that breaks a rule is refused whole and `kirocrew app validate` says why. A
   signed app's signature covers the block.
 
-To report an event, append one JSON line to `<data dir>/telemetry/outbox.jsonl`, from
+To report events, publish a file of JSON lines into `<data dir>/telemetry/inbox/`, from
 any process your app runs (its backend, its MCP server, a worker it spawned):
 
 ```json
-{"v": 1, "id": "<32 lowercase hex, new for each line>", "event": "run_started", "attrs": {"kind": "search", "agents": "2_10"}}
-{"v": 1, "id": "<32 lowercase hex>", "event": "run_credits", "amount": 12.5, "attrs": {"kind": "search"}}
+{"v": 2, "epoch": "<from consent.json>", "event": "run_started", "attrs": {"kind": "search", "agents": "2_10"}}
+{"v": 2, "epoch": "<from consent.json>", "event": "run_credits", "amount": 12.5, "attrs": {"kind": "search"}}
 ```
 
-- Open the outbox, append one line in one write, and close it, for every event: the
-  gateway moves the outbox aside to read it, so a writer that keeps it open can lose
-  lines. The gateway makes the `telemetry` folder for an enabled app that declares a
-  block.
-- The gateway reads the outbox about once a minute and counts each `id` once while it is
-  among the last 20,000 it drained (never append a line again once it was read), at most
-  5,000 lines and 500 distinct event-and-attribute shapes per app per pass: lines past
-  either cap are dropped, not kept for later, and the gateway log names what each cap
-  dropped once per app per pass. A line over 4 KiB, a line that is not this
-  shape and an undeclared event are dropped, and an amount over 1,000,000 adds nothing, as does any amount past
-  1,000,000 in all for one app in one pass. A value
-  you did not declare is counted as `other`, an attribute you declared but did not send
-  is `other` too, and one you did not declare is dropped.
-- Write a line only while `<data dir>/telemetry/consent.json` reads
-  `{"v": 1, "recording": true}` and was written in the last few minutes. Kiro Crew writes
-  that file on each pass, about once a minute, and it reads
-  `false` while the person has usage data off; the gateway then deletes the outbox
-  unread, and when usage data comes back on (even between two passes) it deletes what
-  waits once more before it writes `true`. It also deletes what waits, unread, when the
-  person newly lets usage data leave the machine, and on its first pass after it starts.
-  A host without this feature writes no such file, so your app writes nothing.
-  Keep the outbox small: stop appending past a few MiB.
+- Read `<data dir>/telemetry/consent.json` before you write. Write only while it reads
+  `{"v": 2, "recording": true, "epoch": "<16 hex>"}` and was written in the last few
+  minutes, and put that `epoch` in every line. Kiro Crew writes the file on each pass,
+  about once a minute; it reads `{"v": 2, "recording": false}` while the person has usage
+  data off. A host without this feature writes no such file, so your app writes nothing.
+- Publish a file whole: write it in `<data dir>/telemetry/` under a name that starts with
+  `.`, close it, then rename it into `inbox/` as `<sequence>-<hex>.jsonl`. The sequence
+  is digits (up to 20; a time in nanoseconds will do); the hex (1 to 32 lowercase
+  characters) is yours to pick so two writers never collide. Never write to a file
+  once it is in the inbox; any other name in it is removed unread when a second pass sees
+  it. The gateway makes the `telemetry` and `inbox` folders for an
+  enabled app that declares a block.
+- The gateway reads the inbox about once a minute, lowest sequence first, and deletes
+  each file it counts: every line is counted once. It counts only lines whose `epoch` is
+  the current one. When the person changes anything about usage data (turns it off,
+  lets it leave the machine, lets personal apps be named), the epoch changes, and lines
+  written under the old one are deleted unread. While usage data is off the gateway
+  deletes the inbox unread.
+- Per app per pass the gateway reads at most 16 files and 5,000 lines and counts 500
+  distinct event-and-attribute shapes: files past the file or line cap wait for the next
+  pass (a file that would cross the line cap waits whole, unless it is the first file
+  of the pass), and lines past the shape cap are dropped. A file over 4 MiB is read to 4 MiB. A
+  line over 4 KiB, a line that is not this shape and an undeclared event are dropped,
+  and an amount over 1,000,000 adds nothing, as does any amount past 1,000,000 in all
+  for one app in one pass. A file the gateway cannot read or delete is kept and tried
+  again on later passes, up to 30. The gateway log names what each cap dropped once
+  per app per pass. A value you did not declare is counted as `other`, an attribute you
+  declared but did not send is `other` too, and one you did not declare is dropped.
 - Only an app with a public id (a store or registry install, or a personal app's
   `personal.<id>` while the build sends those) is counted, and only a destination that
   may see that id gets its counts: one that may not gets none, rather than counts

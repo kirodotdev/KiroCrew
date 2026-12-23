@@ -584,7 +584,9 @@ declared lists are that app's own schema, which it only ever adds to. An app wit
 public id (`private`) records neither metric, and a destination that may not see
 an app's name (a `personal.<id>`, or a `<namespace>.<name>` it does not list) receives
 no point of either for it, rather than one labelled `private`. Nothing is recorded while recording is off: the gateway then
-deletes what an app wrote to its outbox without reading it.
+deletes what an app published to its inbox without reading it. Each line carries the
+consent epoch the app was told, and a line written under an earlier consent (before
+recording, export or personal app names changed) is deleted unread too.
 
 `kirocrew.onboarding.step`, from the features group, is a behavioral metric too.
 It counts each first-run step a person finished: `Feature` = `onboarding`,

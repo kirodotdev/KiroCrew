@@ -49,7 +49,7 @@ from urllib.parse import urlsplit
 from kiro_crew import __version__, beacon, edition
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir, data_home, run_with_data_home
-from kiro_crew.metrics import consent_pins, destination_filter
+from kiro_crew.metrics import app_consent, consent_pins, destination_filter
 from kiro_crew.metrics import harness as _harness
 from kiro_crew.metrics import kiro_export, otlp_endpoints, otlp_governance, otlp_session
 from kiro_crew.metrics import provider_flush as _provider_flush
@@ -1572,7 +1572,7 @@ def _install_locked(built: _Build) -> None:
     _built_outbound = built.outbound
     _built_agent_key = built.agent_key
     _built_endpoints_key = built.endpoints_key
-    consent_pins.note_built(built.consent, built.outbound, built.personal_ids)  # drain count
+    app_consent.note_built(built.consent, built.outbound, built.personal_ids)  # app epoch
     from kiro_crew.metrics.feature_usage import set_personal_ids_wanted
 
     set_personal_ids_wanted(built.personal_ids)
@@ -1663,9 +1663,10 @@ def _consent_worker(generation: int) -> None:
             _recorder = MetricsRecorder(None)
             _initialized = True
             _built_consent = consent
-            consent_pins.note_built(consent)  # a withdrawal, for the app-event drain's count
+            app_consent.note_built(consent, export_moved=outbound_moved)  # stale if consent moved
             rebuild_generation = _build_generation
 
+        app_consent.persist()  # outside the lock, before a restart can lose the change
         # Outside the lock: a provider shutdown joins its reader threads.
         if doomed is not None:
             _flush_detached_provider(doomed)
@@ -1814,6 +1815,7 @@ def _take_provider_locked() -> Optional["_MeterProviderT"]:
     """
     global _recorder, _initialized, _provider, _built_consent, _build_generation
     global _built_agent_key, _built_endpoints_key, _built_outbound
+    app_consent.note_detached()  # waits for an app-event drain still recording into it
     doomed = _provider
     _provider = None
     _recorder = None
@@ -1967,16 +1969,12 @@ async def _on_config_change(change: object) -> None:
 
     Blunt on purpose (a rebuild is bounded, a write rare); the old provider is flushed after.
     """
-    ticket = consent_pins.begin_change()  # app-event passes skip until this change is counted
-    doomed = count = None
+    app_consent.note_config_write(change)  # the app-event epoch is stale from here on
+    doomed = None
     try:
         doomed = _detach()
-        count = asyncio.ensure_future(asyncio.to_thread(consent_pins.note_change, change))
-        count.add_done_callback(lambda _: consent_pins.end_change(ticket))  # whatever its outcome
-        await asyncio.shield(count)  # reads files; a cancel here leaves it to finish, then end
+        await asyncio.to_thread(app_consent.persist)  # writes a file: never on the loop
     finally:
-        if count is None:
-            consent_pins.end_change(ticket)  # the count never started
         if doomed is not None and not _provider_flush.flush_in_background(
             doomed, _flush_detached_provider
         ):

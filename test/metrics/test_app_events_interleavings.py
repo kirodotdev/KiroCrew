@@ -1,0 +1,559 @@
+"""Seeded interleavings of the app-event drain against its consent and safety invariants.
+
+A deterministic scheduler (``random.Random(seed)``) runs a sequence of: an app publishing
+a file, a drain pass, a config write (recording, export or personal app ids flipped), the
+consent worker finding recording or export moved on disk, a config write no consent reads
+(one the watcher never sees, and one it applies with the path it names), a recorder
+rebuild, a withdrawal that arrives while the drain is recording, a transient read error,
+a file another process holds open, a gateway restart (plain, with recording pinned off or
+on again by the environment, or with consent flipped and back while no gateway ran), an
+app install and an app uninstall. The real drain
+(``app_events.drain_app``), the real consent epoch (``app_consent``, with the write the
+drain makes at its start) and the provider's own config watcher, consent worker, install
+and detach (``provider._on_config_change``, ``_consent_worker``, ``_install_locked``,
+``_take_provider_locked``) run. Config writes touch the config file, long ago enough to
+count as applied.
+An app writes what a real one does: each row stamped with the epoch its consent file
+names, published whole by a rename into the inbox; a careless app also writes while
+told ``false``, with the last epoch it saw.
+
+A withdrawal that arrives during the counter writes tries the epoch lock without
+waiting: when the drain holds it (as it must), the withdrawal is applied right after
+the pass, as a real one waiting on the lock is; when it does not, it is applied
+mid-write and I0 catches the rows that follow.
+
+Invariants, checked on every point a recorder takes and at the end of the run:
+
+* I0: no point reaches a recorder after its detach.
+* I1: a row written while recording was off is never counted.
+* I1b: a row written while export was off is never counted into an exporting recorder.
+* I2: a row written while personal app ids were off never carries a ``personal.`` id.
+* I3: a row whose file met a transient read error, or could not be taken (held open),
+  is still counted once.
+* I3x: every steady row is counted exactly once. Steady: written while recording and
+  personal ids were on, stamped with the epoch then current, and no consent change or
+  uninstall since. A rebuild under the same consent, a config write no consent reads,
+  and a restart that a pass vouched for (one since the last restart and config write)
+  keep a row steady.
+* I4: after an uninstall, the drain keeps no state for the app (memory stays bounded).
+* I5: no row is counted twice.
+
+Each invariant names the first seeds that break it, so a failure can be replayed with
+:func:`run_seed`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import errno
+import json
+import os
+import random
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from kiro_crew.apps import telemetry_block as mt
+from kiro_crew.config.loader_locations import config_path
+from kiro_crew.config.paths import data_home
+from kiro_crew.metrics import app_consent
+from kiro_crew.metrics import app_events as ae
+from kiro_crew.metrics import feature_usage as fu
+from kiro_crew.metrics import provider
+from kiro_crew.metrics.recorder_build import _Build
+
+BLOCK = {"events": {"el.run_started": {"attributes": {"kind": ["search", "simulated"]}}}}
+SEEDS = range(1200)
+OPS_PER_SEED = 40
+
+#: The op mix: weights only, the sequence is the seed's.
+OPS = (
+    ("write", 28),
+    ("careless_write", 4),
+    ("drain", 24),
+    ("cfg", 14),
+    ("worker", 5),
+    ("cfg_other", 4),
+    ("cfg_keep", 5),
+    ("rebuild", 9),
+    ("off_during_record", 4),
+    ("transient", 6),
+    ("held_open", 4),
+    ("restart", 4),
+    ("pin", 3),
+    ("down_flip", 2),
+    ("uninstall", 3),
+    ("install", 4),
+)
+
+#: A transient read error, by the errno its OS reports. A Windows sharing violation (a
+#: scanner holding the file) surfaces as EACCES.
+TRANSIENT = (errno.EMFILE, errno.EIO, errno.EACCES)
+
+
+@dataclass
+class _Row:
+    rid: str
+    app: str
+    consent: bool
+    export: bool
+    personal: bool
+    steady: bool
+    faulted: bool = False
+
+
+@dataclass
+class _Rec:
+    """A recorder the model installed, with the settings it was built under."""
+
+    world: "_World"
+    consent: bool
+    export: bool
+    detached: bool = False
+    enabled: bool = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.enabled = self.consent
+
+    def counter(self, name, value=1, *, unit="1", attrs=None, **kwargs) -> None:
+        self.world.took(self, dict(attrs or {}))
+
+
+class _World:
+    def __init__(self, seed: int, root: Path, spec) -> None:
+        self.rng = random.Random(seed)
+        self.root = root
+        self.spec = spec
+        self.consent = self.export = self.personal = True
+        self.apps: dict[str, Path] = {}
+        self.rows: dict[str, _Row] = {}
+        self.counted: dict[str, int] = {}
+        self.violations: list[tuple[str, str]] = []
+        self.counting: list[_Row] = []
+        self.armed_off = False
+        self.pending_off = False
+        self.armed_read: int | None = None
+        self.armed_unlink = False
+        self.serial = 0
+        self.trace: list[str] = []
+        self.last_epoch: dict[str, str] = {}  # what a careless app keeps writing with
+        self.pinned = False  # recording pinned off by the environment (no config write)
+        self.unvouched = True  # no pass vouched for the epoch since a restart or config write
+        # Config writes long ago enough to be applied, each later than the last.
+        self.config_clock = time.time_ns() - int(100 * app_consent.CONFIG_SETTLED_SECS * 1e9)
+
+    @property
+    def recording(self) -> bool:
+        return self.consent and not self.pinned
+
+    def unsteady(self) -> None:
+        for row in self.rows.values():
+            row.steady = False
+
+    def touch_config(self) -> None:
+        self.config_clock += 1_000_000
+        config = config_path()
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"serial": self.config_clock}))
+        os.utime(config, ns=(self.config_clock, self.config_clock))
+        self.unvouched = True
+
+    # -- the provider, driven through its own functions ------------------------------
+
+    #: The watcher's changed path for each consent input the model flips.
+    CONSENT_PATHS = {
+        "consent": "telemetry.enabled",
+        "export": "telemetry.otlp_endpoints",
+        "personal": "telemetry.personal_app_ids",
+    }
+    #: Paths no consent reads: the watcher still rebuilds, the epoch stays.
+    KEEP_PATHS = ("telemetry.retention_days", "telemetry.export_interval_seconds", "agent.provider")
+
+    def watcher(self, *paths: str) -> None:
+        """The config watcher applying a change of *paths* (the real ``ConfigChange`` shape:
+        a frozenset of dotted paths), or one that names none."""
+        change = SimpleNamespace(new=None, changed=frozenset(paths))
+        if not paths and self.rng.random() < 0.5:
+            change = SimpleNamespace(new=None)  # a change that names no paths
+        recorder = provider._recorder
+        asyncio.run(provider._on_config_change(change))
+        if isinstance(recorder, _Rec):
+            recorder.detached = True
+
+    def config_write(self, name: str, value: bool) -> None:
+        setattr(self, name, value)
+        self.unsteady()
+        self.touch_config()
+        self.watcher(*((self.CONSENT_PATHS[name],) if self.rng.random() < 0.7 else ()))
+
+    def config_keep(self) -> None:
+        """A write of a path no consent reads: rows stay steady, the recorder is rebuilt."""
+        self.touch_config()
+        self.watcher(self.rng.choice(self.KEEP_PATHS))
+        if self.rng.random() < 0.7:
+            self.rebuild()  # the next metric call rebuilds; otherwise a later op does
+
+    def build(self) -> _Build:
+        rec = _Rec(self, self.recording, self.export and self.recording)
+        personal = self.personal and self.recording
+        return _Build(rec, None, self.recording, None, None, self.export, personal)
+
+    def rebuild(self) -> None:
+        old = provider._recorder
+        built = self.build()
+        with provider._lock:
+            provider._take_provider_locked()
+            provider._install_locked(built)
+        fu._personal_ids_wanted = built.personal_ids
+        if isinstance(old, _Rec):
+            old.detached = True
+
+    def worker(self, name: str) -> None:
+        """Recording or export moved on disk, and the consent worker (not the watcher)
+        finds it: it detaches, installs a placeholder, persists, then rebuilds."""
+        setattr(self, name, not getattr(self, name))
+        self.unsteady()
+        self.touch_config()
+        old = provider._recorder
+        with patch.multiple(
+            provider,
+            KiroCrewConfig=SimpleNamespace(load=lambda: SimpleNamespace(telemetry=None)),
+            _consent_enabled=lambda tel: self.consent,
+            _held_consent=lambda cfg, enabled: enabled and not self.pinned,
+            outbound_consented=lambda cfg: self.export,
+            _agent_key=lambda cfg: None,
+            _endpoints_key=lambda tel: None,
+            _build_recorder=self.build,
+        ):
+            provider._consent_worker(provider._build_generation)
+        if old is not provider._recorder and isinstance(old, _Rec):
+            old.detached = True
+        built = provider._recorder
+        fu._personal_ids_wanted = isinstance(built, _Rec) and built.consent and self.personal
+
+    def stop(self) -> None:
+        recorder = provider._recorder
+        with provider._lock:
+            provider._take_provider_locked()
+        if isinstance(recorder, _Rec):
+            recorder.detached = True
+        app_consent.reset_for_testing()  # the epoch file stays
+        ae._ATTEMPTS.clear()
+        ae._GAVE_UP.clear()
+        ae._STRAYS.clear()
+        fu._personal_ids_wanted = False
+        if self.unvouched:
+            self.unsteady()  # the next process cannot trust the epoch: a new one starts
+
+    def boot(self) -> None:
+        """A new process: the drain's start write and the first install, in either order."""
+        self.unvouched = True
+        if self.rng.random() < 0.5:
+            app_consent.persist(owner=True)
+            self.rebuild()
+        else:
+            self.rebuild()
+            app_consent.persist(owner=True)
+
+    def restart(self) -> None:
+        self.stop()
+        self.boot()
+
+    def pin(self) -> None:
+        """A restart with recording pinned off by the environment, or the pin lifted."""
+        self.pinned = not self.pinned
+        self.unsteady()
+        self.restart()
+
+    def down_flip(self, name: str) -> None:
+        """Consent flipped and back while no gateway ran; an app wrote meanwhile."""
+        self.stop()
+        self.unsteady()
+        setattr(self, name, not getattr(self, name))
+        self.touch_config()
+        if self.apps:
+            self.write(self.rng.choice(sorted(self.apps)))
+        setattr(self, name, not getattr(self, name))
+        self.touch_config()
+        self.boot()
+
+    # -- what a recorder takes --------------------------------------------------------
+
+    def took(self, rec: _Rec, attrs: dict) -> None:
+        if not self.counting:
+            return
+        row = self.counting[-1]
+        self.counted[row.rid] = self.counted.get(row.rid, 0) + 1
+        if self.counted[row.rid] > 1:
+            self.flag("I5", f"row {row.rid} counted {self.counted[row.rid]} times")
+        if rec.detached:
+            self.flag("I0", f"row {row.rid} reached a detached recorder")
+        if not row.consent:
+            self.flag("I1", f"row {row.rid} written while recording was off was counted")
+        if rec.export and not row.export:
+            self.flag("I1b", f"row {row.rid} written while export was off was exported")
+        if str(attrs.get("app", "")).startswith("personal.") and not row.personal:
+            self.flag("I2", f"row {row.rid} written while personal ids were off was named")
+
+    def flag(self, invariant: str, what: str) -> None:
+        self.violations.append((invariant, f"{what}; ops: {' '.join(self.trace[-12:])}"))
+
+    # -- the apps ---------------------------------------------------------------------
+
+    def install(self) -> None:
+        self.serial += 1
+        app = f"personal-app-{self.serial}"
+        fu._personal_app_ids[app] = f"personal.{self.serial:016x}"
+        data = self.root / app / "data"
+        data.mkdir(parents=True)
+        self.apps[app] = data
+        self.drain(app)  # the gateway makes the folders on its first pass
+
+    def uninstall(self, app: str) -> None:
+        data = self.apps.pop(app)
+        shutil.rmtree(data.parent, ignore_errors=True)
+        for row in self.rows.values():
+            if row.app == app:
+                row.steady = False
+
+    def told(self, app: str) -> dict:
+        try:
+            return json.loads((self.apps[app] / ae.TELEMETRY_DIR / ae.CONSENT).read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def write(self, app: str, careless: bool = False) -> None:
+        told = self.told(app)
+        epoch = told.get("epoch") if told.get("recording") else None
+        if epoch is None and careless:
+            epoch = self.last_epoch.get(app)
+        if epoch is None:
+            return  # an app that was never told an epoch writes nothing
+        self.last_epoch[app] = epoch
+        live = app_consent._epoch == epoch and not app_consent._stale
+        lines = []
+        for _ in range(self.rng.randint(1, 2)):
+            self.serial += 1
+            rid = f"{self.serial:08x}"
+            steady = live and self.recording and self.personal and not careless
+            self.rows[rid] = _Row(rid, app, self.recording, self.export, self.personal, steady)
+            row = {"v": 2, "epoch": epoch, "event": "el.run_started", "attrs": {"kind": rid}}
+            lines.append(json.dumps(row) + "\n")
+        tdir = self.apps[app] / ae.TELEMETRY_DIR
+        tmp = tdir / ".publishing.tmp"
+        tmp.write_text("".join(lines), encoding="utf-8")
+        self.serial += 1
+        os.replace(tmp, tdir / ae.INBOX / f"{self.serial}-ab.jsonl")  # rename-ok: one writer
+
+    def drain(self, app: str) -> None:
+        ae.drain_app(app, self.apps[app], self.spec, app_root=self.apps[app].parent)
+        if self.pending_off:
+            self.pending_off = False
+            self.config_write("consent", False)  # the withdrawal that waited on the lock
+
+    def drain_all(self) -> None:
+        for name in sorted(self.apps):
+            self.drain(name)
+        if self.apps and app_consent.current() is not None:
+            self.unvouched = False  # the last pass found the epoch good and wrote so
+        ae._prune({ae.inbox_key(d) for d in self.apps.values()})
+        kept = set(ae._ATTEMPTS) | set(ae._GAVE_UP) | set(ae._STRAYS)
+        if kept - {ae.inbox_key(d) for d in self.apps.values()}:
+            self.flag("I4", "drain state kept for an uninstalled app")
+
+    # -- one run ----------------------------------------------------------------------
+
+    def step(self) -> None:
+        names, weights = zip(*OPS)
+        op = self.rng.choices(names, weights)[0]
+        if op != "install" and not self.apps:
+            op = "install"
+        app = self.rng.choice(sorted(self.apps)) if self.apps else ""
+        if op == "write":
+            self.write(app)
+        elif op == "careless_write":
+            self.write(app, careless=True)
+        elif op == "drain":
+            self.drain_all()
+        elif op == "cfg":
+            name = self.rng.choice(("consent", "export", "personal"))
+            self.config_write(name, not getattr(self, name))
+            op = f"{name}={getattr(self, name)}"
+        elif op == "worker":
+            name = self.rng.choice(("consent", "export"))
+            self.worker(name)
+            op = f"worker:{name}={getattr(self, name)}"
+            if self.rng.random() < 0.5:
+                # Two rechecks 30 s apart, inside one drain interval: moved and back, an
+                # app writing between.
+                self.write(app)
+                self.worker(name)
+                op += f",back={getattr(self, name)}"
+        elif op == "cfg_other":
+            self.touch_config()  # a key no consent reads: the watcher is not called
+        elif op == "cfg_keep":
+            self.config_keep()
+        elif op == "pin":
+            self.pin()
+            op = f"pin={self.pinned}"
+            if self.pinned and self.rng.random() < 0.5:
+                self.write(app)  # the app still reads the last run's file
+                self.pin()  # this run stopped before its first pass
+                op += ",stopped"
+        elif op == "down_flip":
+            name = self.rng.choice(("consent", "export", "personal"))
+            self.down_flip(name)
+            op = f"down_flip:{name}"
+        elif op == "rebuild":
+            self.rebuild()
+        elif op == "off_during_record":
+            self.armed_off = True
+        elif op == "transient":
+            self.armed_read = self.rng.choice(TRANSIENT)
+            op = f"transient:{errno.errorcode[self.armed_read]}"
+        elif op == "held_open":
+            self.armed_unlink = True
+        elif op == "restart":
+            self.restart()
+        elif op == "uninstall":
+            self.uninstall(app)
+        elif op == "install":
+            self.install()
+        self.trace.append(op)
+
+    def settle(self) -> None:
+        """Steady state at the end: no armed fault, a live recorder, a few passes."""
+        self.armed_off = self.pending_off = self.armed_unlink = False
+        self.armed_read = None
+        if provider._recorder is None:
+            self.rebuild()
+        for _ in range(3):
+            self.drain_all()
+        for row in self.rows.values():
+            got = self.counted.get(row.rid, 0)
+            if row.app not in self.apps or not row.steady or got == 1:
+                continue
+            self.flag("I3" if row.faulted else "I3x", f"steady row {row.rid} counted {got} times")
+
+
+def run_seed(seed: int, root: Path, spec) -> list[tuple[str, str]]:
+    """Run one seeded interleaving; the invariant violations it found, in order."""
+    world = _World(seed, root, spec)
+    real_read, real_event, real_rename = ae._read, ae.record_app_event, ae._Folder.rename
+    real_count = ae._count_row
+
+    def mark_faulted(folder, name: str) -> None:
+        try:
+            for line in (Path(folder.key) / name).read_text().splitlines():
+                rid = json.loads(line)["attrs"]["kind"]
+                if rid in world.rows:
+                    world.rows[rid].faulted = True
+        except (OSError, ValueError, KeyError):
+            pass
+
+    def read(folder, name, *args):
+        if world.armed_read is not None and ae._INBOX_RE.fullmatch(name):
+            code, world.armed_read = world.armed_read, None
+            mark_faulted(folder, name)
+            raise OSError(code, "injected")
+        return real_read(folder, name, *args)
+
+    def rename(self, src, dst):
+        if world.armed_unlink and ae._INBOX_RE.fullmatch(src):
+            world.armed_unlink = False
+            mark_faulted(self, src)
+            raise PermissionError(errno.EACCES, "held open by another process")
+        return real_rename(self, src, dst)
+
+    def count_row(app, spec_, row, run, recorder):
+        rid = (row.get("attrs") or {}).get("kind")
+        found = world.rows.get(rid)
+        if found is None:
+            return 0
+        world.counting.append(found)
+        try:
+            return real_count(app, spec_, {**row, "attrs": {"kind": "search"}}, run, recorder)
+        finally:
+            world.counting.pop()
+
+    def record_event(*args, **kwargs):
+        if world.armed_off:
+            world.armed_off = False
+            if app_consent._lock.acquire(blocking=False):
+                app_consent._lock.release()  # nothing holds the lock: the off lands now
+                world.config_write("consent", False)
+            else:
+                world.pending_off = True  # it waits for the lock, as a real withdrawal does
+        return real_event(*args, **kwargs)
+
+    epoch_file = data_home() / app_consent.EPOCH_FILE
+    epoch_file.unlink(missing_ok=True)
+    config_path().unlink(missing_ok=True)
+    app_consent.reset_for_testing()
+    patches = [
+        patch.object(provider, "_recorder", None),
+        patch.object(provider, "_provider", None),
+        patch.object(provider, "_initialized", False),
+        patch.object(provider, "_built_consent", None),
+        patch.object(provider, "_built_outbound", None),
+        patch.object(provider, "_built_agent_key", None),
+        patch.object(provider, "_built_endpoints_key", None),
+        patch.object(provider, "_consent_checked_at", 0.0),
+        patch.object(provider, "_ever_built", False),
+        patch.object(provider, "_check_in_flight", False),
+        patch.object(provider, "_build_generation", 0),
+        patch.object(provider, "get_recorder", lambda: provider._recorder),
+        patch.object(fu, "set_personal_ids_wanted", lambda wanted: None),
+        patch.object(fu, "_public_app_ids", {}),
+        patch.object(fu, "_personal_app_ids", {}),
+        patch.object(fu, "_personal_ids_wanted", False),
+        patch.object(ae, "_ATTEMPTS", {}),
+        patch.object(ae, "_GAVE_UP", {}),
+        patch.object(ae, "_STRAYS", {}),
+        patch.object(ae, "_read", read),
+        patch.object(ae._Folder, "rename", rename),
+        patch.object(ae, "_count_row", count_row),
+        patch.object(ae, "record_app_event", record_event),
+    ]
+    with contextlib.ExitStack() as stack:
+        for p_ in patches:
+            stack.enter_context(p_)
+        try:
+            world.rebuild()
+            for _ in range(OPS_PER_SEED):
+                world.step()
+            world.settle()
+        finally:
+            app_consent.reset_for_testing()
+            epoch_file.unlink(missing_ok=True)
+            config_path().unlink(missing_ok=True)
+    return world.violations
+
+
+@pytest.fixture
+def spec():
+    parsed, errors = mt.parse(BLOCK)
+    assert errors == []
+    return parsed
+
+
+def test_seeded_interleavings_keep_the_drain_invariants(tmp_path, spec):
+    first: dict[str, tuple[int, str]] = {}
+    seeds: dict[str, list[int]] = {}
+    for seed in SEEDS:
+        for invariant, what in run_seed(seed, tmp_path / f"s{seed}", spec):
+            first.setdefault(invariant, (seed, what))
+            if seed not in seeds.setdefault(invariant, []):
+                seeds[invariant].append(seed)
+    report = "\n".join(
+        f"{inv}: {len(seeds[inv])} of {len(SEEDS)} seeds, first {first[inv][0]} "
+        f"(seeds {seeds[inv][:8]}): {first[inv][1]}"
+        for inv in sorted(first)
+    )
+    assert not first, "drain invariants broken:\n" + report

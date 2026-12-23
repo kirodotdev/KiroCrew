@@ -555,6 +555,7 @@
    "kiro_crew.messaging.split",
    "kiro_crew.messaging.steer_ack",
    "kiro_crew.metrics",
+   "kiro_crew.metrics.app_consent",
    "kiro_crew.metrics.behavioral_metrics",
    "kiro_crew.metrics.consent_pins",
    "kiro_crew.metrics.consent_worker_stacks",

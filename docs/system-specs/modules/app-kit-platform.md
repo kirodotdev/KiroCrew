@@ -19069,7 +19069,7 @@ Writers: `apps/crew_api_grant.py`, `dashboard/local_authorization_installed.py`,
 `apps/point_grants.py`, `dashboard/crew_api_grant_changes.py`. Tests:
 `test/test_crew_api_installed_grant.py`.
 
-## 61. An app counts its own usage events through a declared outbox (no seam level)
+## 61. An app counts its own usage events through a declared inbox (no seam level)
 
 Kiro Crew already counts what every app is used for from the outside (`kirocrew.app.present`,
 `.opened`, `.foreground_time`, `.session_started`, `.run_time`, `.credits`). What happens
@@ -19095,56 +19095,81 @@ personal app's id gets no point of it, nor one past its daily cap of personal id
 The schema manifest pins only Kiro Crew's own keys; the app's declared lists are the app's
 schema and follow the same only-grows rule, which the app's own review holds.
 
-**The outbox.** Any process of the app appends JSON lines to
-`<data dir>/telemetry/outbox.jsonl`. The gateway task (`app_events.start`, from
-`service_boot` past `KIROCREW_READY`) drains each enabled app once a minute, off the loop:
-rename the outbox to a claim, read a claim once it has been still for `SETTLE_SECS`, write
-the ids to a ledger, count, delete the claim. At most once per line id while the id is among the
-ledger's last `MAX_LEDGER_IDS`; a pass records into the recorder its consent was read with, and stops
-when that consent changes. Every read refuses a
-link at its name (`open_file_no_reparse`, non-blocking, regular files only) and is
-size-bounded; a pass reads at most `MAX_CLAIMS_PER_PASS` claims and counts at most
-`MAX_LINES_PER_PASS` lines (rejected lines included) and `MAX_SERIES_PER_PASS` distinct
-shapes per app (the rest of a claim is dropped, so one app cannot crowd the two shared
-instruments' series); one odd row (an amount out of range, JSON nested too deep) is skipped
-alone, and a claim it
-cannot read is deleted, not retried; one whose ledger cannot be opened or written waits for
-the next pass, at most `MAX_CLAIM_AGE_S`, and no new claim is made while many wait (a torn
-ledger is replaced). What each cap drops is counted and logged once per app per pass. The shape cap counts exported series (event and folded attributes), and
-a pass whose app-label refresh fails counts nothing, so its claims wait. A claim settles from the time in its name, since a rename keeps the old mtime, and
-the drain opens the app folder, its data folder and the telemetry folder one through the
-other (`platform_compat.PinnedDirectory`), refusing a link or a Windows junction at each name,
-and holds them for the pass. On POSIX every read, write, rename and delete is relative to the
-telemetry folder's descriptor (`atomic_write_at`, `dir_fd=`), so a folder swapped for a link
-after the check leads nowhere else; on Windows the held handles stop the folders from being
-renamed or deleted meanwhile, so their paths stay the ones checked. The drain makes the
-telemetry folder of an enabled app with a valid block, relative to the held data folder, so
-the gateway never writes or deletes elsewhere. A destination that hides names drops a point whose
+**The inbox.** Any process of the app writes a file of JSON lines outside the inbox and
+renames it whole into `<data dir>/telemetry/inbox/<sequence>-<hex>.jsonl`. The gateway task
+(`app_events.start`, from `service_boot` past `KIROCREW_READY`) drains each enabled app once
+a minute, off the loop, lowest sequence first. A file is renamed to a taken name
+(`TAKEN_PREFIX`) before its lines are recorded under the epoch lock, and deleted after, so
+a file that cannot be taken (Windows: another process holds it) is kept and not counted,
+and every line is counted at most once with no ledger; the lock covers only the counter
+writes, at most `ROWS_PER_HOLD` per hold and never file I/O, and when the epoch moves
+between two holds the rows not yet recorded go back under the file's own name. Any read or take error keeps the file for the next pass, up to
+`MAX_FILE_ATTEMPTS` passes. A link, a FIFO or a device at a published name, a taken file a
+pass left and an empty folder are removed at once; any other name is never read and is
+removed when a second pass sees it (`_STRAYS`), so a temp file an app is still writing in the
+inbox is not deleted under it (a pass looks at most at `MAX_NAMES_SCANNED` names); a file that would cross the pass's line cap waits whole, unless it is the pass's
+first. Nothing reads a file's time, so order is the sequence and the retry bound is a
+count. A file that can be neither read nor deleted is skipped for the life
+of the process. What the drain keeps in memory per app (`_ATTEMPTS`, `_GAVE_UP`) holds only
+files still in the inbox and is dropped once the app is no longer drained (`_prune`, each
+`drain_once`). Every read refuses a link at its name (`open_file_no_reparse`, non-blocking,
+regular files only) and is size-bounded; a pass reads at most `MAX_FILES_PER_PASS` files and
+`MAX_LINES_PER_PASS` lines (rejected lines included) and counts at most
+`MAX_SERIES_PER_PASS` distinct shapes per app, so one app cannot crowd the two shared
+instruments' series; one odd row (an amount out of range, JSON nested too deep) is skipped
+alone. What each cap drops is counted and logged once per app per pass, and a pass whose
+app-label refresh fails counts nothing, so its files wait. The drain opens the app folder,
+its data folder, the telemetry folder and the inbox one through the other
+(`platform_compat.PinnedDirectory`), refusing a link or a Windows junction at each name, and
+holds them for the pass. On POSIX every read, write and delete is relative to the held
+folder's descriptor (`atomic_write_at`, `dir_fd=`), so a folder swapped for a link after the
+check leads nowhere else; on Windows the held handles stop the folders from being renamed or
+deleted meanwhile, so their paths stay the ones checked. The drain makes the telemetry folder
+and the inbox of an enabled app with a valid block, relative to the held folder above, so the
+gateway never writes or deletes elsewhere. A destination that hides names drops a point whose
 `Entity` the recorder's attribute guard replaced (`destination_filter.REDACTED_PREFIX`), since
-no namespace is left to classify it. The block is part of `AppManifest.signing_payload` when present.
+no namespace is left to classify it. The block is part of `AppManifest.signing_payload` when
+present.
 
-**Consent.** Consent is what the live recorder was built with (`provider._built_consent`):
-while the recorder is rebuilt (a config change detaches it and a no-op stands in) a pass
-changes nothing. While the owner has recording off the drain counts nothing and deletes the
-outbox and every claim at once, unread and settled or not; the first pass after it comes back
-on deletes what waits too, before it writes `true`, so nothing written while the app was told
-`false` is counted later. An off that fell wholly between two passes is caught by the
-provider's count of recorders it installed with recording off, of config writes that
-turned it off (checked off the event loop) and of installs that newly export
-(`consent_pins.opt_out_count`), so lines queued before an export opt-in are not sent either.
-The counts do not survive a restart, so the first pass for a folder in a new gateway process
-deletes what waits. `true` is written only after every file is gone. Each pass writes the app's consent file (`consent.json` in its telemetry folder)
-with the recorder's state, so the
-app's writers stop. A disabled app, or one whose block is refused, is told `false`
-(`stop_app`) and is not drained. A host without this section writes no consent file, so an app that
-honours it writes nothing there either and needs no level check: that is why the section has
-no seam level. A line an agent forges into the outbox can only add counts within the
-declared values; it reaches no other metric and no other app.
+**Consent: an epoch.** Every line carries the epoch its writer read from the app's
+`consent.json` (`metrics/app_consent.py`). An epoch is a random token issued for one consent
+snapshot: recording on, export permitted, personal apps named. A config write the watcher
+applies that can move the snapshot (`note_config_write`, before it detaches; a write to
+only where and how often metrics are kept, or the harness, cannot), a withdrawal or opt-in the consent worker
+applies, and an install whose snapshot differs (`note_built`) make it stale; the next pass
+issues a new epoch for the live recorder's snapshot (`refresh`) and deletes lines of any other
+epoch unread. So an off, an export opt-in or personal ids turned on, however briefly and
+however many changes came between two passes, starts a new epoch. A rebuild under the same
+snapshot keeps it. The epoch, its snapshot, the stale mark and the config time it vouches
+for are kept in
+`app_telemetry_epoch.json` in the data home, written before an app is told the epoch and
+before anything counts under it; the watcher and the worker write the stale mark from their
+own threads right after a change (`persist`), never on the event loop, and the drain writes
+it when it starts. Only the process that runs the drain writes the file; the MCP daemon or a
+stdio server that runs the consent worker keeps its epoch state to itself. A pass that finds the epoch good vouches for it: the file says fresh, with
+the config files' write time once that write is `CONFIG_SETTLED_SECS` (120 s) old; until a
+pass of the process vouched, the file says stale. A restart keeps the epoch when the file
+says fresh, its config time is the config files' time now and the first recorder's snapshot
+matches, so queued lines still count once (a config write no consent reads keeps it too,
+once vouched). A stale mark written before the restart, a config write made while no
+gateway ran or less than 120 s before it, or a run that stopped before its first pass (one
+an environment pin turned recording off for) starts a new epoch. The drain checks the epoch and records under the
+epoch lock (`held`), which the provider takes in `_install_locked` and `_take_provider_locked`,
+so a withdrawal cannot land between the check and the counter writes. While the recorder is
+rebuilt, or a new epoch is not yet written, a pass changes nothing. While the owner has
+recording off a pass deletes the inbox unread and writes `{"v": 2, "recording": false}`;
+otherwise it writes the epoch with `true`. A disabled app, or one whose block is refused, is
+told `false` (`stop_app`) and is not drained. A host without this section writes no consent
+file, so an app that honours it writes nothing there either and needs no level check: that is
+why the section has no seam level. A line an agent forges into the inbox can only add counts
+within the declared values, under the current epoch; it reaches no other metric and no other
+app.
 
 Writers: `apps/telemetry_block.py`, `apps/manifest.py` (`validate`), `metrics/app_events.py`,
 `metrics/behavioral_metrics.py`, `metrics/product_metrics.py`, `metrics/destination_filter.py`,
-`metrics/consent_pins.py` (`note_built` and `note_change`, from `provider`),
-`slack/gateway_runtime/service_boot.py`. Tests: `test/metrics/test_app_events.py`. App
+`metrics/app_consent.py` (`note_built`, `note_detached`, `note_config_write`, from
+`provider`), `slack/gateway_runtime/service_boot.py`. Tests: `test/metrics/test_app_events.py`,
+`test/metrics/test_app_events_interleavings.py`. App
 authors: `docs/app-kit/manifest-reference.md` § Telemetry.
 
 ## Windows stale-backend cleanup capacity

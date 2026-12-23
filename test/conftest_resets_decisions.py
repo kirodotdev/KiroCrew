@@ -88,24 +88,24 @@ def _reset_built_metrics_recorder():
 
 @per_test_guard
 def _reset_app_event_consent_counts():
-    """Start and end each test with the app-event drain's consent counts at zero.
+    """Start and end each test with no app-event consent epoch and no drain retries kept.
 
-    ``consent_pins._opt_outs`` counts every recorder installed with recording off and
-    every newly exporting one, and ``app_events._SEEN_OPT_OUTS`` / ``_OFF`` remember
-    per folder what the drain last saw. Any provider test that installs a recorder
-    moves the count, so a later drain test on the worker would read it and discard
-    what it should count. Looked up, not imported, so a test that never touches
+    ``app_consent`` keeps the epoch, its snapshot and the live recorder's snapshot in
+    memory, and ``app_events._ATTEMPTS`` / ``_GAVE_UP`` / ``_STRAYS`` keep state per inbox. Any
+    provider test that installs a recorder moves them, so a later drain test on the
+    worker would read them. Looked up, not imported, so a test that never touches
     telemetry does not load either module.
     """
 
     def clear():
-        pins = sys.modules.get("kiro_crew.metrics.consent_pins")
-        if pins is not None:
-            pins.reset_for_testing()  # _opt_outs, _last_export, _last_personal, _changing
+        epoch = sys.modules.get("kiro_crew.metrics.app_consent")
+        if epoch is not None:
+            epoch.reset_for_testing()
         drain = sys.modules.get("kiro_crew.metrics.app_events")
         if drain is not None:
-            drain._OFF.clear()
-            drain._SEEN_OPT_OUTS.clear()
+            drain._ATTEMPTS.clear()
+            drain._GAVE_UP.clear()
+            drain._STRAYS.clear()
 
     clear()
     yield
