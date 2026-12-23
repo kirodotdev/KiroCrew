@@ -180,6 +180,7 @@ class AcpProvider(LLMProvider):
         extra_env: dict[str, str] | None = None,
         acp_backend: str = "",
         harness_pin: str = "",
+        model_pin_scoped_out: str = "",
         effort_per_model: dict[str, str] | None = None,
         unbound_effort: str = "",
         inherited_effort: str = "",
@@ -266,6 +267,10 @@ class AcpProvider(LLMProvider):
         # The Bot pin the factory's selection used (``crewmate_harness.route_pin``),
         # for the runtimes this provider builds.
         self._harness_pin = harness_pin
+        # The caller's pin the factory's selection scoped out as another harness's
+        # model and did not hand on (``acp_model_selection``); kept here because the
+        # kiro runtime path replaces the client below.
+        self._model_pin_scoped_out = model_pin_scoped_out
         # Start-queue exit/entry callbacks, forwarded to BOTH ``runtime.spawn`` calls
         # (the first spawn and the resume-died respawn: the cold-start admission)
         # and to ``runtime.create_session`` on the fresh-session path
@@ -458,6 +463,18 @@ class AcpProvider(LLMProvider):
         handle's ``set_model``.
         """
         value = self._client.model_pin_refused
+        return value if isinstance(value, str) else ""
+
+    @property
+    def model_pin_scoped_out(self) -> str:
+        """A pin this session's start scoped out as another harness's model, or ``""``.
+
+        The factory's selection records the caller's pin it fell past; a launch
+        that takes its model as an argument (Strands) records one it left off
+        the command line on the client. Read by a sub-agent spawn, which fails
+        rather than run its own pin's fallback.
+        """
+        value = self._model_pin_scoped_out or getattr(self._client, "model_pin_scoped_out", "")
         return value if isinstance(value, str) else ""
 
     @property
