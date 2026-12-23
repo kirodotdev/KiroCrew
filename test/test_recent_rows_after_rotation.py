@@ -283,6 +283,25 @@ def test_an_archived_note_keeps_its_own_quota(log, monkeypatch, site):
     assert "inject" in roles and "tool" not in roles
 
 
+@pytest.mark.parametrize("live", [None, [_row(5000, "user", "new")]], ids=["replay", "live window"])
+def test_an_archived_rotation_notice_takes_no_conversation_slot(log, live):
+    from kiro_crew.context import _replay_rows
+    from kiro_crew.session_compaction_methods import ROTATION_NOTICE_META_KEY
+
+    rows = []
+    for n in range(600):
+        rows.append(_row(len(rows), "assistant" if n % 2 else "user", f"message {n}"))
+        rows.append(_row(len(rows), "assistant", "rotated"))
+        rows[-1]["meta"].update({"kind": "compaction", ROTATION_NOTICE_META_KEY: "soft"})
+    _write_rows(log, rows)
+    whole = _replay_rows(log, _KEY, pending_messages=live)
+    assert "rotated" not in _contents(whole)
+
+    _write_rows(log, rows, drop=len(rows) - 100)
+
+    assert _replay_rows(log, _KEY, pending_messages=live) == whole
+
+
 @pytest.mark.parametrize(
     ("site", "live_read"),
     [

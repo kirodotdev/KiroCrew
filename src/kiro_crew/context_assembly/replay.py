@@ -145,7 +145,11 @@ def _opens_wake_turn(row: dict) -> bool:
 
 def is_conversation_row(row: dict) -> bool:
     """Whether *row* takes a slot of the replay's conversation quota."""
+    from kiro_crew.session_compaction_methods import is_rotation_notice
+
     if _is_steer_row(row) and row["meta"].get("steerState") == _STEER_STATE_RETRACTED:
+        return False
+    if is_rotation_notice(row):
         return False
     role = row.get("role")
     return role != "inject" and (role in RECALL_ROLES or _opens_wake_turn(row))
