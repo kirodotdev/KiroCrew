@@ -2223,6 +2223,12 @@ measures, never above.
      ephemeral-instance refusal ("This instance will use the existing specs instead")
      keeps tests out of the operator's live `~/.kiro/agents/`.
 
+     One path has a fence besides: a write, move or removal under the operator's
+     `~/.kiro/settings` is refused before it happens and fails the test by name
+     (`conftest_floor_determinism._refuse_real_settings_write`, on the same audit hook as
+     the network and process-kill floors). It sees the test's own process, not a child it
+     starts. Point `KIRO_HOME` at a folder under `tmp_path` instead.
+
      The floor pins neither `Path.home()` nor `$HOME` either, so a path built from
      either without going through a resolver is also yours.
 
