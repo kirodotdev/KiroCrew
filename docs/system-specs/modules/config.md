@@ -1595,7 +1595,10 @@ rule (`_editable_config_spec`: the curated one, else the schema-derived one), an
 (`cli_config_settings_checks.settings_value_error`, exit 1, nothing written; an
 object value is checked leaf by leaf; a rule with a clamp function is unchanged),
 because the loader answers such a value by clamping or replacing it, or by falling
-back to UTC.
+back to UTC. `memory.history_max_days` and `memory.history_idle_hours` have no PATCH
+rule (the Memory page writes them through its own route), so the same check holds them
+to the lowest value the loader keeps: 0 days and `HISTORY_IDLE_HOURS_MIN` (0.5) hours.
+A number above the page's ceiling stays writable, because the loader keeps it.
 The other `_TEXT_CHECKS` keys and `--file` documents are not checked here.
 The time zone check is `cron_service.schedule.timezone_setting_error`, which the
 `_TEXT_CHECKS` entry asks too: it lives in the scheduler's module, so
