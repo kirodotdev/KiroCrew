@@ -502,6 +502,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
             "kiro_crew.acp.session_provider_mcp_reinject",
             "_apply_pending_mcp_reinjection._send_if_changed",
         ),
+        ("kiro_crew.agent_sdk.mcp_problems", "session_mcp_states"),
         ("kiro_crew.agent_sdk.mcp_problems", "unattended_mcp_wait"),
         ("kiro_crew.agent_sdk.worker_session_spec", "worker_session_spec"),
         ("kiro_crew.spec_env_launch_hints", "launch_hint"),
