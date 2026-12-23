@@ -283,10 +283,16 @@ def test_an_archived_note_keeps_its_own_quota(log, monkeypatch, site):
     assert "inject" in roles and "tool" not in roles
 
 
-@pytest.mark.parametrize("live", [None, [_row(5000, "user", "new")]], ids=["replay", "live window"])
-def test_an_archived_rotation_notice_takes_no_conversation_slot(log, live):
-    from kiro_crew.context import _replay_rows
+@pytest.mark.parametrize("site", ["replay", "live window", "recall"])
+def test_archived_rotation_notices_change_no_read(log, site):
+    from kiro_crew.context import _recall_rows, _replay_rows
     from kiro_crew.session_compaction_methods import ROTATION_NOTICE_META_KEY
+
+    def read() -> list[dict]:
+        if site == "recall":
+            return _recall_rows(log, _KEY, conv_max=200)
+        live = [_row(5000, "user", "new")] if site == "live window" else None
+        return _replay_rows(log, _KEY, pending_messages=live)
 
     rows = []
     for n in range(600):
@@ -294,12 +300,13 @@ def test_an_archived_rotation_notice_takes_no_conversation_slot(log, live):
         rows.append(_row(len(rows), "assistant", "rotated"))
         rows[-1]["meta"].update({"kind": "compaction", ROTATION_NOTICE_META_KEY: "soft"})
     _write_rows(log, rows)
-    whole = _replay_rows(log, _KEY, pending_messages=live)
-    assert "rotated" not in _contents(whole)
+    whole = read()
+    # A replay leaves the notices out; the recall window gives each one a slot.
+    assert ("rotated" in _contents(whole)) == (site == "recall")
 
     _write_rows(log, rows, drop=len(rows) - 100)
 
-    assert _replay_rows(log, _KEY, pending_messages=live) == whole
+    assert read() == whole
 
 
 @pytest.mark.parametrize(
