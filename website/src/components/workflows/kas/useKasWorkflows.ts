@@ -10,7 +10,7 @@
  * re-reads either on a timer.
  */
 import { useSyncExternalStore } from 'react'
-import { useMutation, useQueries, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query'
 
 import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot } from '../../../api/client'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
@@ -320,6 +320,24 @@ function chatRunsQuery(slotKey: string, enabled: boolean) {
  */
 export function useKasChatRuns(slotKey: string | null | undefined, enabled: boolean) {
   return useQuery(chatRunsQuery(slotKey ?? '', enabled))
+}
+
+/**
+ * Re-read the queries under `queryKey` so each answers from after now: a read
+ * out with an earlier answer is replaced, and a first read out, which a
+ * re-read joins, is followed by one more read once it answers. Every re-read
+ * that must see a change calls it (the socket's frames and opens in
+ * `hooks/websocket/kasWorkflows.ts`, and a recipe list's `recipesRevision`
+ * in `useKasRecipes.ts`); a query no view reads is only marked stale.
+ */
+export function readKasAgain(client: QueryClient, queryKey: readonly unknown[]): void {
+  const firstReads = client
+    .getQueryCache()
+    .findAll({ queryKey })
+    .filter(query => query.state.data === undefined && query.state.fetchStatus === 'fetching')
+  void client.invalidateQueries({ queryKey }).then(() => {
+    for (const query of firstReads) void client.invalidateQueries({ queryKey: query.queryKey, exact: true })
+  })
 }
 
 /**

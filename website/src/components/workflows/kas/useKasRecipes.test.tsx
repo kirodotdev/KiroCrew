@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../../../api/client'
 import { kasRecipeDetailKey, useKasRecipeDetail, useKasRecipeMutations, useKasRecipesList } from './useKasRecipes'
-import { KAS_STATE_KEY, kasRecipesKey } from './useKasWorkflows'
+import { KAS_STATE_KEY, kasRecipesKey, useKasState } from './useKasWorkflows'
 
 vi.mock('../../../api/client', () => ({
   api: {
@@ -61,6 +61,27 @@ describe('the recipe hooks', () => {
     // Then: the recipe list is read once more
     await waitFor(() => expect(kasRecipes).toHaveBeenCalledTimes(2))
     expect(kasRecipes).toHaveBeenLastCalledWith('/p')
+  })
+
+  it('reads the list again after its first read answers when the recipes changed while that read was out', async () => {
+    // Given: the panel's first recipe read out, its answer from before a recipe change
+    let answerFirst!: () => void
+    kasRecipes.mockReturnValueOnce(new Promise(resolve => {
+      answerFirst = () => resolve({ recipes: [] } as unknown as Awaited<ReturnType<typeof api.kasRecipes>>)
+    }))
+    const { result } = renderHook(() => ({ list: useKasRecipesList('/p', true), state: useKasState(true) }), { wrapper })
+    await waitFor(() => expect(result.current.state.data?.recipesRevision).toBe(1))
+
+    // When: Kiro Agent reports the recipes on disk changed, then the first read answers
+    kasState.mockResolvedValue(stateAt(2))
+    await act(async () => { await qc.invalidateQueries({ queryKey: KAS_STATE_KEY }) })
+    await waitFor(() => expect(result.current.state.data?.recipesRevision).toBe(2))
+    expect(kasRecipes).toHaveBeenCalledTimes(1)
+    await act(async () => { answerFirst() })
+
+    // Then: the list is read again, and shows the recipe the change added
+    await waitFor(() => expect(result.current.list.recipes).toEqual([RECIPE]))
+    expect(kasRecipes).toHaveBeenCalledTimes(2)
   })
 
   it('reads the list again on Refresh, and reads nothing without a project', async () => {

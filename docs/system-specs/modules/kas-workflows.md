@@ -1207,14 +1207,16 @@ cache retention the app's page would apply to them (`appPrefixOwnership.test.ts`
 The state hooks share one read of `GET /api/workflows/kas/state`, which the
 dashboard reads again on each `kas_workflow_revision` frame and on every socket
 open, and an open step chat reads its transcript again on that step's
-`kas_step_transcript_changed` frame and on every socket open; nothing in the
+`kas_step_transcript_changed` frame and on every socket open; a frame or socket
+open during a first read of either, which React Query joins instead of
+replacing, reads once more after it answers (`readKasAgain`); nothing in the
 client reads on a timer ([learn-cron-dashboard.md](learn-cron-dashboard.md), the
 `kas_workflow_triggers.py` entry). Each answer replaces the cached state by React
 Query's default structural sharing, never by the revision, which each gateway
 process starts at 0: after a restart a read at an equal number still brings the
 new process's runs and approvals. A recipe list is read again when the state's
 `recipesRevision` moves and on every socket open, because that count also starts
-at 0 in each gateway process. The steps of a recipe open beside the list are kept
+at 0 in each gateway process, by the same first-read rule. The steps of a recipe open beside the list are kept
 under the list's key and read again with it, since both come from the same files;
 a recipe delete reads the list alone, so the deleted file's steps are not asked for.
 

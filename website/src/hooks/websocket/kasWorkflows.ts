@@ -14,6 +14,11 @@
  *  `{workflowId, nodeId}` for it, folded per step over 1 s, and the frame
  *  re-reads that step's transcript, every loop iteration of it included.
  *
+ *  A read already out when a frame arrives may answer from before the change.
+ *  A read with an earlier answer is replaced; a first read, which React Query
+ *  joins instead of replacing, is read once more after it answers. That rule
+ *  is `readKasAgain` in `useKasWorkflows.ts`.
+ *
  *  A frame sent while this tab's socket was down is not replayed, so each
  *  socket open re-reads the state, every step transcript and every recipe list
  *  (with the recipe steps kept under it) too. A query that
@@ -21,24 +26,25 @@
  *  workflows, is only marked stale: no request goes out for it. */
 import type { QueryClient } from '@tanstack/react-query'
 
-import { KAS_RECIPES_PREFIX, KAS_STATE_KEY, kasStepTranscriptPrefix } from '../../components/workflows/kas/useKasWorkflows'
+import { KAS_RECIPES_PREFIX, KAS_STATE_KEY, kasStepTranscriptPrefix, readKasAgain } from '../../components/workflows/kas/useKasWorkflows'
 
 export const KAS_WORKFLOW_REVISION_FRAME = 'kas_workflow_revision'
 export const KAS_STEP_TRANSCRIPT_FRAME = 'kas_step_transcript_changed'
 
-/** Re-read the router's state now. A read already in flight is replaced,
- *  because its answer may predate the change that sent this frame. */
+/** Re-read the router's state now, so its answer comes from after the change
+ *  that sent this frame. */
 export function refreshKasWorkflowState(queryClient: QueryClient): void {
-  void queryClient.invalidateQueries({ queryKey: KAS_STATE_KEY })
+  readKasAgain(queryClient, KAS_STATE_KEY)
 }
 
 /** Re-read the transcript of the step a `kas_step_transcript_changed` frame
- *  names. A frame that names no run and step is ignored. */
+ *  names, so its answer comes from after the change. A frame that names no
+ *  run and step is ignored. */
 export function refreshKasStepTranscript(queryClient: QueryClient, data: unknown): void {
   const frame = (data ?? {}) as { workflowId?: unknown; nodeId?: unknown }
   if (typeof frame.workflowId !== 'string' || !frame.workflowId) return
   if (typeof frame.nodeId !== 'string' || !frame.nodeId) return
-  void queryClient.invalidateQueries({ queryKey: kasStepTranscriptPrefix(frame.workflowId, frame.nodeId) })
+  readKasAgain(queryClient, kasStepTranscriptPrefix(frame.workflowId, frame.nodeId))
 }
 
 /** Re-read what a socket that was down may have missed: the state, every step
@@ -47,6 +53,6 @@ export function refreshKasStepTranscript(queryClient: QueryClient, data: unknown
  *  a restart an equal count can stand for a different set of recipes. */
 export function refreshKasWorkflowReads(queryClient: QueryClient): void {
   refreshKasWorkflowState(queryClient)
-  void queryClient.invalidateQueries({ queryKey: kasStepTranscriptPrefix() })
-  void queryClient.invalidateQueries({ queryKey: KAS_RECIPES_PREFIX })
+  readKasAgain(queryClient, kasStepTranscriptPrefix())
+  readKasAgain(queryClient, KAS_RECIPES_PREFIX)
 }
