@@ -1129,6 +1129,48 @@ describe('InstancesViewport pane ready lease', () => {
     expect(screen.queryByText(/Pane failed to load/i)).toBeNull()
   })
 
+  it('a ready pane whose viewport remounts onto an error document shows Retry', async () => {
+    mockConnectedCd1()
+    vi.useFakeTimers()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    // A setup screen replaces the app, then the app comes back under the same store.
+    const first = renderWithProviders(<InstancesViewport />, { store })
+    first.unmount()
+    expect(store.getState().instances.ready['cd-1']).toBeUndefined()
+    renderWithProviders(<InstancesViewport />, { store })
+    // The replacement document is an HTTP error page: it never announces ready.
+    await act(async () => { vi.advanceTimersByTime(15_000) })
+    expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+  })
+
+  it('a healthy pane whose viewport remounts comes back ready when its document announces', async () => {
+    mockConnectedCd1()
+    vi.useFakeTimers()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    renderWithProviders(<InstancesViewport />, { store }).unmount()
+    renderWithProviders(<InstancesViewport />, { store })
+    expect(screen.getByText(/Loading pane/i)).toBeInTheDocument()
+    // The new document's bridge announces ready on mount.
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
+    })
+    expect(store.getState().instances.ready['cd-1']).toBe(true)
+    await act(async () => { vi.advanceTimersByTime(15_000) })
+    expect(screen.queryByText(/Pane failed to load|Loading pane/i)).toBeNull()
+  })
+
+  it('a load on the same iframe element keeps readiness', async () => {
+    const p = await mountReadyPane()
+    await p.load()
+    expect(p.isReady()).toBe(true)
+    expect(document.querySelector('iframe')).toBe(p.frame)
+  })
+
   it('a document that keeps reloading without answering loses ready 15 s after the first unanswered load', async () => {
     const p = await mountReadyPane()
     // An error page that refreshes itself every 5 s and never answers.

@@ -1246,13 +1246,19 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           })
         } else {
           iframeRefs.current.delete(id)
+          // A detached frame's document is gone: the viewport or the pane was
+          // unmounted (a setup screen that replaces the app, an /embed/ route,
+          // Retry's remount). Its readiness described that document, so the
+          // watchdog must watch the replacement until it announces ready. A
+          // `load` on the same element is not a detach and keeps readiness.
+          dispatch(clearPaneReady(id))
           paneLog('iframe-unmounted', { id })
         }
       }
       iframeRefCallbacks.current.set(id, cb)
     }
     return cb
-  }, [])
+  }, [dispatch])
 
   const retry = useCallback(
     (id: string) => {
