@@ -145,16 +145,15 @@ async def test_the_restart_passes_carry_it_on_when_the_gateway_died_too(
 ) -> None:
     """The watch is in memory; the stored batch of one is what the next start reads."""
     item_id, worker = await cut.open()
-    monkeypatch.setattr(batch, "spawn", lambda coro: coro.close())  # the watch dies here
     body = {
         "title": "w",
         "agent": "kirocrew-worker",
         "ledger_item_id": item_id,
         "dispatch_seed": SEED,
     }
-    await handover.watch(cut.state, cut.key, body, {"target": worker}, fence=None, attested="")
-    monkeypatch.undo()
-    monkeypatch.setattr(session_deliver, "deliver", cut._deliver)
+    with monkeypatch.context() as gone:
+        gone.setattr(batch, "spawn", lambda coro: coro.close())  # the watch dies here
+        await handover.watch(cut.state, cut.key, body, {"target": worker}, fence=None, attested="")
     if bound:
         await cut.record("bind", item_id=item_id, worker_session_key=worker)
         assert await batch.carry_on(cut.state, worker, CONDUCTOR, item_id) == ""
