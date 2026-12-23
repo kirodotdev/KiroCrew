@@ -1292,6 +1292,8 @@ def _run_stdio_dispatch_loop(
             return
         _next_inflight_report = now + INFLIGHT_REPORT_SECS
         request_ids = [e.req_id for e in _deferred.values() if e.progressing(now)]
+        if fabric is not None:
+            request_ids = fabric.progressing_ids(now)
         request_ids.extend(_queued_request_ids())
         try:
             notify(INFLIGHT_NOTIFICATION, {"requestIds": request_ids})
