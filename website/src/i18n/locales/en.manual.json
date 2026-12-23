@@ -8671,6 +8671,7 @@
         "import_include_settings": "Also replace my settings and hooks with the archive's",
         "import_include_settings_tip": "Tick this to replace your agent, approval, channel and hook settings with the archive's. Left unticked, your settings stay. Most apply within seconds; some need a gateway restart. Hooks and cron jobs that run commands come back disabled or paused.",
         "replace_confirm_lead": "Replace backs up this install, then overwrites its data with the archive's.",
+        "replace_import_only_backup": "Replace does not pause the archive's message schedules. Import only a backup you made.",
         "replace_overwrites_settings_dialog": "That includes your agent, approval, channel and hook settings, which will be replaced too. Some of them only take effect after you restart the gateway.",
         "replace_keeps_settings": "Except your agent, approval, channel and hook settings, which stay as they are. Settings this install has none of yet are taken from the archive.",
         "replace_settings_foreign_archive": "This archive's config can change your agent, approval and channel settings.",

@@ -28,6 +28,7 @@ const KEYS = [
   'import_settings_kept_replace',
   'import_settings_not_installed',
   'import_settings_added',
+  'replace_import_only_backup',
 ]
 
 function lookup(doc: unknown, key: string): unknown {

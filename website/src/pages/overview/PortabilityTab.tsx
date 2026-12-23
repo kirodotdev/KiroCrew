@@ -481,6 +481,8 @@ export default function PortabilityTab() {
             {includeSettings && (
               <p className="m-0 mt-2" style={{ overflowWrap: 'anywhere' }}>{i18nT('pages.overview.portabilityTab.replace_settings_foreign_archive')}</p>
             )}
+            {/* Both paths: Replace never pauses the archive's message schedules. */}
+            <p className="m-0 mt-2" style={{ overflowWrap: 'anywhere' }}>{i18nT('pages.overview.portabilityTab.replace_import_only_backup')}</p>
           </>
         ),
         confirmLabel: i18nT('pages.overview.portabilityTab.import'),

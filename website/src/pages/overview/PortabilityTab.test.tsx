@@ -798,6 +798,15 @@ describe('PortabilityTab replace-import confirmation', () => {
       expect(tip).not.toMatch(/\.json/)
     })
 
+    it.each([false, true])('warns that schedules are not paused and to import only your own backup (box ticked: %s)', async ticked => {
+      const { dialog } = await askToReplace({ includeSettings: ticked })
+      const warning = within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_import_only_backup'), { selector: 'p' })
+      expect(warning.textContent).toContain("does not pause the archive's message schedules")
+      expect(warning.textContent).toContain('Import only a backup you made')
+      await confirmAction('Cancel')
+      await waitForMenuFocusRestore()
+    })
+
     it('sends no settings field when the box is not ticked, and says the files are kept', async () => {
       const { fetchMock, dialog } = await askToReplace()
       const keeps = within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_keeps_settings'), { selector: 'p' })
