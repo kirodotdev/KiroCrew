@@ -384,3 +384,19 @@ def test_score_guard_catches_an_entropy_check(tmp_path: pathlib.Path) -> None:
     bad.write_text("def shannon_entropy(s):\n    return 0\n", encoding="utf-8")
     with pytest.raises(AssertionError):
         test_module_has_no_randomness_or_character_mix_check(bad)
+
+
+def test_a_large_clean_wrapped_block_does_not_mask_the_one_before_it() -> None:
+    """Blocks spend the decode budget in text order, and a clean block spends it once."""
+    import base64
+
+    from redaction_structured_cases import wrapped
+
+    def block(n: int, width: int = 76) -> str:
+        return wrapped(base64.b64encode(b"Build finished.\n" * n).decode(), width)
+
+    text = block(18) + "\n$ next\n" + block(6300) + "\n$ next\n" + block(18)
+    assert redact(text) == (text, [])
+    # Past the budget a block is read line by line, as before: no hit on clean text.
+    text = "\n$ next\n".join([block(6300, 16), block(6300, 16), block(18, 16)])
+    assert redact(text) == (text, [])

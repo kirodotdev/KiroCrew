@@ -578,6 +578,7 @@ def secret_cases() -> list[tuple[str, str, str, list[str]]]:
             f"machine artifactory.internal.example.com login ci password {T}",
             ["netrc.password", "netrc.password"],
         ),
+        *_wrapped_secret_cases(T),
     ]
     out = []
     for name, text, expected, rules in cases:
@@ -776,4 +777,68 @@ def benign_cases() -> list[tuple[str, str]]:
             "aws ecr get-login-password --region us-west-2 | docker login --username AWS "
             "--password-stdin 123456789012.dkr.ecr.us-west-2.amazonaws.com\nmkdir -p build/out",
         ),
+        *_wrapped_benign_cases(),
+    ]
+
+
+def wrapped(text: str, width: int, sep: str = "\n") -> str:
+    """*text* cut into lines of *width* characters, as ``base64`` and ``xxd -p`` wrap."""
+    return sep.join(text[i : i + width] for i in range(0, len(text), width))
+
+
+#: A labelled fake password placed so it crosses the first 76-column line of its base64
+#: (57 bytes a line): no one line decodes to the label and its value.
+WRAPPED_PLAIN = "x" * 45 + " db_password=" + synth(40, ALNUM, 70) + "\n"
+
+
+#: Wrapped base64 of bytes that are not text, but for one line of them (a URL in a
+#: certificate reads so): 31 lines of 64 characters, line 21 text.
+WRAPPED_BINARY = wrapped(
+    base64.b64encode(
+        bytes(range(128, 248)) * 8
+        + b"http://crl.example.test/authority/list.crl; next"
+        + bytes(range(128, 248)) * 4
+    ).decode(),
+    64,
+)
+
+
+def _wrapped_secret_cases(T: str) -> list[tuple[str, str, str, list[str]]]:
+    """An encoded credential wrapped over lines (#57771): one hit over the whole block."""
+    b64 = base64.b64encode(WRAPPED_PLAIN.encode()).decode()
+    hexed = WRAPPED_PLAIN.encode().hex()
+    # 116 bytes: two 76-character lines and a last line of three characters and ``=``.
+    short = base64.b64encode(WRAPPED_PLAIN.encode() + b"!" * 17).decode()
+    # 114 bytes: two full 76-character lines, no padding, so a word under them looks
+    # like a shorter last line.
+    exact = base64.b64encode(WRAPPED_PLAIN.encode() + b"!" * 15).decode()
+    rule = ["encoded_credential"]
+    return [
+        (f"encoded.wrapped_{name}", f"{lead}\n{body}\n{rest}", f"{lead}\n{T}\n{rest}", rule)
+        for name, lead, body, rest in (
+            ("b64_76", "$ cmd", wrapped(b64, 76), "$ next"),
+            ("b64_64_crlf", "$ cmd", wrapped(b64, 64, "\r\n"), "$ next"),
+            ("b64_76_short_last", "$ cmd", wrapped(short, 76), "$ next"),
+            ("hex_60", "$ cmd", wrapped(hexed, 60), "$ next"),
+            # What is printed around the block is no part of it.
+            ("b64_over_exit_status", "$ cmd", wrapped(exact, 76), "0\n$ next"),
+            ("b64_over_a_short_word", "$ cmd", wrapped(exact, 76), "done\n$ next"),
+            ("b64_over_a_word", "$ cmd", wrapped(exact, 76), "BuildFinishedSuccessfully\n"),
+            ("b64_under_divider", "-" * 80, wrapped(b64, 76), "-" * 80),
+            ("b64_under_path", "$ base64 /" + "d/" * 42 + "k", wrapped(b64, 76), "$ next"),
+        )
+    ]
+
+
+def _wrapped_benign_cases() -> list[tuple[str, str]]:
+    """Wrapped text that holds no credential stays as written (#57771)."""
+    clean = "The staging database moved to the new host on Monday; see the runbook.\n" * 3
+    return [
+        ("encoded.wrapped_binary_with_a_text_line", WRAPPED_BINARY),
+        ("encoded.wrapped_clean_b64", wrapped(base64.b64encode(clean.encode()).decode(), 76)),
+        ("encoded.wrapped_clean_hex", wrapped(clean.encode().hex(), 60)),
+        ("encoded.wrapped_binary_b64", wrapped(base64.b64encode(bytes(range(200))).decode(), 64)),
+        ("encoded.wrapped_prose", wrapped("Wrapped prose keeps its words and spaces. " * 6, 72)),
+        ("encoded.hash_column", "\n".join(synth(40, HEX, s) for s in range(80, 86))),
+        ("encoded.equal_names", "\n".join(synth(20, ALNUM, s) for s in range(90, 96))),
     ]

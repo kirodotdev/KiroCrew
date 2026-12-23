@@ -17,6 +17,16 @@ is decoded whole, while :data:`DECODE_BUDGET` lasts; past it such a run is withh
 (one hit) rather than passed unread. A stream window that ends inside a run holds it
 while the whole text may still mask it, and withholds it past :data:`TEXT_HOLD_MAX`,
 so no part of a run the whole text masks is committed as written.
+
+A base64 or hex encoding wrapped over lines (``base64``, ``openssl base64``, ``xxd -p``,
+MIME) is also read joined (:func:`_blocks`): two or more runs, one
+line break (LF or CRLF) apart, all of one width that is a whole number of quanta, and
+a last line that may be shorter. A block whose first line decodes as text, and whose
+joined decode holds a Secret, is one hit over its lines (:func:`_read_blocks`). A
+stream holds a block that may still grow (one that reaches the window's end, or a line
+break there) from its first line, as it holds a run, and
+withholds it past :data:`TEXT_HOLD_MAX`; once a block's head is withheld, the rest
+of the block after the stream's commit point is withheld too.
 """
 
 from __future__ import annotations
@@ -27,7 +37,7 @@ from collections.abc import Callable, Iterator
 from itertools import compress, repeat
 from operator import ge
 
-from .charsets import ALNUM
+from .charsets import ALNUM, run_end
 from .model import TAIL_ENCRUN, Hit
 from .table import EncodedRow
 
@@ -79,6 +89,19 @@ _HEX_SPLIT = _split_table("0123456789abcdefABCDEF")
 #: an encoded ``=`` alone hides a label's value (``aws_secret_access_key%3D...``).
 _PERCENT_MIN_ESCAPES = 1
 _HEX = frozenset("0123456789abcdefABCDEF")
+#: The shortest line a wrapped block is read in: a shorter line is a word, not a wrap.
+_WRAP_MIN = 16
+#: The widest line a wrapped block is read in: the common wraps are 60 (``xxd -p``), 64
+#: (PEM, ``openssl base64``) and 76 (``base64``, MIME).
+# shortcut: a wider wrap (``base64 -w 200``) is read line by line; raise this if one shows up.
+_WRAP_MAX = 128
+_LINE_BREAKS = ("\n", "\r\n")
+#: How far a stream keeps a decided block with a text head from its window's end. It is
+#: more than the stream's fixed tail hold (``stream.TAIL``), so no commit ends inside the
+#: block: the rest of a block is withheld only after its head was (:func:`_read_blocks`).
+_SETTLE = 64
+#: How much of a block's end is read again without its shorter last line.
+_RETRY_MAX = 16 * 1024
 #: The production stream's discard mode for a hex-only overflow, with no padding.
 TAIL_HEXRUN = "hexrun"
 
@@ -223,6 +246,228 @@ def _runs(text: str, split: bytes, min_length: int) -> Iterator[tuple[int, str]]
         pos += len(run)
 
 
+#: ``(starts, end, lines, open)``: where each line of a wrapped block starts, where the
+#: block ends, its lines, and whether a stream window ends inside it.
+Block = tuple[list[int], int, list[str], bool]
+
+
+def _joins(text: str, chain: list[tuple[int, str]], start: int, run: str) -> bool:
+    """Whether *run*, at *start*, is the next line of *chain*: one line break after a
+    full-width line, and no wider than it."""
+    last_start, last = chain[-1]
+    end = last_start + len(last)
+    return (
+        len(last) == len(chain[0][1]) >= len(run)
+        and start - end <= 2
+        and text[end:start] in _LINE_BREAKS
+    )
+
+
+def _blocks(text: str, split: bytes, alphabet: str, quantum: int, final: bool) -> Iterator[Block]:
+    """Each block of wrapped lines in *text*, in text order.
+
+    A block is two or more runs (:func:`_runs`, :data:`_WRAP_MIN` to :data:`_WRAP_MAX`
+    long), one line break apart, all of one width, a whole number of *quantum*
+    characters, and at most one shorter last line, which may be shorter than
+    :data:`_WRAP_MIN`. A shorter last line also starts a block of its own when the
+    next line joins it: it may be the first line of an encoding printed under a wider
+    line (a divider, a path), so two blocks can share one line. ``open`` (never with
+    *final*) when the block ends at the text's end or at a line break there, so the
+    next line may still join it; an open block may be one line.
+    """
+    chain: list[tuple[int, str]] = []
+    for start, run in _runs(text, split, _WRAP_MIN):
+        if len(run) > _WRAP_MAX:
+            # Wider than any wrap: a run of its own, read by the run pass.
+            if chain:
+                yield from _block(text, chain, alphabet, quantum, final)
+            chain = []
+            continue
+        if chain and not _joins(text, chain, start, run):
+            yield from _block(text, chain, alphabet, quantum, final)
+            short = len(chain) > 1 and len(chain[-1][1]) < len(chain[0][1])
+            chain = chain[-1:] if short and _joins(text, chain[-1:], start, run) else []
+        chain.append((start, run))
+    if chain:
+        yield from _block(text, chain, alphabet, quantum, final)
+        if len(chain) > 1 and len(chain[-1][1]) < len(chain[0][1]):
+            yield from _block(text, chain[-1:], alphabet, quantum, final)
+
+
+def _block(
+    text: str, chain: list[tuple[int, str]], alphabet: str, quantum: int, final: bool
+) -> Iterator[Block]:
+    """The block *chain* (:func:`_blocks`) makes, once a last line too short to be a run
+    is added to it, if it makes one."""
+    n = len(text)
+    width = len(chain[0][1])
+    if width % quantum:
+        return
+    starts = [start for start, _ in chain]
+    lines = [run for _, run in chain]
+    end = starts[-1] + len(lines[-1])
+    if len(lines[-1]) == width:
+        brk = 2 if text.startswith("\r\n", end) else 1 if text.startswith("\n", end) else 0
+        stop = run_end(text, end + brk, alphabet, _WRAP_MIN) if brk else end
+        # The last line is a whole line: what follows it ends a line or pads it.
+        if end + brk < stop < end + brk + _WRAP_MIN and (stop == n or text[stop] in "=\r\n"):
+            starts.append(end + brk)
+            lines.append(text[end + brk : stop])
+            end = stop
+    is_open = not final and n - end <= 2 and text[end:] in ("", "\r", *_LINE_BREAKS)
+    if len(lines) > 1 or is_open:
+        yield starts, end, lines, is_open
+
+
+def _own_last_line(lines: list[str], decode: Callable[[str], str | None], pad: bool) -> bool:
+    """Whether a block's shorter last line ends its encoding: a whole number of bytes
+    that read on as text after the line above. A word under the block (``done``, an exit
+    status) is not: it decodes to bytes that are no text. Unsure reads as the block's own."""
+    last = lines[-1]
+    if len(last) % 4 == 1 if pad else len(last) % 2:
+        return False
+    above, both = decode(lines[-2]), decode(lines[-2] + last)
+    if above is None or both is None:
+        return True
+    return "\ufffd" not in both[max(0, len(above) - 1) :]
+
+
+def _read_blocks(
+    text: str,
+    blocks: list[Block],
+    may_mask: Callable[[str], bool],
+    decode: Callable[[str], str | None],
+    pad: bool,
+    reads: tuple[EncodedRow, bool, int, Reader, int],
+    hits: list[Hit],
+    opens: list[int],
+    budget: int,
+) -> int:
+    """Read each wrapped block as one run; returns the decode budget left.
+
+    *may_mask* tells a text head, *decode* decodes joined lines, and *pad* takes up to
+    two ``=`` after a block. *reads* is ``(row, final, depth, holds_secret, origin)``.
+
+    A block whose first line is not text is skipped, as a run is. It is decoded with its
+    shorter last line and, when that holds no Secret, read again without it (its last
+    :data:`_RETRY_MAX` characters, or all of it when the line broke the decode): the line
+    may be a word under the block (an exit status). Blocks are read in text order. A stream holds the block from that first line while it
+    may grow, and then until it lies :data:`_SETTLE` characters back, so its own cut
+    commits the block whole or not at all; past :data:`TEXT_HOLD_MAX` the block is
+    withheld, and so is the rest of it in each later window (*origin* is the commit point).
+    """
+    # shortcut: once a withheld block runs on through a line that is not text and that line
+    # is in the window's look-behind, the rest of the block streams as written; give the
+    # stream a block drop mode if text encoded with binary lines in it shows up.
+    row, final, depth, holds_secret, origin = reads
+    n = len(text)
+    # Where the hold of the block that ends in a line starts, by that line's start.
+    held_from: dict[int, int] = {}
+
+    def hit(start: int, stop: int, tail: str = "") -> None:
+        hits.append(Hit(start, stop, row.id, row.tier, "encoded", "fixed_format", tail=tail))
+
+    def block_end() -> int:
+        """Where a hit on the block ends: before a shorter last line that is a word
+        printed under the block, not the end of its encoding (:func:`_own_last_line`)."""
+        if len(lines) < 2 or len(lines[-1]) == width or _own_last_line(lines, decode, pad):
+            return stop
+        return starts[-2] + width
+
+    def withhold(first: int) -> None:
+        """Withhold the block from its line *first* on. A block that may still grow is
+        withheld to the end of its last full line that ends :data:`_SETTLE` characters
+        back, and held from there: the stream commits that much, drops nothing it has not
+        read, and decides the line under the block (a word, a prompt) once it ends."""
+        at = starts[first]
+        if not is_open:
+            if block_end() > at:
+                hit(at, block_end())
+            return
+        line_ends = (s + len(x) for s, x in zip(starts[first:], lines[first:]) if len(x) == width)
+        done = max((e for e in line_ends if e <= n - _SETTLE), default=-1)
+        if done > at:
+            hit(at, done)
+            # Held from past the line break: a cut right at a hit's end is not taken.
+            done += 2 if text.startswith("\r\n", done) else 1
+        opens.append(max(at, done))
+
+    for starts, end, lines, is_open in blocks:
+        width = len(lines[0])
+        stop = end
+        while pad and stop < n and stop - end < 2 and text[stop] == "=":
+            stop += 1
+        if stop < origin or (stop == origin and not is_open):
+            continue
+        if starts[0] < origin:
+            # Lines of the block are committed. A stream that withheld the block dropped
+            # its text to the end of a line, so the commit point is where a full text line
+            # ends, and the rest is withheld. Any other block a commit point lies in was
+            # committed as written (not text, so not held), as the whole text keeps it.
+            k = sum(1 for at in starts if at < origin)
+            # The production stream's drop also takes a CR, a control code to its readers.
+            # The commit point may also be past the line break, where the next line starts.
+            line_end = starts[k - 1] + len(lines[k - 1])
+            gap = text[line_end:origin] if 0 <= origin - line_end <= 2 else None
+            at_end = gap in ("", "\r", *_LINE_BREAKS)
+            # Every line the window still shows is text, as a withheld block's lines are.
+            texty = all(len(x) == width and may_mask(x) for x in lines[:k])
+            if at_end and texty:
+                # From the next line: the line break at the commit point stays as written.
+                if k < len(starts):
+                    withhold(k)
+                elif is_open:
+                    opens.append(origin)
+
+            continue
+        if len(lines[0]) < width or not may_mask(lines[0]):
+            continue  # not text (a certificate, an image): as for a run
+        start = starts[0]
+        if is_open and n - start > TEXT_HOLD_MAX:
+            withhold(0)  # as a run past its hold bound is
+            continue
+        # A decided block is held from its start while that stays within what a stream
+        # holds. A longer one is not held: a stream that commits it in part may then read
+        # its rest as a withheld block's and mask it, which only masks more. A block
+        # whose first line is the last line of the block above is held from that one's
+        # hold, so no commit ends at a line of a block read clean.
+        hold = held_from.get(start, start)
+        if n - hold > TEXT_HOLD_MAX:
+            hold = start if n - start <= TEXT_HOLD_MAX else -1
+        held_from[starts[-1]] = hold
+        if is_open:
+            opens.append(hold)
+            continue
+        if len(lines) < 2:
+            continue
+        if budget <= 0:
+            # No decode is left for a joined read: each line is read as a run, as before
+            # (withheld there when it is text and that pass has no decode left either).
+            # shortcut: lines under the run floor then pass unread; charge both passes
+            # to one budget if a wrap that narrow shows up past 256 KiB.
+            continue
+        full = len(lines) - (len(lines[-1]) < width)
+        joined = "".join(lines)
+        budget -= len(joined)
+        decoded = decode(joined) if len(joined) >= row.min_length else None
+        if decoded is not None and holds_secret(decoded, depth + 1):
+            hit(start, block_end())
+            continue
+        if 2 <= full < len(lines):
+            # Without the shorter last line: whole when that line broke the decode, else
+            # only the end of the block, which is all a word under it can change.
+            first = 0 if decoded is None else max(0, full - _RETRY_MAX // width)
+            joined = "".join(lines[first:full])
+            budget -= len(joined)
+            decoded = decode(joined) if len(joined) >= row.min_length else None
+            if decoded is not None and holds_secret(decoded, depth + 1):
+                hit(start, starts[full - 1] + width)
+                continue
+        if not final and n - stop < _SETTLE and hold >= 0:
+            opens.append(hold)
+    return budget
+
+
 def detect_encoded(
     text: str,
     rows: tuple[EncodedRow, ...],
@@ -261,6 +506,13 @@ def detect_encoded(
         decoded = _decoded(run)
         if decoded is not None and holds_secret(decoded, depth + 1):
             hits.append(Hit(start, stop, row.id, row.tier, "encoded", "fixed_format"))
+    # Wrapped blocks spend a budget of their own, so a run is read as far as it was.
+    wrapped = "\n" in text or (not final and text.endswith("\r"))
+    reads = (row, final, depth, holds_secret, origin)
+    spare = DECODE_BUDGET
+    if wrapped:
+        blocks = list(_blocks(text, _SPLIT, _ALPHABET, 4, final))
+        spare = _read_blocks(text, blocks, _text_head, _decoded, True, reads, hits, opens, spare)
     # Hex digits are base64 characters too, but a hex run reads as base64 noise: its own read.
     for start, run in _runs(text, _HEX_SPLIT, row.min_length):
         end = start + len(run)
@@ -276,6 +528,9 @@ def detect_encoded(
         decoded = _hex_decoded(run)
         if decoded is not None and holds_secret(decoded, depth + 1):
             hits.append(Hit(start, end, row.id, row.tier, "encoded", "fixed_format"))
+    if wrapped:
+        blocks = list(_blocks(text, _HEX_SPLIT, "0123456789abcdefABCDEF", 2, final))
+        _read_blocks(text, blocks, _hex_text_head, _hex_decoded, False, reads, hits, opens, spare)
     if "%" not in text:
         return hits, opens
     for start, run in _runs(text, _PERCENT_SPLIT, row.min_length):

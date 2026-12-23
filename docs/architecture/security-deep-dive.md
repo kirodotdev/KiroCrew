@@ -878,7 +878,17 @@ would not be noticed.
 
 **Encoded credential detection has a floor.** Only an encoded run at or above the
 `encoded_credential` row's minimum length is decoded and re-read, so a shorter
-encoded fragment, or one split across messages, can pass.
+encoded fragment, or one split across messages, can pass. A base64 or hex encoding
+wrapped over lines (the default output of `base64`, `openssl base64`, `xxd -p` and
+MIME) is read joined when its lines are 16 to 128 characters wide, all of one width
+(a multiple of four characters for base64, of two for hex), one line break apart,
+with a shorter last line allowed, and a first line that decodes as text; a block
+whose joined decode holds a credential is masked as one. A wrap of another width, or
+lines indented or quoted, or a block past 256 KiB of wrapped text in one read, are
+still read one line at a time. A stream holds such a
+block up to 4 KiB; a longer one is masked whatever it holds, with up to one
+placeholder per chunk, but a part of it after a line that does not decode as text
+streams as written.
 
 **A credential no table row reads stays as written.** The rule table masks
 values that are credentials by their published format or their label, never a run

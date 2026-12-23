@@ -921,3 +921,84 @@ def test_a_completed_block_split_by_the_floor_keeps_its_retained_body_masked() -
     assert "SYNTHETIC_ALPHA" not in out
     assert "SYNTHETIC_OMEGA" not in out
     assert out == whole
+
+
+#: A labelled fake password ahead of more than 4 KiB of text, so its base64 block is
+#: past ``encoded.TEXT_HOLD_MAX`` before it ends (#57771).
+_LONG_WRAPPED = "db_password=" + synth(40, B64, 71) + "\n" + "plain log text line\n" * 250
+
+
+@pytest.mark.parametrize("entry", _ENTRIES)
+@pytest.mark.parametrize("size", [1, 50, 997])
+@pytest.mark.parametrize("sep", ["\n", "\r\n"])
+def test_a_wrapped_block_past_the_hold_bound_sends_none_of_its_lines(
+    entry: str, size: int, sep: str
+) -> None:
+    import base64
+
+    from redaction_structured_cases import wrapped
+
+    body = wrapped(base64.b64encode(_LONG_WRAPPED.encode()).decode(), 76, sep)
+    out = _fed(entry, _pieces(f"$ base64 notes.txt{sep}{body}{sep}$ done", size))
+    assert out.endswith(f"{sep}$ done")
+    assert not any(line in out for line in body.split(sep) if len(line) >= 16)
+
+
+@pytest.mark.parametrize("entry", _ENTRIES)
+def test_the_line_under_a_withheld_wrapped_block_keeps_its_first_word(entry: str) -> None:
+    import base64
+
+    from redaction_structured_cases import wrapped
+
+    body = wrapped(base64.b64encode(_LONG_WRAPPED.encode()).decode(), 76)
+    out = _fed(entry, [f"$ cmd\n{body}\n", "Build finished successfully.\n"])
+    assert out.endswith("]\nBuild finished successfully.\n")
+    assert body[:76] not in out
+    # 89 full lines and no padding: the word under them could be a last line.
+    full = wrapped(base64.b64encode((_LONG_WRAPPED + "x" * 20).encode()).decode(), 76)
+    assert len(full.rsplit("\n", 1)[1]) == 76
+    for size in (1, 50, 997):
+        out = _fed(entry, _pieces(f"$ cmd\n{full}\nnext_cmd args\n", size))
+        assert out.endswith("]\nnext_cmd args\n"), size
+        assert _fed(entry, _pieces(f"$ cmd\n{full}\ndone\n", size)).endswith("]\ndone\n"), size
+        assert not any(line in out for line in full.split("\n")), size
+
+
+@pytest.mark.parametrize("entry", _ENTRIES)
+@pytest.mark.parametrize("size", [1, 50, 64, 65, 300, 997])
+def test_a_wrapped_block_that_holds_no_credential_streams_as_written(entry: str, size: int) -> None:
+    import base64
+
+    from redaction_structured_cases import WRAPPED_BINARY, wrapped
+
+    clean = "The staging database moved to the new host on Monday; see the runbook.\n" * 40
+    for body in (WRAPPED_BINARY, wrapped(base64.b64encode(clean.encode()).decode(), 76)):
+        text = f"-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n\n# next\n"
+        assert _fed(entry, _pieces(text, size)) == text
+
+
+def test_a_decided_block_is_kept_past_the_fixed_tail_hold() -> None:
+    from kiro_crew.security.redaction_structured import encoded
+    from kiro_crew.security.redaction_structured.stream import TAIL
+
+    assert encoded._SETTLE > TAIL
+
+
+@pytest.mark.parametrize("entry", _ENTRIES)
+def test_a_long_clean_wrapped_block_fed_whole_is_not_held(entry: str) -> None:
+    import base64
+
+    from redaction_structured_cases import wrapped
+
+    body = wrapped(base64.b64encode(b"Build finished.\n" * 288).decode(), 76)
+    text = f"{body}\n$ "
+    s = _new_stream(entry)
+    out = s.feed(text)
+    assert _held_back(s) <= 512
+    for piece in _pieces(" next line of plain words\n" * 8, 7):
+        out += s.feed(piece)
+        assert _held_back(s) <= 512
+    out += s.flush()
+    # Past what a stream holds, its last line may be masked too; the text after it stays.
+    assert out.startswith(body[:-200])
+    assert out.endswith("\n$  next line of plain words\n" + " next line of plain words\n" * 7)
