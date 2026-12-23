@@ -117,12 +117,14 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           {sourceLine(source, owner, t)}
           {/* The owner turns an off script on right from its row. */}
           {owner && source.off && source.job && (
-            <>{' '}<Link to={`/schedule?job=${encodeURIComponent(source.job)}`} onClick={(event) => openSchedule(event, `/schedule?job=${encodeURIComponent(source.job ?? '')}`)} className="underline" data-testid="dashboard-refresh-turn-on">{t('pages.membersPage.dashboardRefresh.turn_on')}</Link></>
+            <>{' · '}<Link to={`/schedule?job=${encodeURIComponent(source.job)}`} onClick={(event) => openSchedule(event, `/schedule?job=${encodeURIComponent(source.job ?? '')}`)} className="underline" data-testid="dashboard-refresh-turn-on">{t('pages.membersPage.dashboardRefresh.turn_on')}</Link></>
           )}
         </span>
       ))}
       <span className="ml-auto" />
       {owner && waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
+      {/* A greyed button says why: every refresh waits to be turned on or restored. */}
+      {owner && allOff && waitS === 0 && <span data-testid="dashboard-refresh-all-off">{t('pages.membersPage.dashboardRefresh.all_off')}</span>}
       {owner && (
         <Btn type="button" disabled={allOff || waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
           {t('pages.membersPage.dashboardRefresh.button')}
@@ -134,7 +136,8 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           key={'changed-' + source.type}
           variant="inline"
           impact="partial"
-          message={t('pages.membersPage.dashboardRefresh.changed', { source: source.label || source.type })}
+          title={t('pages.membersPage.dashboardRefresh.changed_title', { source: source.label || source.type })}
+          message={t('pages.membersPage.dashboardRefresh.changed')}
           askAgent
           askAgentPrompt={t('pages.membersPage.dashboardRefresh.ask_restore', { source: source.label || source.type })}
           onStage={onStage}
@@ -146,7 +149,8 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           key={'failed-' + source.type}
           variant="inline"
           impact="partial"
-          message={t('pages.membersPage.dashboardRefresh.script_failed', { source: source.label || source.type, error: source.last_error || '' })}
+          title={t('pages.membersPage.dashboardRefresh.script_failed_title', { source: source.label || source.type })}
+          message={t('pages.membersPage.dashboardRefresh.script_failed', { error: source.last_error || '' })}
           askAgent
           askAgentPrompt={t('pages.membersPage.dashboardRefresh.ask_fix', { source: source.label || source.type, error: source.last_error || '' })}
           onStage={onStage}

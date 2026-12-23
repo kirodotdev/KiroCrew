@@ -5091,7 +5091,7 @@
         "outcome_discarded": "Discarded. The live page didn’t change.",
         "outcome_closed": "Preview ended. This is the live page now.",
         "outcome_undo": "To undo, ask {{name}} to restore the previous dashboard.",
-        "outcome_refresh_failed": "Its old refresh scripts weren't removed yet; they go at the next apply or restart."
+        "outcome_refresh_failed": "The old page's refresh scripts may still run until the next apply or restart. You don't need to do anything."
       },
       "browserLiveStage": {
         "stage_load_failed": "The agent's browser view couldn't load. Check the connection to the gateway, then try again.",
@@ -7044,18 +7044,21 @@
         "updated": "{{source}} · updated {{ago}}",
         "never": "{{source}} · no data yet",
         "too_soon": "Can refresh again in {{seconds}}s",
-        "script_failed": "{{source}} refresh failed: {{error}}",
+        "script_failed": "Error: {{error}}",
         "ask_fix": "My Dashboard refresh script for {{source}} fails with: {{error}}. Fix the script and apply the page again.",
         "read_failed": "Couldn't read the refresh state. It will try again.",
         "press_failed": "Couldn't run the refresh scripts. Try again.",
-        "not_started": "No refresh script could start: each one is paused or already running.",
-        "off": "{{source}} · off",
-        "turn_on": "Turn on in Schedule",
-        "off_teammate": "{{source}} · off until the Crew's owner turns it on",
-        "off_updated": "{{source}} · off · updated {{ago}}",
-        "off_teammate_updated": "{{source}} · off until the Crew's owner turns it on · updated {{ago}}",
-        "changed": "{{source}} won't refresh: its script file was changed after it was written.",
-        "ask_restore": "My Dashboard refresh script for {{source}} was changed on disk, so it won't run. Apply the page again to restore it."
+        "not_started": "No refresh could start: each one is off or already running. Turn one on in Schedule, or try again when it finishes.",
+        "off": "{{source}} refresh is off",
+        "turn_on": "Review and turn on in Schedule",
+        "off_teammate": "{{source}} refresh is off · the Crew's owner turns it on",
+        "off_updated": "{{source}} refresh is off · updated {{ago}}",
+        "off_teammate_updated": "{{source}} refresh is off · updated {{ago}} · the Crew's owner turns it on",
+        "changed": "Its script file was changed on disk after the page was applied.",
+        "ask_restore": "My Dashboard refresh script for {{source}} was changed on disk, so it won't run. Apply the page again to restore it.",
+        "all_off": "Turn on a refresh to use this",
+        "script_failed_title": "{{source}} refresh failed. Ask the agent to fix the script.",
+        "changed_title": "{{source}} refresh is stopped. Ask the agent to apply the page again."
       }
     },
     "migrationPage": {

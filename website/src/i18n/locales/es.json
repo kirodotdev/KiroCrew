@@ -11885,7 +11885,7 @@
         "outcome_discarded": "Descartada. La página activa no cambió.",
         "outcome_closed": "Vista previa terminada. Esta es la página activa ahora.",
         "outcome_undo": "Para deshacerlo, pídele a {{name}} que restaure el panel anterior.",
-        "outcome_refresh_failed": "Sus scripts de actualización anteriores aún no se quitaron; se quitan al aplicar de nuevo o al reiniciar."
+        "outcome_refresh_failed": "Los scripts de actualización de la página anterior pueden seguir ejecutándose hasta la próxima aplicación o reinicio. No tienes que hacer nada."
       },
       "browserLiveStage": {
         "stage_load_failed": "No se pudo cargar la vista del navegador del agente. Comprueba la conexión con el gateway y vuelve a intentarlo.",
@@ -21998,18 +21998,21 @@
         "updated": "{{source}} · actualizado {{ago}}",
         "never": "{{source}} · aún sin datos",
         "too_soon": "Podrás actualizar de nuevo en {{seconds}} s",
-        "script_failed": "Falló la actualización de {{source}}: {{error}}",
+        "script_failed": "Error: {{error}}",
         "ask_fix": "El script de actualización de {{source}} de mi panel falla con: {{error}}. Corrige el script y vuelve a aplicar la página.",
         "read_failed": "No se pudo leer el estado de actualización. Se volverá a intentar.",
         "press_failed": "No se pudieron ejecutar los scripts de actualización. Inténtalo de nuevo.",
-        "not_started": "Ningún script de actualización pudo iniciarse: todos están en pausa o ya en ejecución.",
-        "off": "{{source}} · apagado",
-        "turn_on": "Activar en Programación",
-        "off_teammate": "{{source}} · apagado hasta que el propietario de la Crew lo active",
-        "off_updated": "{{source}} · apagado · actualizado {{ago}}",
-        "off_teammate_updated": "{{source}} · apagado hasta que el propietario de la Crew lo active · actualizado {{ago}}",
-        "changed": "{{source}} no se actualizará: su archivo de script cambió después de escribirse.",
-        "ask_restore": "Mi script de actualización del panel para {{source}} cambió en el disco, así que no se ejecutará. Aplica la página de nuevo para restaurarlo."
+        "not_started": "No se pudo iniciar ninguna actualización: todas están desactivadas o ya en ejecución. Activa una en Programación o vuelve a intentarlo cuando termine.",
+        "off": "La actualización de {{source}} está desactivada",
+        "turn_on": "Revisar y activar en Programación",
+        "off_teammate": "La actualización de {{source}} está desactivada · la activa el propietario de la Crew",
+        "off_updated": "La actualización de {{source}} está desactivada · actualizado {{ago}}",
+        "off_teammate_updated": "La actualización de {{source}} está desactivada · actualizado {{ago}} · la activa el propietario de la Crew",
+        "changed": "Su archivo de script se cambió en el disco después de aplicar la página.",
+        "ask_restore": "Mi script de actualización del panel para {{source}} cambió en el disco, así que no se ejecutará. Aplica la página de nuevo para restaurarlo.",
+        "all_off": "Activa una actualización para usar esto",
+        "script_failed_title": "Falló la actualización de {{source}}. Pide al agente que corrija el script.",
+        "changed_title": "La actualización de {{source}} está detenida. Pide al agente que vuelva a aplicar la página."
       }
     },
     "tasksCapacityCard": {

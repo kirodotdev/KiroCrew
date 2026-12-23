@@ -11631,7 +11631,7 @@
         "outcome_discarded": "Verworfen. Die Live-Seite hat sich nicht geändert.",
         "outcome_closed": "Vorschau beendet. Das ist jetzt die Live-Seite.",
         "outcome_undo": "Zum Rückgängigmachen bitte {{name}}, das vorherige Dashboard wiederherzustellen.",
-        "outcome_refresh_failed": "Die alten Aktualisierungsskripte wurden noch nicht entfernt; das passiert beim nächsten Anwenden oder Neustart."
+        "outcome_refresh_failed": "Die Aktualisierungsskripte der alten Seite laufen eventuell bis zum nächsten Anwenden oder Neustart weiter. Du musst nichts tun."
       },
       "browserLiveStage": {
         "stage_load_failed": "Die Ansicht des Agent-Browsers konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut.",
@@ -21494,18 +21494,21 @@
         "updated": "{{source}} · aktualisiert {{ago}}",
         "never": "{{source}} · noch keine Daten",
         "too_soon": "Erneut aktualisierbar in {{seconds}} s",
-        "script_failed": "Aktualisierung von {{source}} fehlgeschlagen: {{error}}",
+        "script_failed": "Fehler: {{error}}",
         "ask_fix": "Das Aktualisierungsskript für {{source}} auf meinem Dashboard schlägt fehl mit: {{error}}. Korrigiere das Skript und wende die Seite erneut an.",
         "read_failed": "Der Aktualisierungsstatus konnte nicht gelesen werden. Es wird erneut versucht.",
         "press_failed": "Die Aktualisierungsskripte konnten nicht ausgeführt werden. Erneut versuchen.",
-        "not_started": "Kein Aktualisierungsskript konnte starten: Jedes ist pausiert oder läuft bereits.",
-        "off": "{{source}} · aus",
-        "turn_on": "In Zeitplan einschalten",
-        "off_teammate": "{{source}} · aus, bis der Besitzer der Crew es einschaltet",
-        "off_updated": "{{source}} · aus · aktualisiert {{ago}}",
-        "off_teammate_updated": "{{source}} · aus, bis der Besitzer der Crew es einschaltet · aktualisiert {{ago}}",
-        "changed": "{{source}} wird nicht aktualisiert: Die Skriptdatei wurde nach dem Schreiben geändert.",
-        "ask_restore": "Mein Dashboard-Aktualisierungsskript für {{source}} wurde auf der Festplatte geändert und läuft deshalb nicht. Wende die Seite erneut an, um es wiederherzustellen."
+        "not_started": "Keine Aktualisierung konnte starten: Jede ist aus oder läuft bereits. Schalte eine im Zeitplan ein oder versuche es erneut, wenn sie fertig ist.",
+        "off": "Aktualisierung von {{source}} ist aus",
+        "turn_on": "Im Zeitplan prüfen und einschalten",
+        "off_teammate": "Aktualisierung von {{source}} ist aus · der Besitzer der Crew schaltet sie ein",
+        "off_updated": "Aktualisierung von {{source}} ist aus · aktualisiert {{ago}}",
+        "off_teammate_updated": "Aktualisierung von {{source}} ist aus · aktualisiert {{ago}} · der Besitzer der Crew schaltet sie ein",
+        "changed": "Die Skriptdatei wurde auf dem Datenträger geändert, nachdem die Seite angewendet wurde.",
+        "ask_restore": "Mein Dashboard-Aktualisierungsskript für {{source}} wurde auf der Festplatte geändert und läuft deshalb nicht. Wende die Seite erneut an, um es wiederherzustellen.",
+        "all_off": "Schalte eine Aktualisierung ein, um dies zu nutzen",
+        "script_failed_title": "Aktualisierung von {{source}} fehlgeschlagen. Bitte den Agenten, das Skript zu reparieren.",
+        "changed_title": "Aktualisierung von {{source}} ist angehalten. Bitte den Agenten, die Seite erneut anzuwenden."
       }
     },
     "tasksCapacityCard": {

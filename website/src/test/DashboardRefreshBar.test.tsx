@@ -31,7 +31,7 @@ describe('DashboardRefreshBar', () => {
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-source').map((l) => l.textContent)).toEqual([
       'ci · no data yet',
-      "alarms · off until the Crew's owner turns it on",
+      "alarms refresh is off · the Crew's owner turns it on",
     ]))
     expect(screen.queryByTestId('dashboard-refresh-button')).toBeNull()
   })
@@ -55,11 +55,11 @@ describe('DashboardRefreshBar', () => {
     await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-source').map((l) => l.textContent)).toEqual([
       expect.stringMatching(/^ci · updated /),
       'tickets · no data yet',
-      'alarms · off',
+      'alarms refresh is off',
       'deploys · no data yet',
     ]))
     // A failing script is an error notice, with its error and the agent hand-off.
-    expect(screen.getByTestId('dashboard-refresh-script-failed')).toHaveTextContent('deploys refresh failed: upstream 503')
+    expect(screen.getByTestId('dashboard-refresh-script-failed')).toHaveTextContent('deploys refresh failed. Ask the agent to fix the script.Error: upstream 503')
     // Named apart from the page's own hover Refresh, which reloads the view.
     expect(button).toHaveTextContent('Refresh data')
     expect(button).not.toBeDisabled()
@@ -74,7 +74,7 @@ describe('DashboardRefreshBar', () => {
       wait_s: 0,
     })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
-    expect(await screen.findByTestId('dashboard-refresh-source')).toHaveTextContent('deploys · off')
+    expect(await screen.findByTestId('dashboard-refresh-source')).toHaveTextContent('deploys refresh is off')
     expect(screen.getByTestId('dashboard-refresh-script-failed')).toBeInTheDocument()
   })
 
@@ -82,6 +82,11 @@ describe('DashboardRefreshBar', () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { off: true, job: 'j 1' })], wait_s: 0 })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     expect(await screen.findByTestId('dashboard-refresh-turn-on')).toHaveAttribute('href', '/schedule?job=j%201')
+    // The row names what is off and that the script needs a look before it runs.
+    expect(screen.getByTestId('dashboard-refresh-source')).toHaveTextContent('ci refresh is off · Review and turn on in Schedule')
+    // The greyed button says why it is greyed.
+    expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled()
+    expect(screen.getByTestId('dashboard-refresh-all-off')).toHaveTextContent('Turn on a refresh to use this')
   })
 
   it('asks the page for unsaved drafts before opening Schedule', async () => {
@@ -107,7 +112,7 @@ describe('DashboardRefreshBar', () => {
     const staged: string[] = []
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" onStage={(text) => staged.push(text)} />)
     // The owner's wording shows once the owner query has answered.
-    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-source')).toHaveTextContent(/^deploys · off · updated /))
+    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-source')).toHaveTextContent(/^deploys refresh is off · updated /))
     fireEvent.click(within(screen.getByTestId('dashboard-refresh-script-failed')).getByRole('button'))
     expect(staged).toEqual([expect.stringContaining('upstream 503')])
   })
@@ -139,14 +144,14 @@ describe('DashboardRefreshBar', () => {
     await waitFor(() => expect(press).toHaveBeenCalled())
     await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).not.toBeDisabled())
     expect(screen.getByTestId('dashboard-refresh-script-changed')).toBeInTheDocument()
-    expect(screen.getByTestId('dashboard-refresh-press-failed')).toHaveTextContent('No refresh script could start')
+    expect(screen.getByTestId('dashboard-refresh-press-failed')).toHaveTextContent('No refresh could start')
   })
 
   it('a script changed after it was written shows an error notice', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { changed: true })], wait_s: 0 })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     expect(await screen.findByTestId('dashboard-refresh-script-changed')).toHaveTextContent(
-      "ci won't refresh: its script file was changed after it was written.",
+      'ci refresh is stopped. Ask the agent to apply the page again.Its script file was changed on disk after the page was applied.',
     )
   })
 
@@ -157,7 +162,7 @@ describe('DashboardRefreshBar', () => {
     )
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
-    expect(await screen.findByTestId('dashboard-refresh-press-failed')).toHaveTextContent('No refresh script could start')
+    expect(await screen.findByTestId('dashboard-refresh-press-failed')).toHaveTextContent('No refresh could start')
     expect(screen.getByTestId('dashboard-refresh-button')).not.toBeDisabled()
   })
 
