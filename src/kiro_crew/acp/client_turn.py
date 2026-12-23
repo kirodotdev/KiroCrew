@@ -765,10 +765,9 @@ async def _consult_liveness_model_wait(self: AcpClient) -> tuple[str, str]:
 async def send_message(self: AcpClient, message: str, timeout: float | None = None) -> str:
     """Send a prompt and return the full response text."""
     timeout = await _effective_prompt_timeout_async(timeout)
-    ticket = await request_limit_gate.admit(self, self.backend)
-    if ticket.aborted:
-        return ""
-    try:
+    async with request_limit_gate.admitted(self, self.backend) as ticket:
+        if ticket.aborted:
+            return ""
         self._cancelled = False
         self._turn_done.clear()
         try:
@@ -779,8 +778,6 @@ async def send_message(self: AcpClient, message: str, timeout: float | None = No
             _release_unsent_turn(self)
             raise
         return await self._read_prompt_response(req_id, timeout)
-    finally:
-        ticket.release()
 
 
 def _release_unsent_turn(client: AcpClient) -> None:
@@ -950,11 +947,10 @@ async def stream_events(
     """
     timeout = await _effective_prompt_timeout_async(timeout)
     # Kiro's per-user request limit: a Stop during the wait sends nothing.
-    ticket = await request_limit_gate.admit(self, self.backend)
-    if ticket.aborted:
-        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
-        return
-    try:
+    async with request_limit_gate.admitted(self, self.backend) as ticket:
+        if ticket.aborted:
+            yield AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
+            return
         self._cancelled = False
         self._turn_done.clear()
         try:
@@ -995,8 +991,6 @@ async def stream_events(
                         shared=False,
                     )
                 yield event
-    finally:
-        ticket.release()
 
 
 async def stream_unsolicited(

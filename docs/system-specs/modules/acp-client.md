@@ -5840,7 +5840,9 @@ The rules below apply while it is on.
 
 - **Admission.** `AcpSessionHandle.prompt` and the direct client's `stream_events`
   and `send_message` await `request_limit_gate.admit(owner, backend)` before the
-  prompt is built and written, and release the ticket when the prompt ends.
+  prompt is built and written, and release the ticket when the prompt ends. The two
+  direct client paths enter `request_limit_gate.admitted(owner, backend)`, an
+  `async with` block that awaits `admit` and releases the ticket when the block ends.
   `send_message_stream` has no callers and is not gated. Only the Kiro backends (`kas` and the kiro-cli harness, runtime id `""`)
   are counted or held.
 - **Report.** `_raise_acp_error` calls `pace_user_rate_limit`, which reports each

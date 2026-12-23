@@ -46,12 +46,13 @@ their own event loop.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import random
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -635,6 +636,20 @@ async def admit(owner: object, backend: str) -> Ticket:
     return await current.admit(owner, backend)
 
 
+@contextlib.asynccontextmanager
+async def admitted(owner: object, backend: str) -> AsyncIterator[Ticket]:
+    """:func:`admit` for an ``async with`` block, which releases the ticket when it ends.
+
+    The block runs for an aborted ticket too, so the caller reads ``ticket.aborted``
+    first. Releasing an aborted ticket does nothing.
+    """
+    ticket = await admit(owner, backend)
+    try:
+        yield ticket
+    finally:
+        ticket.release()
+
+
 def note_throttle() -> None:
     """Report one per-user throttle; never raises into the error path."""
     current = _gate
@@ -738,6 +753,7 @@ __all__ = [
     "abort_waiting",
     "active",
     "admit",
+    "admitted",
     "bind",
     "cool_remaining",
     "cool_until_wall",

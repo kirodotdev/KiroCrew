@@ -392,6 +392,31 @@ async def test_without_an_installed_gate_nothing_is_held_or_recorded():
     assert rlg.cool_until_wall() is None and not rlg.active()
 
 
+@pytest.mark.asyncio
+async def test_an_admitted_block_releases_its_ticket_however_it_ends():
+    gate = rlg.install(_gate(_Clock()))
+
+    async def _stream():
+        async with rlg.admitted(object(), KAS):
+            yield 1
+            yield 2
+
+    try:
+        async with rlg.admitted(object(), KAS) as ticket:
+            assert ticket.counted and gate.in_flight == 1
+        assert gate.in_flight == 0
+        with pytest.raises(RuntimeError):
+            async with rlg.admitted(object(), KAS):
+                raise RuntimeError("the send failed")
+        assert gate.in_flight == 0
+        stream = _stream()
+        assert await stream.__anext__() == 1 and gate.in_flight == 1
+        await stream.aclose()
+        assert gate.in_flight == 0
+    finally:
+        rlg.uninstall()
+
+
 class _Throttle(Exception):
     user_rate_limit = True
     user_rate_limit_gated = True
