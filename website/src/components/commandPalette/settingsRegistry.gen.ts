@@ -2886,6 +2886,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.dynamic_dashboard_cards"
   },
   {
+    "id": "developer.automations-tab",
+    "label": "Automations tab",
+    "labelKey": "pages.developer.featurePreviewsTab.automations",
+    "hint": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.bot-messaging",
     "label": "Bot messaging",
     "labelKey": "pages.developer.featurePreviewsTab.bot_messaging",

@@ -12669,6 +12669,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.automations",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: automations",
+      "help": "Turn on the 'automations' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.background_compaction",
       "kind": "core",
       "type": "boolean",
