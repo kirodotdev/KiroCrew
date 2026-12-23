@@ -85,6 +85,31 @@ async def test_a_session_whose_close_went_unanswered_waits_for_the_reap_too(runt
 
 
 @pytest.mark.asyncio
+async def test_an_engine_that_dies_while_the_heaps_are_read_is_reaped_first(
+    runtime_fabric_on, monkeypatch
+):
+    events: list[str] = []
+    table = FabricRuntimeOwnership()
+    old = _Engine(51, events)
+
+    async def spawn_old():
+        return old
+
+    async def spawn_new():
+        events.append("spawn new")
+        return _Engine(52, events)
+
+    await table.acquire("k", "dashboard:chat-1", spawn_old, cap=4)
+
+    async def dies(*_args: object) -> None:
+        old.dead = True
+
+    monkeypatch.setattr(table.heap, "measure", dies)
+    await finished(table.acquire("k", "dashboard:chat-1", spawn_new, cap=4), "its return")
+    assert events == ["kill 51", "spawn new"]
+
+
+@pytest.mark.asyncio
 async def test_a_runtime_whose_process_already_exited_is_not_killed_again(runtime_fabric_on):
     events: list[str] = []
     table = FabricRuntimeOwnership()

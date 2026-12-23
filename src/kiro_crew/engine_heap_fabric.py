@@ -17,7 +17,7 @@ The engine's heap flag is not raised: 64 text chats use a tenth of the default, 
 higher limit left up to 1.3 GiB more resident after a burst.
 
 A history is the part of the engine's own ``messages.jsonl`` a compaction has not replaced
-(:class:`_History`); the whole file can be ten times that. Every file read is off the loop
+(:class:`_History`); the whole file can be ten times that. Every history is read off the loop
 (:meth:`EngineHeap.measure`, awaited before a placement), so the placement itself reads
 memory only. Fabric-only: main's path never imports this module.
 """
@@ -25,6 +25,7 @@ memory only. Fabric-only: main's path never imports this module.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
@@ -224,6 +225,13 @@ class EngineHeap:
             else:
                 self.histories[sid] = history
         self._all_mib = sum(h.mib for h in self.histories.values())
+
+    def note_engine(self, runtime: Any) -> None:
+        """Read a new engine's heap limit, before any start can join it. No wait, so nothing
+        comes between its launch and its place in the table: a few lines of ``/proc``."""
+        if _is_kas(runtime) and (pid := _pid(runtime)):
+            with contextlib.suppress(OSError, ValueError):
+                self.limits[pid] = default_heap_mib(_engine_memory_mib(pid))
 
     def _read(
         self, known: dict[str, _History | None], pids: set[int]

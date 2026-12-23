@@ -35,7 +35,7 @@ from kiro_crew.acp.kas_transport import build_kas_bundle_argv
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.config import paths
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import default_timeout, finished
+from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
 
 fabric = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -192,6 +192,34 @@ async def test_rf_row_114_an_engine_near_its_heap_limit_founds_a_sibling(table, 
     first = [p for p in placed if p.runtime is placed[0].runtime]
     assert 40 < len(first) < 56
     assert len(table._entries) == 2
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_a_start_that_waited_on_a_launch_asks_the_new_engines_heap(table, record):
+    """Two chats of 2,000 MiB each, resumed together: one engine's 4,096 MiB holds one."""
+    launching, go = asyncio.Event(), asyncio.Event()
+    offsets = itertools.count(1)
+
+    async def spawn():
+        launching.set()
+        await go.wait()
+        return _Runtime(next(offsets))
+
+    def resume(name: str):
+        loads = record(name, _said(2000))
+        placed = table.acquire("k", f"dashboard:chat-{name}-1", spawn, cap=64, loads=loads)
+        return _as_class(True, placed)
+
+    first = resume("a")
+    await finished(launching.wait(), "the launch began")
+    second = resume("b")
+    await finished(
+        async_wait_until(lambda: any(len(f.sessions) == 2 for f in table._foundings)),
+        "the second start waits on it",
+    )
+    go.set()
+    placed = await finished(asyncio.gather(first, second), "both placed")
+    assert placed[0].runtime is not placed[1].runtime
 
 
 @pytest.mark.asyncio

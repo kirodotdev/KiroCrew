@@ -373,10 +373,6 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         loads: str = "",
     ) -> Acquisition:
         """:meth:`acquire`'s placement; each wait for a place appends to *parked*."""
-        # A dead runtime this session was on is dropped, and reaped, before any
-        # placement: its live engine would keep owning the session.
-        self._drop_dead()
-        await self._await_reap(session_key)
         from kiro_crew import cpu_lane
         from kiro_crew.agent_budget import AGENT_BUDGET, LIMIT_TTL_SECS
 
@@ -386,7 +382,10 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         while True:
             if cap > 1:
                 await self.heap.measure(self._entries, session_key, loads)
+            # A dead runtime this session was on is dropped, and reaped, before any
+            # placement: its live engine would keep owning the session.
             self._drop_dead()
+            await self._await_reap(session_key)
             back = runtime_recovery_fabric.place(self, key, session_key, cap, person)
             if back is runtime_recovery_fabric.WAIT:
                 await self._park(PLACE_RECHECK_SECS, clock, parked, session_key)
@@ -518,6 +517,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                     "not share chats, or it defers MCP tools); published closed to joins",
                     _pid_of(runtime),
                 )
+            if cap > 1:
+                self.heap.note_engine(runtime)  # the starts waiting on this launch ask next
             self._entries.append(entry)
             founding.entry = entry
             return self._mint(entry, session_key, cap=cap, joined=False)
