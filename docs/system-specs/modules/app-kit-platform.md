@@ -15312,7 +15312,10 @@ directory is hidden from sandboxes and refused by agent file tools. `save_floor`
 creates an absent record with an atomic write, synced with its directory, or checks
 an existing record without overwriting it. A process lock is enough: `GatewayLock`
 refuses a second gateway on the same data home. Missing records add no floor; unreadable, malformed,
-wrong-key or unknown-tier records refuse open and start. Transcript edits,
+wrong-key or unknown-tier records refuse open and start. One function, `present`, asks whether a
+record or a transcript is there: only "not found" means no, and any other error (a folder that
+may not be searched, a file or a dangling link in the folder's place) keeps the chat closed or
+the record kept. Transcript edits,
 compaction and vouch withdrawal leave floors intact. An open that asks for no
 floor on a live slot reads no record and takes no lock: it answers as before level 105.
 
@@ -15330,8 +15333,8 @@ mint do not yield.
 **A chat with a floor takes no link.** A turn on a linked session runs in that
 session's process, which the chat's record does not cover, so `link_refused` answers
 for both sides: the chat whose slot would be linked and the chat the link names. It
-asks only whether the record file exists, so a damaged record counts. Two doors ask
-it. Reopening from history (`restore_inputs.reopened_link`) drops the link the transcript's
+asks only whether the record is there, so a damaged record counts. Where it cannot tell
+it raises, so the reopen fails with the chat closed and its link kept. Two doors ask it. Reopening from history (`restore_inputs.reopened_link`) drops the link the transcript's
 line names, logs and audits it (`_refuse_foreign_link`) and opens the chat on its own
 session. A finished workflow whose chat is closed gets no `workflow-<run>` tab, which
 would be linked to that chat; the result stays on the run record

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 import threading
+from unittest.mock import Mock
 
 import pytest
 from chat_test_helpers import _make_state
@@ -11,6 +14,7 @@ from sandbox_floor_helpers import session_manager, share_store, started_tier
 from test_workflows_private_outputs import State
 from test_workflows_private_outputs import world as _world
 
+from conftest import requires_symlinks
 from kiro_crew import chat_sandbox_floor
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
@@ -123,7 +127,7 @@ async def _starts_at_its_floor(key, damaged):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("record", ["readable", "damaged", "none"])
+@pytest.mark.parametrize("record", ["readable", "damaged", "none", "cannot-tell"])
 @pytest.mark.parametrize("floored", ["own", "target"])
 async def test_a_reopened_chat_takes_no_link_where_either_side_has_a_floor(
     tmp_path, monkeypatch, floored, record
@@ -136,15 +140,22 @@ async def test_a_reopened_chat_takes_no_link_where_either_side_has_a_floor(
     share_store(monkeypatch, state)
     own, target = "dashboard:floor-reopened", "dashboard:floor-other"
     holder = own if floored == "own" else target
-    if record != "none":
+    if record in ("readable", "damaged"):
         await _strict_record(state, holder)
     if record == "damaged":
         chat_sandbox_floor.floor_path(holder).write_text("{not json")
+    if record == "cannot-tell":
+        closed = Mock(side_effect=PermissionError("the record folder may not be searched"))
+        monkeypatch.setattr(chat_sandbox_floor, "present", closed)
     log = state.conversation_log
     await asyncio.to_thread(log.append, own, "user", "saved")
     await asyncio.to_thread(log.update_metadata, own, {"linked_session_key": target})
     async with TestClient(TestServer(_make_app(state))) as http:
         resp = await http.post("/api/chat/slots/floor-reopened/resume", json={"key": own})
+        if record == "cannot-tell":  # it stays closed, and an ordinary chat keeps its link
+            assert resp.status == 500 and not state._slots
+            assert log.get_metadata(own)["linked_session_key"] == target
+            return
         assert resp.status == 200
     slot = state._slots["floor-reopened"]
     linked = record == "none"  # a chat with no floor on either side keeps its link
@@ -195,6 +206,63 @@ async def test_a_floored_chat_gets_no_linked_workflow_result_tab(world, caplog, 
 def test_a_link_is_refused_by_the_record_of_either_side(link, keys, refused):
     chat_sandbox_floor.save_floor("dashboard:floored", "strict")
     assert chat_sandbox_floor.link_refused(link, *keys) is refused
+
+
+_POSIX_MODES = pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="POSIX modes"
+)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "no-record",
+        "no-folder",
+        pytest.param("closed-file", marks=_POSIX_MODES),
+        pytest.param("closed-folder", marks=_POSIX_MODES),
+        "folder-is-a-file",
+        pytest.param("dangling-link", marks=requires_symlinks),
+        pytest.param("looping-link", marks=requires_symlinks),
+        pytest.param("folder-is-a-dangling-link", marks=requires_symlinks),
+    ],
+)
+def test_only_not_found_means_that_there_is_no_record(tmp_path, monkeypatch, state):
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    key = "dashboard:floored"
+    record = chat_sandbox_floor.floor_path(key)
+    folder = record.parent
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    if state == "folder-is-a-file":
+        folder.write_text("")
+    elif state == "folder-is-a-dangling-link":
+        folder.symlink_to(tmp_path / "gone", target_is_directory=True)
+    elif state != "no-folder":
+        folder.mkdir()
+    if state.startswith("closed"):
+        chat_sandbox_floor.save_floor(key, "strict")
+        (record if state == "closed-file" else folder).chmod(0)
+    elif state.endswith("ing-link") and not state.startswith("folder"):
+        record.symlink_to(record if state == "looping-link" else tmp_path / "gone")
+    try:
+        try:
+            there = chat_sandbox_floor.present(record)
+        except OSError:
+            there = None  # cannot tell
+        if state in ("no-record", "no-folder"):
+            assert there is False
+            assert not chat_sandbox_floor.link_refused("cron:plain", key)
+            assert chat_sandbox_floor.read_floor(key) == ""
+        else:
+            assert there is not False
+            try:
+                assert chat_sandbox_floor.link_refused("cron:plain", key)
+            except OSError:
+                assert there is None  # stops the reopen
+            with pytest.raises(OSError):
+                chat_sandbox_floor.read_floor(key)
+    finally:
+        if state.startswith("closed"):
+            folder.chmod(0o700)
 
 
 @pytest.mark.asyncio

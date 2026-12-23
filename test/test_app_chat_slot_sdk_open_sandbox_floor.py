@@ -408,7 +408,7 @@ async def test_retirement_preserves_a_floor_when_it_cannot_unlink(tmp_path, monk
     chat_sandbox_floor.note_floor(SESSION, "strict")
     if holder == "unreadable":
         refuse = Mock(side_effect=PermissionError("the folder cannot be read"))
-        monkeypatch.setattr(state.conversation_log, "has_log", refuse)
+        monkeypatch.setattr(chat_sandbox_floor, "has_transcript", refuse)
     elif holder == "failed-unlink":
         unlink = Path.unlink
 
@@ -973,7 +973,7 @@ async def test_a_key_in_another_letter_case_cannot_shed_the_floor(tmp_path, monk
         transcript.parent.mkdir(parents=True, exist_ok=True)
         transcript.write_text("{}\n")
         # As on a case-sensitive volume, where the deleted chat's own name finds no file.
-        monkeypatch.setattr(state.conversation_log, "has_log", lambda key: False)
+        monkeypatch.setattr(chat_sandbox_floor, "has_transcript", lambda log, key: False)
         await chat_sandbox_floor.retire_floor(state, SESSION)
         assert _path().read_bytes() == before
         return

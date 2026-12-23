@@ -593,7 +593,9 @@ class ChatSlotSDK:
                     raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
                 known = existing is not None or provider is not None or saved_meta or saved
                 # A transcript whose metadata cannot be read is still a chat.
-                if known or (sandbox is not None and log is not None and log.has_log(own_key)):
+                if known or (
+                    sandbox is not None and log is not None and floors.has_transcript(log, own_key)
+                ):
                     floors.check_fixed_floor(saved, requested)
                     return saved
                 if self.is_legacy_key(key):

@@ -134,6 +134,29 @@ def floor_path(session_key: str) -> Path:
     return data_home() / DURABLE_VOUCH_DIR_NAME / f"{digest}.floor.json"
 
 
+def present(path: Path) -> bool:
+    """Whether *path* names anything, a dangling link included. Blocking.
+
+    Only "not found" is absence; every other error raises ``OSError``. ``lexists``, and from
+    Python 3.14 ``Path.exists``, answer ``False`` for a folder that may not be searched. A folder
+    that is a dangling link, and on Windows one that is a file, say "not found" too, so
+    the nearest name above has to be a real folder.
+    """
+    try:
+        os.lstat(path)
+    except FileNotFoundError as exc:
+        above = next((folder for folder in path.parents if os.path.lexists(folder)), None)
+        if above is not None and not os.path.isdir(above):
+            raise OSError(f"Cannot look for {path.name!r}: {above} is not a folder") from exc
+        return False
+    return True
+
+
+def has_transcript(log: Any, session_key: str) -> bool:
+    """Whether *log* holds this key's own transcript. Blocking; ``OSError`` as :func:`present`."""
+    return present(log._dir / f"{_stem(session_key)}.jsonl")
+
+
 def read_floor(session_key: str) -> str:
     """Read a durable floor. Only absence means none; any other failure raises OSError."""
     return _read_record(session_key)[1]
@@ -144,10 +167,11 @@ def link_refused(link: str, *chat_keys: str) -> bool:
 
     True when either side has a floor record: a turn on a linked session runs in that
     session's process, which the chat's own record does not cover. A record that cannot
-    be read counts, so this asks for the file only, with no read.
+    be read counts. Raises ``OSError`` when it cannot tell, which stops the caller: an
+    ordinary chat must not lose its link to a passing fault.
     """
     keys = {_key(key) for key in chat_keys}
-    return keys != {_key(link)} and any(os.path.lexists(floor_path(key)) for key in (*keys, link))
+    return keys != {_key(link)} and any(present(floor_path(key)) for key in (*keys, link))
 
 
 def other_spelling(session_key: str) -> bool:
@@ -161,21 +185,17 @@ def saved_in_another_case(log: Any, session_key: str) -> bool:
     A folder that exists and cannot be listed raises ``OSError``.
     """
     own, folded = f"{_stem(session_key)}.jsonl", f"{_key(session_key)}.jsonl"
-    try:
-        names = os.listdir(log._dir)
-    except FileNotFoundError:
-        return False
+    names = os.listdir(log._dir) if present(log._dir) else ()
     return any(name != own and name.casefold() == folded for name in names)
 
 
 def _read_record(session_key: str) -> tuple[str, str]:
     """The stem a record was made for, and its floor; two empty strings for no record."""
+    path = floor_path(session_key)
     try:
-        raw = json.loads(floor_path(session_key).read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        if floor_path(session_key).is_symlink():
-            raise OSError(f"Cannot read the sandbox floor for {session_key!r}") from exc
-        return "", ""
+        if not present(path):
+            return "", ""
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as exc:
         raise OSError(f"Cannot read the sandbox floor for {session_key!r}") from exc
     if (
@@ -310,10 +330,9 @@ def remove_floor(session_key: str) -> None:
     path = floor_path(session_key)
     with _WRITE_LOCK:
         try:
-            path.unlink()
-            atomic_write.fsync_dir(path.parent)
-        except FileNotFoundError:
-            pass
+            if present(path):
+                path.unlink()
+                atomic_write.fsync_dir(path.parent)
         except OSError:
             logger.warning("Cannot retire sandbox floor %r", session_key, exc_info=True)
             return
@@ -341,7 +360,7 @@ async def retire_floor(state: Any, session_key: str) -> None:
             if saved_in_another_case(log, session_key):
                 return True
             named = ""
-        return log.has_log(named or session_key)
+        return has_transcript(log, named or session_key)
 
     def remove() -> None:
         try:

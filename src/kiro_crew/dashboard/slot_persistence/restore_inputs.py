@@ -572,7 +572,8 @@ def reopened_link(meta: dict, slot_key: str, history_key: str) -> str:
     """The line's link a History reopen of *history_key* as *slot_key* takes, else ``""``.
 
     Refused where either side has a sandbox floor (``chat_sandbox_floor.link_refused``):
-    the chat then opens on its own session, as a restart opens it.
+    the chat then opens on its own session, as a restart opens it. Where that cannot be
+    told, the ``OSError`` fails the reopen: the chat stays closed and keeps its link.
     """
     from kiro_crew.chat_sandbox_floor import link_refused
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
