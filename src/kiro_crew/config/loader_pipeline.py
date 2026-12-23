@@ -145,6 +145,7 @@ from kiro_crew.config.sections import (
     KiroCrewAgentConfig,
     MemoryStoreConfig,
     MonitoringConfig,
+    PodsConfig,
     PublishConfig,
     ResourceLimitsConfig,
     SkillsConfig,
@@ -1153,6 +1154,10 @@ def build_config(
     messaging_data = _coerced_section(data, "messaging", _degraded)
     telemetry_data = _coerced_section(data, "telemetry", _degraded)
     channel_servers_data = _coerced_section(data, "channel_servers", _degraded)
+    if not isinstance(channel_servers_data.get("servers", {}), dict) or any(
+        not isinstance(entry, dict) for entry in channel_servers_data.get("servers", {}).values()
+    ):
+        _degraded.add("channel_servers")
     watchdog_data = _coerced_section(data, "watchdog", _degraded)
     work_ledger_data = _coerced_section(data, "work_ledger", _degraded)
     power_data = _coerced_section(data, "power", _degraded)
@@ -1476,6 +1481,8 @@ def build_config(
         # There is deliberately NO ``enabled`` key read here — see
         # ComputerUseConfig's docstring and computer_use_state_path().
         computer_use=_build_computer_use_config(computer_use_data),
+        # An unknown pods.sign_in reads as "host", what pods did before it existed.
+        pods=PodsConfig.from_raw(_coerced_section(data, "pods", _degraded)),
         # A bad entry costs that one binding: the project keeps the default
         # credential chain (aws_project_profiles.coerce_project_profiles).
         aws=AwsConfig(

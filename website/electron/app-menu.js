@@ -112,9 +112,16 @@ function buildMenuTemplate(deps) {
           {
             id: "file-menu",
             // Windows/Linux home for Settings; the quit role renders as
-            // "Exit" on Windows and "Quit" on Linux.
+            // "Exit" on Windows and "Quit" on Linux. Electron's role table
+            // gives quit CommandOrControl+Q everywhere except Windows, so the
+            // chord is spelled out here: Ctrl+Q quits on both (#52165), and
+            // the role still runs the quit the menu click runs.
             label: "File",
-            submenu: [settingsItem, { type: "separator" }, { role: "quit" }],
+            submenu: [
+              settingsItem,
+              { type: "separator" },
+              { role: "quit", accelerator: "CommandOrControl+Q" },
+            ],
           },
         ]),
     { id: "edit-menu", role: "editMenu" },

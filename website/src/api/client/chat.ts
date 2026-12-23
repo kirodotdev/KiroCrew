@@ -375,11 +375,11 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       }).then(j).then(receipt => { noteCrewSteerReceipt(worker, receipt); return receipt })
     },
     /** Decide one of a root's workers' pending tool approvals from the root's
-     *  approval card: Approve or Reject once, or Trust this worker
-     *  (`POST .../crew-workers/{worker}/approve`, the per-slot approve route on the
-     *  worker's own slot). */
-    crewWorkerApprove: (root: string, worker: string, action: 'approve' | 'reject' | 'trust', requestId: string, requestMid: string, requestInstance = ''): Promise<{ ok?: boolean }> =>
-      post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/' + encodeURIComponent(worker) + '/approve', { action, request_id: requestId, request_mid: requestMid, request_instance: requestInstance }).then(j),
+     *  approval card: Approve or Reject once, Trust this worker, or a deny-rule override
+     *  card's own allows (`POST .../crew-workers/{worker}/approve`, the per-slot approve
+     *  route on the worker's own slot). `scope` as on `decideApproval`. */
+    crewWorkerApprove: (root: string, worker: string, action: 'approve' | 'reject' | 'trust' | 'deny_override_once' | 'deny_override_session', requestId: string, requestMid: string, requestInstance = '', scope?: 'session'): Promise<{ ok?: boolean }> =>
+      post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/' + encodeURIComponent(worker) + '/approve', { action, request_id: requestId, request_mid: requestMid, request_instance: requestInstance, ...(scope ? { scope } : {}) }).then(j),
     /** How many tabs this gateway's startup restore listed but could not show.
      *
      *  `reported: false` means the restore has not answered yet, which is not the
@@ -576,7 +576,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     sideClose: closeSide,
     sideStop: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/side/stop', {}).then(j) as Promise<{ ok: boolean }>,
     chatMode: (mode: string, slot?: string) => post('/api/chat/mode', { mode, slot: slot || '' }).then(j),
-    /** Owner only. The picker's All chats pill: `mode` becomes the new-chat default and goes to every open chat the owner drives, own picks included; `off` turns All chats off (new chats open on Normal, no chat changes). `slot` is where it was pressed; `shown` is the All chats mode the picker displayed, and 409 `all_chats_changed` answers a press whose `shown` is no longer the mode. 409 `gateway_yolo_on` while YOLO is on for the whole gateway. */
+    /** Owner only. Settings' "Apply to open chats" switch (Default Approval Mode), when turned on: `mode` becomes the new-chat default and goes to every open chat the owner drives, own picks included; `off` turns All chats off (new chats open on Normal, no chat changes). `slot` is where it was pressed (empty from Settings); `shown` is the All chats mode the row displayed, and 409 `all_chats_changed` answers a press whose `shown` is no longer the mode. 409 `gateway_yolo_on` while YOLO is on for the whole gateway. */
     chatAllChatsMode: (mode: 'off' | 'normal' | 'trust_reads' | 'approve_for_me' | 'trust', slot: string, shown?: string) => post('/api/chat/all-chats-mode', shown === undefined ? { mode, slot } : { mode, slot, shown }).then(j) as Promise<{ ok: boolean; mode: string; applied: number; /** False when the mode took effect but the disk did not keep it; absent means saved. */ saved?: boolean }>,
     /** Owner only. Where YOLO applies: off, the whole gateway, or each chat's own pick. */
     chatYoloScope: (scope: 'off' | 'gateway' | 'chat') => post('/api/chat/yolo-scope', { scope }).then(j) as Promise<{ ok: boolean; scope: string }>,

@@ -1522,9 +1522,9 @@ An MCP server the agent calls may gate a tool on a human answer -- a confirmatio
 a short form, a link to visit -- by sending its agent an `elicitation/create`. Kiro
 Crew is the ACP CLIENT of that agent, so the ask reaches it as a server->client
 request (`elicitation/create` on a standard harness, `_kiro/mcp/elicitation` on
-KAS) and is put to the person as a card. A live YOLO or the chat's "Trust all
-tools" accepts a confirm-only ask (a form with no fields) with no card, for a call
-of the agent's own it approved on a turn the owner sent;
+KAS) and is put to the person as a card. A live YOLO or the chat's Trust
+accepts a confirm-only ask (a form with no fields) with no card, for a call it
+approved on a turn that follows the chat's mode;
 every other ask waits for a person, and a session with no person reachable
 declines. The wire shapes, the fail-closed parse, the
 consumer opt-in and the dashboard route are in
@@ -2680,6 +2680,22 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   `admission.derive_resident_ceiling`: `max_backends`, raised to the number of
   stubbed servers when that is higher, because every stubbed server needs one
   pooled backend and the ones past the cap lost their tools in every chat.
+  The cap counts pool keys without their `binary_version`
+  (`PoolKey.without_build`, also the key a `ResidentSlot` carries), so each
+  server takes one slot whatever its build. A binary upgrade re-keys a server
+  while long-lived stubs stay attached to the old backend, and counting every
+  build let those older builds refuse the new one, so new chats lost the
+  server's tools. At the cap, `_make_room_locked` admits a new build of a server
+  already counted, or another server while fewer than `max_backends` are
+  counted, with nothing evicted. Only for a server with no slot at a full count
+  does the LRU evict other backends, and only those of the least recently used
+  server whose every entry is idle, unreserved and unpinned, with no pending
+  slot (`_freeable_server_locked`), since evicting part of a server still in use
+  frees nothing. The pool can therefore hold more entries than `max_backends`
+  while older builds still serve open chats; `HostBudget` still charges every
+  spawn. An older build is reclaimed only as any idle backend is (the idle sweep,
+  or the credential drain), so a kept-alive server keeps its idle older build
+  until gatewayd restarts.
 
 Acquisition order inside `_acquire_backend`'s spawn closure -- after the per-key
 `_spawn_locks` dedup and after `CircuitBreaker.allow`, so a permit is never held

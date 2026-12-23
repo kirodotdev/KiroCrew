@@ -812,6 +812,14 @@ class BackgroundRequest(BaseModel):
     """
     The rule's family, which names what it protects.
     """
+    deny_override_irreversible: str | None = None
+    """
+    Set when the refused command cannot be undone. The high-risk row's reason.
+    """
+    deny_override_once_only: str | None = None
+    """
+    Set when an allow covers this one call only.
+    """
     deny_override_reason: str | None = None
     """
     The rule's reason.
@@ -819,6 +827,10 @@ class BackgroundRequest(BaseModel):
     deny_override_rule: str | None = None
     """
     Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
+    """
+    deny_override_session_only: str | None = None
+    """
+    Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
     """
     id: str
     """
@@ -832,6 +844,10 @@ class BackgroundRequest(BaseModel):
     run_task_id: str | None = None
     """
     The task run a task gate belongs to.
+    """
+    session_allow: str | None = None
+    """
+    Set when an allow covers this kind of call for the rest of the chat's session. Names each scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when none is a cloud service.
     """
     soft_confirm: str | None = None
     """
@@ -1932,7 +1948,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
     """
 
 

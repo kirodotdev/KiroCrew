@@ -937,8 +937,9 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
     assert [k for k, _p in state.frames] == [dash_bt.WS_WAKE_STATE]
 
 
-def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
+def test_a_wake_follows_the_chats_mode_for_a_deny_rule_unless_a_teammate_may_exist(monkeypatch):
     import kiro_crew.shared_crew.preview as shared
+    from kiro_crew.dashboard import deny_override
 
     def chat(others_wrote: bool, foreign: bool) -> SimpleNamespace:
         return SimpleNamespace(
@@ -948,16 +949,29 @@ def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
             _wake_foreign_wrote=foreign,
         )
 
+    def opens(slot: SimpleNamespace) -> tuple[bool, bool]:
+        """Whether a wake here follows the chat's mode, and whether it takes no grant."""
+        deny_override.note_turn_opener(slot, "agent", False, background=True)
+        return slot._turn_mode_opener, dash_bt.wake_withholds_grants(slot)
+
+    # No teammate exists: the wake follows whoever wrote here, a third chat, a cron or
+    # the chat's own creator, since all of them are the owner's crew at work.
     monkeypatch.setattr(shared, "preview_enabled", lambda: False)
-    assert dash_bt.wake_follows_chat_mode(chat(False, False)) is True
-    # A third chat wrote here: the wake asks.
-    assert dash_bt.wake_follows_chat_mode(chat(True, True)) is False
-    # Only the chat's verified creator wrote here: the wake keeps the chat's Trust.
-    assert dash_bt.wake_follows_chat_mode(chat(True, False)) is True
-    # Under the Shared Crew preview a teammate can reach the chat: every wake asks.
+    for others_wrote, foreign in ((False, False), (True, True), (True, False)):
+        assert opens(chat(others_wrote, foreign)) == (True, False)
+    # Under the Shared Crew preview a teammate can reach the chat: a deny rule on the wake
+    # asks. The chat's plain grants go too once someone but its creator wrote here.
     monkeypatch.setattr(shared, "preview_enabled", lambda: True)
-    assert dash_bt.wake_follows_chat_mode(chat(False, False)) is False
-    assert dash_bt.wake_follows_chat_mode(chat(True, False)) is False
+    assert opens(chat(False, False)) == (False, False)
+    assert opens(chat(True, False)) == (False, False)
+    assert opens(chat(True, True)) == (False, True)
+
+    def unreadable() -> bool:
+        raise OSError("no switch")
+
+    # A switch that cannot be read reads as on.
+    monkeypatch.setattr(shared, "preview_enabled", unreadable)
+    assert opens(chat(True, True)) == (False, True)
 
 
 def test_rss_relief_stops_the_oldest_job_when_no_job_could_be_measured(monkeypatch, _fresh_store):
@@ -1055,12 +1069,19 @@ def test_a_kas_wake_opens_as_a_background_turn_and_marks_no_foreign_input(monkey
     from kiro_crew.dashboard import deny_override
 
     monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
-    slot = SimpleNamespace(_others_wrote=False)
+    slot = SimpleNamespace(_others_wrote=False, _wake_foreign_wrote=False)
     deny_override.note_turn_opener(slot, "agent", False, background=True)
-    assert slot._turn_mode_opener is True and slot._others_wrote is False
-    # A plain agent-started turn (not a job's wake) still marks the chat, as on main.
+    assert slot._turn_mode_opener is True
+    assert slot._others_wrote is False and slot._wake_foreign_wrote is False
+    # A plain agent-started turn (not a job's wake) follows the chat's mode too; it marks
+    # the chat for the wakes a teammate may later stand behind.
     deny_override.note_turn_opener(slot, "agent", False)
-    assert slot._others_wrote is True
+    assert slot._turn_mode_opener is True
+    assert slot._others_wrote is False and slot._wake_foreign_wrote is True
+    # Where a teammate may exist it follows none and marks the chat.
+    monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: False)
+    deny_override.note_turn_opener(slot, "agent", False)
+    assert slot._turn_mode_opener is False and slot._others_wrote is True
     deny_override.note_turn_opener(slot, "agent", False, background=True)
     assert slot._turn_mode_opener is False
 

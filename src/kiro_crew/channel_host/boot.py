@@ -51,6 +51,9 @@ host_denied: frozenset[str] = frozenset()
 #: (``bot_grant.grant_facades``), empty while none runs: a Bot chat mounts these,
 #: so its tools and its inbound messages change together, in that same read.
 host_grants: dict[str, dict[str, dict[str, Any]]] = {}
+#: Per entry the host runs with others as one server, what the Bots page reads
+#: (``grouping.group_servers``), from that same read; an entry that runs alone has no row.
+host_shared: dict[str, dict[str, Any]] = {}
 #: Set while a host runs: makes it run the entries as saved now (:func:`apply_config`).
 _apply: Callable[[Collection[str]], Awaitable[list[str]]] | None = None
 #: How long :func:`apply_config` waits for a server it touched to listen: a little
@@ -124,10 +127,11 @@ async def apply_config(restart: Collection[str] = ()) -> list[str] | None:
     differently from what the host runs is replaced
     (:meth:`host.ChannelHost.apply_server`): a new entry's server starts, a changed
     one restarts in place, a removed one stops, and one whose entry reads the same
-    keeps running untouched. With *restart*, only the servers it names take their
-    saved entry and restart, changed or not; every other server keeps what it runs,
-    a waiting change included. A caller that knows several entries share one server
-    names that server. A server the policy denies now is not started; one the host
+    keeps running untouched. With *restart*, the named entries and their shared
+    servers restart, changed or not. Other servers keep what they run, a waiting
+    change included, only while the grouping and its credential references match
+    what the host runs. Otherwise every waiting change is applied too. A server
+    the policy denies now is not started; one the host
     already runs takes its saved entry all the same, and its own loop keeps it
     stopped until the policy lets it. The sender and
     conversation lists each message is judged by, and the facades a Bot chat
@@ -158,6 +162,25 @@ async def _reload_chat(orch: Any, session_key: str) -> None:
             notice="Session reloaded so this bot's chat picks up its channel connection. "
             "The conversation is kept.",
         )
+
+
+def config_shared() -> dict[str, dict[str, Any]]:
+    """The entries the running host runs as one server with others (:data:`host_shared`)."""
+    return host_shared
+
+
+def _shares_one_app(orch: Any) -> bool:
+    """Whether entries on the same credentials are run as one server.
+
+    Not while the built-in Slack runs over the Kiro relay: there every entry goes
+    through the relay's one app, which has its own rule for who takes a channel.
+    """
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
+
+    return not (
+        getattr(orch, "_slack_enabled", False)
+        and getattr(orch, "_slack_transport", "") == SLACK_TRANSPORT_RELAY
+    )
 
 
 async def admit(
@@ -271,6 +294,7 @@ async def _start_channel_host(
         person_message,
         stop_session,
     )
+    from kiro_crew.channel_host.grouping import clear_stale, restart_names
     from kiro_crew.channel_host.host import DROPPED, ChannelHost
     from kiro_crew.channel_host.settings import entry_fingerprint, parse_servers
     from kiro_crew.config.paths import data_home
@@ -283,12 +307,108 @@ async def _start_channel_host(
 
     #: Slack transport is the relay: its Slack entries keep their start-time spec.
     over_relay = getattr(orch, "_slack_transport", "") == SLACK_TRANSPORT_RELAY
+    #: The spec each server was last given (``apply_server``), by server name.
+    running: dict[str, ServerSpec] = {}
+    loop = asyncio.get_running_loop()
+    regroup: asyncio.Task[list[str]] | None = None
+    #: Per shared server name, each member entry's env, from the last read.
+    shared_envs: dict[str, list[dict[str, str]]] = {}
+    #: Current checks by shared server name, retained for retiring servers until stopped.
+    shared_checks: dict[str, list[dict[str, str]]] = {}
+    #: Idle entries suppressed because a serving entry holds the same credentials.
+    suppressed: set[str] = set()
+    #: Per entry that shares a server, what the Bots page reads, from the last read.
+    shared_read: dict[str, dict[str, Any]] = {}
+
+    def regroup_once() -> None:
+        nonlocal regroup
+        if _apply is apply and (regroup is None or regroup.done()):
+            regroup = loop.create_task(apply(()))
+
+    def resolve_env(env: dict[str, str]) -> dict[str, str]:
+        # The host passes its spec's env itself, not a copy or another server's equal env.
+        # Called on a worker thread: read one snapshot, never the live table.
+        name = next((s.name for s in tuple(running.values()) if s.shared and s.env is env), "")
+        if not name:
+            return resolve_secret_uris(env, home, subject="channel server")[0]
+        members = shared_checks.get(name, [])
+        try:
+            resolved = [
+                resolve_secret_uris(member, home, subject="channel server")[0] for member in members
+            ]
+            if resolved and all(value == resolved[0] for value in resolved):
+                return resolved[0]
+        except Exception:
+            # A vault error cannot prove that every member still holds the same app.
+            pass
+        loop.call_soon_threadsafe(regroup_once)
+        raise ValueError("Shared channel server credentials changed; start refused") from None
+
+    def group(
+        specs: list[ServerSpec], entries: set[str], live: set[str], complete: bool, parsed: bool
+    ) -> tuple[list[ServerSpec], dict[str, dict[str, Any]]]:
+        """*specs* with the entries on one app's credentials as one server. Blocking."""
+        from kiro_crew.channel_host.grouping import group_servers
+
+        nonlocal shared_envs, shared_checks, suppressed
+        unresolved = False
+
+        def resolve(env: dict[str, str]) -> dict[str, str]:
+            nonlocal unresolved
+            try:
+                return resolve_secret_uris(env, home, subject="channel server")[0]
+            except Exception:
+                unresolved = True
+                raise
+
+        unformed: set[str] = set()
+        run, shared = group_servers(specs, resolve, unformed=unformed)
+        suppressed = {s.name for s in specs} - {s.name for s in run} - shared.keys()
+        by_name = {s.name: s.env for s in specs}
+        grouped: dict[str, list[dict[str, str]]] = {}
+        for server in run:
+            if server.shared:
+                grouped.setdefault(server.name, []).extend(
+                    by_name[name] for name, row in shared.items() if row["server"] == server.name
+                )
+        shared_envs = grouped
+        previous_checks = shared_checks
+        shared_checks = {
+            s.name: previous_checks[s.name]
+            for s in tuple(running.values())
+            if s.shared and s.name in previous_checks
+        } | grouped
+        # Before any server starts: an entry that joined or left a group starts from
+        # now, never from the marks of the server it ran under before. A failed vault
+        # read, incomplete membership or unformed group cannot prove a group went away.
+        if complete:
+            infer = (
+                parsed
+                and not unresolved
+                and not unformed
+                and not any(row["refused"] for row in shared.values())
+            )
+            clear_stale(home / STATE_DIRNAME, run, shared, entries, live, infer=infer)
+        else:
+            clear_stale(home / STATE_DIRNAME, [], {}, set(), live, infer=False)
+        return run, shared
 
     async def read(root: Any) -> tuple[dict[str, ServerSpec], frozenset[str], dict[str, str]]:
         """What *root*'s entries ask for: every server by name, the names the policy
-        denies now, and each entry's fingerprint. Records nothing."""
+        denies now, and each entry's fingerprint. Records nothing; which entries
+        share a server is kept for :func:`record` (``shared_read``).
+
+        Entries on one app's credentials are one server here, and a denied one is
+        denied under its entries' names and its own."""
+        nonlocal shared_read
         servers = root.channel_servers.servers
         specs = await asyncio.to_thread(resolve_grants, parse_servers(servers), root)
+        bot_count = sum(
+            len(raw["bots"])
+            for raw in servers.values()
+            if isinstance(raw, dict) and isinstance(raw.get("bots"), dict)
+        )
+        parsed = len(specs) == len(servers) and sum(len(s.bots) for s in specs) == bot_count
         if not over_relay:
             from kiro_crew.bot_channels import MANAGED_BY
             from kiro_crew.channel_host.slack_relay import lacks_own_app
@@ -308,9 +428,11 @@ async def _start_channel_host(
                     ", ".join(tokenless),
                 )
                 specs = [s for s in specs if s.name not in tokenless]
-        allowed = await asyncio.to_thread(lambda: [s for s in specs if permitted(s.policy_member)])
+        denied = await asyncio.to_thread(
+            lambda: {s.name for s in specs if not permitted(s.policy_member)}
+        )
         for s in specs:
-            if s not in allowed:
+            if s.name in denied:
                 logger.warning(
                     "channel host: server %r (%s) is not permitted by the channels policy",
                     s.name,
@@ -319,16 +441,34 @@ async def _start_channel_host(
         entries = {
             name: entry_fingerprint(raw) for name, raw in servers.items() if isinstance(raw, dict)
         }
-        denied = frozenset(s.name for s in specs if s not in allowed)
-        return {s.name: s for s in specs}, denied, entries
+        shared_read = {}
+        if _shares_one_app(orch):
+            # Every configured entry is grouped, permitted or not: what is stale
+            # follows the entries, not what the policy lets run now.
+            specs, shared_read = await asyncio.to_thread(
+                group,
+                specs,
+                {str(name) for name in servers},
+                set(running),
+                not (root._base_unreadable or root._overlay_unreadable)
+                and "channel_servers" not in (root._read_degraded_sections or ()),
+                parsed,
+            )
+            denied.update(row["server"] for name, row in shared_read.items() if name in denied)
+        else:
+            await asyncio.to_thread(
+                clear_stale, home / STATE_DIRNAME, [], {}, set(), set(running), infer=False
+            )
+        return {s.name: s for s in specs}, frozenset(denied), entries
 
     def record(
         specs: Collection[ServerSpec], denied: frozenset[str], entries: dict[str, str]
     ) -> None:
         """Say what the host runs, for the Bots page and for a Bot chat's facades."""
-        global host_entries, host_denied, host_grants
+        global host_entries, host_denied, host_grants, host_shared
         host_entries, host_denied = entries, denied
         host_grants = grant_facades(list(specs), str(home))
+        host_shared = shared_read
 
     saved, denied, entries = await read(root)
     allowed = [s for name, s in saved.items() if name not in denied]
@@ -393,18 +533,17 @@ async def _start_channel_host(
             await relay.start()
             # Until here the relay's Slack door holds a Bot's channel (503).
             orch._bot_slack_relay = relay
+    #: The spec each server runs with, read by ``apply``.
+    running.update({s.name: s for s in allowed})
     record(allowed, denied, entries)
     if not allowed:
         # The host still runs: a connection saved later starts on it (apply_config).
         logger.info("channel host: on, but no server to run")
 
-    def resolve_env(env: dict[str, str]) -> dict[str, str]:
-        return resolve_secret_uris(env, home, subject="channel server")[0]
-
     from kiro_crew.channel_host.posture_gate import conversation_permitted
 
-    #: The spec each server was last given (``apply_server``), by server name.
-    running: dict[str, ServerSpec] = {s.name: s for s in allowed}
+    #: The spec a message's server is judged by, by server name (``index``).
+    judged: dict[str, ServerSpec] = {}
     members: dict[str, str] = {}
     listed: dict[tuple[str, str], frozenset[str]] = {}
     real: set[str] = set()
@@ -413,6 +552,8 @@ async def _start_channel_host(
     def index(specs: Collection[ServerSpec]) -> None:
         """Rebuild every table a message is judged by from *specs*, in one step with
         no wait: a server's sender lists never outlive the entry they were read from."""
+        judged.clear()
+        judged.update({s.name: s for s in specs})
         members.clear()
         members.update({s.name: s.policy_member for s in specs})
         # Only an entry that names a Bot: the recorded decision covers a Bot's own
@@ -458,6 +599,33 @@ async def _start_channel_host(
             event, lambda user_id: user_id != "*" and (user_id in named or everyone)
         )
 
+    #: Per shared server, the last direct message no bot of it took: logged once,
+    #: however many of its bots were handed it.
+    unclaimed: dict[str, str] = {}
+
+    def takes(server: str, bot: str, conversation: str, event_id: str = "") -> bool:
+        """Whether *bot* takes an event from *conversation*: its own conversation
+        list, or on a shared server the one bot the conversation goes to."""
+        from kiro_crew.channel_host.settings import is_direct_message
+
+        spec = judged[server]
+        if spec.takes(bots[(server, bot)], conversation):
+            return True
+        if (
+            spec.shared
+            and event_id
+            and unclaimed.get(server) != event_id
+            and not any(spec.takes(b, conversation) for b in spec.bots)
+            and is_direct_message(conversation, members[server])
+        ):
+            unclaimed[server] = event_id
+            logger.info(
+                "channel host: %s: no Bot takes direct messages on this shared connection; "
+                "dropped",
+                server,
+            )
+        return False
+
     async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
         # Asked per message, as the built-in channels do: a deny added after the
         # start holds new messages without a restart (the cursor stays put).
@@ -481,9 +649,10 @@ async def _start_channel_host(
             # Replaced, removed or given to another chat since this shim took the
             # event: held, and the shim that follows delivers it to the right chat.
             return False
-        # The bot's own conversation list: an event from a conversation it does
-        # not listen in is taken and never delivered, so it starts no turn.
-        if not spec.listens_in(conversation, member):
+        # The bot's own conversation list, or on a shared server the one bot the
+        # conversation goes to: an event from a conversation it does not take is
+        # taken off the queue and never delivered, so it starts no turn.
+        if not takes(server, bot, conversation, str(event.get("eventId") or "")):
             return DROPPED
         # Such a message starts a turn that follows the chat's grants, as a
         # dashboard message does; every other message's turn is untrusted.
@@ -520,9 +689,9 @@ async def _start_channel_host(
         member = members.get(server)
         if member is None or not await asyncio.to_thread(permitted, member):
             return
-        # A Stop checks the receiving bot's own conversation list, as it reads now.
-        spec = bots.get((server, bot))
-        if spec is None or not spec.listens_in(conversation, member):
+        # A Stop checks whether the receiving bot takes the conversation, as it reads
+        # now. Read after the wait above, with no wait before its use.
+        if (server, bot) not in bots or not takes(server, bot, conversation):
             return
         # A Stop from a conversation the posture does not list is dropped, as a
         # message from it is.
@@ -560,19 +729,33 @@ async def _start_channel_host(
 
         async with applying:
             old, granted = dict(running), host_grants
+            previous_envs, previous_suppressed = shared_envs, suppressed
             cfg = await asyncio.to_thread(KiroCrewConfig.load)
-            # A config read in part (an unreadable base or overlay) is not what was
-            # saved: nothing stops or changes on it, and what runs keeps running.
-            if cfg._base_unreadable or cfg._overlay_unreadable:
+            # An unreadable file or malformed server section is not what was saved:
+            # nothing stops or changes on it, and what runs keeps running.
+            if (
+                cfg._base_unreadable
+                or cfg._overlay_unreadable
+                or "channel_servers" in (cfg._read_degraded_sections or ())
+            ):
                 raise OSError("the config was not read whole; nothing was applied")
             saved, denied, entries = await read(cfg)
+            # A partial read must not replace the grouping or credential checks of
+            # an untouched server. Otherwise apply every waiting change, as a save does.
+            partial = (
+                bool(restart)
+                and shared_read == host_shared
+                and shared_envs == previous_envs
+                and suppressed == previous_suppressed
+            )
+            restart = restart_names(restart, shared_read)
             # A server the policy denies now is not started. One the host already
             # runs still takes its saved entry, so its sender list is never older
             # than the save: its own loop keeps the child stopped under the policy
             # and starts it, on that entry, when the policy lets it. Its facades
             # stay too: each call through one asks the policy itself.
             wanted = {n: s for n, s in saved.items() if n not in denied or n in old}
-            if restart:
+            if partial:
                 # Only the named servers: every other one keeps what it runs. In the
                 # order the host runs them, a new one last: a Bot's first grant of a
                 # kind keeps its alias (``grant_facades``).
@@ -607,8 +790,11 @@ async def _start_channel_host(
                 else:
                     running.pop(name, None)
             # In the order just recorded too: a restart builds its order from here.
+            # A server this apply did not change keeps the spec the host runs it on:
+            # ``resolve_env`` finds a shared server by that very env object.
+            kept = {n: s if n in changed else old.get(n, s) for n, s in wanted.items()}
             running.clear()
-            running.update(wanted)
+            running.update(kept)
             # Recorded only once every server took its spec: a failure above leaves
             # the page saying the changed connections still wait.
             record(wanted.values(), denied, entries)
@@ -650,7 +836,7 @@ async def _start_channel_host(
             down.update(
                 n for n in wanted if (s := host.server(n)) is not None and not s.ready.is_set()
             )
-            waiting = {b.crew_bot for name in down for b in wanted[name].bots}
+            waiting = {b.crew_bot for name in down if name in wanted for b in wanted[name].bots}
             for bot in sorted(owed - waiting):
                 owed.discard(bot)
                 if bot in sessions:
@@ -676,6 +862,9 @@ async def _start_channel_host(
         finally:
             if _apply is apply:
                 _apply = None
+            if regroup is not None:
+                regroup.cancel()
+                await asyncio.gather(regroup, return_exceptions=True)
             # Nothing left to stop before an exec once the host has ended.
             unregister = getattr(orch, "_channel_host_unregister", None)
             if unregister is not None:
@@ -697,7 +886,7 @@ async def stop_channel_host(orch: Any) -> None:
     """Stop the host and its servers, bot messaging's too; safe to call again (the pre-exec stops may)."""
     from kiro_crew.channel_host.bot_messaging_boot import stop_bot_messaging
 
-    global host_entries, host_denied, host_grants, _apply
+    global host_entries, host_denied, host_grants, host_shared, _apply
     _apply = None
     await stop_bot_messaging(orch)
     task = getattr(orch, "_channel_host_task", None)
@@ -712,6 +901,7 @@ async def stop_channel_host(orch: Any) -> None:
     host_entries = {}
     host_denied = frozenset()
     host_grants = {}
+    host_shared = {}
     unregister = getattr(orch, "_channel_host_unregister", None)
     if unregister is not None:
         orch._channel_host_unregister = None

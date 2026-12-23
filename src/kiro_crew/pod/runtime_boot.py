@@ -13,6 +13,7 @@ because that is the namespace the pod suite patches.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.pod import env_overrides, launchd
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime, runtime_attestation, runtime_home, runtime_ports
+from kiro_crew.pod import sign_in as pod_sign_in
 from kiro_crew.pod import windows as win_backend
 from kiro_crew.pod.config import (
     EXIT_PROVISIONING,
@@ -619,11 +621,14 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             f"kiro-cli would write its settings outside the pod. Inspect {home_dir / 'kiro'} "
             f"for a replaced component, then `kirocrew pod down {name}` and bring it up again.",
         )
-    # Past every terminal refusal: clear any marker an earlier refused boot left,
+    # Past every pre-exec refusal: clear any marker an earlier refused boot left,
     # so the record means "the LAST boot refused" rather than "a boot once did".
     _clear_refusal(cfg, name)
 
     print(f"kirocrew-pod: name={name} port={port} home={home_dir} checkout={checkout}")
+    host_home = env_data.get(pod_host_sign_in.HOST_HOME_KEY, "")
+    # Read here, outside every sandbox: the saved pod key is in the host's .env.
+    sign_in = pod_sign_in.resolve(env_data, host_home, live_port=cfg.live_port)
     embedless = runtime.embeddings_disabled(env_data)
     pod_env = runtime.build_pod_env(
         cfg,
@@ -631,8 +636,11 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         port,
         checkout,
         skip_model_download=embedless,
-        host_home=env_data.get(pod_host_sign_in.HOST_HOME_KEY, ""),
+        host_home=host_home,
     )
+    unsigned_env = dict(pod_env)
+    # After the scrub, so the key handed over is the one saved for pods.
+    pod_sign_in.apply_to_env(pod_env, sign_in)
     # Applied after the scrub, which is safe because only allowlisted test-seam
     # keys are read; a hand-edited value that fails the check is named and dropped.
     # The probe also sees the data home's .env pins the gateway loads after exec;
@@ -641,13 +649,44 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         env_data,
         checkout=checkout,
         home=home_dir,
-        base_env=env_overrides.service_engine_env(pod_env, home_dir),
+        # The probe needs no sign-in: the handed key stays with the gateway alone.
+        base_env=env_overrides.service_engine_env(
+            {k: v for k, v in pod_env.items() if k != "KIRO_API_KEY"}, home_dir
+        ),
     )
     if env_overrides.engine_root_unhonoured(env_data, overrides):
-        # A kept fake root that does not resolve must not boot the real engine.
+        # A kept fake root that does not resolve (or a probe that timed out) must not
+        # boot the real engine.
         return _refuse(
             cfg, name, 3, env_overrides.engine_root_boot_refusal(name, refused_overrides)
         )
+    # Past the last refusal before the exec: only a boot that goes on writes what its
+    # sign-in needs, so one refused here leaves the pod's settings and record as the
+    # last boot applied them. A failed exec below withdraws the record.
+    if sign_in.mode == pod_sign_in.MODE_API_KEY:
+        try:
+            pod_sign_in.write_pod_config_flags(home_dir)
+        except (PodError, OSError) as exc:
+            # Not a refusal: the pod still boots, signed in as before.
+            print(f"kirocrew-pod: sign-in: {exc}; the pod signs in as before")
+            sign_in = pod_sign_in.PodSignIn()
+            pod_env = dict(unsigned_env)
+    if sign_in.mode != pod_sign_in.MODE_API_KEY:
+        # Settings an earlier api_key boot turned on go back, so this mode boots as before.
+        try:
+            pod_sign_in.clear_pod_config_flags(home_dir)
+        except (PodError, OSError) as exc:
+            print(f"kirocrew-pod: sign-in: {exc}; the key's settings stay on")
+    if sign_in.note:
+        print(f"kirocrew-pod: sign-in: {sign_in.note}")
+    try:
+        # What `pod status --json` and `pod ls --json` report as `sign_in`.
+        pod_sign_in.record_applied(home_dir, sign_in.mode, sign_in.problem)
+    except (PodError, OSError) as exc:
+        print(f"kirocrew-pod: sign-in: could not record the mode ({exc})")
+        # An earlier boot's record must not speak for this one (the lend reads it).
+        with contextlib.suppress(OSError):
+            (home_dir / pod_sign_in.RECORD_NAME).unlink()
     for reason in refused_overrides:
         print(f"kirocrew-pod: ignoring env override: {reason}")
     pod_env.update(overrides)
@@ -744,6 +783,30 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             pod_env,
             gateway_pid_record=runtime_attestation._pod_pid_record_path(cfg, name, port),
         )
-    with kept_across_exec():
-        os.execve(str(bin_path), [str(bin_path), *argv], pod_env)
+    try:
+        with kept_across_exec():
+            os.execve(str(bin_path), [str(bin_path), *argv], pod_env)
+    except OSError as exc:
+        import errno
+
+        # No gateway started, so the mode recorded above speaks for no pod: withdraw
+        # it before either exit, so the lend and `pod status` read none.
+        with contextlib.suppress(OSError, ValueError):
+            pinned_fs.unlink_pinned(home_dir / pod_sign_in.RECORD_NAME, what="pod sign-in record")
+        # The script passed the exists/X_OK check above, yet the OS cannot run it:
+        # the interpreter its shebang names is gone (ENOENT, e.g. a Python upgrade
+        # removed it), it is no script (ENOEXEC), or its interpreter is not
+        # executable (EACCES). A restart in 5s meets the same venv, so this is the
+        # missing-venv refusal. Any other errno (ENOMEM, EAGAIN) is a host state
+        # a restart may clear, so it still escapes for the service manager.
+        if exc.errno not in (errno.ENOENT, errno.ENOEXEC, errno.EACCES):
+            raise
+        return _refuse(
+            cfg,
+            name,
+            EXIT_PROVISIONING,
+            f"could not exec {bin_path}: {exc.strerror} (errno {exc.errno}). Its venv "
+            f"cannot start -- the interpreter it was built with may be gone; remove "
+            f"{checkout / '.venv'} so it is rebuilt, then `kirocrew pod up {name}`",
+        )
     return 0  # unreachable on success
