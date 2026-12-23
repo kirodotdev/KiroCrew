@@ -339,14 +339,14 @@ def venv_script_problem(bin_path: Path) -> str | None:
     if b"\0" in head:
         return None
     first = head.split(b"\n", 1)[0]
-    words = first[2:].split() if first.startswith(b"#!") else []
+    # Split as the OS does, on spaces and tabs: a carriage return stays in the name.
+    words = first[2:].replace(b"\t", b" ").split(b" ") if first.startswith(b"#!") else []
+    words = [word for word in words if word]
     if not words:
         return "it names no interpreter"
-    interpreter = Path(os.fsdecode(words[0]))
-    if not interpreter.is_absolute():
-        return None
-    if not os.path.exists(interpreter):  # Path.exists raises when a folder above is unreadable
-        return f"its interpreter {interpreter} cannot be found"
+    interpreter = os.fsdecode(words[0])
+    if not os.path.isfile(interpreter):  # False, not an error, below an unreadable folder
+        return f"its interpreter {interpreter!r} cannot be found"
     if not os.access(interpreter, os.X_OK):
         return f"its interpreter {interpreter} is not executable"
     return None

@@ -74,7 +74,16 @@ def _boot_refused(c: PodConfig, bin_path: Path) -> None:
 
 
 @requires_posix_pod_lifecycle
-@pytest.mark.parametrize("case", ["interpreter-gone", "no-shebang", "interpreter-not-executable"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "interpreter-gone",
+        "no-shebang",
+        "interpreter-not-executable",
+        "interpreter-is-a-folder",
+        "windows-line-ending",
+    ],
+)
 def test_an_unstartable_venv_is_refused_before_the_sign_in_is_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -82,7 +91,10 @@ def test_an_unstartable_venv_is_refused_before_the_sign_in_is_written(
     if case == "interpreter-not-executable":
         interpreter.write_text("", encoding="utf-8")
         interpreter.chmod(0o644)
-    script = b"print()\n" if case == "no-shebang" else b"#!%s -s\n" % os.fsencode(interpreter)
+    if case == "interpreter-is-a-folder":
+        interpreter.mkdir()
+    scripts = {"no-shebang": b"print()\n", "windows-line-ending": b"#!/bin/sh\r\n"}
+    script = scripts.get(case, b"#!%s -s\n" % os.fsencode(interpreter))
     c, bin_path = _pod(tmp_path, monkeypatch, script)
     monkeypatch.setattr(os, "execve", lambda *a: pytest.fail("the boot reached the exec"))
     _boot_refused(c, bin_path)
