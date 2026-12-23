@@ -50,7 +50,7 @@ def systemd_unit_liveness(ref: RuntimeOwnershipRef) -> Liveness:
         return Liveness.UNKNOWN
     if state in ("active", "activating", "deactivating", "reloading"):
         return Liveness.ALIVE
-    if state in ("inactive", "failed", "unknown", ""):
+    if state in ("inactive", "failed", "unknown"):
         return Liveness.STOPPED
     return Liveness.UNKNOWN
 
