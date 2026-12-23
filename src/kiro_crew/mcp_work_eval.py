@@ -39,6 +39,10 @@ STEP_SLICE_SECS = 5.0
 #: while the server went on settling.
 CALL_BUDGET_SECS = 120.0
 
+#: How long a check runs before its result is settled in a step of its own
+#: (:meth:`LedgerEval.step`). A file check is far under it; a ``gh`` one is not.
+CANCEL_CHECK_SECS = 0.5
+
 #: When, from the call's start, the checks of its last item are ended. With the writes that
 #: follow (:data:`ROUTE_TIMEOUT_SECS`) the call still answers inside that ~300 s wait, so
 #: no verdict is written for a caller that has stopped listening.
@@ -117,6 +121,8 @@ class LedgerEval(DeferredTool):
         self._record = record
         self._render = render
         self._reported_since_fail = reported_since_fail
+        #: A check's result to settle at the start of the next step.
+        self._measured: tuple[dict[str, Any], Any] | None = None
         self._outcomes: dict[str, int] = {}
         self._write_failures: list[dict[str, str]] = []
         self._writes_unknown: list[dict[str, str]] = []
@@ -127,10 +133,16 @@ class LedgerEval(DeferredTool):
 
     def step(self) -> str | None:
         slice_end = self._clock() + STEP_SLICE_SECS
+        if self._measured is not None:
+            measured, self._measured = self._measured, None
+            self._settle_one(*measured)
+            if self._clock() - self._started >= CALL_BUDGET_SECS:
+                return self._answer()
         while self._queue:
             item, refused, stored = self._queue.pop(0)
             # A held item costs a read too, so it meets the same slice and budget.
             if not (self._settle and refused is None and self._held(item)):
+                began = self._clock()
                 result = refused if refused is not None else self._measure(item)
                 if result is None:
                     # Cut short by the time earlier items took: no verdict on it, and it is
@@ -138,6 +150,11 @@ class LedgerEval(DeferredTool):
                     self._queue.insert(0, (item, refused, stored))
                     return self._answer()
                 self._results.append(result)
+                if self._settle and self._clock() - began >= CANCEL_CHECK_SECS:
+                    # A cancel that came during the check is acted on between steps, so
+                    # what it found is written in the next one, or never.
+                    self._measured = (result, stored)
+                    return None
                 if self._settle:
                     self._settle_one(result, stored)
             if self._clock() >= slice_end:

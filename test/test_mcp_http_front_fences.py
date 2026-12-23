@@ -360,3 +360,20 @@ def test_the_handed_listener_is_not_inherited_by_a_child_of_gatewayd():
         sock.close()
     finally:
         held.close()
+
+
+def test_the_front_reads_as_long_a_frame_as_the_operator_allows_a_stub():
+    import subprocess
+    import sys
+
+    limit = 96 * 1024 * 1024
+    probe = "from kiro_crew.mcp_gateway import http_front; print(http_front._MAX_BODY_BYTES)"
+    child = subprocess.run(
+        [sys.executable, "-c", probe],
+        env={**os.environ, "KIROCREW_MCP_READ_LIMIT": str(limit)},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=_WAIT,  # flake-ok: bounds one short child
+    )
+    assert child.stdout.strip() == str(limit), child.stderr

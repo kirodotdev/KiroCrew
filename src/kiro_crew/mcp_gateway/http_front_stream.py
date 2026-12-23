@@ -84,7 +84,7 @@ async def _next_event(session: Any) -> Optional[dict[str, Any]]:
         )
     except asyncio.CancelledError:
         if get.done() and not get.cancelled():  # taken off the queue, for no reader
-            session._refuse_dropped(get.result(), "its GET stream ended")
+            _give_back(session, get.result())
         raise
     finally:
         ended.cancel()
@@ -95,6 +95,14 @@ async def _next_event(session: Any) -> Optional[dict[str, Any]]:
     if get.done() and not get.cancelled():
         return get.result()
     return None
+
+
+def _give_back(session: Any, msg: dict[str, Any]) -> None:
+    """*msg* was taken off *session*'s queue and never written: the next stream's, first."""
+    if session.closed:
+        session._refuse_dropped(msg, "its GET stream ended")
+    else:
+        session.events.put_back(msg)
 
 
 async def _handle_get(request: Any) -> Any:
@@ -114,6 +122,8 @@ async def _handle_get(request: Any) -> Any:
     if server in grant.registers:
         refusal = await http_rule.held_back(grant, server)
         if refusal is not None:  # as a POST: neither served nor rebuilt
+            if front._STATE.get("stopping"):  # the stop's wake, no verdict
+                return front._refuse(request, 503)
             return http_rule.refused(request, grant, None, refusal)
     session = grant.sessions.get(session_id)
     if session_id and (session is None or session_id in grant.rebuilding):
@@ -140,6 +150,6 @@ async def _handle_get(request: Any) -> Any:
                 break
             await response.write(b"event: message\ndata: " + json.dumps(msg).encode() + b"\n\n")
         except (ConnectionError, asyncio.CancelledError):
-            session._refuse_dropped(msg, "its GET stream ended")  # taken, never written
+            _give_back(session, msg)
             raise
     return response

@@ -2841,7 +2841,10 @@ no longer destroy older turns.
     match — an in-place edit keeps `ts` but changes content, so the window's
     version wins and the disk line is dropped — but applied ONLY when the `ts`
     group is an unambiguous 1:1 (exactly one unmatched window entry AND exactly
-    one unmatched disk line share it); OR (b) a bounded `(role, content)`
+    one unmatched disk line share it), and only into an id-less window entry
+    of the same role: a row this slot saved carries its `meta.mid` on disk, so
+    its edit folds in pass 0, and an id-less line sharing its `ts` is another
+    writer's row; OR (b) a bounded `(role, content)`
     tiebreak against an as-yet-unconsumed window entry — covers an id-less
     `append_if_absent` durable copy persisted with a fresh `ts` (the workflow/
     cron-result injectors reflect the message in the slot AND write it via

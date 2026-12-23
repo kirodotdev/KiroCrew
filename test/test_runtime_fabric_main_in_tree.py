@@ -471,6 +471,22 @@ def test_m1_off_projection_after_the_landing_needs_no_pinned_main(
     assert code == 0 and "Guard 4 off-projection: 0 finding(s)" in out, out
 
 
+@pytest.mark.parametrize("guard", ["pin", "off-projection"])
+def test_a_lane_run_reads_only_that_lanes_seams(landing, monkeypatch, guard) -> None:
+    """``pin --lane`` writes no other lane's row, and a lane with no file is no whole run."""
+    lanes = {"src/kiro_crew/m.py": "L1", "src/kiro_crew/own.py": "L2"}
+    data = SimpleNamespace(**vars(_DATA), MAIN_BASE=landing.m0, FILE_LANE=lanes)
+    asked: list[list[str]] = []
+    landing.clone("pr")  # sets g.REPO
+    monkeypatch.setattr(g, "load_data", lambda: data)
+    monkeypatch.setattr(g, "fabric_predicate", lambda _data: lambda _module: False)
+    monkeypatch.setattr(g, "_projection_cli", lambda _a, _d, paths: asked.append(paths) or 0)
+    assert g.main([guard, "--lane", "L1"]) == 0
+    assert g.main([guard, "--lane", "L9"]) == 2
+    assert g.main([guard]) == 0
+    assert asked == [["src/kiro_crew/m.py"], []]
+
+
 # ── D5 and M1: the twin pins across the same history ────────────────────────────
 
 

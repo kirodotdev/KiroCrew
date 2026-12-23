@@ -2,8 +2,9 @@
 
 With the runtime fabric off, main's rule holds even when main's "ACP runtime sharing"
 preview shares the process: every pre-warm, shared or not, reads the allowance again
-after its handshake and takes a place under the cap. With the switch on, a session on
-a shared process costs no process of its own and skips the cap.
+after its handshake and takes a place under the cap. With the switch on, a session that
+joined a process others hold costs none of its own and skips the cap; the one that
+started the process takes a place.
 """
 
 from __future__ import annotations
@@ -77,10 +78,14 @@ async def test_off_a_shared_prewarm_still_takes_a_place_under_the_cap(monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("runtime_fabric_on")
-async def test_on_a_shared_prewarm_skips_the_population_cap(monkeypatch):
-    """The fabric's rule: no second allowance read after a shared handshake."""
+@pytest.mark.parametrize("leases", [1, 2], ids=["started_it", "joined_it"])
+async def test_on_only_a_prewarm_that_joined_others_skips_the_population_cap(monkeypatch, leases):
+    """The fabric's rule: no second allowance read after a handshake on a process other
+    sessions hold. Alone on it, the pre-warm is what keeps that process, so it counts."""
     from kiro_crew import runtime_ownership as ro
 
     ownership = ro.table()
+    monkeypatch.setattr(type(ownership), "leases_on_runtime", lambda _self, _runtime: leases)
     with patch.object(type(ownership), "join_place_free", return_value=True):
-        assert await _allowance_reads(monkeypatch) == ["allowance", "start"]
+        reads = await _allowance_reads(monkeypatch)
+    assert reads == ["allowance", "start"] + (["allowance"] if leases == 1 else [])

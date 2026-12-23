@@ -447,6 +447,34 @@ that should drive the host-versus-container decision at the end.
   host's process namespace, so it is isolated *from certain paths*, not sealed
   off from the machine. Anything that runs as your user — including the agent —
   can reach what your user can reach that the sandbox did not specifically hide.
+  That includes programs that run later outside the sandbox: an external program a
+  hook you configured invokes, and third-party tools installed under your home
+  directory (a credentials helper, a Node.js that a version manager installed). A
+  sandboxed write can replace one of these, and the replacement then runs with your
+  full rights the next time it starts, for example in the next session.
+
+- **On Linux, the permission rule files are sealed one file at a time.**
+  While "Stop the agent from editing its own permission rules" is on,
+  the OS sandbox makes kiro-cli's permission rule files read-only for sessions
+  that start after it was turned on. The Linux
+  sandbox can seal only a file that exists, so when your rules are in
+  `~/.kiro/settings/permissions.json` and there is no `permissions.yaml` next to
+  it, a sandboxed command can create `permissions.yaml`, and the agent engine then
+  reads that file in place of your `permissions.json`. The macOS sandbox refuses
+  the missing name too. Closing it would mean sealing the whole `~/.kiro/settings`
+  folder, which holds other settings an agent writes. When neither file exists,
+  the Linux sandbox first creates an empty `permissions.yaml` (no rules) so it
+  has a file to seal. That file stays after you turn the switch off, and while
+  it exists the engine reads it, not a `permissions.json` you add later, so put
+  new rules in `permissions.yaml`. A rule file that is replaced by a save that
+  renames a new copy over it, as many editors do, is no longer sealed for a
+  session that was already running: that session's commands can change it until
+  its agent starts again. The macOS sandbox is not affected. Also on Linux, if a
+  command in the sandbox leaves `~/.kiro/settings` unreadable, the next launch
+  cannot seal the rule files in it and logs a warning. And if a filesystem is
+  mounted inside `~/.kiro/workspace-roots`, the Linux sandbox leaves that folder
+  writable for its commands and logs a warning; the rule files in
+  `~/.kiro/settings` stay sealed.
 
 - **The audit log's own signing key is reachable from a shell.** The HMAC key
   that signs the Security Event Log is left readable and writable by a sandboxed

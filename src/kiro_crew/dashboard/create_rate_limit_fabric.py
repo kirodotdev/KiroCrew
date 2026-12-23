@@ -93,6 +93,16 @@ WAIT_AT_MOST: "ContextVar[float | None]" = ContextVar("kiro_crew_create_wait", d
 TOOL_CALL_WAIT_SECS = KIRO_CLI_MCP_TIMEOUT_MS / 1000 / 2
 
 
+def place_in_time(
+    verb: str, caller_key: str, *, clock: Callable[[], float] = time.monotonic
+) -> bool:
+    """Whether *caller_key* has a place now or by the end of :data:`WAIT_AT_MOST`."""
+    at_most = WAIT_AT_MOST.get()
+    if at_most is None or has_create_budget(verb, caller_key, now=clock()):
+        return True
+    return _next_free_at(verb, caller_key) <= clock() + at_most
+
+
 async def wait_for_create(
     verb: str,
     caller_key: str,
@@ -116,8 +126,7 @@ async def wait_for_create(
         return False
     at_most = WAIT_AT_MOST.get()
     give_up = math.inf if at_most is None else clock() + at_most
-    full = not has_create_budget(verb, caller_key, now=clock())
-    if full and _next_free_at(verb, caller_key) > give_up:
+    if not place_in_time(verb, caller_key, clock=clock):
         return False  # not queued behind one that may wait longer (a workflow's)
     key = (id(asyncio.get_running_loop()), verb, caller_key)
     fifo = _waiters.setdefault(key, _Fifo())

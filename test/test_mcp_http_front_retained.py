@@ -130,20 +130,22 @@ def test_a_question_dropped_for_its_bytes_is_handed_back_for_refusal(copy, monke
 def test_a_shared_servers_open_questions_are_bounded(monkeypatch):
     monkeypatch.setattr(events, "MAX_OPEN_ASKS", 4)
     asks = events.OpenAsks()
-    for n in range(4):
-        asks.opened(str(n))
-    asks.closed("3")
+    given = {n: asks.opened(n)[0] for n in range(4)}
+    asks.closed(given.pop(3))
     asks.closed("never asked")
     assert len(asks) == 3
-    for req_id in ("4", "5", "k" * (events.MAX_ASK_ID_CHARS + 1)):
-        asks.opened(req_id)
+    given[4] = asks.opened(4)[0]
+    past = {req_id: asks.opened(req_id)[0] for req_id in (5, "k" * (events.MAX_ASK_ID_CHARS + 1))}
     # Those past the bound are not named, and one of them is still open once the rest are not.
-    assert list(asks._keys) == ["0", "1", "2", "4"]
-    for n in (0, 1, 2, 4):
-        asks.closed(str(n))
+    assert list(asks._open.values()) == [0, 1, 2, 4]
+    assert [asks.server_id(c) for c in (*given.values(), *past.values())] == [
+        (0,), (1,), (2,), (4,), *((r,) for r in past)
+    ]  # fmt: skip
+    for client_id in given.values():
+        asks.closed(client_id)
     assert len(asks) == 1
-    asks.clear()
-    assert len(asks) == 0
+    assert asks.lost() == [] and len(asks) == 0
+    assert [asks.server_id(c) for c in past.values()] == [None, None], "its server is gone"
 
 
 def test_the_lists_a_copy_asks_again_are_bounded(copy, monkeypatch):
@@ -152,6 +154,7 @@ def test_the_lists_a_copy_asks_again_are_bounded(copy, monkeypatch):
         copy._note_given("tools/list", f'{{"cursor": {n}}}', "digest")
     copy._note_given("tools/list", "c" * (per_chat_record.MAX_LIST_KEY_BYTES + 1), "digest")
     assert [key[1] for key in copy.given_lists] == [f'{{"cursor": {n}}}' for n in (5, 6, 7)]
+    assert copy.unkept_lists == {"tools/list"}
 
 
 def test_an_engines_rule_frames_are_bounded(monkeypatch):

@@ -6,9 +6,12 @@ which the cluster must provide, and what the defaults restrict.
 
 ## Install
 
-The chart is published as an OCI artifact on GitHub Container Registry. It is
-versioned on its own: each chart version runs one Kiro Crew image (its
-`appVersion`), pinned by digest in `image.digest`.
+The chart is published as an OCI artifact on GitHub Container Registry. Each
+chart version runs one Kiro Crew image (its `appVersion`), pinned by digest in
+`image.digest`. Each Kiro Crew release publishes the chart under the
+release's own version: chart `X.Y.Z` runs Kiro Crew `X.Y.Z`, and an insider
+release's chart is a pre-release version that `helm install` without
+`--version` skips. Charts published before that:
 
 | Chart | `appVersion` | Engine |
 |---|---|---|

@@ -9,13 +9,19 @@ and this module is never loaded.
   in a row, and a consult that may act reads fresh, never a shared scan.
 - A turn a request opened on a ``requests_only`` queue ends on a quiet poll (row 4.93).
 - The model writing a call's input makes the turn not parkable (row 4.94).
+- A permission request read after a Stop's cancel is refused at once: the engine ends a
+  cancelled turn only once its open requests are answered.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp.liveness import EVIDENCE_SHELL_CHILD_UNMATCHED, VERDICT_WORKING
+from kiro_crew.acp.liveness import (
+    EVIDENCE_SHELL_CHILD_UNMATCHED,
+    VERDICT_WORKING,
+    read_pid_stat,
+)
 from kiro_crew.acp.session_handle_agent_turns import (
     AGENT_STARTED_REQUEST_ID,
     agent_turn_ends_on_quiet,
@@ -54,11 +60,20 @@ class DispatchFabric:
         if tool_idle <= wd.check_after_secs:
             self._steady_run = 0
             return False
-        if now < self._working_recheck_at:
+        if now < self._working_recheck_at and not self._tracked_child_gone():
             return True
         if tool_idle > min(wd.tool_stall_suspect_secs, wd.tool_stall_hard_cap_secs):
             self._handle._oracle._scan_done_at = float("inf")  # type: ignore[attr-defined]
         return False
+
+    def _tracked_child_gone(self) -> bool:
+        """Whether the /proc shell child the oracle tracks has exited: one small read, so
+        its end is seen on the next wake while the costlier samples stay paced."""
+        oracle: Any = self._handle._oracle
+        if oracle._tracked_child is None or oracle._darwin is not None:
+            return False
+        stat = read_pid_stat(oracle._proc, oracle._tracked_child)
+        return stat is None or stat[0] == "Z"
 
     def after_consult(self, verdict: str, evidence: str, wd: Any, now: float) -> None:
         """Count a steady reading; after two in a row, ask again once a window.
@@ -109,6 +124,26 @@ class DispatchFabric:
             stop_reason=handle._last_stop_reason,
             usage=handle.last_prompt_stats.to_turn_usage(),
         )
+
+    async def refuse_after_stop(self, event: AcpEvent) -> bool:
+        """Refuse a permission request this turn reads after its cancel. True when refused.
+
+        The Stop that sent the cancel rejected the requests open then; one the engine sent
+        in the same moment reaches the queue after it. Shown as a card (or taken by a
+        trusted chat), it would hold the engine's cancel ack until the soft-stop budget ran
+        out, and leave a card nobody expects. A stale-turn probe's cancel is no Stop.
+        """
+        handle = self._handle
+        if not handle._cancelled or handle._stale_probe:
+            return False
+        handle._audit_handle_reject(
+            event.request_id,
+            event.title or "",
+            "request_after_stop",
+            sub_session_id=event.sub_session_id or "",
+        )
+        await handle.reject_tool(event.request_id)
+        return True
 
     def model_writing(self, update_kind: str) -> None:
         """kiro-cli's preview of this session's own call: the model is running."""
