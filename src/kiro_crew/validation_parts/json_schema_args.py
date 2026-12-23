@@ -10,6 +10,7 @@ module never imports that facade.
 
 from __future__ import annotations
 
+import functools
 import json
 import subprocess
 import sys
@@ -128,8 +129,8 @@ def _integral_float_as_int(value: Any, schema: Any) -> Any:
 
 
 # Validation keywords the subset ENFORCES. A schema using any validation
-# keyword outside this set (oneOf, allOf, $ref, patternProperties, if/then,
-# multipleOf, contains, …) is REJECTED fail-closed rather than partially
+# keyword outside this set and _APPLIED_SCHEMA_KEYWORDS (allOf, not,
+# patternProperties, if/then, multipleOf, contains, …) is REJECTED fail-closed rather than partially
 # enforced — ignoring a constraint the tool author wrote would forward values
 # the tool declared forbidden.
 _SUPPORTED_SCHEMA_KEYWORDS = frozenset(
@@ -174,6 +175,124 @@ _ANNOTATION_SCHEMA_KEYWORDS = frozenset(
 )
 
 
+#: What :func:`validate_mcp_tool_arguments` applies itself before the subset above. Kept out
+#: of that set, which other callers use to refuse a schema before any value exists.
+_APPLIED_SCHEMA_KEYWORDS = frozenset({"$defs", "definitions", "$ref", "anyOf", "oneOf"})
+#: Most subschemas one call may visit past a ``$ref`` or an alternative, where a small schema
+#: can name itself many times over.
+_MCP_ARGS_MAX_STEPS = 100_000
+#: Most ``$ref`` and alternatives followed in a row for one value; past it is a loop.
+_MCP_ARGS_MAX_HOPS = 16
+
+
+class SchemaUnusable(ValidationError):
+    """The tool's own schema cannot be checked, so no arguments can pass it."""
+
+
+class _Walk:
+    """What one call's check shares: the root schema, for ``$ref``, and its budgets."""
+
+    def __init__(self, root: Any) -> None:
+        self.root = root
+        self.left = _MCP_ARGS_MAX_STEPS
+        #: Inside an alternative, which may lose: nothing in the value is rewritten.
+        self.trying = False
+        #: The number just checked is a ``3.0`` that an ``integer``-only slot took.
+        self.whole = False
+        #: Each pattern's verdict on a string, so alternatives start no second child for it.
+        self.matched: dict[tuple[str, str], bool | None] = {}
+
+    @functools.cached_property
+    def rebased(self) -> bool:
+        """Whether a subschema names its own ``$id``, which changes what a ``$ref`` in it means."""
+        todo = [self.root]
+        while todo:
+            node = todo.pop()
+            if isinstance(node, dict):
+                if node is not self.root and isinstance(node.get("$id"), str):
+                    return True
+                todo.extend(node.values())
+            elif isinstance(node, list):
+                todo.extend(node)
+        return False
+
+
+def _local_ref(ref: Any, walk: _Walk, path: str) -> Any:
+    """The subschema *ref* names inside the root schema; anything but a ``#/...`` pointer is refused."""
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        raise SchemaUnusable(path, "schema uses a `$ref` outside itself; failing closed")
+    if walk.rebased:
+        raise SchemaUnusable(path, "schema uses a `$ref` with a nested `$id`; failing closed")
+    node = walk.root
+    for part in ref[2:].split("/"):
+        key = part.replace("~1", "/").replace("~0", "~")
+        if not isinstance(node, dict) or key not in node:
+            raise SchemaUnusable(path, "schema uses a `$ref` that names nothing; failing closed")
+        node = node[key]
+    if not isinstance(node, (dict, bool)):
+        raise SchemaUnusable(path, "schema uses a `$ref` to no schema; failing closed")
+    return node
+
+
+def _rewrite_whole(holder: Any, key: Any, walk: _Walk) -> None:
+    """Give the tool the ``int`` its schema promised, for the member just checked."""
+    if walk.whole and not walk.trying:
+        holder[key] = int(holder[key])
+    walk.whole = False
+
+
+def _check_composed(
+    value: Any, schema: dict, path: str, depth: int, walk: _Walk, hops: int
+) -> tuple[set[str], bool]:
+    """Check *value* against ``$ref``, ``anyOf`` (one or more) and ``oneOf`` (exactly one).
+
+    Returns what :func:`_check` does, for the schemas that accept *value* together.
+    """
+    if hops > _MCP_ARGS_MAX_HOPS:
+        raise SchemaUnusable(path, "schema follows a `$ref` in a loop; failing closed")
+    keys: set[str] = set()
+    closed = False
+    if "$ref" in schema:
+        target = _local_ref(schema["$ref"], walk, path)
+        keys, closed = _check(value, target, path, depth, walk, hops)
+    for keyword in ("anyOf", "oneOf"):
+        if keyword not in schema:
+            continue
+        branches = schema[keyword]
+        if not (
+            isinstance(branches, list)
+            and branches
+            and all(isinstance(b, (dict, bool)) for b in branches)
+        ):
+            raise SchemaUnusable(path, f"malformed `{keyword}` keyword shape")
+        whole = walk.whole
+        accepted = []
+        outer, walk.trying = walk.trying, True
+        try:
+            for branch in branches:
+                walk.whole = False
+                try:
+                    found = _check(value, branch, path, depth, walk, hops)
+                except SchemaUnusable:
+                    raise
+                except ValidationError:
+                    continue
+                accepted.append((branch, found, walk.whole))
+        finally:
+            walk.trying = outer
+        if not accepted or (keyword == "oneOf" and len(accepted) > 1):
+            count = len(accepted) or "none"
+            raise ValidationError(path, f"matches {count} of the `{keyword}` schemas")
+        if len(accepted) == 1 and isinstance(value, (dict, list)) and not walk.trying:
+            # The one schema that took the value: check again, now rewriting ``3.0`` inside it.
+            # With two or more it stays ``3.0``, which each of them accepts.
+            _check(value, accepted[0][0], path, depth, walk, hops)
+        walk.whole = whole or all(took for _, _, took in accepted)
+        keys = keys.union(*(names for _, (names, _), _ in accepted))
+        closed = closed or all(shut for _, (_, shut), _ in accepted)
+    return keys, closed
+
+
 def _reject_unsupported_keywords(schema: dict, path: str) -> None:
     unsupported = [
         k
@@ -181,7 +300,7 @@ def _reject_unsupported_keywords(schema: dict, path: str) -> None:
         if k not in _SUPPORTED_SCHEMA_KEYWORDS and k not in _ANNOTATION_SCHEMA_KEYWORDS
     ]
     if unsupported:
-        raise ValidationError(
+        raise SchemaUnusable(
             path,
             "schema uses unsupported validation keyword(s) "
             f"{sorted(unsupported)}; failing closed",
@@ -219,7 +338,7 @@ def _reject_malformed_keyword_shapes(schema: dict[str, Any], _path: str) -> None
     """
 
     def _bad(key: str) -> None:
-        raise ValidationError(_path, f"malformed `{key}` keyword shape")
+        raise SchemaUnusable(_path, f"malformed `{key}` keyword shape")
 
     t = schema.get("type")
     if "type" in schema and not (
@@ -277,19 +396,35 @@ def validate_mcp_tool_arguments(
       schema explicitly sets ``additionalProperties`` to ``true`` or a schema.
     * Unknown ``type`` names in the schema reject rather than admit.
     * A schema using a validation keyword this subset does not enforce
-      (``oneOf``, ``$ref``, ``multipleOf``, …) REJECTS the call outright —
-      constraints are never silently dropped. Annotation-only keywords
-      (``title``, ``description``, ``format``, …) are ignored.
+      (``allOf``, ``not``, ``multipleOf``, …) REJECTS the call outright with
+      :class:`SchemaUnusable` — constraints are never silently dropped.
+      Annotation-only keywords (``title``, ``description``, ``format``, any
+      ``x-`` extension, …) are ignored.
+    * ``$ref`` is followed inside the schema only (``#/...``); a remote one, a
+      dangling one and a loop reject the call.
+    * A key counts as declared when the object's own schema, its ``$ref`` or an
+      ``anyOf``/``oneOf`` schema that accepts the object lists it.
 
     Enforced keywords: ``type`` (str or list), ``required``, ``properties``,
     ``additionalProperties``, ``items``, ``enum``, ``const``, ``pattern``,
     ``minimum``/``maximum`` (+ exclusive forms), ``minLength``/``maxLength``,
-    ``minItems``/``maxItems``, ``uniqueItems``. Transport-level caps bound
-    depth and string size regardless of schema.
+    ``minItems``/``maxItems``, ``uniqueItems``, ``$ref``, ``anyOf``, ``oneOf``.
+    Transport-level caps bound depth and string size regardless of schema.
 
     A float with no fraction (``3.0``) satisfies ``integer``, as in JSON
     Schema. In an ``integer``-only slot it is rewritten IN PLACE to ``int``
     inside ``arguments``, so the tool receives ``3``.
+    """
+    _check(arguments, input_schema, _path, _depth, _Walk(input_schema))
+
+
+def _check(
+    arguments: Any, input_schema: Any, _path: str, _depth: int, walk: _Walk, hops: int = 0
+) -> tuple[set[str], bool]:
+    """Check one value against one subschema, *hops* ``$ref`` or alternatives in.
+
+    Returns the keys the schema lists for an object, and whether it is closed to others.
+    With *hops* a key it does not list is left for the schema that led here to refuse.
     """
     if _depth > _MCP_ARGS_MAX_DEPTH:
         raise ValidationError(_path, "exceeds max nesting depth")
@@ -301,11 +436,11 @@ def validate_mcp_tool_arguments(
     # `properties.x: false`, or `items: false`) falls through the dict gate and
     # is silently treated as "no constraint", forwarding a forbidden value.
     if input_schema is True:
-        return
+        return set(), False
     if input_schema is False:
         raise ValidationError(_path, "value forbidden by `false` schema")
 
-    if _depth == 0:
+    if _depth == 0 and not hops:
         if not isinstance(arguments, dict):
             raise ValidationError(_path, "must be a JSON object")
         if not isinstance(input_schema, dict):
@@ -314,13 +449,24 @@ def validate_mcp_tool_arguments(
                 raise ValidationError(
                     _path, "tool declares no inputSchema; only empty arguments allowed"
                 )
-            return
+            return set(), False
 
     schema = input_schema if isinstance(input_schema, dict) else None
     if schema is None:
-        return  # nested position with no subschema — nothing more to check
+        return set(), False  # nested position with no subschema — nothing more to check
+    if hops or walk.trying:
+        walk.left -= 1
+        if walk.left < 0:
+            raise SchemaUnusable(_path, "takes too many steps to check")
+    composed = schema
+    schema = {
+        k: v
+        for k, v in schema.items()
+        if k not in _APPLIED_SCHEMA_KEYWORDS and not k.startswith("x-")
+    }
     _reject_unsupported_keywords(schema, _path)
     _reject_malformed_keyword_shapes(schema, _path)
+    listed, closed = _check_composed(arguments, composed, _path, _depth, walk, hops + 1)
 
     declared_type = schema.get("type")
     if isinstance(declared_type, str):
@@ -350,7 +496,9 @@ def validate_mcp_tool_arguments(
             raise ValidationError(_path, f"exceeds maxLength {max_len}")
         pattern = schema.get("pattern")
         if isinstance(pattern, str):
-            verdict = _bounded_pattern_search(pattern, arguments)
+            if (pattern, arguments) not in walk.matched:
+                walk.matched[pattern, arguments] = _bounded_pattern_search(pattern, arguments)
+            verdict = walk.matched[pattern, arguments]
             if verdict is None:
                 # Oversized input, invalid pattern, or wall-clock timeout
                 # (possible ReDoS) — fail closed rather than forward a value
@@ -358,6 +506,9 @@ def validate_mcp_tool_arguments(
                 raise ValidationError(_path, "pattern constraint could not be safely evaluated")
             if not verdict:
                 raise ValidationError(_path, "does not match pattern")
+
+    if isinstance(_integral_float_as_int(arguments, schema), int) and isinstance(arguments, float):
+        walk.whole = True
 
     if isinstance(arguments, (int, float)) and not isinstance(arguments, bool):
         minimum = schema.get("minimum")
@@ -385,12 +536,12 @@ def validate_mcp_tool_arguments(
             # dict subschema OR a boolean schema (`items: false` rejects every
             # element; `items: true` accepts). Recursion handles all three.
             for i, item in enumerate(arguments):
-                validate_mcp_tool_arguments(item, items, _path=f"{_path}[{i}]", _depth=_depth + 1)
-                arguments[i] = _integral_float_as_int(item, items)
-        else:
-            # No item schema: still bound depth/size of each element.
+                _check(item, items, f"{_path}[{i}]", _depth + 1, walk)
+                _rewrite_whole(arguments, i, walk)
+        elif not walk.trying:
+            # No item schema: still bound depth/size of each element, once per call.
             for i, item in enumerate(arguments):
-                validate_mcp_tool_arguments(item, {}, _path=f"{_path}[{i}]", _depth=_depth + 1)
+                _check(item, {}, f"{_path}[{i}]", _depth + 1, walk)
         if schema.get("uniqueItems") is True:
             # Runs after the item pass, so ``[3, 3.0]`` under ``integer`` items
             # compares as the ``[3, 3]`` the tool would receive.
@@ -429,25 +580,30 @@ def validate_mcp_tool_arguments(
                     raise ValidationError(f"{_path}.{key}", "required")
         additional = schema.get("additionalProperties")
         allow_extra = additional is True or isinstance(additional, dict)
+        if isinstance(properties, dict) or allow_extra:
+            closed = True
+            listed = listed.union(props, arguments if allow_extra else ())
         for key, value in list(arguments.items()):
             if not isinstance(key, str):
                 raise ValidationError(_path, "object keys must be strings")
             sub = props.get(key)
             if sub is not None:
-                validate_mcp_tool_arguments(value, sub, _path=f"{_path}.{key}", _depth=_depth + 1)
-                arguments[key] = _integral_float_as_int(value, sub)
-            elif additional is False or (isinstance(properties, dict) and not allow_extra):
+                _check(value, sub, f"{_path}.{key}", _depth + 1, walk)
+                _rewrite_whole(arguments, key, walk)
+            elif additional is False or (closed and not hops and key not in listed):
                 # Fail-closed: an explicit ``additionalProperties: false``
                 # rejects every undeclared key even when the schema declares
                 # NO ``properties`` map at all (i.e. it accepts only ``{}``),
                 # and schemas that enumerate properties reject unlisted keys
-                # unless additionalProperties opts in.
+                # unless additionalProperties opts in or a schema composed
+                # here lists the key.
                 raise ValidationError(f"{_path}.{key}", "unknown field")
             elif isinstance(additional, dict):
-                validate_mcp_tool_arguments(
-                    value, additional, _path=f"{_path}.{key}", _depth=_depth + 1
-                )
-                arguments[key] = _integral_float_as_int(value, additional)
-            else:
-                # No properties map at all: bound depth/size of the blob.
-                validate_mcp_tool_arguments(value, {}, _path=f"{_path}.{key}", _depth=_depth + 1)
+                _check(value, additional, f"{_path}.{key}", _depth + 1, walk)
+                _rewrite_whole(arguments, key, walk)
+            elif not walk.trying:
+                # Listed elsewhere or no properties map at all: bound depth/size of the blob,
+                # once per call: the schema that holds the alternatives walks it too.
+                _check(value, {}, f"{_path}.{key}", _depth + 1, walk)
+        return listed, closed
+    return set(), False

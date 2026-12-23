@@ -7965,7 +7965,7 @@ Centralized validation for the registered MCP tool handlers (`MCP_CORE_SCHEMAS` 
 | `input_bounds.py` | string-length tiers, fan-out and roster caps, and the shared identifier grammars (agent, template, model, workspace, Slack, Jira, cron) |
 | `text_sanitizer.py` | hidden-character stripping, `sanitize_string`, `sanitize_json_values`, `sanitize_response` |
 | `field_engine.py` | `ValidationError`, `FieldSpec`, `ToolSchema`, `validate_field`, `validate_tool_args` and the MCP argument repairs (int to string for every entry; with `scalar_strings`, which only `mcp_computer` passes, a bool or a number sent as its exact text) |
-| `json_schema_args.py` | `validate_mcp_tool_arguments`: untrusted arguments against a declared MCP `inputSchema` |
+| `json_schema_args.py` | `validate_mcp_tool_arguments`: untrusted arguments against a declared MCP `inputSchema`. It enforces a subset (local `$ref`, `anyOf` and `oneOf` included), ignores `x-` keys, and refuses a schema with any other rule as `SchemaUnusable`, a `ValidationError` |
 | `wire_envelopes.py` | JSON-RPC request and response envelopes, `build_tool_response`, dashboard API request bodies |
 | `core_agent_schemas.py` | `kirocrew-core` schemas for spawn, lessons, the session ledger and monitor loops (with the wake-judge brief) |
 | `ask_question_card.py` | the `ask_question` bounds, its schema, `format_ask_answers` and `validate_ask_user_question` |
