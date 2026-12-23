@@ -9,6 +9,7 @@ import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import { renderWithProviders } from '../../test/helpers'
 import { grants } from '../../test/computerUseSetupFixtures'
 import { DESKTOP_AGENT_CONFIG_QUERY_KEY, DESKTOP_AGENT_STATE_READ_RETRIES } from '../../hooks/useDesktopAgent'
+import { DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR } from '../../hooks/settingHighlightIds'
 import { i18nT } from '../../i18n/t'
 import DesktopAgentCard, { type DesktopAgentCardProps } from './DesktopAgentCard'
 
@@ -290,6 +291,10 @@ describe('DesktopAgentCard: each step', () => {
     const toggle = await screen.findByRole('switch', { name: 'Screenshots from Ask Kiro Crew requests' })
     await waitFor(() => expect(toggle).not.toBeDisabled())
     expect(toggle).toHaveAttribute('aria-checked', 'false')
+    // The row the chat's live card links to, and that row alone.
+    const row = document.querySelectorAll<HTMLElement>(`[data-setting-key="${DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR}"]`)
+    expect(row).toHaveLength(1)
+    expect(within(row[0]).getAllByRole('switch')).toEqual([toggle])
     // The Screen Recording row shows whatever the switch says.
     expect(await screen.findByTestId('permissions-row-screen_recording')).toBeInTheDocument()
     fireEvent.click(toggle)

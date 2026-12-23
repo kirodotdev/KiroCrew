@@ -43,7 +43,15 @@ OpenCode and Pi read the project's `AGENTS.md` themselves from their working
 directory, so there the gateway leaves that file out. On Claude Code it leaves it
 out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
 directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
-which a project that owns its `.claude/settings.local.json` turns off. A hit is
+which a project that owns its `.claude/settings.local.json` turns off. A rule
+file that is directly in both `~/.kiro/steering` and `~/.claude/rules`, as the file
+itself or as one link to it, reaches a Claude Code chat once: Claude Code loads it, and
+the gateway leaves its copy out. When the gateway cannot be certain, the rule arrives
+twice. That is so for a rule in a subfolder, one reached through a linked folder
+(including `~/.claude/rules` as a link itself) or through two links, one that only your
+`CLAUDE.md` links to or imports, a hard link or a second file with the same text, a rule
+with `paths:`, settings with `claudeMdExcludes`, and while `CLAUDE_CONFIG_DIR` is set. A rule you link or edit while a chat runs
+can arrive twice until that chat's next session. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
 cannot be globbed skips only itself.
@@ -137,7 +145,9 @@ receives it:
 
 - **Included in this chat**: Kiro Crew sends it.
 - **Loaded by the agent harness**: kiro-cli or KAS loads the file itself and
-  applies its own `inclusion` rules, so the list does not claim either way.
+  applies its own `inclusion` rules, so the list does not claim either way. On
+  Claude Code, a rule file that `~/.claude/rules` already brings to the running
+  chat reads the same.
 - **Not included**, with the reason, for example: the harness loads no global
   or project steering; it only loads files that always apply (Claude Code,
   Codex, OpenCode and Pi withhold `manual`, `auto` and `fileMatch` documents);
@@ -420,6 +430,12 @@ that raised no `PreToolUse`, such as one the agent ran without asking on KAS, ge
 the input a `PreToolUse` for it would have got. When the `PreToolUse` payload has no
 `tool_input`, the `PostToolUse` payload has none either. A call a KAS sub-agent makes
 carries it only when that call asked for permission.
+
+On `PostToolUse`, a skill load on KAS (`disclose_context`) that asked for permission
+also gets `tool_input.name`, the skill's name, beside the call's own `id`
+(`skill::<name>`), as the engine's own hooks are told, so a skill-usage hook written
+for `kiro-cli chat --agent-engine v3` reads it here too. A load the agent ran without
+asking keeps only its `id`: its `tool_call` frame does not name the tool.
 
 In a dashboard chat, Kiro Crew can send a prompt again, unchanged, when an
 attempt the prompt hooks already ran for did not finish the turn: it failed, was
