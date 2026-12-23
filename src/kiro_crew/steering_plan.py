@@ -41,6 +41,7 @@ import logging
 import os
 import re
 import threading
+import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final, TypeGuard
@@ -510,6 +511,7 @@ def _read_in_time(read: Callable[[], dict[str, Path]]) -> dict[str, Path]:
     waits for one. So the read has a thread of its own, which never holds the process
     open. One runs at a time, and nobody waits behind a late one.
     """
+    end = time.monotonic() + _USER_MEMORY_READ_S
     wait = 0.0 if _user_memory_late.is_set() else _USER_MEMORY_READ_S
     if not _user_memory_reading.acquire(timeout=wait):
         return {}
@@ -533,7 +535,7 @@ def _read_in_time(read: Callable[[], dict[str, Path]]) -> dict[str, Path]:
         _user_memory_reading.release()
         logger.debug("claude user memory not read: %s", type(exc).__name__)
         return {}
-    reader.join(_USER_MEMORY_READ_S)
+    reader.join(max(0.0, end - time.monotonic()))
     if reader.is_alive():
         _user_memory_late.set()
         logger.debug("claude user memory not read in time")

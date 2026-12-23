@@ -491,28 +491,52 @@ def _write_the_linked_settings_again(home: Path) -> None:
     _write(home / "dotfiles/settings.json", "{}")
 
 
-def _let_the_file_clock_move(tmp_path: Path) -> None:
-    """Return once a file changed now gets a later time than every change before the call."""
-    first = _write(tmp_path / "clock", "").stat().st_ctime_ns
-    for _ in range(1_000_000):
-        if _write(tmp_path / "clock", "").stat().st_ctime_ns > first:
-            return
-    pytest.fail("the filesystem's clock did not move")
+class _Stat:
+    """A stat whose time of last change the test sets."""
+
+    def __init__(self, real: os.stat_result, changed: int) -> None:
+        self._real = real
+        self.st_ctime_ns = changed
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._real, name)
 
 
-@pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="Windows keeps no time of last change")
+@pytest.fixture
+def change_times(monkeypatch) -> dict[str, int]:
+    """``st_ctime_ns`` by path, a link's own under the link; 1 for a path not named.
+
+    It stays 1 through a change, as on Windows, where it is when a file was made. A test
+    names a path here to move it, as a change does elsewhere.
+    """
+    times: dict[str, int] = {}
+    real = Path.stat
+
+    def stat(self, *, follow_symlinks=True):
+        name = os.path.realpath(self) if follow_symlinks else str(self)
+        return _Stat(real(self, follow_symlinks=follow_symlinks), times.get(name, 1))
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "lstat", lambda self: stat(self, follow_symlinks=False))
+    return times
+
+
 @pytest.mark.parametrize(
-    "change",
+    "change, moved, name",
     [
-        _edit_and_restore_the_time,
-        _put_the_link_back,
-        _put_the_folder_back,
-        _put_the_files_folder_back,
-        _write_the_settings_again,
-        _write_the_linked_settings_again,
+        (_edit_and_restore_the_time, "", ""),
+        (_put_the_link_back, "ctime", ".claude/rules/team.md"),
+        (_put_the_link_back, "mtime", ".claude/rules"),
+        (_put_the_folder_back, "ctime", ".claude/rules"),
+        (_put_the_files_folder_back, "ctime", ".kiro/steering"),
+        (_write_the_settings_again, "ctime", ".claude/settings.json"),
+        (_write_the_settings_again, "mtime", ".claude/settings.json"),
+        (_write_the_linked_settings_again, "ctime", "dotfiles/settings.json"),
     ],
 )
-def test_a_rule_taken_out_and_put_back_keeps_crews_copy(home, tmp_path, change):
+def test_a_rule_taken_out_and_put_back_keeps_crews_copy(
+    home, tmp_path, change_times, change, moved, name
+):
     """A compaction in between read the folder without it, and nothing else would tell."""
     _linked_rule(home)
     if change is _write_the_linked_settings_again:
@@ -522,39 +546,13 @@ def test_a_rule_taken_out_and_put_back_keeps_crews_copy(home, tmp_path, change):
         _write_the_settings_again(home)
     provider = _provider(tmp_path / "project")
     assert RULE not in _turn(tmp_path, provider, fresh=False)
-    _let_the_file_clock_move(tmp_path)
+    path = Path(os.path.realpath(home)) / name
+    before = path.stat().st_mtime_ns
     change(home)
-    assert _turn(tmp_path, provider, fresh=False).count(RULE) == 1
-
-
-class _MadeOnce:
-    """A stat whose ``st_ctime_ns`` is when the file was made, as on Windows."""
-
-    st_ctime_ns = 1
-
-    def __init__(self, real: os.stat_result) -> None:
-        self._real = real
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._real, name)
-
-
-@pytest.mark.parametrize(
-    "change",
-    [_edit_and_restore_the_time, _put_the_link_back, _write_the_settings_again],
-)
-def test_a_change_the_windows_change_time_does_not_show(home, tmp_path, monkeypatch, change):
-    _linked_rule(home)
-    _write_the_settings_again(home)
-    real = Path.stat
-    monkeypatch.setattr(Path, "stat", lambda self, **how: _MadeOnce(real(self, **how)))
-    monkeypatch.setattr(Path, "lstat", lambda self: self.stat(follow_symlinks=False))
-    provider = _provider(tmp_path / "project")
-    assert RULE not in _turn(tmp_path, provider, fresh=False)
-    with monkeypatch.context() as patched:
-        patched.setattr(Path, "stat", real)
-        _let_the_file_clock_move(tmp_path)
-        change(home)
+    if moved == "ctime":
+        change_times[str(path)] = 2
+    elif moved == "mtime":
+        os.utime(path, ns=(before + 1_000_000_000,) * 2)
     assert _turn(tmp_path, provider, fresh=False).count(RULE) == 1
 
 
@@ -1096,6 +1094,38 @@ def test_two_chats_that_start_at_once_both_leave_the_rule_out(home, tmp_path):
 
     first, second = asyncio.run(both())
     assert first and first == second
+
+
+def test_a_wait_for_another_read_counts_in_the_time_of_ones_own(monkeypatch):
+    """Another read holds the lock for all but a second, then this one's disk is slow."""
+    now, waits, answers = [100.0], [], threading.Event()
+
+    class Held:
+        def acquire(self, timeout):
+            waits.append(timeout)
+            now[0] += timeout - 1
+            return True
+
+        def release(self):
+            pass
+
+    class Reader(threading.Thread):
+        def join(self, timeout=None):
+            waits.append(timeout)
+
+    def slow():
+        assert answers.wait(FALLBACK_TIMEOUT_SECS)
+        return {"1f:/a": Path("/a")}
+
+    monkeypatch.setattr(plan, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(plan, "_user_memory_reading", Held())
+    monkeypatch.setattr(plan, "_user_memory_late", threading.Event())
+    monkeypatch.setattr(plan.threading, "Thread", Reader)
+    try:
+        assert plan._read_in_time(slow) == {}
+    finally:
+        answers.set()
+    assert waits == [plan._USER_MEMORY_READ_S, 1.0]
 
 
 def test_no_thread_for_the_read_keeps_crews_copy(home, tmp_path, monkeypatch):
