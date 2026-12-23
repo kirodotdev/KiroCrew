@@ -1328,6 +1328,7 @@ def worker_spec(tmp_path, monkeypatch):
     monkeypatch.setattr(
         execution_context, "read_session_execution", lambda k, **kw: record["value"]
     )
+    monkeypatch.setattr(worker_mcp_selection, "_grant_stands", lambda _key: True)
     return SimpleNamespace(write=write, record=record, file=spec_file)
 
 
