@@ -28,7 +28,7 @@ from kiro_crew.execution_context import (  # noqa: F401
     execution_from_record,
 )
 from kiro_crew.executors import run_in_embed_pool  # noqa: F401
-from kiro_crew.git_coord import WorkspacePathTooLong, refuse_a_long_repo_path
+from kiro_crew.git_coord import WorkspacePathTooLong, is_a_long_repo_path, refuse_a_long_repo_path
 from kiro_crew.hooks import safe_read_file_bytes_nolink, validate_file_path  # noqa: F401
 from kiro_crew.llm_helpers import stream_and_collect_json  # noqa: F401
 from kiro_crew.safety_override import safety_override  # noqa: F401
@@ -462,7 +462,11 @@ class TaskRunner:
 
             if run.status in ("paused", "cancelled", "failed"):
                 if not run.branch_name:  # refused before the reset below: the results stay
-                    await refuse_a_long_repo_path(run.work_dir)
+                    await refuse_a_long_repo_path(
+                        run.work_dir, kept=run.progress_kept, planned=bool(run.tasks)
+                    )
+                    if self._runs.get(task_id) is not run:  # deleted while the check ran
+                        raise ValueError(f"Run {task_id} not found")
                 for t in run.tasks:
                     if t.superseded:
                         continue  # a revised plan replaced it; never run it again
@@ -506,6 +510,9 @@ class TaskRunner:
                 # both read this one age of it, so they cannot disagree after a step.
                 _MonotonicAge.of_run_start(run, fresh=True)
                 await self._workflow_rebind(run)
+                # Held, and saved first, while init_workspace's length check runs at a long
+                # repository, as in run().
+                run.progress_kept = not run.branch_name and await is_a_long_repo_path(run.work_dir)
                 await self._apersist_runs()  # persist immediately so crash recovery works
                 if run.branch_name:
                     # A restart of a run that once had a worktree (paused /
@@ -526,6 +533,7 @@ class TaskRunner:
                         raise
                     except Exception:
                         logger.debug("Git init failed for plan execution", exc_info=True)
+                run.progress_kept = False  # from here this run writes its own progress
                 save_progress(run)
                 task_list = "\n".join(f"  {t.index}. {t.title}" for t in run.tasks)
                 await self._notify(
@@ -554,7 +562,7 @@ class TaskRunner:
                     run.status = "cancelling"
                 self._reset_incomplete_tasks(run)
             except Exception as exc:
-                if self._stopping():
+                if self._stopping() and not isinstance(exc, WorkspacePathTooLong):
                     # Most likely a service the stop took away; the restart resumes it.
                     logger.warning(
                         "Task run %s stopped by the shutdown (%s)", task_id, type(exc).__name__
@@ -575,7 +583,8 @@ class TaskRunner:
                         # Cut short by the process stopping: record the progress,
                         # still ``running``, and leave the queue row and the
                         # worktree for the restart to resume (``begin_shutdown``).
-                        save_progress(run)
+                        if not run.progress_kept:
+                            save_progress(run)
                         try:
                             await self._apersist_runs()
                         except asyncio.CancelledError:
@@ -593,7 +602,8 @@ class TaskRunner:
                         if run.status in ("cancelling", "pausing"):
                             run.status = "paused" if run.status == "pausing" else "cancelled"
                         run.finished_at = time.time()
-                        save_progress(run)
+                        if not run.progress_kept:
+                            save_progress(run)
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
                         if run.branch_name and not workspace_lost:
@@ -655,7 +665,11 @@ class TaskRunner:
             # acknowledged snapshot there must be no await before task handoff.
             history_key = await self._bound_history_key(run)
             if not run.branch_name:  # refused before the reset below: the results stay
-                await refuse_a_long_repo_path(run.work_dir)
+                await refuse_a_long_repo_path(
+                    run.work_dir, kept=run.progress_kept, planned=bool(run.tasks), no_worktree=True
+                )
+                if self._runs.get(task_id) is not run:  # deleted while the check ran
+                    raise ValueError(f"Run {task_id} not found")
             previous_run = (
                 run.status,
                 run.error,
@@ -713,6 +727,7 @@ class TaskRunner:
             # Pessimistic until the worktree is vouched for, as in execute_plan:
             # finalize() force-removes run.worktree_path.
             workspace_lost = bool(run.branch_name)
+            run.progress_kept = False  # this retry runs its steps, and its progress is written
             try:
                 await self._workflow_rebind(run)
                 if not await self._ensure_resumable_workspace(run, "retry"):
