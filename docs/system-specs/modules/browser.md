@@ -2045,10 +2045,23 @@ was inspected. A filled field the walker's secret rule names (`secretValues`: an
 OTP, card code or token typed into a text field during a takeover, which carries
 no quick-ask marker; a password input and `type=hidden` are left out) refuses the
 screenshot too (`secret_value_on_page`). The secret rule (`secretish`, the closed-root
-census and the replay mask share it) names a field by its type, a quick-ask mark,
+census and the replay mask share it) answers two questions apart. *Is this element's own
+machine value a secret?* Yes for any element with a secret name (`secretish`): its
+`value` is no name, and a probe of its `value` or of any attribute is null. A submit,
+button or reset input draws its value as its label, so that one stays its name. *Is the
+text inside it what a person typed or chose?* Only for a field with a secret name
+(`secretField`): a value input, a `<textarea>`, a `<select>`, the host of an editable
+region or an editable role. So a button, a link, a heading, a custom element or an
+element inside an ordinary editor keeps its text whatever it is called, and an input that
+is only pressed or ticked (`NO_VALUE_TYPES`: checkbox, radio, submit, button, reset,
+image) counts in no screenshot guard. The rule names a field by its type, a quick-ask mark,
 an `autocomplete` token (`current-password`, `new-password`, `one-time-code`,
 `cc-csc`), or a secret word in its name, id or autocomplete, with camelCase split
-into words first (`otpCode` reads as `otp Code`). `screenshot` writes the image into the hidden IPC leaf first, judges the
+into words first (`otpCode` reads as `otp Code`); the words include `passcode`,
+`passphrase` and one-time code, and a word of several parts (`api key`, `one time
+code`) counts joined or with a dash, an underscore or a space between them. The
+desktop annotation overlay (`website/electron/browser-page-helpers.js`) keeps an equal
+copy of the word list. `screenshot` writes the image into the hidden IPC leaf first, judges the
 page again after the capture (URL gate, frames, filled fields), and only then
 moves the image into the screenshot directory; a rejected image is deleted, and
 a delete that fails is named in the refusal. The decision hooks' capture is taken
@@ -2057,8 +2070,86 @@ screenshot directory. A page can still edit its own DOM (remove
 `data-kc-asked`, change an input's type), which no isolated world prevents.
 The walker installs `window.__kcWalker`
 per document; it mints `eN` refs into `window.__kcRefs` of its isolated world
-(dropped when the element leaves the DOM) and never reads a password or
-credential-shaped value. The `console` hook is installed in the page's own world,
+(dropped when the element leaves the DOM). **What a secret field holds is left
+out of the text its readers return.** The outline, the element table, the visible text,
+the `read` probes and op, `grid` cells, `locate`, and the yes or no of a text wait or
+`until_text` all take text through one rule: `insideSecretEditable` for a text node,
+`openText` for an element. A form is read through `plain`, since a control of the form
+hides the form's own member of the same name (`matches`, `parentNode`), in the isolated
+world too; a name cannot hide a member of the document there. **A secret field changes
+nothing in the text beside it.** The page is not touched to read it (an animation or a
+style that hides the field would restyle the page, and a page's `!important` wins over
+it). Every box that holds no secret gives the browser's own `innerText`, and so does one whose
+only secrets are native inputs and textareas: what those hold is in no `innerText`. Only the boxes
+around another secret are read node by node (`renderedText`), by the plainest of the rules
+`innerText` follows: blocks, line breaks, table cells and rows, each way to keep or collapse white space, hidden
+text, masked text (`-webkit-text-security`), and the case of `text-transform` with the word
+breaks of the browser and the capitals of Turkish, Greek and Lithuanian. There white space can
+differ, as can a rare capital (one in a word that empty boxes or a pair letter split),
+and a space can stand where the browser draws none; no word does. Two words join only
+beside a `<ruby>` out of the line or table parts out of their table.
+An image skipped by `content-visibility` gives its text. A frame whose document has
+no body gives nothing. What is typed into inside a custom element with a secret
+name takes that name where it has none of its own: no `name`, no `id` and no `autocomplete` (`on`,
+`off` and blank are none). A one-letter box takes it always. A field with a name of its own is
+judged by that name alone, and a list to choose from never takes one. A label is no name, since a
+code box often has one: so an ordinary field with only a label, in an element with a secret name,
+gives no value either; its label and ref stay, and `type` works. Every reader decides so from the
+field and its way up, by one table (`test/test_browser_walker_shells.py`): the walker, the
+annotation overlay, the replay mask and, for a closed root, the census. One cell no script can tell: a field slotted into such an element
+that itself stands in a closed root is held back from screenshots by the census, but the outline
+reads it as the ordinary field it looks like. The rule drops the text of a custom field (an editable
+region or an input role), a `<textarea>` or a `<select>` that the secret rule names,
+through child elements, slots, shadow roots and same-origin frames, so a label or a
+focusable box around the field gives its own words only. An option that a custom
+select offers (`role="option"` in a `role="combobox"` that is not editable) is the page's
+own text and still reads; the one marked chosen (`aria-selected`, `aria-checked` or the
+field's `aria-activedescendant`) is the value and does not, also in a list that stands
+elsewhere and that the field, or a part of it, names by `aria-controls` or `aria-owns`, as a native select's table row lists the others only. One walk
+decides (`holds`), up the tree the page draws: from a node through its slot, its shadow
+host, the frame around its document and what points at it, by id or as an element a script
+gave (`ariaActiveDescendantElement` and its like), from the element's own root or an open
+root in it, at any depth. An ARIA value is read as the browser reads it: any but an empty one, `false` and
+`undefined`, in any case, is true. An option of a native select is judged by itself too,
+for a field elsewhere can name it, and a value or label the browser makes of text (an
+`<output>`, an option) is withheld where that text holds a secret's. A page
+that marks no option as chosen leaves the walker no way to tell. What the field, or a
+part of it, owns by `aria-owns` is in it as a child is, wherever it stands and through
+any number of owners, but for a choice it only offers; what it only controls is not. A
+choice counts as offered in its own document only, and what is ticked inside it is taken. An
+element that the field holds has no name from any source, its labels and attributes
+included, whatever its tag; only a native field in it, as the box a custom combobox is
+typed into, keeps the label that stands outside and names it, since that is what `type`
+fills.
+**A frame inside a secret field** is part of its value, whatever
+its origin and with every choice in it: the walker of a cross-origin frame starts in that
+frame and cannot see the field, so the page that holds the frame decides. The outline shows it as one `iframe` line
+with no name and a ref, no reader goes into it, and a click on the ref then `type` still
+puts text in it. It counts as a filled secret field for the screenshot guards, and the
+replay paints it over whole. The owner's live card masks no such frame, only the password,
+one-time-code and quick-ask boxes inside it, as in any other frame. The replay mask takes
+that answer from the walker itself: a
+mask world gets the rule once, when its page first has a frame the mask could enter or a
+filled input (`screencast.mask_rule`), so an input that has its secret
+name from that element is painted over too. `test/test_browser_walker_held_frames.py` compares what is read,
+counted, masked in the live card and painted in the replay for each way a field can hold a
+frame, with real frames of each origin. The field itself stays
+listed with its label and its ref, and `type` still fills it. An element with several
+roles has the first one known, and is typed into when any of them says so. The rule goes by the
+mark the page puts on the field: a page that marks nothing (a box named by its
+visible label alone, or a code printed as plain text) is read like any other text.
+Tables: `test/fixtures/walker_secret_fields.json`, page shapes by readers, and
+`test/fixtures/walker_secret_cells.js`, each element kind by where the name and the secret
+sit by each reader, both run in happy-dom and in a real Chromium;
+`walker_secret_sources.js`, each kind of element by each source of a text by each way a
+field holds it. One table asks the walker, the census, the worker, the replay mask and the
+overlay about the same fields and fails where two of them differ.
+`test/fixtures/walker_secret_pairs.js` puts ordinary content beside, around and in a page
+with a secret field, and `walker_text_fuzz.js` builds random pages from a seed: Chromium
+compares each with `innerText`, and happy-dom, on every CI host, checks the words each
+reader finds and that a value in the field changes nothing. `walker_text_cases.json`
+holds the smallest page of every difference a rule was written for, and letters that
+change length in each case. The `console` hook is installed in the page's own world,
 by `navigate` and by each `snapshot`, so `console` returns in-page messages since
 the last navigate or snapshot.
 
@@ -2124,6 +2215,29 @@ under the tab and named `f<tag>e<n>`. Before reading a child's outline or acting
 on one of its refs, the op applies the same `OpContext.url_allowed` predicate to
 the child's current URL. Refused children stay marked unread; a refused frame-ref
 action answers `redirect_refused` through the existing blank-tab refusal path.
+Input that goes by focus is judged the same way (`FrameOps.focused`): the browser names
+the frame that holds focus, and its committed URL must pass before anything is asked of it
+and again after it answered, whatever session it has and however it was read before, since
+a frame can have moved. So `type`, `paste`, `fill`, a printable key and a modified key
+answer `focus_in_frame` there, and in a session with its own `sites` a named key does too,
+but for Tab and Escape, which leave a field. Where the frame passes and no field in it has
+focus, its page takes the keys and `type` answers `no_focus`. A frame nested in another
+cross-origin frame is never judged from inside its parent, so focus in one is refused
+whatever it shows. A frame in a closed shadow root reads as that root's host to every
+script, so a session with its own `sites` asks the browser which frame holds focus, through
+closed roots too (`FrameOps.focus_frame`), and the replay keeps the length only of what is
+typed there. With no live stream on the tab no frame can be
+judged: focus in one is refused, and so is such a session's input while the page holds a
+frame its walk does not reach. A page in an `object` or `embed` is asked in every session, since
+the page around it cannot tell what is focused in there. A document the parent wrote itself (`about:blank`, `srcdoc`)
+has no site and passes. A frame of its page's own origin is read as part of that page, and
+still has an address: in a session with its own `sites`, input by focus goes to a document
+only where that document's own URL passes, for a grant can name one path of a site. An
+`object` that shows an image holds no page, so the keys stay the page's own. The check ends
+when the answer comes back: a frame that moves in the moment before the input event leaves
+the browser is not caught. Only keyboard input is judged this way. A click, hover, scroll,
+drag, selection or upload, by ref or by `x`,`y`, is not judged by the site of a frame it
+lands in, beyond the check of a `f<tag>e<n>` ref above.
 A frame still loading or attaching reads as unread too, so the snapshot's note
 tells the agent to wait for the load and snapshot again before working by
 coordinates.
@@ -2225,15 +2339,15 @@ the lock wait and the shim's derived timeouts include it, so a slow hook never e
 into the op's own time and a finished op is never reported as a timeout. It all
 runs under the op lock, so these caps are also the longest it holds the lock.
 
-What leaves: the `target`, the page title and the walker's outline (no field
-values of password or secret-named fields, no cookies, no URL), scrubbed by the
-gate. A screenshot under the `browser_images` scope -- on by default once consent
+What leaves: the `target`, the page title and the walker's outline (without what a
+field marked secret holds, by the walker's rule above, which can miss a field the page
+does not mark; no cookies, no URL), scrubbed by the gate. A screenshot under the `browser_images` scope -- on by default once consent
 stands, off for an explicit no, and off until the owner says yes when the consent
 is bound to a `sagemaker://` endpoint -- and only to a provider that declares images: taken with `max_dim` 1568 into the hidden IPC leaf (the screenshot directory when
 no leaf is configured), read and deleted at once, never sent while the walker's `passwordBoxes` is not 0 --
 the live view's mask rule (any `input[type=password]` with a box, open shadow roots
 included) plus same-origin frame documents and any filled field the walker treats
-as secret -- or while the person holds the browser (`ctx.in_control`). Both are
+as secret, and a page whose roots nest past 8 levels counts as holding one -- or while the person holds the browser (`ctx.in_control`). Both are
 checked before AND after the capture, and a frame that fails the second check is
 discarded. A cross-origin frame cannot be read, as for the live view; a password
 input renders as bullets there too. When a frame cannot be taken the step check
@@ -2665,7 +2779,11 @@ server, for front-end work that wants page annotation. It keeps the native
 embedded Chromium view (`website/electron/browser-view.js`), the element
 annotation overlay (`website/electron/browser-annotate.js`, splicing the shared
 page helpers in `website/electron/browser-page-helpers.js`) and
-`WebPreviewPanel`. It opens only the origins in
+`WebPreviewPanel`. A picked element reaches the panel and the chat draft as a number, a
+ref, its tag, role and name and a selector, never as its raw text. What a secret field
+holds, by the page walker's rule, is in none of them: a name leaves it out, and a click
+inside the field picks the field, but for a choice a combobox only offers, which is an
+element of its own (`test/fixtures/walker_secret_overlay.js`). It opens only the origins in
 `dashboard.browser_local_origins`; an outside URL answers "Open this in your
 Chrome, or ask Kiro". The list is judged on the URL the user chose; the
 cookie-isolation host swap (`localhost` framed as `127.0.0.1`, so the dashboard's

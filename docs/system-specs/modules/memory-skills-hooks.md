@@ -1596,7 +1596,7 @@ nothing reads either. New code for a member goes to the module that owns it. In
 | `bulk_ingest` | The writer loops of `migrate_from_markdown`, `import_memory` and `promote_episodic_patterns` |
 | `store_bookkeeping` | Record revisions and eligibility (`_record_mutation`, `with_record_metadata`, `_eligible_rows`), the `memory_events` audit trail (`_log_event`, `get_events`, `rotate_events`, `get_rejection_stats`) and the `memory_meta` helpers |
 | `derived_state` | Vector-space currency (the embedding token and the config guard a managed vector is published under) and the invalidation of both resident scoring sets (the semantic one is patched for a keyed write) |
-| `count_cache` | The row counts `memory_stats`, `count_lessons` and `embedding_repair_state` report, kept per store under a change token and recounted only when it moves (see *Row counts* below) |
+| `count_cache` | The row counts `memory_stats`, `count_lessons` and `embedding_repair_state` report, and the fact rows V2 recall scans, kept per store under a change token and read again only when it moves (see *Row counts* below) |
 | `consolidation_relevance` | What a consolidation pass reads about the rows its bounded semantic table cannot show whole: each row's relevance to the span (`score_consolidation_rows`: one embed of the span's user text against the stored vectors, the chat path's hybrid score, keywords alone without a vector) and the cursor its rotating slice resumes from, the `memory_meta` key `consolidation.semantic_rotation_after` (`consolidation_rotation_cursor`, and the compare-and-set `advance_consolidation_rotation`) |
 
 Beside the facade, and bound the same way, live the owners a runtime module may not
@@ -1627,12 +1627,32 @@ counts per call, on the reader pool as before. A new connection's counters start
 again, so the token also carries `_connection_generation`, which `close` and a
 repeated `init` both move when they replace the connection, and both empty the
 cache. No token from one connection can match another's, a reopened or restored file
-is counted afresh, and a count that ran across a swap is not stored. The `/api/memory/stores` picker counts open their
+is counted afresh, and a count is stored only while its token is still the live one, so one that ran across a swap or a write is not. The `/api/memory/stores` picker counts open their
 own read-only connection per call and are not cached. A recall's `lessons_count` is not
 `count_lessons`: it is `lessons.count_session_lessons`, the lessons the session may
 be shown (eligible now, decoding to text, in scope for its project), the same
 total as the lesson block's `Showing N of M lessons` line. Eligibility is judged at
 recall time, so that count is not cached.
+
+**Fact rows.** With no answering memory index, V2 fact recall
+(`recall_rows.fact_rows`) scores every live fact, embedding included. That read is
+kept in the same cache under the entry `fact_rows`, so recalls on an unchanged store
+share one scan. Its token also leaves out the rows a lesson tier change writes
+(`_fact_rows_ignored`, added by `count_cache.note_fact_neutral_write` while
+`update_lesson_applies` holds `_db_lock` across its write and commit): that write
+touches no fact row, so a run of re-tiers keeps the rows. Every other write moves the
+token as for the counts. A read larger than `_semantic_scoring_max_bytes()` is
+answered and not kept (`keep=`); the outer tuple is charged once, then
+`sys.getsizeof` charges each row object, a SQLite row's backing tuple and every
+value, so text Python stores at four bytes a character counts at four. The refusal
+drops a held entry only when its token is no longer the live one; rows another recall kept for the live token stay. That
+budget is separate from the resident semantic scoring set's, so one store can hold up
+to twice it. The fill is single-flight (`single_flight=True`): a recall reads the token
+by waiting for `_db_lock`, and one that misses while a fill for the same token is
+running (`_count_cache_fills`) waits for it and returns its rows, so a burst of recalls
+on a cold token does one full read. A caller on an event loop thread, or one that
+already holds `_db_lock`, does not wait and takes the non-blocking path; when that path
+misses the lock it reads the facts itself.
 
 A runtime function that works on a store takes it as its first argument. Every
 statement it runs, its commits and its `memory_meta` and `memory_events` writes

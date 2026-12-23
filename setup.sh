@@ -293,15 +293,12 @@ _path_line="export PATH=\"\$HOME/.local/bin:\$PATH\""
 _add_to_rc() {
     _rc="$1"
     if [ ! -f "$_rc" ]; then return; fi
-    if grep -qF "$_path_line" "$_rc" 2>/dev/null; then
+    if LC_ALL=C command grep -qxF "$_path_line" "$_rc" 2>/dev/null; then
         echo "  ✅ Already in $_rc"
         return
     fi
-    # Remove any old KiroCrew PATH entry and replace with current
-    if grep -qF "KiroCrew" "$_rc" 2>/dev/null; then
-        sed -i.bak '/# KiroCrew/d;/KiroCrew.*bin/d;/\.local\/bin/d' "$_rc"
-        rm -f "${_rc}.bak"
-    fi
+    # Every line already in the file may be the person's, .local/bin ones
+    # included, so it is asked first and only appended to.
     printf "→ Add ~/.local/bin to PATH permanently in %s? [Y/n] " "$_rc"
     read _answer
     case "${_answer:-Y}" in

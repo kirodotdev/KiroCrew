@@ -1541,6 +1541,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # ``_setup_cli_logging`` matches the drift-guard's redaction regex.
         # The CLI is not an egress boundary — it's an installer, not a sink.
         "cli_logging.py",
+        # Crash breadcrumbs: masks a crash record's text before it is written to
+        # crash.log, and the excepthook's traceback before it is printed to
+        # stderr, both on the host. Not an agent-output egress path: the support
+        # bundle (diagnostics.py), which carries crash.log off the host, is the
+        # registered sink.
+        "crash_guard.py",
         # Defensive scrub: hooks.py redacts a persisted last_error as it loads a
         # hook (ScriptHook.from_dict), and hook_runtime/script_hooks.py redacts a
         # hook's output before storing it in last_error (an internal model field).

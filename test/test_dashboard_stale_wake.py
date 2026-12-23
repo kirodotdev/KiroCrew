@@ -553,6 +553,69 @@ def test_the_wake_line_names_every_stale_field(monkeypatch) -> None:
     assert sum(name in capped for name in names) == dashboard_agentic.UNRESOLVED_NAMES_SHOWN
 
 
+def test_a_bot_with_finished_work_is_told_how_to_stop_the_wake() -> None:
+    """A Bot whose work is finished can turn the wake off from what it reads: on its
+    own saved page the out-of-date line names ``stale_after_s: 0`` after the final
+    write, both dashboard tools name ``stale_after_s``, and the wake does not ask it to
+    restate a value "even if" it still holds."""
+    import dataclasses
+
+    from kiro_crew.mcp_panel import _list_tools
+
+    template = parse_manifest(
+        {
+            "id": "done-page",
+            "version": 1,
+            "title": "Done page",
+            "description": "a page with one never-written field",
+            "source": "user",
+            "fields": {"headline": {"type": "string", "source": {"agentic": True}}},
+        }
+    )
+    package = dataclasses.replace(template, id="dashboard-package", source="package")
+    line = dashboard_agentic.stale_line(package, {}, 0.0)
+    prompt = stale_wake.wake_prompt(line)
+    assert "`stale_after_s: 0`" in line
+    assert "dashboard_apply" in line
+    # The opt-out comes after the final write, so a finished field never keeps an
+    # outdated value with its mark turned off.
+    assert line.index("final value") < line.index("`stale_after_s: 0`")
+    assert "even if the value still holds" not in prompt
+    assert "do nothing it does not ask for" in prompt
+    # A template page is never told to save a package over the template it shows.
+    template_line = dashboard_agentic.stale_line(template, {}, 0.0)
+    assert "headline" in template_line
+    assert "stale_after_s" not in template_line and "dashboard_save" not in template_line
+    named_like_a_package = dataclasses.replace(template, id="dashboard-package")
+    assert "stale_after_s" not in dashboard_agentic.stale_line(named_like_a_package, {}, 0.0)
+    tools = {t["name"]: t for t in _list_tools()}
+    model = tools["dashboard_save"]["inputSchema"]["properties"]["model"]["description"]
+    assert "`stale_after_s`" in model and "`0` never goes out of date" in model
+    assert "`stale_after_s`" in tools["dashboard_fields"]["description"]
+
+
+def test_the_field_list_shows_each_agentic_fields_limit() -> None:
+    """``dashboard_fields`` names the limit its description promises, ``0`` included,
+    so a Bot can read whether its opt-out took effect."""
+    from kiro_crew.mcp_panel import _render_fields
+
+    rows = [
+        {"field": "headline", "type": "string", "source": "agentic", "stale_after_s": 0},
+        {
+            "field": "phase",
+            "type": "string",
+            "source": "agentic",
+            "stale_after_s": 86400,
+            "stale": True,
+        },
+        {"field": "note", "type": "string", "source": "agentic"},
+    ]
+    text = _render_fields({"template": {"id": "t", "version": 1}, "fields": rows})
+    assert "    stale_after_s: 0 (never out of date)" in text
+    assert "    stale_after_s: 86400 (out of date now)" in text
+    assert text.count("stale_after_s") == 2
+
+
 def test_only_a_tick_that_woke_someone_is_loud() -> None:
     assert stale_wake.quiet_outcome("nothing to wake")
     assert stale_wake.quiet_outcome("skipped: off in the LTS edition")
