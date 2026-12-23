@@ -863,7 +863,7 @@ land is a miss (below): it is tried again, and the bell rings from the
   whatever the tool gate answers (it starts nothing), through a logged write, and
   never over an item with an open `ask`. A start record that cannot be read (not
   UTF-8, a read error) skips that board with a warning at each restart and starts
-  nothing on it; the route's `retry_unbound` does not read it.
+  nothing on it; the route's `retry_unbound` reads past its damaged lines.
   A board the pass would neither start an item on nor owe a decide is skipped first
   (`retry_unbound_as(..., dry_run=True)`): no gate asked, no audit row, no log line.
   Each batch write (a create, bind or decide) is tried once. A bind answered refused, or
@@ -887,7 +887,16 @@ land is a miss (below): it is tried again, and the bell rings from the
   The summary read and `retry_unbound`'s reply (read before that call queues anything)
   show it through `work_dispatch_batch.unfinished`: `unfinished_total` and at most 20
   `unfinished` reasons of 300 characters, neither key when none is kept; the
-  `work_dispatch` tool prints the same lines under its `retry_unbound` answer. A bound
+  `work_dispatch` tool prints the same lines under its `retry_unbound` answer, and first
+  the ids of stored batches whose file could not be read (`unreadable_batches`), whose
+  items were not queued. A stored batch is synced to disk, with its name, before its
+  first item is created. It keeps the dispatching turn's own answer to whether the crew
+  wrote its text (`OUTSIDE_FIELD`, `outside_text.sender_is_outside`, asked while that turn
+  runs), and every later send of its seeds (a queued start, a retry, the hand-over of a
+  one-item dispatch, a restart) passes it, so a worker takes no Trust or YOLO its
+  dispatching turn could not lend; a retry an outside turn asks for sends outside text.
+  A one-item dispatch's plan also names the session it opened and the harness and folder
+  it picked, and its item counts as queued until the hand-over has looked. A bound
   item's reason (its seed was not delivered) is shown too. A reason goes when its item
   is bound, queued again or closed, and a conductor with none keeps no entry. A bound
   item's reason stays until that item is closed, also when the conductor seeds it by

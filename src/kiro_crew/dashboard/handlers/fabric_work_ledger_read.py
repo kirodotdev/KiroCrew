@@ -32,21 +32,35 @@ def summary_asked(options: dict[str, Any]) -> bool:
 def open_tails(
     key: str, shown: list[work_ledger.WorkItem]
 ) -> dict[str, list[work_ledger.WorkEvent]]:
-    """The newest steer or decision of each open shown item, from its whole kept log. BLOCKING.
+    """The newest steer or decision and the newest report of each open shown item, in
+    order, from its whole kept log. BLOCKING.
 
-    What ``work_board_summary.steer_pending`` reads; a display tail would lose a steer
-    behind the reports filed after it. Open items only: a steer on a closed item asks
-    nothing of anyone.
+    What ``work_board_summary.steer_pending`` and :func:`_handed_back` read; a display
+    tail would lose a steer behind the reports filed after it. Open items only: a steer on
+    a closed item asks nothing of anyone.
     """
-    return {
-        item.item_id: [
-            event
-            for event in work_ledger.read_events(key, item.item_id)
-            if event.kind in ("steer", "decision")
-        ][-1:]
-        for item in shown
-        if not item.is_terminal
-    }
+
+    def newest(item_id: str) -> list[work_ledger.WorkEvent]:
+        answers = ("steer", "decision")
+        kept: dict[bool, work_ledger.WorkEvent] = {}
+        for event in reversed(work_ledger.read_events(key, item_id)):
+            if event.kind in answers or event.kind == "report":
+                kept.setdefault(event.kind == "report", event)
+        return list(kept.values())[::-1]
+
+    return {item.item_id: newest(item.item_id) for item in shown if not item.is_terminal}
+
+
+def _handed_back(item: work_ledger.WorkItem, tail: list[work_ledger.WorkEvent]) -> bool:
+    """Whether *item*'s last report is answered, so its worker holds the next move. The
+    order of *tail* settles a decision and a report stamped in the same second."""
+    if not item.status or not work_ledger._worker_owns_next_move(item):
+        return False
+    if item.status not in work_ledger.WAITING_STATUSES:
+        return True
+    from kiro_crew.dashboard.handlers.work_ledger_board import answered_since_report
+
+    return answered_since_report(item, [event.to_dict() for event in tail])
 
 
 def _has_queued(state: DashboardState, worker: str) -> bool:
@@ -88,7 +102,7 @@ def summary_page(
         {
             **row,
             "fails": item.fails,
-            "handed_back": bool(item.status) and work_ledger._worker_owns_next_move(item),
+            "handed_back": _handed_back(item, event_tails.get(item.item_id, [])),
         }
         for item, row in zip(shown, rows, strict=True)
     ]

@@ -21,6 +21,8 @@ import asyncio
 import logging
 from typing import Any
 
+from kiro_crew import session_ledger
+
 logger = logging.getLogger(__name__)
 
 #: How long after the session opened its dispatch may still be going through its own
@@ -36,28 +38,57 @@ async def watch(
     *,
     fence: bool | None,
     attested: str,
+    outside_text: bool | None = None,
+    backend: str | None = None,
 ) -> None:
-    """Look after the dispatch *body* opened a session for, when it is one."""
+    """Look after the dispatch *body* opened a session for, when it is one.
+
+    *outside_text* is the dispatching turn's own answer (:func:`outside_of`), *backend*
+    the harness the create judged for it. The item counts as queued until the look ends,
+    so a ``retry_unbound`` meanwhile leaves it to its own dispatch.
+    """
     item_id, seed = str(body.get("ledger_item_id") or ""), body.get("dispatch_seed")
     worker = str(result.get("target") or "")
     if not (item_id and worker and isinstance(seed, str) and seed):
         return
     from kiro_crew.dashboard import work_dispatch_batch as batch
 
+    key = session_ledger.ledger_key(caller)
+    batch.STARTS.add(key, [item_id])  # before the stored plan a retry finds it by
     try:
-        await asyncio.to_thread(_keep, caller, item_id, worker, seed, body)
+        picks = {batch.OUTSIDE_FIELD: outside_text, "backend": backend}
+        await asyncio.to_thread(_keep, caller, item_id, worker, seed, body, picks)
     except Exception:  # noqa: BLE001 - only a gateway death inside the window needs it
         logger.warning("work_dispatch: item %r was not kept for a restart", item_id, exc_info=True)
-    batch.spawn(_look(state, caller, item_id, worker, seed, fence, attested))
+    except BaseException:
+        batch.STARTS.done(key, item_id)
+        raise
+    batch.spawn(_look(state, caller, item_id, worker, seed, fence, attested, outside_text))
 
 
-def _keep(caller: str, item_id: str, worker: str, seed: str, body: dict[str, Any]) -> None:
+def outside_of(state: Any, caller: str, body: dict[str, Any]) -> bool | None:
+    """Whether the turn dispatching *body* sends text the owner's crew did not write; ``None``
+    for a create that is no dispatch. Asked while that turn waits on the create."""
+    if not (body.get("ledger_item_id") and body.get("dispatch_seed")):
+        return None
+    from kiro_crew.dashboard.outside_text import sender_is_outside
+
+    return sender_is_outside(state, caller)
+
+
+def _keep(
+    caller: str,
+    item_id: str,
+    worker: str,
+    seed: str,
+    body: dict[str, Any],
+    picks: dict[str, Any] | None = None,
+) -> None:
     """Store the dispatch as a batch of one, with the session it opened. BLOCKING.
 
     Only for an item the caller's board holds: that read also checks the id, which names
-    the file.
+    the file. *picks* are the session fields the create judged rather than *body*'s.
     """
-    from kiro_crew import session_ledger
     from kiro_crew.dashboard import work_dispatch_batch as batch
     from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
@@ -66,12 +97,15 @@ def _keep(caller: str, item_id: str, worker: str, seed: str, body: dict[str, Any
     if item is None or item.is_terminal:
         return
     spec = {"title": item.title, "session_title": str(body.get("title") or ""), "seed": seed}
+    spec[batch.MADE_FIELD] = worker
     template = {k: body[k] for k in batch.SESSION_FIELDS if body.get(k) not in (None, "")}
+    if body.get("folder_id") and body.get("folder_inherited") is not True:
+        template["folder_id"] = str(body["folder_id"])
+    template.update({k: v for k, v in (picks or {}).items() if v is not None})
     (kept,) = batch.redacted([spec])
     assert isinstance(kept, dict)
     board = fabric.work_ledger.conductor_dir(key)
     batch.store_specs(board, f"one-{item_id}", template, {item_id: kept})
-    fabric.batch_note_made(key, item_id, worker)
 
 
 async def _look(
@@ -82,12 +116,17 @@ async def _look(
     seed: str,
     fence: bool | None,
     attested: str,
+    outside_text: bool | None,
 ) -> None:
-    await asyncio.sleep(HANDOVER_SECS)
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+
     try:
-        await finish(state, caller, item_id, worker, seed, fence, attested)
+        await asyncio.sleep(HANDOVER_SECS)
+        await finish(state, caller, item_id, worker, seed, fence, attested, outside_text)
     except Exception:  # noqa: BLE001 - the conductor was told to check, and still can
         logger.warning("work_dispatch: item %r could not be finished", item_id, exc_info=True)
+    finally:
+        batch.STARTS.done(session_ledger.ledger_key(caller), item_id)
 
 
 async def finish(
@@ -98,6 +137,7 @@ async def finish(
     seed: str,
     fence: bool | None,
     attested: str = "",
+    outside_text: bool | None = None,
 ) -> bool:
     """Bind and seed *worker* for *item_id* when its dispatch stopped before that.
 
@@ -105,7 +145,6 @@ async def finish(
     worker, or this one holds a message already (its seed, or one its conductor sent).
     The bind and the send each check that again under the worker's own lock.
     """
-    from kiro_crew import session_ledger
     from kiro_crew.dashboard import work_dispatch_batch as batch
     from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
@@ -124,7 +163,9 @@ async def finish(
             return False
     elif ledger_key(item.worker_session_key) != ledger_key(worker):
         return False
-    sent = await fabric.send_seed(state, caller, item_id, worker, seed, fence, again=True)
+    sent = await fabric.send_seed(
+        state, caller, item_id, worker, seed, fence, again=True, outside_text=outside_text
+    )
     if sent:
         logger.warning(
             "work_dispatch: item %r was opened but not seeded by its dispatch; seeded now", item_id

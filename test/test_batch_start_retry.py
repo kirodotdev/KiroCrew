@@ -279,7 +279,7 @@ def _retry_reply(monkeypatch, key: str = CONDUCTOR, retried: Any = None) -> dict
     monkeypatch.setattr(fabric, "retry_unbound_as", queue)
     monkeypatch.setattr(shared, "member_request_scope", AsyncMock(return_value=None))
     wl.ensure_conductor(key, goal="drive the fleet")
-    request = SimpleNamespace(app={"state": SimpleNamespace()}, headers={})
+    request = SimpleNamespace(app={"state": SimpleNamespace(_slots={})}, headers={})
     return json.loads(asyncio.run(fabric.api_work_dispatch_batch(request)).text)
 
 
@@ -460,3 +460,29 @@ def test_the_tool_text_masks_a_credential_in_a_reason() -> None:
         {"retried": 0, "queued_before": 0, "unfinished_total": 1, "unfinished": reason}
     )
     assert "- it_001: bind refused: api_key=" in text and value not in text
+
+
+@pytest.mark.parametrize("answered", [False, True])
+def test_a_decision_filed_before_a_question_in_one_second_does_not_hide_it(answered) -> None:
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_read as read
+
+    (item,) = _items(1)
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item, worker_session_key="chat-7-w")
+
+    def decide() -> None:
+        wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item, decision="go on")
+
+    def ask() -> None:
+        wl.apply_worker_report(CONDUCTOR, item, status="question", summary="which?")
+
+    for step in (ask, decide) if answered else (decide, ask):
+        step()
+    stamped = wl.read_work_item(CONDUCTOR, item)
+    stamped.decided_at = stamped.last_report_at  # one second holds both
+    items, record = [stamped], wl.read_conductor(CONDUCTOR)
+    rows = [stamped.to_dict()]
+    tails = read.open_tails(CONDUCTOR, items)
+    state = SimpleNamespace(_slots={}, sessions=None)
+    page = read.summary_page(state, CONDUCTOR, record, items, items, rows, tails, {})
+    listed = [row["needs"][0] for row in page["needs_you"]]
+    assert listed == ([] if answered else ["question"])
