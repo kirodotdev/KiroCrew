@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, AlertTriangle, ArrowRight, Coins, Eye, EyeOff, Gift, Info, Loader2, RefreshCw, UserRound } from 'lucide-react'
 
 import { api } from '../api/client'
-import type { KiroAmounts } from '../api/kiroUsageTypes'
+import type { KiroAddOnPack, KiroAmounts } from '../api/kiroUsageTypes'
 import type { KasLoginStatus, KiroBonusCreditGrant, KiroCreditUsage, KiroUsageRefreshResponse } from '../api/client'
 import { emailInitials } from '../lib/emailInitials'
 import { isAccountOnly, parseKiroUsagePayload, type KiroAccountOnly } from '../api/kiroUsage'
@@ -232,7 +232,7 @@ function DetailRow({ label, value }: { label: string; value: React.ReactNode }) 
   return (
     <div className="flex justify-between items-baseline gap-4 py-2 border-b border-border last:border-b-0">
       <span className="text-[12px] text-muted">{label}</span>
-      <span className="text-[13px] font-medium text-text text-right">{value}</span>
+      <span className="min-w-0 break-words text-[13px] font-medium text-text text-right">{value}</span>
     </div>
   )
 }
@@ -872,7 +872,10 @@ export function CreditUsage({
   const creditsShown = !usage.noLimit && (!usage.windows || usage.limit > 0)
   const addOn = usage.addOnCredits
   const addOnMoney = addOn && grantMoney(addOn, usage.currency)
-  const packs = packsByUse(addOn?.packs ?? []).filter((pack, _i, all) => all.length > 1 || pack.daysLeft != null)
+  // A pack that is the whole sum, in the unit the sum is shown in, adds only its days left.
+  const repeatsSum = (pack: KiroAddOnPack) =>
+    pack.total === addOn?.total && (grantMoney(pack, usage.currency) === undefined) === (addOnMoney === undefined)
+  const packs = packsByUse(addOn?.packs ?? []).filter(pack => pack.daysLeft != null || !repeatsSum(pack))
 
   return (
     <div className="flex flex-col gap-3">
@@ -956,8 +959,7 @@ export function CreditUsage({
           />
           {packs.length > 0 && (
             <div className="flex flex-col gap-1.5 py-2.5" data-testid="kiro-credits-add-on-packs">
-              {/* One pack repeats the sum above, so only its days left are new. */}
-              {packs.map((pack, i) => <GrantLine key={i} grant={pack} currency={usage.currency} showUsed={packs.length > 1} />)}
+              {packs.map((pack, i) => <GrantLine key={i} grant={pack} currency={usage.currency} showUsed={!repeatsSum(pack)} />)}
             </div>
           )}
         </div>

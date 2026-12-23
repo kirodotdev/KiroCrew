@@ -145,6 +145,27 @@ describe('a reached limit in the account popup', () => {
     expect(screen.queryByTestId('kiro-usage-limit-reached')).toBeNull()
   })
 
+  it('shows what one pack has used only when the sum above does not already say it', async () => {
+    const pack = { used: 150, total: 250 }
+    const money = { used_amount: 6, limit_amount: 10 }
+    const cases = [
+      // The sum in credits, the pack in money: the pack adds the amounts.
+      [{ left: 100, total: 250, packs: [{ ...pack, ...money }] }, 'Used: $6 / $10'],
+      [{ left: 100, total: 250, packs: [{ ...pack, ...money, days_left: 9 }] }, 'Used: $6 / $10Days until expiration: 9'],
+      // The same grant in the same unit: the pack adds only its days left, or nothing.
+      [{ left: 100, total: 250, ...money, packs: [{ ...pack, ...money, days_left: 9 }] }, 'Days until expiration: 9'],
+      [{ left: 100, total: 250, packs: [pack] }, null],
+    ] as const
+    for (const [add_on_credits, text] of cases) {
+      const view = open({ windows: [WEEK], currency: 'USD', add_on_credits: add_on_credits as never })
+      await screen.findByTestId('kiro-credits-add-on')
+      const row = screen.queryByTestId('kiro-credits-add-on-packs')
+      if (text === null) expect(row).toBeNull()
+      else expect(row?.textContent).toBe(text)
+      view.unmount()
+    }
+  })
+
   it('never cuts a long window or bonus name, which a phone could not read by hovering', async () => {
     const window = 'Weekly limit for the largest models on this plan'
     const bonus = 'Conference attendee bonus credits for new workshops'

@@ -98,7 +98,7 @@ function LimitReached({ usage, windows }: { usage: KiroCreditUsage; windows: Kir
   const { upgrade, buyAddOns } = limitOptions(usage)
   return (
     <div role="status" className="rounded-lg border border-warn bg-warn-subtle px-3 py-2.5 text-[13px] text-text" data-testid="kiro-usage-limit-reached">
-      <div>{i18nT('components.kiroAccountModal.usage_limit_reached', { name: window.name, time: fmtResetTime(window.resetsAt!) })}</div>
+      <div className="break-words">{i18nT('components.kiroAccountModal.usage_limit_reached', { name: window.name, time: fmtResetTime(window.resetsAt!) })}</div>
       {(upgrade || buyAddOns) && (
         <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
           {upgrade && <KiroAccountPageLink section="upgrade">{i18nT('components.kiroAccountModal.see_plans')}</KiroAccountPageLink>}
