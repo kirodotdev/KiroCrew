@@ -51,13 +51,16 @@ export function fmtAmount(value: number, currency: string): string {
   return fmtCurrency(value, currency, { minimumFractionDigits: digits, maximumFractionDigits: digits })
 }
 
+/** One window. A spent bar is amber only while it stops work: with *paidBy*, the credits in
+ *  use, it says those instead. */
 function UsageBar({ window, paidBy }: { window: KiroUsageWindow; paidBy?: string }) {
   const width = Math.min(Math.max(window.percent, 0), 100)
   return (
     <div data-testid="kiro-usage-window">
+      {/* The name wraps: a phone has no hover to read a cut one by. */}
       <div className="mb-1 flex items-baseline gap-2 text-[13px]">
-        <span className="min-w-0 truncate text-text" title={window.name}>{window.name}</span>
-        <span className="ml-auto font-medium tabular-nums text-text">
+        <span className="min-w-0 break-words text-text">{window.name}</span>
+        <span className="ml-auto shrink-0 font-medium tabular-nums text-text">
           {i18nT('components.kiroAccountModal.usage_window_used', { percent: fmtWindowPercent(window.percent) })}
         </span>
       </div>
@@ -69,9 +72,9 @@ function UsageBar({ window, paidBy }: { window: KiroUsageWindow; paidBy?: string
         aria-valuenow={width}
         className="h-2 w-full overflow-hidden rounded-full bg-border"
       >
-        <div className={`h-full rounded-full transition-all ${isSpent(window) ? 'bg-warn' : 'bg-accent'}`} style={{ width: `${width}%` }} />
+        <div className={`h-full rounded-full transition-all ${isSpent(window) && !paidBy ? 'bg-warn' : 'bg-accent'}`} style={{ width: `${width}%` }} />
       </div>
-      <div className="mt-1 flex items-baseline justify-between gap-4 text-[12px] text-muted">
+      <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4 text-[12px] text-muted">
         <span>
           {window.resetsAt !== undefined
             ? `${i18nT('app.resets')} ${fmtResetTime(window.resetsAt)}`
@@ -98,8 +101,8 @@ function LimitReached({ usage, windows }: { usage: KiroCreditUsage; windows: Kir
       <div>{i18nT('components.kiroAccountModal.usage_limit_reached', { name: window.name, time: fmtResetTime(window.resetsAt!) })}</div>
       {(upgrade || buyAddOns) && (
         <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
-          {upgrade && <KiroAccountPageLink section="upgrade">{i18nT('components.kiroAccountModal.upgrade_plan')}</KiroAccountPageLink>}
-          {buyAddOns && <KiroAccountPageLink>{i18nT('components.kiroAccountModal.buy_add_on_credits')}</KiroAccountPageLink>}
+          {upgrade && <KiroAccountPageLink section="upgrade">{i18nT('components.kiroAccountModal.see_plans')}</KiroAccountPageLink>}
+          {buyAddOns && <KiroAccountPageLink>{i18nT('components.kiroAccountModal.see_add_on_credits')}</KiroAccountPageLink>}
         </div>
       )}
     </div>

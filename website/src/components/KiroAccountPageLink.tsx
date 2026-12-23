@@ -11,7 +11,7 @@ export default function KiroAccountPageLink({ children, section }: { children: R
       href={section ? `${KIRO_ACCOUNT_URL}#${section}` : KIRO_ACCOUNT_URL}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex items-center gap-1 text-[12px] text-accent hover:underline"
+      className="inline-flex items-center gap-1 text-[12px] text-accent hover:underline pointer-coarse:py-2"
     >
       {children} <ExternalLink className="lucide-inline" />
     </a>

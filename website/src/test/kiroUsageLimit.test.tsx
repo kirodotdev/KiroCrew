@@ -120,13 +120,15 @@ describe('a reached limit in the account popup', () => {
   const open = (usage: KiroUsagePayload) =>
     renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={read({ email: 'owner@example.com', ...usage })} />)
 
-  it('says which window, until when, and links to the upgrade and the add-on credits', async () => {
+  it('says which window, until when, and links to the plans and the additional credits', async () => {
     open({ windows: [SPENT_5H, WEEK], ...ALLOWED })
     const notice = await screen.findByTestId('kiro-usage-limit-reached')
     expect(notice).toHaveTextContent('5-hour limit reached. You can continue after 12:00')
-    expect(within(notice).getByRole('link', { name: /Upgrade plan/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account#upgrade')
-    expect(within(notice).getByRole('link', { name: /Buy add-on credits/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account')
+    expect(within(notice).getByRole('link', { name: /See plans/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account#upgrade')
+    expect(within(notice).getByRole('link', { name: /See additional credits/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account')
     expect(screen.queryByText(/^Using /)).toBeNull()
+    expect(screen.getByRole('progressbar', { name: '5-hour limit' }).firstElementChild).toHaveClass('bg-warn')
+    expect(screen.getByRole('progressbar', { name: 'Weekly limit' }).firstElementChild).toHaveClass('bg-accent')
   })
 
   it('offers no link the plan does not allow', async () => {
@@ -137,9 +139,17 @@ describe('a reached limit in the account popup', () => {
   it('says what pays on the spent bar, and shows no notice, while add-on credits are left', async () => {
     open({ windows: [SPENT_5H, WEEK], add_on_credits: { left: 5, total: 10 }, ...ALLOWED })
     const [spent, running] = await screen.findAllByTestId('kiro-usage-window')
-    expect(spent).toHaveTextContent('Using add-on credits')
+    expect(spent).toHaveTextContent('Using additional credits')
     expect(running).not.toHaveTextContent('Using')
+    expect(screen.getByRole('progressbar', { name: '5-hour limit' }).firstElementChild).toHaveClass('bg-accent')
     expect(screen.queryByTestId('kiro-usage-limit-reached')).toBeNull()
+  })
+
+  it('never cuts a long window or bonus name, which a phone could not read by hovering', async () => {
+    const window = 'Weekly limit for the largest models on this plan'
+    const bonus = 'Conference attendee bonus credits for new workshops'
+    open({ windows: [{ ...WEEK, name: window }], bonus_credits: [{ name: bonus, used: 1, total: 5 }] })
+    for (const name of [window, bonus]) expect(await screen.findByText(name)).not.toHaveClass('truncate')
   })
 
   it('lists the packs in the order they are used', async () => {

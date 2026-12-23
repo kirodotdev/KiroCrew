@@ -1338,7 +1338,10 @@ def _balance_fields(breakdowns: list[dict], credit: dict) -> dict[str, object]:
         result["credit_pool"] = pool
 
     currency = credit.get(contract.CURRENCY_KEY)
-    amounts: list[dict[str, Any]] = [*bonus_credits, packs or {}]
+    # Every dict that may carry money: the bonuses, the packs' sum and each listed pack.
+    amounts: list[Any] = [*bonus_credits]
+    if packs:
+        amounts += [packs, *packs.get("packs", [])]  # type: ignore[misc]
     if (
         isinstance(currency, str)
         and len(currency) == 3

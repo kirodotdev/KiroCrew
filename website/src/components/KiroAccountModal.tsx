@@ -255,7 +255,7 @@ function GrantLine({ grant, currency, showUsed = true }: {
   showUsed?: boolean
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 text-[11px] text-muted">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 text-[11px] text-muted">
       <span>
         {showUsed && i18nT('components.kiroAccountModal.used_credits', grantMoney(grant, currency) ?? {
           used: formatCredits(grant.used),
@@ -283,12 +283,12 @@ function BonusCredits({ grants, currency }: { grants: KiroBonusCreditGrant[]; cu
           const remaining = Math.max(grant.total - grant.used, 0)
           return (
             <div key={`${grant.name}-${index}`} className="py-2.5">
-              <div className="flex items-baseline justify-between gap-4">
-                <span className="min-w-0 truncate text-[12px] font-medium text-text" title={grant.name}>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+                <span className="min-w-0 break-words text-[12px] font-medium text-text">
                   {grant.name}
                 </span>
                 {!grantMoney(grant, currency) && (
-                  <span className="shrink-0 text-[12px] font-semibold text-text">
+                  <span className="text-[12px] font-semibold text-text">
                     {i18nT('components.kiroAccountModal.remaining_credit_balance', {
                       count: formatCredits(remaining),
                     })}

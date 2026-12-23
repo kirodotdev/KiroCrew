@@ -2332,11 +2332,11 @@
       "user_id_copied": "Copiado",
       "user_id_copy_failed": "Falha ao copiar",
       "usage_window_not_started": "Começa com a sua próxima solicitação",
-      "upgrade_plan": "Fazer upgrade do plano",
+      "see_plans": "Ver planos",
       "using_add_on_credits": "Usando créditos adicionais",
       "using_bonus_credits": "Usando créditos bônus",
       "usage_limit_reached": "{{name}}: limite atingido. Você pode continuar depois de {{time}}.",
-      "buy_add_on_credits": "Comprar créditos adicionais"
+      "see_add_on_credits": "Ver créditos adicionais"
     },
     "agentDropdownList": {
       "active_in_this_session": "Ativo nesta sessão",

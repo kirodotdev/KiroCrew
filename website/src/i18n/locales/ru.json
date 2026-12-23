@@ -2378,11 +2378,11 @@
       "user_id_copied": "Скопировано",
       "user_id_copy_failed": "Не удалось скопировать",
       "usage_window_not_started": "Начнётся со следующего запроса",
-      "upgrade_plan": "Повысить тариф",
+      "see_plans": "Посмотреть тарифы",
       "using_add_on_credits": "Используются дополнительные кредиты",
       "using_bonus_credits": "Используются бонусные кредиты",
       "usage_limit_reached": "{{name}}: лимит исчерпан. Продолжить можно после {{time}}.",
-      "buy_add_on_credits": "Купить дополнительные кредиты"
+      "see_add_on_credits": "Посмотреть дополнительные кредиты"
     },
     "agentDropdownList": {
       "active_in_this_session": "Активен в этой сессии",

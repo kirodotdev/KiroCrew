@@ -322,7 +322,7 @@
     "report_a_problem_with_diagnostics": "Segnala un problema — raccoglie i log e i report di crash, con i segreti rimossi",
     "report_issue": "Segnala un problema",
     "request_a_feature_2": "Richiedi una funzionalità",
-    "resets": "Reimpostazioni",
+    "resets": "Reimpostazione",
     "search_everywhere_k": "Cerca in tutto ({{shortcut}})",
     "search_sessions_files_and_commands": "Cerca tra sessioni, file e comandi",
     "show_fewer_apps": "Mostra meno app",
@@ -2332,11 +2332,11 @@
       "user_id_copied": "Copiato",
       "user_id_copy_failed": "Copia non riuscita",
       "usage_window_not_started": "Inizia con la tua prossima richiesta",
-      "upgrade_plan": "Passa a un piano superiore",
+      "see_plans": "Vedi i piani",
       "using_add_on_credits": "In uso i crediti aggiuntivi",
       "using_bonus_credits": "In uso i crediti bonus",
       "usage_limit_reached": "{{name}}: limite raggiunto. Puoi continuare dopo {{time}}.",
-      "buy_add_on_credits": "Acquista crediti aggiuntivi"
+      "see_add_on_credits": "Vedi i crediti aggiuntivi"
     },
     "agentDropdownList": {
       "active_in_this_session": "Attivo in questa sessione",

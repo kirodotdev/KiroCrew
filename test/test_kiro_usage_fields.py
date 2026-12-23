@@ -28,6 +28,7 @@ from kiro_crew.dashboard.handlers.kiro_usage_fields import (
     window_fields,
     window_lines,
 )
+from kiro_crew.testing.clock import ManualClock
 
 _RESET = 1_797_400_000.0
 _NOW = _RESET - 3_600
@@ -472,7 +473,7 @@ class TestMoneyAmounts:
         assert usage["add_on_credits"]["used_amount"] == 6.0
 
     def test_the_listed_packs_ride_beside_the_totals(self, monkeypatch):
-        monkeypatch.setattr(api.time, "time", lambda: _NOW)
+        ManualClock(start=_NOW).install(monkeypatch, api)
         body = self._body()
         body["usageBreakdownList"][0][contract.ADD_ON_METADATA_KEY][contract.ADD_ONS_KEY] = [
             {
@@ -498,6 +499,26 @@ class TestMoneyAmounts:
             {"used": 0.0, "total": 250.0},
         ]
         assert (add_on["left"], add_on["total"]) == (350.0, 500.0)
+
+    @pytest.mark.parametrize(("currency", "money"), [("USD", True), ("U$D", False)])
+    def test_money_on_the_listed_packs_alone_follows_the_currency(
+        self, monkeypatch, currency, money
+    ):
+        pack = {
+            "currentUsage": 150,
+            "usageLimit": 250,
+            contract.USED_AMOUNT_KEY: 6,
+            contract.LIMIT_AMOUNT_KEY: 10,
+        }
+        meta = {
+            contract.ADD_ON_TOTAL_USED_KEY: 150,
+            contract.ADD_ON_TOTAL_LIMIT_KEY: 500,
+            contract.ADD_ONS_KEY: [pack],
+        }
+        bonus = {contract.USED_AMOUNT_KEY: None}
+        usage = _read(monkeypatch, self._body(currency=currency, meta=meta, bonus=bonus)).usage
+        assert ("currency" in usage) is money
+        assert ("used_amount" in usage["add_on_credits"]["packs"][0]) is money
 
     def test_the_add_on_totals_win_over_the_listed_packs(self, monkeypatch):
         body = self._body()
