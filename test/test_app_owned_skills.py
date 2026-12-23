@@ -1734,3 +1734,68 @@ def test_a_turned_off_skill_is_deleted_as_a_live_one_is(
     assert err.value.code == "namespace_unavailable" and parked.is_dir()
     (parked / "SKILL.md").chmod(0o444)
     assert store.delete("weekly") is True and not parked.exists()
+
+
+@pytest.mark.parametrize("newline", ["\r", "\r\n"])
+def test_a_field_behind_a_carriage_return_is_checked_as_the_loader_reads_it(newline: str) -> None:
+    text = f"---\nname: weekly\ndescription: d{newline}always: true\n---\nb\n"
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store_mod.validate_content("weekly", text)
+    assert err.value.code == "unsupported_frontmatter_key"
+
+
+@pytest.mark.parametrize("name", ["weekly.md", "weekly.json"])
+def test_a_file_of_the_persons_in_a_state_folder_is_never_replaced_or_removed(
+    loader: SkillsLoader, name: str
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    folder = store.ns / ".pending"
+    folder.mkdir(parents=True)
+    (folder / name).write_bytes(b"the person's own")
+    assert store.delete("weekly") is False
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.create("weekly", _body("weekly"))
+    assert err.value.code == "app_skill_slug_taken"
+    assert [p.name for p in folder.iterdir()] == [name]
+    assert (folder / name).read_bytes() == b"the person's own"
+
+
+def test_a_dismissal_never_replaces_a_file_of_the_persons(loader: SkillsLoader) -> None:
+    from kiro_crew.skills import PendingDismissRefused
+
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    theirs = store.ns / ".dismissed" / "weekly.json"
+    theirs.parent.mkdir()
+    theirs.write_bytes(b"the person's own")
+    with pytest.raises(PendingDismissRefused):
+        store.dismiss("weekly", None)
+    _approve(loader, APP, "weekly")
+    assert store.delete("weekly") is True
+    assert theirs.read_bytes() == b"the person's own"
+
+
+def test_an_uninstall_that_cannot_list_the_folder_fails_and_moves_nothing(
+    loader: SkillsLoader, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _live_skill(loader)
+    real = os.listdir
+
+    def unreadable(path: Any) -> list[str]:
+        if Path(path) == store.ns:
+            raise PermissionError("unreadable")
+        return real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_mod.os, "listdir", unreadable)
+        with pytest.raises(PermissionError):
+            store_mod.backup_and_remove(loader._dir, APP, tmp_path / "backups")
+    assert (store.ns / "weekly" / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize(("name", "refused"), [("site-packages", True), (APP, False)])
+def test_an_app_name_discovery_skips_cannot_hold_skills(name: str, refused: bool) -> None:
+    manifest = AppManifest.from_dict(
+        {"name": name, "version": "1.0.0", "displayName": "x", "permissions": {"skills": "own"}}
+    )
+    assert any("skill discovery skips" in e for e in manifest.validate()) is refused

@@ -2162,7 +2162,9 @@ stay the manifest's, linked by `bridges_skills`, and a packaged skill named `use
 refused at validation for an app declaring this permission (it would be linked over
 the namespace). The name check (`app_owned_skills.names_user_dir`) folds letter case
 and drops trailing dots and spaces, so `User` and `user.`, which macOS and Windows
-open as `user`, are refused too. Whatever the manifest says, `_register_skills` never replaces a real
+open as `user`, are refused too. So is an app name skill discovery skips
+(`undiscoverable_app_name`: `site-packages`, `node_modules`), under which no approved skill
+would load. Whatever the manifest says, `_register_skills` never replaces a real
 `<app>/user/` directory with a packaged skill of such a name: an update that drops the
 permission (a narrowing, so no consent) and ships one is skipped and logged, never
 allowed to delete what the owner approved.
@@ -2230,7 +2232,9 @@ device name nor a folder skill discovery skips (`site-packages`); a
 `SKILL.md` of at most 100,000 UTF-8 bytes, starting with frontmatter that carries
 `name` (equal to the slug), `description` and optionally `triggers`, nothing else (an
 `always` key would put it in every turn), and a Markdown body (one the loader would
-skip as HTML is `content_not_markdown`). No scripts and no other file. Text a
+skip as HTML is `content_not_markdown`). The frontmatter is parsed after the loader's own
+newline folding (`_normalize_skill_text`), so a key written after a lone carriage return is
+checked as the loader will read it. No scripts and no other file. Text a
 credential redaction (`SkillsLoader._redact_text`) would change is refused, so the
 bytes the owner reviews, the bytes promoted and the hash the app holds are one. An app
 holds at most 100 skills with a live or pending body, and the store keeps at most 100
@@ -2300,7 +2304,9 @@ in the catalog: a failed move fails the uninstall, a later failure puts them bac
 candidates' notices retired and one SEL row written. Ownership is read from the
 marks and records themselves, never from a folder's name: a skill folder needs the mark,
 and a candidate or a dismissal needs its `.json` record to name the app (a candidate with
-none is not listed either). The namespace is screened as the store screens it (an `<app>`
+none is not listed either, and a file there the app did not write is never replaced or
+removed: a write that needs its name is refused `app_skill_slug_taken`). A folder that cannot
+be listed fails the uninstall, never reads as empty. The namespace is screened as the store screens it (an `<app>`
 that is a link is left
 alone; a linked `user` or state folder is unlinked, never followed). Only the candidates,
 the dismissals and the marked folders, live or turned off, move; a marked folder that holds the owner's nested

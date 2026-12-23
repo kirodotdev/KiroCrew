@@ -766,8 +766,16 @@ class AppManifest:
         # UI overlay validation
         errors.extend(self.ui.frame_source_errors())
         errors.extend(self.permissions.list_errors())
-        from kiro_crew.apps.app_owned_skills import names_user_dir  # noqa: PLC0415
+        from kiro_crew.apps.app_owned_skills import (  # noqa: PLC0415
+            names_user_dir,
+            undiscoverable_app_name,
+        )
 
+        if self.permissions.skills == "own" and undiscoverable_app_name(self.name):
+            errors.append(
+                f'permissions.skills is "own" but no skill of an app named {self.name!r} '
+                "can load: skill discovery skips a folder of that name"
+            )
         if self.permissions.skills == "own" and any(
             names_user_dir(Path(str(p)).name) for p in self.skills
         ):

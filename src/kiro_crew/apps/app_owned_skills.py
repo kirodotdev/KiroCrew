@@ -64,6 +64,7 @@ from kiro_crew import platform_compat
 from kiro_crew.apps.flag_grant import NOT_APPROVED, NOT_DECLARED, NOT_ENABLED
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.security import redact
+from kiro_crew.skills_body_reads import _normalize_skill_text
 from kiro_crew.skills_discovery import _skippable_skill_dir
 
 if TYPE_CHECKING:
@@ -177,6 +178,11 @@ def is_pending_id(value: str) -> bool:
     return value.startswith(PENDING_ID_PREFIX)
 
 
+def undiscoverable_app_name(name: str) -> bool:
+    """Whether the skill walk skips a folder called *name*, so no skill under it loads."""
+    return _skippable_skill_dir(name)
+
+
 def _app_name_ok(name: str) -> bool:
     from kiro_crew.apps.execution import APP_NAME_RE
 
@@ -187,10 +193,19 @@ def _now_iso() -> str:
     return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
 
 
-def validate_content(slug: str, content: Any) -> str:
-    """The ``SKILL.md`` text *content*, checked for *slug*, or raise :class:`AppSkillError`."""
+def _frontmatter(text: str) -> dict[str, str]:
+    """The fields the skills loader reads from *text*, newlines folded as it folds them.
+
+    The loader reads a lone carriage return as a line break. Parsed raw, a field written
+    after one (``always``) would pass as part of the line before and count once live.
+    """
     from kiro_crew.skills import SkillsLoader
 
+    return SkillsLoader._parse_frontmatter_text(_normalize_skill_text(text))
+
+
+def validate_content(slug: str, content: Any) -> str:
+    """The ``SKILL.md`` text *content*, checked for *slug*, or raise :class:`AppSkillError`."""
     if not isinstance(content, str) or not content.strip():
         raise AppSkillError("content_required", 400, "content must be a non-empty string")
     try:
@@ -209,7 +224,7 @@ def validate_content(slug: str, content: Any) -> str:
             422,
             "content must start with frontmatter carrying name and description",
         )
-    meta = SkillsLoader._parse_frontmatter_text(content)
+    meta = _frontmatter(content)
     if meta.get("_html:body"):
         # The loader skips a SKILL.md whose body is a saved web page.
         raise AppSkillError(
@@ -423,6 +438,11 @@ def _move_dir(src: Path, dst: Path) -> None:
     rename_with_retry(src, dst)
 
 
+def _list_or_raise(directory: Path) -> list[str]:
+    """The entry names of a real *directory*, none when absent; ``OSError`` if unreadable."""
+    return sorted(os.listdir(directory)) if _is_real_dir(directory) else []
+
+
 def _list_names(directory: Path) -> list[str]:
     """The entry names of a real *directory*, or none."""
     if not _is_real_dir(directory):
@@ -522,10 +542,23 @@ class AppSkillStore:
         return None if text is None else (text, record)
 
     def _dismissed(self, slug: str) -> dict[str, Any] | None:
-        path = self.ns / _DISMISSED_DIR / f"{slug}.json"
-        if not os.path.lexists(path):
-            return None
-        return _read_record(path)
+        record = _read_record(self.ns / _DISMISSED_DIR / f"{slug}.json")
+        return record if record.get("app") == self.app else None
+
+    def _refuse_foreign_state(self, sub: str, slug: str) -> None:
+        """Refuse to write *slug*'s state files over ones whose record is not the app's."""
+        folder = self.ns / sub
+        held = any(os.path.lexists(folder / f"{slug}{ext}") for ext in (".md", ".json"))
+        if held and _read_record(folder / f"{slug}.json").get("app") != self.app:
+            raise AppSkillError(
+                "app_skill_slug_taken", 409, "the owner keeps a file of this name; pick another"
+            )
+
+    def _drop_dismissed(self, slug: str) -> bool:
+        """Remove *slug*'s dismissal record when it is the app's."""
+        if self._dismissed(slug) is None:
+            return False
+        return _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
 
     def slugs(self) -> list[str]:
         """Every slug with a live, turned-off, pending or dismissed entry."""
@@ -562,9 +595,7 @@ class AppSkillStore:
         head = pending[0] if pending is not None else (live.content if live else None)
         meta: dict[str, str] = {}
         if head is not None:
-            from kiro_crew.skills import SkillsLoader
-
-            meta = SkillsLoader._parse_frontmatter_text(head)
+            meta = _frontmatter(head)
         if pending is not None:
             status = STATUS_PENDING
         elif dismissed is not None:
@@ -604,6 +635,7 @@ class AppSkillStore:
 
     def _stage(self, slug: str, content: str, *, kind: str) -> None:
         record = {"app": self.app, "slug": slug, "kind": kind, "created_at": _now_iso()}
+        self._refuse_foreign_state(_PENDING_DIR, slug)
         # The body last: it alone makes a candidate, so a write that fails has staged
         # nothing, and a record left without a body is written over by the next one.
         self._write(_PENDING_DIR, f"{slug}.json", json.dumps(record))
@@ -611,11 +643,11 @@ class AppSkillStore:
         # The candidate stands from here; a dismissal record left beside it is outranked
         # by it and goes when the candidate is approved.
         with contextlib.suppress(OSError, AppSkillError):
-            _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
+            self._drop_dismissed(slug)
         from kiro_crew.skills_auto_model import _emit_pending_staged
 
         name = self.live_name(slug)
-        meta = self.loader._parse_frontmatter_text(content)
+        meta = _frontmatter(content)
         _emit_pending_staged(
             {
                 "slug": pending_id(self.app, slug),
@@ -629,8 +661,11 @@ class AppSkillStore:
         )
 
     def _drop_pending(self, slug: str) -> bool:
+        record = self.ns / _PENDING_DIR / f"{slug}.json"
+        if _read_record(record).get("app") != self.app:
+            return False
         removed = _remove_file(self.ns / _PENDING_DIR / f"{slug}.md")
-        _remove_file(self.ns / _PENDING_DIR / f"{slug}.json")
+        _remove_file(record)
         return removed
 
     def create(self, slug: str, content: str) -> dict[str, Any]:
@@ -675,7 +710,7 @@ class AppSkillStore:
             # Back to the approved body: nothing to review.
             if self._drop_pending(slug):
                 self._emit_consumed(slug, "withdrawn")
-            _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
+            self._drop_dismissed(slug)
         elif pending is None or content != pending[0]:
             self._stage(slug, content, kind="update" if live is not None else "new")
         return self.entry(slug) or {}
@@ -744,7 +779,7 @@ class AppSkillStore:
         if self._drop_pending(slug):
             removed = True
             self._emit_consumed(slug, "withdrawn")
-        removed = _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json") or removed
+        removed = self._drop_dismissed(slug) or removed
         if live is not None:
             invalidate_catalogs(self.root)
         return removed
@@ -837,7 +872,7 @@ class AppSkillStore:
     ) -> dict[str, Any]:
         """The queue row for one read of the candidate and the live body."""
         text, record = pending
-        meta = self.loader._parse_frontmatter_text(text)
+        meta = _frontmatter(text)
         kind = "update" if live is not None else "new"
         return {
             "slug": pending_id(self.app, slug),
@@ -948,7 +983,7 @@ class AppSkillStore:
         except (OSError, AppSkillError):
             raise PendingApprovalRefused("promotion_failed") from None
         self._drop_pending(slug)
-        _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
+        self._drop_dismissed(slug)
         invalidate_catalogs(self.root)
         self._emit_consumed(slug, "approved", name)
         return name
@@ -966,6 +1001,7 @@ class AppSkillStore:
         if seen_sha256 is not None and seen_sha256 not in named:
             raise PendingDismissRefused("content_changed")
         try:
+            self._refuse_foreign_state(_DISMISSED_DIR, slug)
             self._write(
                 _DISMISSED_DIR,
                 f"{slug}.json",
@@ -991,12 +1027,14 @@ class AppSkillStore:
                 continue
             if self._live(slug) is not None or self._pending(slug) is not None:
                 continue
-            record = self._dismissed(slug) or {}
+            record = self._dismissed(slug)
+            if record is None:
+                continue
             when = record.get("dismissed_at")
             alone.append((when if isinstance(when, str) else "", slug))
         alone.sort()
         for _when, slug in alone[: max(0, len(alone) - MAX_DISMISSED_PER_APP)]:
-            _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
+            self._drop_dismissed(slug)
 
 
 def _emit_consumed(app_name: str, slug: str, outcome: str, name: str = "") -> None:
@@ -1160,7 +1198,7 @@ def _back_up_folder(folder: Path, dest: Path) -> None:
 
 def _back_up_parked(parked: Path, dest: Path, app_name: str) -> None:
     """Move the turned-off skills in *parked* that carry the app's mark to *dest*."""
-    owned = [n for n in _list_names(parked) if _owned_folder(parked / n, app_name)]
+    owned = [n for n in _list_or_raise(parked) if _owned_folder(parked / n, app_name)]
     if owned:
         os.mkdir(dest, 0o700)
     for name in owned:
@@ -1174,7 +1212,7 @@ def _back_up_parked(parked: Path, dest: Path, app_name: str) -> None:
 
 def _back_up_records(state_dir: Path, dest: Path, app_name: str) -> None:
     """Move the candidates or dismissals in *state_dir* whose record names the app."""
-    for name in _list_names(state_dir):
+    for name in _list_or_raise(state_dir):
         slug = name[: -len(".json")] if name.endswith(".json") else ""
         if not SLUG_RE.fullmatch(slug) or _read_record(state_dir / name).get("app") != app_name:
             continue
@@ -1219,7 +1257,7 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
         return None
     owned = [
         name
-        for name in _list_names(ns)
+        for name in _list_or_raise(ns)
         if SLUG_RE.fullmatch(name) and _owned_folder(ns / name, app_name)
     ]
     stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
