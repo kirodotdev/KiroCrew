@@ -108,6 +108,7 @@ _CLAUDE_RULES_ENTRIES: Final = 5_000
 _USER_MEMORY_READ_S: Final = 5.0
 #: Reads that ran past that and have not ended: a disk that does not answer.
 _late_reads: list[threading.Thread] = []
+_late_reads_lock = threading.Lock()
 
 
 def declared_steering_targets(agent: str | None, project: str | None) -> frozenset[Path] | None:
@@ -564,13 +565,14 @@ def _claude_user_memory(project: str | None, *, launched: bool) -> dict[Path, in
 def _read_in_time(read: Callable[[], dict[Any, Any]]) -> dict[Any, Any]:
     """What *read* answers, or nothing when it fails or takes too long.
 
-    The files can be links to a disk that no longer answers, and nothing ends a system
+    The files can be links to a disk that does not answer, and nothing ends a system
     call that waits for one. So the read has a thread of its own, which never holds the
     process open, and while a late one still waits no other is started.
     """
-    _late_reads[:] = [late for late in _late_reads if late.is_alive()]
-    if _late_reads:
-        return {}
+    with _late_reads_lock:
+        _late_reads[:] = [late for late in _late_reads if late.is_alive()]
+        if _late_reads:
+            return {}
     answers: list[dict[Any, Any]] = []
 
     def run() -> None:
@@ -582,11 +584,16 @@ def _read_in_time(read: Callable[[], dict[Any, Any]]) -> dict[Any, Any]:
     reader = threading.Thread(
         target=contextvars.copy_context().run, args=(run,), name="claude-user-memory", daemon=True
     )
-    reader.start()
+    try:
+        reader.start()
+    except RuntimeError as exc:  # no thread to be had
+        logger.debug("claude user memory not read: %s", type(exc).__name__)
+        return {}
     reader.join(_USER_MEMORY_READ_S)
     if reader.is_alive():
         logger.debug("claude user memory not read in time")
-        _late_reads.append(reader)
+        with _late_reads_lock:
+            _late_reads.append(reader)
         return {}
     return answers[0] if answers else {}
 

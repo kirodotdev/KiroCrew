@@ -48,6 +48,7 @@ from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.memory import MemoryStore
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 RULE = "TEAM-RULE-71c3"
 BODY = f"# Team rule\n\n{RULE}\n"
@@ -93,6 +94,7 @@ def _no_host_claude_settings(tmp_path, _floor_monkeypatch):
     )
     _floor_monkeypatch.setattr(claude_settings_sources, "_account_name", lambda: "me")
     _floor_monkeypatch.setattr("kiro_crew.sandbox.is_wsl", lambda: False)
+    _floor_monkeypatch.setattr(plan, "_USER_MEMORY_READ_S", FALLBACK_TIMEOUT_SECS)
     _floor_monkeypatch.setattr(
         claude_harness, "_resolve_claude_code_executable", lambda: "/opt/claude"
     )
@@ -960,27 +962,41 @@ def test_a_disk_that_does_not_answer_holds_one_read_and_keeps_crews_copy(
 ):
     _linked_rule(home)
     provider = _provider(tmp_path / "project")
-    answers, reads, stalled = threading.Event(), [], plan._claude_whole_text
+    answers, whole_text = threading.Event(), plan._claude_whole_text
 
     def wait(path, masks):
-        reads.append(path)
-        assert answers.wait(30)
-        return stalled(path, masks)
+        assert answers.wait(FALLBACK_TIMEOUT_SECS)
+        return whole_text(path, masks)
 
-    monkeypatch.setattr(plan, "_claude_whole_text", wait)
-    monkeypatch.setattr(plan, "_USER_MEMORY_READ_S", 0.01)
     try:
-        assert _turn(tmp_path, provider).count(RULE) == 1
-        assert len(plan._late_reads) == 1
-        assert _turn(tmp_path, provider).count(RULE) == 1
-        assert not asyncio.run(user_memory_at_start(tmp_path / "project"))
-        assert len(plan._late_reads) == 1 and len(reads) <= 1
+        with monkeypatch.context() as patched:
+            patched.setattr(plan, "_claude_whole_text", wait)
+            # The read waits on an event set below, so it is late at any limit.
+            patched.setattr(plan, "_USER_MEMORY_READ_S", 0.01)  # flake-ok: an event decides
+            assert _turn(tmp_path, provider).count(RULE) == 1
+            [late] = plan._late_reads
+            assert _turn(tmp_path, provider).count(RULE) == 1
+            assert not asyncio.run(user_memory_at_start(tmp_path / "project"))
+            assert plan._late_reads == [late]
     finally:
         answers.set()
-        for late in plan._late_reads:
-            late.join(30)
-    monkeypatch.setattr(plan, "_USER_MEMORY_READ_S", 30)
-    assert plan.claude_user_memory_stamps(str(tmp_path / "project"))
+        for reader in list(plan._late_reads):
+            reader.join(FALLBACK_TIMEOUT_SECS)
+    assert RULE not in _turn(tmp_path, provider)
+
+
+def test_no_thread_for_the_read_keeps_crews_copy(home, tmp_path, monkeypatch):
+    _linked_rule(home)
+    provider = _provider(tmp_path / "project")
+
+    def refuse(_thread):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(plan.threading.Thread, "start", refuse)
+        assert plan.claude_user_memory_stamps(str(tmp_path / "project")) == {}
+        assert _turn(tmp_path, provider).count(RULE) == 1
+    assert RULE not in _turn(tmp_path, provider)
 
 
 def test_the_scan_takes_no_more_names_or_imports_than_its_bound(home, monkeypatch):
