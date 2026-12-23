@@ -10,6 +10,7 @@ first turn therefore keeps the child under its creator.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import shutil
 from types import SimpleNamespace
@@ -1305,6 +1306,33 @@ def test_a_withdrawn_spawn_is_gone_from_a_restarted_tree(runtime_fabric_on, held
     emit.flush()
 
     assert set(_restart().created()) == {"chat-kept"}
+
+
+def test_a_withdrawal_lands_though_the_writer_is_at_its_ceiling(runtime_fabric_on, monkeypatch):
+    """An ordinary entry is refused there, and the failed child would stay in the tree."""
+    from types import SimpleNamespace
+
+    from kiro_crew import fabric_session_create as fsc
+    from kiro_crew.crew_log import emit_runtime
+
+    _open_creator("s-creator", "chat-mom")
+    emit.on_session_spawned("s-creator", creator_slot="chat-mom", child_slot="chat-gone")
+    emit.flush()
+    child = type("Child", (SimpleNamespace,), {"__hash__": object.__hash__})(
+        key="chat-gone", _created_by_sid="s-creator"
+    )
+    fsc._EDGE_WRITTEN.add(child)
+    writer = emit_runtime._writer()
+    monkeypatch.setattr(writer, "limits", dataclasses.replace(writer.limits, max_pending_count=0))
+    # On a loop, as every create: an ordinary entry is buffered there, never inline.
+    asyncio.run(_called(fsc.take_back_edge, child))
+    emit.flush()
+
+    assert set(_restart().created()) == set()
+
+
+async def _called(call, *args) -> None:
+    call(*args)
 
 
 def test_a_withdrawal_frees_its_place_in_a_capped_read(runtime_fabric_on):
