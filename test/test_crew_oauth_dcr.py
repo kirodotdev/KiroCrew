@@ -971,10 +971,11 @@ def _open_sign_ins(vendor, monkeypatch, answers: list[str | None], after=None) -
     """Open one sign-in per item through the card's mint row and answer its callback.
 
     ``"code"`` answers with a code, ``"code-refused"`` with a code whose swap the
-    token endpoint refuses, any other text with that error, ``None`` leaves
-    it unanswered; *after*, given the item's index, runs once it is settled. One
-    event loop for all of them, as the shared callback listener lives on one. The
-    client id each sign-in was opened with, in order.
+    token endpoint refuses, ``"code-untrusted"`` with a code from another issuer,
+    any other text with that error, ``None`` leaves it unanswered; *after*, given
+    the item's index, runs once it is settled. One event loop for all of them, as
+    the shared callback listener lives on one. The client id each sign-in was
+    opened with, in order.
     """
     import aiohttp
 
@@ -1005,10 +1006,13 @@ def _open_sign_ins(vendor, monkeypatch, answers: list[str | None], after=None) -
                 "state": state[0],
                 **({"code": "c"} if answer.startswith("code") else {"error": answer}),
             }
+            untrusted = answer == "code-untrusted"
+            if untrusted:
+                params["iss"] = "https://evil.example"
             async with aiohttp.ClientSession() as s:
                 target = f"http://127.0.0.1:{sign_in.bound_port}/callback"
                 async with s.get(target, params=params) as r:
-                    assert r.status == 200
+                    assert r.status == (400 if untrusted else 200)
             await asyncio.wait_for(watcher, 30)
             assert mint._mints["stripe"]["state"] == ("granted" if answer == "code" else "failed")
             if after is not None:
@@ -1090,6 +1094,22 @@ def test_a_sign_in_the_server_answered_keeps_its_client(vendor, monkeypatch):
     used = _open_sign_ins(vendor, monkeypatch, ["access_denied", "access_denied", None])
     assert used == ["cid-1", "cid-1", "cid-1"]
     assert len(_registered(vendor)) == 1
+
+
+def test_an_answer_from_another_issuer_keeps_the_mark(vendor, monkeypatch):
+    """It does not show that the server took the redirect, so the next sign-in registers anew."""
+    vendor.posts["https://access.stripe.com/mcp/oauth2/register"] = [
+        (201, {"client_id": "cid-1"}, ""),
+        (201, {"client_id": "cid-2"}, ""),
+    ]
+    marks: list[dict[str, str]] = []
+
+    def _after(_index):
+        marks.append(dict(crew_oauth_dcr._unanswered))
+
+    used = _open_sign_ins(vendor, monkeypatch, ["code-untrusted", None], _after)
+    assert marks[0] == {"stripe": "cid-1"}
+    assert used == ["cid-1", "cid-2"]
 
 
 def test_declining_a_staged_client_with_the_stored_id_keeps_the_mark(vendor, monkeypatch):
