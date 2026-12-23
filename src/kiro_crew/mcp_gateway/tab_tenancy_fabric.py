@@ -99,9 +99,11 @@ def closed(self: Backend, pending: _PendingRequest, mine: list[tab_tenancy.Tab])
 def tell_closed(self: Backend, pending: _PendingRequest, msg: dict[str, Any]) -> dict[str, Any]:
     """*msg*, saying once that the tabs its chat had open were closed while it was away."""
     result = msg.get("result")
-    content = result.get("content") if isinstance(result, dict) else None
     untold = _closing(self).untold
-    if pending.session_key not in untold or not isinstance(content, list):
+    if pending.session_key not in untold or not isinstance(result, dict):
+        return msg
+    content = result.get("content")
+    if not isinstance(content, list):
         return msg
     untold.discard(pending.session_key)
     told = [*content, {"type": "text", "text": CLOSED_NOTE}]

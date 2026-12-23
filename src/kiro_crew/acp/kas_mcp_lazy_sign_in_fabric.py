@@ -212,9 +212,7 @@ def turn_holder(
     calling = [
         session_id
         for session_id in open_calls.callers(self, server_name)
-        if session_id in self._mcp_consent_hooks
-        and holds(session_id)
-        and not shown(session_id)
+        if session_id in self._mcp_consent_hooks and holds(session_id) and not shown(session_id)
     ]
     if calling:
         chosen = calling[0]
