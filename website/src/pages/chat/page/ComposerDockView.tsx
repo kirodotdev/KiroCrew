@@ -86,6 +86,7 @@ import { useSlotRunsHere } from '../../../components/sessionEnvironmentHooks'
 import { stagedProjectTurnKey } from '../../../components/chat-input/stagedProject'
 import { useExternalPrefillReviewDialog } from './externalPrefillGate'
 import type { QueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
+import { usePaneOnline } from '../../../lib/offlineReading'
 
 /**
  * The main composer, with its callback props held at stable identities. This
@@ -399,9 +400,11 @@ export default function ComposerDockView({
   // re-takes its start project from this (#20350).
   const projectTurnKey = useMemo(() => stagedProjectTurnKey(messages), [messages])
   // Someone else holds the typing lock: no dictation may start into the draft.
+  // Offline, no capture starts (mic or push-to-talk key); a running one still stops.
+  const paneOnline = usePaneOnline()
   const voiceOptions = useMemo(
-    () => (typingLock ? { ...composerVoiceOptions, startBlocked: true } : composerVoiceOptions),
-    [typingLock, composerVoiceOptions],
+    () => (typingLock || !paneOnline ? { ...composerVoiceOptions, startBlocked: true } : composerVoiceOptions),
+    [typingLock, paneOnline, composerVoiceOptions],
   )
   // Disabled while a reply runs (the agent switch refuses mid-turn): the
   // composer's own turn state, which a send sets at once, as well as the listed

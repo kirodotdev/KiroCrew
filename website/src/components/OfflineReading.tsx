@@ -66,7 +66,7 @@ export function OfflineWatcher() {
       e.preventDefault()
       e.stopPropagation()
     }
-    const kinds = ['click', 'pointerdown', 'mousedown', 'keydown', 'paste', 'drop'] as const
+    const kinds = ['click', 'dblclick', 'pointerdown', 'mousedown', 'keydown', 'paste', 'drop'] as const
     for (const k of kinds) document.addEventListener(k, refuse, true)
     return () => { for (const k of kinds) document.removeEventListener(k, refuse, true) }
   }, [])

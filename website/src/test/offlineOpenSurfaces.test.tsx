@@ -74,4 +74,23 @@ describe('surfaces open when the pane goes offline', () => {
     expect(screen.getByLabelText('Type').hasAttribute('data-offline')).toBe(false)
     expect(screen.getByLabelText('Hold to talk').hasAttribute('data-offline')).toBe(true)
   })
+
+  it('leaves a recording mic able to stop and marks an idle one offline', () => {
+    const mic = (recording: boolean, label: string) => (
+      <MicButton voiceHoldMode={false} voiceRecording={recording} micIsModeSwitch={false} transcribeInFlight={false} micHeldElsewhere={false} micBlocked={false}
+        toggleVoiceMode={vi.fn()} onVoiceToggle={vi.fn()} onVoicePrewarm={undefined} disabled={false} optimizing={false} micLabel={label} />
+    )
+    const { store } = renderWithProviders(<>{mic(true, 'Stop')}{mic(false, 'Dictate')}</>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    expect(screen.getByLabelText('Stop').hasAttribute('data-offline')).toBe(false)
+    expect(screen.getByLabelText('Dictate').hasAttribute('data-offline')).toBe(true)
+  })
+
+  it('refuses a double-click inside a held card', () => {
+    const onDouble = vi.fn()
+    const { store } = renderWithProviders(<><OfflineWatcher /><OfflineInert><button onDoubleClick={onDouble}>Option</button></OfflineInert></>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    fireEvent.doubleClick(screen.getByText('Option'))
+    expect(onDouble).not.toHaveBeenCalled()
+  })
 })

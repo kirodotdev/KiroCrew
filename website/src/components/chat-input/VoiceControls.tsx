@@ -295,8 +295,9 @@ export function MicButton({ voiceHoldMode, voiceRecording, micIsModeSwitch, tran
       aria-keyshortcuts={micKeyShortcuts}
       title={micLabel}
       /* Offline, only STARTING a capture is refused: the mode switch hands the
-         keyboard back, which needs no gateway. */
-      {...(paneOnline || micIsModeSwitch ? {} : offlineProps(false, i18nT('utils.offline.use_voice')))}
+         keyboard back and a running capture still stops, neither needing the
+         gateway. The capture start itself is refused in the voice engine. */
+      {...(paneOnline || micIsModeSwitch || voiceRecording ? {} : offlineProps(false, i18nT('utils.offline.use_voice')))}
       {...uiLocation('composer.voice')}
     >
       {!micIsModeSwitch && transcribeInFlight ? <Loader2 size={18} className="animate-spin" /> : !micIsModeSwitch && micHeldElsewhere ? <MicOff size={18} /> : voiceHoldMode ? <><Keyboard size={18} /><span className="leading-none">{i18nT('components.chatInput.type_label')}</span></> : <Mic size={18} />}
