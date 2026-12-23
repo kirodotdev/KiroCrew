@@ -1614,17 +1614,14 @@ async def _resume_slot_from_history_noted(
             relinked = True
         # A job's tab (its own ``cron:`` link) and a task's review tab (its own
         # ``taskrunner:`` link, line names no app) are never a channel's, whatever the line says.
-        from kiro_crew.dashboard.slot_persistence.restore_inputs import (
-            is_cron_link,
-            is_task_review_link,
-        )
+        from kiro_crew.dashboard.slot_persistence import restore_inputs as restore
 
         own_link = getattr(slot, "linked_session_key", "") or ""
         # An app's review tab keeps the mark. This reopen takes the slot's app from the
         # request, not from the line, so the mark is what keeps that chat off the chat list.
-        review_tab = is_task_review_link(own_link) and not post_read_meta.get("app")
-        unattended_tab = is_cron_link(own_link) or review_tab
-        if not unattended_tab and (fresh_link or post_read_meta.get("channel_origin")):
+        review_tab = restore.is_task_review_link(own_link) and not post_read_meta.get("app")
+        unattended_tab = restore.is_cron_link(own_link) or review_tab
+        if not unattended_tab and restore.marks_channel(post_read_meta, slot.key, fresh_link):
             slot.channel_origin = True
     except BaseException:
         state.end_slot_construction(slot.key)

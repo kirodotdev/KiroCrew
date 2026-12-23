@@ -1326,6 +1326,40 @@ async def update_chat(
     return result
 
 
+async def close_chat(
+    t: AsyncTransport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.ChatClosed:
+    """Close one of the user's chats
+
+    Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner closes an open chat the way the dashboard's close button does. The conversation moves to the chat history. Nothing is deleted, and this API has no route that deletes a chat. (2) A turn that runs in the chat is cancelled, and its stream ends with response.incomplete and status cancelled. A cron job's run in the job's chat belongs to the scheduler and goes on: its stream ends with response.incomplete and status incomplete. (3) Closing a chat that manages workers, a Crew Mode conductor or a Bot's own chat, also closes the workers it still manages: closed_workers names them, and failed_workers those that stayed open. (4) Closing a closed chat is 200 with already_closed true. (5) The chat id stays the same for a reopen, also after a gateway restart: keep it, since no route lists the closed chats. (6) A chat that was never saved, such as one opened in the dashboard and never used, leaves no history: once closed, its id is 404 not_found. (7) 503 instance_unavailable: the close did not finish, and the message says whether the chat is still open; or the id was not found while not every saved chat could be read, and nothing changed. The request has no body.
+    """
+    result: m.ChatClosed = await t.call(
+        "POST",
+        "/v1/crew/chats/{chat_id}/close",
+        path_params={"chat_id": chat_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.ChatClosed},
+        errors={
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def list_chat_items(
     t: AsyncTransport,
     chat_id: str,
@@ -1400,6 +1434,40 @@ async def create_chat_message(
             413: m.Error,
             415: m.Error,
             422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def reopen_chat(
+    t: AsyncTransport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.ChatReopened:
+    """Open one of the user's closed chats again
+
+    Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner opens a closed chat again with its history, as the dashboard does from its older sessions. (2) The chat id is the one it had before the close. (3) Reopening an open chat is 200 with already_open true. (4) When the history is gone, the id is 404 not_found, the same answer as an id nobody made; no empty chat is made. (5) Workers that closed with a chat stay closed: each is reopened by its own id. (6) 503 instance_unavailable: the saved chat could not be read or opened, or the id was not found while not every saved chat could be read. A closed chat stays closed. The request has no body.
+    """
+    result: m.ChatReopened = await t.call(
+        "POST",
+        "/v1/crew/chats/{chat_id}/reopen",
+        path_params={"chat_id": chat_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.ChatReopened},
+        errors={
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,
