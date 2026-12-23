@@ -1,0 +1,103 @@
+"""A session being built on a shared engine that dies is built again on another one.
+
+One engine carries many chats, so its death reaches every chat that was still joining
+it. Those chats sent nothing yet: ``chat_share_fabric`` marks the failure and
+``claims_fabric.get_or_create`` starts the session once more, inside the same claim.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from kiro_crew import claims_fabric
+from kiro_crew.agent_budget import AGENT_BUDGET
+from kiro_crew.providers import chat_share_fabric
+from kiro_crew.start_priority import StartPriority
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+KEY = "dashboard:chat-start-died-1"
+
+
+class _Runtime:
+    acp_backend = "kas"
+
+    def __init__(self, alive: bool) -> None:
+        self._alive = alive
+
+    def is_alive(self) -> bool:
+        return self._alive
+
+
+def _placement() -> Any:
+    placement = object.__new__(chat_share_fabric.ChatSharePlacement)
+    placement.joined, placement.lease = True, None
+    return placement
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("alive", "marked"), [(False, True), (True, False)])
+async def test_only_a_failure_on_a_dead_shared_engine_is_marked(alive: bool, marked: bool) -> None:
+    failure = RuntimeError("Runtime exited while waiting for managed MCP readiness")
+    await _placement().abandon(_Runtime(alive), None, failure)
+    assert getattr(failure, claims_fabric.SHARED_ENGINE_DIED, False) is marked
+
+
+async def _claim(monkeypatch: pytest.MonkeyPatch, outcomes: list[Any]) -> tuple[Any, int, int]:
+    """``get_or_create`` over a start that raises or returns each of *outcomes* in turn."""
+    calls = 0
+
+    async def held(_manager: Any, _key: str, **_kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        outcome = outcomes[calls - 1]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(claims_fabric, "_get_or_create_held", held)
+    monkeypatch.setattr(claims_fabric, "_live_session", lambda *_a: None)
+    monkeypatch.setattr(claims_fabric, "claim_throttle", lambda *_a: None)
+    monkeypatch.setattr(claims_fabric, "bind_throttle", lambda *_a: None)
+    budget_key = claims_fabric.canonical_key(KEY)
+    result: Any
+    try:
+        result = await claims_fabric.get_or_create(
+            object(),  # type: ignore[arg-type]
+            KEY,
+            start_priority=StartPriority.FOREGROUND,
+            focus_resume=False,
+        )
+    except Exception as exc:
+        result = exc
+    held_claims = AGENT_BUDGET._held.get(budget_key)
+    claims = 0 if held_claims is None else held_claims.claims
+    while AGENT_BUDGET.holds(budget_key):
+        AGENT_BUDGET.release(budget_key)
+    return result, calls, claims
+
+
+def _died() -> RuntimeError:
+    exc = RuntimeError("Runtime exited while waiting for managed MCP readiness")
+    setattr(exc, claims_fabric.SHARED_ENGINE_DIED, True)
+    return exc
+
+
+@pytest.mark.asyncio
+async def test_the_claim_starts_the_session_once_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    opened = (object(), True, False)
+    assert await _claim(monkeypatch, [_died(), opened]) == (opened, 2, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_second_death_reaches_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    second = _died()
+    assert await _claim(monkeypatch, [_died(), second]) == (second, 2, 0)
+
+
+@pytest.mark.asyncio
+async def test_any_other_failure_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    refused = RuntimeError("signed out")
+    assert await _claim(monkeypatch, [refused]) == (refused, 1, 0)

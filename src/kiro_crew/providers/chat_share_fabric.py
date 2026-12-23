@@ -43,6 +43,7 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
 from kiro_crew.acp.mcp_session_report import sanitize_sink_text
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
+from kiro_crew.claims_fabric import SHARED_ENGINE_DIED
 from kiro_crew.fabric_session_verdict import SESSION_ENGINE_NATIVE, SessionFacts, Tri
 from kiro_crew.providers import chat_share as main
 from kiro_crew.providers.chat_share import _PLACEMENT_ATTEMPTS, _UNIQUE_GENERATION_PREFIXES
@@ -480,9 +481,12 @@ class ChatSharePlacement(main.ChatSharePlacement):
         cancellation landing in the eviction still returns the lease (the release
         is in a ``finally``) and is re-raised after it, so the process never leaks.
         A joiner whose MCP init *failure* means the engine went bad closes it to
-        joins first (:func:`_close_poisoned`).
+        joins first (:func:`_close_poisoned`). A *failure* on a process that is dead
+        is marked :data:`SHARED_ENGINE_DIED`: the claim starts again on another one.
         """
         _close_poisoned(runtime, self.joined, failure)
+        if failure is not None and not runtime.is_alive():
+            setattr(failure, SHARED_ENGINE_DIED, True)
         try:
             if session_id:
                 try:
