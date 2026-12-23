@@ -897,7 +897,13 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
         logger.warning("Dashboard chat refused in slot %s: %s", slot.key, exc)
         _crew_log_error = type(exc).__name__
         turn._crew_log_error = _crew_log_error
-        slot.append("error", redact(str(exc)), "msg msg-err", meta={"code": exc.code})
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        # The row's text names the tier; the dashboard shows this translated notice instead.
+        # shortcut: it does not name the tier; a notice of its own would.
+        _refusal_meta = gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SESSION_STUCK)
+        _refusal_meta["code"] = exc.code
+        slot.append("error", redact(str(exc)), "msg msg-err", meta=_refusal_meta)
         # A fixed floor cannot be repaired by retrying or resetting this process.
         return
     if _is_pre_spawn_refusal(exc):

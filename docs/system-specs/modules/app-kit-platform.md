@@ -15351,7 +15351,9 @@ busy response, and deferred model switches remain deferred; `is_retiring` keeps
 its account-change meaning.
 
 The dashboard appends the typed diagnostic without recording a runtime failure or
-triggering recovery. A turn an app started with
+triggering recovery. The row keeps that sentence and its code; its notice is the existing
+`session_stuck`, so a dashboard shows “Session stuck — please start a new chat.” in the
+reader's language, without the level. A turn an app started with
 `chat_slots.send` ends the same way: its task finishes and the row carries the code. The chat
 channels show the same sentence. A steer into a running turn is not written to such
 a process either (`steer_retract.takes_steer`): it is queued and refused as its own

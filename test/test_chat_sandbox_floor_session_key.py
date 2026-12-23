@@ -958,8 +958,12 @@ async def test_below_floor_claim_refuses_without_restarting_or_holding_a_permit(
                 _memory_preparation_admitted=False,
             )
             await _on_error(turn, caught.value)
-            assert "Open a new chat" in slot.append.call_args.args[1]
-            assert slot.append.call_args.kwargs["meta"] == {"code": "chat_below_sandbox_floor"}
+            # The row keeps the exact reason; the notice is what a dashboard translates.
+            assert slot.append.call_args.args[1] == str(caught.value)
+            assert slot.append.call_args.kwargs["meta"] == {
+                "code": "chat_below_sandbox_floor",
+                "notice": "session_stuck",
+            }
             record_failure.assert_not_awaited()
         else:
             assert (await manager.get_or_create(key))[0] is provider
