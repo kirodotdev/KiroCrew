@@ -236,7 +236,8 @@ def _save_record(path: Path, head: str, segments: dict[str, list[int]]) -> None:
 
     A segment is never made shorter, so one that holds fewer rows than before, or none,
     lost them. Its entry then has both counts: the new one places the rows that are left,
-    the old one tells a reader that needs them all.
+    the old one tells a reader that needs them all. A new entry whose file has changed since
+    it was read, or is gone, is left out: a reader without the chat's lock may come late.
     """
     with _RECORD_LOCK:
         current_head, current = _load_record(path)
@@ -244,8 +245,13 @@ def _save_record(path: Path, head: str, segments: dict[str, list[int]]) -> None:
             return  # what it holds is not known, so it is not replaced
         # A reader without the chat's lock may have read the record before retention noted
         # a segment and removed it.
-        gone = _lost(path.parent.parent, current)
-        segments = dict(segments)
+        archive_dir = path.parent.parent
+        gone = _lost(archive_dir, current)
+        segments = {
+            name: entry
+            for name, entry in segments.items()
+            if entry == current.get(name) or entry[:2] == _stamp(archive_dir / name)
+        }
         for name, entry in current.items():
             most, new = _most_rows(entry), segments.get(name)
             if most and (new is None or (name in gone and len(entry) == 5)):
@@ -254,7 +260,7 @@ def _save_record(path: Path, head: str, segments: dict[str, list[int]]) -> None:
                 segments[name] = [*new[:4], 0, most] if len(new) > 3 else entry
                 if len(entry) != 6:
                     _LOGGER.error("Archive segment %s lost rows: it had %d", name, most)
-        if (current_head, current) == (head, segments):
+        if (current_head, current) == (head, segments) or not (current or segments):
             return
         with contextlib.suppress(OSError):  # a lost write only costs one full read
             _write_record(path, head, segments)
@@ -272,7 +278,7 @@ def _write_record(
 
 def forget_rotated_record(archive_dir: Path, stem: str) -> None:
     """Remove transcript *stem*'s record, for a chat whose archive was deleted."""
-    with contextlib.suppress(OSError):
+    with _RECORD_LOCK, contextlib.suppress(OSError):
         (archive_dir / RECORD_DIR / f"{stem}.json").unlink()
 
 
@@ -521,7 +527,8 @@ def _note_verdicts(base_dir: Path, stem: str, verdicts: Mapping[Path, _Verdict])
         if not (entry and most and len(entry) > 3):
             # Matches no file: were the segment to stay, a full read counts it.
             entry = [0, 0, max(seen, most), 0]
-        noted[path.name] = [*entry[:4], int(clear), *entry[5:]]
+        # A clear one was read whole, so an older loss it recovered from goes.
+        noted[path.name] = [*entry[:4], 1] if clear else [*entry[:4], 0, *entry[5:]]
     try:
         if noted:
             _write_record(record, head, {**known, **noted}, fsync=True)

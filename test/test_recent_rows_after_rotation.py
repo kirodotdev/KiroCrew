@@ -1483,6 +1483,127 @@ def test_a_cut_segment_that_could_not_be_removed_keeps_its_count(log, monkeypatc
     assert _sensitive(log) is True
 
 
+@pytest.mark.parametrize("blank", [b"\n", b"   \n", b"\r\n"])
+@pytest.mark.parametrize("told_by", ["header", "record"])
+@pytest.mark.parametrize("reads", [0, 1])
+def test_a_blanked_row_is_a_missing_one(log, blank, told_by, reads):
+    """Its line break stays. The guard and retention give the same answer."""
+    _worked(log, "read ~/.aws/credentials")
+    (path,) = rotated_segment_paths(log._dir, log._path(_KEY).stem)
+    header, _first, *rest = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join([header, blank, *rest]))
+    if told_by == "record":
+        _uncount(path)
+    for _ in range(reads):
+        log.read_messages_chained_full(_KEY)
+
+    assert _sensitive(log) is True
+    assert _expire(log) == 1
+    assert _sensitive(log) is True
+
+
+@pytest.mark.parametrize("read", ["parsed", "settled"])
+def test_a_blanked_row_stops_every_kind_of_read(log, monkeypatch, read):
+    from kiro_crew import history_archive_tail
+
+    _worked(log)
+    (path,) = rotated_segment_paths(log._dir, log._path(_KEY).stem)
+    header, _first, *rest = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join([header, b"\n", *rest]))
+    if read == "parsed":
+        monkeypatch.setattr(history_archive_tail, "rotated_row_count", lambda *_a: None)
+    else:
+        monkeypatch.setattr(history_archive_tail, "_ATTEMPTS", 0)
+
+    assert history_archive_tail.newest_first(log, _KEY, list, all_recorded=True)[1] is False
+
+
+@pytest.mark.parametrize("change", ["a blank line", "spaces before each row"])
+def test_a_whole_segment_in_another_layout_stays_whole(log, change):
+    """The header counts rows, so a blank line a transcript held is not one."""
+    rows = [_row(n, "user", f"message {n}") for n in range(60)]
+    _write_rows(log, rows)
+    live = log._path(_KEY)
+    text = live.read_text(encoding="utf-8")
+    if change == "a blank line":
+        live.write_text(text.replace("\n", "\n\n", 3), encoding="utf-8")
+    assert log._maybe_rotate(live, _KEY, drop_at_most=20) == 20
+    if change != "a blank line":
+        (path,) = rotated_segment_paths(log._dir, live.stem)
+        header, rest = path.read_bytes().split(b"\n", 1)
+        path.write_bytes(header + b"\n" + rest.replace(b'{"role', b'  {"role'))
+    log.read_messages_chained_full(_KEY)
+
+    assert _sensitive(log) is False
+
+
+def test_a_read_that_ends_after_the_chats_delete_leaves_no_record(log, monkeypatch):
+    from kiro_crew import history_archive_text as archive
+
+    _worked(log)
+    record = archive._record_file(log._dir, log._path(_KEY).stem)
+    record.unlink()
+    real = archive._save_record
+
+    def late(*args):
+        monkeypatch.setattr(archive, "_save_record", real)
+        assert ConversationLog(base_dir=log._dir).delete_session(_KEY)
+        real(*args)
+
+    monkeypatch.setattr(archive, "_save_record", late)
+    log.read_messages_chained_full(_KEY)
+    assert not record.exists()
+
+    _write_rows(log, [_row(n, "user", "a new chat") for n in range(3)])
+    assert _sensitive(log) is False
+
+
+def test_the_delete_waits_for_a_record_that_is_being_written(log, monkeypatch):
+    from pathlib import Path
+
+    from kiro_crew import history_archive_text as archive
+
+    _worked(log)
+    record = archive._record_file(log._dir, log._path(_KEY).stem)
+    real, held = Path.unlink, []
+
+    def unlink(self, *args, **kwargs):
+        if self == record:
+            held.append(archive._RECORD_LOCK.locked())
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert log.delete_session(_KEY)
+
+    assert held == [True]
+
+
+def test_a_segment_seen_while_it_was_written_has_lost_no_row(log, monkeypatch, caplog):
+    """A read without the lock finds the new file empty and saves that after the rotation."""
+    from kiro_crew import history_archive_text as archive
+
+    _worked(log)
+    live = log._path(_KEY)
+    (path,) = rotated_segment_paths(log._dir, live.stem)
+    whole, stat = path.read_bytes(), path.stat()
+    path.write_bytes(b"")
+    real = archive._save_record
+
+    def late(*args):
+        path.write_bytes(whole)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        real(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(archive, "_save_record", late)
+        archive.rotated_row_count(log._dir, live.stem, live)
+
+    assert _entry(log)[2:] == [20, 0]
+    assert "lost rows" not in caplog.text
+    assert _expire(log) == 1
+    assert _sensitive(log) is False
+
+
 def test_a_segment_put_back_whole_is_whole_again(log):
     _worked(log)
     (path,) = rotated_segment_paths(log._dir, log._path(_KEY).stem)
@@ -1495,6 +1616,21 @@ def test_a_segment_put_back_whole_is_whole_again(log):
     path.write_bytes(whole)
     log.read_messages_chained_full(_KEY)
     assert _entry(log)[2:] == [20, 0]
+    assert _sensitive(log) is False
+
+
+def test_a_segment_put_back_whole_expires_as_clear(log):
+    """Retention gets there before a read has counted it again."""
+    _worked(log)
+    (path,) = rotated_segment_paths(log._dir, log._path(_KEY).stem)
+    whole = path.read_bytes()
+    _cut(path, "message 1")
+    _uncount(path)
+    log.read_messages_chained_full(_KEY)
+    assert _entry(log)[5:] == [20]
+    path.write_bytes(whole)
+
+    assert _expire(log) == 1
     assert _sensitive(log) is False
 
 

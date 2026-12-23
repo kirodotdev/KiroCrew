@@ -129,7 +129,7 @@ def _archive_lines(
         "_type": "archive",
         "reason": reason,
         "archived_at": now.isoformat(),
-        "count": len(lines),
+        "count": sum(1 for line in lines if line.strip()),
     }
     if retain:
         fields["retain"] = True

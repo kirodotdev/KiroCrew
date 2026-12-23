@@ -3354,7 +3354,10 @@ archived instead of being permanently deleted:
   (a rotation landed under a loaded window). A segment of another reason, or an
   empty one, counts 0, recorded after one read of its header. Deleting a chat
   removes its record. The entry of a segment that is gone stays in it, with a fifth
-  number when retention removed the segment: 1 for clear, else 0. A record that is
+  number when retention removed the segment: 1 for clear, else 0. The entry of a
+  segment that lost rows holds both counts, the rows it has now and the most it was
+  recorded with. This, with the header's own count, detects missing rows, not edited
+  ones. A record that is
   there but cannot be read counts as one that names a segment that is gone. Retention still applies: archives past
   `session.archive_retention_days` are deleted, and the history behind them
   becomes unreachable again — pageable-rotated-history is best-effort by design.

@@ -103,12 +103,22 @@ def other_role(raw: bytes, roles: AbstractSet[str]) -> bool:
 def _check_whole(view: mmap.mmap, start: int, header: dict, path: Path, recorded: int) -> None:
     """Raise ``OSError`` when the rows of *view*, from *start*, are fewer than were written.
 
-    That is what *header* counts, or the *recorded* rows when those are more.
+    That is what *header* counts, or the *recorded* rows when those are more. A blank line
+    is no row. It tells that rows are missing, not that one was edited.
     """
     count = header.get("count")
     written = max(count if isinstance(count, int) else 0, recorded)
-    slices = range(start, len(view), _COUNT_BYTES)
-    if sum(view[at : at + _COUNT_BYTES].count(b"\n") for at in slices) < written:
+    # Every writer starts a row at the start of its line, so this counts them all in a whole
+    # segment; one it finds too few in is counted line by line.
+    slices = range(start - 1, len(view), _COUNT_BYTES)
+    if sum(view[at : at + _COUNT_BYTES + 1].count(b"\n{") for at in slices) >= written:
+        return
+    rows = 0
+    while start < len(view):
+        end = view.find(b"\n", start) + 1 or len(view)
+        rows += bool(view[start:end].strip())
+        start = end
+    if rows < written:
         raise OSError(f"rotated segment {path.name} is shorter than it was written")
 
 
