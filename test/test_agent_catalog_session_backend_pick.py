@@ -161,3 +161,13 @@ def test_a_fork_reports_the_pick_it_carries_until_it_is_withdrawn():
     # ... and clears it again when the fork is withdrawn.
     members.note_session_backend_pick(KEY, "")
     assert agent_catalog._session_backend(config, KEY) == "kas" == _gate(config)
+
+
+def test_a_chat_created_on_a_harness_profile_reports_its_base(tmp_path):
+    from kiro_crew.agent_sdk import harness_profiles as hp
+
+    entry = {"base": "claude", "env": {"CLAUDE_CONFIG_DIR": str(tmp_path / "work")}}
+    hp.install(hp.parse_harness_profiles({"claude-work": entry}))
+    config = _config("kas", "kas")
+    members.note_session_backend_pick(KEY, "claude-work")
+    assert agent_catalog._session_backend(config, KEY) == "claude" == _gate(config)

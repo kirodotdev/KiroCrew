@@ -120,6 +120,17 @@ class TestATierChoosesAMode:
         _write(_tiers / "settings.json", {"permissions": {"defaultMode": mode}})
         assert _seeded_mode(tmp_path) is None
 
+    def test_a_harness_profile_reads_its_own_user_tier(self, tmp_path: Path) -> None:
+        """A session on a profile's ``CLAUDE_CONFIG_DIR`` reads that tier, not the gateway's."""
+        profile_dir = tmp_path / "claude-work"
+        _write(profile_dir / "settings.json", {"permissions": {"defaultMode": "plan"}})
+        on_profile, on_base = tmp_path / "on-profile", tmp_path / "on-base"
+        on_profile.mkdir()
+        on_base.mkdir()
+        env = {"CLAUDE_CONFIG_DIR": str(profile_dir)}
+        assert _seeded_mode(on_profile, extra_env=env) is None
+        assert _seeded_mode(on_base) == "default"
+
     def test_a_user_tier_mode_is_left_alone_inline(
         self, tmp_path: Path, agents_dir: Path, _tiers: Path
     ) -> None:

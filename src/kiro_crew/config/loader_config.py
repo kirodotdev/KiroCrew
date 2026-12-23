@@ -32,6 +32,7 @@ from kiro_crew.config.integration_sections import (
 )
 from kiro_crew.config.loader_agents import resolve_crew_identity
 from kiro_crew.config.loader_builders import (
+    MEMBER_BACKEND_INHERITED_ATTR,
     _restore_stored_harness_fields,
     _restore_stored_stt_provider,
     _stored_agent_dict,
@@ -1711,14 +1712,15 @@ class KiroCrewConfig:
             # step logs why.
             # circular import: members sits above config in the layering.
             from kiro_crew.acp_backends import ACP_BACKEND_KAS
+            from kiro_crew.agent_sdk.harness_profiles import noted_choice, profile_env
             from kiro_crew.crewmate_harness import crewmate_backend_pin, route_pin
-            from kiro_crew.members import select_provider_backend
+            from kiro_crew.members import select_provider_choice
 
             # A crewmate's own harness pin outranks the member route and fails
             # closed before the gate (H17), but only when it selects the harness.
             # An explicit override outranks it, including "" (Kiro CLI), so an
             # unstartable lower-priority pin must not block that choice (H3).
-            _backend = select_provider_backend(
+            _choice = select_provider_choice(
                 session_key,
                 self.agent.member_acp_backend,
                 self.agent.acp_backend,
@@ -1727,7 +1729,14 @@ class KiroCrewConfig:
                     crewmate_backend_pin(self, session_key) if backend_override is None else None
                 ),
                 required_pick=required_pick,
+                configured_profile=noted_choice(self.agent, "acp_backend"),
+                member_inherited=getattr(self.agent, MEMBER_BACKEND_INHERITED_ATTR, False),
             )
+            # Everything below keys on the base; a harness profile adds only its
+            # config-location variable, over the caller's env.
+            _backend = _choice.backend
+            if _choice.profile:
+                extra_env = {**(extra_env or {}), **profile_env(_choice.profile)}
             # LTS (RFC D6): a session on KAS is refused here, before any process
             # exists, when boot proved KAS cannot start on this host. KAS sessions only:
             # the Kiro CLI path gains nothing (H13), and the gate above never raises (H3).

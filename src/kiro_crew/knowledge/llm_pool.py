@@ -28,6 +28,7 @@ from kiro_crew.agent_sdk.backends import (
     routing_for,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.agent_sdk.harness_profiles import profile as _harness_profile
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
@@ -274,10 +275,17 @@ def _get_acp_backend(
     """
     data = _read_config() if config is None else config
     pick = _extraction_pick.stored_pick(data, pick_key)
+    if _harness_profile(pick) is not None:
+        # No choice, exactly as an unset pick: the configured default harness below.
+        _note_profile_ignored(pick)
+        pick = None
     if pick is None:
         selection = backend_from_stored(_section(data, "agent").get("acp_backend"))
     else:
         selection = _extraction_pick.selection(pick, data, sessions)
+    if _harness_profile(selection) is not None:
+        _note_profile_ignored(selection)
+        selection = None
     resolved, refused = pool_landing(selection, pick, sessions)
     if refused is None:
         return resolved
@@ -304,7 +312,12 @@ def pool_landing(
     runtime serves it. KAS needs ``AcpRuntime``: the background runtime's when it is
     on KAS (``SessionWorker``), else the pool's own in the gateway (``llm_pool_runtime``;
     *gateway* stands for the gateway when no session manager is at hand).
+
+    A harness profile reads as no choice: the pool spawns its own client and takes
+    no profile env, so it would run on the base's own sign-in.
     """
+    if _harness_profile(selection) is not None:
+        selection = None
     resolved = resolve_selected_backend(selection)
     if not capabilities_for(resolved).honors_zero_tool_ban:
         return resolved, "zero_tool"
@@ -340,6 +353,23 @@ def _session_path_serves(backend: str, sessions: Any) -> bool:
 def _label(backend: str) -> str:
     """The policy id of *backend*, for messages (Kiro CLI is ``kiro``, not ``""``)."""
     return POLICY_ID_BY_BACKEND.get(backend, backend)
+
+
+#: The harness profile ids :func:`_note_profile_ignored` has warned about in this process.
+_profiles_ignored: set[str] = set()
+
+
+def _note_profile_ignored(selection: object) -> None:
+    """Warn once per profile id that the knowledge pool reads it as no choice."""
+    name = str(selection)
+    if name in _profiles_ignored:
+        return
+    _profiles_ignored.add(name)
+    logger.warning(
+        "The knowledge pool does not run on harness profile %r; it reads as no harness "
+        "choice. Pick a built-in harness in knowledge.extraction_backend.",
+        name,
+    )
 
 
 def _log_capability_fallback(resolved: str, declared: bool, reason: str) -> None:

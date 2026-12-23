@@ -1206,7 +1206,16 @@ def resolve_selected_backend(value: object) -> str:
 
     An edition that registers a backend must do so before the first config load; the
     registry is read here, not cached, so ordering is the edition's to get right.
+
+    An installed harness profile id (``agent_sdk.harness_profiles``) is translated
+    to its base first, so it is exactly as selectable as its base and every reader
+    of this gate gets the base id. A profile id that is not installed stays a string
+    no registry holds and degrades like any unknown value.
     """
+    # Imported here: harness_profiles imports this module's vocabulary.
+    from kiro_crew.agent_sdk.harness_profiles import base_of
+
+    value = base_of(value)
     selectable = selectable_backends()
     floor = _fallback_backend(selectable)
     if value is None:

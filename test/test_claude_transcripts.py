@@ -281,3 +281,62 @@ async def test_spawn_release_without_a_trusted_cwd_is_not_disposed(store) -> Non
         ok, detail = await _manager().release_conversation_async("c1")
     assert ok is True and detail.startswith("not_disposed:")
     assert _seeded_intact(store)
+
+
+@pytest.fixture
+def profile_store(store, tmp_path: Path):
+    """*store* plus an installed Claude profile whose own root holds the same session."""
+    from kiro_crew.agent_sdk import harness_profiles as hp
+
+    root = tmp_path / "cc-work"
+    project = root / "projects" / store["project"].name
+    seeded = [
+        project / f"{SID}.jsonl",
+        project / SID / "a.jsonl",
+        root / "file-history" / SID / "v",
+    ]
+    for path in seeded:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("profile conversation", encoding="utf-8")
+    hp._reset_for_tests()
+    table = {"claude-work": {"base": "claude", "env": {"CLAUDE_CONFIG_DIR": str(root)}}}
+    hp.install(hp.parse_harness_profiles(table))
+    yield {**store, "profile_root": root, "profile_project": project}
+    hp._reset_for_tests()
+
+
+def test_the_delete_covers_the_base_and_every_profile_root(profile_store) -> None:
+    root, project = profile_store["profile_root"], profile_store["profile_project"]
+    assert _delete(SID, profile_store["work_dir"]) is True
+    assert _seeded_gone(profile_store)
+    assert not (project / f"{SID}.jsonl").exists() and not (project / SID).exists()
+    assert not (root / "file-history" / SID).exists()
+    assert all(p.exists() for p in profile_store["keep"])
+
+
+def test_a_symlinked_profile_root_is_skipped_and_the_others_are_cleaned(
+    profile_store, tmp_path: Path
+) -> None:
+    from kiro_crew.agent_sdk.claude_transcripts import claude_session_paths
+
+    projects = profile_store["profile_root"] / "projects"
+    elsewhere = tmp_path / "elsewhere-projects"
+    projects.rename(elsewhere)  # rename-ok: fixture setup; no handle is open on either path
+    _symlink(projects, elsewhere)
+    sized = claude_session_paths(SID, profile_store["work_dir"])
+    assert sized and all(profile_store["config"] in p.parents for p in sized)
+    # Incomplete: the refused root keeps its files and the retry record stays.
+    assert _delete(SID, profile_store["work_dir"]) is False
+    assert (elsewhere / profile_store["project"].name / f"{SID}.jsonl").exists()
+    assert _seeded_gone(profile_store)
+
+
+def test_the_subagent_readers_find_a_session_under_its_profile_root(profile_store) -> None:
+    from kiro_crew.agent_sdk.claude_transcripts import claude_session_dir
+
+    work_dir = profile_store["work_dir"]
+    shutil.rmtree(profile_store["project"] / SID)
+    (profile_store["project"] / f"{SID}.jsonl").unlink()
+    assert claude_session_dir(SID, work_dir) == profile_store["profile_project"] / SID
+    # A session no profile root holds stays under the gateway's own directory.
+    assert claude_session_dir(OTHER_SID, work_dir) == profile_store["project"] / OTHER_SID

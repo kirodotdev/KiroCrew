@@ -558,6 +558,16 @@ def _read_backend_choice(
 
         return fallback_backend()
     value = backend_from_stored(agent_data.get(key))
+    if key == _MEMBER_HARNESS_KEY and value is not None and _member_choice(value) is None:
+        # A legacy field a Bot's own pin covers: a harness profile id here is no choice.
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+        _warn_agent_field_once(
+            "Ignoring agent.member_acp_backend %r: a harness profile is chosen with a "
+            "Bot's own harness pin, not this field; it reads as no choice.",
+            value,
+        )
+        value = None
     if value is None and key == _MEMBER_HARNESS_KEY and inherit is not None:
         from kiro_crew.agent_sdk.backends import crewmate_inherited_backend
 
@@ -648,11 +658,17 @@ def _stored_agent_dict(agent: AgentConfig) -> dict:
     from dataclasses import asdict
 
     from kiro_crew.acp_backends import backend_to_stored
+    from kiro_crew.agent_sdk.harness_profiles import base_of, noted_choice, profile
 
     d = asdict(agent)
     for key in _HARNESS_CHOICE_KEYS:
         if isinstance(d.get(key), str):
             d[key] = backend_to_stored(d[key])
+    # A harness profile id stored in ``agent.acp_backend`` reads back as written,
+    # not as the base it resolved to.
+    noted = noted_choice(agent, "acp_backend")
+    if profile(noted) is not None and base_of(noted) == agent.acp_backend:
+        d["acp_backend"] = noted
     return d
 
 
@@ -756,7 +772,13 @@ def _builtin_adoption_nav(raw: object) -> dict[str, dict[str, str]]:
 
 
 def _build_agent_config(agent_data: dict) -> AgentConfig:
+    from kiro_crew.agent_sdk.harness_profiles import install_once, note_choice
+
+    # Before the harness fields are read, so a profile id crosses the gate as its
+    # base. The first load of the process installs the table (restart semantics).
+    install_once(agent_data.get("harness_profiles"))
     agent = _agent_section_fields(agent_data)
+    note_choice(agent, "acp_backend", agent_data.get("acp_backend"))
     mark_member_backend_inherited(agent, member_backend_inherited(agent_data))
     setattr(agent, KIRO_CLI_PICK_STORED_ATTR, agent_data.get("acp_backend") == STORED_BACKEND_KIRO)
     return agent
@@ -770,11 +792,24 @@ def member_backend_inherited(agent_data: dict) -> bool:
     (``crewmate_harness.inherited_falls_back``). A stored value, the legacy setting,
     or the floor for a malformed one is a choice and never falls back that way.
     """
-    from kiro_crew.acp_backends import backend_from_stored
     from kiro_crew.config.validation import MALFORMED_BACKEND_FLOOR
 
     raw = agent_data.get(_MEMBER_HARNESS_KEY)
-    return raw != MALFORMED_BACKEND_FLOOR and backend_from_stored(raw) is None
+    return raw != MALFORMED_BACKEND_FLOOR and _member_choice(raw) is None
+
+
+def _member_choice(raw: object) -> object:
+    """A stored ``agent.member_acp_backend`` as a choice, ``None`` for none.
+
+    A harness profile id reads as no choice (the field does not take one), the same
+    answer for the loaded field (:func:`_read_backend_choice`) and the inheritance
+    flag (:func:`member_backend_inherited`).
+    """
+    from kiro_crew.acp_backends import backend_from_stored
+    from kiro_crew.agent_sdk.harness_profiles import profile
+
+    value = backend_from_stored(raw)
+    return None if profile(value) is not None else value
 
 
 #: The attribute :func:`mark_member_backend_inherited` sets on a loaded agent section.
@@ -820,6 +855,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
             section, agent_data, "member_acp_backend", inherit=main_backend
         ),
         acp_failover=_sections.normalize_acp_failover(section.get("acp_failover")),
+        harness_profiles=_dict_or_default(section.get("harness_profiles"), {}),
         kas_bundle=_resolved_kas_bundle(agent_data),
         kas_api_key_sign_in=section.read("kas_api_key_sign_in", _safe_bool),
         kas_api_key_first=section.read("kas_api_key_first", _safe_bool),

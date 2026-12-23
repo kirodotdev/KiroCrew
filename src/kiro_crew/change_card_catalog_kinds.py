@@ -499,6 +499,9 @@ _CODE_EXEC_SETTINGS: frozenset[str] = frozenset(
         # The user's own providers: each entry names a vault secret and the base
         # URL that secret is sent to.
         "agent.strands_providers",
+        # Which sign-in directory a harness profile's sessions run on: whose
+        # account the conversation goes to.
+        "agent.harness_profiles",
     }
 )
 

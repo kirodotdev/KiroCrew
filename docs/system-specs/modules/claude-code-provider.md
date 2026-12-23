@@ -1663,7 +1663,11 @@ caller-supplied `CLAUDE_CONFIG_DIR` reaches the adapter
 (`test_spawn_forwards_claude_config_dir_from_extra_env`). The gateway contract is
 to forward inherited `ANTHROPIC_*` and `CLAUDE_CODE_*` variables to the harness
 child, so the spawn scrub list must not grow to cover either namespace. The public
-core does not set `CLAUDE_CONFIG_DIR` itself: an isolated CC config root (seeding a
+core sets `CLAUDE_CONFIG_DIR` itself only for a harness profile (`agent.harness_profiles`,
+[config](config.md)): the provider factory merges the profile's directory over the
+caller's `extra_env`, so a session on `claude-work` signs in from that directory and
+two profiles never share a runtime (`ChatRuntimeKey` keys `extra_env`). The owner signs
+a profile in once with `CLAUDE_CONFIG_DIR=<dir> claude`. An isolated CC config root (seeding a
 Crew-owned directory from the user's `~/.claude`, keeping credentials and models
 while stripping inherited `permissions` that would pre-approve past Crew's gate)
 is **not implemented here** — see the known gap below.
@@ -2808,7 +2812,14 @@ directory with every character that is not an ASCII letter or digit replaced by
   to the prune of the last such folder ([subagent](subagent.md)).
 
 The root is `CLAUDE_CONFIG_DIR`, else `~/.claude` (`claude_settings_sources.claude_config_dir`),
-read in the gateway because the child inherits its environment. A session id that
+read in the gateway because the child inherits its environment, followed by each
+Claude harness profile's own directory (`claude_transcripts.claude_config_dirs`). The
+delete and the Storage sizing cover every root, each with its own symlink and
+containment checks; a root that refuses is skipped and the others are still cleaned, and the
+delete then answers not done. The subagent readers (`claude_background_calls`,
+`workflow_agent_calls`) find a session under whichever profile root holds it
+(`claude_session_dir`), else under the base, and the per-session seed reads the user tier
+from the child's own `CLAUDE_CONFIG_DIR`. A session id that
 is not a UUID, an empty cwd, a project name longer than the 200 characters the CLI
 keeps verbatim, or a symlinked `projects`, `file-history`, project directory or
 leaf deletes nothing and answers not done, so the prune keeps its retry record and

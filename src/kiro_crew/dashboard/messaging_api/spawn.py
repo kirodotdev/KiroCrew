@@ -231,6 +231,7 @@ async def _requested_backend(
     from kiro_crew.acp_backends import POLICY_ID_BY_BACKEND, selectable_backend_values
     from kiro_crew.acp_failover_chain import can_start
     from kiro_crew.agent_sdk.backend_install import probe_backend
+    from kiro_crew.agent_sdk.harness_profiles import base_of, profile, profile_ids
 
     if raw is None or raw == "":
         return None, None, None
@@ -241,8 +242,23 @@ async def _requested_backend(
     # Installed after the gateway started (``restart_required``): the gateway
     # still holds the cached absence, so a start now would fail like a missing one.
     available = [b for b in selectable if can_start(states[b])]
-    names = sorted(POLICY_ID_BY_BACKEND.get(b, b) for b in available)
-    backend = by_name.get(raw) if isinstance(raw, str) else None
+    # A harness profile can start wherever its base can, and is offered beside it.
+    names = sorted(
+        [POLICY_ID_BY_BACKEND.get(b, b) for b in available]
+        + [p for p in profile_ids() if base_of(p) in available]
+    )
+    asked_profile = profile(raw)
+    if asked_profile is not None and asked_profile.base in available:
+        # Judged as its base, and returned as itself, so the run and its slot carry
+        # the profile.
+        return asked_profile.id, None, None
+    # A profile whose base cannot start gets its base's refusal, and never fails over.
+    lookup = (
+        POLICY_ID_BY_BACKEND.get(asked_profile.base, asked_profile.base)
+        if asked_profile is not None
+        else raw
+    )
+    backend = by_name.get(lookup) if isinstance(lookup, str) else None
     backend = _kiro_cli_pick(backend, available)
     if backend is not None and backend in available:
         return backend, None, None
@@ -267,7 +283,9 @@ async def _requested_backend(
     # and names this refusal as a trigger, may start a later member instead. The
     # caller is told (see ``api_spawn``), because the prompt then goes to another
     # vendor.
-    hop, tried = await _failover_backend(raw, code, available)
+    hop, tried = (
+        (None, ()) if asked_profile is not None else await _failover_backend(raw, code, available)
+    )
     if hop is not None:
         return hop, raw, None
     chain_note = _chain_note(tried)
@@ -694,8 +712,15 @@ async def api_spawn(request: web.Request) -> web.Response:
     strands_foreign = "/" in requested_model and await asyncio.to_thread(
         strands_model_is_foreign, requested_model
     )
+    from kiro_crew.agent_sdk.harness_profiles import base_of
+
+    # A harness profile takes its base's models.
     model_refusal = _qualified_model_refusal(
-        request, requested_model, backend, ran_on, strands_foreign=strands_foreign
+        request,
+        requested_model,
+        str(base_of(backend)) if backend is not None else None,
+        ran_on,
+        strands_foreign=strands_foreign,
     )
     if model_refusal is not None:
         return model_refusal
@@ -875,7 +900,7 @@ async def api_spawn(request: web.Request) -> web.Response:
     # default, which its verdicts describe as the Kiro family. A run that names a
     # kind is judged on the backend the admitted execution moves it to, where its
     # kind's model is scoped; a run that names none keeps its receipt as it was.
-    receipt_backend = backend
+    receipt_backend = str(base_of(backend)) if backend is not None else None
     if (
         cleaned.get("task_kind")
         and backend is None

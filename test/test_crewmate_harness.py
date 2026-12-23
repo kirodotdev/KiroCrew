@@ -164,9 +164,7 @@ class TestThePreGateCheck:
         # "claude" was selectable when it was saved and has since dropped out.
         _floor_monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"kas"}))
         gate_calls: list[object] = []
-        monkeypatch.setattr(
-            members, "select_provider_backend", lambda *a, **k: gate_calls.append(a)
-        )
+        monkeypatch.setattr(members, "select_provider_choice", lambda *a, **k: gate_calls.append(a))
         factory = cfg.create_provider_factory()
         with pytest.raises(CrewmateHarnessUnavailable):
             factory(session_key=DM_KEY, agent="atlas")
@@ -411,15 +409,25 @@ class TestEveryCallerPassesThePin:
         calls = 0
         for path in root.rglob("*.py"):
             text = path.read_text(encoding="utf-8")
-            if "select_provider_backend(" not in text:
+            if "select_provider_backend(" not in text and "select_provider_choice(" not in text:
                 continue
             tree = ast.parse(text)
+            delegations = {
+                call
+                for fn in ast.walk(tree)
+                if isinstance(fn, ast.FunctionDef) and fn.name == "select_provider_backend"
+                for call in ast.walk(fn)
+                if isinstance(call, ast.Call)
+            }
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call):
                     continue
                 func = node.func
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if name != "select_provider_backend":
+                if name not in ("select_provider_backend", "select_provider_choice"):
+                    continue
+                if node in delegations:
+                    # ``select_provider_backend`` handing its own arguments on.
                     continue
                 calls += 1
                 crew = [kw.value for kw in node.keywords if kw.arg == "crew_backend"]

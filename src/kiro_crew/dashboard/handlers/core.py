@@ -778,6 +778,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MODEL_PIN_MAX_LEN,
         _MODEL_PIN_NAME_MAX_LEN,
         _MODEL_PIN_PATTERN,
+        _acp_backend_choice_values,
         _acp_backend_patch_values,
         _agent_values,
         _editable_config_spec,

@@ -570,6 +570,15 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     file=sys.stderr,
                 )
                 sys.exit(1)
+            # The profile table is refused here with the config route's own rule.
+            if key.startswith("agent.harness_profiles."):
+                print(
+                    "❌ agent.harness_profiles is set as one object, e.g. "
+                    '\'{"claude-work": {"base": "claude", "env": '
+                    '{"CLAUDE_CONFIG_DIR": "~/.claude-work"}}}\'',
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             # Fourth write path to telemetry.beacon_enabled, after the dashboard
             # PATCH and `telemetry enable`. Gated here too, and BEFORE the
             # local/base split so it covers both: `--local` writes the overlay,
@@ -1729,6 +1738,10 @@ def _checked_leaves(key: str, value: object, leaf: bool = False) -> object:
             from kiro_crew.config.sections_agent_fields import validate_acp_failover
 
             return validate_acp_failover(value)
+        if key == "agent.harness_profiles":
+            from kiro_crew.agent_sdk.harness_profiles import validate_harness_profiles
+
+            return validate_harness_profiles(value)
         if leaf:
             section, _, name = key.partition(".")
             if name in _SECTION_KEYS_EMITTED_ELSEWHERE.get(section, frozenset()):
