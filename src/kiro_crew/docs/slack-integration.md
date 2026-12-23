@@ -133,7 +133,9 @@ When Kiro Crew needs to run a tool (file write, bash command, etc.):
 
 `!trust` puts the thread you type it in on Trust before any tool asks. Its tools
 then run without a prompt; the deny list, sensitive paths and your organization's
-policy still refuse what they refuse. The owner and shared users may use it, in DMs
+policy still refuse what they refuse. A
+[cloud command that cannot be undone](blocked-commands.md#cloud-commands-that-ask-once)
+still asks each time, unless `!yolo` is on. The owner and shared users may use it, in DMs
 and channel threads. `!trust off` turns it off, and `status` in place of `off` shows it.
 
 The grant covers that one thread's session and lasts until `!trust off` or a gateway
@@ -159,7 +161,8 @@ may still run without asking. Set that tab to Normal in its approval picker.
 
 A Slack Code channel has its own setting: use `/kirocrew approval trust` there. A
 Conductor thread has its own too: set it from the conductor's chat in the dashboard.
-With Trust on, a shared user's turn in a Conductor thread asks for no approval.
+With Trust on, a shared user's turn in a Conductor thread asks only for a cloud command
+that cannot be undone, and a yes there covers that one call.
 A thread linked to a dashboard chat follows that
 chat: set Trust in the chat's approval picker. The same holds in every thread of a
 channel that a Channel Bot or Channel Conductor answers: the command turns nothing

@@ -24,6 +24,7 @@ These tests drive the real runner, the real delivery seam and the real
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -34,8 +35,10 @@ from teammate_caller import enable_teammates, publish_relay_teammate, publish_te
 
 from kiro_crew.dashboard import chat_runner as cr
 from kiro_crew.dashboard import session_control as sc
+from kiro_crew.dashboard.deny_override import opener_is_outside
 from kiro_crew.dashboard.slot_queue_repository import sanitize_restored_queue
 from kiro_crew.stats import Stats
+from kiro_crew.testing.wait import async_wait_until
 
 NON_OWNER = "telegram:4242"
 # An admitted Shared Crew teammate passes the owner gate, but is not the machine
@@ -73,6 +76,12 @@ def _as(subject: str):
         return await handler(request)
 
     return _mw
+
+
+def _opened_by(kwargs: dict) -> tuple[bool, bool]:
+    """What a dispatch says of its turn: the owner sent it, and it takes no chat mode."""
+    outside = opener_is_outside(SimpleNamespace(**kwargs))
+    return kwargs.get("_directive_owner_origin", False), outside
 
 
 def _app(state, subject: str | None = None) -> web.Application:
@@ -179,9 +188,8 @@ async def test_an_owner_dispatch_that_never_starts_leaves_nothing_for_the_next_t
 
     A send whose Shared Crew admission expires or is refused, or a task cancelled
     before its first step, never enters ``_run_chat``. Had the mark been declared
-    on the slot, it would have stayed there, and the next user-sent turn from a
-    path that declares nothing (``openai_compat`` with a non-owner dashboard
-    token) would have adopted it.
+    on the slot, it would have stayed there, and the next user-sent turn that
+    declares nothing (the spec-builder runtime's) would have adopted it.
     """
     from test_acp_tool_identity import _stub_state
 
@@ -207,10 +215,10 @@ async def test_a_stale_mark_is_never_inherited_by_a_turn_that_declares_nothing(
 
     The case a slot-level mark alone would get wrong: an earlier turn left
     ``_turn_owner_sent`` True (a hand-off's nested exit, a crash) and the next
-    dispatch is user-sent but comes from a path that declares nothing --
-    ``openai_compat``, the spec-builder runtime -- so a dashboard-token holder who
-    is not the owner would have run with the owner's mark. The entry takes the
-    call's own value (False) instead of keeping what it finds.
+    dispatch is user-sent but comes from a path that declares nothing (the
+    spec-builder runtime), so a dashboard-token holder who is not the owner would
+    have run with the owner's mark. The entry takes the call's own value (False)
+    instead of keeping what it finds.
     """
     from test_acp_tool_identity import _stub_state
 
@@ -310,13 +318,17 @@ async def test_a_loop_wake_steer_under_shared_crew_ends_the_chats_mode(
     assert slot._others_wrote is True
 
 
+@pytest.mark.parametrize("preview", [True, False])
 @pytest.mark.asyncio
-async def test_a_loop_wake_steer_on_a_marked_chat_ends_the_chats_mode(monkeypatch) -> None:
-    """Other work (a cron's, an app's, a peer chat's) already ran here and may have armed the loop."""
+async def test_a_loop_wake_steer_ends_a_marked_chats_mode_only_where_a_teammate_exists(
+    monkeypatch, preview
+) -> None:
+    """Under a Shared Crew a teammate may have armed the loop; with no teammate the loop is
+    the owner's own crew at work."""
     from kiro_crew.dashboard import chat_delivery
     from kiro_crew.dashboard.state import _ChatSlot
 
-    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: preview)
     slot = _ChatSlot("chat-1")
     slot._turn_owner_sent = True
     slot._others_wrote = True
@@ -326,7 +338,7 @@ async def test_a_loop_wake_steer_on_a_marked_chat_ends_the_chats_mode(monkeypatc
     await chat_delivery.steer_into_running_turn(
         MagicMock(), slot, "wake", nudge_meta={"cycle": 1, "loop_id": "loop-1"}
     )
-    assert slot._turn_foreign_steered is True
+    assert slot._turn_foreign_steered is preview
 
 
 @pytest.mark.asyncio
@@ -556,7 +568,11 @@ async def test_the_queue_edit_route_gives_the_entry_the_editors_mark(
     state = _make_state(tmp_path)
     slot = _busy(state.get_or_create_slot("s1"))
     qid = slot.queue_append(
-        "owner's words", directive_user_origin=True, directive_owner_origin=True
+        "owner's words",
+        # A retry's card: its own mark says the crew wrote it, until an edit replaces it.
+        meta={"outsideText": False},
+        directive_user_origin=True,
+        directive_owner_origin=True,
     )
     from kiro_crew.dashboard.chat import api_chat_slot_queue_edit
 
@@ -569,6 +585,7 @@ async def test_the_queue_edit_route_gives_the_entry_the_editors_mark(
     (entry,) = slot._queue
     assert entry["content"] == "edited"
     assert entry.get("_directive_owner_origin", False) is expected
+    assert opener_is_outside(SimpleNamespace(_queued_entries=(entry,))) is not expected
 
 
 # ── api_chat: the three delivery paths, for the owner and for another person ──
@@ -582,10 +599,10 @@ async def test_an_idle_send_passes_the_mark_to_its_dispatch(
     tmp_path, monkeypatch, subject: str | None, expected: bool
 ) -> None:
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    seen: list[bool] = []
+    seen: list[tuple[bool, bool]] = []
 
     async def fake_run_chat(_st, sl, _msg, **_kwargs):
-        seen.append(_kwargs.get("_directive_owner_origin", False))
+        seen.append(_opened_by(_kwargs))
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._run_chat", fake_run_chat)
     state = _make_state(tmp_path)
@@ -594,7 +611,7 @@ async def test_an_idle_send_passes_the_mark_to_its_dispatch(
     async with TestClient(TestServer(_app(state, subject))) as client:
         resp = await client.post("/api/chat?ws=1", json={"message": "hello", "slot": "s1"})
         assert resp.status == 200
-    assert seen == [expected]
+    assert seen == [(expected, not expected)]
 
 
 @pytest.mark.asyncio
@@ -722,10 +739,10 @@ async def test_a_regenerate_passes_the_mark_to_its_dispatch(
     tmp_path, monkeypatch, subject: str | None, expected: bool
 ) -> None:
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    seen: list[bool] = []
+    seen: list[tuple[bool, bool]] = []
 
     async def fake_run_chat(_st, sl, _msg, **_kwargs):
-        seen.append(_kwargs.get("_directive_owner_origin", False))
+        seen.append(_opened_by(_kwargs))
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat)
     state = _make_state(tmp_path)
@@ -736,7 +753,44 @@ async def test_a_regenerate_passes_the_mark_to_its_dispatch(
         assert resp.status == 200
         for _ in range(3):
             await asyncio.sleep(0)
-    assert seen == [expected]
+    assert seen == [(expected, not expected)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("subject", "row_mark", "outside"),
+    [
+        (None, {}, False),
+        (TEAMMATE, {}, True),
+        (RELAY_TEAMMATE_KIND, {}, True),
+        (None, {"outsideText": True}, True),
+    ],
+    ids=["owner", "teammate", "relay_teammate", "owner_on_an_apps_message"],
+)
+async def test_a_regenerate_of_text_nobody_typed_is_the_pressers(
+    tmp_path, monkeypatch, subject: str | None, row_mark: dict, outside: bool
+) -> None:
+    """A row its first run withheld the person's authority from (a peer's send, an app's
+    message) re-runs as no person's turn, so who pressed is what the dispatch must say."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    seen: list[tuple[bool, bool]] = []
+    ran = asyncio.Event()
+
+    async def fake_run_chat(_st, sl, _msg, **_kwargs):
+        assert _kwargs["_directive_user_origin"] is False
+        seen.append(_opened_by(_kwargs))
+        ran.set()
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat)
+    state = _make_state(tmp_path)
+    slot = _conversation(state)
+    slot.messages[0].setdefault("meta", {}).update({"personAuthorityWithheld": True, **row_mark})
+
+    async with TestClient(TestServer(_app(state, subject))) as client:
+        resp = await client.post("/api/chat/slots/s1/regenerate")
+        assert resp.status == 200
+        await async_wait_until(ran.is_set, describe=lambda: "the regenerated turn")
+    assert [out for _owner, out in seen] == [outside]
 
 
 @pytest.mark.asyncio
@@ -747,10 +801,10 @@ async def test_a_rewind_passes_the_mark_to_its_dispatch(
     tmp_path, monkeypatch, subject: str | None, expected: bool
 ) -> None:
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    seen: list[bool] = []
+    seen: list[tuple[bool, bool]] = []
 
     async def fake_run_chat(_st, sl, _msg, **_kwargs):
-        seen.append(_kwargs.get("_directive_owner_origin", False))
+        seen.append(_opened_by(_kwargs))
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_rewind._run_chat", fake_run_chat)
     state = _make_state(tmp_path)
@@ -767,7 +821,7 @@ async def test_a_rewind_passes_the_mark_to_its_dispatch(
         assert resp.status == 200
         if slot.task is not None:
             await slot.task
-    assert seen == [expected]
+    assert seen == [(expected, not expected)]
 
 
 @pytest.mark.asyncio
@@ -778,10 +832,10 @@ async def test_an_edit_resend_passes_the_mark_to_its_dispatch(
     tmp_path, monkeypatch, subject: str | None, expected: bool
 ) -> None:
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    seen: list[bool] = []
+    seen: list[tuple[bool, bool]] = []
 
     async def fake_run_chat(_st, sl, _msg, **_kwargs):
-        seen.append(_kwargs.get("_directive_owner_origin", False))
+        seen.append(_opened_by(_kwargs))
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat)
     from kiro_crew.dashboard.chat import api_chat_slot_edit_resend
@@ -804,7 +858,7 @@ async def test_an_edit_resend_passes_the_mark_to_its_dispatch(
             assert resp.status == 200
             if slot.task is not None:
                 await slot.task
-    assert seen == [expected]
+    assert seen == [(expected, not expected)]
 
 
 @pytest.mark.parametrize(

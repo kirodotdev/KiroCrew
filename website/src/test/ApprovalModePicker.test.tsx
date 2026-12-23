@@ -341,6 +341,7 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     const yolo = modeRows().find(r => rowName(r) === 'YOLO') as HTMLElement
     expect(yolo.querySelector('.text-danger.font-medium')?.textContent).toBe('YOLO')
     expect(yolo).toHaveTextContent('Approves everything except hard limits and YOLO-stop rules.')
+    expect(screen.queryByTestId('approval-mode-all-chats-yolo')).toBeNull()
     fireEvent.click(yolo)
     expect(api.chatMode).toHaveBeenCalledWith('yolo', 'dashboard:1')
   })
