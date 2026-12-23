@@ -294,6 +294,7 @@ def test_a_persons_tight_turn_gets_the_memory_line_with_the_budget_clause_only(
     assert "add a wave" not in rail.lower() and "agent starts waiting" not in rail.lower()
 
 
+@pytest.mark.usefixtures("ample_host_free_memory")
 @pytest.mark.parametrize("minimal", [False, True])
 def test_no_line_when_nothing_waits(monkeypatch, minimal):
     budget = _budget(_Readers(free=100))
