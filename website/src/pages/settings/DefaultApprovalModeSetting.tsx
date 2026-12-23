@@ -97,6 +97,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   // gateway refuses them the default alone.
   const [draft, setDraft] = useState<StartMode | null>(null)
   const switchId = useId()
+  const unsentId = useId()
   // The answer to the switch: how many chats it applied to, and whether the default
   // was saved. A chat already on the mode counts; one a newer pick won does not.
   const [applied, setApplied] = useState<{ mode: StartMode; saved: boolean; count: number } | null>(null)
@@ -168,6 +169,9 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
           qc.setQueryData<DashboardConfig>(['dashboardConfig'], cached =>
             cached ? { ...cached, default_approval_mode: mode as DashboardConfig['default_approval_mode'] } : cached)
         }
+        // The pick was made over a default that is no longer stored: the field shows
+        // the new one, so a second press never sends a mode the viewer has not seen.
+        setDraft(null)
         setApplyFailed(i18nT('settings.chat.defaultApprovalMode.apply_changed'))
       }
       else if (code === 'mode_disabled_by_policy') setApplyFailed(i18nT('components.approvalModePicker.mode_disabled_by_policy'))
@@ -188,13 +192,17 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
     if (gate.teammate) {
       setApplyFailed('')
       setApplied(null)
-      setDraft(v as StartMode)
+      // Back on the stored default: nothing left unsent.
+      setDraft(v === current ? null : v as StartMode)
       return
     }
     save.mutate(v as StartMode)
   }
   // The mode the row shows: a pick by a teammate not sent yet, else the default.
   const picked = gate.teammate && draft ? draft : current
+  // A pick by a teammate that differs from the stored default and is not sent yet:
+  // the field says so, in the app's own words for a change not saved.
+  const unsent = gate.teammate && draft !== null && draft !== current
   // A pick still saving shows as picked: the owner's save, or a teammate's press.
   const pendingPick = save.isPending && save.variables ? save.variables
     : gate.teammate && apply.isPending && apply.variables ? apply.variables : null
@@ -259,6 +267,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
         onChange={onPick}
         disabled={disabled || !loaded || !statusKnown || pressPending || (gate.teammate && gatewayYolo)}
         busy={save.isPending || (gate.teammate && apply.isPending)}
+        describedBy={unsent ? unsentId : undefined}
         // A literal: the settings-search extractor reads it from the source.
         configKey="dashboard.default_approval_mode"
       />
@@ -280,7 +289,10 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       )}
       {loaded && (
         <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2" data-testid="default-approval-mode-changed">
-          <span role="status" className="mr-auto text-[12.5px] text-muted">{note}</span>
+          <span role="status" className="mr-auto text-[12.5px] text-muted">
+            {note}
+            {unsent && <span id={unsentId} className={note ? 'ml-1' : undefined}>{i18nT('components.crewEditor.unsaved_changes')}</span>}
+          </span>
           {/* Drawn once the picked mode is allowed: a pick by a teammate replaces a blocked default. */}
           {!refused(picked) && (
             <span className="flex items-center gap-2" data-testid="default-approval-mode-apply-open">

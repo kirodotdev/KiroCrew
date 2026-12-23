@@ -208,9 +208,12 @@ interface SettingsSelectProps {
   configKey?: string
   /** Explicit UI row identity for deep links, independent of the config schema. */
   settingId?: string
+  /** Id of a note about the field's current value, read with the control
+   *  (`aria-describedby`), such as a pick not saved yet. */
+  describedBy?: string
 }
 
-export function SettingsSelect({ label, description, hint, value, options, optionLabels, onChange, action, disabled, busy, configKey, settingId }: SettingsSelectProps) {
+export function SettingsSelect({ label, description, hint, value, options, optionLabels, onChange, action, disabled, busy, configKey, settingId, describedBy }: SettingsSelectProps) {
   // Per-instance id pairing the caption's htmlFor with the select trigger, so
   // the visible caption is the control's programmatic label. The aria-label
   // below stays as a fallback: it wins the accessible-name computation and
@@ -231,6 +234,7 @@ export function SettingsSelect({ label, description, hint, value, options, optio
         disabled={disabled}
         busy={busy}
         aria-label={label}
+        aria-describedby={describedBy}
         title={selectedLabel}
         triggerFallback={selectedLabel}
       />

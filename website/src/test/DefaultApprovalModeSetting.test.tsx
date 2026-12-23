@@ -151,6 +151,45 @@ describe('DefaultApprovalModeSetting', () => {
     expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
   })
 
+  it("a teammate's unsent pick says Unsaved changes at the field, until it is sent or undone", async () => {
+    gate.teammate = true
+    mocks.chatAllChatsMode.mockImplementation((mode: string) => {
+      server.mode = mode
+      return Promise.resolve({ ok: true, mode, applied: 2 })
+    })
+    renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
+    const el = await select()
+    expect(screen.queryByText('Unsaved changes')).toBeNull()
+    await act(async () => { fireEvent.change(el, { target: { value: 'trust' } }) })
+    const note = screen.getByText('Unsaved changes')
+    expect(screen.getByRole('combobox', { name: 'Default Approval Mode' })).toHaveAttribute('aria-describedby', note.id)
+    // Back on the stored default: nothing is unsent.
+    await act(async () => { fireEvent.change(el, { target: { value: 'normal' } }) })
+    expect(screen.queryByText('Unsaved changes')).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Default Approval Mode' })).not.toHaveAttribute('aria-describedby')
+    // Sent: the press succeeded, so the note goes.
+    await act(async () => { fireEvent.change(el, { target: { value: 'trust' } }) })
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.queryByText('Unsaved changes')).toBeNull()
+  })
+
+  it("a teammate's pick gives way to the default another window stored, so a second press sends nothing unseen", async () => {
+    gate.teammate = true
+    server.mode = 'off'
+    renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
+    const el = await select()
+    await act(async () => { fireEvent.change(el, { target: { value: 'trust' } }) })
+    // Another window stored Approve for me meanwhile: the press is refused as changed.
+    mocks.chatAllChatsMode.mockRejectedValueOnce(new ApiError(409, 'changed', '{"code":"all_chats_changed","mode":"approve_for_me"}'))
+    server.mode = 'approve_for_me'
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect((screen.getByRole('combobox', { name: 'Default Approval Mode' }) as HTMLSelectElement).value).toBe('approve_for_me'))
+    expect(screen.queryByText('Unsaved changes')).toBeNull()
+    expect(screen.getByText('Another window changed the default. This page now shows it.')).toBeInTheDocument()
+  })
+
   it("a teammate's switch sends the press again for an unchanged default", async () => {
     gate.teammate = true
     mocks.chatAllChatsMode.mockImplementation((mode: string) => Promise.resolve({ ok: true, mode, applied: 1 }))
