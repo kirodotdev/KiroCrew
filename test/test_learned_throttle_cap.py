@@ -29,6 +29,7 @@ from kiro_crew.agent_budget import (
 from kiro_crew.fabric_engine_capacity import ANYONE
 from kiro_crew.learned_throttle_cap import LearnedCap, throttle_teaches_cap
 from kiro_crew.taskq import dependency
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, finished
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
@@ -253,7 +254,11 @@ def test_the_recovery_path_classifies_each_kind(monkeypatch):
 
     # A quota exhaustion is terminal: it never reaches the budget.
     budget2 = AgentBudget(
-        read_free=lambda: 64, read_machine=lambda: 0, floor=0, cap_enabled=lambda: True
+        read_free=lambda: 64,
+        read_machine=lambda: 0,
+        floor=0,
+        cap_enabled=lambda: True,
+        clock=Clock(),
     )
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget2)
     quota = SimpleNamespace(kind=dependency.KIND_QUOTA_EXHAUSTED, retry_at=None, terminal=True)
@@ -262,9 +267,9 @@ def test_the_recovery_path_classifies_each_kind(monkeypatch):
     assert budget2.learned_cap is None and not budget2.throttle_held()
 
     # A shared-capacity throttle with a retry-after: a wait, not a cap.
-    import time
-
-    capacity = _signal("rate_limited", time.time() + 20)
+    wall = ManualClock()
+    wall.install(monkeypatch, chat_recovery_fabric)
+    capacity = _signal("rate_limited", wall.time() + 20)
     monkeypatch.setattr(dependency, "classify_exception", lambda e: capacity)
     chat_recovery_fabric.shared_dependency_delay(RuntimeError("high traffic"), 6.0, slot_key="w")
     assert budget2.learned_cap is None and budget2.throttle_held()

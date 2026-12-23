@@ -121,7 +121,7 @@ def _child_env(scratch: Path, recorder_dir: Path, out: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
     env.pop("KC_COV_BRANCH", None)
     env["KIROCREW_RUNTIME_FABRIC"] = "1"
-    env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(recorder_dir)])
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), str(ROOT), str(recorder_dir)])
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["RF_ORDER_TARGET"] = ASKS_ON
     env["RF_ORDER_OUT"] = str(out)

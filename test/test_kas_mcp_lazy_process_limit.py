@@ -13,6 +13,7 @@ import threading
 from typing import Any
 
 import pytest
+from test_kas_mcp_lazy_parts import _reply
 
 from kiro_crew import kas_mcp_lazy as lazy
 from kiro_crew.testing.wait import wait_until
@@ -100,7 +101,6 @@ def test_a_write_refused_for_want_of_a_thread_is_asked_again(launched, limit) ->
         assert backend.write(_line(1)) is False
         limit.clear()
         assert backend.write(_line(2)) is True
-        assert backend.proc.stdout is not None
-        assert json.loads(backend.proc.stdout.readline())["id"] == 2
+        assert json.loads(_reply(backend))["id"] == 2
     finally:
         backend.stop()

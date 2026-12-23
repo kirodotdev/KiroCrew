@@ -23,7 +23,7 @@ from typing import Any, Callable
 import pytest
 
 from kiro_crew import kas_mcp_lazy
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout, wait_until
 
 _INIT = {
     "jsonrpc": "2.0",
@@ -701,7 +701,9 @@ def test_a_closed_output_ends_the_launcher(relay: _Relay) -> None:
     assert relay.lazy.backend is None
 
 
-def test_run_reads_lines_until_stdin_ends(relay: _Relay) -> None:
+def test_run_reads_lines_until_stdin_ends(relay: _Relay, monkeypatch) -> None:
+    # The lines are read to the last one, however late the relay's thread is scheduled.
+    monkeypatch.setattr(kas_mcp_lazy, "_STOP_GRACE_SECS", default_timeout())
     stdin = io.BytesIO(_line(_INIT) + b"\n\n" + _line(_request(2, "ping")) + b"\n")
     assert relay.lazy.run(stdin) == 0
     assert relay.answer(1)["result"] == {"answered": "initialize"}

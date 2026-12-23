@@ -294,10 +294,10 @@ def test_a_row_nested_too_deep_to_walk_is_estimated_by_its_size(tmp_path):
     row = json.dumps({"content": "\u4e2d" * _MIB}, ensure_ascii=False)
     row = row[:-1] + ', "schema": ' + "[" * depth + "]" * depth + "}"
     path = tmp_path / "messages.jsonl"
-    path.write_text(row + "\n", encoding="utf-8")
+    path.write_bytes((row + "\n").encode("utf-8"))
     history = engine_heap_fabric._History(path)
     history.refresh()
-    assert history.live == 2 * (len(row.encode("utf-8")) + 1)
+    assert history.live == 2 * path.stat().st_size
 
 
 def test_rf_row_114_a_row_still_being_written_is_read_once_whole(tmp_path):

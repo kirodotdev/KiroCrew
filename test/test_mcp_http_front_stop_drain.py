@@ -164,14 +164,6 @@ async def _held_call(http: aiohttp.ClientSession, d: _Daemon, headers: dict[str,
         return await rpc_answer(resp)
 
 
-@pytest.fixture
-def drain_open(monkeypatch):
-    """The drain never runs out: only the call's answer ends it."""
-    from kiro_crew.mcp_gateway import gatewayd as gw
-
-    monkeypatch.setattr(gw, "_SHUTDOWN_DRAIN_SECS", _NEVER)  # flake-ok: never waited out
-
-
 async def _stop_begun(d: _Daemon) -> None:
     """Set the stop and wait until the front took no new work: the stop has begun."""
     d.stop_event.set()

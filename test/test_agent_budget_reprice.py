@@ -19,6 +19,7 @@ import random
 import pytest
 from runtime_fabric_fakes import Clock
 
+from kiro_crew import agent_budget
 from kiro_crew.agent_budget import (
     OWN_ENGINE_WEIGHT,
     PARK_SECS,
@@ -27,10 +28,20 @@ from kiro_crew.agent_budget import (
     PRIORITY_PERSON,
     AgentBudget,
 )
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
 
+
+@pytest.fixture
+def held_reading(monkeypatch) -> None:
+    """The budget's own clock, held: no reading ages and no grant warms up in a case."""
+    ManualClock().install(monkeypatch, agent_budget)
+
+
 # The agent budget runs only with the Runtime Fabric preview on.
-pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
+pytestmark = pytest.mark.usefixtures(
+    "runtime_fabric_on", "budget_reads_planted_memory", "held_reading"
+)
 
 
 class _Engine:

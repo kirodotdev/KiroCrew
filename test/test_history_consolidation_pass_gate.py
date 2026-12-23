@@ -24,6 +24,7 @@ from kiro_crew.consolidation_gate import (
     consolidation_pass_gate,
 )
 from kiro_crew.history import ConversationLog, HistoryConsolidator
+from kiro_crew.testing.wait import until_parked
 
 # The lanes are Runtime Fabric behaviour; main's one-pass gate is the fabric-off case.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -80,8 +81,7 @@ async def test_eight_passes_overlap_each_on_its_own_lane_and_a_ninth_waits(tmp_p
     with patch.object(c, "_call_llm", _turn):
         passes = [asyncio.create_task(c._consolidate(key)) for key in KEYS]
         await asyncio.wait_for(entered.wait(), timeout=30)
-        for _ in range(20):
-            await asyncio.sleep(0)
+        await until_parked(consolidation_pass_gate())  # the ninth
         assert in_flight == CONSOLIDATION_LANES
         assert sorted(lanes) == sorted(CONSOLIDATE_KEYS)
         release.set()
@@ -127,8 +127,7 @@ async def test_a_pass_cancelled_while_queued_leaves_the_slots_to_the_holders(
         holders = [asyncio.create_task(c._consolidate(k)) for k in KEYS[:width]]
         await asyncio.wait_for(full.wait(), timeout=30)
         queued = asyncio.create_task(c._consolidate(KEYS[width]))
-        for _ in range(20):
-            await asyncio.sleep(0)
+        await until_parked(consolidation_pass_gate())
         queued.cancel()
         with pytest.raises(asyncio.CancelledError):
             await queued

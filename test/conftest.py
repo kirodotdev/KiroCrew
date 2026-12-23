@@ -266,6 +266,7 @@ from conftest_knowledge_store import _knowledge_store_cross_thread_close  # noqa
 from conftest_limits_on import (  # noqa: E402,F401 -- bound for pytest
     _runtime_fabric_off,
     budget_reads_planted_memory,
+    drain_open,
     fabric,
     fabric_off_and_on,
     reading_lands,

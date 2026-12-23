@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -296,12 +297,13 @@ async def test_an_ask_tries_a_silent_launcher_once(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(os.name == "nt", reason="the launcher listens on AF_UNIX")
-async def test_a_dead_launchers_socket_is_removed_and_told_apart(tmp_path):
+async def test_a_dead_launchers_socket_is_removed_and_told_apart(tmp_path, monkeypatch):
     import socket
 
     from kiro_crew.acp import kas_mcp_list_ask as ask
 
-    path = tmp_path / "k.1"
+    monkeypatch.chdir(tmp_path)  # a short socket path, however deep the folder is
+    path = Path("k.1")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.bind(str(path))
     assert await ask._ask_one(path) is None and not path.exists()

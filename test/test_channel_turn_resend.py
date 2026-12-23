@@ -186,12 +186,13 @@ def test_a_driver_that_did_not_opt_in_raises_as_today(waits) -> None:
 
 
 @pytest.mark.parametrize(
-    "provider",
-    [_Kas([_throttle()], drop=False), _Kas([_throttle()], drop=RuntimeError("no"))],
+    "drop",
+    [False, RuntimeError("no")],
     ids=["cannot-drop", "drop-raises"],
 )
-def test_no_resend_when_the_backend_did_not_drop_the_prompt(waits, provider) -> None:
-    exc = provider.turns[0][0]
+def test_no_resend_when_the_backend_did_not_drop_the_prompt(waits, drop) -> None:
+    exc = _throttle()
+    provider = _Kas([exc], drop=drop)
     with pytest.raises(AcpError) as raised:
         _drive(provider, still_due=lambda: True)
     assert raised.value is exc and len(provider.gates) == 1 and waits == []
