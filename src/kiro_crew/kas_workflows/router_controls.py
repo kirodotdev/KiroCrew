@@ -7,13 +7,17 @@ by name (``retry = _r_controls.retry``), so it reads and writes the router's own
 and a patch of the method on the class or on an instance reaches every caller. Nothing
 here redacts: ``end_step``, whose reply carries KAS's text, stays in ``router.py``, the
 module the security posture registry names as the sink.
+
+*owners*, on every action that says what a run does next, is whether the machine's owner
+asked. Anyone else's request takes the run out of its chat's mode
+(``router_gate._note_outside``), once its checks pass and before its frame goes out.
 """
 
 from __future__ import annotations
 
 import asyncio
 import weakref
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping
 
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_gate as _r_gate
@@ -33,7 +37,12 @@ if TYPE_CHECKING:
 
 
 async def control(
-    self: KasWorkflowRouter, workflow_id: str, action: str, reason: str | None = None
+    self: KasWorkflowRouter,
+    workflow_id: str,
+    action: str,
+    reason: str | None = None,
+    *,
+    owners: bool = True,
 ) -> None:
     method = CONTROL_METHODS.get(action)
     if method is None:
@@ -51,6 +60,8 @@ async def control(
         runtime = await self._reader()
     self._require(runtime, method, _VERBS.get(action, action))
     if method in (wire.METHOD_RESUME, wire.METHOD_RETRY, wire.METHOD_INVOKE):
+        if not owners:
+            _r_gate._note_outside(self, workflow_id)
         await _redrive(self, runtime, method, params, self._stops_of_run(workflow_id))
     else:
         await self._call(runtime, method, params)
@@ -103,7 +114,12 @@ def _redriven(self: KasWorkflowRouter, workflow_id: str, runtime: Any) -> None:
 
 
 async def retry(
-    self: KasWorkflowRouter, workflow_id: str, node_id: str | None = None, path: str | None = None
+    self: KasWorkflowRouter,
+    workflow_id: str,
+    node_id: str | None = None,
+    path: str | None = None,
+    *,
+    owners: bool = True,
 ) -> list[str]:
     """Retry every failed/aborted step of a finished run, or one (KAS ``retry``).
 
@@ -139,13 +155,15 @@ async def retry(
     except ValueError as exc:
         raise KasWorkflowError(str(exc)) from exc
     self._require(runtime, wire.METHOD_RETRY, "retry")
+    if not owners:
+        _r_gate._note_outside(self, workflow_id)
     stops = self._stops_of_run(workflow_id)
     response = await _redrive(self, runtime, wire.METHOD_RETRY, params, stops)
     self._redriven(workflow_id, runtime)
     return [n for n in wire.as_list(response.get("retriedNodeIds")) if isinstance(n, str)]
 
 
-async def restart(self: KasWorkflowRouter, workflow_id: str) -> None:
+async def restart(self: KasWorkflowRouter, workflow_id: str, *, owners: bool = True) -> None:
     """Run a finished run again from scratch (KAS ``invoke`` on a terminal run)."""
     if self.mirror.status(workflow_id) not in wire.TERMINAL_RUN_STATUSES:
         raise KasWorkflowError("Only a finished run can be run again.")
@@ -153,6 +171,8 @@ async def restart(self: KasWorkflowRouter, workflow_id: str) -> None:
     if runtime is None:
         raise KasWorkflowError(self._NOT_CONNECTED)
     self._require(runtime, wire.METHOD_INVOKE, "running a workflow again")
+    if not owners:
+        _r_gate._note_outside(self, workflow_id)
     stops = self._stops_of_run(workflow_id)
     await _redrive(self, runtime, wire.METHOD_INVOKE, {"workflowId": workflow_id}, stops)
     self._redriven(workflow_id, runtime)
@@ -164,6 +184,8 @@ async def grant(
     node_id: str,
     iterations: int,
     reason: str | None = None,
+    *,
+    owners: bool = True,
 ) -> None:
     """Grant an exhausted loop more passes and drive it (KAS ``resume`` + ``extendRepeat``).
 
@@ -176,6 +198,8 @@ async def grant(
         raise KasWorkflowError(str(exc)) from exc
     driver = self._driver(workflow_id)
     self._require(driver, wire.METHOD_RESUME, "granting more passes")
+    if not owners:
+        _r_gate._note_outside(self, workflow_id)
     await _redrive(self, driver, wire.METHOD_RESUME, params, self._stops_of_run(workflow_id))
     self.revision += 1
 
@@ -211,7 +235,13 @@ async def cancel_step(
 
 
 async def reply_to_step(
-    self: KasWorkflowRouter, workflow_id: str, node_id: str, path: str | None, text: str
+    self: KasWorkflowRouter,
+    workflow_id: str,
+    node_id: str,
+    path: str | None,
+    text: str,
+    *,
+    owners: bool = True,
 ) -> None:
     """Send the person's *text* to a step parked for their next message.
 
@@ -243,12 +273,55 @@ async def reply_to_step(
     # KAS as an unrelated chat turn on the step's session.
     if session_id in self._replies_in_flight:
         raise KasWorkflowError("A reply to this step is already being sent.")
+    if not owners:
+        _r_gate._note_outside(self, workflow_id)
     self._replies_in_flight.add(session_id)
     try:
         await self._send_step_reply(workflow_id, session_id, runtime, body)
     finally:
         self._replies_in_flight.discard(session_id)
     self.revision += 1
+
+
+async def answer_question(
+    self: KasWorkflowRouter,
+    key: str,
+    answers: Mapping[str, Any] | None,
+    *,
+    dismiss: bool = False,
+    owners: bool = True,
+) -> None:
+    """Answer a held question with one offered option or the person's own words, or dismiss it.
+
+    The answer goes back on the question's own request: the picked option
+    (KAS hands its label to the step as the answer) or, dismissed, "no
+    answer" (``cancelled`` on the legacy bridge; on ``_kiro/userInput`` text
+    saying the person declined, never read as yes).
+    """
+    question = self._questions.get(key)
+    if question is None:
+        raise KasWorkflowError("That question is no longer waiting.")
+    if dismiss:
+        result: dict[str, Any] = question.dismiss_result(person=True)
+    else:
+        try:
+            result = question.answer_result(answers or {})
+        except ValueError as exc:
+            raise KasWorkflowError(str(exc).capitalize() + ".") from exc
+    self._questions.pop(key, None)
+    self.revision += 1
+    self._retire(key)
+    # The person's answer, as the chat path records one (dismissed: decline).
+    await self._audit_question(
+        question.claim,
+        "decline" if dismiss else "accept",
+        "person",
+        (question.workflow_id, question.node_id),
+    )
+    if not (owners or dismiss):
+        _r_gate._note_outside(self, question.workflow_id)
+    if not await self._send(question.claim, result):
+        raise KasWorkflowError("The step's Kiro Agent session is gone; nothing was answered.")
 
 
 #: The step statuses whose session can still run a turn: running, or parked.

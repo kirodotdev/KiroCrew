@@ -362,6 +362,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _scale_ru_maxrss _ru_maxrss_bytes _LINUX_STATUS_PATH _LINUX_PEAK_RSS_FIELD
         _LINUX_PEAK_RSS_FLOOR _peak_rss_from_status _linux_peak_rss_bytes _posix_peak_rss_bytes
         _linux_current_rss_bytes _macos_current_rss_bytes _windows_memory_counters
+        _MACH_THREAD_BASIC_INFO _MACH_THREAD_BASIC_INFO_COUNT _macos_thread_cpu_seconds
+        thread_cpu_seconds
         proc_rss_bytes HEAP_TRIM_INTERVAL_SECONDS HEAP_TRIM_RSS_THRESHOLD_BYTES
         HEAP_TRIM_LOG_THRESHOLD_BYTES HEAP_TRIM_IDLE_SECONDS HEAP_TRIM_IDLE_CPU_CORES
         HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES HEAP_TRIM_TIMEOUT_SECONDS _malloc_trim _idle_heap_trim

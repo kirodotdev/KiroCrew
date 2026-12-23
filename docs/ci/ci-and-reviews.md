@@ -5134,6 +5134,19 @@ readiness already holds. An image hosted off a
 commit outside the PR, or one the description says shows another PR, is not evidence
 of this revision.
 
+**UX Review blocks on text a user cannot read.** Faint or low-contrast text (body
+text below WCAG AA, 4.5:1), text clipped by its container and text that overlaps
+other text or a control are a `BLOCK` in both UX lanes (lens 12), never a note,
+whichever theme the screenshot shows, when the diff adds or changes that text or
+the colour, theme, surface or container it sits on; untouched text elsewhere in
+the shot is a note. The predicate is the screenshot and the lane's own words for
+it, not a measured ratio. A guess that the capture drew it wrong (a
+headless browser, a missing backdrop blur, a font that did not load) keeps the
+`BLOCK`, titled `unverified -- blocking until re-shot`, and its fix names each
+screenshot to re-shoot in a real browser. On #36150 the lane called light-mode
+receipts "nearly unreadable", then passed them on a headless-glass guess; on a real
+machine the text was just as hard to read.
+
 **Design Review checks the readers of anything a PR takes away.** Both Design
 lanes run a TAKE-AWAY CHECK: the reviewer lists what the patch removes, renames,
 hides, tightens or migrates, greps the tree itself for readers across every entry

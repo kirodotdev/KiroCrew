@@ -27,9 +27,26 @@ chat on completion, so you do not have to poll it yourself.
 A workflow's agent steps run with automatic approval in every approval mode,
 Normal and Reads included. The deny rules, any governance policy, the step
 agent's own guards and the OS sandbox still apply to each call a step makes,
-and a call only a person may approve, such as the first use of an AWS account
-and role, is refused, since a step has nobody to ask. A cloud command that
-cannot be undone runs without asking and is recorded in the security log
+and a call that needs a person's yes, such as the first use of an AWS account
+and role, is refused unless your chat's mode answers it, since a step has nobody
+to ask. The steps of a run your chat started follow that chat's mode, as its
+sub-agents do ([What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask)):
+
+- **YOLO**, for that chat or the whole gateway, lets through the first use of an
+  AWS account and role, a call under a limit your Bot asks you about first, and a
+  command that a denied-command rule you turned on refuses.
+- **Trust** lets through the first use of an AWS account and role. A denied command
+  or a call under such a limit passes only when you already allowed that kind in that
+  chat; if not, the call is refused and the step goes on without it.
+- A rule held for you always refuses in a step.
+
+A run that a teammate's or a messaging channel's turn started follows neither mode,
+and nor does a chat's run that you start again after Kiro Crew restarts. A run a scheduled
+job started follows that job: on Trust it goes as a chat's run on Trust does, also after
+the job's own turn ended, and changing the job's mode reaches it at its next step. A run
+from **Customize → Workflows** takes YOLO only when it is on for the whole gateway. In
+every mode a cloud
+command that cannot be undone runs without asking and is recorded in the security log
 ([Cloud commands that ask once](blocked-commands.md#cloud-commands-that-ask-once)).
 On the Kiro CLI and KAS, under the default `auto` approval mode, a chat on the
 default agent starts a workflow without asking too: `workflow_run` is one of Kiro Crew's own pre-approved
@@ -42,8 +59,8 @@ When the gateway's approval mode is `interactive` or `reads` (`kirocrew gateway
 --approval`, else `agent.approval_mode`), a workflow the agent starts asks first,
 the way a sub-agent it spawns does. That covers `workflow_run` with a script, a
 request or a saved workflow, and `workflow_rerun_subtree`. The start goes ahead
-without asking under YOLO, from a chat you trust, from a cron job set to `auto`,
-or with `hooks.auto_approve_subagent_spawn` on. On Telegram, Discord, Webex and
+without asking under YOLO, from a chat you trust, from a cron job set to `auto` (or a
+job a Bot on Trust made), or with `hooks.auto_approve_subagent_spawn` on. On Telegram, Discord, Webex and
 Teams, a workflow another person's message asked for gets none of these, and
 neither YOLO nor Trust answers its card, as for a sub-agent they start.
 Otherwise one approval card shows
@@ -52,7 +69,7 @@ the run to rerun, then any arguments the agent passed) where that chat's cards
 show; on Telegram and Discord it asks "Approve workflow start?". As on a sub-agent's card, it shows at most the first 80 characters of that
 text and says how many it leaves out, so on a long script the arguments are past
 the cut. A step of a running workflow asks in the chat that started the
-run, and goes ahead without asking if you trust that chat. Approve
+run, and goes ahead without asking if that chat is on Trust or YOLO. Approve
 and it runs; its steps then run with automatic approval as above. Deny it, or let
 the card expire as a sub-agent's card does, and the workflow does not start. If the
 agent's call ends first, the card is taken down and nothing starts. With nowhere to

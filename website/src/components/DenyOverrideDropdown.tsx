@@ -4,9 +4,12 @@ import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuItem
 } from './ui/dropdown-menu'
 
+import { Btn } from './ui'
 import { OverrideScrollBox } from './chat-input/OverrideScrollBox'
 import { showInvisible } from '../utils/invisibleText'
 import { i18nT } from '../i18n/t'
+import { sessionLabel } from './chat-input/sessionAllow'
+import { HighRiskLine } from './HighRiskLine'
 import { CuedMenuContent, PendingCallItem, type PendingCall } from './chat-input/CuedScrollBox'
 
 /** One plain-language line on what a rule FAMILY protects, keyed by the slug the
@@ -55,6 +58,27 @@ export function denyOverrideSessionLabel(family: string | undefined): string {
   }
 }
 
+/** The one allow a card offers under Trust: it names every scope a yes covers for the
+ *  rest of the session, which *covers* lists (`session_approvals.card_value`): first the
+ *  rule's whole family, or this one rule when no family covers it or the list says so. */
+export function denyOverrideSessionScope(family: string | undefined, covers: string): string {
+  return sessionLabel(covers, denyScopeName(covers.split('\n', 1)[0] === 'rule' ? undefined : family))
+}
+
+/** That first scope. Literal keys, so the catalog checks see every one. */
+function denyScopeName(family: string | undefined): string {
+  switch (family) {
+    case 'cloud': return i18nT('components.denyOverride.scope.cloud')
+    case 'permissions': return i18nT('components.denyOverride.scope.permissions')
+    case 'wipe': return i18nT('components.denyOverride.scope.wipe')
+    case 'download_run': return i18nT('components.denyOverride.scope.download_run')
+    case 'database': return i18nT('components.denyOverride.scope.database')
+    case 'file_upload': return i18nT('components.denyOverride.scope.file_upload')
+    case 'discard_changes': return i18nT('components.denyOverride.scope.discard_changes')
+    default: return i18nT('components.denyOverride.scope.rule')
+  }
+}
+
 /** The lines under an override card's buttons: what the rule protects, in one
  *  plain sentence in the person's language, that the command did not run, and
  *  the refused command itself. The rule's own expert description and its id sit
@@ -63,10 +87,12 @@ export function denyOverrideSessionLabel(family: string | undefined): string {
  *  each menu row, so no line here restates one scope. `role="alert"` so a screen
  *  reader announces it with the card, since it is the reason the card asks at
  *  all. Placed under the buttons so the menu, which opens upward, never covers
- *  it while the person chooses. */
-export function DenyOverrideWarning({ rule, family, detail, command }: { rule: string; family?: string; detail?: string; command?: string }) {
+ *  it while the person chooses. *irreversible* is the reason the command cannot be
+ *  undone, which leads the lines as it does on a soft-confirm card. */
+export function DenyOverrideWarning({ rule, family, detail, command, irreversible }: { rule: string; family?: string; detail?: string; command?: string; irreversible: string }) {
   return (
     <OverrideScrollBox role="alert" data-testid="deny-override-warning" className="px-3.5 pb-2.5 -mt-1 text-[12px] text-text select-text">
+      {irreversible && <HighRiskLine why={irreversible} session />}
       <div className="flex items-start gap-1.5 font-medium text-warn">
         <ShieldAlert size={12} className="shrink-0 mt-[3px]" />
         <span className="min-w-0 break-words" data-testid="deny-override-protects">{denyOverrideFamilyLine(family)}</span>
@@ -94,11 +120,20 @@ export function DenyOverrideWarning({ rule, family, detail, command }: { rule: s
 /** The two decisions an override card sends; only the owner's dashboard may. */
 export type DenyOverrideAction = 'deny_override_once' | 'deny_override_session'
 
+/** The one scope a card offers when the server takes no other. */
+export type DenyOverrideOnly = 'once' | 'session'
+
 interface DenyOverrideDropdownProps {
   disabled?: boolean
   className?: string
   /** The rule's family slug; picks what the "Allow for this session" row names. */
   family?: string
+  /** Set when the server takes one answer only: under Trust a yes covers this kind
+   *  of command for the session, and a rule held for a person covers one call. */
+  only?: DenyOverrideOnly
+  /** Every scope the session answer covers, when it is the *only* one: the button names
+   *  each (`denyOverrideSessionScope`). Required, so no surface leaves a scope unsaid. */
+  covers: string
   onAction: (action: DenyOverrideAction) => void
   /** The refused call as the card shows it: its command and the rest of its
    *  input. Either row runs it. The command is also in the warning under the
@@ -122,13 +157,21 @@ interface DenyOverrideDropdownProps {
  * the override one deliberate step away: the person opens the menu and picks
  * a scope, rather than meeting a primary button that runs a refused command.
  *
- * Allow once is first because it is the narrower grant.
+ * Allow once is first because it is the narrower grant. A card the server takes one
+ * answer for (*only*) has nothing to choose, so it is a plain button.
  */
-export default function DenyOverrideDropdown({ disabled, className, family, onAction, pendingCall, modal }: DenyOverrideDropdownProps) {
+export default function DenyOverrideDropdown({ disabled, className, family, only, covers, onAction, pendingCall, modal }: DenyOverrideDropdownProps) {
   const [open, setOpen] = useState(false)
   // The refused command alone is in the warning under the buttons, which this
   // menu never covers; anything more, or a call with no command, is printed here.
   const showCall = !!pendingCall && (!!pendingCall.input || (!pendingCall.command && !!pendingCall.tool?.name))
+
+  if (only) return (
+    <Btn type="button" disabled={disabled} className={`text-left ${className ?? ''}`} data-testid={`deny-override-${only}`} onClick={() => onAction(only === 'once' ? 'deny_override_once' : 'deny_override_session')}>
+      <ShieldAlert size={12} className="shrink-0 text-warn" />
+      {only === 'once' ? i18nT('components.chatInput.allow_once') : denyOverrideSessionScope(family, covers)}
+    </Btn>
+  )
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen} modal={modal}>

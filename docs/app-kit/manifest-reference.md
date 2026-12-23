@@ -256,9 +256,12 @@ your schema, and posts the call to your route. Your code runs where it already r
 MCP server. Needs App Kit seam level 2 (`ctx.sdk_level >= 2`); an older host ignores
 the block and installs the app without the tools.
 
-A first-party app's tools (the apps that ship with Kiro Crew, including one that moved
-to its own repository, up to the tools its shipped copy declares) are listed with no
-approval step. A third-party app's tools are listed once the owner approved them:
+A first-party app's tools (the apps that ship with Kiro Crew) are listed with no approval
+step. An app that moved from Kiro Crew to its own repository keeps that for the tools
+exactly as its last shipped copy declared them; a tool it adds or changes in a later
+release is held back like a third-party app's, and lists once the owner approves it on
+the app's page, so a release that changes your tools needs no Kiro Crew release. A
+third-party app's tools are listed once the owner approved them:
 the install card lists each tool by name and description, and installing from that
 card approves exactly the tools it listed. An install that showed no such card (the
 registry row lists no tools, the repository was already trusted, or a CLI install)
