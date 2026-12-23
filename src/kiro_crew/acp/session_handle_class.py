@@ -1005,6 +1005,9 @@ class AcpSessionHandle:
         # part of their env or headers, by key name only
         # (``kas_agents.withheld_credentials_notice``); "" otherwise.
         self.kas_withheld_credentials_notice: str = ""
+        # The part of it saying the agent's own file refuses every shell command, for
+        # a sub-agent's new session (``SessionExtras.shell_refused_notice``).
+        self.shell_refused_notice: str = ""
         # The telemetry notice for this session (``kas_cli_settings.session_telemetry_notice``);
         # "" otherwise.
         self.kas_telemetry_notice: str = ""

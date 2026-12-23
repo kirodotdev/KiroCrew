@@ -164,7 +164,7 @@ def test_an_unreadable_grant_record_still_writes_the_owners_line(log, store, mon
 
 def _instance_read(log: InstanceLog, key: str, since: int) -> dict[str, Any]:
     """Read *key*'s instance stream the way ``GET /v1/crew/events`` does."""
-    stream = events._instance_stream(SimpleNamespace(instance=log), key)
+    stream = events._instance_stream(SimpleNamespace(instance=log), key, None)
     return stream.read(key, since, 10)
 
 
@@ -214,7 +214,7 @@ def test_an_open_stream_resyncs_on_its_next_read_after_the_record_recovers(
     grant = _grant(store, clock)["grant_id"]
     assert _write()
     # Opened before the outage, as an SSE stream or a long poll holds it.
-    stream = events._instance_stream(SimpleNamespace(instance=log), grant)
+    stream = events._instance_stream(SimpleNamespace(instance=log), grant, None)
     assert stream.read(grant, 1, 10)["events"] == []
     _outage_turn(store)
     with pytest.raises(Resync):
