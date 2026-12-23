@@ -2348,6 +2348,11 @@ dashboard turn. Neither notice below is visible output or reaches those readers.
   end that comes between turns starts none, so the idle reader hands it to the dashboard
   (`raw_sdk_tasks.note_idle_agent_end`, `native_cards._close_ended_agent`); with
   `agent.agent_started_turns` off nothing reads then, and the next turn closes the card.
+  The idle reader needs the turn's own read to be over, so `_run_chat` closes its event
+  stream at every turn's end (`agent_started._close_event_stream`): one left suspended
+  holds the client's read, and with it the next message and a Stop. On the shared runtime
+  an Agent's row lives on the session's handle, so the session's end
+  (`AcpSessionHandle.destroy`) and the process's (`_note_queued_frame`) end it there.
   An Agent that ended and that Claude sends a new message gets its card again. One the
   adapter lost track of (state `unknown`, its cancel withdrawn) never reports an end, so
   neither its card nor a Stop waits for it.

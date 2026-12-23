@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mediated_request_capability, released_sessions, sandbox_launch_mark
-from kiro_crew.acp import workflow_steer
+from kiro_crew.acp import raw_sdk_tasks, workflow_steer
 from kiro_crew.acp.client import (
     AcpProcessDied,
     AcpTimeoutError,
@@ -307,6 +307,8 @@ async def destroy(self: AcpSessionHandle) -> None:
     # of these files, and every survivor is permanent: nothing else deletes
     # an ephemeral session's transcript.
     self._cancel_hook_tasks()
+    # The harness state ends with ``end_session``; the child rows are this handle's.
+    raw_sdk_tasks.end_running_agents(self)
     # A start's early pin can still wait for a late answer (``kas_start_pin``).
     _start_pin = getattr(self, "start_pin_task", None)
     if _start_pin is not None:

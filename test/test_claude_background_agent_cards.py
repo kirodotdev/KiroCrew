@@ -44,6 +44,7 @@ from kiro_crew.dashboard.chat_turn.native_cards import (
     _carried_background_native,
     _keep_background_open,
     _keep_background_open_at_release,
+    _native_flush_cut_short,
     _native_subagent_close_all,
     _native_subagent_sync,
     _open_native_output,
@@ -258,3 +259,56 @@ def test_a_shared_sessions_agent_card_closes_when_it_ends_between_turns(
         assert _open(dashboard) == {f"native:{B}"}
 
     _run(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("ended", ["its session, by a Stop", "its process, between turns"])
+def test_a_shared_sessions_agent_card_closes_with(
+    ended: str, tmp_path, harness  # noqa: F811
+) -> None:
+    async def scenario(rt, chat, other, stdout) -> None:
+        turn = await _shared_agents_turn(chat, stdout)
+        ws.note_unrun(chat)
+        events = await await_until(turn, what="the agent-started turn")
+        dashboard = _Dashboard(chat)
+        dashboard.draw([event for event in events if event.kind == EVENT_SUBAGENT_LIST])
+        if ended == "its session, by a Stop":
+            # The unanswered Stop resets the session before the old turn's release.
+            rt._send_and_await = AsyncMock(return_value={})
+            await chat.destroy()
+            _end_turn(dashboard, "cancel_unacked", landed=False)
+        else:
+            chat.watch_agent_turns(lambda: None)
+            _end_turn(dashboard, "end_turn")
+            assert _open(dashboard) == CARDS
+            rt._mark_dead("process exited")
+        done = dashboard.frames("subagent_done")
+        assert {frame["id"] for frame in done} == CARDS
+        assert {frame["error"] for frame in done} == {NATIVE_SUBAGENT_INTERRUPTED_ERROR}
+        assert _open(dashboard) == set()
+
+    _run(tmp_path, scenario)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", [True, False])
+async def test_a_lost_sessions_agent_shows_the_text_it_still_held(lost: bool) -> None:
+    client, _reader, dashboard = await _message_ends_the_turn()
+    held = "Report saved to /tmp/out/report-final.md"
+    shown = client._redact_native_child_events(
+        [AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, title="", text=held, sub_session_id=A)]
+    )
+    assert "".join(event.text for event in shown) != held
+    turn: Any = SimpleNamespace(
+        state=dashboard.state,
+        slot=dashboard.slot,
+        _native_tracker=dashboard.slot._native_subagent_tracker,
+        _native_card_output={},
+        _native_card_output_len={},
+        _stop_reason="",
+        needs_session_reset=lost,
+        needs_conversation_discard=False,
+    )
+    _native_flush_cut_short(turn)
+    output = "".join(turn._native_card_output.get(f"native:{A}", []))
+    assert output.endswith("report-final.md") is lost
+    await _stop_restarted_reader(client)

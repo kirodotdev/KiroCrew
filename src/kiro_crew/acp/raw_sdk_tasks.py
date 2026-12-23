@@ -411,6 +411,21 @@ def _count(value: Any) -> int | None:
     return value
 
 
+def end_running_agents(client: Any) -> None:
+    """Record that the background Agents of *client* went with its session or process.
+
+    Nothing reports their end then, and a row left ``working`` would keep a later Stop
+    waiting, the Agent's card open and its last text held. *client* is what
+    :func:`running_agent_ids` takes, or a session's handle.
+    """
+    reader = getattr(client, "_handle", client)
+    if getattr(client, "backend", None) not in ACP_BACKENDS_RAW_SDK_TASKS:
+        return
+    for row in getattr(reader, "_native_child_rows", {}).values():
+        if row["status"].get("type") == "working":
+            row["status"] = {"type": "failed", "message": ""}
+
+
 def forget_tasks(client: Any) -> None:
     """Forget the tasks of a session that ``session/new`` or ``session/load`` replaced,
     or whose process ended, with what waits for the next turn, and run the callback
@@ -421,12 +436,9 @@ def forget_tasks(client: Any) -> None:
     between it and the turn's dispatch), the card ids seen and the running turn's
     :class:`TurnWorkflows` are kept.
 
-    Its background Agents ended with it too: a row left ``working`` would keep a later
-    Stop waiting for an Agent that cannot report.
+    Its background Agents ended with it too (:func:`end_running_agents`).
     """
-    for row in getattr(client, "_native_child_rows", {}).values():
-        if row["status"].get("type") == "working":
-            row["status"] = {"type": "failed", "message": ""}
+    end_running_agents(client)
     lost = getattr(client, "_raw_sdk", None)
     if not isinstance(lost, RawSdkState):
         return

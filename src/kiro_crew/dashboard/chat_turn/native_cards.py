@@ -32,6 +32,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_TIMEOUT,
     BackgroundCardRow,
+    end_running_background_agents,
     expect_dashboard_turn,
     live_background_card_ids,
     on_background_agent_end,
@@ -572,6 +573,14 @@ def _keep_background_open(turn: _ChatTurn, stop_reason: str, *, session_lost: bo
         logger.debug("watching the background cards' runs failed", exc_info=True)
 
 
+def _session_lost(turn: _ChatTurn) -> bool:
+    """Whether the turn's release resets its session or discards its conversation."""
+    return bool(
+        getattr(turn, "needs_session_reset", False)
+        or getattr(turn, "needs_conversation_discard", False)
+    )
+
+
 def _keep_background_open_at_release(turn: _ChatTurn) -> None:
     """Mark, by the rule a landing uses (:func:`_keep_background_open`), the open
     background cards the turn's release leaves open, however the turn ended.
@@ -588,10 +597,7 @@ def _keep_background_open_at_release(turn: _ChatTurn) -> None:
     when the session goes or Crew cut the turn short.
     """
     stop_reason = getattr(turn, "_stop_reason", "") or ""
-    session_lost = bool(
-        getattr(turn, "needs_session_reset", False)
-        or getattr(turn, "needs_conversation_discard", False)
-    )
+    session_lost = _session_lost(turn)
     if not getattr(turn, "_saw_terminal_event", False):
         _keep_background_open(turn, stop_reason, session_lost=session_lost)
     elif session_lost or _crew_cut_short(stop_reason):
@@ -855,6 +861,9 @@ def _native_flush_cut_short(turn: _ChatTurn) -> None:
     if not callable(flush):
         return
     try:
+        if _session_lost(turn):
+            # Its Agents go with it, so no later end shows what they still hold.
+            end_running_background_agents(turn.slot._acp_client)
         held = list(flush())
     except Exception:
         logger.debug("native child text flush failed", exc_info=True)

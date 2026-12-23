@@ -63,7 +63,8 @@ class AgentTurnQueue(asyncio.Queue):  # type: ignore[type-arg]
 
     def __init__(self) -> None:
         super().__init__()
-        self.on_frame: Callable[[JsonRpcMessage], None] | None = None
+        #: Called with each frame, and with None for a reader's wake (the process died).
+        self.on_frame: Callable[[JsonRpcMessage | None], None] | None = None
         #: Whether a frame queued now can open a turn its handle reads; None while
         #: unwatched. The runtime asks before routing a child's request here
         #: between turns, so one no turn will read is answered fail-closed instead.
@@ -72,7 +73,7 @@ class AgentTurnQueue(asyncio.Queue):  # type: ignore[type-arg]
     def put_nowait(self, item: JsonRpcMessage | None) -> None:
         super().put_nowait(item)
         hook = self.on_frame
-        if hook is not None and item is not None:
+        if hook is not None:
             hook(item)
 
 
@@ -127,7 +128,7 @@ def watch_agent_turns(self: AcpSessionHandle, callback: Callable[[], None] | Non
     return True
 
 
-def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
+def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage | None) -> None:
     """Mark the turn *msg* starts while no turn or request reads this queue.
 
     Runs synchronously on the reader loop, so the callback is scheduled, not
@@ -136,6 +137,12 @@ def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
     (``_abandoned_prompt_id``): its late frames are that prompt's tail, which the
     next turn's drain discards, as :func:`_rearm_agent_turn` holds.
     """
+    if msg is None:
+        # The process died while no turn read: its background work went with it, as on
+        # the per-chat client's idle reader. A running turn's own end handles that.
+        if not self._runtime.is_alive() and self._turn_done.is_set():
+            raw_sdk_tasks.forget_tasks(self)
+        return
     # Only a KAS session's store records job wakes (``holds_job_wake``), so this is a
     # no-op on every other backend.
     _note_job_wake_request(self, msg)
