@@ -254,6 +254,28 @@ describe('shared chat keyboard viewport', () => {
     }
   })
 
+  it('keeps the pane above the keyboard when a rotation dropped the browser scale below Zoom Level', () => {
+    // At 150% a rotation with the keyboard open can leave visualViewport.scale at 1
+    // until the page scale is written back. That is not a pinch.
+    const meta = document.createElement('meta')
+    meta.name = 'viewport'
+    meta.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no'
+    document.head.appendChild(meta)
+    __resetViewportScaleForTests()
+    applyViewportScale(150)
+    try {
+      motion.reduced = true
+      const view = mount()
+      viewport.scale = 1
+      viewport.offsetTop = 165
+      viewportHeight(394)
+      expect(view.inner.style.height).toBe('497px')
+    } finally {
+      __resetViewportScaleForTests()
+      meta.remove()
+    }
+  })
+
   it('uses the page height after blur even if the visible viewport has not expanded', () => {
     motion.reduced = true
     const view = mount()
