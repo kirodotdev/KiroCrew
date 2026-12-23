@@ -40,6 +40,7 @@ interface Reply {
   body?: unknown
   /** Response arrives but its body is not JSON. */
   jsonThrows?: boolean
+  contentType?: string
   /** The request itself never completes. */
   reject?: boolean
 }
@@ -69,6 +70,7 @@ const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
   return {
     ok,
     status: reply.status ?? (ok ? 200 : 500),
+    headers: new Headers({ 'content-type': reply.contentType ?? 'application/json' }),
     json: async () => {
       if (reply.jsonThrows === true) throw new Error('not json')
       return reply.body ?? {}
@@ -772,11 +774,69 @@ describe('panelBridge send', () => {
     })
   })
 
-  it('sends without a meta block when there is no screenshot', async () => {
+  /** Send *text* and return every frame the panel got plus the drawn row's id. */
+  async function sendAndWatch(text: string) {
     route('/api/chat/slots', { body: { agent: 'mochi' } }, 'POST')
     const bridge = await loadBridge()
-    await bridge.sendMessage('plain')
-    expect(bodyOf(calls('/api/chat?ws=1', 'POST')[0]).meta).toBeUndefined()
+    const seen: Record<string, unknown>[] = []
+    bridge.onChatMessage((m) => seen.push(m))
+    await bridge.sendMessage(text)
+    return { bridge, seen, id: String(seen[0].id) }
+  }
+  const TS = '2026-12-01T10:00:00.123456+00:00'
+
+  it('names the drawn row in the send, and takes only the stamp from its echo', async () => {
+    const { seen, id } = await sendAndWatch('plain')
+    expect(bodyOf(calls('/api/chat?ws=1', 'POST')[0]).meta).toEqual({ sendId: id })
+
+    const echo = { slot: 'mochi', role: 'user', content: 'plain', ts: TS, meta: { mid: 'mid-1', sendId: id } }
+    emit({ type: 'chat_message', data: echo })
+    expect(seen.slice(1)).toEqual([{ _stamp: id, content: 'plain', ts: TS, mid: 'mid-1' }])
+
+    // A message sent from another window is still drawn, with the row's own ts.
+    emit({ type: 'chat_message', data: { ...echo, content: 'from the chat page', meta: { mid: 'mid-2', sendId: 's-other' } } })
+    expect(seen[2]).toMatchObject({ role: 'user', content: 'from the chat page', ts: TS })
+  })
+
+  it.each(['turn ends', 'socket is back'])('stamps a message stored with no echo from the slot once the %s', async (when) => {
+    const { bridge, seen, id } = await sendAndWatch('later')
+    const row = { role: 'user', content: 'later, revised', ts: TS, meta: { sendId: id } }
+    route('/api/chat/slots/mochi', { body: { messages: [row] } }, 'GET')
+    if (when === 'socket is back') { socket().onclose?.(); await bridge.retryConnect(); socket().onopen?.() }
+    else emit({ type: 'chat_done', data: { slot: 'mochi' } })
+    await vi.waitFor(() => expect(seen.slice(1)).toEqual([{ _stamp: id, content: 'later, revised', ts: TS }]))
+
+    // Nothing is waiting any more: the next turn's end reads nothing, a late echo draws nothing, a later send's read skips it.
+    emit({ type: 'chat_done', data: { slot: 'mochi' } })
+    expect(calls('/api/chat/slots/mochi', 'GET')).toHaveLength(1)
+    emit({ type: 'chat_message', data: { slot: 'mochi', ...row } })
+    await bridge.sendMessage('next').then(() => emit({ type: 'chat_done', data: { slot: 'mochi' } })).then(settle).then(settle)
+    expect(seen.slice(2)).toEqual([seen[1], expect.objectContaining({ content: 'next' })])
+  })
+
+  it('stops reading history for a send that never arrived, and still takes a late echo', async () => {
+    const { seen, id } = await sendAndWatch('lost')
+    for (let turn = 0; turn < 12; turn++) emit({ type: 'chat_done', data: { slot: 'mochi' } })
+    expect(calls('/api/chat/slots/mochi', 'GET')).toHaveLength(10)
+
+    // It was only waiting: once its own turn starts, that turn's end reads again.
+    emit({ type: 'queue_pop', data: { slot: 'mochi', meta: { sendId: id } } })
+    emit({ type: 'chat_done', data: { slot: 'mochi' } })
+    expect(calls('/api/chat/slots/mochi', 'GET')).toHaveLength(11)
+
+    emit({ type: 'chat_message', data: { slot: 'mochi', role: 'user', content: 'lost', ts: TS, meta: { sendId: id } } })
+    expect(seen.slice(1)).toEqual([{ _stamp: id, content: 'lost', ts: TS }])
+  })
+
+  it('gives no stamp from a history read that answers after /new', async () => {
+    const { bridge, seen, id } = await sendAndWatch('old')
+    let answer: (body: unknown) => void = () => {}
+    route('/api/chat/slots/mochi', { body: new Promise((resolve) => { answer = resolve }) }, 'GET')
+    emit({ type: 'chat_done', data: { slot: 'mochi' } })
+    await bridge.newSession()
+    answer({ messages: [{ role: 'user', content: 'old', ts: TS, meta: { sendId: id } }] })
+    await settle().then(settle)
+    expect(seen).toHaveLength(1)
   })
 
   it('throws a typed refusal carrying the gateway reason on a non-2xx send', async () => {
@@ -1373,6 +1433,18 @@ describe('panelBridge edit-and-resend and file URLs', () => {
       content: 'fixed text',
       at_message_id: 'mid-1',
     })
+  })
+
+  it('hands back the identity of the row that replaced the message', async () => {
+    route('/edit-resend', { body: { ok: true, ts: 'ts-2', mid: 'mid-2' } }, 'POST')
+    const bridge = await loadBridge()
+    expect(await bridge.editResend('fixed', 'ts-1', 'mid-1')).toEqual({ ok: true, ts: 'ts-2', mid: 'mid-2' })
+  })
+
+  it('reports a proxy sign-in page as a refusal, not as an accepted edit', async () => {
+    route('/edit-resend', { jsonThrows: true, contentType: 'text/html; charset=utf-8' }, 'POST')
+    const bridge = await loadBridge()
+    expect(await bridge.editResend('t', '1')).toEqual({ ok: false, refused: true })
   })
 
   it('reports a failed edit so the caller can fall back to a plain send', async () => {

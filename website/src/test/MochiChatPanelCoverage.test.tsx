@@ -220,8 +220,8 @@ function composer(): HTMLTextAreaElement {
  * bubble and its entry animation off it. History entries are re-keyed on load,
  * so the same helper serves both.
  */
-function turn(role: string, content: string, timestamp = 1700000000000) {
-  return { id: `t-${role}-${timestamp}-${content.length}`, role, content, timestamp }
+function turn(role: string, content: string, at = 1700000000000) {
+  return { id: `t-${role}-${at}-${content.length}`, role, content, ts: new Date(at).toISOString() }
 }
 
 describe('ChatPanel lazy history', () => {

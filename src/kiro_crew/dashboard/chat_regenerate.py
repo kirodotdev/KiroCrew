@@ -51,7 +51,12 @@ from kiro_crew.dashboard.slot_ownership import (
     deny_app_slot_session_access,
     slot_not_found,
 )
-from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, DashboardState, _ChatSlot
+from kiro_crew.dashboard.state import (
+    TURN_OPENING_INJECT_KINDS,
+    DashboardState,
+    _ChatSlot,
+    row_mid,
+)
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.history_schema import (
     CHANNEL_ORIGIN_META_KEY,
@@ -992,7 +997,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
             prospective_slot.event.set()
         prospective_slot._dirty = True
         prospective_slot._resumed_count = 0
-        prospective_slot.append("user", _bc, "msg msg-u")
+        replacement_row = prospective_slot.append("user", _bc, "msg msg-u")
         msgs_snapshot = list(prospective_slot.messages)
         # Paired with the snapshot, so a rotation or a trim of the live window
         # before the write refuses the save instead of cutting against rows
@@ -1676,4 +1681,8 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
             dispatch_ready.set()
 
     state.push_slots_update()
-    return web.json_response({"ok": True})
+    # No frame carries the edited row, so the answer names it: a client that drew
+    # the edit itself needs both to edit the same message again.
+    return web.json_response(
+        {"ok": True, "ts": replacement_row["ts"], "mid": row_mid(replacement_row)}
+    )

@@ -22,11 +22,12 @@ import {
   type WatchStatus,
 } from '../api'
 import { approvalRoute } from './approvalActions'
+import { claimStampRead, forgetSent, restartReads, sentIds, takeStamp, trackSent } from './sentRows'
 import { noteStaleOwnerResponse } from '../../../api/staleOwnerSignal'
 import { SilenceWatchdog } from '../../../utils/socketSilenceWatchdog'
 import { jittered, provedHealthy } from '../../../utils/reconnectBackoff'
 import { purposeFromToolArgs } from '../../../utils/toolPurpose'
-import { readSendReceipt } from '../../../utils/sendDelivery'
+import { answeredByIntermediary, readSendReceipt } from '../../../utils/sendDelivery'
 import { chunkScopeCapability } from '../../../lib/chunkScopeCapability'
 import type { NotificationPayload, PetMood, PetState } from '../src/shared/types'
 import type { PackManifest, PackMeta } from '../src/shared/appearanceTypes'
@@ -603,6 +604,7 @@ function connect(): void {
     socketOpenedAt = Date.now()
     setOnline(true)
     ws.send(JSON.stringify({ type: 'chunk_watch', slots: [MOCHI_SLOT] }))
+    readStamps()
     silenceWatchdog.markOpen()
     silenceWatchdog.start()
   }
@@ -730,6 +732,8 @@ function connect(): void {
         // unguarded and the FIRST message you send took the whole panel down.
         // Fixing it at the seam covers every consumer (messages AND history).
         if (!isRenderableChatRole(data.role)) break
+        // The gateway's copy of a message this panel already drew only brings its stamp.
+        if (emitStamp(data)) break
         for (const cb of messageListeners) cb(normaliseChatMessage(data))
         break
       case 'chat_message_update': {
@@ -748,6 +752,10 @@ function connect(): void {
       case 'chat_done':
         reportPetEvent('task_complete')
         for (const cb of doneListeners) cb()
+        readStamps()
+        break
+      case 'queue_pop':
+        restartReads((data.meta as { sendId?: unknown } | undefined)?.sendId)
         break
       case 'context_usage':
         // Payload is {slot, pct, used_tokens?, window_tokens?}; the ported
@@ -840,8 +848,8 @@ export async function retryConnect(): Promise<{ ok: boolean; message?: string }>
  *
  * Upstream Mochi's MAIN process did this (`broadcastToRenderers(IPC.CHAT_MESSAGE,
  * userMsg)` in ipcHandlers), so the vendored ChatPanel never appends optimistically
- * — it waits for the frame. KiroCrew core does NOT echo a normal send over the
- * socket, so without this the panel showed only the replies.
+ * — it waits for the frame. The gateway echoes a send only once it is stored, and
+ * never one that waited, so the panel draws its own copy (stamped by `sentRows.ts`).
  */
 function echoOwnMessage(text: string, screenshot?: string): string {
   const id = `msg-${Date.now()}-${msgSeq++}`
@@ -858,9 +866,20 @@ function echoOwnMessage(text: string, screenshot?: string): string {
     _optimistic: true,
   }
   if (screenshot !== undefined) msg.screenshot = screenshot
+  trackSent(id)
   for (const cb of messageListeners) cb(msg)
   return id
 }
+
+/** Hand the panel the server stamp *row* brings for a message it drew, if any. */
+function emitStamp(row: Record<string, unknown>, only?: string[]): boolean {
+  const stamp = takeStamp(row, only)
+  if (stamp) for (const cb of messageListeners) cb(stamp)
+  return stamp !== null
+}
+
+/** Look up messages stored with no echo: they waited behind a turn, or the socket was down. */
+const readStamps = (ids = claimStampRead()): void => { if (ids.length) void getChatHistory().then((rows) => rows.forEach((row) => emitStamp(row, ids))) }
 
 /**
  * Retract an optimistic echo by the id `echoOwnMessage` returned, removing the
@@ -872,6 +891,7 @@ function echoOwnMessage(text: string, screenshot?: string): string {
  * consumer that does not understand it simply ignores it.
  */
 function retractOwnMessage(id: string): void {
+  forgetSent(id)
   for (const cb of messageListeners) cb({ _retract: id })
 }
 
@@ -958,7 +978,7 @@ export async function sendMessage(text: string, screenshot?: string): Promise<vo
       body: JSON.stringify({
         message: text,
         slot: MOCHI_SLOT,
-        ...(screenshot ? { meta: { screenshot } } : {}),
+        meta: { sendId: echoId, ...(screenshot ? { screenshot } : {}) },
       }),
     })
   } catch (err) {
@@ -1145,6 +1165,7 @@ export async function getChatHistory(): Promise<Record<string, unknown>[]> {
  * caller keeps the rendered messages and appends a separator itself).
  */
 export async function newSession(): Promise<void> {
+  const oldSends = sentIds()
   const resp = await fetch(`/api/chat/slots/${MOCHI_SLOT}`, {
     method: 'DELETE',
     credentials: 'same-origin',
@@ -1153,6 +1174,8 @@ export async function newSession(): Promise<void> {
   if (!resp.ok && resp.status !== 404) {
     throw new Error(`newSession failed: ${resp.status}`)
   }
+  // A history read still on its way must not make an old message editable again.
+  oldSends.forEach(forgetSent)
   // The slot is gone now (just deleted, or already absent on 404). Disarm the
   // agent-binding latch directly rather than waiting for the WS slots-update
   // that normally resets it (see the dispatcher): if the socket is down that
@@ -1743,7 +1766,7 @@ export async function setModel(model: string): Promise<SetModelResult> {
  * Edit a previous user message and re-run from it.
  *
  * Core's contract is {ts, content} — the message is addressed by its TIMESTAMP,
- * not an index, which is what the ported call site already passes — plus the
+ * the stored row's own `ts` string compared for equality, not an index — plus the
  * row's server id (`meta.mid`) when it has one. Returns the
  * `{ok}` shape that call site checks so a failure falls back to a plain send
  * instead of silently dropping the edit. A refusal that ran nothing comes back
@@ -1751,6 +1774,7 @@ export async function setModel(model: string): Promise<SetModelResult> {
  * instead of sending: a chat whose history was rotated refuses an edit it cannot
  * place by that id (`rewind_rotated_chat`), and a busy, closing or paused chat
  * refuses this one.
+ * An accepted edit names the row that replaced the message (`ts`, `mid`).
  * Any failed answer that names a code is such a refusal (a 409, a save that
  * failed with 503); only a failure without one falls back.
  */
@@ -1759,7 +1783,7 @@ export async function editResend(
   text: string,
   ts: string,
   mid?: string,
-): Promise<{ ok: boolean; refused?: boolean; code?: string; message?: string }> {
+): Promise<{ ok: boolean; ts?: string; mid?: string; refused?: boolean; code?: string; message?: string }> {
   try {
     const res = await fetch(`/api/chat/slots/${MOCHI_SLOT}/edit-resend`, {
       method: 'POST',
@@ -1767,8 +1791,8 @@ export async function editResend(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ts, content: text, ...(mid ? { at_message_id: mid } : {}) }),
     })
+    const body = await res.json().catch(() => null)
     if (!res.ok) {
-      const body = await res.json().catch(() => null)
       if (typeof body?.code === 'string' && body.code !== '') {
         return {
           ok: false,
@@ -1777,8 +1801,11 @@ export async function editResend(
           message: typeof body.error === 'string' ? body.error : '',
         }
       }
+      return { ok: false }
     }
-    return { ok: res.ok }
+    // A proxy's sign-in page in the gateway's place: the edit never arrived.
+    if (answeredByIntermediary(res, `/api/chat/slots/${MOCHI_SLOT}/edit-resend`)) return { ok: false, refused: true }
+    return { ok: true, ts: body?.ts, mid: body?.mid }
   } catch {
     return { ok: false }
   }

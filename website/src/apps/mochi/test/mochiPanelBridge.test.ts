@@ -211,7 +211,9 @@ describe('mochi panelBridge chat transport', () => {
     // ensureSlot binds the slot first, then the chat turn is posted.
     const chatCall = fetchMock.mock.calls.find((c) => c[0] === '/api/chat?ws=1')!
     expect(chatCall).toBeTruthy()
-    expect(JSON.parse(chatCall[1].body)).toEqual({ message: 'hi', slot: bridge.MOCHI_SLOT })
+    expect(JSON.parse(chatCall[1].body)).toEqual({
+      message: 'hi', slot: bridge.MOCHI_SLOT, meta: { sendId: expect.stringMatching(/^[\w-]+$/) },
+    })
   })
 
   it('sendMessage carries a screenshot as meta when present', async () => {
@@ -222,7 +224,9 @@ describe('mochi panelBridge chat transport', () => {
 
     const chatCall = fetchMock.mock.calls.find((c) => c[0] === '/api/chat?ws=1')!
     const body = JSON.parse(chatCall[1].body)
-    expect(body.meta).toEqual({ screenshot: 'data:image/png;base64,AAA' })
+    expect(body.meta).toEqual({
+      screenshot: 'data:image/png;base64,AAA', sendId: expect.stringMatching(/^[\w-]+$/),
+    })
   })
 
   // Agent binding — the pet's slot MUST be bound to the mochi agent, or the

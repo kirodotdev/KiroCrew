@@ -1547,11 +1547,13 @@ async def _start_next_queued_turn(
     if _drained_ids:
         _drained_meta.pop("steer_delivery_id", None)
         _drained_meta["steer_delivery_ids"] = _drained_ids
-    if len(_drained_send_ids) > 1:
+    if _drained_send_ids and len(consumed) > 1:
         # A merged row: `sendId` stays as the union left it (last writer) so the
         # key is never absent when any entry had one, and `sendIds` names every
         # send the row stands for. Membership in `sendIds` is the proof a client
         # should read on a merged row; on a plain row `sendId` is the whole story.
+        # Written for a lone id too: the row then also holds text sent without one,
+        # and a client that took it for its own message would edit that text away.
         _drained_meta["sendIds"] = _drained_send_ids
     if _row_pastes := merged_pastes(consumed):
         _drained_meta[PASTES_META_KEY] = _row_pastes

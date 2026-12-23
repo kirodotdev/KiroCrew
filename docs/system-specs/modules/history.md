@@ -1956,7 +1956,8 @@ no longer destroy older turns.
   `compact` segment, as in any edit. A chat rotated while its tab was open refuses
   until the tab's next save records the rotation. A `rewind` of a rotated chat whose
   sub-agents are attached is refused before the conversation swap, which a refused
-  save could not undo.
+  save could not undo. An accepted `edit-resend` answers `{ok, ts, mid}`, the
+  identity of the row that replaced the prompt, because no frame carries that row.
 - **Fork point record**: the child keeps where it was cut on its own metadata line:
   `fork_point_mid` and `fork_point_ts` (the `meta.mid` and `ts` of the parent row the
   cut sits after — the selected row, or the last user or assistant row of a whole-transcript fork that is

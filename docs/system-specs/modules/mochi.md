@@ -149,6 +149,12 @@ the log, while a confirmed target change (including a new port) logs immediately
 - **Reserved `mochi` chat slot.** The chat panel is backed by a dedicated core
   chat slot keyed `mochi`. It is the app's identity for streaming/approvals; do
   not repurpose it.
+- **An edit is addressed by the stored row's own `ts` string.** A message the panel
+  sent is drawn before it is stored, so the send carries `meta.sendId` and
+  `panel/sentRows.ts` takes the stored text and stamp from the gateway's echo, or, with no
+  echo, from a history read at a turn's end or a reconnect (at most 10, counted anew when
+  its own turn starts); it then moves below older rows. A row with no `ts`, merged from several
+  sends (`meta.sendIds`) or kept on screen from before a `/new` shows no Edit.
 - **The app's own contracts live with it.** The owner loop, the behaviour queue, the
   watch list, the MCP reach policy (grants plus `neutralizeAmbient`), the redaction of
   agent-authored data at every browser sink and the owner gate on every mutating route

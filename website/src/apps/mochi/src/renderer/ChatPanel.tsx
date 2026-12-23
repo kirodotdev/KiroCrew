@@ -424,12 +424,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
             const mid = (m.meta as { mid?: unknown } | null | undefined)?.mid
             return {
               id: `hist-${i}`, role: m.role as ChatMessage['role'], content: m.content as string,
-              timestamp: (m.timestamp as number) || 0,
+              timestamp: Date.parse(String(m.ts ?? '')) || 0,
+              // Kept exact for an edit; not on a row merged from several sends, which an edit would replace.
+              ...(typeof m.ts === 'string' && m.ts && !(m.meta as { sendIds?: unknown } | null | undefined)?.sendIds ? { ts: m.ts } : {}),
               ...(typeof mid === 'string' && mid ? { meta: { mid } } : {}),
             }
           })
-        setAllHistory(mapped)
-        setMessages(mapped.slice(-INITIAL_HISTORY))
+        // Rows drawn while this read was on its way stay, unless it already brought them.
+        const metas = history.map(m => (m.meta ?? {}) as { mid?: unknown; sendId?: unknown; sendIds?: unknown[] })
+        const held = new Set([...history.map(m => m.ts), ...metas.flatMap(m => [m.mid, m.sendId, ...(m.sendIds ?? [])])].filter(Boolean))
+        const merge = (rows: ChatMessage[]) => (prev: ChatMessage[]) =>
+          [...rows, ...prev.filter(m => !m.id.startsWith('hist-') && ![m.id, m.ts, m.meta?.mid].some(key => held.has(key)))]
+        setAllHistory(merge(mapped))
+        setMessages(merge(mapped.slice(-INITIAL_HISTORY)))
         wasNearBottomRef.current = true
         // Scroll to bottom after history renders
         const scrollToEnd = () => {
@@ -511,6 +518,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
           (m as { meta?: { mid?: unknown } }).meta?.mid === patchMid ? { ...m, content } : m)
         setMessages(patch)
         setAllHistory(patch)
+        return
+      }
+      // A stamp frame: the stored text, `ts` and id of a message this panel drew, for an edit.
+      // One that waited may have been revised, and is stored after the reply it waited for: it moves below older rows.
+      const { _stamp: stampId, content = '', ts = '', mid } = msg as { _stamp?: string; content?: string; ts?: string; mid?: string }
+      if (stampId) {
+        const stamp = (prev: ChatMessage[]) => {
+          const from = prev.findIndex(m => m.id === stampId)
+          if (from < 0) return prev
+          const rest = prev.filter(m => m.id !== stampId)
+          const at = Math.max(from, rest.findLastIndex(m => !!m.ts && m.ts < ts) + 1)
+          return [...rest.slice(0, at), { ...prev[from], content, ts, meta: { mid } }, ...rest.slice(at)]
+        }
+        setMessages(stamp)
+        setAllHistory(stamp)
         return
       }
       if (msg.role) {
@@ -789,9 +811,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
       // kept. Once taken, the rows shown at submit time are cut (a reply that
       // already streamed in is kept) and the composer is cleared of what was
       // sent, leaving anything the user typed meanwhile.
-      const editTsNum = parseInt(editTsStr)
       const cutFrom = (rows: ChatMessage[]) => {
-        const idx = rows.findIndex(m => m.role === 'user' && m.timestamp === editTsNum)
+        const idx = rows.findIndex(m => m.role === 'user' && m.ts === editTsStr)
         return idx >= 0 ? rows.slice(idx).map(m => m.id) : []
       }
       const cut = new Set([...cutFrom(messages), ...cutFrom(allHistory)])
@@ -809,8 +830,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
         const result = await api?.editResend?.(text, editTsStr, editingMidRef.current)
         if (result?.ok) {
           clearSent()
-          setMessages(prev => prev.filter(m => !cut.has(m.id)))
-          setAllHistory(prev => prev.filter(m => !cut.has(m.id)))
+          // The gateway does not echo the edited message, so it is drawn here.
+          const edited: ChatMessage = {
+            id: `edited-${Date.now()}`, role: 'user', content: text, timestamp: Date.now(),
+            ts: result.ts, meta: { mid: result.mid },
+          }
+          const replaceCut = (prev: ChatMessage[]) => {
+            const at = prev.findIndex(m => cut.has(m.id))
+            if (at < 0) return prev
+            return [...prev.slice(0, at), edited, ...prev.slice(at).filter(m => !cut.has(m.id))]
+          }
+          setMessages(replaceCut)
+          setAllHistory(replaceCut)
           setTimeout(() => {
             scrollerRef.current?.scrollTo({ top: scrollerRef.current!.scrollHeight, behavior: 'smooth' })
           }, 50)
@@ -828,7 +859,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
             setEditingTs(null)
             setSendError(i18nT('apps.mochi.chat.edit_unavailable'))
           } else {
-            setSendError(i18nT('pages.chatPage.send_failed_with_error', { error: result.message || '' }))
+            setSendError(result.message
+              ? i18nT('pages.chatPage.send_failed_with_error', { error: result.message })
+              : i18nT('pages.chatPage.send_failed'))
           }
           return
         }
@@ -874,8 +907,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
         setContextPct(0) // Reset context usage — new session starts fresh
         // Add a separator — keep history visible
         const doneMsg: ChatMessage = { id: `sys-${Date.now()}`, role: 'assistant', content: i18nT('apps.mochi.newSession.done'), timestamp: Date.now() }
-        setMessages(prev => [...prev, doneMsg])
-        setAllHistory(prev => [...prev, doneMsg])
+        // The kept rows left with the old slot, so none of them can be edited.
+        const endSession = (prev: ChatMessage[]) => [...prev.map(m => ({ ...m, ts: undefined })), doneMsg]
+        setMessages(endSession)
+        setAllHistory(endSession)
       } catch {
         sysMsg(i18nT('apps.mochi.newSession.error'))
       }
@@ -1152,7 +1187,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
             <Bubble message={msg} onOption={sendText} onImageClick={openLightboxCb}
               animate={!msg.id.startsWith('hist-')}
               onApproval={handleApproval}
-              onEdit={(content) => {
+              // Without the stored row's `ts` the new text could only go out as a separate message.
+              onEdit={!msg.ts ? undefined : (content) => {
                 // The pending edit owns the composer until the gateway answers.
                 if (editPendingRef.current) return
                 api?.stopGeneration?.() // no-op when idle, avoids stale closure issue
@@ -1160,9 +1196,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
                 setTurnActive(false)
                 setStreaming('')
                 setInput(content)
-                const mid = (msg as { meta?: { mid?: unknown } }).meta?.mid
-                editingMidRef.current = typeof mid === 'string' && mid ? mid : undefined
-                setEditingTs(msg.timestamp ? String(msg.timestamp) : null)
+                editingMidRef.current = msg.meta?.mid || undefined
+                setEditingTs(msg.ts ?? null)
                 setTimeout(() => {
                   if (inputRef.current) {
                     inputRef.current.focus()
