@@ -666,6 +666,25 @@ def test_a_credential_is_redacted_on_the_way_out_and_kept_here(a, bff) -> None:
     assert echo.pushed == 0
 
 
+def test_a_credential_in_a_fact_key_is_never_sent_and_the_item_stays_here(a, bff) -> None:
+    from kiro_crew.testing.synthetic_credentials import synth
+
+    # The key is the item's id, and the id travels in the record's metadata as written.
+    token = "dop_v1_" + synth(64, "0123456789abcdef", seed=5)
+    a.memory.save(
+        NewItem(kind="fact", text="the deploy token", title=f"user.{token}"),
+        value='"the deploy token"',
+    )
+
+    first = a.sync()
+    second = a.sync()
+
+    assert first.held == {"credential_in_id": 1} and second.held == {}
+    assert first.pushed == 0 and bff.live(NAMESPACE) == {}
+    assert not any(token in payload for payload in bff.payloads)
+    assert a.memory.texts() == ["the deploy token"], "the local item is never rewritten"
+
+
 def test_the_state_holds_ids_and_digests_never_memory_text(a, bff) -> None:
     for item in (LESSON, FACT, EPISODE):
         a.memory.save(item)
