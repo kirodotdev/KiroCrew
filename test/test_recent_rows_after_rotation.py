@@ -1066,6 +1066,42 @@ async def test_a_continue_asks_an_earlier_file_whose_archive_is_gone(tmp_path, m
     assert _limits(await _continue(state, monkeypatch)) == _STRICT
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["every listing", "the gap check alone"])
+async def test_a_tab_opens_when_its_archive_folder_cannot_be_listed(
+    tmp_path, monkeypatch, caplog, fails
+):
+    """With every live row, and a window that does not run from one file into the next."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew import history
+    from kiro_crew.dashboard import restored_rows
+    from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    older, newer = [_request(0, "owner"), *_tools(1, 4)], [_request(5, "owner"), *_tools(6, 4)]
+    _two_files(log, older, newer)
+
+    def fail(*_a):
+        raise OSError("no listing")
+
+    if fails == "every listing":
+        monkeypatch.setattr(history, "archive_segments_listed", fail)
+    else:
+        monkeypatch.setattr(restored_rows, "rotated_segment_paths", fail)
+
+    rows = await asyncio.to_thread(restored_rows.read, log, _KEY)
+    said = [caplog.text.count(f"The archive of {key} ") for key in log.chained_keys(_KEY)]
+    slot = await asyncio.to_thread(_rehydrate_slot_from_history, state, "chat-1")
+
+    assert [r["content"] for r in rows] == [r["content"] for r in [*older, *newer]]
+    assert (rows.archived, rows.contiguous) == (0, len(older))
+    assert said == [int(fails == "every listing"), 1]
+    assert [m["content"] for m in slot.messages] == [r["content"] for r in newer]
+    assert restored_rows.chained_older(slot) == len(older)
+
+
 def _steer(i: int, sender: str) -> dict:
     row = _request(i, sender)
     row["meta"]["steer"] = True

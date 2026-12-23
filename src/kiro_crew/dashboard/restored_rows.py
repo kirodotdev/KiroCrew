@@ -17,7 +17,7 @@ after it go on from.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -72,6 +72,7 @@ def read(conv_log: ConversationLog, key: str, *, chained: bool = True) -> Restor
     # The record does not vouch for an archive: count its rows against the very
     # live rows returned, so a row found in both files counts once.
     parts, counts = [], []
+    unread: set[str] = set()
     for one in keys:
         try:
             part, rotated, fresh = conv_log._read_projection.live_and_rotated(one)
@@ -87,26 +88,39 @@ def read(conv_log: ConversationLog, key: str, *, chained: bool = True) -> Restor
                 count,
                 exc_info=True,
             )
+            unread.add(one)
         parts.append(part)
         counts.append(count)
-    return _joined(parts, _boundaries(conv_log, keys, counts), counts)
+    return _joined(parts, _boundaries(conv_log, keys, counts, unread), counts)
 
 
-def _boundaries(conv_log: ConversationLog, keys: list[str], counts: list[int]) -> list[bool]:
-    """Whether archived rows come before each of *keys*' live ones, readable or not. BLOCKING."""
+def _boundaries(
+    conv_log: ConversationLog, keys: list[str], counts: list[int], unread: Collection[str] = ()
+) -> list[bool]:
+    """Whether archived rows come before each of *keys*' live ones, readable or not. BLOCKING.
+
+    The archive of an *unread* key failed the read already, so it is not asked again.
+    """
     return [
-        bool(count) or (index > 0 and archive_gap(conv_log, key))
+        bool(count) or key in unread or (index > 0 and archive_gap(conv_log, key))
         for index, (key, count) in enumerate(zip(keys, counts))
     ]
 
 
 def archive_gap(conv_log: ConversationLog, key: str) -> bool:
     """Whether *key* had archived rows, for a key none was counted for: they are gone or
-    do not read back, so its live rows do not follow on the file before it. BLOCKING."""
-    stem = conv_log._path(key).stem
-    return bool(lost_segment_paths(conv_log._dir, stem)) or any(
-        not _discarded_segment(path) for path in rotated_segment_paths(conv_log._dir, stem)
-    )
+    do not read back, so its live rows do not follow on the file before it. BLOCKING.
+
+    True when the archive cannot be listed.
+    """
+    try:
+        stem = conv_log._path(key).stem
+        return bool(lost_segment_paths(conv_log._dir, stem)) or any(
+            not _discarded_segment(path) for path in rotated_segment_paths(conv_log._dir, stem)
+        )
+    except OSError:
+        logger.error("The archive of %s could not be listed", key, exc_info=True)
+        return True
 
 
 def _joined(
