@@ -63,6 +63,37 @@ async def test_a_turn_closes_its_event_stream(ending: str, monkeypatch: pytest.M
     assert len(opened) == 1 and closed_by == read_by
 
 
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_close_still_hands_the_session_back() -> None:
+    """The turn's deadline or a closed tab can land while the stream's teardown waits."""
+    landed: list[bool] = []
+
+    class _Provider(ScriptedProvider):
+        async def _slow_to_close(self, events: AsyncIterator[AcpEvent]) -> AsyncIterator[AcpEvent]:
+            try:
+                async for event in events:
+                    yield event
+            finally:
+                task = asyncio.current_task()
+                assert task is not None
+                task.cancel()
+                try:
+                    await asyncio.sleep(0)
+                except asyncio.CancelledError:
+                    landed.append(True)
+                    raise
+
+        def stream(self, message: str, *, allow_image: bool = True) -> AsyncIterator[AcpEvent]:
+            return self._slow_to_close(super().stream(message, allow_image=allow_image))
+
+    done = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+    events = [AcpEvent(kind=EVENT_TEXT_CHUNK, text="hi"), done]
+    record = await run_turn(TurnScript(events=events, provider=_Provider))
+    assert landed == [True]
+    assert [call.name for call in record.session_calls].count("release") == 1
+    assert [frame.kind for frame in record.ws_frames].count("chat_done") == 1
+
+
 # What such a close finds on each harness: one client holds a process of its own, the
 # other a session of a shared one, and every harness's stream is one of the two.
 

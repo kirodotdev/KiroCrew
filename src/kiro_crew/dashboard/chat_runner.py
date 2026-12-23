@@ -1772,7 +1772,7 @@ async def _run_chat(
             turn_timing.emit("no_visible")
         else:
             turn_timing.resume(_timing_hidden)
-        await _close_event_stream(turn)
+        _held_close_cancel = await _close_event_stream(turn)
         clear_live_thinking(slot)
         # An interrupted or unexecuted proposal must not survive into a turn
         # whose backend may reuse its call id. Executed walker work is separate.
@@ -1823,11 +1823,12 @@ async def _run_chat(
         # completion: a cancel landing inside the tail (a turn deadline during
         # the deferred-reset consume) is deferred until the hand-off ran, then
         # re-raised, so the queue is never left behind a finished task. A cancel
-        # the file-change flush in _turn_flush_file_changes held resurfaces here,
-        # once the hand-off has run, for the same reason.
+        # the stream's close or the file-change flush held resurfaces here, once the
+        # hand-off has run, for the same reason.
         await run_to_completion(_end_turn_tail(state, slot, turn_exit))
-        if _held_flush_cancel is not None:
-            raise _held_flush_cancel
+        _held_cancel = _held_flush_cancel or _held_close_cancel
+        if _held_cancel is not None:
+            raise _held_cancel
 
 
 # Every function the owners define runs on this module's globals, so a patch of
