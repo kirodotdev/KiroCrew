@@ -1096,7 +1096,7 @@ def _picked_over(state: Any, entry: HeldMode) -> bool:
     (:func:`_parse_chats`). A worker that follows its creator takes a pick made on that
     creator too, unless the creator holds the mode, which the worker then still lacks.
     """
-    if _picked_since_boot(state, entry.session):
+    if entry.session and _picked_since_boot(state, entry.session):
         return True
     slot = state.get_slot(entry.key)
     seen: set[str] = set()
