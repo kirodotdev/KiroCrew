@@ -4160,10 +4160,24 @@ environment, and the launcher's own folder. The launcher and the gateway run
 above Low integrity from those folders, so a harness that could write one would
 run its own code outside the mask at the next start. A checkout the gateway is
 installed from, and a project with the gateway's Python environment inside it,
-are refused; a worktree of that checkout is another folder and works. What else
-the interpreter loads at start-up from the operator's own setup (a `PYTHONPATH`
-entry, the working folder of `python -m`) is not on that list, as on the other
-platforms.
+are refused; a worktree of that checkout is another folder and works. A folder
+that is, or sits in, a folder Kiro loads hooks, agents or settings from is refused
+too (`sandbox_windows._kiro_cli_folders`, the plan's `kiro_cli` list): the agents
+tree and the hooks folders, read from the resolvers the Linux and macOS plan seals
+them with, so a folder one of them adds reaches the mask, and the `agents` and
+`settings` folders in each Kiro home. So is a folder that is a Kiro home itself
+(`_kiro_homes`, the plan's `kiro_home` list: `~/.kiro`, and `KIRO_HOME` when it is
+set). Both lists name where links lead, and the launcher judges each folder where it
+really is. Kiro runs what it loads there outside the mask, so a Low label on one
+would let the harness plant a hook, a spec or an MCP server. A folder that only
+holds one of these folders, or what a link at one of them leads to, is not refused:
+an ordinary repository with its `KIRO_HOME` inside it, or a dotfiles folder that
+holds the target of a linked `settings` folder or `~/.kiro/settings/mcp.json`,
+starts as any project does. Its label reaches what it holds, so the mask does not
+cover that layout. The check runs in the launcher on every start, so it holds
+whether the project came from the folder picker or `set_project`. What else the
+interpreter loads at start-up from the operator's own setup (a `PYTHONPATH` entry,
+the working folder of `python -m`) is not on that list, as on the other platforms.
 
 **What stays on disk.** The launcher writes labels on the owner's real files.
 Every existing path on the credential mask gets the hide label: the user's own
@@ -4253,6 +4267,8 @@ any other folder keeps its check.
 `test_sandbox_windows_mask.py` pins the plan, the label rules, the predicate and
 the one wrap, and on a Windows runner starts the launcher against a planted
 secret. `test_sandbox_windows_mask_ceiling.py` pins its hold on a named policy file.
+`test_sandbox_windows_mask_kiro_folders.py` pins its refusal of the folders Kiro
+loads from.
 
 #### A sandbox that refuses to initialize is classified, never retried and never downgraded
 
