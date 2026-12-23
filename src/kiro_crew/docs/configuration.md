@@ -1180,7 +1180,9 @@ Every chat, worker and helper whose entry for that server has the same command,
 env and working directory then reaches one backend, which signs in once. It still
 restarts when the gateway restarts, when a credential file the gateway watches
 changes, or when `mcp_gateway.max_backends` is full and it is the least
-recently used idle backend.
+recently used idle backend. After the server's binary changes, new chats start
+the new build, which signs in again; the backend of the older build stays
+running, idle, until the gateway restarts or a watched credential file changes.
 
 A script cron is not covered: each of its runs still starts its own copy of the
 server (see [Script and command crons](cron-and-scheduling.md#script-and-command-crons)).
