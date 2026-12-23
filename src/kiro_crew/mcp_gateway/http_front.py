@@ -286,9 +286,10 @@ class _Grant:
         self.changed = 0
         #: Its bearer's digest: names its sessions in :data:`http_front_carry._ENDED`.
         self.key = ""
-        #: ``(session id, request id)`` of each request that arrived and is not sent yet ->
-        #: whether a cancel or a hard stop named it since (:func:`_withdraw`).
-        self.arriving: dict[tuple[str, str], bool] = {}
+        #: ``(server, session id, request id)`` of each request of a session, its handshake
+        #: apart, that arrived and is not sent yet -> whether a cancel or a hard stop named
+        #: it since (:func:`_withdraw`).
+        self.arriving: dict[tuple[str, str, str], bool] = {}
         #: Old session id -> its rebuild, until the rebuild's handshake is answered.
         self.rebuilding: dict[str, asyncio.Future[Any]] = {}
         #: The session's verdict under the organization's sandbox rule, and its
@@ -1214,9 +1215,13 @@ async def _handle_post(request: Any) -> Any:
         # Kiro Crew's servers speak the session protocol; KAS then initializes.
         error = {"code": -32601, "message": "server/discover is not supported"}
         return web.json_response({"jsonrpc": "2.0", "id": msg.get("id"), "error": error})
-    if _withdraw(grant, session_id, msg):
+    if _withdraw(grant, server, session_id, msg):
         return web.Response(status=202)  # it names a call not sent yet: none goes out
-    arriving = (session_id, _id_key(msg["id"])) if "method" in msg and "id" in msg else None
+    # A handshake is none of them: it names no session, every server's has the same id (KAS
+    # numbers each 0), and a chat opens its servers at once, on this one grant.
+    arriving = None
+    if session_id and "id" in msg and msg.get("method", "initialize") != "initialize":
+        arriving = (server, session_id, _id_key(msg["id"]))
     if arriving is not None:
         if arriving in grant.arriving:
             again = {"jsonrpc": "2.0", "id": msg["id"], "error": dict(ID_IN_FLIGHT)}
@@ -1229,7 +1234,7 @@ async def _handle_post(request: Any) -> Any:
             grant.arriving.pop(arriving, None)
 
 
-def _withdraw(grant: _Grant, session_id: str, msg: dict[str, Any]) -> bool:
+def _withdraw(grant: _Grant, server: str, session_id: str, msg: dict[str, Any]) -> bool:
     """Whether *msg* cancels a request of its session that waits to be sent; it is not then.
 
     That one may wait for its session's rebuild or verdict while this one passes it: sent
@@ -1238,7 +1243,7 @@ def _withdraw(grant: _Grant, session_id: str, msg: dict[str, Any]) -> bool:
     params = msg.get("params")
     if msg.get("method") != "notifications/cancelled" or not isinstance(params, dict):
         return False
-    key = (session_id, _id_key(params.get("requestId")))
+    key = (server, session_id, _id_key(params.get("requestId")))
     if key not in grant.arriving:
         return False
     grant.arriving[key] = True
@@ -1458,7 +1463,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     """The HTTP answer to one request on *session*: plain JSON, or an SSE stream if held."""
     from aiohttp import web
 
-    arriving = (request.headers.get("Mcp-Session-Id", ""), _id_key(msg.get("id")))
+    session_id = request.headers.get("Mcp-Session-Id", "")
+    arriving = (session.server, session_id, _id_key(msg.get("id")))
     call = asyncio.ensure_future(_answer(session, msg, grant.arriving, arriving))
     if msg.get("method") == "initialize":
         call.add_done_callback(functools.partial(http_front_carry.note_answered, grant, session))
@@ -1502,8 +1508,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
 async def _answer(
     session: "_VirtualSession",
     msg: dict[str, Any],
-    arriving: dict[tuple[str, str], bool],
-    key: tuple[str, str],
+    arriving: dict[tuple[str, str, str], bool],
+    key: tuple[str, str, str],
 ) -> dict[str, Any]:
     """The JSON-RPC answer to *msg*, or, when its session ended, that it may have run.
 

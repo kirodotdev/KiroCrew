@@ -315,6 +315,9 @@ class PerChatCopy:
         #: Lists this chat was answered, from the record or by a copy since ended, with
         #: the digest of the answer it was given: asked again after a start.
         self.given_lists: dict[tuple[str, str], str] = {}
+        #: The methods of answers past what ``given_lists`` keeps: nothing compares those
+        #: after a start, so each kind is announced as changed (:meth:`_restore`).
+        self.unkept_lists: set[str] = set()
         self._start_lock = asyncio.Lock()
         self._failures = 0
         self._retry_at = 0.0
@@ -468,7 +471,7 @@ class PerChatCopy:
             self._pump = asyncio.ensure_future(self._relay(virtual))
             if self._late is not None:
                 self._late.cancel()
-            if not (self.given_lists or self._subscribers):
+            if not (self.given_lists or self.unkept_lists or self._subscribers):
                 return None  # nothing to bring back: the call goes first, as it came first
             # The copy's own task: a call that hangs up while it waits below ends no recheck.
             self._late = asyncio.ensure_future(self._restore(virtual))
@@ -509,6 +512,9 @@ class PerChatCopy:
                 return
             if not await self._recheck_list(virtual, key, time.monotonic() + _LATE_ANSWER_SECS):
                 logger.info("http_per_chat: %r did not answer %s after its start", self.server, key)
+        while self.unkept_lists and not self.closed:
+            changed = _LIST_CHANGED[self.unkept_lists.pop()]
+            await self.broadcast({"jsonrpc": "2.0", "method": changed})
         for uri in list(self._subscribers):
             if self.closed or virtual.closed or self.virtual is not virtual:
                 return
@@ -1004,13 +1010,16 @@ class PerChatCopy:
         return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
 
     def _note_given(self, method: str, params_json: str, digest: str) -> None:
-        """Keep which answer this chat has to a list; one under params too long is not."""
+        """Keep which answer this chat has to a list, or that it has one not kept."""
         if len(params_json) > per_chat_record.MAX_LIST_KEY_BYTES:
+            self.unkept_lists.add(method)
             return
         self.given_lists.pop((method, params_json), None)
         self.given_lists[(method, params_json)] = digest
         while len(self.given_lists) > _MAX_GIVEN_LISTS:
-            del self.given_lists[next(iter(self.given_lists))]
+            oldest = next(iter(self.given_lists))
+            del self.given_lists[oldest]
+            self.unkept_lists.add(oldest[0])
 
     async def send_to_copy(self, msg: dict[str, Any]) -> None:
         """A notification of the chat's, for the copy's server."""

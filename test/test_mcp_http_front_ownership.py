@@ -86,14 +86,50 @@ async def test_a_stop_while_the_rule_is_pending_withdraws_the_call(daemon):  # n
         await http_front.stop()
 
 
-async def test_a_daemon_stop_gives_no_verdict_to_a_request_waiting_for_one(daemon):  # noqa: F811
+@pytest.mark.parametrize("names", [("fetch", "git"), ("fetch", "fetch")])
+async def test_a_chats_servers_opened_at_once_under_one_id_all_answer(daemon, names):  # noqa: F811
+    """KAS opens every server of a chat together and numbers each handshake 0."""
+    port = await _front(daemon, rj._frame(regrant=False, servers=("fetch", "git")), seen=False)
+    daemon.gate = asyncio.Event()
+    init = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": rj.ENGINE}
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+
+    async def opened(name: str) -> tuple[Any, Any]:
+        async with aiohttp.ClientSession() as http:
+            url = f"http://127.0.0.1:{port}/mcp/{name}"
+            async with http.post(url, json=init, headers=headers) as resp:
+                return await resp.json(), resp.headers.get("Mcp-Session-Id")
+
+    try:
+        opens = [asyncio.ensure_future(opened(name)) for name in names]
+        await finished(daemon.until(lambda: len(_mine(daemon)) == 2), "both handshakes held")
+        # A stop pressed while the chat's servers start leaves it its servers.
+        assert http_front.withdraw_arriving(_grant_of(TOKEN).stub_session_token) == 0
+        daemon.gate.set()
+        answers = [await finished(o, "a handshake") for o in opens]
+        assert all("result" in body for body, _sid in answers), answers
+        assert len({sid for _body, sid in answers} - {None}) == 2
+    finally:
+        await http_front.stop()
+
+
+async def test_a_daemon_stop_gives_no_verdict_to_a_request_waiting_for_one(  # noqa: F811
+    daemon, monkeypatch  # noqa: F811
+):
     port = await _front(daemon, seen=True)
     grant = _grant_of(rj.SEEN)
     http_rule._put(grant, http_rule.PENDING)
+    real, asked = http_rule.held_back, asyncio.Event()
+
+    async def held_back(*args: Any) -> Any:
+        asked.set()
+        return await real(*args)
+
+    monkeypatch.setattr(http_rule, "held_back", held_back)
     init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": rj.ENGINE}
     headers = {"Authorization": f"Bearer {rj.SEEN}"}
     waiting = asyncio.ensure_future(_send(port, headers, init))
-    await async_wait_until(lambda: grant.arriving)
+    await finished(asked.wait(), "the initialize asking for its verdict")
     await http_front.begin_stop()
     await http_front.stop()
     with pytest.raises(aiohttp.ClientError):  # hung up on: the next daemon answers it
@@ -259,6 +295,19 @@ async def test_a_hang_up_during_the_recheck_still_tells_of_a_changed_list(server
     hold.set()
     await async_wait_until(lambda: chat.events.qsize() == 1)
     assert chat.events.get_nowait()["method"] == "notifications/tools/list_changed"
+
+
+async def test_a_list_past_what_a_copy_keeps_is_announced_after_a_start(  # noqa: F811
+    servers, monkeypatch  # noqa: F811
+):
+    copy = _copy(servers)
+    session = _session(copy)
+    monkeypatch.setattr(http_per_chat, "_MAX_GIVEN_LISTS", 0)
+    copy._note_given("tools/list", "{}", "digest")
+    assert "result" in await await_until(_call(session, 1, "navigate"), what="the call")
+    await async_wait_until(lambda: session.events.qsize() == 1)
+    assert session.events.get_nowait()["method"] == "notifications/tools/list_changed"
+    assert copy.unkept_lists == set()
 
 
 async def test_a_copy_started_again_holds_its_sessions_subscriptions(servers):  # noqa: F811
