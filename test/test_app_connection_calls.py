@@ -1212,14 +1212,51 @@ async def test_a_tool_call_the_vendor_refused_with_401_did_not_run(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approved")
+async def test_a_bad_reply_before_the_tool_is_called_does_not_say_it_ran(
+    mcp: tuple[FakeMcp, FakeSeams], rows: list[tuple[str, str]]
+) -> None:
+    fake, _seams = mcp
+    fake.tools = "not a list"  # type: ignore[assignment]
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert err.value.code == "connection_bad_reply"
+    assert _MAY_HAVE_RUN not in err.value.message
+    assert rows == [("error", "connection_bad_reply")] and "tools/call" not in fake.methods()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_an_internal_error_after_the_tool_was_called_says_it_may_have_run(
+    mcp: tuple[FakeMcp, FakeSeams],
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[tuple[str, str]],
+) -> None:
+    def _boom(*_a: Any) -> Any:
+        raise RuntimeError("after the answer")
+
+    monkeypatch.setattr(calls, "answer_size", _boom)
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert (err.value.status, err.value.code) == (500, "connection_call_internal_error")
+    assert _MAY_HAVE_RUN in err.value.message
+    assert rows == [("error", "RuntimeError (outcome unknown)")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
 async def test_a_call_whose_deadline_has_passed_sends_nothing(
     mcp: tuple[FakeMcp, FakeSeams],
 ) -> None:
     fake, seams = mcp
-    past = asyncio.get_running_loop().time() - 1
+    now = asyncio.get_running_loop().time()
     with pytest.raises(calls.ConnectionCallError) as err:
         await calls.call_connection_tool(
-            APP, SLUG, TOOL, dict(ARGS), caller="backend", deadline=past
+            APP,
+            SLUG,
+            TOOL,
+            dict(ARGS),
+            caller="backend",
+            deadline=now,  # flake-ok: already over, so no wait depends on speed
         )
     assert (err.value.status, err.value.code) == (504, "connection_unreachable")
     assert fake.seen == [] and seams.tokens == []
@@ -1718,7 +1755,9 @@ async def test_an_answer_json_cannot_carry_is_a_bad_reply_and_never_a_success(
             await AppContext(name=APP, data_dir=Path(".")).connection_call(SLUG, TOOL, dict(ARGS))
         got = (err.value.status, err.value.code)
     assert got == (502, "connection_bad_reply")
-    assert [(r["outcome"], r["error"]) for r in rows] == [("error", "connection_bad_reply")]
+    assert [(r["outcome"], r["error"]) for r in rows] == [
+        ("error", "connection_bad_reply (outcome unknown)")
+    ]
 
 
 @pytest.mark.asyncio

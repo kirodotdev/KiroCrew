@@ -80,6 +80,8 @@ TOOLS_CACHE_S = 300.0
 #: Most ``tools/list`` pages read for one Connection.
 MAX_TOOL_PAGES = 10
 SIGN_IN_HINT = "Connect it in Settings → Connections."
+#: Ends the message of a call that sent ``tools/call`` and has no usable answer.
+_MAY_HAVE_RUN = " The tool may have run: check before you call again."
 
 _CLIENT_INFO = {"name": "kirocrew-app-connection-call", "version": "1"}
 #: Answers to a server's own requests sent at once; past it a request goes unanswered.
@@ -288,22 +290,8 @@ class _Unauthorized(Exception):
     """The vendor answered 401: the session is retried once with a renewed token."""
 
 
-def _bad_reply(what: str) -> ConnectionCallError:
-    return ConnectionCallError(502, "connection_bad_reply", f"The Connection's reply {what}.")
-
-
-class _LostReply(ConnectionCallError):
-    """``tools/call`` went out and no answer came back: the tool may have run.
-
-    Never ``connection_unreachable``, which an app may send again.
-    """
-
-    def __init__(self, status: int, what: str) -> None:
-        super().__init__(
-            status,
-            "connection_bad_reply",
-            f"The Connection's reply {what}. The tool may have run: check before you call again.",
-        )
+def _bad_reply(what: str, status: int = 502) -> ConnectionCallError:
+    return ConnectionCallError(status, "connection_bad_reply", f"The Connection's reply {what}.")
 
 
 #: What aiohttp raises before a request leaves: no connection, or no tunnel through the proxy.
@@ -413,7 +401,7 @@ class _Session:
         except aiohttp.ClientError as exc:
             # The type only: the message can carry the URL or a header.
             if method == "tools/call" and not isinstance(exc, _NOT_SENT):
-                raise _LostReply(502, f"was lost ({type(exc).__name__})") from None
+                raise _bad_reply(f"was lost ({type(exc).__name__})") from None
             raise ConnectionCallError(
                 502,
                 "connection_unreachable",
@@ -734,7 +722,11 @@ async def call_connection_tool(
         audit_connection_call(app, slug, tool, caller, "denied", refused.reason)
         failure = _redacted_error(refused.error, sent)
     except ConnectionCallError as exc:
-        detail = f"{exc.code} (outcome unknown)" if isinstance(exc, _LostReply) else exc.code
+        detail = exc.code
+        if sent.tool_call and exc.code == "connection_bad_reply":
+            # Never ``connection_unreachable`` here, which an app may send again.
+            detail += " (outcome unknown)"
+            exc.message += _MAY_HAVE_RUN
         audit_connection_call(app, slug, tool, caller, "error", detail)
         failure = _redacted_error(exc, sent)
     except asyncio.CancelledError:
@@ -744,11 +736,14 @@ async def call_connection_tool(
     except Exception as exc:
         # The type only, in the row and in the error: an unexpected error's message is
         # neither ours to record nor safe to hand the app, which gets a coded error.
-        audit_connection_call(app, slug, tool, caller, "error", type(exc).__name__)
+        kind = type(exc).__name__
+        then = _MAY_HAVE_RUN if sent.tool_call else ""
+        detail = f"{kind} (outcome unknown)" if sent.tool_call else kind
+        audit_connection_call(app, slug, tool, caller, "error", detail)
         failure = ConnectionCallError(
             500,
             "connection_call_internal_error",
-            f"The Connection call failed inside Kiro Crew ({type(exc).__name__}).",
+            f"The Connection call failed inside Kiro Crew ({kind}).{then}",
         )
     if failure is not None:
         # Raised here, outside the handlers, so the original error (whose frames hold
@@ -792,7 +787,7 @@ async def _in_time(
         )
     except asyncio.TimeoutError:
         if sent.tool_call:
-            raise _LostReply(504, "did not arrive in time") from None
+            raise _bad_reply("did not arrive in time", 504) from None
         raise ConnectionCallError(
             504, "connection_unreachable", "The Connection did not answer in time."
         ) from None
