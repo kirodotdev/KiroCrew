@@ -72,6 +72,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
+from kiro_crew.dashboard.session_tree_wait import wait_for_creators
 from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.slack.code_channels import resume_thread, surface, thread_runtime
 from kiro_crew.slack.code_channels.binding import code_channels_on, live_config
@@ -881,6 +882,9 @@ async def resume_channel(state: Any, binding: Binding) -> ResumeReport | None:
     live = _LiveCheck(binding)
     await _resume_slot(state, conductor, conductor, channel, report, live)
     conductor_key = str(getattr(conductor, "key", "") or "")
+    # The roster comes from the crew log's tree: read before the restart's read of it
+    # ends, an interrupted worker would be left out and its work silently dropped.
+    await wait_for_creators(state)
     for worker_key in _own_workers(conductor_key):
         worker = state.get_slot(worker_key)
         if worker is None:
@@ -1552,6 +1556,7 @@ async def _resume_on_press(
     """
     conductor_key = str(getattr(conductor, "key", "") or "")
     candidates: list[Any] = [conductor]
+    await wait_for_creators(state)
     for key in _own_workers(conductor_key):
         worker = state.get_slot(key) if state is not None else None
         if (

@@ -1741,11 +1741,18 @@ Two rules give a member caller its shape:
   persisted with the session and rehydrated on restart (both restore paths). A
   sandboxed shell can write that line, so a restart keeps a creator only when the
   crew log's creation records name the same one (`metadata_codec._read_created_by`;
-  the restore prefetch folds the tree first, `restore_inputs._seed_session_tree`).
+  the restore prefetch reads those records first, `restore_inputs._seed_session_tree`,
+  and does not wait for the rest of the crew log).
   Otherwise the slot comes back as `unverified:creator`: fenced and matching no
   caller. That sentinel is never written over a claim the line holds (whichever
   path set it: this restore, a revive, a History reopen), so the next restore
-  judges the claim again. A cron's `cron:<job id>` stamp names no session and is
+  judges the claim again. While the tree is still being read after a restart, a caller the
+  unconfirmed claim names is refused 409 `tree_not_ready` ("still loading ... retry"), not
+  `not_creator` (`caller_access.not_creator_answer`, used at every ownership refusal, and
+  covering a manager further up the line with `agent.session_manager_chain` on; a
+  revive answers the same for an archived session). The slot stays out of reach until the
+  records name that creator, and any other caller hears `not_creator` throughout. A cron's
+  `cron:<job id>` stamp names no session and is
   kept as written, except on a slot under a name the gateway gives its own tabs
   (`cron-`, `workflow-`): no cron's chat route opens one there, so that claim is
   fenced the same way and the tab stays its job's or run's.

@@ -14,11 +14,15 @@ from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
 from kiro_crew.dashboard.chat_utils import _history_key_for, slot_history_key
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create
 from kiro_crew.dashboard.session_control_parts.caller_access import (
+    TREE_LOADING_CODE,
+    TREE_LOADING_REASON,
     UNATTENDED_SLOT_PREFIXES,
     SessionControlError,
     _audit,
     _caller_is_ownership_fenced,
     _created_by_other,
+    creators_loading,
+    not_creator_answer,
     prewarm_enabled_check,
 )
 from kiro_crew.dashboard.session_control_parts.delivery_containment import (
@@ -301,27 +305,45 @@ def reconfirm_restored_creators(state: Any) -> int:
     have given it had the tree held the record then (``members.note_worker_lineage``,
     from the creator the record names). Returns how many fences were lifted.
     """
+    return sum(
+        confirm_restored_creator(slot) for slot in list(getattr(state, "_slots", {}).values())
+    )
+
+
+def confirm_restored_creator(slot: Any) -> bool:
+    """:func:`reconfirm_restored_creators` for one *slot*. Returns whether it was lifted.
+
+    A creator confirmed while the tree was still being read keeps its claim, and is judged
+    again here once the whole tree is in: a record read late can name an earlier creator,
+    and then the fence comes back.
+    """
     # Circular at runtime: ``members`` imports this module.
     from kiro_crew.members import note_worker_lineage
 
-    lifted = 0
-    for slot in list(getattr(state, "_slots", {}).values()):
-        claimed = str(getattr(slot, "_unconfirmed_creator", "") or "")
-        if not claimed:
-            continue
-        if getattr(slot, "_created_by", "") != UNVERIFIED_CREATOR:
-            slot._unconfirmed_creator = ""
-            continue
-        if _creation_parent(slot.key) != claimed:
-            continue
-        slot._created_by = claimed
+    claimed = str(getattr(slot, "_unconfirmed_creator", "") or "")
+    if not claimed:
+        return False
+    held = getattr(slot, "_created_by", "")
+    if held not in (UNVERIFIED_CREATOR, claimed):
         slot._unconfirmed_creator = ""
-        note_worker_lineage(slot.key, claimed)
-        lifted += 1
-        logger.info(
-            "session %s: creator %s confirmed by the session tree after restore", slot.key, claimed
-        )
-    return lifted
+        return False
+    loading = creators_loading()
+    if _creation_parent(slot.key) != claimed:
+        if held == claimed and not loading:
+            slot._created_by = UNVERIFIED_CREATOR
+            note_worker_lineage(slot.key, "")
+            logger.warning("session %s: its records name another creator; fenced", slot.key)
+        return False
+    if not loading:
+        slot._unconfirmed_creator = ""
+    if held == claimed:
+        return False
+    slot._created_by = claimed
+    note_worker_lineage(slot.key, claimed)
+    logger.info(
+        "session %s: creator %s confirmed by the session tree after restore", slot.key, claimed
+    )
+    return True
 
 
 #: Rebinds started on a cancelled revive, held so the loop does not drop them.
@@ -423,7 +445,10 @@ def _archived_fence_refusal(
         # unverifiable ownership is refused, not assumed. A caller that is NOT
         # fenced (the person's own tab) is not gated on ownership at all, so the
         # human recovery this tool exists for is unaffected.
-        if _creation_parent(slot_key) != caller_key:
+        creator = _creation_parent(slot_key)
+        if not creator and creators_loading():
+            return TREE_LOADING_REASON, TREE_LOADING_CODE
+        if creator != caller_key:
             return (
                 "archived session ownership could not be verified from gateway records "
                 "(a fenced caller needs the crew log's session-tree lineage, which is "
@@ -540,8 +565,11 @@ async def revive_session(
                 raise deny(reason, code)
             if fenced_out:
                 raise deny(
-                    _not_creator_reason(state, caller_key, live_caller, caller_fenced),
-                    "not_creator",
+                    *not_creator_answer(
+                        live,
+                        caller_key,
+                        _not_creator_reason(state, caller_key, live_caller, caller_fenced),
+                    )
                 )
             return live
 
@@ -583,7 +611,7 @@ async def revive_session(
                 _ARCHIVED_NOT_CREATOR,
                 _not_creator_reason(state, caller_key, caller_slot, caller_fenced),
             )
-        raise deny(reason, code)
+        raise deny(reason, code, status=409 if code == TREE_LOADING_CODE else 403)
 
     if folder_id:
 
@@ -683,8 +711,11 @@ async def revive_session(
             # caller matches, rather than blank, which would read as a person's tab.
             if _creation_parent(slot_key) == claimed_creator:
                 built._created_by = claimed_creator
+                # Judged again when the whole tree is read (``confirm_restored_creator``).
+                built._unconfirmed_creator = claimed_creator if creators_loading() else ""
             else:
                 built._created_by = UNVERIFIED_CREATOR
+                built._unconfirmed_creator = claimed_creator
         # The thread-born mark from the same verified creator a restart reads it
         # from (``metadata_codec._read_created_by``), so a worker the Bot's thread
         # opened is thread-born again after a revive whether or not the gateway
@@ -986,7 +1017,10 @@ def _scan_revivable_history(
                 slot_key, meta, linked=linked, mirrored=mirrored, **caller_facts
             )
         if refusal is not None:
-            if refusal[1] == "ownership_unverified" and not _slot_tree_parent(slot_key)[0]:
+            if (
+                refusal[1] in ("ownership_unverified", TREE_LOADING_CODE)
+                and not _slot_tree_parent(slot_key)[0]
+            ):
                 lineage_unknown = True
             continue
         last_active = datetime.fromtimestamp(modified, tz=timezone.utc).strftime(

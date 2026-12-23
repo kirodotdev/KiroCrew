@@ -253,13 +253,13 @@ def test_a_childs_first_turn_after_a_restart_cites_the_creator_from_the_spawn():
 @pytest.mark.parametrize("driver", ["recent", "open"])
 def test_a_boot_restore_keeps_only_the_creator_the_spawn_records(tmp_path, monkeypatch, driver):
     """A restarted gateway restores tabs before anything else has folded the crew
-    log; the restore folds it first, so the creator a line names is kept when the
+    log; the restore starts that read, so the creator a line names is kept when the
     spawn records it and refused when nothing does."""
     from chat_test_helpers import _make_state
 
     from kiro_crew.config.paths import config_dir
     from kiro_crew.dashboard.chat import restore_open_slots, restore_recent_sessions
-    from kiro_crew.dashboard.session_control import UNVERIFIED_CREATOR
+    from kiro_crew.dashboard.session_control import UNVERIFIED_CREATOR, reconfirm_restored_creators
 
     _open_creator("s-l", "chat-l")
     emit.on_session_spawned("s-l", creator_slot="chat-l", child_slot="chat-w")
@@ -287,6 +287,10 @@ def test_a_boot_restore_keeps_only_the_creator_the_spawn_records(tmp_path, monke
     restore = restore_recent_sessions if driver == "recent" else restore_open_slots
     kwargs = {"window_minutes": 60} if driver == "recent" else {}
     assert restore(state, **kwargs) == 2
+    # The restore does not wait for the whole crew log, and only that names a session
+    # that never ran a turn.
+    stp.projection().ensure_seeded()
+    reconfirm_restored_creators(state)
     assert state._slots["chat-w"]._created_by == "chat-l"
     assert state._slots["chat-x"]._created_by == UNVERIFIED_CREATOR
 
@@ -324,6 +328,7 @@ def test_a_restore_fence_lifts_when_the_tree_learns_the_creator_later(tmp_path, 
     )
     state = _make_state(history)
     assert restore_open_slots(state) == 3
+    stp.projection().ensure_seeded()
     for slot in ("chat-w", "chat-x", "chat-y"):
         assert state._slots[slot]._created_by == UNVERIFIED_CREATOR
 

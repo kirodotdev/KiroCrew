@@ -174,7 +174,14 @@ async def queue_target(
     )
     caller_key = sc.caller_slot_key(state, caller_session_key)
     if sc._outside_reach(state, slot, caller_key, "queue"):
-        raise deny("session_queue reaches only sessions this session manages", "not_creator")
+        raise deny(
+            *sc.not_creator_answer(
+                slot,
+                caller_key,
+                "session_queue reaches only sessions this session manages",
+                line_of=state,
+            )
+        )
     caller_tab = str(getattr(state._slots.get(caller_key), "_tab_id", "") or "")
 
     queue: list[dict[str, Any]] = slot._queue

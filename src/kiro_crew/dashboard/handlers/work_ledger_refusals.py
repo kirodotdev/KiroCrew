@@ -72,6 +72,7 @@ ROUTE_CODES: frozenset[str] = frozenset(
         "parent_unreadable",
         "unknown_worker_session",
         "worker_not_owned",
+        "tree_not_ready",
         "worker_already_dispatched",
         "worker_cross_workspace",
         "invalid_json",

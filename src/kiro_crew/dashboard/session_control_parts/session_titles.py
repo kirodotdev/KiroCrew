@@ -23,6 +23,7 @@ from kiro_crew.dashboard.session_control_parts.caller_access import (
     _audit_denials,
     _created_by_other,
     caller_slot_key,
+    not_creator_answer,
     prewarm_enabled_check,
 )
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
@@ -353,11 +354,16 @@ async def authorize_created_target(
         operation=operation,
         precomputed_ownership_fenced=caller_fenced,
     )
-    if _created_by_other(slot, caller_slot_key(state, caller_session_key)):
+    caller_key = caller_slot_key(state, caller_session_key)
+    if _created_by_other(slot, caller_key):
         deny = _deny_factory(
             caller_session_key=caller_session_key, operation=operation, target=target
         )
-        raise deny("this verb reaches only sessions the caller created", "not_creator")
+        raise deny(
+            *not_creator_answer(
+                slot, caller_key, "this verb reaches only sessions the caller created"
+            )
+        )
     return slot
 
 
@@ -467,11 +473,12 @@ async def generate_title_target(
         caller_session_key=caller_session_key, operation=operation, slot_key=slot.key
     ):
         if _created_by_other(slot, caller_key):
-            raise SessionControlError(
+            reason, code, status = not_creator_answer(
+                slot,
+                caller_key,
                 "session_generate_title only reaches sessions this session created",
-                status=403,
-                code="not_creator",
             )
+            raise SessionControlError(reason, status=status, code=code)
         _admit_generate_title(slot.key)
 
     epoch = slot._title_epoch

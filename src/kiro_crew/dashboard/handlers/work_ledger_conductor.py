@@ -1026,6 +1026,10 @@ def _refuse_unowned_worker(
     conductor_slot_key = session_control.caller_slot_key(state, conductor_key) or conductor_key
     holder = session_ledger.ledger_key(session_managers.bind_holder(slot))
     if not holder or holder != session_ledger.ledger_key(conductor_slot_key):
+        reason, code, _status = session_control.not_creator_answer(slot, conductor_slot_key, "")
+        if code == session_control.TREE_LOADING_CODE:
+            _audit(conductor_key, "work_ledger_record", "denied", resources="bind", error=code)
+            return _refuse_409(code, reason)
         _audit(
             conductor_key,
             "work_ledger_record",

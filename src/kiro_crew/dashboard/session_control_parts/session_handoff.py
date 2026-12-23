@@ -25,12 +25,14 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard import session_managers
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     MAX_MANAGER_CHAIN,
+    TREE_LOADING_CODE,
     SessionControlError,
     _audit,
     _audit_denials,
     _outside_reach,
     caller_slot_key,
     manager_chain_enabled,
+    not_creator_answer,
     prewarm_enabled_check,
 )
 from kiro_crew.dashboard.session_control_parts.session_tree import (
@@ -164,6 +166,9 @@ async def handoff_target(
             caller_key = caller_slot_key(state, caller_session_key)
             for held in (slot, receiver):
                 if held.key != caller_key and _outside_reach(state, held, caller_key, "handoff"):
+                    reason, code, status = not_creator_answer(held, caller_key, "", line_of=state)
+                    if code == TREE_LOADING_CODE:
+                        raise SessionControlError(reason, status=status, code=code)
                     raise SessionControlError(
                         f"{held.key!r} is not a session this one manages, so it cannot be "
                         "handed over or handed to",

@@ -183,9 +183,15 @@ async def _crew_log_seed_tree(slot: Any) -> None:
     try:
         if not crew_log_emit.enabled():
             return
-        from kiro_crew.crew_log.session_tree_projection import projection
+        from kiro_crew.dashboard.session_control_parts.session_revive import (
+            confirm_restored_creator,
+        )
+        from kiro_crew.dashboard.session_tree_wait import wait_for_session_tree
 
-        await asyncio.to_thread(projection().ensure_seeded)
+        await wait_for_session_tree()
+        # The lineage read below needs the confirmed creator, and the check that runs
+        # on the tree's own announcement can come after it.
+        confirm_restored_creator(slot)
     except asyncio.CancelledError:
         raise
     except Exception:

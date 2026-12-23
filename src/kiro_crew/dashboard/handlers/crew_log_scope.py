@@ -722,6 +722,7 @@ async def _read_scope_refusal(request: web.Request, session_key: str, unit: str)
             "it dispatched"
         )
     from kiro_crew.crew_log.read import dispatch_view, recorded_class
+    from kiro_crew.dashboard.session_tree_wait import wait_for_session_tree
 
     def _probe() -> tuple[Any, dict[str, Any] | None]:
         # One offload for both reads. The fold is asked to admit this unit first, so
@@ -729,6 +730,8 @@ async def _read_scope_refusal(request: web.Request, session_key: str, unit: str)
         # else the store holds.
         return dispatch_view((unit,)), recorded_class(unit)
 
+    # The fold seeds the tree; wait for a restart's read of it here, not on a thread each.
+    await wait_for_session_tree()
     view, recorded = await asyncio.to_thread(_probe)
     # Which arm is granting, for the re-check. The fold itself is not carried: the
     # re-check folds again, because a class move appended while the payload was built

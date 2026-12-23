@@ -351,8 +351,6 @@ def test_a_second_seed_waits_instead_of_clearing_the_first_ones_removal_record(m
     resurrect a removed unit. The second caller enters from inside the first scan, the one
     moment the first seed holds its removal record and not ``_lock``.
     """
-    from kiro_crew.crew_log.session_tree import SessionTree, TreeReading, fold_tree
-
     _write_unit_unheld("s-parent", "slot-a")
     _write_unit_unheld("s-child", "slot-b", parent="slot-a")
 
@@ -363,7 +361,7 @@ def test_a_second_seed_waits_instead_of_clearing_the_first_ones_removal_record(m
     second_caller: list[threading.Thread] = []
     waited: list[bool] = []
 
-    def scan_then_delete_then_reenter(_self, live_sids=(), **_asked):
+    def scan_then_delete_then_reenter(*_loaded, **_asked):
         entered.append("scan")
         if len(entered) == 1:
             proj.forget("s-child")
@@ -377,13 +375,9 @@ def test_a_second_seed_waits_instead_of_clearing_the_first_ones_removal_record(m
             second.join(timeout=2.0)
             waited.append(second.is_alive())
             second_caller.append(second)
-        return TreeReading(
-            nodes=fold_tree([parent, child]),
-            incomplete=False,
-            records=(parent, child),
-        )
+        return {r.sid: r for r in (parent, child)}, {}, {}, {}, False, False
 
-    monkeypatch.setattr(SessionTree, "reading", scan_then_delete_then_reenter)
+    monkeypatch.setattr(SessionTreeProjection, "_replay_tail", scan_then_delete_then_reenter)
     proj.ensure_seeded()
     assert second_caller, "the scan did not run, so the race was never exercised"
     second_caller[0].join(timeout=5.0)
@@ -595,8 +589,6 @@ def test_a_resume_during_the_scan_does_not_erase_the_scanned_creator_edge(monkey
     A resume's ``session/opened`` need not repeat the creator; merged over the scan, that
     parentless record would persist the child as a root.
     """
-    from kiro_crew.crew_log.session_tree import SessionTree, TreeReading, fold_tree
-
     _write_unit_unheld("s-parent", "slot-a")
     _write_unit_unheld("s-child", "slot-b", parent="slot-a")
 
@@ -604,16 +596,12 @@ def test_a_resume_during_the_scan_does_not_erase_the_scanned_creator_edge(monkey
     parent = _rec("s-parent", "slot-a")
     child = _rec("s-child", "slot-b", created=2, parent="slot-a")
 
-    def scan_then_resume(_self, live_sids=(), **_asked):
+    def scan_then_resume(*_loaded, **_asked):
         # The resumed opener commits while the scan runs, naming no creator.
         proj.apply(_rec("s-child", "slot-b", created=3))
-        return TreeReading(
-            nodes=fold_tree([parent, child]),
-            incomplete=False,
-            records=(parent, child),
-        )
+        return {r.sid: r for r in (parent, child)}, {}, {}, {}, False, False
 
-    monkeypatch.setattr(SessionTree, "reading", scan_then_resume)
+    monkeypatch.setattr(SessionTreeProjection, "_replay_tail", scan_then_resume)
     proj.ensure_seeded()
 
     nodes = proj.nodes()
@@ -708,8 +696,6 @@ def test_a_removal_during_the_scan_is_not_resurrected_by_the_seed(monkeypatch):
     again: the emitter fires once per opening, and the ``forget`` that accompanied the
     deletion ran against a state that was still empty, so it had nothing to pop.
     """
-    from kiro_crew.crew_log.session_tree import SessionTree, TreeReading, fold_tree
-
     _write_unit_unheld("s-parent", "slot-a")
     _write_unit_unheld("s-child", "slot-b", parent="slot-a")
 
@@ -717,17 +703,13 @@ def test_a_removal_during_the_scan_is_not_resurrected_by_the_seed(monkeypatch):
     parent = _rec("s-parent", "slot-a")
     child = _rec("s-child", "slot-b", created=2, parent="slot-a")
 
-    def scan_then_delete(_self, live_sids=(), **_asked):
+    def scan_then_delete(*_loaded, **_asked):
         # The deletion lands AFTER this scan listed the unit. That ordering is the whole
         # race: the reading below still carries a record whose unit is already deleted.
         proj.forget("s-child")
-        return TreeReading(
-            nodes=fold_tree([parent, child]),
-            incomplete=False,
-            records=(parent, child),
-        )
+        return {r.sid: r for r in (parent, child)}, {}, {}, {}, False, False
 
-    monkeypatch.setattr(SessionTree, "reading", scan_then_delete)
+    monkeypatch.setattr(SessionTreeProjection, "_replay_tail", scan_then_delete)
     proj.ensure_seeded()
 
     nodes = proj.nodes()

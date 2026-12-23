@@ -88,7 +88,12 @@ async def run_queued_target(
         )
         if sc._outside_reach(state, slot, caller_key, "run_queued"):
             raise deny(
-                "session_run_queued reaches only sessions this session manages", "not_creator"
+                *sc.not_creator_answer(
+                    slot,
+                    caller_key,
+                    "session_run_queued reaches only sessions this session manages",
+                    line_of=state,
+                )
             )
         if is_relay_archive(slot):
             raise deny(RELAY_ARCHIVE_ERROR, RELAY_ARCHIVE_CODE, status=409)

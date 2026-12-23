@@ -99,7 +99,9 @@ A session you created stays yours across a gateway restart while the crew log
 records that you created it. With the crew log off (`KIROCREW_CREW_LOG=0`), or
 once it no longer holds that record, the session comes back with no creator
 until a later restart can confirm it: your tools get `not_creator` for it, and
-only the person can reach it.
+only the person can reach it. Right after a restart the gateway may still be reading
+that record: you then get `tree_not_ready` (HTTP 409), and the same call works once
+the read ends, so retry in a moment.
 
 `session_create` never copies a transcript. When the new session should already know
 what you know — you are splitting a long investigation into several sessions —
@@ -1344,6 +1346,7 @@ gateway-issued key counts. Refusals you should expect, by code:
 | `ambiguous_target` | The string matches more than one session across the three forms below. Address it by its session key |
 | `self_target` | A session cannot control itself. session_close and session_release are the exceptions: both accept the caller as the target |
 | `not_creator` | The caller is fenced to sessions it created itself (a Bot's DM slot, a scheduled run, and anything either of them created) |
+| `tree_not_ready` | HTTP 409. The gateway restarted and is still loading which session created the target. Retry in a moment |
 | `workspace_mismatch` | Peers must be in the same workspace — that is the memory boundary. When you are also fenced from the target, the message names that reason too, since moving workspaces would not clear it |
 | `ephemeral_target` | Incognito and temporary sessions are not addressable |
 | `app_scoped_target` | App-scoped sessions are not addressable, in either direction |

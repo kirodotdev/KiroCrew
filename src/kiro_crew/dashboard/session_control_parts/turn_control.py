@@ -20,6 +20,7 @@ from kiro_crew.dashboard.session_control_parts.caller_access import (
     _caller_is_ownership_fenced,
     _created_by_other,
     caller_slot_key,
+    not_creator_answer,
     prewarm_enabled_check,
 )
 from kiro_crew.dashboard.session_control_parts.delivery_containment import send_origin_meta
@@ -366,7 +367,11 @@ async def end_wait_target(
         # worker's wait is the one that knows when it is safe to end it.
         raise _deny_factory(
             caller_session_key=caller_session_key, operation="end_wait", target=target
-        )("session_end_wait reaches only sessions you created", "not_creator")
+        )(
+            *not_creator_answer(
+                slot, caller_key, "session_end_wait reaches only sessions you created"
+            )
+        )
     if getattr(slot, "_wait_contested", False):
         # Two sleeps share this slot's session key (see _service_wait_ping's
         # ambiguous-identity guard). There is no way to aim at one of them, and
@@ -516,11 +521,10 @@ async def reload_target(
             caller_session_key=caller_session_key, operation="reload", slot_key=found.key
         ):
             if not caller_key or _created_by_other(found, caller_key):
-                raise SessionControlError(
-                    "a session can only reload sessions it created itself",
-                    code="not_creator",
-                    status=403,
+                reason, code, status = not_creator_answer(
+                    found, caller_key, "a session can only reload sessions it created itself"
                 )
+                raise SessionControlError(reason, code=code, status=status)
             if is_relay_archive(found):
                 raise SessionControlError(RELAY_ARCHIVE_ERROR, code=RELAY_ARCHIVE_CODE, status=409)
         return found

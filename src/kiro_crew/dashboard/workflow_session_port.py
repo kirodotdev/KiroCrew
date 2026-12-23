@@ -377,13 +377,18 @@ class WorkflowSessionPort:
                 code=exc.code,
             ) from None
         if sc._created_by_other(resolved, launching.key):
+            message, code, _status = sc.not_creator_answer(
+                resolved,
+                launching.key,
+                "only a session the launching session opened can have its mode set",
+            )
             raise self._refuse(
                 verb,
                 caller=caller_session_key,
                 run_id=run_id,
                 slot_key=resolved.key,
-                message="only a session the launching session opened can have its mode set",
-                code="not_creator",
+                message=message,
+                code=code,
             )
         self._refuse_raise(
             verb, caller_session_key, run_id, resolved.key, mode, launching, resolved

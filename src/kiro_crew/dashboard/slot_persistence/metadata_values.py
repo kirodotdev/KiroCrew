@@ -492,6 +492,7 @@ def _restore_created_by(slot: Any, meta: Mapping[str, Any]) -> None:
         # circular import: session control imports the chat persistence facade.
         from kiro_crew.dashboard.session_control_parts.caller_access import (
             UNATTENDED_SLOT_PREFIXES,
+            creators_loading,
         )
         from kiro_crew.dashboard.session_control_parts.session_revive import (
             UNVERIFIED_CREATOR,
@@ -502,14 +503,18 @@ def _restore_created_by(slot: Any, meta: Mapping[str, Any]) -> None:
         claimed = str(claimed)
         if claimed.startswith(CRON_CREATOR_PREFIX):
             verified = not slot.key.casefold().startswith(UNATTENDED_SLOT_PREFIXES)
+            settled = True
         else:
             verified = _creation_parent(slot.key) == claimed
+            settled = not creators_loading()
         slot._created_by = claimed if verified else UNVERIFIED_CREATOR
         # A fence here is a verdict on what the tree held at THIS moment. The tree can
         # learn the creation record later in the same process, so the claim is kept for
         # ``session_revive.reconfirm_restored_creators``, which re-checks it on each tree
-        # change and lifts the fence only when the crew log names this creator.
-        slot._unconfirmed_creator = "" if verified else claimed
+        # change and lifts the fence only when the crew log names this creator. A creator
+        # confirmed while the tree is still being read keeps its claim too, and the same
+        # check fences the slot again if the whole tree names another one.
+        slot._unconfirmed_creator = "" if verified and settled else claimed
         # A worker a Bot's own thread created is thread-born (``members.worker_conducts``);
         # only the verified creator says so, so an unverified claim marks nothing here,
         # and ``reconfirm_restored_creators`` marks it if the tree confirms it later.

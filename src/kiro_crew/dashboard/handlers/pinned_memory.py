@@ -265,8 +265,11 @@ async def _worker_of(
     """
     from kiro_crew.dashboard.chat_utils_slots import slot_history_key
     from kiro_crew.dashboard.session_control_parts.caller_access import (
+        TREE_LOADING_CODE,
+        TREE_LOADING_REASON,
         _created_by_other,
         caller_slot_key,
+        creators_loading,
     )
 
     if not isinstance(chat, str) or not chat.strip():
@@ -276,6 +279,11 @@ async def _worker_of(
     caller = caller_slot_key(state, session_key)
     if not caller:
         return _refusal("not_your_worker")
+    if creators_loading():
+        # Which log made a worker is read from the whole tree, for the caller's own too.
+        return web.json_response(
+            {"error": TREE_LOADING_REASON, "code": TREE_LOADING_CODE}, status=409
+        )
     lineage = _caller_lineage(state, caller)
     target_key = caller_slot_key(state, chat.strip())
     slot = state.get_slot(target_key) if target_key else None

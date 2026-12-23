@@ -346,12 +346,14 @@ def _restored_agent_name(session_key: str, meta: dict) -> str:
 
 
 def _seed_session_tree(meta: dict) -> None:
-    """Fold the crew log before a restore checks *meta*'s ``created_by``. Blocking.
+    """Read the crew log's creation records before a restore checks *meta*'s ``created_by``.
 
-    The restore reads that claim against the crew log's creation records with no
-    I/O, and a tree not folded yet confirms nothing, so a worker restored at boot
-    would come back with no creator. Idempotent and cheap after the first fold;
-    never raises, so a fold that fails leaves the claim unconfirmed.
+    The restore reads that claim against those records with no I/O. Blocking, but only
+    for each log's opening record: reading the whole logs goes on behind the restore, so
+    the chats do not wait for it. A claim the opening records do not settle (a session
+    that never wrote a log) stays unconfirmed until that read ends
+    (``session_revive.reconfirm_restored_creators``). Idempotent; never raises, so a
+    failed read leaves the claim unconfirmed.
     """
     if not meta.get("created_by"):
         return
@@ -362,7 +364,7 @@ def _seed_session_tree(meta: dict) -> None:
             return
         from kiro_crew.crew_log.session_tree_projection import projection
 
-        projection().ensure_seeded()
+        projection().ensure_creators()
     except Exception:
         logger.debug("session tree could not be folded for a restore", exc_info=True)
 

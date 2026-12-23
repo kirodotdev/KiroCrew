@@ -35,11 +35,12 @@ cost proportional to the DELTA rather than to the store: one ``iterdir`` for the
 entry NAMES (no per-unit stat), heads read only for names the checkpoint does not
 already hold, and records dropped for names that are gone. The new set is normally
 EMPTY -- it is non-empty only when the process died between an append and the
-checkpoint write, or when this build has never written one. That is the whole point:
+checkpoint write, or when no checkpoint can be used, and then it is every unit. That is the whole point:
 the replay pays for the gap, not for the history.
 
-:class:`~kiro_crew.crew_log.session_tree.SessionTree` is kept, unchanged, as the cold
-rebuild path and for its own tests. Nothing calls it per read any more.
+:class:`~kiro_crew.crew_log.session_tree.SessionTree` is the full read this fold is
+tested against, and what a reader falls back to when it cannot use the projection. The
+projection itself never calls it.
 
 Two completeness flags travel here, not one, because two different questions are asked
 of them. ``incomplete`` is the broad one -- a unit's bytes could not be read, or the
@@ -65,7 +66,7 @@ put a dashboard dependency on the store's writer.
 ``SessionTreeProjection`` is composed from two owners: the checkpoint -- its name, version
 and codec, the string bounds every door into the state applies, its load and atomic save,
 and the debounced write (``session_tree_projection_checkpoint``) -- and the cold start that
-seeds the state from the checkpoint and a tail replay, or from one cold scan, and
+seeds the state from the checkpoint, if any, and a tail replay, and
 re-attempts a seed that raised (``session_tree_projection_seed``). An owner function whose
 first parameter is ``self`` is bound as the class attribute of the same name. This module
 keeps the state, the reads, every delta, the change announcement, the process-wide
@@ -252,6 +253,12 @@ class SessionTreeProjection:
         #: Notified when ``_cancel_epoch`` moves, so a worker waiting out its debounce
         #: returns at once instead of holding a maintenance-pool thread for the rest of it.
         self._cancelled = threading.Condition(self._lock)
+        #: Each slot's creator from the creation records read so far, while a seed is
+        #: still reading whole logs. ``None`` before that and once the seed is over.
+        #: See :meth:`creator_while_seeding`.
+        self._early_creators: "dict[str, tuple[str, int]] | None" = None
+        #: Notified when ``_early_creators`` is published and when a seed ends.
+        self._creators_known = threading.Condition(self._lock)
         #: True while a seed's scan is running OFF the lock.
         self._seeding = False
         #: Serializes SEEDS, which ``_lock`` cannot: the scan deliberately runs off
@@ -567,22 +574,10 @@ class SessionTreeProjection:
 
         Built once per tree change rather than once per call, and handed out as a copy.
         """
-        found: dict[str, tuple[str, int]] = {}
-
-        def _keep(slot: str, creator: "str | None", at: int) -> None:
-            if not slot or not creator or creator == slot:
-                return
-            held = found.get(slot)
-            if held is None or at < held[1]:
-                found[slot] = (creator, at)
-
         with self._lock:
             if self._created is not None and self._created[0] is self._nodes:
                 return dict(self._created[1])
-            for spawn in self._spawned.values():
-                _keep(spawn.slot, spawn.parent_slot, spawn.at)
-            for record in self._records.values():
-                _keep(record.slot, record.parent_slot, record.created_at)
+            found = _stp_seed.creation_edges(self._records.values(), self._spawned.values())
             if self._nodes is not None:
                 self._created = (self._nodes, dict(found))
         return found
@@ -1103,6 +1098,9 @@ class SessionTreeProjection:
 
     # Bound from session_tree_projection_seed: the seed, its install, and its retry.
     ensure_seeded = _stp_seed.ensure_seeded
+    ensure_creators = _stp_seed.ensure_creators
+    _publish_creators = _stp_seed._publish_creators
+    creator_while_seeding = _stp_seed.creator_while_seeding
     _retry_due_locked = _stp_seed._retry_due_locked
     _install_seed_locked = _stp_seed._install_seed_locked
     _install_seed_edges_locked = _stp_seed._install_seed_edges_locked
@@ -1252,15 +1250,16 @@ def creator_of(slot: str) -> str:
     """The slot that created *slot*, from creation records, or ``""``. No I/O.
 
     Unlike the folded parent, a release does not clear it
-    (:meth:`SessionTreeProjection.created`). ``""`` while the tree is not seeded for
-    this store, like :func:`spawned_creator`.
+    (:meth:`SessionTreeProjection.created`). While a seed is still reading, the creation
+    records it has read so far answer (:meth:`SessionTreeProjection.creator_while_seeding`),
+    and ``""`` means "not known yet".
     """
     if not slot:
         return ""
     try:
         proj = projection()
         if not proj.seeded_for_current_store:
-            return ""
+            return proj.creator_while_seeding(slot)
         held = proj.created().get(slot)
     except Exception:  # pragma: no cover -- defensive; a read must not fail a wake
         log_exception_text(logger, logging.DEBUG, "session tree creator could not be read")
@@ -1612,7 +1611,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.crew_log.session_tree_projection_seed import (  # noqa: F401
         SEED_RETRY_COOLDOWN_SECS,
+        _log_state,
+        _mark_covers,
         _read_unit,
         _read_whole,
+        _unread_spawns,
         _until_skipped,
+        creation_edges,
     )

@@ -25,6 +25,7 @@ from collections import deque
 from collections.abc import Callable, Container
 from functools import partial
 from pathlib import Path
+from typing import BinaryIO
 
 from kiro_crew.crew_log.entry_types import SUPERSEDED_CLOSE_REASON
 from kiro_crew.crew_log.errors import CrewLogError
@@ -611,8 +612,24 @@ def _spawned_child_slot(entry: "Entry") -> "str | None":
     return slot if isinstance(slot, str) and slot else None
 
 
+def _stream_holds(handle: "BinaryIO", needle: bytes) -> bool:
+    """Whether *handle*'s bytes hold *needle*, read in blocks and split into no records.
+    Leaves *handle* at its start."""
+    tail = b""
+    held = False
+    while not held and (block := handle.read(1 << 20)):
+        held = needle in tail + block
+        tail = block[-len(needle) :]
+    handle.seek(0)
+    return held
+
+
 def find_spawned_entries(
-    directory: Path, limit: int, self_parented: "Container[str]" = frozenset()
+    directory: Path,
+    limit: int,
+    self_parented: "Container[str]" = frozenset(),
+    *,
+    bytes_first: bool = False,
 ) -> "tuple[list[Entry], bool, bool]":
     """The NEWEST *limit* ``session/spawned`` entries in *directory*'s surviving log,
     oldest first, plus two flags: whether any older LOAD-BEARING one was left out
@@ -622,6 +639,10 @@ def find_spawned_entries(
     whole life and any of them may still be waiting for a first turn. The newest are
     kept because the newest children are the ones most likely to have no log of their
     own yet. A reader holds what it returns, so the bound is the caller's.
+
+    *bytes_first* searches each segment's bytes before it splits them into records, and
+    passes over one that holds no such type. Several times faster over logs that mostly
+    hold none; damage in a segment passed over is not reported.
 
     The held set is ALWAYS the newest *limit* spawns of every child, independent of
     *self_parented* -- a pure function of this log, so a caller may cache it by this
@@ -674,6 +695,8 @@ def find_spawned_entries(
         if segment.stat().st_size == 0:
             continue
         with open(segment, "rb") as handle:
+            if bytes_first and not _stream_holds(handle, _SPAWNED_NEEDLE):
+                continue
             try:
                 for raw in strict_raw_records(handle, segment, cap=MAX_ENTRY_BYTES):
                     if _SPAWNED_NEEDLE not in raw:

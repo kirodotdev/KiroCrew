@@ -1,19 +1,20 @@
 """The session tree projection's cold start: the state, established once per process and store.
 
 ``ensure_seeded`` loads the checkpoint and reconciles it against the store with one tail
-replay proportional to the delta (``_replay_tail``: each unit's log after its mark) or, with no usable checkpoint, seeds from one cold
-:class:`~kiro_crew.crew_log.session_tree.SessionTree` scan. It installs the result over
-the commits made while the scan ran (``_install_seed_locked`` and its two siblings), and
-re-attempts a seed that raised once ``SEED_RETRY_COOLDOWN_SECS`` has passed, on a timer
-of its own. Each function here whose first parameter is ``self`` is bound as the
+replay proportional to the delta (``_replay_tail``: each unit's log after its mark). With
+no usable checkpoint the same replay starts from nothing and reads every log once.
+``ensure_creators`` returns as soon as that replay has read each log's opening record. The
+seed installs its result over the commits made while the scan ran
+(``_install_seed_locked`` and its two siblings), and re-attempts a seed that raised once
+``SEED_RETRY_COOLDOWN_SECS`` has passed, on a timer of its own. Each function here whose first parameter is ``self`` is bound as the
 ``SessionTreeProjection`` attribute of the same name in
 :mod:`kiro_crew.crew_log.session_tree_projection`, which keeps the projection's state,
 so ``self.<name>(...)`` calls and instance and class patches reach it as they reach a
 method defined in the class body. They read ``_cancel_epoch``, ``_cancelled``, ``_edges``,
 ``_forgotten_while_seeding``, ``_lock``, ``_marks``, ``_records``, ``_root``,
 ``_seed_gate``, ``_seed_retry_at``, ``_seed_retry_timer``, ``_seeded`` and ``_spawned``,
-write ``_cancel_epoch``, ``_dirty``, ``_edges``, ``_fault_sids``, ``_incomplete``,
-``_marks``, ``_nodes``, ``_over_cap``, ``_records``, ``_root``, ``_seed_retry_at``,
+write ``_cancel_epoch``, ``_dirty``, ``_early_creators``, ``_edges``, ``_fault_sids``,
+``_incomplete``, ``_marks``, ``_nodes``, ``_over_cap``, ``_records``, ``_root``, ``_seed_retry_at``,
 ``_seed_retry_timer``, ``_seeded``, ``_seeding``, ``_spawned``,
 ``_suspect_sids`` and ``_unattributed_gap``, and update ``_forgotten_while_seeding`` and
 ``_suspect_sids`` in place. New seeding work goes here.
@@ -41,6 +42,7 @@ from kiro_crew.crew_log.store import log_exception_text
 from kiro_crew.session_ledger import _store_name
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
     from kiro_crew.crew_log.schema import Entry
@@ -87,9 +89,8 @@ def ensure_seeded(self: SessionTreeProjection, live_sids: "tuple[str, ...]" = ()
 
     Two paths, and the fast one is the ordinary one. With a checkpoint: load it,
     then ONE tail replay proportional to the delta (see the facade's docstring).
-    With no checkpoint -- first boot on this build -- one cold
-    :meth:`SessionTree.reading` seeds the records and both flags, and that
-    scanner is not called again.
+    With no checkpoint -- first boot on this build -- the same replay starts from
+    nothing, reads every log in full once and marks where each read stopped.
 
     Never raises. A seed that cannot be established leaves the projection empty
     and ``incomplete``, which every consumer renders as "no creator known" --
@@ -183,6 +184,141 @@ def ensure_seeded(self: SessionTreeProjection, live_sids: "tuple[str, ...]" = ()
         # "pending" to final, and a sidebar that painted the pending frame learns it
         # from this event instead of asking again.
         self._announce()
+
+
+def creation_edges(
+    records: "Iterable[OpenedRecord]", spawned: "Iterable[EdgeRecord]"
+) -> "dict[str, tuple[str, int]]":
+    """``{slot: (creator, at)}`` from creation records only, the EARLIEST per slot."""
+    found: dict[str, tuple[str, int]] = {}
+
+    def _keep(slot: str, creator: "str | None", at: int) -> None:
+        if not slot or not creator or creator == slot:
+            return
+        held = found.get(slot)
+        if held is None or at < held[1]:
+            found[slot] = (creator, at)
+
+    for spawn in spawned:
+        _keep(spawn.slot, spawn.parent_slot, spawn.at)
+    for record in records:
+        _keep(record.slot, record.parent_slot, record.created_at)
+    return found
+
+
+def creator_while_seeding(self: SessionTreeProjection, slot: str) -> str:
+    """*slot*'s creator from the creation records a running seed has read, or ``""``.
+
+    A seed reads every log's opening record first and the rest of each log after
+    that. An opening record that names a creator never changes, so it answers "who
+    made this session" before the slow half ends. ``""`` means not known YET: a
+    session with no log of its own is named only by its creator's log. No I/O.
+    """
+    root = _current_root()
+    with self._lock:
+        if self._early_creators is None or (root and root != self._root):
+            return ""
+        held = self._early_creators.get(slot)
+    return held[0] if held else ""
+
+
+def _publish_creators(
+    self: SessionTreeProjection,
+    records: "dict[str, OpenedRecord]",
+    spawned: "dict[tuple[str, str], EdgeRecord]",
+    unread: "list[EdgeRecord] | None",
+) -> None:
+    """Let :meth:`creator_while_seeding` answer from the opening records.
+
+    Only a session's own opening record answers early. The whole read keeps it as it is,
+    while it can drop a spawn the checkpoint holds (a cap, a log read again in full), so
+    the spawns, *unread* included (:func:`_unread_spawns`), only take answers away. A slot
+    key with more than one log, or with two creators named anywhere, may be a reused key,
+    and then only the whole read says whose it is. ``None`` leaves every slot for that read.
+    """
+    found: dict[str, tuple[str, int]] = {}
+    if unread is not None:
+        logs: dict[str, int] = {}
+        for record in records.values():
+            logs[record.slot] = logs.get(record.slot, 0) + 1
+        contested = {slot for slot, count in logs.items() if count > 1}
+        found = creation_edges(records.values(), ())
+        for spawn in (*spawned.values(), *unread):
+            held = found.get(spawn.slot)
+            if held is not None and spawn.parent_slot != held[0]:
+                contested.add(spawn.slot)
+        for slot in contested:
+            found.pop(slot, None)
+    with self._lock:
+        if self._seeding:
+            self._early_creators = found
+            self._creators_known.notify_all()
+
+
+def _unread_spawns(
+    root: "Path", records: "dict[str, OpenedRecord]", marks: "dict[str, ScanIdentity]"
+) -> "list[EdgeRecord] | None":
+    """Every ``session/spawned`` edge in the logs *marks* do not cover, or ``None``.
+
+    A search for the record's bytes, which parses only the logs that hold them, so it
+    costs a small part of the whole read. ``None`` when a log could not be searched:
+    what it says about any session is unknown.
+    """
+    import sys
+
+    from kiro_crew.crew_log.errors import CrewLogError
+    from kiro_crew.crew_log.session_tree import spawned_record
+    from kiro_crew.crew_log.store_retention import find_spawned_entries
+
+    found: list[EdgeRecord] = []
+    for record in records.values():
+        if not record.slot:
+            continue
+        directory = root / _store_name(record.sid)
+        try:
+            state = _log_state(directory)
+            if state is None or _mark_covers(marks.get(record.sid), state):
+                continue
+            entries, _cut, _hit_cap = find_spawned_entries(directory, sys.maxsize, bytes_first=True)
+        except (OSError, ValueError, CrewLogError):
+            log_exception_text(
+                logger,
+                logging.WARNING,
+                "session tree projection: a log could not be searched for the sessions it "
+                "created; creators wait for the whole read",
+            )
+            return None
+        edges = (spawned_record(record.slot, record.sid, entry) for entry in entries)
+        found.extend(edge for edge in edges if edge is not None)
+    return found
+
+
+def ensure_creators(self: SessionTreeProjection) -> None:
+    """Return once the creation records are read, leaving the rest of the seed running.
+
+    BLOCKING -- call it off the loop. Starts the seed on a thread of its own when none is
+    running, and waits only for its first half (:meth:`_publish_creators`), or for its end
+    when that half never comes. Never raises: with no thread to be had it seeds here.
+    """
+
+    def _known_locked() -> bool:
+        return self._early_creators is not None
+
+    if self.seeded_for_current_store:
+        return
+    with self._lock:
+        if _known_locked():
+            return
+    seed = threading.Thread(target=self.ensure_seeded, name="session-tree-seed", daemon=True)
+    try:
+        seed.start()
+    except RuntimeError:
+        self.ensure_seeded()
+        return
+    while seed.is_alive():
+        with self._lock:
+            if _known_locked() or self._creators_known.wait_for(_known_locked, timeout=0.2):
+                return
 
 
 def _retry_due_locked(self: SessionTreeProjection) -> bool:
@@ -321,44 +457,21 @@ def _seed(self: SessionTreeProjection, live_sids: "tuple[str, ...]") -> None:
         with self._lock:
             self._seeding = False
             self._forgotten_while_seeding.clear()
+            self._early_creators = None
+            self._creators_known.notify_all()
 
 
 def _seed_inner(self: SessionTreeProjection, live_sids: "tuple[str, ...]") -> None:
     """Load or replay, then install. Runs with ``_seeding`` raised."""
     loaded = _load_checkpoint()
     if loaded is None:
-        # No usable checkpoint: one cold scan, and it is the last one. Its
-        # ``records`` are exactly what this state is made of, and its flags are
-        # exactly the two carried here, so nothing is re-derived.
-        from kiro_crew.crew_log.session_tree import SessionTree
-
-        scanner = SessionTree()
-        reading = scanner.reading(live_sids, with_edges=True)
-        with self._lock:
-            # Flags first, then the merge: eviction can only escalate them, so
-            # assigning the scan's values afterwards would undo that escalation.
-            self._incomplete = reading.incomplete
-            self._fault_sids = set()
-            self._over_cap = scanner.over_cap
-            self._suspect_sids = set(reading.suspect_sids)
-            self._unattributed_gap = reading.unattributed_fault
-            self._install_seed_locked({r.sid: r for r in reading.records if r.sid})
-            # EVERY decision the scan read, not one per slot. Reducing here would
-            # choose between two logs without the record order that ranks them --
-            # ``latest_edges`` falls back to the timestamp with no ranking, so a
-            # clock that stepped backward between the two logs would pick the older
-            # decision and the cold rebuild would restore a lineage that had been
-            # superseded. The fold reduces instead, with the ranking it derives from
-            # these same records, which is also the one place that choice is made.
-            self._install_seed_edges_locked({(e.slot, e.sid): e for e in reading.edges if e.slot})
-            self._install_seed_spawned_locked(
-                {(s.slot, s.sid): s for s in reading.spawned if s.slot}
-            )
-            self._nodes = None
-            self._seeded = True
-            self._dirty = True
-        self._schedule_checkpoint()
-        return
+        # No usable checkpoint: the same read with nothing held, so every unit is new and
+        # is read in full, once. It leaves a mark per unit, so the next boot reads only
+        # what was added after this one.
+        loaded = {}, {}, {}, {}
+        cold = True
+    else:
+        cold = False
     faults = _ScanFaults()
     records, edges, spawned, marks, incomplete, over_cap = self._replay_tail(
         loaded[0], loaded[1], loaded[2], loaded[3], faults=faults, live_sids=live_sids
@@ -382,7 +495,8 @@ def _seed_inner(self: SessionTreeProjection, live_sids: "tuple[str, ...]") -> No
         # count too: a boot that read further has something worth writing even when
         # the tree itself did not move, since that is what spares the NEXT boot the read.
         moved = (
-            self._records != loaded[0]
+            cold
+            or self._records != loaded[0]
             or self._edges != loaded[1]
             or self._spawned != loaded[2]
             or self._marks != loaded[3]
@@ -524,6 +638,13 @@ def _replay_tail(
         directory = root / name
         segment = oldest_segment(directory)
         if segment is None:
+            # ``oldest_segment`` answers a directory it cannot list as an empty one.
+            try:
+                next(iter(directory.iterdir()), None)
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            except OSError:
+                incomplete = True
             continue
         try:
             header, entry, announced = read_head(segment)
@@ -537,6 +658,12 @@ def _replay_tail(
             # Created, not yet announced. Nothing to fold and nothing to record:
             # the emitter's own ``apply`` delivers this edge the moment the append
             # lands, so this is not a gap the replay has to close.
+            continue
+        if entry is None:
+            # The announce record is there and cannot be read: who created this session
+            # is unknown, not absent, as ``SessionTree`` answers for the same bytes.
+            logger.warning("session tree projection: unreadable announce record in %s", name)
+            incomplete = True
             continue
         record = opened_record(directory, header, entry)
         if record is not None and record.sid:
@@ -553,6 +680,10 @@ def _replay_tail(
     for dropped in {s.sid for s in loaded_spawned.values() if s.sid not in records}:
         # Evidence dropped here is not covered by the mark any more.
         marks.pop(dropped, None)
+    # Every opening record is in hand, and what follows reads whole logs. Who made each
+    # session is known from here, except for one that never wrote a log and one whose key
+    # may have been used twice.
+    self._publish_creators(records, spawned, _unread_spawns(root, records, marks))
     # The decision pass, over every unit the records now cover -- the checkpoint's
     # and the ones just read. Keyed off the records because a decision is keyed by
     # SLOT and the record is where this reconciliation knows the slot from. Each unit
@@ -625,6 +756,38 @@ def _replay_tail(
     return records, edges, spawned, marks, incomplete or over_cap, over_cap
 
 
+def _log_state(
+    directory: "Path",
+) -> "tuple[list[tuple[int, str]], int | None, tuple[int, int], tuple[int, int, int, int]] | None":
+    """What a mark is compared with, from stats alone, or ``None`` with no log.
+
+    ``(segments, cuts, (oldest first seq, cut count or -1), (newest inode, size, mtime,
+    older segments' identity))``.
+    """
+    from kiro_crew.crew_log.store import read_cuts
+    from kiro_crew.crew_log.store_paths import _segment_first_seq
+
+    segments = sorted(
+        (first, p.name) for p in directory.iterdir() if (first := _segment_first_seq(p))
+    )
+    if not segments:
+        return None
+    stat = (directory / segments[-1][1]).stat()
+    cuts = read_cuts(directory)
+    # Every older segment's (first seq, inode, size), folded to one int: stats only. A
+    # replaced, added or removed older segment reads the unit in full, as main does.
+    older = hash(
+        tuple((f, (st := (directory / n).stat()).st_ino, st.st_size) for f, n in segments[:-1])
+    ) & (2**63 - 1)
+    ident = (stat.st_ino, stat.st_size, stat.st_mtime_ns, older)
+    return segments, cuts, (segments[0][0], -1 if cuts is None else cuts), ident
+
+
+def _mark_covers(mark: "ScanIdentity | None", state: "Any") -> bool:
+    """Whether nothing was appended to or changed in the log since *mark*."""
+    return mark is not None and (mark[0], mark[4]) == state[2] and tuple(mark[6:]) == state[3]
+
+
 def _read_unit(
     sid: str, directory: "Path", mark: "ScanIdentity | None", limit: int, parented: "set[str]"
 ) -> "Any":
@@ -654,23 +817,13 @@ def _read_unit(
         _spawned_child_slot,
     )
 
-    segments = sorted(
-        (first, p.name) for p in directory.iterdir() if (first := _segment_first_seq(p))
-    )
-    if not segments:
+    state = _log_state(directory)
+    if state is None:
         return None
-    stat = (directory / segments[-1][1]).stat()
-    cuts = read_cuts(directory)
-    held = (segments[0][0], -1 if cuts is None else cuts)
-    # Every older segment's (first seq, inode, size), folded to one int: stats only. A
-    # replaced, added or removed older segment reads the unit in full, as main does.
-    older = hash(
-        tuple((f, (st := (directory / n).stat()).st_ino, st.st_size) for f, n in segments[:-1])
-    ) & (2**63 - 1)
-    ident = (stat.st_ino, stat.st_size, stat.st_mtime_ns, older)
-    if mark is not None and mark[9] != older:
+    segments, cuts, held, ident = state
+    if mark is not None and mark[9] != ident[3]:
         mark = None
-    if mark is not None and (mark[0], mark[4]) == held and tuple(mark[6:]) == ident:
+    if _mark_covers(mark, state):
         return SimpleNamespace(
             mark=mark, edge=None, spawns=[], cut=False, hit_cap=False, full=False
         )
@@ -681,8 +834,8 @@ def _read_unit(
         and (mark[0], mark[4]) == held
         and cuts is not None
         and mark[1] in names
-        and mark[6] == stat.st_ino
-        and mark[7] <= stat.st_size
+        and mark[6] == ident[0]
+        and mark[7] <= ident[1]
     ):
         resume = ResumePoint(segment=names[mark[1]], offset=mark[2], seq=mark[3], cuts=cuts)
     try:

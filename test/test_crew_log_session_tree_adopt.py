@@ -550,20 +550,18 @@ def test_a_stale_checkpoint_is_corrected_by_the_replay_for_a_unit_it_already_hol
     A decision lives at the end of a log, so a missed one is in a unit the checkpoint
     already holds.
     """
-    _unit_with_decision("s-a", "A", parent=None, adopt_to="D")
+    handle_a = _log("s-a", "A")
+    _opened(handle_a, "A")
     handle = _log("s-d", "D")
     _opened(handle, "D")
     del handle
 
     # Both units and no decisions, as a crash before the debounced write leaves it.
-    # Edited by hand: a seed from this disk would already hold the decision.
     seeded = SessionTreeProjection()
     seeded.ensure_seeded()
     assert seeded.flush_checkpoint() is True
-    path = _checkpoint_path()
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["edges"] = []
-    path.write_text(json.dumps(payload), encoding="utf-8")
+    handle_a.append("session/adopted", {"parent": {"slot": "D"}}, src=GATEWAY)
+    del handle_a
     stp.reset_for_tests()
 
     revived = SessionTreeProjection()
@@ -1070,15 +1068,11 @@ def test_byte_damage_in_a_segment_reads_as_a_failed_read_not_as_no_decision(monk
 def test_a_steady_state_seed_does_not_re_read_a_unit_whose_log_has_not_changed():
     """A unit is read in full once, then from its mark: only the bytes after it.
 
-    Most sessions are never adopted, and proving that takes the whole log. The boot after
-    the cold one reads it and records where it stopped; later boots read from there.
+    Most sessions are never adopted, and proving that takes the whole log. The cold boot
+    reads it and records where it stopped; every later boot reads from there.
     """
     handle_a = _log("s-a", "A")
     _opened(handle_a, "A")
-
-    first = SessionTreeProjection()
-    first.ensure_seeded()
-    assert first.flush_checkpoint() is True
 
     reads: list[bool] = []
     from kiro_crew.crew_log import session_tree_projection_seed as seed
@@ -1090,22 +1084,22 @@ def test_a_steady_state_seed_does_not_re_read_a_unit_whose_log_has_not_changed()
         reads.append(found is not None and found.full)
         return found
 
-    # The boot after the cold one has no mark, so it reads the whole log and sets one.
+    # The cold boot has no mark, so it reads the whole log and sets one.
+    first = SessionTreeProjection()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(seed, "_read_unit", _counted)
+        first.ensure_seeded()
+    assert reads == [True], "the boot that has no mark must read the whole log"
+    assert first.flush_checkpoint() is True
+
+    # And every boot after that reads only past the mark, which is the steady state.
+    reads.clear()
     second = SessionTreeProjection()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(seed, "_read_unit", _counted)
         second.ensure_seeded()
-    assert reads == [True], "the boot that has no mark must read the whole log"
-    assert second.flush_checkpoint() is True
-
-    # And every boot after that reads only past the mark, which is the steady state.
-    reads.clear()
-    third = SessionTreeProjection()
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(seed, "_read_unit", _counted)
-        third.ensure_seeded()
     assert reads == [False], "an unchanged unit was read in full again"
-    assert third.nodes()["A"].parent_slot is None
+    assert second.nodes()["A"].parent_slot is None
 
     # A decision appended after the mark is in the bytes the next boot reads.
     handle_a.append("session/adopted", {"parent": {"slot": "D"}}, src=GATEWAY)
@@ -1114,6 +1108,6 @@ def test_a_steady_state_seed_does_not_re_read_a_unit_whose_log_has_not_changed()
     _opened(handle_d, "D")
     del handle_d
 
-    fourth = SessionTreeProjection()
-    fourth.ensure_seeded()
-    assert fourth.nodes()["A"].parent_slot == "D", "a changed unit must be re-read"
+    third = SessionTreeProjection()
+    third.ensure_seeded()
+    assert third.nodes()["A"].parent_slot == "D", "a changed unit must be re-read"

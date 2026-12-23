@@ -78,6 +78,9 @@ MOVED_MEMBERS = {
     ),
     "kiro_crew.crew_log.session_tree_projection_seed": (
         "ensure_seeded",
+        "ensure_creators",
+        "creator_while_seeding",
+        "_publish_creators",
         "_retry_due_locked",
         "_install_seed_locked",
         "_install_seed_edges_locked",
@@ -142,6 +145,13 @@ BASE_BOUND_SIGNATURES = {
     ),
     "flush_checkpoint": "(self) -> 'bool'",
     "ensure_seeded": "(self, live_sids: \"'tuple[str, ...]'\" = ()) -> 'None'",
+    "ensure_creators": "(self) -> 'None'",
+    "creator_while_seeding": "(self, slot: 'str') -> 'str'",
+    "_publish_creators": (
+        "(self, records: \"'dict[str, OpenedRecord]'\", "
+        "spawned: \"'dict[tuple[str, str], EdgeRecord]'\", "
+        "unread: \"'list[EdgeRecord] | None'\") -> 'None'"
+    ),
     "_retry_due_locked": "(self) -> 'bool'",
     "_install_seed_locked": "(self, scanned: \"'dict[str, OpenedRecord]'\") -> 'None'",
     "_install_seed_edges_locked": (

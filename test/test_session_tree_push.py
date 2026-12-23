@@ -610,20 +610,20 @@ async def test_installing_the_publisher_pushes_once_for_a_seed_it_missed(monkeyp
 
 def test_a_cold_scan_marks_a_log_whose_decision_could_not_be_read(monkeypatch):
     """The real cold path: logs on disk, no checkpoint, one unit's tail faults."""
-    from kiro_crew.crew_log.session_tree import SessionTree
+    from kiro_crew.crew_log import session_tree_projection_seed as seed
 
     emit.on_session_opened("s-lead", agent="kirocrew-lead", slot="lead")
     emit.on_session_opened("s-worker-1", agent="kirocrew-worker", slot="worker", parent_slot="lead")
     stp.reset_for_tests()
     emit.reset_caches()
-    real = SessionTree._read_edge
+    real = seed._read_unit
 
-    def faulting(self, directory, record):
-        if record.slot == "worker":
-            return None, True
-        return real(self, directory, record)
+    def faulting(sid, *rest):
+        if sid == "s-worker-1":
+            raise OSError("tail unreadable")
+        return real(sid, *rest)
 
-    monkeypatch.setattr(SessionTree, "_read_edge", faulting)
+    monkeypatch.setattr(seed, "_read_unit", faulting)
     proj = stp.projection()
     proj.ensure_seeded()
 

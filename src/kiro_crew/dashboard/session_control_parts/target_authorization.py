@@ -15,6 +15,7 @@ from kiro_crew.dashboard.session_control_parts.app_reach import (
     app_reach_caller_refusal,
 )
 from kiro_crew.dashboard.session_control_parts.caller_access import (
+    HANDOFF_WIDENED_OPERATIONS,
     LINEAGE_UNAVAILABLE,
     LINEAGE_UNAVAILABLE_MESSAGE,
     UNATTENDED_SLOT_PREFIXES,
@@ -30,6 +31,7 @@ from kiro_crew.dashboard.session_control_parts.caller_access import (
     _sel_off_loop,
     caller_slot_key,
     code_channel_root,
+    not_creator_answer,
     session_control_enabled,
 )
 from kiro_crew.dashboard.session_control_parts.code_channel_exemption import (
@@ -1276,6 +1278,13 @@ def authorize_target(
         fence_reason = _not_creator_reason(
             state, caller_key, caller_slot, precomputed_ownership_fenced
         )
-        raise deny(fence_reason, "not_creator")
+        raise deny(
+            *not_creator_answer(
+                slot,
+                caller_key,
+                fence_reason,
+                line_of=state if operation in HANDOFF_WIDENED_OPERATIONS else None,
+            )
+        )
 
     return slot

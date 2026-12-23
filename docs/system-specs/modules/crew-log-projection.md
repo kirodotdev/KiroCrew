@@ -1735,19 +1735,44 @@ the cap is examined for cap + 1 candidates, and the cache never exceeds the cap.
 **The live projection.** `crew_log/session_tree_projection.py` keeps the tree
 resident (`SessionTreeProjection`), so a poll does not scan. The per-poll lineage read
 of `GET /api/sessions/memory` is `ensure_seeded(live_sids)` then `nodes()`, an in-memory
-read; the `SessionTree` scan above runs only as the cold seed when no checkpoint can be
-used. The projection is checkpointed in `session-tree.json` under the store's
+read. The seed never runs the `SessionTree` scan above: with no usable checkpoint it runs
+its own replay from nothing, which reads every unit once and marks it, so the boot after
+a cold one reads only what was appended since. The projection is checkpointed in `session-tree.json` under the store's
 `projections` directory (`CHECKPOINT_VERSION` 6: edges, spawns, a per-unit mark, and a root binding; a
 version or root mismatch discards the file and re-seeds). The mark is the `ResumePoint` the last boot's
 `CrewLog.iter_from` walk of that unit reached, so a boot reads each unit through `iter_from`
-from that point; a unit with no mark, or whose segments changed under it, is read in full. It is kept current by hooks
+from that point; a unit with no mark, or whose segments changed under it, is read in full. Marks and
+the records they cover are one payload in one atomic write, so a crash leaves the pair before it,
+never a mark for evidence that was not stored. The projection is kept current by hooks
 rather than by rescans: the emitter's `record_opened` on every `session/opened`, the
 `session/adopted` / `session/released` edge records (`reconcile_edge`), the
 `session/spawned` records (`record_spawned`, re-read by `reconcile_edge` too), and
 `store.remove_unit`'s `forget_unit` / `retract_unit_parent`. It holds at most
 `TREE_UNIT_CAP` units and evicts past it. A seed that raises serves an empty tree,
 fail-soft, and is retried after `SEED_RETRY_COOLDOWN_SECS` (30 s) rather than latched
-for the life of the process. The poll costs above (376 ms cold, 90-120 ms warm at the
+for the life of the process.
+
+**Creators before the whole read.** The replay reads every new unit's opening record first
+and whole logs after that, and the second half can take half a minute on a large store. Between
+the two it publishes each slot's creator from the slot's own opening record, and `creator_of`
+answers from that until the seed installs. A spawn the checkpoint holds gives no early answer,
+since the whole read can drop it (the per-unit and total spawn caps).
+An opening record's `parent` is written only from the creator this gateway stamped itself. A
+slot key can be reused, and an earlier chat under the same key that never ran is named only
+deep in its creator's log. So before it publishes, the replay searches the bytes of every log
+its mark does not cover for `session/spawned` (`_unread_spawns`, no parsing of other lines), and
+a slot with more than one log, or with two creators named anywhere, gets no early answer. A log
+that cannot be searched leaves every slot without one. As a second guard, a creator a restore
+confirmed early is judged again when the seed lands (`confirm_restored_creator`) and the slot is
+fenced again if they differ. The early answer is empty for a session that never wrote a
+log, which only its creator's `session/spawned` names; empty means "not known
+yet" while the projection is not `seeded_for_current_store`. `ensure_creators` runs the seed
+on the `session-tree-seed` thread and returns at that point; the restore waits for it and not
+for `ensure_seeded`. Readers of the folded tree (`nodes`, `reading`) keep their unseeded answer until the seed lands. A
+restored slot's turn waits for the seed (`_crew_log_seed_tree`, one shared thread for all
+waiting turns), so a report or a wake sent from its end reads the whole tree.
+
+The poll costs above (376 ms cold, 90-120 ms warm at the
 cap) are the cold seed's, not a poll's.
 
 **The checkpoint's own size ceiling.** The tree checkpoint is measured against
@@ -1771,14 +1796,14 @@ of its responsibility:
 | Owner | Holds |
 |---|---|
 | `crew_log/session_tree_projection_checkpoint.py` | the checkpoint: `CHECKPOINT_NAME`, `CHECKPOINT_VERSION`, the store identity a payload is bound to (`_current_root`), the row codec with the string bounds every door into the state applies (`_within_bounds`, `_edge_within_bounds`), `_load_checkpoint`, `_save_checkpoint` with its refusal marker (`checkpoint_refusal`), the ceiling (`MAX_SESSION_TREE_CHECKPOINT_BYTES`), and the debounced write (`_schedule_checkpoint`, `flush_checkpoint`, `cancel_pending_checkpoint`) |
-| `crew_log/session_tree_projection_seed.py` | the cold start: `ensure_seeded`, the tail replay (`_replay_tail`), the install over commits made while the scan ran, and the timed re-attempt of a seed that raised (`SEED_RETRY_COOLDOWN_SECS`) |
+| `crew_log/session_tree_projection_seed.py` | the cold start: `ensure_seeded`, the creators published before whole logs are read (`ensure_creators`, `creator_while_seeding`), the tail replay (`_replay_tail`), the install over commits made while the scan ran, and the timed re-attempt of a seed that raised (`SEED_RETRY_COOLDOWN_SECS`) |
 
 The module is a mirror facade (`kiro_crew._facade_mirror`). An owner function whose first
 parameter is `self` is bound as the `SessionTreeProjection` attribute of the same name, so
 its `__module__` and `__qualname__` name the owner. Their annotations resolve for type
 checkers only: both owners import `SessionTreeProjection`, and the seed owner
 `ScanIdentity` and `_ReplayResult`, under `TYPE_CHECKING`, so `typing.get_type_hints` or
-`inspect.signature(..., eval_str=True)` on any of the 14 bound members raises `NameError`
+`inspect.signature(..., eval_str=True)` on any of the 17 bound members raises `NameError`
 at run time. A moved name the facade's own code reads (`_current_root`, `_within_bounds`,
 `_edge_within_bounds`, `ScanIdentity`) is bound in the facade by import, and every other
 one is served by the owner that binds it; a patch through the facade reaches every owner

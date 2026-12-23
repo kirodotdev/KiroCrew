@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import crew_log as lg
-from kiro_crew.crew_log import CrewLog, session_tree, session_tree_projection
+from kiro_crew.crew_log import CrewLog, session_tree, session_tree_projection, store
 from kiro_crew.crew_log.session_tree import CHAIN_END_FIRST, SessionTree
 from kiro_crew.crew_log.store_paths import crew_log_root
 from kiro_crew.session_ledger import _store_name
@@ -66,7 +66,15 @@ class _TreeMeter:
             self.listings += 1
             return real_dirs(*args, **kwargs)
 
+        real_head = store.read_head
+
+        def seed_head(segment: Any) -> Any:
+            self.reads += 1
+            return real_head(segment)
+
         monkeypatch.setattr(SessionTree, "_read", read)
+        # The projection's seed reads opening records through the store's own reader.
+        monkeypatch.setattr(store, "read_head", seed_head)
         monkeypatch.setattr(session_tree, "unit_dirs", dirs)
 
     def reset(self) -> None:
@@ -232,16 +240,16 @@ def test_a_seed_that_missed_a_faulted_head_is_not_used_for_dispatch(lineage_stor
     from kiro_crew.crew_log.read import dispatch_view
 
     _unit("acp-grand", "chat-grand", parent="chat-child")
-    real_read = SessionTree._read
+    real_head = store.read_head
 
-    def faulting(tree: SessionTree, directory: Any) -> Any:
-        if directory.name == _store_name("acp-child"):
-            return None, True
-        return real_read(tree, directory)
+    def faulting(segment: Any) -> Any:
+        if segment.parent.name == _store_name("acp-child"):
+            raise OSError("head unreadable")
+        return real_head(segment)
 
-    monkeypatch.setattr(SessionTree, "_read", faulting)
+    monkeypatch.setattr(store, "read_head", faulting)
     session_tree_projection.projection().ensure_seeded()
-    monkeypatch.setattr(SessionTree, "_read", real_read)
+    monkeypatch.setattr(store, "read_head", real_head)
     assert session_tree_projection.projection().reading().incomplete
     view = dispatch_view(("acp-grand",))
     assert not view.incomplete

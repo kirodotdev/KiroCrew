@@ -157,6 +157,7 @@ from kiro_crew.crew_log.store_retention import (  # noqa: F401
     _scan_whole_for_types,
     _spawned_child_slot,
     _still_expired,
+    _stream_holds,
     _type_needle,
     _type_needles,
     closed_for_good,

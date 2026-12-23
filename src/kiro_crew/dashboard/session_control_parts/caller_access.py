@@ -532,6 +532,64 @@ def _created_by_other(slot: Any, caller_key: str) -> bool:
     return getattr(slot, "_created_by", "") != caller_key
 
 
+#: The answer for a session whose creator the gateway has not read yet after a restart.
+#: The code is the one an adoption gives in the same window.
+TREE_LOADING_CODE = "tree_not_ready"
+TREE_LOADING_REASON = (
+    "the gateway is still loading which session created this one after a restart -- "
+    "retry in a moment"
+)
+
+
+def creators_loading() -> bool:
+    """Whether the crew log's creation records are still being read. No I/O."""
+    from kiro_crew.crew_log import emit as crew_log_emit
+
+    if not crew_log_emit.enabled():
+        return False
+    from kiro_crew.crew_log.session_tree_projection import projection
+
+    return not projection().seeded_for_current_store
+
+
+def _claims_lead_to(state: Any, slot: Any, caller_key: str) -> bool:
+    """Whether *caller_key* is up *slot*'s manager line when unread claims are followed."""
+    seen: set[str] = set()
+    for _ in range(MAX_MANAGER_CHAIN + 1):
+        if slot is None or slot.key in seen:
+            return False
+        seen.add(slot.key)
+        above = session_managers.holder(slot)
+        if above == getattr(slot, "_created_by", ""):
+            # No handoff moved it: an unconfirmed claim stands in for the fenced creator.
+            above = str(getattr(slot, "_unconfirmed_creator", "") or "") or above
+        if above == caller_key:
+            return True
+        slot = state.get_slot(above) if above else None
+    return False
+
+
+def not_creator_answer(
+    slot: Any, caller_key: str, reason: str, *, line_of: Any = None
+) -> tuple[str, str, int]:
+    """The ``(reason, code, status)`` of an ownership refusal of *slot*.
+
+    ``not_creator`` with *reason*, except for a slot whose unconfirmed claim names the
+    caller while the creation records are still being read: the slot stays out of reach,
+    and the caller hears that it can ask again, not that the session is not its own.
+    *line_of* is the dashboard state, given by a check a manager's manager may pass: the
+    same answer then covers a caller further up the line.
+    """
+    if caller_key and creators_loading():
+        if getattr(slot, "_unconfirmed_creator", "") == caller_key or (
+            line_of is not None
+            and manager_chain_snapshot()
+            and _claims_lead_to(line_of, slot, caller_key)
+        ):
+            return TREE_LOADING_REASON, TREE_LOADING_CODE, 409
+    return reason, "not_creator", 403
+
+
 #: The verbs a handoff moves to the new manager: the ones that RUN a session. The
 #: verbs that mint a session or act for its creator's memory (create, fork, rename,
 #: set_model, ...) stay on ``_created_by``, which a handoff never rewrites.
