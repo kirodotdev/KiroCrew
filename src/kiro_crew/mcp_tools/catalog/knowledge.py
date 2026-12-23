@@ -85,12 +85,12 @@ def schemas() -> list[dict[str, Any]]:
                 "document that turned out to be load-bearing -- a design doc, "
                 "spec, RFC, runbook, or wiki page that explains intent, a "
                 "decision, or how something works, and that you would want to "
-                "find again in a future session.\n\n"
+                "find again.\n\n"
                 "It needs knowledge.auto_add_documents (off by default), except "
                 "for a bot with its own library. A refusal naming "
                 "that key means it is off: tell the user, do not retry.\n\n"
                 "Pass the document TEXT you already have as `content` -- this tool "
-                "never opens files, so read the document with your own tools first, "
+                "never opens files, so read the document first, "
                 "then hand over the text. Also pass where it came from as "
                 "`source_uri` (the path or URL you read it from): that is what tells "
                 'two documents apart, so a second "README" does not silently '
@@ -100,7 +100,7 @@ def schemas() -> list[dict[str, Any]]:
                 "SKILL.md), generated or machine-readable files, chat transcripts, "
                 "your own notes and summaries (a bot's SOPs and retros are fine), "
                 "or a page you only skimmed. When in "
-                "doubt, skip it -- a polluted library makes every future search "
+                "doubt, skip it -- a polluted library makes every search "
                 "worse."
             ),
             "inputSchema": {
