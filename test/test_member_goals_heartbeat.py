@@ -914,3 +914,66 @@ def test_a_wake_while_the_bot_is_paused_skips_and_owes_nothing(
     crew_pause.resume(slot.key)
     assert crew_pause.record(slot.key) is None and sent == []
     assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+
+
+# --- A queued message on an idle thread ---------------------------------------
+
+_HELD = {"id": "held", "content": "restored card", "_restored_from_disk": True}
+_SENDABLE = {"id": "q1", "content": "[Cron notification]"}
+
+
+def _queue_wake(monkeypatch: Any, queue: list[dict[str, Any]]) -> tuple[FakeState, str, Any, list]:
+    """An armed heartbeat whose thread holds *queue*; dispatches are recorded."""
+    state = FakeState()
+    slug, slot = _armed(state)
+    slot._queue.extend(dict(item) for item in queue)
+    sent: list[tuple] = []
+    monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k)))
+    monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: True)
+    return state, slug, slot, sent
+
+
+def test_a_held_restored_card_alone_does_not_make_the_bot_busy(_floor_monkeypatch) -> None:
+    """A card that waits for a person is no work coming: the wake starts its turn."""
+    state, slug, slot, sent = _queue_wake(_floor_monkeypatch, [_HELD])
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert len(sent) == 1
+    assert [item["id"] for item in slot._queue] == ["held"]
+
+
+@pytest.mark.parametrize(
+    "queue", [[_SENDABLE], [_HELD, _SENDABLE]], ids=["sendable", "held-then-sendable"]
+)
+def test_a_sendable_entry_on_an_idle_thread_is_named_and_not_called_busy(
+    _floor_monkeypatch, queue: list[dict[str, Any]]
+) -> None:
+    state, slug, _slot, sent = _queue_wake(_floor_monkeypatch, queue)
+    outcome = asyncio.run(goal_reminder.fire(state, _Job(slug)))
+    assert outcome == "skipped: the Bot's queued messages wait to run"
+    assert sent == []
+
+
+@pytest.mark.parametrize("busy", ["turn", "reserved"])
+def test_a_running_or_reserved_thread_with_a_queue_still_skips_as_busy(
+    _floor_monkeypatch, busy: str
+) -> None:
+    state, slug, slot, sent = _queue_wake(_floor_monkeypatch, [_HELD, _SENDABLE])
+    if busy == "turn":
+        slot.task = DashboardTurn()  # type: ignore[assignment]
+    else:
+        slot._turn_admission_reserved = True
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "skipped: the Bot is busy"
+    assert sent == []
+
+
+def test_a_thread_wake_waits_for_sendable_entries_and_not_for_held_cards() -> None:
+    """Worker reports and the other thread wakes read the same queue rule."""
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    state = FakeState()
+    _slug, slot = _armed(state)
+    assert mate_thread_wakes._idle(slot)
+    slot._queue.append(dict(_HELD))
+    assert mate_thread_wakes._idle(slot)
+    slot._queue.append(dict(_SENDABLE))
+    assert not mate_thread_wakes._idle(slot)

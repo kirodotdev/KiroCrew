@@ -324,9 +324,12 @@ async def _wake_one(
         return False
     if crew_pause.holds_slot(slot):
         return False
-    if getattr(slot, "_queue", None):
+    from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
+
+    if holds_sendable_entry(getattr(slot, "_queue", None)):
         # A thread with a turn queued is skipped and tried again on the next tick:
-        # booking it here would lose the wake if that queued turn is cancelled.
+        # booking it here would lose the wake if that queued turn is cancelled. A
+        # held restored card waits for a person and never runs, so it does not count.
         return False
     if goal_reminder._monitor_loop_drives(slot_key):
         return False
