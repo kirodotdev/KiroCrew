@@ -755,9 +755,10 @@ async def steer(self: AcpClient, message: str, *, origin: str = STEER_ORIGIN_USE
     return sent
 
 
-def forget_refused_steer(self: AcpClient) -> None:
-    """The caller dropped the last message it queued for a refused :meth:`steer`."""
-    workflow_steer.forget_refused(self)
+def forget_refused_steer(self: AcpClient, *texts: str) -> None:
+    """The caller dropped the message it queued for the refused :meth:`steer` of one of
+    *texts*; with none given, the last one it had queued."""
+    workflow_steer.forget_refused(self, texts)
 
 
 def _steering_request_ready(self: AcpClient) -> bool:
