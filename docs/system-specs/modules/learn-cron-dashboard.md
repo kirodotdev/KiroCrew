@@ -2894,6 +2894,76 @@ detail panel.
   `DELETE /api/crons/<id>`; the menu hands focus to the dialog and back to its
   trigger (`useMenuOpensDialog`).
 
+### Automations tab (Feature Preview `automations`)
+
+With the `automations` Feature Preview on (Settings > Developer, "Automations
+tab", default off), Customize shows an **Automations** tab in its Automation
+group, after Workflows (`website/src/pages/overview/AutomationsTab.tsx`,
+`/capabilities?tab=automations`). It has no rail row of its own: like the other
+Customize tabs it is a `pinnable` surface (`CAPABILITY_SUB_ITEM_NAV`, carrying
+`previewFlag`), so it reaches the command palette and can be pinned only while the
+preview is on. Off, Customize is unchanged: `CapabilitiesPage.automationsPreview.test.tsx`
+pins the off rail to main's tabs and the on markup to the off markup plus the one
+tab button, and neither calls the route below. The Schedule page is the same
+either way (`SchedulePage.automationsPreview.test.tsx`).
+
+The tab reads `GET /api/automations` (`dashboard/handlers/automations.py`,
+owner-only through `require_owner_dashboard_request`, so an app token is refused
+even with a grant for the path; 404 `preview_off` while the preview is off), which answers
+`automations_inventory.collect`: one read of each trigger store, off the event
+loop, with no lock and no write, so no store's bytes or mtime change. Each store
+reports `ok`, `missing` or `unreadable` (with the error; a store whose location
+cannot be resolved, such as a cron directory the gateway may not search, is
+`unreadable` alone), and `total`, shown at
+the top of the tab, is the sum of the stores' rows. Rows are grouped by trigger:
+
+| Group | Section | Store (`source`) | Open |
+|---|---|---|---|
+| Time | Schedules | `crons.json` (`cron`), every job but a check-in; its state follows `CronJob.health()` (auto-paused, a disabled one-shot whose run failed reads failing, a person's pause reads paused) and a run held for its usage limit reads `held (usage limit)` (`held_for_usage_limit`), not failing; a job's owner is who made it (`created_by`, else the Bot that called `cron_add`, `owner_member_id`, else the session holding it, `session_key`), never the member chosen to run it; the stale-wake job is listed here, `managed`; a schedule shows no target, since where a job delivers is decided at fire time from several fields (`cron_delivery`: a target chat unless hidden, a channel and thread, a pin, a Crew API conversation) and the tab does not re-derive it; its Open link shows the job; with the cron scheduler not running in this gateway (`--no-crons`; the cron service's own `status()["running"]`) every cron row reads `not running (The cron scheduler is not running)` with no next fire | the job on the Schedule page (`/schedule?job=<id>`); the stale-wake job none |
+| Time | Check-ins | `crons.json` (`cron`), kind `check-in`, `managed`: a goal check-in, which `GET /api/crons` leaves out; its target is its Bot, whose thread it wakes | the Bot (`/members?member=<name>`, the check-in's slug resolved to its roster name; none when no Bot holds the slug) |
+| Time | HEARTBEAT.md tasks | `HEARTBEAT.md` (`heartbeat`), `managed`, decoded as the heartbeat reads it (`utf-8-sig`, stripped), each task's id a hash of its text and delivery target (an occurrence number only for identical pairs), so a cycle that removes a task above it does not move the page's open details onto another; until the gateway starts its heartbeat service (after memory preparation; handed to the dashboard as `state.heartbeat_svc`, read through `HeartbeatService.running`) each task reads `not running (The heartbeat is not running)` | none |
+| Watches | Loops, Monitors, Patrols | `autonudge.json` (`autonudge`), split by `kind`; a next fire only for a loop whose state is `on` (a stopped loop, or one held for an approval or a person, keeps its deadline but starts no turn); an unanswered approval holds a prompt loop but not a structured monitor, whose tick keeps firing (as `/api/autonudge` reads `paused_for_approval`); with no AutoNudge service in this gateway, or one whose store load was refused (`AutoNudgeService.load_refused`, an unreadable sidecar: it arms and fires nothing until a restart), each saved row reads `not running (AutoNudge is not running)`; with the service running, a loop's state and deadline come from the loop it holds (`AutoNudgeService.list_all`, read on the event loop), and a saved row it did not load (a row its load could not parse is kept in the file but armed with no timer) reads `not running (AutoNudge did not load this loop)` | the chat (`/chat?slot=<slot>`); none for a loop bound to a messaging session (`is_channel_key`) |
+| Events | Webhook sources | the webhook token store (`webhook_source`), with no last fire (its `last_used_at` records authentication, not a run), plus the config-held `hooks.webhook_token`, listed with or without a store but not while the store is unreadable (intake refuses every source then); decoded and validated by the store's own `webhooks.token_rows` and `webhooks.stored_switch` from one read, so a BOM-marked store reads and a row without a hash makes the store unreadable, as at intake; a source the `webhooks` governance scope refuses reads `off (<reason>)`, as intake reads it | `/webhooks` |
+| Events | Webhook callbacks | `hooks.json` (`register_hook`); no last fire, since registering is not running | `/webhooks` |
+| Events | Resource subscriptions | the resource subscription store (`resource_subscription`): each held and each paused URI in the state the subscription list shows (`resource_subscriptions.rows_for`: a pause or the daily wake limit, with its reason), keyed by the subscription id; with no subscription service holding them in this gateway (not started, or its startup store read failed) each reads `not running (Resource subscriptions is not running)` (the running service, not the configured switch, since a switch change takes effect at restart) | a dashboard chat (`/chat?sid=<slot>`, the stored `dashboard:` prefix removed); none for another channel |
+
+The groups are underline sub-tabs, laid out as the Memory page lays out its
+categories: Time, Watches and Events, each with its row count, Time open by
+default and the last one opened kept in this browser (`kc-automations-tab`,
+synced like `kc-cron-folders-collapsed`). In a tab each section is a list, not a
+table, so nothing scrolls sideways at a narrow width: a row shows its name, a
+state chip (the state's one word, translated: Active, Paused, Held, Off, Not
+running, Failing for `on, last error` ...; the full state and its reason stay
+in the row's details, where they wrap) and one meta line (kind, translated; owner; next and last run as relative time),
+and opens in place (`aria-expanded`) to its fields and an Open link named for
+the page it goes to (`openLabel`: Open in Schedule, Open Bot, Open chat, Open in
+Webhooks; Open for any other page). A row
+carries its kind, owner, target, next and last fire, state and Open path, and a
+**Managed** badge when `managed`; never a cron message, script or summary (a
+HEARTBEAT.md task's line is its name, shown to the owner who wrote it). Names,
+owners and targets are credential-redacted and capped at 160 characters, and so
+is a state that carries stored text (a loop's stop reason, a job's last status,
+a refusal); a row's id is the stored id when that is short and redaction leaves
+it whole, else a digest of the full stored id (`_row_id`), so two stored ids
+never share one row's open details; a
+stored time that is not a positive finite number (`1e999` decodes to infinity)
+is dropped, so one bad value cannot make the response invalid JSON. MCP
+events subscriptions have no store (the channel host computes them at boot) and
+are not listed. An unreadable store's section names the file to fix (`store_fix`, the store
+path's file name), or asks to let Kiro Crew read it when the read was refused
+(`access_denied`; a refused lookup names the path it could not reach), and shows
+the store's own error on the line under it, the notice's message, so it is
+visible and the agent hand-off carries it; an Open link whose decoded
+text redaction would change is dropped for every row (`_egress_row`, the one
+place rows leave through, which also redacts every text field and the id), since it is
+built from the stored identifier the row shows redacted; a failed
+read of the route shows one `ErrorNotice`; both offer **Ask the agent**. An
+unreadable store also marks its sub-tab and the page total incomplete, so a
+failed read never reads as an empty tab before the tab is opened. The tab
+reads the route again on every visit (`refetchOnMount: 'always'`) and every 30 s
+while open, so a change made on a control page, or by the scheduler itself (a
+one-shot job removing itself), shows without a reload.
+
 ### Schedule Page Templates (Featured Row + Gallery)
 
 Schedule templates live in `SCHEDULE_PRESETS` (`website/src/utils/schedulePresets.tsx`). Each `SchedulePreset` carries an id, icon (lucide), title, description, human-readable cadence, a `category` (`hygiene | quality | security | ops | comms | knowledge` — section order and labels exported as `PRESET_CATEGORIES`), an optional `featured` flag, and a `CronPrefill` payload (name, message, and schedule mode + values). Preset prompts follow two authoring rules: a **silence-on-no-signal** clause ("if none, end silently") so polling-style jobs don't spam notifications — paired with `CronPrefill.silent = true`, without which the saved job still auto-delivers an empty-reply placeholder every quiet run (`cron_verdict._GateTally.empty_reply_placeholder`: `_Silent run completed -- delivery attempted via send_message (N tool calls ran)._` when an approved `send_message` ran, `_Completed with no reply text -- N tool calls ran._` when other tools ran, and `_No response._` only when no tool call was approved), so those prompts deliver positive findings via `send_message`, and **stateless trigger anchors** (a fixed time window like "failed within the last 30 minutes", a state predicate like "has no reply from this agent yet", or search-before-acting dedup) rather than "since the last run", because cross-run session memory is best-effort and prompt text is copied into the user's saved job at save time. Guardrail sentences in prompts (never push to the default branch, never merge, never echo secret values) are advisory instructions to the agent, not an enforced security boundary.

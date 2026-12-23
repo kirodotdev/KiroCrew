@@ -143,6 +143,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # `kirocrew project-settings status`: values and hook commands, redacted before
         # they are printed to the owner's own terminal.
         "project_settings_cli.py",
+        # Pure derivation: `collect` redacts each trigger row's name, owner and
+        # target as it builds the inventory and emits nothing; the
+        # `GET /api/automations` route that serves the rows is the egress.
+        "automations_inventory.py",
         # Pure derivation: `shape_snapshot` runs the page's `page_safe_for` on each
         # bound field value before a widget block reads it, `redact_via_context` on
         # each string before the sanitizer seam, and `page_safe_for` again on the
