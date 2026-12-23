@@ -3283,7 +3283,8 @@ surface kept rendering pre-edit content. The frontend closes that gap with
   artifact event and no comment — and the detail page already refetches when
   editing ends.
 - Inert for artifacts with no `source_path`, and inert after an SSE failure
-  (`useFileWatch` closes the stream rather than reconnecting), which degrades to
+  (`useFileWatch` closes the stream rather than reconnecting: artifact surfaces
+  do not pass the `reconnect` option side-panel file tabs use), which degrades to
   the previous manual-reload behavior.
 - **Side-panel tabs watch only while visible.** `SidePanel` keeps every tab
   mounted, so `ArtifactPanel` passes its `active` flag: a hidden artifact tab

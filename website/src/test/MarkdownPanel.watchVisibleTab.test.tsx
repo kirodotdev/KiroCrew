@@ -97,6 +97,7 @@ const { copyToClipboard } = await import('../utils/clipboard')
 const { i18nT } = await import('../i18n/t')
 const { i18next } = await import('../i18n/all')
 const { default: MarkdownPanel, MISSING_FILE_RETRY_MS, MISSING_FILE_RETRY_MAX_MS } = await import('../components/MarkdownPanel')
+const { FILE_WATCH_RETRY_BASE_MS } = await import('../hooks/useFileWatch')
 
 /** Reads of `path` that went through `fetchFileRead` -- fresh fetches of the
  *  disk, as opposed to `readsOf`, which counts what the network saw. The two
@@ -320,6 +321,34 @@ describe('MarkdownPanel — the file watch follows the visible tab', () => {
     // emptied meanwhile (`api_file_watch` emits only when content differs from
     // its initial empty string).
     expect(fileReads).toEqual(['/tmp/c.md'])
+  })
+
+  it('reopens a dropped stream on the visible tab and re-reads the file once it is back (#57729)', async () => {
+    // A gateway restart or a network drop fires the stream's error. The tab
+    // stays visible and clean, so neither hiding it nor leaving edit mode will
+    // ever owe it a read: the stream has to come back on its own, and the
+    // change made while it was down has to land without a frame.
+    const onDiskContent = vi.fn()
+    render(<SixTabs activePath="/tmp/c.md" onDiskContent={onDiskContent} />, { wrapper })
+    await waitFor(() => expect(openStreams()).toHaveLength(1))
+    await queriesLanded()
+    await settle()
+    expect(readsOf('/tmp/c.md')).toBe(1)
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await act(async () => { openStreams()[0].onerror?.() })
+    disk.set('/tmp/c.md', '# /tmp/c.md\n\nwritten while the stream was down\n')
+    expect(openStreams()).toHaveLength(0)
+    // No read while the reopen is pending: it would fail during an outage.
+    await advanceRetry(FILE_WATCH_RETRY_BASE_MS)
+    expect(StubEventSource.instances).toHaveLength(2)
+    expect(watchedPath(openStreams()[0])).toBe('/tmp/c.md')
+    expect(readsOf('/tmp/c.md')).toBe(1)
+
+    await act(async () => { openStreams()[0].onopen?.() })
+    await advanceRetry(0)
+    expect(readsOf('/tmp/c.md')).toBe(2)
+    expect(onDiskContent).toHaveBeenCalledWith('/tmp/c.md', '# /tmp/c.md\n\nwritten while the stream was down\n', false)
   })
 
   it('re-reads a remounted visible tab, so a file emptied while the panel was unmounted is adopted', async () => {
