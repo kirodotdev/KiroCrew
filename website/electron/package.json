@@ -271,6 +271,7 @@
       "html-fullscreen.js",
       "fullscreen-transition-watch.js",
       "fullscreen-top-reserve.js",
+      "gateway-socket.js",
       "gateway-stop.js",
       "gateway-wait.js",
       "sandbox-profile.js",
