@@ -30,12 +30,16 @@ from kiro_crew.service.linux_systemctl import (
     _systemctl,
     _unit_state,
     _UnitState,
+    _user_scope_unreachable_reason,
 )
 from kiro_crew.service.linux_unit import (
     _SYSTEMD_BOOTED_DIR,
     ENV_DIR,
     ENV_FILE_PATH,
     UNIT_PATH,
+    USER_UNIT_SUBDIR,
+    _current_user,
+    _home_for_user,
     user_unit_file_path,
 )
 
@@ -52,8 +56,9 @@ class UninstallReport:
       unlinked, or a fileless unit stopped and ``daemon-reload``ed away).
     - ``unfinished``: a teardown was attempted and did not finish. That covers a
       refused ``stop``/``disable``; a unit still running, or unreadable, after
-      ``stop``; no ``sudo`` for the system scope, or its manager unreachable while
-      ``/run/systemd/system`` says one runs; a refusal (alias, unverified ``Id``,
+      ``stop``; no ``sudo`` for the system scope; either scope's manager
+      unreachable while ``/run/systemd/system`` says one runs and the unit file
+      is on disk; a refusal (alias, unverified ``Id``,
       running non-``loaded`` unit) that leaves a running unit or the file at
       ``UNIT_PATH`` behind; a failed unlink after a stop; and a rejected closing
       ``daemon-reload`` (the manager still holds the old definition).
@@ -197,6 +202,19 @@ def _installer_unit_path(*, user: bool) -> str:
     system unit at :data:`UNIT_PATH`, the per-user unit the SELinux remedy
     stands up at :func:`user_unit_file_path`."""
     return str(user_unit_file_path()) if user else str(UNIT_PATH)
+
+
+def _service_account_user_unit() -> str:
+    """The per-user unit file of the account whose user scope this is.
+
+    :func:`user_unit_file_path` reads this process's home, which under ``sudo``
+    is usually root's. In a root shell the user scope belongs to ``SUDO_USER``
+    (:func:`_user_scope_unreachable_reason`), so that account's home comes from
+    :func:`_home_for_user`. Anywhere else, the installer's own path."""
+    if _user_scope_unreachable_reason() is None:
+        return _installer_unit_path(user=True)
+    home = _home_for_user(_current_user())
+    return str(Path(home) / USER_UNIT_SUBDIR / f"{SERVICE_NAME}.service")
 
 
 @dataclass(frozen=True)
@@ -466,6 +484,16 @@ def _teardown_scope(*, user: bool) -> _ScopeTeardown:
     state = _unit_state(user=user)
     if not state.reachable:
         if user:
+            if _SYSTEMD_BOOTED_DIR.is_dir() and os.path.lexists(_service_account_user_unit()):
+                # The user manager may well run the unit; the file stays, unfinished,
+                # for a shell that reaches it, as in the system scope below.
+                return _ScopeTeardown(
+                    f"left in place (the user manager is not reachable from this shell: "
+                    f"{state.error}; whether the unit is running cannot be confirmed from "
+                    f"here, so its file was not removed -- run this from the user's own "
+                    f"login session)",
+                    finished=False,
+                )
             return _ScopeTeardown(f"not reachable from this shell ({state.error})")
         if not _SYSTEMD_BOOTED_DIR.is_dir():
             # No manager can exist here (sd_booted(3)'s test), so nothing runs

@@ -8,6 +8,7 @@ unit file in place.
 from __future__ import annotations
 
 import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -101,6 +102,61 @@ class TestLinuxServiceScopesUninstall:
         assert "system scope: not installed" in out
         assert "user scope: not installed" in out
         assert "stopped and removed" not in out
+
+    def test_an_unreachable_user_manager_keeps_the_user_unit_file_and_fails(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """`sudo kirocrew service uninstall`, or an ssh shell with no user bus, on a
+        host whose user unit is installed: the user manager may well run the unit,
+        so the file stays and the scope is unfinished, as the system scope does."""
+        from kiro_crew.service import controller
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setattr(svc_linux, "_SYSTEMD_BOOTED_DIR", tmp_path)
+        fragment = tmp_path / ".config" / "systemd" / "user" / _UNIT
+        fragment.parent.mkdir(parents=True)
+        fragment.write_text(_OURS_UNIT_TEXT, encoding="utf-8")
+        run = _fake_systemctl(system=None, user_bus_error=_NO_BUS)
+        with (
+            patch("kiro_crew.service.linux.subprocess.run", side_effect=run),
+            patch("kiro_crew.service.controller.current_platform", return_value=Platform.SYSTEMD),
+            patch.object(svc_linux, "remove_apparmor_profile", return_value=MagicMock(message="")),
+        ):
+            report = svc_linux.uninstall()
+            rc = controller.uninstall_service()
+
+        assert report.user.startswith("left in place (the user manager is not reachable")
+        assert _NO_BUS in report.user
+        assert "user" in report.unfinished
+        assert fragment.exists()
+        assert rc == 1
+        assert "Warning: user scope: left in place" in capsys.readouterr().out
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="a sudo root shell is POSIX")
+    def test_a_root_shell_reads_the_sudo_users_unit_file(self, tmp_path, monkeypatch):
+        """`sudo kirocrew service uninstall` runs with root's home, but the user
+        scope is the SUDO_USER's: their unit file keeps the scope unfinished."""
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 0, raising=False)
+        monkeypatch.setenv("SUDO_USER", "alice")
+        monkeypatch.setattr(svc_linux, "_SYSTEMD_BOOTED_DIR", tmp_path)
+        alice = tmp_path / "alice"
+        monkeypatch.setattr(
+            svc_linux, "_home_for_user", lambda name: str(alice if name == "alice" else tmp_path)
+        )
+        fragment = alice / ".config" / "systemd" / "user" / _UNIT
+        fragment.parent.mkdir(parents=True)
+        fragment.write_text(_OURS_UNIT_TEXT, encoding="utf-8")
+        run = _fake_systemctl(system=None)
+        with patch("kiro_crew.service.linux.subprocess.run", side_effect=run):
+            report = svc_linux.uninstall()
+
+        assert report.user.startswith("left in place (the user manager is not reachable")
+        assert "alice" in report.user
+        assert "user" in report.unfinished
+        assert fragment.exists()
+        assert self._user_calls(run) == []
 
     def test_uninstall_leaves_an_unreachable_user_scope_alone_and_names_it(self):
         from kiro_crew.service import linux as svc_linux

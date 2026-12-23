@@ -1016,7 +1016,8 @@ of your own, or a distribution's, that holds the name is left untouched and is
 not stopped. Run these as your own
 account, not under `sudo`: a root shell cannot reach your user manager, and the
 commands then report `user scope: not reachable from this shell` rather than
-guessing. `service install` itself writes a system unit. Installing kirocrew
+guessing. `service uninstall` from such a shell can instead report
+`Warning: user scope: left in place`: it keeps your user unit file and exits 1. `service install` itself writes a system unit. Installing kirocrew
 onto a system-labelled path such as `/usr/local/bin` also avoids the problem.
 
 ### SELinux labels on files the service writes
