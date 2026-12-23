@@ -1516,7 +1516,8 @@ export default function ChatPane({
               full window. */}
           {/* `data-question-slot`: the Crew tab's "Answer in chat" scrolls here. */}
           <div data-question-slot={slotKey}>
-          <div data-answer-cards="question">
+          {/* Read only, the Answer jump looks for it here; any other pane keeps today's markup. */}
+          <div data-answer-cards={readOnly ? 'question' : undefined}>
           <PendingQuestionCard
             slotKey={slotKey}
             onFallbackSend={(text, questions) => {

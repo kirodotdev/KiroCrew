@@ -19,6 +19,7 @@ import type { ReactNode } from 'react'
 import { ApiError } from '../../../api/apiError'
 import { PREVIEW_BOT_MESSAGING } from '../../../utils/previewFlags'
 import { KILLING_ESCAPE_MS } from '../../../hooks/useStopEscapeHatch'
+import { SOFT_STOP_DEBOUNCE_MS } from '../../chat/types'
 import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, useBotHomeStream } from './BotHomeStream'
 import { botMessagingView, setBotMessagingDraft, useBotMessagingView } from './useBotMessaging'
@@ -160,6 +161,27 @@ describe('Bot home stream', () => {
     await act(async () => { fireEvent.click(within(within(line).getByTestId('bot-home-stop')).getByTestId('stop-button-armed')) })
     await waitFor(() => expect(stopCall).toHaveBeenCalledWith('member-momo'))
     expect(within(line).queryByTestId('bot-home-status-transcript')).toBeNull()
+    act(() => { store.dispatch(sseSlots([] as never)) })
+  })
+
+  it('Stop, leave, come back, Stop again: the second press is another soft stop, never a surprise force', async () => {
+    act(() => { store.dispatch(sseSlots([{ key: 'member-momo', title: 'momo', messages: 1, running: true, mode: 'member' }] as never)) })
+    const soft = vi.spyOn(api, 'stopChatSlot').mockResolvedValue({ ok: true } as never)
+    const force = vi.spyOn(api, 'stopChatSlotForce').mockResolvedValue({ ok: true } as never)
+    const press = async () => {
+      const line = await screen.findByTestId('bot-home-status-line')
+      await act(async () => { fireEvent.click(within(within(line).getByTestId('bot-home-stop')).getByTestId('stop-button-armed')) })
+    }
+    const first = render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'tool', label: 'Running tests' }} />, { wrapper: wrap })
+    await press()
+    await waitFor(() => expect(soft).toHaveBeenCalledTimes(1))
+    first.unmount()
+    // Past requestStop's soft-stop debounce (SOFT_STOP_DEBOUNCE_MS), which would swallow the press.
+    await act(async () => { await new Promise(r => setTimeout(r, SOFT_STOP_DEBOUNCE_MS + 50)) })
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'tool', label: 'Running tests' }} />, { wrapper: wrap })
+    await press()
+    await waitFor(() => expect(soft).toHaveBeenCalledTimes(2))
+    expect(force).not.toHaveBeenCalled()
     act(() => { store.dispatch(sseSlots([] as never)) })
   })
 
