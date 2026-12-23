@@ -383,13 +383,13 @@ class TestEgress:
 
     @pytest.mark.parametrize(
         "text, expected",
-        [("", 0), ("abc", 3), ("z" * (mr.MAX_MESSAGE_CHARS + 10), mr.MAX_MESSAGE_CHARS)],
+        [("", 0), ("abc", 3), ("z " * (mr.MAX_MESSAGE_CHARS // 2 + 5), mr.MAX_MESSAGE_CHARS)],
     )
     def test_the_message_is_capped(self, text, expected):
         assert mr.message_chars(text) == expected
 
     def test_the_excerpt_the_request_carries_is_the_one_message_chars_measures(self):
-        text = "y" * (mr.MAX_MESSAGE_CHARS + 500)
+        text = "y " * (mr.MAX_MESSAGE_CHARS // 2 + 250)
         state = mr.build_state(text, [{"key": "a", "snippet": "s"}])
         assert len(state["message"]) == mr.message_chars(text) == mr.MAX_MESSAGE_CHARS
 
