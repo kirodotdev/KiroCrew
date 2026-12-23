@@ -641,7 +641,7 @@ async def _prompt_loop(
                                     _idle_secs,
                                     logged,
                                 )
-                                await self.cancel_session()
+                                await self.cancel_session(recovery=True)
                                 _raise_acp_error(
                                     {"message": provider_line[1], "data": provider_line[1]},
                                     self._advertised_model_ids(),

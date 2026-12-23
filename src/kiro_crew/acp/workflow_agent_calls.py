@@ -520,9 +520,9 @@ async def next_frame(
     A response read while a call waits is returned after one more look and its results.
 
     *agent_turn_id* is the id a turn the agent started ends under; None in any other
-    turn. In a session that ran a Workflow such a turn's wait is always cut into slices,
-    and once a person's message waits and only agents work in it, or a Stop ended the
-    Workflow (``workflow_steer.may_end``), its end is returned as soon as nothing more
+    turn. In a session that ran a Workflow, or that saw or runs a background Agent, such a turn's
+    wait is always cut into slices, and once a person's message waits and only agents work in it, or a Stop ended them
+    (``workflow_steer.may_end``), its end is returned as soon as nothing more
     arrives.
     """
     deadline = time.monotonic() + timeout
@@ -535,7 +535,11 @@ async def next_frame(
         watching = calls is not None and bool(calls.open) and _ran_workflow(reader)
         answer = None
         if calls is not None:
-            if agent_turn_id is not None and _ran_workflow(reader):
+            if agent_turn_id is not None and (
+                _ran_workflow(reader)
+                or reader._native_child_turn
+                or workflow_steer.running_children(reader)
+            ):
                 agent_turn = True
                 watching = watching or bool(calls.steer.unproven)
             due = calls.answer is None and time.monotonic() >= calls.next_poll
@@ -549,12 +553,27 @@ async def next_frame(
             if calls.ready:
                 return calls.ready.popleft()
             answer, calls.answer = calls.answer, None
-        ending = agent_turn and calls is not None and workflow_steer.may_end(reader, calls.steer)
+        # With no Agent running, a silent turn may be Claude about to answer: only a Stop
+        # ends that one.
+        ending = (
+            agent_turn
+            and calls is not None
+            and bool(
+                reader._cancelled
+                or _ran_workflow(reader)
+                or workflow_steer.running_children(reader)
+            )
+            and workflow_steer.may_end(reader, calls.steer)
+        )
         sliced = (watching or agent_turn) and remaining > POLL_SECS
         wait = POLL_SECS if sliced else remaining
         if ending:
             wait = min(wait, workflow_steer.QUIET_SECS)
-        elif agent_turn and calls is not None and calls.steer.stopping:
+        elif (
+            agent_turn
+            and calls is not None
+            and (calls.steer.stopping or calls.steer.stopping_children)
+        ):
             sliced = sliced or wait > workflow_steer.STOP_POLL_SECS
             wait = min(wait, workflow_steer.STOP_POLL_SECS)
         started = time.monotonic()

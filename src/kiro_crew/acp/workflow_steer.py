@@ -21,6 +21,11 @@ the agent, which a steer does not touch. Three things follow, for ``AcpClient`` 
   the Workflow's end. With no such report the cancel's grace window runs out as for any
   agent that does not answer.
 
+* A background Agent's calls name their Agent call, so they need no proof, and a turn of
+  them alone gives way to a waiting message the same way. Claude Code goes on with such an
+  agent after a Stop, so :func:`stop_children` stops each one that ran, and
+  :func:`may_end` ends the turn once every one reported its end.
+
 A call with no proof counts as Claude's own.
 """
 
@@ -83,6 +88,10 @@ STOP_POLL_SECS = 0.2
 #: open calls, or for Claude to start on a Workflow that finished just before the Stop.
 STOP_SETTLE_SECS = 2.0
 
+#: The roster message of a child that ended because it was stopped
+#: (``client_native_children._standard_state_status``).
+CHILD_STOPPED = "cancelled"
+
 #: What only Claude itself sends on the root session, beside its tool calls.
 ROOT_ACTIVITY_KINDS = frozenset(
     {UPDATE_AGENT_MESSAGE_CHUNK, UPDATE_AGENT_THOUGHT_CHUNK, UPDATE_PLAN, UPDATE_NOTICE}
@@ -111,8 +120,13 @@ class WorkflowSteer:
     gave_way: bool = False
     #: That message was refused in the turn being read, so it counts from that turn's end.
     asked_here: bool = False
+    #: The turn being read is one the agent started.
+    agent_turn: bool = False
     #: The Workflow tasks that ran when this turn was stopped.
     stopping: frozenset[str] = frozenset()
+    #: The background Agents, by child session id, that this turn saw or that still ran
+    #: when it was stopped.
+    stopping_children: frozenset[str] = frozenset()
     #: When all of those had ended (monotonic).
     stopped_at: float | None = None
 
@@ -210,7 +224,9 @@ def start_dispatch(state: WorkflowSteer, *, prompted: bool) -> None:
     state.root_worked = False
     state.unproven.clear()
     state.asked_here = False
+    state.agent_turn = not prompted
     state.stopping = frozenset()
+    state.stopping_children = frozenset()
     state.stopped_at = None
     if prompted or (
         state.asked_at is not None and time.monotonic() - state.asked_at > ASK_CARRY_SECS
@@ -227,6 +243,7 @@ def end_turn(reader: Any) -> None:
     state = _state(reader)
     if state is None:
         return
+    state.agent_turn = False
     for _, text, origin in getattr(reader, "_steers_held", None) or ():
         note_refused(reader, origin, text)
     if getattr(reader, "_steers_accepted", None):
@@ -336,12 +353,38 @@ def note_agent_turn_frame(state: WorkflowSteer, session_id: str, msg: JsonRpcMes
             state.unproven.clear()
 
 
+def running_children(reader: Any) -> frozenset[str]:
+    """The background Agents of *reader* whose last report left them running."""
+    return frozenset(
+        child
+        for child, row in reader._native_child_rows.items()
+        if row["status"].get("type") == "working"
+    )
+
+
+async def stop_children(reader: Any) -> None:
+    """Ask Claude Code to stop each background Agent the Stop found running.
+
+    The interrupt of a ``session/cancel`` naming the session spares them. Only in a turn
+    the agent started: a prompt's turn is answered ``cancelled``, and its Agents go on.
+    """
+    state = _state(reader)
+    running = running_children(reader) & state.stopping_children if state is not None else ()
+    for child in sorted(running):
+        await reader.cancel_native_child(child)
+
+
 def note_stop(reader: Any) -> None:
-    """A person's Stop is about to be sent: remember which Workflows it has to end.
+    """A person's Stop is about to be sent: remember which Workflows and, in a turn the
+    agent started, which background Agents it has to end.
 
     A second Stop of the same turn keeps what the first one found.
     """
     state = _state(reader)
+    if state is not None and state.agent_turn and not state.stopping_children:
+        # One that ended in this turn counts too: with none running, its end is all there
+        # is to close the turn by.
+        state.stopping_children = running_children(reader) | frozenset(reader._native_child_turn)
     if state is not None and not state.stopping:
         state.stopping = frozenset(
             task_id
@@ -351,11 +394,13 @@ def note_stop(reader: Any) -> None:
 
 
 def _stop_landed(reader: Any, state: WorkflowSteer) -> bool:
-    """Whether Claude Code ended every Workflow the Stop found running."""
-    if not state.stopping or not reader._cancelled:
+    """Whether Claude Code ended every Workflow and Agent the Stop found running."""
+    if not (state.stopping or state.stopping_children) or not reader._cancelled:
         return False
     records = [reader._raw_sdk.tasks.get(task_id) for task_id in state.stopping]
-    if not all(record is not None and record.ended for record in records):
+    if state.stopping_children & running_children(reader) or not all(
+        record is not None and record.ended for record in records
+    ):
         state.stopped_at = None
         return False
     if state.stopped_at is None:
@@ -389,12 +434,19 @@ def _stop_done(reader: Any, state: WorkflowSteer) -> bool:
     if any(liveness_key(call_id) in state.agents for call_id in reader._raw_sdk.agent_calls.open):
         return False
     tasks = reader._raw_sdk.tasks
-    return _settled(state) or all(tasks[task].ended == END_STOPPED for task in state.stopping)
+    return _settled(state) or (
+        all(tasks[task].ended == END_STOPPED for task in state.stopping)
+        and all(
+            reader._native_child_rows[child]["status"].get("message") == CHILD_STOPPED
+            for child in state.stopping_children
+            if child in reader._native_child_rows
+        )
+    )
 
 
 def may_end(reader: Any, state: WorkflowSteer) -> bool:
     """Whether the agent-started turn *reader* reads can end: for a waiting message, or
-    because it was stopped and the Workflow has ended.
+    because it was stopped and its agents have ended.
 
     Not while an approval or a question of the turn is unanswered: the next turn would
     answer it as left over. Not once the process closed its output: the turn's loop
@@ -422,14 +474,14 @@ def end_frame(reader: Any, state: WorkflowSteer, turn_id: int) -> JsonRpcMessage
     """
     if reader._cancelled:
         logger.info(
-            "agent-started turn on %s was stopped, and its Workflow with it", reader._session_id
+            "agent-started turn on %s was stopped, and its agents with it", reader._session_id
         )
         return JsonRpcMessage(id=turn_id, result={"stopReason": STOP_REASON_CANCELLED})
     if not state.gave_way:
         state.asked_at = time.monotonic()
         state.gave_way = True
     logger.info(
-        "agent-started turn on %s ends for a waiting message; the Workflow's agents go on",
+        "agent-started turn on %s ends for a waiting message; its agents go on",
         reader._session_id,
     )
     return JsonRpcMessage(id=turn_id, result={"stopReason": STOP_REASON_END_TURN})

@@ -142,6 +142,8 @@ async def cancel(
         METHOD_CANCEL,
         {"sessionId": self._session_id},
     )
+    if not _stale_probe:
+        await workflow_steer.stop_children(self)
     # An MCP elicitation still waiting on a person is answered ``cancel`` on the
     # same path: the engine holds its tool call open until the ask is answered,
     # and a session/cancel alone would leave that request unanswered on the
