@@ -1,6 +1,6 @@
 /**
  * Settings -> Remote Crew: the launch-job predicates, the remembered launch-form
- * keys, the size tiers the launcher offers (kept in step with cloud/sizes.py),
+ * keys, the size tiers the launcher offers (from utils/crewSizeTiers),
  * and the sentences a sign-in failure is shown as. Pure logic, no JSX; read by
  * `RemoteCrewPanel.tsx` and its two component owners.
  */
@@ -12,6 +12,7 @@ import {
   launchIsInFlight,
 } from '../../utils/remoteCrew'
 import { i18nT } from '../../i18n/t'
+import type { SizeTier } from '../../utils/crewSizeTiers'
 
 /** A launch job the user is still waiting on (not yet a switchable crew). The
  *  status list is the shared one in utils/remoteCrew, so the Members page's
@@ -176,36 +177,7 @@ export function cancelCopy(job: LaunchJob) {
     }
 }
 
-/** Size tiers offered in the launcher, laddered by how many sub-agents run at
- *  once (CPU-bound, see cloud/sizes.py). Kept in sync with sizes.py's arm64
- *  lane; the numbers are display-only and match `SizeTier`. */
-export interface SizeTier {
-  key: 'light' | 'balanced' | 'power' | 'light-x86' | 'balanced-x86' | 'power-x86'
-  /** Which label/description to reuse — the x86 lane mirrors the arm64 shapes. */
-  family: 'light' | 'balanced' | 'power'
-  arch: 'arm64' | 'x86_64'
-  instanceType: string
-  vcpu: number
-  ramGb: number
-  diskGb: number
-  /** sizes.py's `approx_usd_per_hr`: the PRICE_REGION on-demand rate, display only. */
-  approxUsdPerHr: number
-  subagents: number
-  recommended?: boolean
-}
-export const SIZE_TIERS: SizeTier[] = [
-  { key: 'light', family: 'light', arch: 'arm64', instanceType: 't4g.xlarge', vcpu: 4, ramGb: 16, diskGb: 40, approxUsdPerHr: 0.134, subagents: 3 },
-  { key: 'balanced', family: 'balanced', arch: 'arm64', instanceType: 'm7g.2xlarge', vcpu: 8, ramGb: 32, diskGb: 60, approxUsdPerHr: 0.326, subagents: 6, recommended: true },
-  { key: 'power', family: 'power', arch: 'arm64', instanceType: 'm7g.4xlarge', vcpu: 16, ramGb: 64, diskGb: 80, approxUsdPerHr: 0.653, subagents: 12 },
-]
-// The x86_64 lane, shown only when the disclosure is expanded. It exists because
-// some images and toolchains are still amd64-only; the shapes mirror the arm64
-// ladder so the sub-agent counts match. Keys match cloud/sizes.py's x86 lane.
-export const X86_TIERS: SizeTier[] = [
-  { key: 'light-x86', family: 'light', arch: 'x86_64', instanceType: 't3.xlarge', vcpu: 4, ramGb: 16, diskGb: 40, approxUsdPerHr: 0.166, subagents: 3 },
-  { key: 'balanced-x86', family: 'balanced', arch: 'x86_64', instanceType: 'm7i.2xlarge', vcpu: 8, ramGb: 32, diskGb: 60, approxUsdPerHr: 0.403, subagents: 6 },
-  { key: 'power-x86', family: 'power', arch: 'x86_64', instanceType: 'm7i.4xlarge', vcpu: 16, ramGb: 64, diskGb: 80, approxUsdPerHr: 0.806, subagents: 12 },
-]
+export { HOURS_PER_MONTH, PRICE_REGION, SIZE_TIERS, X86_TIERS, type SizeTier } from '../../utils/crewSizeTiers'
 
 // Full literal keys per tier so the i18n key-reference gate can verify them
 // statically (a map-field indirection is opaque to it).
@@ -223,10 +195,6 @@ export const tierWhy = (key: SizeTier['family']) =>
       : i18nT('pages.settings.remoteCrewPanel.tier_power_why')
 
 export const PRICING_CALCULATOR_URL = 'https://calculator.aws'
-/** The Region `approxUsdPerHr` was read for: sizes.py's PRICE_REGION. */
-export const PRICE_REGION = 'us-east-1'
-/** Hours in sizes.py's `monthly_estimate` month: 24 a day for 30 days. */
-export const HOURS_PER_MONTH = 24 * 30
 /** The CLI flag a size card names. It is typed into a terminal, so it is a code
  *  constant rendered verbatim, never a catalog value a translation could change. */
 export const SIZE_FLAG = '--size'

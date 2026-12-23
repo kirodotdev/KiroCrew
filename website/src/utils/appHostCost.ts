@@ -1,5 +1,5 @@
 import { fmtCurrency } from '../i18n/format'
-import { SIZE_TIERS, X86_TIERS } from '../pages/settings/remoteCrewPanelModel'
+import { SIZE_TIERS, X86_TIERS } from './crewSizeTiers'
 
 /** The sizes an app may launch a host in by default (`app_hosts.sizes`), cheapest first. */
 const DEFAULT_SIZES = { low: 'light', high: 'light-x86' } as const
