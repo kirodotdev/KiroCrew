@@ -744,3 +744,30 @@ def test_a_teammates_text_in_a_session_is_not_outside_text(tmp_path) -> None:
     assert opener_is_outside(turn(bot, (entry,))) is True
     another = {**entry, "_directive_teammate_origin": False}
     assert opener_is_outside(turn(session, (entry, another))) is True, "one outside entry is enough"
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_all_chats_press_reaches_only_their_sessions(tmp_path) -> None:
+    """A teammate's press leaves a session a Bot opened on another template alone; the
+    owner's press reaches it as before (``mode_scope.all_chats_plan``)."""
+    from types import SimpleNamespace as _NS
+
+    from kiro_crew.dashboard import mode_scope
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.dashboard.state_parts import bot_worker_cap
+    from kiro_crew.members_parts.member_sessions import _slot_part
+
+    state = _make_state(tmp_path)
+    plain = state.get_or_create_slot("s1")
+    child = state.get_or_create_slot("child-1")
+    child.agent = "kirocrew-worker"
+    key = slot_history_key(child)
+    bot_worker_cap.note_new_worker(key, _NS(selection_kind="", member_id="bot-a", template_id=""))
+    try:
+        owners = [slot for slot, _ in await mode_scope.all_chats_plan(state)]
+        teammates = [slot for slot, _ in await mode_scope.all_chats_plan(state, sessions_only=True)]
+    finally:
+        bot_worker_cap._RECORDS_READ.discard(_slot_part(key))
+        bot_worker_cap._BOT_SESSIONS.pop(_slot_part(key), None)
+    assert plain in owners and child in owners
+    assert teammates == [plain]
