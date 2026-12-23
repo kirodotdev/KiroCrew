@@ -963,7 +963,7 @@ export function CreditUsage({
           {packs.length > 0 && (
             <div className="flex flex-col gap-1.5 py-2.5" data-testid="kiro-credits-add-on-packs">
               {packs.map((pack, i) => <GrantLine key={i} grant={pack} currency={usage.currency} showUsed={!repeatsSum(pack)} />)}
-              {otherPacks && <GrantLine grant={otherPacks} currency={usage.currency} note={i18nT('components.kiroAccountModal.other_packs')} />}
+              {otherPacks && <GrantLine grant={otherPacks} currency={usage.currency} note={i18nT('components.kiroAccountModal.other_add_on_credits')} />}
             </div>
           )}
         </div>

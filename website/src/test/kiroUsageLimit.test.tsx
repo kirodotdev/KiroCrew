@@ -1,7 +1,7 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { KiroCreditUsage, KiroUsagePayload } from '../api/client'
+import { api, type KiroCreditUsage, type KiroUsagePayload } from '../api/client'
 import { parseKiroUsagePayload } from '../api/kiroUsage'
 import { extraCreditsInUse, limitOptions, unlistedPacks, windowToWaitFor } from '../api/kiroUsageLimit'
 import KiroAccountModal from '../components/KiroAccountModal'
@@ -81,13 +81,17 @@ describe('extraCreditsInUse', () => {
 
 describe('limitOptions', () => {
   it.each(['BuilderId', 'SocialGoogle', 'SocialGithub'])('offers a personal account (%s) only what its plan allows', account_type => {
-    expect(limitOptions(read({ windows: [WEEK], account_type }))).toEqual({ upgrade: false, buyAddOns: false })
-    expect(limitOptions(read({ windows: [WEEK], can_upgrade: true, account_type }))).toEqual({ upgrade: true, buyAddOns: false })
-    expect(limitOptions(read({ windows: [WEEK], ...ALLOWED, account_type }))).toEqual({ upgrade: true, buyAddOns: true })
+    expect(limitOptions(read({ windows: [WEEK], account_type }), true)).toEqual({ upgrade: false, buyAddOns: false })
+    expect(limitOptions(read({ windows: [WEEK], can_upgrade: true, account_type }), true)).toEqual({ upgrade: true, buyAddOns: false })
+    expect(limitOptions(read({ windows: [WEEK], ...ALLOWED, account_type }), true)).toEqual({ upgrade: true, buyAddOns: true })
+  })
+
+  it('offers nothing to a viewer who is not known to be the Crew\'s owner', () => {
+    expect(limitOptions(read({ windows: [WEEK], ...ALLOWED, account_type: 'BuilderId' }), false)).toEqual({ upgrade: false, buyAddOns: false })
   })
 
   it.each(['IamIdentityCenter', 'ExternalIdp', 'ApiKey', 'SomethingNew', undefined])('offers nothing to an account not known to be personal (%s)', account_type => {
-    expect(limitOptions(read({ windows: [WEEK], ...ALLOWED, account_type }))).toEqual({ upgrade: false, buyAddOns: false })
+    expect(limitOptions(read({ windows: [WEEK], ...ALLOWED, account_type }), true)).toEqual({ upgrade: false, buyAddOns: false })
   })
 })
 
@@ -139,7 +143,7 @@ describe('a reached limit in the account popup', () => {
     open({ windows: [SPENT_5H, WEEK], ...ALLOWED })
     const notice = await screen.findByTestId('kiro-usage-limit-reached')
     expect(notice).toHaveTextContent('5-hour limit reached. You can continue after 12:00')
-    expect(within(notice).getByRole('link', { name: /See plans/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account#upgrade')
+    expect(await within(notice).findByRole('link', { name: /See plans/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account#upgrade')
     expect(within(notice).getByRole('link', { name: /See additional credits/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account')
     expect(screen.queryByText(/^Using /)).toBeNull()
     expect(screen.getByRole('progressbar', { name: '5-hour limit' }).firstElementChild).toHaveClass('bg-warn')
@@ -149,6 +153,19 @@ describe('a reached limit in the account popup', () => {
   it('offers no link the plan does not allow', async () => {
     open({ windows: [SPENT_5H, WEEK] })
     expect(within(await screen.findByTestId('kiro-usage-limit-reached')).queryByRole('link')).toBeNull()
+  })
+
+  it.each([
+    ['is a teammate', async () => false],
+    ['could not be checked', async () => { throw new Error('HTTP 502') }],
+  ])('says the wait and offers no link when the viewer %s: it would open their own Kiro account', async (_who, ownerOk) => {
+    vi.mocked(api.viewerOwnerOk).mockClear().mockImplementationOnce(ownerOk)
+    open({ windows: [SPENT_5H, WEEK], ...ALLOWED })
+    const notice = await screen.findByTestId('kiro-usage-limit-reached')
+    await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled())
+    await vi.mocked(api.viewerOwnerOk).mock.results[0].value.catch(() => undefined)
+    expect(notice).toHaveTextContent('5-hour limit reached. You can continue after 12:00')
+    expect(within(notice).queryByRole('link')).toBeNull()
   })
 
   it('says what pays on the spent bar, and shows no notice, while add-on credits are left', async () => {
@@ -197,7 +214,7 @@ describe('a reached limit in the account popup', () => {
     expect(rows).toEqual([
       'Used: 5 / 20Days until expiration: 300',
       'Used: 10 / 10Days until expiration: 3',
-      'Used: 2 / 10Other packs',
+      'Used: 2 / 10Other additional credits',
     ])
   })
 })

@@ -2780,7 +2780,7 @@
       "using_bonus_credits": "보너스 크레딧 사용 중",
       "usage_limit_reached": "{{name}}에 도달했습니다. {{time}} 이후에 계속할 수 있습니다.",
       "see_add_on_credits": "추가 크레딧 보기",
-      "other_packs": "기타 팩"
+      "other_add_on_credits": "기타 추가 크레딧"
     },
     "artifactChatPanel": {
       "agent_chat": "에이전트 채팅",

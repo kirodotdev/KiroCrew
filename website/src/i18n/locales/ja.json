@@ -2780,7 +2780,7 @@
       "using_bonus_credits": "ボーナスクレジットを使用中",
       "usage_limit_reached": "{{name}}に達しました。{{time}} 以降に続行できます。",
       "see_add_on_credits": "追加クレジットを見る",
-      "other_packs": "その他のパック"
+      "other_add_on_credits": "その他の追加クレジット"
     },
     "artifactChatPanel": {
       "agent_chat": "エージェントチャット",

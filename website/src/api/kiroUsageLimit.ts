@@ -37,9 +37,11 @@ function isPersonalAccount(accountType?: string): boolean {
   return type === 'builderid' || type.startsWith('social')
 }
 
-/** What the user can do at a limit: only on their own account, and only what its plan allows. */
-export function limitOptions(usage: KiroCreditUsage): { upgrade: boolean; buyAddOns: boolean } {
-  const own = isPersonalAccount(usage.accountType)
+/** What the viewer can do at a limit: only on their own account, and only what its plan allows. The
+ *  links open the Kiro account of the viewer's own browser, so only the Crew's owner, whose account
+ *  this reading is, is offered them: a teammate would buy credits this Crew never uses. */
+export function limitOptions(usage: KiroCreditUsage, viewerIsOwner: boolean): { upgrade: boolean; buyAddOns: boolean } {
+  const own = viewerIsOwner && isPersonalAccount(usage.accountType)
   return { upgrade: own && usage.canUpgrade === true, buyAddOns: own && usage.canBuyAddOns === true }
 }
 

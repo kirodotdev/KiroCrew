@@ -2291,7 +2291,7 @@
       "using_bonus_credits": "বোনাস ক্রেডিট ব্যবহার হচ্ছে",
       "usage_limit_reached": "{{name}} শেষ হয়েছে। {{time}} এর পরে তুমি চালিয়ে যেতে পারবে।",
       "see_add_on_credits": "অতিরিক্ত ক্রেডিট দেখো",
-      "other_packs": "অন্যান্য প্যাক"
+      "other_add_on_credits": "অন্যান্য অতিরিক্ত ক্রেডিট"
     },
     "agentDropdownList": {
       "active_in_this_session": "এই সেশনে সক্রিয়",

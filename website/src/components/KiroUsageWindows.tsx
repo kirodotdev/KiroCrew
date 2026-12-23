@@ -2,6 +2,7 @@ import type { KiroCreditUsage, KiroUsageWindow } from '../api/client'
 import { extraCreditsInUse, isSpent, limitOptions, windowToWaitFor } from '../api/kiroUsageLimit'
 import { fmtCurrency, fmtDateFields, fmtPercent, fmtTime } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { useSecondClock } from '../hooks/useSecondClock'
 import KiroAccountPageLink from './KiroAccountPageLink'
 
@@ -87,15 +88,16 @@ function UsageBar({ window, paidBy }: { window: KiroUsageWindow; paidBy?: string
 }
 
 /** The notice above the bars while work waits for a spent window: which one, until when,
- *  and what the plan lets the user do about it. It goes at the reset, on an open page too. */
+ *  and what the plan lets the Crew's owner do about it. It goes at the reset, on an open page too. */
 function LimitReached({ usage, windows }: { usage: KiroCreditUsage; windows: KiroUsageWindow[] }) {
   const index = useSecondClock(nowMs => {
     const window = windowToWaitFor(usage, nowMs)
     return window ? windows.indexOf(window) : -1
   })
+  const { owner } = useViewerIsNotOwner()
   const window = windows[index]
   if (!window) return null
-  const { upgrade, buyAddOns } = limitOptions(usage)
+  const { upgrade, buyAddOns } = limitOptions(usage, owner)
   return (
     <div role="status" className="rounded-lg border border-warn bg-warn-subtle px-3 py-2.5 text-[13px] text-text" data-testid="kiro-usage-limit-reached">
       <div className="break-words">{i18nT('components.kiroAccountModal.usage_limit_reached', { name: window.name, time: fmtResetTime(window.resetsAt!) })}</div>

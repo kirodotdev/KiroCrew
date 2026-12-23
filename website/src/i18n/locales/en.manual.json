@@ -1118,7 +1118,7 @@
       "using_bonus_credits": "Using bonus credits",
       "usage_limit_reached": "{{name}} reached. You can continue after {{time}}.",
       "see_add_on_credits": "See additional credits",
-      "other_packs": "Other packs"
+      "other_add_on_credits": "Other additional credits"
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",

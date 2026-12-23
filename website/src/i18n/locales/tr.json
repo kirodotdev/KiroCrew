@@ -5402,7 +5402,7 @@
       "using_bonus_credits": "Bonus kredi kullanılıyor",
       "usage_limit_reached": "{{name}} doldu. {{time}} sonrasında devam edebilirsin.",
       "see_add_on_credits": "Ek kredileri gör",
-      "other_packs": "Diğer paketler"
+      "other_add_on_credits": "Diğer ek krediler"
     },
     "kiroCliSignInInTerminal": {
       "copy_sign_in": "Oturum açma komutunu kopyala",
