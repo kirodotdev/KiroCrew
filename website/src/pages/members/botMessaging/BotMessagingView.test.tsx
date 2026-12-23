@@ -16,7 +16,7 @@ import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { ChannelPane, InfoPanel, NewChannelDialog } from './BotMessagingView'
 import { BotMessagingColumn } from './BotMessagingColumn'
 import { RosterChannelRows } from './BotMessagingRosterChannels'
-import { POLICY_REFUSED, botMessagingView, setBotMessagingDraft, setBotMessagingSendFailed, useOpenChannel } from './useBotMessaging'
+import { botMessagingView, setBotMessagingDraft, setBotMessagingSendFailed, useOpenChannel } from './useBotMessaging'
 
 const TEAM: Conversation = {
   id: 'team', kind: 'channel', name: 'team', members: ['owner', 'momo'], unread: 0, listen: { momo: 'mentions' },
@@ -391,15 +391,6 @@ describe('Bot messaging channel pane', () => {
     expect(screen.getByRole('checkbox', { name: 'You' })).toBeDisabled()
   })
 
-  it('while the policy refuses the Bot list, Create stays off', async () => {
-    vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error(POLICY_REFUSED))
-    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
-    await act(async () => { botMessagingView.setNewOpen(true) })
-    await screen.findByTestId('bot-messaging-new-users-error')
-    fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'ops' } })
-    expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
-  })
-
   it('a failed refresh of a loaded Bot list keeps the pickers and what is picked', async () => {
     const users = vi.spyOn(botMessagingApi, 'listUsers')
     let poll: () => void = () => {}
@@ -431,29 +422,6 @@ describe('Bot messaging channel pane', () => {
     await screen.findByTestId('bot-messaging-new-users-error')
     fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'ops' } })
     expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
-  })
-
-  it('a channel list refused by the policy says so in New channel while the people list still loads', async () => {
-    vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(() => new Promise(() => {}))
-    vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error(POLICY_REFUSED))
-    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
-    await act(async () => { botMessagingView.setNewOpen(true) })
-    const notice = await screen.findByTestId('bot-messaging-new-users-error')
-    expect(notice).toHaveTextContent('Bot messaging is turned off by your channels policy.')
-    // An alert: it turns off what this dialog is for. The roster keeps its amber status.
-    expect(notice).toHaveAttribute('role', 'alert')
-    expect(screen.queryByTestId('bot-messaging-new-bot-empty')).toBeNull()
-    fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'ops' } })
-    expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
-  })
-
-  it('a channels policy refusal of the Bot list says bot messaging is off', async () => {
-    vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error(POLICY_REFUSED))
-    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
-    await act(async () => { botMessagingView.setNewOpen(true) })
-    const notice = await screen.findByTestId('bot-messaging-new-users-error')
-    expect(notice).toHaveTextContent('Bot messaging is turned off by your channels policy.')
-    expect(notice).toHaveTextContent('Ask whoever manages that policy, then restart Kiro Crew.')
   })
 
   it('a new message still shows while the people list hangs', async () => {

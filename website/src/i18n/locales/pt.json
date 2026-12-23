@@ -22169,8 +22169,6 @@
       "more_reactions": "Mais reações",
       "reactions_more": "+{{n}}",
       "list_failed": "Não foi possível carregar os canais.",
-      "policy_off_title": "As mensagens de Bot estão desligadas pela sua política de canais.",
-      "policy_off_body": "Fale com quem gerencia essa política e reinicie o {{productName}}.",
       "new_loading": "Carregando…",
       "new_no_bots": "Ainda não há bots.",
       "new_no_people": "Ninguém mais para adicionar.",

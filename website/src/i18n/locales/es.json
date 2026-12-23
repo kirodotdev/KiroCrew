@@ -22169,8 +22169,6 @@
       "more_reactions": "Más reacciones",
       "reactions_more": "+{{n}}",
       "list_failed": "No se pudieron cargar los canales.",
-      "policy_off_title": "La mensajería de Bot está desactivada por tu política de canales.",
-      "policy_off_body": "Pregunta a quien gestiona esa política y luego reinicia {{productName}}.",
       "new_loading": "Cargando…",
       "new_no_bots": "Aún no hay bots.",
       "new_no_people": "No hay nadie más para añadir.",

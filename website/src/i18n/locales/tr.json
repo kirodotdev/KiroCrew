@@ -22387,8 +22387,6 @@
       "more_reactions": "Daha fazla tepki",
       "reactions_more": "+{{n}}",
       "list_failed": "Kanallar yüklenemedi.",
-      "policy_off_title": "Bot mesajlaşması kanal politikan tarafından kapatıldı.",
-      "policy_off_body": "Bu politikayı yöneten kişiye sor, sonra {{productName}} uygulamasını yeniden başlat.",
       "new_loading": "Yükleniyor…",
       "new_no_bots": "Henüz bot yok.",
       "new_no_people": "Eklenecek başka kimse yok.",

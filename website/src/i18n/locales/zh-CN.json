@@ -21137,8 +21137,6 @@
       "more_reactions": "更多回应",
       "reactions_more": "+{{n}}",
       "list_failed": "无法加载频道。",
-      "policy_off_title": "Bot 消息已被你的频道策略关闭。",
-      "policy_off_body": "请联系管理该策略的人，然后重启 {{productName}}。",
       "new_loading": "加载中…",
       "new_no_bots": "还没有 Bot。",
       "new_no_people": "没有其他可添加的人。",

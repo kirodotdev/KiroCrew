@@ -22169,8 +22169,6 @@
       "more_reactions": "Altre reazioni",
       "reactions_more": "+{{n}}",
       "list_failed": "Impossibile caricare i canali.",
-      "policy_off_title": "La messaggistica Bot è disattivata dalla tua policy dei canali.",
-      "policy_off_body": "Chiedi a chi gestisce quella policy, poi riavvia {{productName}}.",
       "new_loading": "Caricamento…",
       "new_no_bots": "Ancora nessun bot.",
       "new_no_people": "Nessun altro da aggiungere.",

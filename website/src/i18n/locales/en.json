@@ -3868,8 +3868,6 @@
       "more_reactions": "More reactions",
       "reactions_more": "+{{n}}",
       "list_failed": "Could not load the channels.",
-      "policy_off_title": "Bot messaging is turned off by your channels policy.",
-      "policy_off_body": "Ask whoever manages that policy, then restart {{productName}}.",
       "new_loading": "Loading…",
       "new_no_bots": "No bots yet.",
       "new_no_people": "Nobody else to add.",

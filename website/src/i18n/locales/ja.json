@@ -21137,8 +21137,6 @@
       "more_reactions": "ほかのリアクション",
       "reactions_more": "+{{n}}",
       "list_failed": "チャンネルを読み込めませんでした。",
-      "policy_off_title": "Bot メッセージはチャンネルポリシーでオフになっています。",
-      "policy_off_body": "そのポリシーの管理者に相談してから、{{productName}} を再起動してください。",
       "new_loading": "読み込み中…",
       "new_no_bots": "Bot はまだいません。",
       "new_no_people": "ほかに追加できる人はいません。",

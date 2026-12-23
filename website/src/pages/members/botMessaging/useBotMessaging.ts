@@ -8,7 +8,7 @@
  * /members above the Bots, Slack style; a channel opens over the main chat column.
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { refreshDashboardReads } from '../../../api/dashboardRefresh'
@@ -37,38 +37,13 @@ const keys = {
   status: [...KEY, 'status'] as const,
 }
 
-/** The gateway's words when the channels policy keeps bot messaging off
- *  (`channel_host.bot_messaging.POLICY_REFUSED`; a backend test pins the two
- *  together). The gateway reads the policy at start, so it holds until a restart. */
-export const POLICY_REFUSED = 'bot messaging is turned off by the channels policy'
-
-/** Whether *error* is the channels policy's refusal: a steady state, not a failed read. */
-export function isBotMessagingBlocked(error: unknown): boolean {
-  return error instanceof Error && error.message === POLICY_REFUSED
-}
-
-/** While the policy refuses, the poll re-reads this often instead of at every
- *  tick: a restart under a new policy still shows without a reload. */
-export const BLOCKED_RECHECK_MS = 60_000
-
-
 /** For the people and channel reads: a new observer (the switcher opening) does not
- *  re-read a failed list on mount, so a notice already shown stays up and the
- *  policy re-check keeps its pace; the poll re-reads it. Spread into every
- *  observer of these keys: one without it would re-read for all of them. */
+ *  re-read a failed list on mount, so a notice already shown stays up; the poll
+ *  re-reads it. Spread into every observer of these keys: one without it would
+ *  re-read for all of them. */
 const KNOWN_FAILURE = { retryOnMount: false } as const
 
-/** When each query client may next re-read a refused bot messaging, shared by
- *  every poller on it (the roster and the chat column each run one); 0 while
- *  nothing is refused. Kept per client so a re-check out on one poller, which
- *  clears the refusal from the cache while it runs, does not let another re-ask. */
-const recheckAt = new WeakMap<QueryClient, number>()
-// shortcut: a control mounted while that re-check is out (the switcher opening)
-// has seen no error of its own and shows no notice until the read answers, about
-// one round trip a minute; share the last refusal on the client if that matters.
-
-/** Any change the API reports refetches what is on screen; while the channels
- *  policy refuses, only every `BLOCKED_RECHECK_MS`. */
+/** Any change the API reports refetches what is on screen. */
 function useLive() {
   const qc = useQueryClient()
   const on = useBotMessagingOn()
@@ -78,7 +53,7 @@ function useLive() {
     const isList = (k: readonly unknown[]) => lists.some(l => l.length === k.length && l.every((part, i) => part === k[i]))
     return botMessagingApi.subscribe(() => {
       // While the people or channel read is still out, the lists are left alone, not
-      // owed a follow-up: one started the moment a slow refusal lands would clear its
+      // owed a follow-up: one started the moment a slow failure lands would clear its
       // error before any notice saw it, and the next tick reads them again. Every
       // other read (a channel's messages, the status) still refreshes on this tick.
       // shortcut: a people or channel read that never answers keeps the lists from
@@ -90,14 +65,6 @@ function useLive() {
         }
         return
       }
-      const blocked = lists.some(k => isBotMessagingBlocked(qc.getQueryState(k)?.error))
-      const now = Date.now()
-      // Only a refusal slows the poll: once the settled reads say anything else (the
-      // policy lifted, a restart still under way), it re-reads every tick again.
-      if (!blocked) recheckAt.delete(qc)
-      if (blocked && !recheckAt.has(qc)) recheckAt.set(qc, now + BLOCKED_RECHECK_MS)
-      if (now < (recheckAt.get(qc) ?? 0)) return
-      if (blocked) recheckAt.set(qc, now + BLOCKED_RECHECK_MS)
       // refreshDashboardReads, not invalidateQueries: a read slower than the poll is
       // left to finish (and followed by one more), never cancelled tick after tick.
       refreshDashboardReads(qc, KEY)
@@ -146,7 +113,7 @@ export function useMessages(id: string) {
 
 /** The error of the last failed read of the people and Bots, the channel list,
  *  or channel *id*'s messages, or null. Its message is the gateway's reason
- *  (turned off by the channels policy, a failed start), which the notices show. */
+ *  (a failed start), which the notices show. */
 export function useBotMessagingReadError(id: string | null): Error | null {
   const on = useBotMessagingOn()
   const users = useQuery({ ...KNOWN_FAILURE, queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
@@ -157,15 +124,7 @@ export function useBotMessagingReadError(id: string | null): Error | null {
   const usersError = useHeldReadError(users).error as Error | null
   const conversationsError = useHeldReadError(conversations).error as Error | null
   const messagesError = useHeldReadError(messages).error as Error | null
-  // A policy refusal from either list wins: it says why nothing here can work,
-  // where a plain read error (a restart) does not.
-  const errors = [usersError, conversationsError, id ? messagesError : null]
-  return errors.find(isBotMessagingBlocked) ?? errors.find(e => e !== null) ?? null
-}
-
-/** Whether the channels policy keeps bot messaging off: nothing it offers can work. */
-export function useBotMessagingBlocked(): boolean {
-  return isBotMessagingBlocked(useBotMessagingReadError(null))
+  return usersError ?? conversationsError ?? (id ? messagesError : null) ?? null
 }
 
 interface OlderPages {

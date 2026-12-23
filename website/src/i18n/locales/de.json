@@ -21653,8 +21653,6 @@
       "more_reactions": "Weitere Reaktionen",
       "reactions_more": "+{{n}}",
       "list_failed": "Die Kanäle konnten nicht geladen werden.",
-      "policy_off_title": "Bot-Nachrichten sind durch deine Kanalrichtlinie ausgeschaltet.",
-      "policy_off_body": "Frag die Person, die diese Richtlinie verwaltet, und starte dann {{productName}} neu.",
       "new_loading": "Wird geladen…",
       "new_no_bots": "Noch keine Bots.",
       "new_no_people": "Niemand sonst zum Hinzufügen.",
