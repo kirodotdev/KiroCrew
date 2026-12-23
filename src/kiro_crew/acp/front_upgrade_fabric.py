@@ -40,6 +40,7 @@ from kiro_crew.fabric_session_verdict import Tri, read_engine_native
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway import http_session
 from kiro_crew.mcp_utils import mcp_server_alias
+from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -51,6 +52,9 @@ logger = logging.getLogger("kiro_crew.acp.session_provider")
 _MOVED: dict[str, str] = {}
 _MOVED_MAX = 4096
 _CREW_SERVERS = frozenset(mcp_server_alias(name) for name in KIROCREW_BIN_MCP_SERVERS)
+#: The runtime attribute mapping a workflow step's session to its chat's (:func:`note_step`).
+_STEP_CHATS = "_workflow_step_chats"
+_STEP_CHATS_MAX = 1024
 _CALL_UPDATES = ("tool_call", "tool_call_update")
 
 
@@ -70,6 +74,25 @@ def _called_server(update: dict[str, Any]) -> str:
     return parts[-2] if len(parts) > 1 else ""
 
 
+def note_step(runtime: Any, params: Any) -> None:
+    """Remember which chat runs the workflow step a run's frame names, for :func:`note_call`.
+
+    The workflow sink takes the frame, so the reader records no announced child for it."""
+    step, chat = (
+        (params.get("sessionId"), params.get("parentSessionId"))
+        if isinstance(params, dict)
+        else (None, None)
+    )
+    if not isinstance(step, str) or not isinstance(chat, str) or len(step) > MAX_ACP_SESSION_ID_LEN:
+        return
+    if chat not in runtime._session_queues or step in runtime._session_queues:
+        return
+    steps = runtime.__dict__.setdefault(_STEP_CHATS, {})
+    steps.setdefault(step, chat)
+    while len(steps) > _STEP_CHATS_MAX:
+        del steps[next(iter(steps))]
+
+
 def note_call(runtime: Any, session_id: str, params: Any) -> None:
     """Note on a session's kept stubs that it called a server which may now hold state.
 
@@ -80,6 +103,7 @@ def note_call(runtime: Any, session_id: str, params: Any) -> None:
     has stubs to look up, so an earlier process's calls never count.
     """
     owner = getattr(runtime, "_announced_children", {}).get(session_id, session_id)
+    owner = getattr(runtime, "__dict__", {}).get(_STEP_CHATS, {}).get(owner, owner)
     update = params.get("update") if isinstance(params, dict) else None
     if not isinstance(update, dict) or update.get("sessionUpdate") not in _CALL_UPDATES:
         return
@@ -186,4 +210,4 @@ def given_up(old: Any, exc: BaseException) -> bool:
     return True
 
 
-__all__ = ["given_up", "note_call", "upgrade_at_turn"]
+__all__ = ["given_up", "note_call", "note_step", "upgrade_at_turn"]

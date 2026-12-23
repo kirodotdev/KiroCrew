@@ -231,11 +231,14 @@ def _call(session_id: str, server: str = "", *, method: str = "session/update", 
     return {"method": method, "params": {"sessionId": session_id, "update": update}}
 
 
-async def _read(*frames: dict[str, Any], children: dict[str, str] | None = None) -> bool:
+async def _read(
+    *frames: dict[str, Any], children: dict[str, str] | None = None, sink: Any = None
+) -> bool:
     """Whether the reader noted a call for session ``sid``, on stub token ``tok``, from *frames*."""
     runtime, stream, _proc = _make_runtime()
     runtime._http_grant_stub_tokens = {"sid": "tok"}
     runtime._announced_children.update(children or {})
+    runtime._workflow_sink = sink
     queue = _register(runtime, "sid")["sid"]
     reader = await _start_reader(runtime)
     try:
@@ -284,6 +287,19 @@ async def _read(*frames: dict[str, Any], children: dict[str, str] | None = None)
 @pytest.mark.asyncio
 async def test_rf_row_54_the_reader_notes_a_call_that_may_leave_state(chat, frame, noted):
     assert await _read(frame, children={"step": "sid"}) is noted
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+async def test_a_workflow_steps_call_counts_for_its_chat_when_the_sink_takes_its_start(chat):
+    start = {"sessionId": "step", "parentSessionId": "sid", "workflowId": "w", "nodeId": "n"}
+    sink = SimpleNamespace(
+        claims_notification=lambda method: method == "_kiro/workflow/node_start",
+        watches_notification=lambda _method: False,
+        on_notification=lambda *_a: None,
+    )
+    frames = ({"method": "_kiro/workflow/node_start", "params": start}, _call("step", "puppeteer"))
+    assert await _read(*frames, sink=sink)
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
