@@ -19,14 +19,15 @@ from kiro_crew.automation_model.model import (
     ACTION_NOTIFY,
     ACTION_SCRIPT,
     ACTION_TURN,
-    SCOPE_BOT,
-    SCOPE_OWNER,
-    SCOPE_SESSION,
+    PRINCIPAL_BOT,
+    PRINCIPAL_PERSON,
+    PRINCIPAL_SESSION,
     TRIGGER_EVENT,
     TRIGGER_TIME,
     TRIGGER_WATCH,
     Action,
     Automation,
+    Principal,
     Trigger,
 )
 
@@ -66,6 +67,11 @@ def _s(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _made_by(caller: str, owner: Principal) -> Principal:
+    """The calling session made it; with no caller named, creator = owner."""
+    return Principal(PRINCIPAL_SESSION, caller) if caller else owner
+
+
 def _cron_automation(args: Mapping[str, Any], caller: str) -> Automation:
     if args.get("at") is not None:
         spec = {"kind": "at", "at_ts": args.get("at")}
@@ -85,12 +91,16 @@ def _cron_automation(args: Mapping[str, Any], caller: str) -> Automation:
             ACTION_TURN, {"message": _s(args.get("message")), "agent": _s(args.get("agent"))}
         )
     member = _s(args.get("member_id"))
+    # Without a Bot it stands for a person the arguments do not name (the store
+    # fills ``created_by``), so the person's id is left empty.
+    owner = Principal(PRINCIPAL_BOT, member) if member else Principal(PRINCIPAL_PERSON)
     return Automation(
         id="cron:",
         store="crons.json",
         record_id="",
-        owner=member or caller,
-        scope=SCOPE_BOT if member else SCOPE_OWNER,
+        creator=_made_by(caller, owner),
+        owner=owner,
+        target="",
         trigger=Trigger(TRIGGER_TIME, spec),
         action=action,
     )
@@ -101,14 +111,16 @@ def _watch_automation(tool: str, args: Mapping[str, Any], caller: str) -> Automa
         subject = ":".join(p for p in (_s(args.get("kind")), _s(args.get("target"))) if p)
     else:
         subject = _s(args.get("watch")) or "prompt"
+    owner = Principal(PRINCIPAL_SESSION, caller)
     return Automation(
         id="watch:",
         store="autonudge.json",
         record_id="",
-        owner=caller,
-        scope=SCOPE_SESSION,
+        creator=owner,
+        owner=owner,
+        target=caller,
         trigger=Trigger(TRIGGER_WATCH, {"subject": subject or tool}),
-        action=Action(ACTION_TURN, {"message": _s(args.get("message")), "session": caller}),
+        action=Action(ACTION_TURN, {"message": _s(args.get("message"))}),
     )
 
 
@@ -117,14 +129,16 @@ def _event_automation(tool: str, args: Mapping[str, Any], caller: str) -> Automa
         source, session = "webhooks", f"hook:{_s(args.get('hook_id')).strip()}"
     else:
         source, session = f"resource:{_s(args.get('server'))}", caller
+    owner = Principal(PRINCIPAL_SESSION, caller)
     return Automation(
         id=f"{tool}:",
         store=TOOLS[tool][1],
         record_id="",
-        owner=caller,
-        scope=SCOPE_SESSION,
+        creator=owner,
+        owner=owner,
+        target=session,
         trigger=Trigger(TRIGGER_EVENT, {"source": source, "uri": _s(args.get("uri"))}),
-        action=Action(ACTION_TURN, {"session": session}),
+        action=Action(ACTION_TURN),
     )
 
 
