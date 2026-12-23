@@ -191,8 +191,8 @@ def _forget_crew_log_slot_index() -> None:
     the next case of a parametrized test gets the same numbered path, and ext4 hands the
     freed inodes back. A unit of the same id in the next test's home would then be filed
     under the slot the earlier test's header named. Clearing ``_slot_index`` alone would
-    do, since both other caches are checked against it by identity; all three are
-    cleared so neither depends on that.
+    do, since the other caches are checked against it by identity; all of them are
+    cleared so none depends on that.
     """
     store_units = sys.modules.get("kiro_crew.crew_log.store_units")
     if store_units is None:
@@ -200,6 +200,7 @@ def _forget_crew_log_slot_index() -> None:
     store_units._slot_index = None
     store_units._SLOT_INDEX_TRUST[0] = None
     store_units._PROVED_ROWS[0] = None
+    store_units._SLOT_INDEX_LISTED[0] = None
 
 
 #: How long the executor join waits before giving up on a wedged job. Long enough for

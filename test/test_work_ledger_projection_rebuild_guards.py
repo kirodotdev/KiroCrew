@@ -91,6 +91,55 @@ async def test_a_nested_legacy_boards_baseline_carries_its_lineage(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_rebuild_never_folds_the_slot_index_unconfirmed_map(monkeypatch):
+    """The no-wait map can lag the store. The rebuild rewrites the board from what it
+    reads, so a map that omits the worker holding the only baseline must not reach it:
+    its discovery and fold read inside ``destination_reads``, as a write destination does.
+    """
+    import shutil
+
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import projection_work, store, store_units
+
+    wl.ensure_conductor(CONDUCTOR, goal="ship it")
+    created = wl.apply_conductor_action(
+        CONDUCTOR, "create", title="only in worker", acceptance=ACCEPTANCE
+    )["item"]
+    _SLOTS[WORKER] = _Slot(created_by=CONDUCTOR)
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=created.item_id, worker_session_key=WORKER)
+    _real_units(monkeypatch)
+    status, body = await _report(WORKER, {"status": "progress", "summary": "worker-only baseline"})
+    assert status == 200, body
+
+    # Leave the worker's baseline as the only record and remove every cached route to it.
+    with eager.paused():
+        shutil.rmtree(store.crew_log_dir(lg.KIND_SESSION, "u-conductor"))
+    wl.binding_path(WORKER).unlink()
+    wl.item_path(CONDUCTOR, created.item_id).unlink()
+    (wl.conductor_dir(CONDUCTOR) / "conductor.json").unlink()
+
+    true_map = {WORKER: ("u-worker",)}
+
+    def _lagging_slot_map(*, strict: bool = False, omit_disproved: bool = False):
+        """A read that may take the unconfirmed map gets one that misses the worker."""
+        del omit_disproved
+        if strict or store_units._DESTINATION_READS.get():
+            return true_map
+        return {}
+
+    monkeypatch.setattr(store, "session_units_by_slot", _lagging_slot_map)
+    # Worker discovery binds the name at import, so the facade patch does not reach it.
+    monkeypatch.setattr(projection_work, "session_units_by_slot", _lagging_slot_map)
+
+    counts = wl.rebuild_from_projection(CONDUCTOR)
+
+    restored = wl.read_work_item(CONDUCTOR, created.item_id)
+    assert counts["items"] == 1
+    assert restored is not None
+    assert (restored.status, restored.summary) == ("progress", "worker-only baseline")
+
+
+@pytest.mark.asyncio
 async def test_a_pruned_worker_unit_leaves_the_rebuilt_report_standing(
     monkeypatch,
 ):
