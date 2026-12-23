@@ -37,8 +37,6 @@ const card = (): Card => ({
     { field: 'action', label: 'Action', after: 'Update installed theme', action: 'update' },
     { field: 'source', label: 'Source', after: 'local folder: /packs/lcars', path: '/packs/lcars' },
     { field: 'level', label: 'Level', after: 'L2' },
-    { field: 'variables', label: 'Variables', after: 'Checked by Settings during install' },
-    { field: 'code', label: 'May run script', after: 'Level 2' },
   ],
   editable: [],
   params: { source: { type: 'local', path: '/packs/lcars' } },
@@ -80,8 +78,9 @@ describe('theme.install card', () => {
     mount(card())
     expect(screen.getByText('Update theme “LCARS”')).toBeInTheDocument()
     expect(screen.getByText('Update installed theme')).toBeInTheDocument()
-    expect(screen.getByText('Checked by Settings during install')).toBeInTheDocument()
-    expect(screen.getByText('May run script')).toBeInTheDocument()
+    // Level 2 is said once, by the risk note.
+    expect(screen.getByText('Level 2 themes may run script inside the dashboard.')).toBeInTheDocument()
+    expect(screen.queryByText('May run script')).not.toBeInTheDocument()
     expect(screen.queryByText('Level 2 contents')).not.toBeInTheDocument()
     expect(screen.queryByText('Size')).not.toBeInTheDocument()
   })
@@ -112,16 +111,14 @@ describe('theme.install card', () => {
     await i18next.changeLanguage('fr')
     try {
       mount(card())
-      for (const text of ['Thème', 'Source', 'Niveau', 'Variables', 'Peut exécuter un script',
-        'Vérifié par les Paramètres pendant l’installation', 'Niveau 2',
-        'LCARS (lcars)', 'L2']) {
+      for (const text of ['Thème', 'Source', 'Niveau', 'LCARS (lcars)', 'L2',
+        'Les thèmes de niveau 2 peuvent exécuter des scripts dans le tableau de bord.']) {
         expect(screen.getByText(text)).toBeInTheDocument()
       }
       // Exact text: the matcher's whitespace folding would blur the narrow no-break space.
       expect(screen.getAllByTestId('change-card-value').map(el => el.textContent))
         .toContain('dossier local\u202f: /packs/lcars')
-      for (const english of ['May run script', 'Checked by Settings during install', 'Level 2',
-        'local folder: /packs/lcars']) {
+      for (const english of ['Theme', 'Level', 'local folder: /packs/lcars']) {
         expect(screen.queryByText(english)).not.toBeInTheDocument()
       }
     } finally {

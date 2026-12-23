@@ -85,8 +85,6 @@ def test_preview_shape_labels_install_and_declared_level_two_as_code_exec():
         "Action": "Install new theme",
         "Source": f"local folder: {Path('/packs/lcars')}",
         "Level": "L2",
-        "Variables": "Checked by Settings during install",
-        "May run script": "Level 2",
     }
     assert preview["apply"] == [
         {
@@ -173,7 +171,8 @@ def test_preview_refuses_a_manifest_linked_inside_the_pack(tmp_path, monkeypatch
     # card for this pack could never apply even though the target is in the pack.
     _isolate_themes(tmp_path, monkeypatch)
     pack = _make_theme(tmp_path / "source")
-    (pack / "theme.json").rename(pack / "real.json")
+    (pack / "real.json").write_bytes((pack / "theme.json").read_bytes())
+    (pack / "theme.json").unlink()
     (pack / "theme.json").symlink_to(pack / "real.json")
 
     assert "error" in theme_handlers.preview_theme_install(_source(pack), _any_read)
@@ -638,6 +637,25 @@ def test_preview_refuses_when_the_proposer_may_not_read_the_legacy_manifest(tmp_
     # With the read allowed, the same pack previews as the legacy slot's update.
     allowed = theme_handlers.preview_theme_install(_source(pack), _any_read)
     assert (allowed["destination_slug"], allowed["action"]) == ("custom", "update")
+
+
+def test_preview_of_a_non_ascii_pack_asks_no_read_of_an_absent_legacy_slot(tmp_path, monkeypatch):
+    # With no `custom` slot there is no legacy pack to compare, so a profile that
+    # may not read the themes directory still gets the card the install would make.
+    themes = _isolate_themes(tmp_path, monkeypatch)
+    pack = _legacy_pack(tmp_path / "source" / "pack")
+    asked: list[str] = []
+
+    def read_allowed(path: str) -> bool:
+        asked.append(path)
+        return not path.startswith(str(themes))
+
+    preview = theme_handlers.preview_theme_install(_source(pack), read_allowed)
+
+    assert "error" not in preview
+    assert preview["destination_slug"] != "custom"
+    assert preview["action"] == "install"
+    assert not [path for path in asked if path.startswith(str(themes))]
 
 
 def test_press_refuses_when_the_legacy_destination_appeared_after_preview(tmp_path, monkeypatch):

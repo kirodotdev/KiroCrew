@@ -1,7 +1,7 @@
 /**
  * Screenshots of the local-folder `theme.install` card: a declared Level 2
- * pack, a new Level 0 pack, an update of an installed pack, and the applied
- * result line, each light and dark.
+ * pack, a new Level 0 pack, an update of an installed pack, the applied
+ * result line and a failed press, each light and dark.
  *
  * Usage:
  *   npx vite --host 127.0.0.1 --port 6817 --strictPort   # in another shell
@@ -14,7 +14,7 @@ const BASE = process.argv[2] || 'http://127.0.0.1:6817'
 const OUT = process.argv[3] || '../temp-screenshots/theme-install-card'
 mkdirSync(OUT, { recursive: true })
 
-const SCENES = ['level2', 'new', 'update', 'applied']
+const SCENES = ['level2', 'new', 'update', 'applied', 'failed']
 const THEMES = ['dark', 'light']
 
 // mise's node injects LD_LIBRARY_PATH at its own bundled libstdc++, which is

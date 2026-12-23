@@ -820,6 +820,8 @@ def _continues_legacy_pack(
     return (
         slug != _THEME_LEGACY_SLUG
         and not _theme_slug_ascii_part(identity)
+        # No legacy slot, nothing to compare: ask no read of a manifest that is not there.
+        and os.path.lexists(_installed_theme_dir(_THEME_LEGACY_SLUG))
         # The installed pack is this pack (total read; see helper).
         and _installed_theme_identity(_THEME_LEGACY_SLUG, read_allowed) == identity
         # An editor-created `custom.json` owns the slug — never clobber it, and

@@ -1,7 +1,8 @@
 /**
  * Isolated capture entry for the local-folder `theme.install` change card.
  *
- * Scene comes from the query string: ?scene=level2|new|update|applied&theme=dark|light.
+ * Scene comes from the query string: ?scene=level2|new|update|applied|failed&theme=dark|light.
+ * The rows are the ones the gateway sends (`build_preview`), structured fields included.
  */
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
@@ -33,11 +34,10 @@ const fresh: Card = {
   reason: 'You asked for a light pack with a warm accent. The manifest is ready for Settings to install.',
   params: { source: DAYBREAK },
   changes: [
-    { field: 'theme', label: 'Theme', after: 'Daybreak (daybreak)' },
-    { field: 'action', label: 'Action', after: 'Install new theme' },
-    { field: 'source', label: 'Source', after: 'local folder: /home/dev/themes/daybreak' },
+    { field: 'theme', label: 'Theme', after: 'Daybreak (daybreak)', name: 'Daybreak' },
+    { field: 'action', label: 'Action', after: 'Install new theme', action: 'install' },
+    { field: 'source', label: 'Source', after: 'local folder: /home/dev/themes/daybreak', path: DAYBREAK.path },
     { field: 'level', label: 'Level', after: 'L0' },
-    { field: 'variables', label: 'Variables', after: 'Checked by Settings during install' },
   ],
   plan: { apply: [{ method: 'POST', path: '/api/themes/install', body: { source: DAYBREAK } }], undo: null },
 }
@@ -47,22 +47,31 @@ const level2: Card = {
   reason: 'You asked for an LCARS pack with a top bar and sounds. The Level 2 manifest is ready for Settings to install.',
   params: { source: LCARS },
   changes: [
-    { field: 'theme', label: 'Theme', after: 'LCARS (lcars)' },
-    { field: 'action', label: 'Action', after: 'Install new theme' },
-    { field: 'source', label: 'Source', after: 'local folder: /home/dev/themes/lcars' },
+    { field: 'theme', label: 'Theme', after: 'LCARS (lcars)', name: 'LCARS' },
+    { field: 'action', label: 'Action', after: 'Install new theme', action: 'install' },
+    { field: 'source', label: 'Source', after: 'local folder: /home/dev/themes/lcars', path: LCARS.path },
     { field: 'level', label: 'Level', after: 'L2' },
-    { field: 'variables', label: 'Variables', after: 'Checked by Settings during install' },
-    { field: 'code', label: 'May run script', after: 'Level 2' },
   ],
   plan: { apply: [{ method: 'POST', path: '/api/themes/install', body: { source: LCARS } }], undo: null },
 }
 const update: Card = {
   ...fresh, title: 'Update theme “Daybreak”',
   reason: 'You asked for a warmer accent on the Daybreak pack you already use. Settings will replace the installed copy.',
-  changes: fresh.changes.map((row) => (row.field === 'action' ? { ...row, after: 'Update installed theme' } : row)),
+  changes: fresh.changes.map((row) => (row.field === 'action'
+    ? { ...row, after: 'Update installed theme', action: 'update' as const }
+    : row)),
 }
 const applied: Card = { ...fresh, status: 'applied', result: { summary: 'Done: installed theme “Daybreak” (daybreak, L0)' } }
-const card = { level2, new: fresh, update, applied }[scene as 'level2' | 'new' | 'update' | 'applied'] ?? fresh
+// The text CardStore.record_failure writes when the slot changed after the preview.
+const failed: Card = {
+  ...update, status: 'failed',
+  error: {
+    code: 'changed_since_preview',
+    message: 'the theme install failed (changed_since_preview); open the pack in Settings to see why',
+    step: 0, op: 'apply',
+  },
+}
+const card = { level2, new: fresh, update, applied, failed }[scene as 'level2' | 'new' | 'update' | 'applied' | 'failed'] ?? fresh
 
 initI18n('en')
 const queryClient = new QueryClient()

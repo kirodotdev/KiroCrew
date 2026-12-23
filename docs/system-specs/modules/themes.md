@@ -321,11 +321,13 @@ Settings-only sources.
 - **Preview.** The path passes Settings' local-source screen. The gateway performs
   one pinned, no-link, size-capped read of `theme.json`; it does not walk, copy or
   digest the pack. The card shows the manifest name, slug, emoji and declared level,
-  labels the destination **install** (empty) or **update** (an installed pack), and
-  states that Settings checks variables at install. It records which install holds
+  and labels the destination **install** (empty) or **update** (an installed pack);
+  Settings checks the variables at install. It records which install holds
   the slot (`_installed_theme_revision`: the directory's device, inode and
   nanosecond mtime, from one `lstat` that follows no link). Declared Level 2 is
-  `code_exec` and carries a short **May run script** row. A refused proposal returns
+  `code_exec`, which the card's risk note states. It offers no card for a source the
+  press would refuse: a linked `theme.json`, a source holding the themes directory,
+  or one at or under the slot it would replace. A refused proposal returns
   fixed `invalid_theme` text and exposes no validator or manifest detail to the
   agent; a slug an editor theme (`themes/<slug>.json`) already holds is refused as
   `theme_name_taken`, since the press could never apply it.

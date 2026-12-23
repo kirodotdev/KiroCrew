@@ -312,16 +312,6 @@ function themeRow(c: CardChange): CardChange {
         : {}),
     }
     case 'level': return { ...c, label: i18nT('components.changeCards.theme_row_level') }
-    case 'variables': return {
-      ...c,
-      label: i18nT('components.changeCards.theme_row_variables'),
-      after: i18nT('components.changeCards.theme_variables_checked'),
-    }
-    case 'code': return {
-      ...c,
-      label: i18nT('components.changeCards.theme_row_code'),
-      after: i18nT('components.changeCards.theme_code_level_2'),
-    }
     default: return c
   }
 }

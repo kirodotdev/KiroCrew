@@ -993,20 +993,8 @@ def build_preview(
                 "path": str(p["source"].get("path", "")),
             },
             {"field": "level", "label": "Level", "after": f"L{level}"},
-            {
-                "field": "variables",
-                "label": "Variables",
-                "after": "Checked by Settings during install",
-            },
         ]
-        if level >= 2:
-            out["changes"].append(
-                {
-                    "field": "code",
-                    "label": "May run script",
-                    "after": "Level 2",
-                }
-            )
+        # Level 2 says it may run script through the card's risk note, not a row.
         out["risk"] = RISK_CODE_EXEC if level >= 2 else RISK_NORMAL
         # The press runs the dashboard's own Install Theme route under the
         # owner's cookie and the hook's exact-plan check.
