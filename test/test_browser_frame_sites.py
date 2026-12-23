@@ -595,7 +595,7 @@ async def test_focus_that_moves_to_another_frame_as_one_answers_is_refused() -> 
         reg.handle({"method": "Target.attachedToTarget", "sessionId": "TOP", "params": info})
     frames = fr.FrameOps(Relay(), "TOP", reg, "walker")
     after = "F2"
-    assert await frames.focused(ok) == {"focused": True}
+    assert await frames.focused(ok) == {"focused": True, "at": "F2"}
     after = "F3"
     assert await frames.focused(ok) is None
 
@@ -630,7 +630,7 @@ async def test_a_frame_that_moves_while_it_answers_is_refused() -> None:
     info = {"sessionId": "S", "targetInfo": {"targetId": "F2", "type": "iframe"}}
     reg.handle({"method": "Target.attachedToTarget", "sessionId": "TOP", "params": info})
     frame = fr.FrameOps(Relay(), "TOP", reg, "walker")
-    assert await frame.focused(ok) == {"focused": True}
+    assert await frame.focused(ok) == {"focused": True, "at": "F2"}
     assert await frame.focused(ok) is None
     assert len(asked) == 2
     # Now it shows the other site: it is asked nothing.
