@@ -21851,7 +21851,7 @@
         "applied_not_saved_one": "Auf {{count}} offenen Chat angewendet, aber {{productName}} konnte die Voreinstellung nicht speichern.",
         "applied_not_saved_other": "Auf {{count}} offene Chats angewendet, aber {{productName}} konnte die Voreinstellung nicht speichern.",
         "apply_changed": "Ein anderes Fenster hat den Standard geändert. Diese Seite zeigt ihn jetzt.",
-        "apply_loading": "Chats werden noch geladen. Versuchen Sie es erneut, wenn die Liste vollständig ist.",
+        "apply_loading": "Chats werden noch geladen. Versuch es noch einmal, wenn die Liste vollständig ist.",
         "policy_fallback": "Die Richtlinie deiner Organisation sperrt {{mode}}, daher starten neue Chats mit Normal.",
         "gateway_yolo": "YOLO ist für das ganze Gateway an, daher bleiben offene Chats darauf."
       }
