@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from kiro_crew import consolidation_gate
 from kiro_crew import history as history_mod
 from kiro_crew.consolidation_gate import (
     CONSOLIDATE_KEYS,
@@ -45,9 +46,14 @@ def _consolidator(tmp_path) -> HistoryConsolidator:
     )
 
 
-def _all_free() -> bool:
-    gate = consolidation_pass_gate()
-    return gate._value == CONSOLIDATION_LANES  # type: ignore[attr-defined]
+def _all_free(width: int = CONSOLIDATION_LANES) -> bool:
+    return consolidation_pass_gate()._value == width  # type: ignore[attr-defined]
+
+
+@pytest.fixture
+def width(fabric_off_and_on) -> int:
+    """How many passes the gate lets run at once: one off, as on main."""
+    return CONSOLIDATION_LANES if fabric_off_and_on else 1
 
 
 @pytest.mark.asyncio
@@ -87,7 +93,7 @@ async def test_eight_passes_overlap_each_on_its_own_lane_and_a_ninth_waits(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_a_raising_pass_releases_its_slot(tmp_path) -> None:
+async def test_a_raising_pass_releases_its_slot(width, tmp_path) -> None:
     c = _consolidator(tmp_path)
 
     async def _boom(*_a: Any, **_kw: Any) -> dict:
@@ -97,11 +103,13 @@ async def test_a_raising_pass_releases_its_slot(tmp_path) -> None:
         with pytest.raises(RuntimeError):
             await c._consolidate(KEYS[0])
 
-    assert _all_free()
+    assert _all_free(width)
 
 
 @pytest.mark.asyncio
-async def test_a_pass_cancelled_while_queued_leaves_the_slots_to_the_holders(tmp_path) -> None:
+async def test_a_pass_cancelled_while_queued_leaves_the_slots_to_the_holders(
+    width, tmp_path
+) -> None:
     c = _consolidator(tmp_path)
     held = 0
     full = asyncio.Event()
@@ -110,15 +118,15 @@ async def test_a_pass_cancelled_while_queued_leaves_the_slots_to_the_holders(tmp
     async def _turn(*_a: Any, **_kw: Any) -> dict:
         nonlocal held
         held += 1
-        if held == CONSOLIDATION_LANES:
+        if held == width:
             full.set()
         await asyncio.wait_for(release.wait(), timeout=30)
         return {"history_entry": "e"}
 
     with patch.object(c, "_call_llm", _turn):
-        holders = [asyncio.create_task(c._consolidate(k)) for k in KEYS[:CONSOLIDATION_LANES]]
+        holders = [asyncio.create_task(c._consolidate(k)) for k in KEYS[:width]]
         await asyncio.wait_for(full.wait(), timeout=30)
-        queued = asyncio.create_task(c._consolidate(KEYS[-1]))
+        queued = asyncio.create_task(c._consolidate(KEYS[width]))
         for _ in range(20):
             await asyncio.sleep(0)
         queued.cancel()
@@ -128,7 +136,7 @@ async def test_a_pass_cancelled_while_queued_leaves_the_slots_to_the_holders(tmp
         release.set()
         await asyncio.wait_for(asyncio.gather(*holders), timeout=30)
 
-    assert _all_free()
+    assert _all_free(width)
 
 
 @pytest.mark.asyncio
@@ -177,3 +185,59 @@ async def test_two_model_turns_at_once_run_on_two_session_keys(tmp_path, monkeyp
         timeout=30,
     )
     assert len(set(keys)) == 2 and set(keys) <= set(CONSOLIDATE_KEYS)
+
+
+class _RecordingGate(asyncio.Semaphore):
+    """The real one-slot gate, plus an event set when a pass has to queue on it."""
+
+    def __init__(self) -> None:
+        super().__init__(1)
+        self.queued = asyncio.Event()
+
+    async def acquire(self) -> bool:
+        if self.locked():
+            self.queued.set()
+        return await super().acquire()
+
+
+@pytest.mark.usefixtures("runtime_fabric_off")
+@pytest.mark.asyncio
+async def test_two_sessions_passes_never_overlap_and_both_run(tmp_path, monkeypatch) -> None:
+    c = _consolidator(tmp_path)
+    gate = _RecordingGate()
+    monkeypatch.setattr(consolidation_gate, "consolidation_pass_gate", lambda: gate)
+    in_flight = 0
+    peak = 0
+    ran: list[str] = []
+    first_entered = asyncio.Event()
+    second_entered = asyncio.Event()
+
+    async def _turn(_prompt: str, session_key: str = "", **_kw: Any) -> dict:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        ran.append(session_key)
+        if len(ran) == 1:
+            first_entered.set()
+            # Hold the first pass until the second either queues on the gate
+            # or, with no gate, reaches its own provider turn beside this one.
+            waiters = [
+                asyncio.ensure_future(gate.queued.wait()),
+                asyncio.ensure_future(second_entered.wait()),
+            ]
+            await asyncio.wait(waiters, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+            for w in waiters:
+                w.cancel()
+        else:
+            second_entered.set()
+        in_flight -= 1
+        return {"history_entry": "e"}
+
+    with patch.object(c, "_call_llm", _turn):
+        first = asyncio.create_task(c._consolidate(KEYS[0]))
+        await asyncio.wait_for(first_entered.wait(), timeout=30)
+        second = asyncio.create_task(c._consolidate(KEYS[1]))
+        await asyncio.wait_for(asyncio.gather(first, second), timeout=30)
+
+    assert peak == 1
+    assert sorted(ran) == sorted(KEYS[:2])

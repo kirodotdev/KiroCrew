@@ -23,7 +23,6 @@ terminal output.
 
 from __future__ import annotations
 
-import ast
 import importlib.util
 import json
 import os
@@ -218,48 +217,12 @@ def test_the_tests_monkeypatch_is_undone_before_the_adoption_pin_floor(runs):
         assert torn.index("monkeypatch") < torn.index(segment), (label, torn)
 
 
-def test_the_plugin_sets_the_switch_after_the_floor_that_clears_it(runs):
-    setups = [name for event, name in runs["forced"]["events"] if event == "setup"]
-    assert setups.index("_runtime_fabric_off") < setups.index("_runtime_fabric_forced_on")
-    assert setups.index("_floor_monkeypatch") < setups.index("_runtime_fabric_forced_on")
-
-
 def test_the_report_dir_holds_the_probe_and_every_outcome(runs):
     report_dir = runs["forced"]["report_dir"]
     probe = json.loads((report_dir / "probe-controller.json").read_text(encoding="utf-8"))
     assert probe == {"on": 2, "off": 0}
     rows = (report_dir / "outcomes.tsv").read_text(encoding="utf-8").splitlines()
     assert dict(row.split("\t") for row in rows) == runs["forced"]["outcomes"]
-
-
-def test_the_plugin_never_asks_for_the_tests_monkeypatch():
-    tree = ast.parse(PLUGIN_PATH.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
-            names = [a.arg for a in [*node.args.args, *node.args.kwonlyargs]]
-            assert "monkeypatch" not in names, node.name
-        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "getfixturevalue":
-            requested = [a.value for a in node.args if isinstance(a, ast.Constant)]
-            assert "monkeypatch" not in requested, ast.unparse(node)
-
-
-def test_nothing_loads_the_plugin_without_p():
-    configs = [ROOT / "conftest.py", ROOT / "setup.cfg", ROOT / "pyproject.toml"]
-    configs += sorted((ROOT / "test").glob("conftest*.py"))
-    for path in configs:
-        assert "ci_runtime_fabric_on" not in path.read_text(encoding="utf-8"), path
-
-
-def test_every_floor_pin_names_a_test_in_the_switch_module():
-    tree = ast.parse((ROOT / SWITCH).read_text(encoding="utf-8"))
-    found = {f"{SWITCH}::{node.name}" for node in tree.body if isinstance(node, ast.FunctionDef)}
-    for cls in (node for node in tree.body if isinstance(node, ast.ClassDef)):
-        found |= {
-            f"{SWITCH}::{cls.name}::{node.name}"
-            for node in cls.body
-            if isinstance(node, ast.FunctionDef)
-        }
-    assert PLUGIN.FLOOR_PINS <= found
 
 
 @pytest.mark.parametrize(

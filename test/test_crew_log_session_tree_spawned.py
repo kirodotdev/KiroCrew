@@ -440,8 +440,9 @@ def test_spare_spawns_stay_within_the_limit_after_many_load_bearing_ones(_floor_
     assert cut is False and hit_cap is True
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")
-def test_a_cut_read_of_spawns_whose_children_self_record_stays_complete(_floor_monkeypatch):
+def test_a_cut_read_of_spawns_whose_children_self_record_stays_complete(
+    fabric_off_and_on, _floor_monkeypatch
+):
     """A creator past the per-unit bound whose children have ALL opened their own log
     naming a parent is not a cut answer the fold needs: those spawns are dead weight the
     child's own ``session/opened.parent`` wins over, so dropping them past the cap must
@@ -475,11 +476,13 @@ def test_a_cut_read_of_spawns_whose_children_self_record_stays_complete(_floor_m
     )
     assert [e.data["child"]["slot"] for e in kept_known] == ["W3", "W4", "W5"]
     assert cut_when_known is False and hit_cap_known is True
-    # Without that knowledge every spawn may be a child's only edge, so the read keeps
-    # them all rather than cutting one.
+    # Without that knowledge every spawn may be a child's only edge: on, the read keeps
+    # them all rather than cutting one; off, as on main, it cuts and says so.
     kept_blind, cut_when_blind, hit_cap_blind = crew_store.find_spawned_entries(directory, 3)
-    assert [e.data["child"]["slot"] for e in kept_blind] == children
-    assert cut_when_blind is False and hit_cap_blind is True
+    assert [e.data["child"]["slot"] for e in kept_blind] == (
+        children if fabric_off_and_on else ["W3", "W4", "W5"]
+    )
+    assert cut_when_blind is not fabric_off_and_on and hit_cap_blind is True
 
     reading = SessionTree().reading(with_edges=True)
     assert all(reading.nodes[c].parent_slot == "L" for c in children)
@@ -629,11 +632,11 @@ def test_eviction_past_the_cap_is_not_undone_by_the_replay_scan_cache(_floor_mon
 # ── session_control's call ─────────────────────────────────────────────────
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")
-def test_session_control_records_only_a_witnessed_mint(_floor_monkeypatch):
+def test_session_control_records_only_a_witnessed_mint(fabric_off_and_on, _floor_monkeypatch):
     from kiro_crew import fabric_session_create as fab
     from kiro_crew.dashboard import session_control as sc
 
+    record_spawn = fab.record_spawn if fabric_off_and_on else sc._record_spawn
     calls: list[tuple] = []
 
     def _fake(sid, **kw):
@@ -643,7 +646,7 @@ def test_session_control_records_only_a_witnessed_mint(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(sc.crew_log_emit, "on_session_spawned", _fake)
     minted = SimpleNamespace(key="W", _lineage_minted=True, _created_by="L", _created_by_sid="s-l")
-    assert asyncio.run(fab.record_spawn("L", minted)) is True
+    assert asyncio.run(record_spawn("L", minted)) is True
     assert calls == [("s-l", {"creator_slot": "L", "child_slot": "W"})]
 
     calls.clear()
@@ -652,10 +655,10 @@ def test_session_control_records_only_a_witnessed_mint(_floor_monkeypatch):
         ("L", SimpleNamespace(**{**vars(minted), "_lineage_minted": False})),
         ("OTHER", minted),
     ]:
-        assert asyncio.run(fab.record_spawn(caller, child)) is True
-    # A minted child whose creator has no session id: nothing recorded, and it says so.
+        assert asyncio.run(record_spawn(caller, child)) is True
+    # A minted child whose creator has no session id: nothing recorded, and on it says so.
     no_sid = SimpleNamespace(**{**vars(minted), "_created_by_sid": ""})
-    assert asyncio.run(fab.record_spawn("L", no_sid)) is False
+    assert asyncio.run(record_spawn("L", no_sid)) is not fabric_off_and_on
     assert calls == []
 
 

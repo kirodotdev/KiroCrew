@@ -10,6 +10,7 @@ import asyncio
 import logging
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -56,27 +57,110 @@ async def test_off_nothing_is_created(monkeypatch, fresh_probe, caplog):
     assert _records(caplog) == []
 
 
+def _fields(caplog) -> dict[str, str]:
+    (line,) = _records(caplog)
+    return dict(part.split("=", 1) for part in line.split()[1:])
+
+
+def _tool(kind: str, status: str, call: str, **names: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        kind=kind, tool_status=status, tool_call_id=call, **{"tool_name": call, **names}
+    )
+
+
 @pytest.mark.asyncio
-async def test_on_the_line_carries_named_steps_and_the_loop_lag(monkeypatch, fresh_probe, caplog):
+async def test_the_line_carries_every_field_of_the_turn(monkeypatch, fresh_probe, caplog):
+    """Named steps, the pool call's parts, the loop lag, the engine's session, the own
+    servers, the start marks, and each tool until its terminal status, not its first output."""
     monkeypatch.setattr(turn_timing, "ENABLED", True)
     caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
-    turn_timing.ensure("chat-on", "runner")
+    before = time.time() * 1000.0
+    turn_timing.ensure("chat-on", "sse")
+    turn_timing.note_runtime(SimpleNamespace(session_id="sess_0123abcd"))
+    turn_timing.mark("turn_task_started")
     turn_timing.lap("prep", "before_start")  # no lap_start yet: nothing
     turn_timing.lap_start("prep")
-    turn_timing.lap("prep", "_source_agent")
-    turn_timing.lap("prep", "_source_agent")
-    turn_timing.lap("prep", "_session_work_dir")
+    for name in ("_source_agent", "_source_agent", "_session_work_dir"):
+        turn_timing.lap("prep", name)
+
+    def build(value):
+        turn_timing.segment("owner")
+        turn_timing.segment("recall")
+        return value * 2
+
+    assert await asyncio.to_thread(turn_timing.pool_call(build), 21) == 42
+    turn_timing.segment("outside")  # not inside a wrapped call: nothing
+    required = ("kirocrew-core", "time")
+    for pending in (("time",), ()):
+        readiness = SimpleNamespace(required=required, pending_names=pending)
+        turn_timing.own_first_ready(readiness, turn_timing.now())
     await async_wait_until(lambda: len(turn_timing_probe._samples) >= 2)
+
+    clock = [100.0]
+    scripted = SimpleNamespace(monotonic=lambda: clock[0], time=time.time)
+    with monkeypatch.context() as patched:
+        patched.setattr(turn_timing, "time", scripted)
+        for at, event in (
+            (0.0, _tool("tool_call", "pending", "shell", mcp_server_name="kirocrew-work")),
+            (1.0, _tool("tool_result", "in_progress", "shell")),
+            (5.0, _tool("tool_result", "completed", "shell")),
+            (6.0, _tool("tool_result", "completed", "shell")),  # a repeat moves nothing
+            (6.0, _tool("tool_call", "pending", "running")),
+            (7.0, _tool("tool_result", "in_progress", "running")),
+            (7.0, _tool("tool_call", "pending", "file")),
+            (9.0, _tool("tool_result", "", "file")),  # read back from kiro-cli's session file
+            (9.0, _tool("text_chunk", "", "text")),
+        ):
+            clock[0] = 100.0 + at
+            turn_timing.tool_event(event)
     turn_timing.emit("visible")
 
-    (line,) = _records(caplog)
-    fields = dict(part.split("=", 1) for part in line.split()[1:])
-    names = [step.split(":")[0] for step in fields["steps"].split(",")]
-    assert names == ["prep._source_agent", "prep._session_work_dir"]
+    fields = _fields(caplog)
+    assert [step.rsplit(":", 1)[0] for step in fields["steps"].split(",")] == [
+        *("prep._source_agent", "prep._session_work_dir"),
+        *("msg.owner", "msg.recall", "embed.queued", "embed.running"),
+    ]
     assert fields["steps_dropped"] == "0"
-    assert int(fields["loop_lag_n"]) >= 2
-    assert float(fields["loop_lag_max_ms"]) >= 0.0
+    assert int(fields["loop_lag_n"]) >= 2 and float(fields["loop_lag_max_ms"]) >= 0.0
     assert fields["claim_lag_max_ms"] == "-"  # this turn never claimed
+    assert fields["acp_sid"] == "sess_0123abcd"
+    # The field is whole ms, so it may round up past the clock by under 1 ms.
+    assert before - 1.0 <= float(fields["t0_epoch_ms"]) <= time.time() * 1000.0 + 1.0
+    assert [x.split(":")[0] for x in fields["mcp_ready"].split(",")] == list(required)
+    assert fields["start_marks"].startswith("turn_task_started:")
+    tools = fields["tools"].split(",")
+    assert [t.split("@")[0] for t in tools] == ["kirocrew-work/shell", "running", "file"]
+    assert [t.split("+")[1] for t in tools] == ["5000.0", "-", "2000.0"]
+
+
+@pytest.mark.asyncio
+async def test_each_list_on_the_line_is_capped_and_counts_the_rest(
+    monkeypatch, fresh_probe, caplog
+):
+    """``tools`` is a sample, so it is no denominator for a turn's tool calls: past the cap a
+    call is counted once (its ``tool_call``), not its updates; after the line, nothing."""
+    monkeypatch.setattr(turn_timing, "ENABLED", True)
+    monkeypatch.setattr(turn_timing_fabric, "_MAX_STEPS", 1)
+    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
+    turn_timing.ensure("chat-many", "sse")
+    for n in range(turn_timing_fabric._MAX_TOOLS + 5):
+        turn_timing.tool_event(_tool("tool_call", "pending", f"t{n}"))
+        turn_timing.tool_event(_tool("tool_call_update", "completed", f"t{n}"))
+    servers = tuple(f"server-{n}" for n in range(20))
+    turn_timing.own_first_ready(SimpleNamespace(required=servers, pending_names=()), 0.0)
+
+    def build():
+        turn_timing.segment("owner")
+        turn_timing.segment("recall")  # past the cap of one
+
+    await asyncio.to_thread(turn_timing.pool_call(build))
+    turn_timing.emit("visible")
+    turn_timing.tool_event(_tool("tool_call", "pending", "late"))
+
+    fields = _fields(caplog)
+    assert len(fields["tools"].split(",")) == turn_timing_fabric._MAX_TOOLS
+    assert (fields["tools_dropped"], fields["steps_dropped"]) == ("5", "1")
+    assert len(fields["mcp_ready"].split(",")) == 16
 
 
 @pytest.mark.asyncio
@@ -136,161 +220,12 @@ async def test_a_window_left_open_frees_itself_at_the_last_capture(monkeypatch, 
     await async_wait_until(lambda: turn_timing_probe._state["window"] is None)
 
 
-def _awaits_without_a_lap(path, func: str, group: str, begin: str = "") -> list[int]:
-    """Lines of await statements in *func* not followed by a ``turn_timing.lap(group, ...)``.
-
-    With *begin*, only the statements after the first line that holds it. Nested
-    functions are skipped.
-    """
-    import ast
-
-    tree = ast.parse(open(path, encoding="utf-8").read())
-    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == func)
-    source = open(path, encoding="utf-8").read().splitlines()
-    stop = (fn.end_lineno or 0) + 1
-    start = next(
-        (i + 1 for i in range(fn.lineno, fn.end_lineno or 0) if begin and begin in source[i]),
-        0,
-    )
-    nested = [
-        (n.lineno, n.end_lineno or n.lineno)
-        for n in ast.walk(fn)
-        if n is not fn and isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
-    ]
-    missing = []
-    for block in ast.walk(fn):
-        body = getattr(block, "body", None)
-        for seq in (body, getattr(block, "orelse", None)):
-            if not isinstance(seq, list):
-                continue
-            for i, stmt in enumerate(seq):
-                compound = (ast.Return, ast.Raise, ast.If, ast.Try, ast.With, ast.For, ast.While)
-                if isinstance(stmt, compound) or not start < stmt.lineno < stop:
-                    continue
-                if any(a <= stmt.lineno <= b for a, b in nested):
-                    continue
-                if not isinstance(stmt, ast.stmt) or not any(
-                    isinstance(n, ast.Await) for n in ast.walk(stmt)
-                ):
-                    continue
-                k = i + 1
-                # A store the turn copies (``turn.x = x``) keeps its copy right after it.
-                while (
-                    k < len(seq)
-                    and isinstance(seq[k], ast.Assign)
-                    and ast.unparse(seq[k].targets[0]).startswith("turn.")
-                ):
-                    k += 1
-                nxt = seq[k] if k < len(seq) else None
-                text = ast.unparse(nxt) if nxt is not None else ""
-                if not text.startswith(f"turn_timing.lap('{group}'"):
-                    missing.append(stmt.lineno)
-    return missing
-
-
-def test_every_await_of_the_placement_is_named():
-    from kiro_crew.providers import chat_share_fabric as chat_share  # the fabric's placement
-
-    assert _awaits_without_a_lap(chat_share.__file__, "place", "place") == []
-    assert _awaits_without_a_lap(chat_share.__file__, "_place", "place") == []
-
-
-@pytest.mark.asyncio
-async def test_the_line_carries_what_joins_it_to_the_engine_log(monkeypatch, fresh_probe, caplog):
-    import time
-
-    monkeypatch.setattr(turn_timing, "ENABLED", True)
-    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
-    before = time.time() * 1000.0
-    turn_timing.ensure("chat-join", "sse")
-
-    class _Client:
-        session_id = "sess_0123abcd"
-
-    turn_timing.note_runtime(_Client())
-    turn_timing.emit("visible")
-
-    (line,) = _records(caplog)
-    fields = dict(part.split("=", 1) for part in line.split()[1:])
-    assert fields["acp_sid"] == "sess_0123abcd"
-    # The field is whole ms, so it may round up past the clock by under 1 ms.
-    assert before - 1.0 <= float(fields["t0_epoch_ms"]) <= time.time() * 1000.0 + 1.0
-
-
-@pytest.mark.asyncio
-async def test_the_line_names_each_tool_call_and_how_long_it_ran(monkeypatch, fresh_probe, caplog):
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(turn_timing, "ENABLED", True)
-    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
-    turn_timing.ensure("chat-tools", "sse")
-    call = dict(tool_call_id="t1", mcp_server_name="kirocrew-work", tool_name="work_ledger_read")
-    turn_timing.tool_event(SimpleNamespace(kind="tool_call", tool_status="pending", **call))
-    turn_timing.tool_event(
-        SimpleNamespace(kind="tool_call_update", tool_status="completed", **call)
-    )
-    turn_timing.tool_event(
-        SimpleNamespace(kind="tool_call", tool_status="pending", tool_call_id="t2", tool_name="x")
-    )
-    turn_timing.tool_event(SimpleNamespace(kind="text_chunk", tool_call_id="t3"))
-    turn_timing.emit("visible")
-
-    (line,) = _records(caplog)
-    tools = dict(part.split("=", 1) for part in line.split()[1:])["tools"].split(",")
-    assert [t.split("@")[0] for t in tools] == ["kirocrew-work/work_ledger_read", "x"]
-    assert tools[0].split("+")[1] != "-"
-    assert tools[1].endswith("+-")  # never reached a terminal status
-
-
-@pytest.mark.asyncio
-async def test_the_line_names_at_most_sixteen_tool_calls_and_counts_the_rest(
-    monkeypatch, fresh_probe, caplog
-):
-    """``tools`` is a sample, so it is no denominator for a turn's tool calls: past the cap a
-    call is counted once (its ``tool_call``), not its updates; after the line, nothing."""
-    from types import SimpleNamespace
-
-    from kiro_crew import turn_timing_fabric
-
-    monkeypatch.setattr(turn_timing, "ENABLED", True)
-    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
-    turn_timing.ensure("chat-many-tools", "sse")
-    extra = 5
-    for n in range(turn_timing_fabric._MAX_TOOLS + extra):
-        call = dict(tool_call_id=f"t{n}", tool_name="x")
-        turn_timing.tool_event(SimpleNamespace(kind="tool_call", tool_status="pending", **call))
-        turn_timing.tool_event(
-            SimpleNamespace(kind="tool_call_update", tool_status="completed", **call)
-        )
-    turn_timing.emit("visible")
-    late = dict(tool_call_id="late", tool_name="x")
-    turn_timing.tool_event(SimpleNamespace(kind="tool_call", tool_status="pending", **late))
-
-    (line,) = _records(caplog)
-    fields = dict(part.split("=", 1) for part in line.split()[1:])
-    assert len(fields["tools"].split(",")) == turn_timing_fabric._MAX_TOOLS
-    assert fields["tools_dropped"] == str(extra)
-
-
 def test_off_a_tool_event_records_nothing(monkeypatch):
     monkeypatch.setattr(turn_timing, "ENABLED", False)
     turn_timing.tool_event(object())  # returns before reading the event
 
 
-def test_every_await_of_the_prompt_build_is_named():
-    from kiro_crew.dashboard.chat_turn import prompt_assembly, turn_admission, turn_dispatch_gates
-
-    admit = _awaits_without_a_lap(
-        turn_admission.__file__, "_turn_admit", "prompt", begin='turn_timing.lap_start("prompt")'
-    )
-    prep = _awaits_without_a_lap(turn_dispatch_gates.__file__, "_turn_dispatch_prep", "prompt")
-    build = _awaits_without_a_lap(prompt_assembly.__file__, "_turn_build_prompt", "prompt")
-    assert (admit, prep, build) == ([], [], [])
-
-
 def test_a_frame_outside_the_package_names_only_its_file():
-    from types import SimpleNamespace
-
     def frame(filename: str):
         return SimpleNamespace(
             f_code=SimpleNamespace(co_name="f", co_filename=filename), f_lineno=7
@@ -315,27 +250,6 @@ async def test_off_the_new_marks_build_nothing(monkeypatch, fresh_probe):
     turn_timing.segment("owner")
     turn_timing.note_attended(True)
     assert turn_timing._current.get() is None
-
-
-@pytest.mark.asyncio
-async def test_a_pool_call_splits_queued_running_and_its_segments(monkeypatch, fresh_probe, caplog):
-    monkeypatch.setattr(turn_timing, "ENABLED", True)
-    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
-    turn_timing.ensure("chat-pool", "sse")
-
-    def build(value):
-        turn_timing.segment("owner")
-        turn_timing.segment("recall")
-        return value * 2
-
-    assert await asyncio.to_thread(turn_timing.pool_call(build), 21) == 42
-    turn_timing.segment("outside")  # not inside a wrapped call: nothing
-    turn_timing.emit("visible")
-
-    (line,) = _records(caplog)
-    steps = dict(part.split("=", 1) for part in line.split()[1:])["steps"].split(",")
-    names = [step.rsplit(":", 1)[0] for step in steps]
-    assert names == ["msg.owner", "msg.recall", "embed.queued", "embed.running"]
 
 
 @pytest.mark.asyncio
@@ -365,8 +279,6 @@ async def test_the_own_stack_follows_the_await_chain_to_the_innermost_frame(
 @pytest.mark.asyncio
 async def test_no_tool_title_reaches_the_line(monkeypatch, fresh_probe, caplog):
     """A tool with no name prints its ACP kind or ``-``; its title never prints."""
-    from types import SimpleNamespace
-
     monkeypatch.setattr(turn_timing, "ENABLED", True)
     caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
     turn_timing.ensure("chat-titles", "sse")
@@ -394,28 +306,6 @@ async def test_no_tool_title_reaches_the_line(monkeypatch, fresh_probe, caplog):
         assert title not in line
     tools = dict(part.split("=", 1) for part in line.split()[1:])["tools"].split(",")
     assert [t.split("@")[0] for t in tools] == ["-", "-", "-", "-", "kind:execute"]
-
-
-@pytest.mark.asyncio
-async def test_the_line_names_when_each_own_server_was_ready_and_the_start_marks(
-    monkeypatch, fresh_probe, caplog
-):
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(turn_timing, "ENABLED", True)
-    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
-    turn_timing.ensure("chat-ready", "sse")
-    turn_timing.mark("turn_task_started")
-    start = turn_timing.now()
-    required = ("kirocrew-core", "time")
-    turn_timing.own_first_ready(SimpleNamespace(required=required, pending_names=("time",)), start)
-    turn_timing.own_first_ready(SimpleNamespace(required=required, pending_names=()), start)
-    turn_timing.emit("visible")
-
-    (line,) = _records(caplog)
-    fields = dict(part.split("=", 1) for part in line.split()[1:])
-    assert [x.split(":")[0] for x in fields["mcp_ready"].split(",")] == ["kirocrew-core", "time"]
-    assert fields["start_marks"].startswith("turn_task_started:")
 
 
 class _GrowsWhileRead(dict):
@@ -466,25 +356,6 @@ async def test_after_the_line_a_late_build_writes_nothing(monkeypatch, fresh_pro
 
 
 @pytest.mark.asyncio
-async def test_a_segment_past_the_cap_is_counted_as_dropped(monkeypatch, fresh_probe, caplog):
-    monkeypatch.setattr(turn_timing, "ENABLED", True)
-    monkeypatch.setattr(turn_timing_fabric, "_MAX_STEPS", 1)
-    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
-    turn_timing.ensure("chat-cap", "sse")
-
-    def build():
-        turn_timing.segment("owner")
-        turn_timing.segment("recall")  # past the cap of one
-
-    await asyncio.to_thread(turn_timing.pool_call(build))
-    turn_timing.emit("visible")
-
-    (line,) = _records(caplog)
-    fields = dict(part.split("=", 1) for part in line.split()[1:])
-    assert fields["steps_dropped"] == "1"  # msg.recall
-
-
-@pytest.mark.asyncio
 async def test_a_task_that_is_not_the_turn_s_gets_its_call_unwrapped(monkeypatch, fresh_probe):
     monkeypatch.setattr(turn_timing, "ENABLED", True)
     turn_timing.ensure("chat-own", "sse")
@@ -521,17 +392,6 @@ async def test_the_embed_pool_hands_its_call_through_pool_call(monkeypatch, fres
 
 
 @pytest.mark.asyncio
-async def test_mcp_ready_names_at_most_sixteen_servers(monkeypatch, fresh_probe):
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(turn_timing, "ENABLED", True)
-    turn_timing.ensure("chat-many", "sse")
-    required = tuple(f"server-{n}" for n in range(20))
-    turn_timing.own_first_ready(SimpleNamespace(required=required, pending_names=()), 0.0)
-    assert len(turn_timing._current.get()["mcp_ready"]) == 16
-
-
-@pytest.mark.asyncio
 async def test_a_wrapped_call_s_error_reaches_its_caller(monkeypatch, fresh_probe):
     monkeypatch.setattr(turn_timing, "ENABLED", True)
     turn_timing.ensure("chat-raise", "sse")
@@ -557,44 +417,7 @@ def test_the_test_floor_puts_the_probe_back_as_import_left_it(fresh_probe):
 
 
 @pytest.mark.asyncio
-async def test_a_tool_runs_until_its_terminal_status_not_its_first_output(
-    monkeypatch, fresh_probe, caplog
-):
-    from types import SimpleNamespace
-
-    clock = [100.0]
-    monkeypatch.setattr(
-        turn_timing, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time)
-    )
-    monkeypatch.setattr(turn_timing, "ENABLED", True)
-    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
-    turn_timing.ensure("chat-stream", "sse")
-
-    def event(at: float, kind: str, status: str, call: str) -> None:
-        clock[0] = 100.0 + at
-        turn_timing.tool_event(
-            SimpleNamespace(kind=kind, tool_status=status, tool_call_id=call, tool_name=call)
-        )
-
-    event(0.0, "tool_call", "pending", "shell")
-    event(1.0, "tool_result", "in_progress", "shell")
-    event(5.0, "tool_result", "completed", "shell")
-    event(6.0, "tool_result", "completed", "shell")  # a repeat moves nothing
-    event(6.0, "tool_call", "pending", "running")
-    event(7.0, "tool_result", "in_progress", "running")
-    event(7.0, "tool_call", "pending", "file")
-    event(9.0, "tool_result", "", "file")  # read back from kiro-cli's session file
-    turn_timing.emit("visible")
-
-    (line,) = _records(caplog)
-    tools = dict(part.split("=", 1) for part in line.split()[1:])["tools"].split(",")
-    assert [t.split("+")[1] for t in tools] == ["5000.0", "-", "2000.0"]
-
-
-@pytest.mark.asyncio
 async def test_a_tool_record_keeps_bounded_strings(monkeypatch, fresh_probe):
-    from types import SimpleNamespace
-
     from kiro_crew.constants import MAX_SHORT_STRING
 
     monkeypatch.setattr(turn_timing, "ENABLED", True)

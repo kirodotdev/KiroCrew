@@ -58,6 +58,13 @@ def _fast_paths(monkeypatch):
     runtime_mod._session_start_gates.clear()
 
 
+def _start_gate_is(gate: object, fabric: bool):
+    """Every start takes *gate*: on it is asked for per runtime, off per loop as on main."""
+    if fabric:
+        return patch.object(runtime_mod, "runtime_session_start_gate", lambda _runtime: gate)
+    return patch.object(runtime_mod, "session_start_gate", AsyncMock(return_value=gate))
+
+
 def _make_runtime(
     *, backend: str | None = None
 ) -> tuple[AcpRuntime, asyncio.StreamReader, MagicMock]:
@@ -839,9 +846,8 @@ async def test_run_start_timeout_continues_on_adopted_late_session():
     assert info._gate_wait_started is None
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")  # the per-runtime gate is the fabric's
 @pytest.mark.asyncio
-async def test_a_gate_queued_claim_already_counts_as_initializing():
+async def test_a_gate_queued_claim_already_counts_as_initializing(fabric_off_and_on):
     """A claim still queued behind the admission gate reads as initializing.
 
     Recycle passes kill runtimes ``has_active_or_initializing_sessions`` reads as idle,
@@ -859,10 +865,7 @@ async def test_a_gate_queued_claim_already_counts_as_initializing():
             await admitted.wait()
             raise RuntimeError("not admitted in this test")
 
-    def _fake_gate(_runtime):
-        return _BlockingGate()
-
-    with patch.object(runtime_mod, "runtime_session_start_gate", _fake_gate):
+    with _start_gate_is(_BlockingGate(), fabric_off_and_on):
         start = asyncio.create_task(rt.create_session(cwd="/w"))
         # Wait for the claim to be QUEUED -- the gate's own ``acquire`` entry --
         # not for a fixed number of loop turns. Everything before the gate
@@ -890,9 +893,8 @@ async def test_a_gate_queued_claim_already_counts_as_initializing():
     assert rt._session_inits_in_flight == 0
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")  # the per-runtime gate is the fabric's
 @pytest.mark.asyncio
-async def test_a_cancelled_gate_wait_closes_the_init_scope():
+async def test_a_cancelled_gate_wait_closes_the_init_scope(fabric_off_and_on):
     """A cancellation landing in the gate queue must not leak the init scope.
 
     The scope opens before the gate, so the cancellation path through the
@@ -907,10 +909,7 @@ async def test_a_cancelled_gate_wait_closes_the_init_scope():
             entered.set()
             await asyncio.Event().wait()
 
-    def _fake_gate(_runtime):
-        return _HangingGate()
-
-    with patch.object(runtime_mod, "runtime_session_start_gate", _fake_gate):
+    with _start_gate_is(_HangingGate(), fabric_off_and_on):
         start = asyncio.create_task(rt.create_session(cwd="/w"))
         # Wait for the task to reach gate.acquire() -- not a fixed number of loop
         # turns. Two asyncio.to_thread hops (roster resolution and the control-plane

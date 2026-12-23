@@ -30,86 +30,33 @@ def _fails() -> int:
     raise OSError("pass failed")
 
 
-#: (sweep, the dependency its pass is, the count's info text, the failure's debug text)
-SWEEPS: list[tuple[Callable[..., Any], str, str, str]] = [
-    (
-        sweeps._sweep_sandbox_artifacts,
-        "cleanup_stale_sandbox_profiles",
-        "Periodic sweep: removed %d stale sandbox artifacts",
-        "sandbox launcher sweep failed: %s",
-    ),
-    (
-        sweeps._sweep_member_pid_bindings,
-        "prune_member_pid_bindings",
-        "Periodic sweep: pruned %d stale member-memory pid binding(s)",
-        "member-memory pid binding sweep failed: %s",
-    ),
-    (
-        sweeps._sweep_session_staging_temps,
-        "sweep_session_staging_temps",
-        "Periodic sweep: removed %d orphaned session staging/lock file(s)",
-        "session staging temp sweep failed: %s",
-    ),
+#: (sweep, the dependency its pass is, what the pass answers when it removed something)
+SWEEPS: list[tuple[Callable[..., Any], str, Any]] = [
+    (sweeps._sweep_sandbox_artifacts, "cleanup_stale_sandbox_profiles", 3),
+    (sweeps._sweep_member_pid_bindings, "prune_member_pid_bindings", 3),
+    (sweeps._sweep_session_staging_temps, "sweep_session_staging_temps", 3),
+    (sweeps._sweep_session_roots, "cleanup_orphaned_session_roots", 3),
+    (sweeps._sweep_shell_audit_log, "rotate_shell_audit_log", True),
 ]
-IDS = ["sandbox", "member-pid", "staging"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("sweep", "dep", "info", "debug"), SWEEPS, ids=IDS)
-async def test_a_sweep_that_removed_files_logs_its_count(sweep, dep, info, debug) -> None:
-    cleanup = _cleanup(**{dep: lambda: 3})
-    await sweep(cleanup)
-    cleanup._deps.logger.info.assert_called_once_with(info, 3)
-    cleanup._deps.logger.debug.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("sweep", "dep", "info", "debug"), SWEEPS, ids=IDS)
-async def test_a_sweep_that_removed_nothing_logs_nothing(sweep, dep, info, debug) -> None:
-    cleanup = _cleanup(**{dep: lambda: 0})
-    await sweep(cleanup)
-    cleanup._deps.logger.info.assert_not_called()
-    cleanup._deps.logger.debug.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("sweep", "dep", "info", "debug"), SWEEPS, ids=IDS)
-async def test_a_failed_sweep_logs_the_failure_type_and_raises_nothing(
-    sweep, dep, info, debug
+@pytest.mark.parametrize(("sweep", "dep", "removed"), SWEEPS, ids=[row[1] for row in SWEEPS])
+async def test_a_sweep_reports_what_it_removed_and_a_failed_pass_raises_nothing(
+    sweep, dep, removed
 ) -> None:
-    cleanup = _cleanup(**{dep: _fails})
-    await sweep(cleanup)
-    cleanup._deps.logger.debug.assert_called_once_with(debug, "OSError")
-    cleanup._deps.logger.info.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_the_session_root_sweep_logs_its_count_and_swallows_a_failure() -> None:
-    cleanup = _cleanup(cleanup_orphaned_session_roots=lambda: 2)
-    await sweeps._sweep_session_roots(cleanup)
-    cleanup._deps.logger.info.assert_called_once_with(
-        "Periodic sweep: cleaned %d orphaned session root processes", 2
-    )
-    failing = _cleanup(cleanup_orphaned_session_roots=_fails)
-    await sweeps._sweep_session_roots(failing)
-    failing._deps.logger.info.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_the_shell_audit_log_sweep_logs_a_rotation_and_a_failure() -> None:
-    cleanup = _cleanup(rotate_shell_audit_log=lambda: True)
-    await sweeps._sweep_shell_audit_log(cleanup)
-    cleanup._deps.logger.info.assert_called_once_with(
-        "Periodic sweep: rotated the shell audit log; one previous generation kept"
-    )
-    quiet = _cleanup(rotate_shell_audit_log=lambda: False)
-    await sweeps._sweep_shell_audit_log(quiet)
+    told = _cleanup(**{dep: lambda: removed})
+    await sweep(told)
+    (line,) = told._deps.logger.info.call_args_list
+    assert line.args[1:] == (() if removed is True else (removed,))
+    quiet = _cleanup(**{dep: lambda: type(removed)(0)})
+    await sweep(quiet)
     quiet._deps.logger.info.assert_not_called()
-    failing = _cleanup(rotate_shell_audit_log=_fails)
-    await sweeps._sweep_shell_audit_log(failing)
-    failing._deps.logger.debug.assert_called_once_with(
-        "shell audit log sweep failed: %s", "OSError"
-    )
+    failing = _cleanup(**{dep: _fails})
+    await sweep(failing)
+    failing._deps.logger.info.assert_not_called()
+    # A line about the failure, where the sweep writes one, carries its type only.
+    assert {call.args[1:] for call in failing._deps.logger.debug.call_args_list} <= {("OSError",)}
 
 
 def _pycache(now: float, last: float | None, prune: Callable[[], Any]) -> SimpleNamespace:

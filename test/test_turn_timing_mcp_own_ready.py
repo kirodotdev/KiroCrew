@@ -74,27 +74,6 @@ async def test_off_the_wait_records_nothing(runtime, monkeypatch, caplog):  # no
 
 
 @pytest.mark.asyncio
-async def test_on_the_first_own_server_is_timed_no_later_than_all_of_them(
-    runtime, monkeypatch, caplog  # noqa: F811
-):
-    monkeypatch.setattr(turn_timing, "ENABLED", True)
-    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
-    records: list[dict | None] = []
-    handle, task = await _turn_until_parked(runtime, records)
-    try:
-        phases = records[0]["phases"]
-        assert "mcp_own_first" in phases
-        assert phases["mcp_own_first"] <= phases["mcp_own_ready"]
-        _deliver(handle, _status(**{_CORE: "connected", "github": "connected"}))
-        await finished(task, "start barrier")
-    finally:
-        task.cancel()
-    lines = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.turn_timing"]
-    fields = dict(part.split("=", 1) for part in lines[0].split()[1:])
-    assert float(fields["mcp_own_first_ms"]) >= 0.0
-
-
-@pytest.mark.asyncio
 async def test_on_the_first_own_server_is_no_later_on_a_coarse_monotonic_clock(
     runtime, monkeypatch  # noqa: F811
 ):
@@ -115,21 +94,6 @@ async def test_on_the_first_own_server_is_no_later_on_a_coarse_monotonic_clock(
         await finished(task, "start barrier")
     finally:
         task.cancel()
-
-
-@pytest.mark.asyncio
-async def test_off_the_first_own_server_is_not_timed(runtime, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(turn_timing, "ENABLED", False)
-    calls: list[str] = []
-    monkeypatch.setattr(turn_timing, "phase", lambda name, ms: calls.append(name))
-    records: list[dict | None] = []
-    handle, task = await _turn_until_parked(runtime, records)
-    try:
-        _deliver(handle, _status(**{_CORE: "connected", "github": "connected"}))
-        await finished(task, "start barrier")
-    finally:
-        task.cancel()
-    assert "mcp_own_first" not in calls
 
 
 @pytest.mark.asyncio

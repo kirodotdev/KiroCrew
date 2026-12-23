@@ -281,6 +281,18 @@ def test_the_cap_covers_the_kiro_harnesses_by_name():
     assert ACP_BACKEND_CLAUDE not in covered
 
 
+@pytest.mark.parametrize(("name", "on"), [("CLAUDE", False), ("KIRO", True), ("KAS", True)])
+def test_the_cap_follows_the_harness_the_gateway_runs(name, on, monkeypatch):
+    from kiro_crew import acp_backends
+    from kiro_crew.config import live
+
+    config = SimpleNamespace(
+        agent=SimpleNamespace(acp_backend=getattr(acp_backends, f"ACP_BACKEND_{name}"))
+    )
+    monkeypatch.setattr(live, "snapshot", lambda: config)
+    assert learned_throttle_cap.enabled_now() is on
+
+
 @pytest.mark.asyncio
 async def test_a_place_stays_free_for_a_person_and_a_persons_throttle_makes_more():
     clock = _Clock()

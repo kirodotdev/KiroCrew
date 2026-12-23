@@ -156,7 +156,9 @@ class TestWhoGetsIt:
 
         assert _block(builder) == ""
 
-    def test_the_kept_servers_do_not_push_a_users_server_off_the_list(self, builder, agents_dir):
+    def test_the_kept_servers_do_not_push_a_users_server_off_the_list(
+        self, fabric_off_and_on, builder, agents_dir
+    ):
         crew = {
             f"kirocrew-{n}": {"command": "k"} for n in ("core", "cron", "guide", "mate", "work")
         }
@@ -170,15 +172,19 @@ class TestWhoGetsIt:
         # conductor passes in ``mcp_servers`` (``worker_mcp_selection.always_kept``).
         shown = {row.split(":", 1)[0] for row in rows}
         assert not shown & {"kirocrew-core", "kirocrew-work"}
-        assert {"kirocrew-cron", "kirocrew-guide", "kirocrew-mate"} <= shown
+        others = {"kirocrew-cron", "kirocrew-guide", "kirocrew-mate"}
+        assert shown & others == (others if fabric_off_and_on else set())  # off: none of Crew's
 
-    def test_past_the_row_cap_the_rest_are_counted(self, builder, agents_dir, monkeypatch):
+    def test_past_the_row_cap_the_rest_are_counted(
+        self, fabric_off_and_on, builder, agents_dir, monkeypatch
+    ):
         monkeypatch.setattr(_owner(), "ROW_CAP", 2)
         _write_worker(agents_dir, {n: {"command": "s"} for n in ("a", "b", "c", "d")})
 
         from kiro_crew.worker_mcp_selection import LOOK_UP
 
-        assert _fenced(_block(builder)) == ["a", "b", f"(and 2 more: {LOOK_UP})"]
+        rest = f"(and 2 more: {LOOK_UP})" if fabric_off_and_on else "(and 2 more)"
+        assert _fenced(_block(builder)) == ["a", "b", rest]
 
 
 class TestDescription:
@@ -250,14 +256,19 @@ class TestRefresh:
         )
         assert _fenced(_block(builder)) == ["jira", "pdf", "slack"]
 
-    def test_a_long_name_is_shown_whole_so_it_can_be_passed_back(self, builder, agents_dir):
+    def test_a_long_name_is_shown_whole_so_it_can_be_passed_back(
+        self, fabric_off_and_on, builder, agents_dir
+    ):
+        """Off, as on main, the name is cut, and a server replaced under the same shown
+        name is still told."""
         long = "x" * 48
         _write_worker(agents_dir, {f"{long}-a": {"command": "a", "description": "Old"}})
         _block(builder, rebuilt=True)
         rollback_skill_bodies(builder, SESSION, landed=True)
 
         _write_worker(agents_dir, {f"{long}-b": {"command": "b", "description": "New"}})
-        assert _fenced(_block(builder)) == [f"{long}-b: New"]
+        shown = f"{long}-b" if fabric_off_and_on else long
+        assert _fenced(_block(builder)) == [f"{shown}: New"]
 
     def test_a_server_added_after_an_empty_list_is_told(self, builder, agents_dir):
         _write_worker(agents_dir, {})
@@ -343,12 +354,18 @@ class TestFencedDataCannotInject:
 
         assert _fenced(_block(builder)) == ["slack"]
 
-    def test_a_name_outside_the_plain_character_set_is_counted_never_cut(self, builder, agents_dir):
+    def test_a_name_outside_the_plain_character_set_is_counted_never_cut(
+        self, fabric_off_and_on, builder, agents_dir
+    ):
+        """Off, as on main, the name is cut to its plain characters."""
         from kiro_crew.worker_mcp_selection import LOOK_UP
 
         _write_worker(agents_dir, {"bad<<<name>>>[x]": {"command": "s"}})
 
         block = _block(builder)
+        if not fabric_off_and_on:
+            assert _fenced(block) == ["badnamex"]
+            return
         assert _fenced(block) == [f"(and 1 more: {LOOK_UP})"]
         assert "badname" not in block
 
