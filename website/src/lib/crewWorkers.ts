@@ -13,6 +13,7 @@
  *  finished, so its mirror (`crewWorkerGroupOfRow`) has no done. */
 import type { CrewWorker } from '../types'
 import { isNotFoundError } from '../api/apiError'
+import { ownStartWait } from '../pages/chat/sessionLane'
 
 export type CrewWorkerGroup = 'approval' | 'working' | 'with_conductor' | 'interrupted' | 'waiting' | 'done'
 
@@ -51,6 +52,8 @@ export const CREW_GROUP_TONE: Record<CrewWorkerGroup, string> = {
 /** The slot-row fields the grouping reads. */
 export interface CrewWorkerRowLike {
   running?: boolean
+  /** What its start waits for (`ownStartWait`), from a gateway with shared engines. */
+  start_wait?: string
   /** Work still owned by this session after its own turn ended. */
   subagents_running?: boolean
   pending_approval?: boolean
@@ -66,13 +69,19 @@ export interface CrewWorkerRowLike {
  *  carries no finished signal, so an idle row is waiting, never done, or
  *  interrupted when its last turn got no reply. An open question outranks a
  *  running turn, as on the server (`crew_workers._status`): the turn is blocked
- *  on the answer, not moving. */
+ *  on the answer, not moving. A turn that has not started (`ownStartWait`) waits. */
 export function crewWorkerGroupOfRow(row: CrewWorkerRowLike): CrewWorkerGroup {
   if (row.pending_approval) return 'approval'
   if (row.needs_input) return 'with_conductor'
+  if (waitsToStart(row)) return 'waiting'
   if (row.running || row.subagents_running) return 'working'
   if (row.interrupted) return 'interrupted'
   return 'waiting'
+}
+
+/** What *row*'s turn waits for before it starts while nothing else of it runs, or ''. */
+function waitsToStart(row: CrewWorkerRowLike): string {
+  return row.subagents_running ? '' : ownStartWait(row)
 }
 
 /** The slot-row fields a live worker row is shaped from. */
@@ -109,12 +118,14 @@ export function liveCrewWorkerRows<R extends LiveCrewWorkerRow>(slots: readonly 
  *  tab (`liveCrewWorkers`) and a crewmate's Sessions tab (`liveMateWorkers`) use,
  *  so a row reads the same status on both. */
 function liveWorkerRow(s: LiveCrewWorkerRow, root: string): CrewWorker {
+  const wait = waitsToStart(s)
   return {
     key: s.key,
     title: s.title || '',
     agent: s.agent || '',
     status: s.pending_approval ? 'needs_approval' : s.needs_input ? 'asking' : s.running || s.subagents_running ? 'working' : 'idle',
     group: crewWorkerGroupOfRow(s),
+    ...(wait ? { start_wait: wait } : {}),
     // The settled turn stamp, not `last_ts`: a row's `last_ts` can be a whole
     // turn old (mid-turn bumps live in the store's overlay).
     last_activity: s.last_turn_ts || '',
@@ -181,9 +192,12 @@ export function isWakeOf(row: LiveCrewWorkerRow, bot: string): boolean {
 
 /** The worker list as shown: the route's rows (which win where both name a key,
  *  since they carry more), then every open live worker the route did not name
- *  -- the whole list while the route has not answered or is not served. */
+ *  -- the whole list while the route has not answered or is not served. The route
+ *  groups a turn that waits to start as `working` (it is in flight), so the live
+ *  row's wait corrects that group until the turn starts. */
 export function mergeCrewWorkers(listed: readonly CrewWorker[] | undefined, live: readonly CrewWorker[]): CrewWorker[] {
-  const out = [...(listed ?? [])]
+  const waits = new Map(live.filter(w => w.start_wait).map(w => [w.key, w.start_wait]))
+  const out = (listed ?? []).map(w => (w.group === 'working' && waits.has(w.key) ? { ...w, group: 'waiting' as const, start_wait: waits.get(w.key) } : w))
   const seen = new Set(out.map(w => w.key))
   for (const w of live) if (!seen.has(w.key)) out.push(w)
   return out

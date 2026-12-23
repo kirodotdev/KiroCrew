@@ -8619,7 +8619,10 @@ its conductor's session cap (`work_dispatch_batch._wait_for_a_seat`). The chat's
 `start_wait`, absent while nothing waits and always with the fabric off; the sidebar row and the open chat
 show a sentence for it where "Thinking" would stand. `seat` is the exception: the dispatched starts wait on
 their own task while the conductor's turn may be working, so a wait of its own start wins the field, and the
-dashboard says `seat` only on an idle chat's row, never over a running turn's status. A waiting sub-agent has no row, so it counts in its
+dashboard says `seat` only on an idle chat's row, never over a running turn's status. For every other kind the
+turn is in flight but has not started (`sessionLane.ownStartWait`), so no surface shows or counts it as running:
+a conductor's worker says what it waits for (see [crew-mode](crew-mode.md)). It stays live work for the board
+lane, the close gate and Pause all, as a turn in fair admission does. A waiting sub-agent has no row, so it counts in its
 parent row's `subagents_queued` with main's own reasons. A wait that opens or ends pushes the slot list
 (`dashboard/start_waits_push_fabric.py`). A `seat` wait ends on the close that frees the seat, not on a
 timer: `_close_slot`, a returned seat and any slot list whose keys changed wake it, and

@@ -30,6 +30,7 @@ import type { LaneRows } from './laneRows'
 import type { FolderBlocks } from './folderBlocks'
 import type { SidebarScope } from './scope'
 import { noSessionsMatchText } from './searchScope'
+import { onlyWaitsForAdmission, ownStartWait } from '../chat/sessionLane'
 import { KindSectionHeader, sectionHeaders, sectionRankOf, sectionRows } from './kindSections'
 
 /** Move only the visual SESSION preview away from a pointer-owned destination
@@ -305,7 +306,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                   aggregate: subtree.length > 0
                     ? {
                       needsYou: subtree.filter(k => { const c = byKey.get(k); return c ? wantsUser(c) : false }).length,
-                      running: subtree.filter(k => { const c = byKey.get(k); return c ? isRunning(c) : false }).length,
+                      running: subtree.filter(k => { const c = byKey.get(k); return c ? isRunning(c) && !(ownStartWait(c) && onlyWaitsForAdmission(c)) : false }).length,
                     }
                     : null,
                 })

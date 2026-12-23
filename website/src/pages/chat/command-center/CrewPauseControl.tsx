@@ -18,14 +18,17 @@ import { crewWorkersQueryKey } from './CrewWorkerList'
 
 const BTN = 'shrink-0 inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border text-[12px] font-semibold disabled:opacity-50 disabled:cursor-default'
 
-export function CrewPauseRow({ root, paused, running, needsYou, leadRunning = false }: {
+export function CrewPauseRow({ root, paused, running, starting = 0, needsYou, leadRunning = false }: {
   root: string
   paused: CrewPause | undefined
   /** Running workers; the lead's own turn is `leadRunning`. */
   running: number
+  /** Workers whose turn waits to start: Pause all stops them too. */
+  starting?: number
   needsYou: number
   leadRunning?: boolean
 }) {
+  const inFlight = running + starting
   const queryClient = useQueryClient()
   const { confirm, confirmDialog } = useConfirm()
   const [busy, setBusy] = useState(false)
@@ -33,8 +36,8 @@ export function CrewPauseRow({ root, paused, running, needsYou, leadRunning = fa
   const act = async (which: 'pause' | 'resume') => {
     if (which === 'pause' && !await confirm({
       title: i18nT('components.crewMode.conductor_mode_pause_confirm_title'),
-      body: running > 0
-        ? i18nT('components.crewMode.conductor_mode_pause_confirm_body', { count: running })
+      body: inFlight > 0
+        ? i18nT('components.crewMode.conductor_mode_pause_confirm_body', { count: inFlight })
         : i18nT('components.crewMode.conductor_mode_pause_confirm_lead'),
       confirmLabel: i18nT('components.crewMode.conductor_mode_pause_all'),
       primary: true,
@@ -54,10 +57,11 @@ export function CrewPauseRow({ root, paused, running, needsYou, leadRunning = fa
   }
   // Offered while the lead alone works too: only Pause all holds the whole crew
   // (its sends, patrol wakes and new sessions), which the lead's Stop does not.
-  if (!paused && running <= 0 && !leadRunning) return null
+  if (!paused && inFlight <= 0 && !leadRunning) return null
   const counts = running > 0
     ? [i18nT('components.crewMode.conductor_mode_row_count_running', { count: running })]
-    : [i18nT('components.crewMode.conductor_mode_row_lead_working')]
+    : leadRunning || starting <= 0 ? [i18nT('components.crewMode.conductor_mode_row_lead_working')] : []
+  if (starting > 0) counts.push(i18nT('components.crewMode.conductor_mode_row_count_waiting', { count: starting }))
   if (needsYou > 0) counts.push(i18nT('components.crewMode.conductor_mode_row_count_needs_you', { count: needsYou }))
   return (
     <div className="shrink-0 px-3 pt-2" data-testid="crew-pause-row" data-paused={paused ? 'true' : undefined}>

@@ -45,10 +45,15 @@ import { RadioChipGroup, radioChip } from '../../../components/RadioChipGroup'
 import { useCrewMode } from '../../../hooks/usePreviewFlag'
 import { CrewMemberContinue, CrewPauseRow } from './CrewPauseControl'
 import { turnRunning } from '../sessionLane'
+import { startWaitText } from '../startWait'
 import { conductorModeRunState, type ConductorModeRunState } from '../../../lib/conductorModeRun'
 import { ItemGuidanceChip, WorkerGuidanceChip } from '../../../components/crew/WorkerGuidanceChip'
 
-export interface ConductorModeCounts { total: number; done: number; running: number; approvals: number; questions: number }
+export interface ConductorModeCounts {
+  total: number; done: number; running: number; approvals: number; questions: number
+  /** Workers whose turn waits to start (`start_wait`); absent for none. */
+  starting?: number
+}
 
 /** `closedOmitted`: the closed workers the list answer left out, all done. */
 export function conductorModeCounts(workers: readonly CrewWorker[], approvals: number, questions: number, closedOmitted = 0): ConductorModeCounts {
@@ -59,13 +64,19 @@ export function conductorModeCounts(workers: readonly CrewWorker[], approvals: n
     running: g.filter(x => x === 'working').length,
     approvals,
     questions,
+    starting: workers.filter(w => w.start_wait).length || undefined,
   }
+}
+
+/** "N waiting": the workers whose turn has not started, beside the running count. */
+function waitingCount(count: number): string {
+  return i18nT('components.crewMode.conductor_mode_row_count_waiting', { count })
 }
 
 /** Names joined for a sentence, in the active locale ("A, B and C"). */
 /** Whether the lead's own turn runs (the Pause row's "Lead working"): a turn
- *  waiting in fair admission has not started. */
-export function leadTurnRunning(slots: readonly { key: string; running?: boolean; admission_queued?: boolean }[], root: string): boolean {
+ *  waiting in fair admission or for its start's resources has not started. */
+export function leadTurnRunning(slots: readonly { key: string; running?: boolean; admission_queued?: boolean; start_wait?: string }[], root: string): boolean {
   return turnRunning(slots.find(s => s.key === root))
 }
 
@@ -82,6 +93,7 @@ export function conductorModeRecap(c: ConductorModeCounts, waitingNames: string[
   if (names.length > 0) {
     return i18nT(names.length === 1 ? 'components.crewMode.conductor_mode_recap_waiting_one' : 'components.crewMode.conductor_mode_recap_waiting_many', { head, names: joinNames(names) })
   }
+  if (c.starting) return `${[head, ...(c.running > 0 ? [i18nT('components.crewMode.conductor_mode_row_count_running', { count: c.running })] : []), waitingCount(c.starting)].join('; ')}.`
   if (c.running > 0) return i18nT('components.crewMode.conductor_mode_recap_running', { head, n: c.running })
   return i18nT('components.crewMode.conductor_mode_recap_quiet', { head })
 }
@@ -105,7 +117,7 @@ export function summaryRecap(summary: SessionSummary | undefined, milestoneTitle
 const BOOKKEEPING = /\b(task limit|open-task|tasks used|cap|ledger|item id|session|dispatch|worker|round|retry|try|timed out|approval|auto-nudge|monitor|patrol)\b/i
 
 /** The milestone sentence: "4 of 8 done; A and B wait on you; C is stuck; E has gone quiet; D is running." */
-export function milestoneSentence(done: number, total: number, waiting: string[], running: string[], stuck: string[] = [], quiet: string[] = []): string {
+export function milestoneSentence(done: number, total: number, waiting: string[], running: string[], stuck: string[] = [], quiet: string[] = [], starting = 0): string {
   if (total === 0) return i18nT('components.crewMode.conductor_mode_recap_empty')
   const parts = [i18nT('components.crewMode.conductor_mode_recap_head', { done, total })]
   if (waiting.length) parts.push(i18nT(waiting.length === 1 ? 'components.crewMode.conductor_mode_recap_wait_one' : 'components.crewMode.conductor_mode_recap_wait', { names: joinNames(waiting) }))
@@ -113,6 +125,7 @@ export function milestoneSentence(done: number, total: number, waiting: string[]
   if (quiet.length) parts.push(i18nT(quiet.length === 1 ? 'components.crewMode.conductor_mode_recap_gone_quiet_one' : 'components.crewMode.conductor_mode_recap_gone_quiet_many', { names: joinNames(quiet) }))
   // Running milestones are listed right above the Recap, so it counts them, never repeats their titles.
   if (running.length) parts.push(i18nT('components.crewMode.conductor_mode_row_count_running', { count: running.length }))
+  if (starting > 0) parts.push(waitingCount(starting))
   return `${parts.join('; ')}.`
 }
 
@@ -582,7 +595,9 @@ function MilestoneSortMenu({ sort, onChange, pushRight }: { sort: MilestoneSort;
   )
 }
 
-function MilestoneRow({ item, state, waitingOn, interrupted, now, onOpen, onRemove }: { item: WorkBoardItem; state: MilestoneState; waitingOn: string
+function MilestoneRow({ item, state, waitingOn, startWait, interrupted, now, onOpen, onRemove }: { item: WorkBoardItem; state: MilestoneState; waitingOn: string
+  /** What its worker's turn waits for before it starts (`start_wait`). */
+  startWait?: string
   /** The key of the item's member when its last turn got no reply. */
   interrupted?: string; now: number; onOpen?: () => void; onRemove?: () => void }) {
   let sub: JSX.Element | string = ''
@@ -641,6 +656,8 @@ function MilestoneRow({ item, state, waitingOn, interrupted, now, onOpen, onRemo
       </span>
       {said && <span className={WRAP} title={said} data-testid="conductor-mode-quiet-said">{said}</span>}
     </span>
+  } else if (startWait) {
+    sub = <span className={WRAP} data-testid="conductor-mode-milestone-start-wait">{startWaitText(startWait)}</span>
   } else if (state === 'waiting') {
     // What it waits on, only as far as the board knows: the PR it reported, then
     // the worker's own words; with neither, a calm "no reason given".
@@ -863,6 +880,7 @@ function MemberRow({ node, open, gutter, onToggle, onOpen, current, pausedIn, so
           </span>
         </span>
         {w.summary && <span className="block text-[12px] text-text/80 truncate mt-0.5">{w.summary}</span>}
+        {!pausedIn && w.start_wait && <span className="block text-[12px] text-muted truncate mt-0.5" data-testid="conductor-mode-member-start-wait">{startWaitText(w.start_wait)}</span>}
         <span className="block text-[11px] text-muted truncate mt-0.5">
           <span data-testid="conductor-mode-member-location">{w.remote_crew || i18nT('sessionEnvironments.picker.thisMachine')}</span>
           {time && <> &middot; {time}</>}
@@ -1192,10 +1210,13 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct, o
   const replyInto = !viewing || viewing === root ? onAct : undefined
   const crewBack = useCrewBack(root)
   const milestones = items.map(item => {
-    const state = milestoneState(item, approvalByItem.has(item.item_id))
+    const itsState = milestoneState(item, approvalByItem.has(item.item_id))
     const waitingOn = approvalByItem.get(item.item_id) || firstSentence(item.summary) || i18nT('components.crewMode.conductor_mode_needs_you')
     const member = workers.find(w => w.ledger_item === item.item_id)
-    return { item, state, waitingOn, interrupted: member && crewWorkerGroup(member) === 'interrupted' ? member.key : undefined }
+    // The milestone follows its worker's session: a turn that has not started is not in progress.
+    const startWait = itsState === 'running' ? member?.start_wait : undefined
+    const state: MilestoneState = startWait ? 'waiting' : itsState
+    return { item, state, waitingOn, startWait, interrupted: member && crewWorkerGroup(member) === 'interrupted' ? member.key : undefined }
   })
   const doneMs = milestones.filter(m => m.state === 'done')
   // Needs-you milestones with no approval card of their own count too (an
@@ -1224,7 +1245,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct, o
   // The run's one state: what is live here first, then the gateway's verdict.
   // The main chat's own tool approval waits on the person too, though its turn still runs.
   const rootSlot = slots.find(s => s.key === root)
-  const working = moving || c.running > 0 || !!board.data?.conductor_working
+  // A turn waiting to start keeps the run going: it starts on its own.
+  const working = moving || c.running > 0 || !!c.starting || !!board.data?.conductor_working
     || !!rootSlot?.running || !!rootSlot?.subagents_running || !!rootSlot?.preparing || !!rootSlot?.compacting
   const runState = conductorModeRunState({
     paused: !!pause, needsYou: needCount > 0 || !!rootSlot?.pending_approval, hasGoal: !!goalText, items: items.length, run: board.data?.run,
@@ -1278,7 +1300,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct, o
   ])]
   if (questionCount > 0) recapWaiting.push(i18nT('components.crewMode.conductor_mode_recap_main_chat'))
   const factsRecap = items.length
-    ? milestoneSentence(msDone, items.length, recapWaiting, milestones.filter(m => m.state === 'running' || m.state === 'discussing').map(m => m.item.title), milestones.filter(m => m.state === 'stuck').map(m => m.item.title), milestones.filter(m => m.state === 'quiet').map(m => m.item.title))
+    ? milestoneSentence(msDone, items.length, recapWaiting, milestones.filter(m => m.state === 'running' || m.state === 'discussing').map(m => m.item.title), milestones.filter(m => m.state === 'stuck').map(m => m.item.title), milestones.filter(m => m.state === 'quiet').map(m => m.item.title), milestones.filter(m => m.startWait).length)
     : conductorModeRecap(c, [...waitingNames, ...(rootApprovalName ? [rootApprovalName] : [])], questionCount > 0)
   // Cached prose supplies context only when there is no live state to contradict.
   const recap = recapWaiting.length || working || stuck || quiet || runState === 'working'
@@ -1392,11 +1414,11 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct, o
         <div className="relative flex-1 min-h-0 flex flex-col">
         {showSearch && <CrewWorkerSearch query={query} onChange={setQuery} trailing={<CrewWorkerSortSwitch sort={sort} onChange={setSort} />} />}
         {/* A paused crew can always be resumed, its root's tab closed or not; only Pause all needs a live root. */}
-        {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} leadRunning={leadTurnRunning(slots, root)} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
+        {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} starting={localWorkers.filter(w => w.start_wait).length} leadRunning={leadTurnRunning(slots, root)} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1.5" data-testid="conductor-mode-list">
           {reopenFailed && <ErrorNotice variant="inline" message={i18nT('commandCenter.worker_reopen_failed')} askAgent />}
           {searching && shown.length === 0 && <p role="status" className="text-sm text-muted" data-testid="crew-search-empty">{i18nT('commandCenter.workers_search_empty', { query: query.trim() })}</p>}
-          <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{`${i18nT('components.crewMode.conductor_mode_crew')} · ${i18nT('components.crewMode.conductor_mode_row_sessions', { count: c.total, running: c.running })}`}</h3>
+          <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{`${i18nT('components.crewMode.conductor_mode_crew')} · ${i18nT('components.crewMode.conductor_mode_row_sessions', { count: c.total, running: c.running })}${c.starting ? ` · ${waitingCount(c.starting)}` : ''}`}</h3>
           <ul className="space-y-1.5">
             {unfinished.map(memberRow)}
           </ul>
