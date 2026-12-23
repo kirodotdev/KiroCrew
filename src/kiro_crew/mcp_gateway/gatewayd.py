@@ -203,6 +203,7 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_replace_targets,
     _apply_set_spawn_capacity,
     _apply_stand_down,
+    _claimed_for,
     _control_sender_refusal,
     _owner_sender_refusal,
     _pong_payload,

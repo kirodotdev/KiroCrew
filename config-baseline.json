@@ -985,7 +985,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Codex: use codex-acp's external-sandbox mode",
-      "help": "When true, a codex chat whose codex-acp offers the external-sandbox mode runs in it: commands run inside Kiro Crew's sandbox under Codex's 'untrusted' approvals, so a command Codex counts as safe (such as a plain file read) runs without asking Kiro Crew. When false (the default), Kiro Crew keeps Codex in its read-only mode even when the adapter offers external-sandbox, so each command that leaves Codex's own sandbox asks Kiro Crew's gate first. Either way, a command that runs can read every file Codex reads, including ~/.codex/auth.json. Applies to sessions started after the change.",
+      "help": "When true, a codex chat on macOS or Linux with codex-acp 2.17.0 or later runs its commands in Kiro Crew's sandbox alone, because Codex's own sandbox cannot start inside it. Codex then asks Kiro Crew before commands and patches, unless a rule saved in Codex allows them, and cannot open an interactive terminal. A CODEX_CONFIG or CODEX_PATH you set yourself keeps Codex's own sandbox. When false (the default), Codex keeps its own sandbox, so a command fails until Codex asks to run it without that sandbox. Either way, a command that runs can read every file Codex reads, including ~/.codex/auth.json. Applies to sessions started after the change.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2625,6 +2625,7 @@
         "idle_compaction_min_context_pct": 50.0,
         "claude_prompt_cache_ttl": "1h",
         "compact_wait_secs": 0.0,
+        "compaction_method": "native",
         "pool_size": 0,
         "pool_agent": "",
         "pool_ttl_secs": 1800,
@@ -2826,6 +2827,23 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.0
+    },
+    {
+      "path": "session.compaction_method",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Compaction Method",
+      "help": "What runs when the Auto-Compact Threshold fires. native (default): one model call summarizes the context; large windows take minutes; everything is kept as a summary. On DeepSeek, native restarts the session with no summary. soft: a fresh session with only the recent turns; no summary call; older turns are gone from the agent's memory (the transcript stays on screen). soft runs in dashboard tabs only. Before it restarts, soft waits up to 10 minutes for the sub-agents that share the chat's process, and new messages wait with it; then it stops any still running. When soft would not free enough context, or cannot run, native runs. A running turn defers the attempt to the next check. The chat notice names the method that ran.",
+      "hasChildren": false,
+      "enumValues": [
+        "native",
+        "soft"
+      ],
+      "defaultValue": "native"
     },
     {
       "path": "session.pool_size",
@@ -12544,7 +12562,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Session-less internal calls",
-      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes; an 'unchecked' row means the check was skipped while busy, so that caller is not yet shown clear); 'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
+      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes); 'enforce' refuses it. A caller whose process cannot be identified at all is refused in both. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": [
         "log",

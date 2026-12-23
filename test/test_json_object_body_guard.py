@@ -569,6 +569,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     ),
     # an action, a person, a role or one line of at most 200 characters, line numbers
     "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # empty or an empty object: every field is refused
+    "crew_api_chat_create.py::_create": ("BODY_MAX", _BOUNDED_EXPLICIT),
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a folder, one of two file names, a server name and one server entry
     "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),

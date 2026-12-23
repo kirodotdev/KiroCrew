@@ -1043,6 +1043,7 @@ async def _start_kiro_runtime_impl(
             # handshake apply the values a joiner's key was matched on.
             agent_env=share.spawn_agent_env(),
             kas_telemetry=share.spawn_kas_telemetry(),
+            codex_external_sandbox=share.spawn_codex_external_sandbox(),
             # The founding session's own scope, as the unshared start passes it. Per
             # session: a joiner's key never matches it, so a joiner gets no app.
             governance_scope=(self._owning_session_key(), getattr(self, "owning_app", "") or ""),

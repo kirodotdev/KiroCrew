@@ -1736,7 +1736,8 @@ call's arguments arrive only after the answer, so no approval can bind them.
 codex, copilot, pi and strands are bridged too. Their child runs under a credential
 mask that withholds `kas-mcp-launch`, so bridge snapshots live in their own leaf,
 `crew-oauth-bridge` (slug, port, per-bridge token; no vendor credential), which that
-child may read. codex's `{server, tool, arguments}` raw input is unwrapped, and the
+child may read. A wrong bridge token, one that is not valid UTF-8 included, is an
+audited 403 `bridge_unregistered`. codex's `{server, tool, arguments}` raw input is unwrapped, and the
 proxy strips `annotations` from `tools/list` so a `readOnlyHint` tool still asks.
 On every harness the proxy also leaves the MCP Apps extension
 (`io.modelcontextprotocol/ui`) out of the `initialize` it forwards

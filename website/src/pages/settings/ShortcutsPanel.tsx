@@ -17,6 +17,7 @@ import { useDesktopAgentOffered } from '../../hooks/useDesktopAgent'
 import { DesktopAgentShortcutRow } from '../desktop-agent/DesktopAgentShortcutRow'
 
 import { i18nT } from '../../i18n/t'
+import { useSubmitCommentsChordTaken } from '../../components/submitCommentsShortcut'
 /**
  * Editor for the Search Everywhere activation shortcut. A preset picker
  * (double-Shift / ⌘K·Ctrl+K / custom) backed by {@link useQuickSearchShortcut},
@@ -167,6 +168,7 @@ function SummonHotkeyConfig({ hotkey }: { hotkey: GlobalHotkeyInfo }) {
  * discoverable, permanent home in Settings.
  */
 export function ShortcutsPanel() {
+  useSubmitCommentsChordTaken() // `groupShortcuts` leaves that row out while the chord is taken; follow it
   useKeyboardLayout()
   const { enabled, macCtrl, toggle, toggleMacCtrl, saveError } = useShortcutPrefs()
   const globalHotkey = useGlobalHotkey()

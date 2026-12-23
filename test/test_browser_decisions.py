@@ -613,8 +613,8 @@ def test_no_screenshot_while_a_password_box_is_on_the_page(seam, tmp_path):
 
 
 def test_no_screenshot_while_a_quick_ask_field_holds_its_value(seam, tmp_path):
-    # passwordBoxes stops at depth 8; askedValues fails closed deeper, so it is
-    # asked too: the person's code or email never reaches the decision model.
+    # A quick-ask field with no secret type or name is no password box, so
+    # askedValues is asked too: the person's code or email never reaches the model.
     seam.write(browser_images=True)
     page = FakePage()
     page.asked_values = 1

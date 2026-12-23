@@ -1465,7 +1465,11 @@ def _session_manager_plugin_install_plan(
         url, sha256 = _plugin_artifact(
             "linux_arm64" if arch == "arm64" else "linux_64bit", package_path.name
         )
-        installer = shutil.which("dnf") or shutil.which("yum")
+        # sudo looks a bare name up through its own secure_path but runs an absolute
+        # path as given, so the path handed to it comes from the fixed system folders,
+        # never from PATH: a dnf in ~/.local/bin would otherwise run as root.
+        trusted_bin = platform_compat.trusted_system_bin
+        installer = trusted_bin("dnf") or trusted_bin("yum")
         if installer:
             commands = [["sudo", installer, "install", "-y", str(package_path)]]
         else:

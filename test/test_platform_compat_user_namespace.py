@@ -25,7 +25,7 @@ import pytest
 
 from kiro_crew import _process_group_supervisor, platform_compat, platform_compat_identity
 from kiro_crew.platform_compat import UserNamespaceRelation
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 LINUX_ONLY = pytest.mark.skipif(sys.platform != "linux", reason="Linux user namespaces only")
 
@@ -678,5 +678,29 @@ def test_the_listener_pidfd_of_a_socket_pair_names_this_process() -> None:
         with open(f"/proc/self/fdinfo/{fd}", encoding="utf-8") as fh:
             fields = dict(line.split(":", 1) for line in fh if ":" in line)
         assert int(fields["Pid"]) == os.getpid()
+        assert platform_compat.pidfd_is_running(fd, os.getpid())
     finally:
         os.close(fd)
+
+
+@pytest.mark.skipif(
+    not _process_group_supervisor.can_reap(), reason="needs a kernel that has pidfd_open"
+)
+def test_a_pidfd_is_running_until_its_process_exits() -> None:
+    child = subprocess.Popen(["cat"], stdin=subprocess.PIPE)
+    try:
+        fd = _process_group_supervisor._pidfd_open(child.pid)
+        try:
+            assert platform_compat.pidfd_is_running(fd, child.pid)
+            assert not platform_compat.pidfd_is_running(fd, os.getpid())
+            child.kill()
+            wait_until(lambda: platform_compat.pid_is_zombie(child.pid))
+            assert not platform_compat.pidfd_is_running(fd, child.pid)
+            child.wait(timeout=default_timeout())
+            assert not platform_compat.pidfd_is_running(fd, child.pid)
+        finally:
+            os.close(fd)
+        assert not platform_compat.pidfd_is_running(-1, os.getpid())
+    finally:
+        child.kill()
+        child.communicate(timeout=default_timeout())

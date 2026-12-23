@@ -16,7 +16,8 @@ settings):
 5. ``session_key`` must name a slot this dashboard owns, else 404 ``unknown_session``.
 6. A malformed field gets 400 (``invalid_visible``, ``invalid_client``,
    ``invalid_seq`` or ``invalid_stream``).
-7. Computer Use off gets 403 ``computer_use_disabled``, and ``computer_use.live``
+7. Computer Use off gets 403 ``computer_use_disabled``, or ``computer_use_not_allowed``
+   when a policy or this edition keeps it off whatever its switch says, and ``computer_use.live``
    off gets 403 ``live_off``. A panel that leaves (``visible: false``) skips this
    step: it only drops that tab's watch, which starts nothing, and a watch kept
    because the view was off would let turning it on again inside
@@ -102,6 +103,8 @@ async def _run(request: web.Request, operation: str, parse: Parse) -> web.Respon
         facts = hub.cached_facts()
         if facts is None:
             facts = await asyncio.to_thread(hub.current_facts)
+        if facts.computer_use_locked:
+            return _error("computer_use_not_allowed", "Computer Use is not allowed here", 403)
         if not facts.computer_use_enabled:
             return _error("computer_use_disabled", "Computer Use is turned off", 403)
         if not facts.live_enabled:
