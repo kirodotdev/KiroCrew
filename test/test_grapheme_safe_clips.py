@@ -58,3 +58,8 @@ class TestComputerUseClip:
         assert len(clipped) <= 6, clipped
         assert clipped.endswith("…")
         assert clipped != zalgo
+
+    def test_decomposed_hangul_syllable_is_not_split(self) -> None:
+        """NFD Hangul (macOS file names): choseong + jungseong + jongseong are one character."""
+        assert render_clip("AB\u1112\u1161\u11ab", 3) == "AB…"
+        assert render_clip("AB\u1112\u1161\u11abCD", 5) == "AB\u1112\u1161\u11ab…"
