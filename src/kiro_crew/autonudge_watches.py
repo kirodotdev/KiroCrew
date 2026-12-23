@@ -172,7 +172,9 @@ def screen_closed(svc: Any, rows: list[Any], render: Callable[[object], str]) ->
     disk. So the decision is taken where a row becomes live, from the PERSISTED
     closed marker the close commits (``session_closed`` reads it; a reopen clears it):
 
-    - closed: the row is dropped and the store marked for a write, never armed;
+    - closed: a row that would run is dropped and the store marked for a write; a
+      stopped row (``active`` False) is kept, since it arms nothing and carries the
+      watch's outcome, as the primary row's survives the same close;
     - open (loaded or not): it arms;
     - unknown (an unreadable or missing marker): it stays held, unarmed, and is
       logged; a row is never deleted on a state that could not be read.
@@ -192,7 +194,7 @@ def screen_closed(svc: Any, rows: list[Any], render: Callable[[object], str]) ->
             closed = resolver(slot)
         except Exception:  # noqa: BLE001 - an unknown state holds the row
             closed = None
-        if closed is False:
+        if closed is False or _stopped(raw):
             keep.append(raw)
         elif closed is True:
             svc._store_dirty = True
@@ -210,6 +212,11 @@ def screen_closed(svc: Any, rows: list[Any], render: Callable[[object], str]) ->
                 render(slot),
             )
     return keep
+
+
+def _stopped(raw: Any) -> bool:
+    # A stored row that arms nothing: its outcome is history a close keeps.
+    return isinstance(raw, dict) and raw.get("active") is False
 
 
 def warn_held(rows: list[Any], render: Callable[[object], str]) -> None:
@@ -494,7 +501,8 @@ def drop_held(svc: Any, slot_key: str) -> list[dict[str, Any]]:
     """Drop *slot_key*'s held watch rows (stored, never armed) from memory; the rows dropped.
 
     The slot match is the controller's: exact, else its fold, as ``find_all`` reads.
-    The caller persists the drop.
+    A stopped row stays: it would never run, and it keeps the watch's outcome. The
+    caller persists the drop.
     """
     store = getattr(svc, "_store", None)
     if store is None:
@@ -505,7 +513,7 @@ def drop_held(svc: Any, slot_key: str) -> list[dict[str, Any]]:
 
     def on_slot(row: Any) -> bool:
         key = str(row.get("slot_key") or "") if isinstance(row, dict) else ""
-        return key == slot_key or fold(key) == fold(slot_key)
+        return (key == slot_key or fold(key) == fold(slot_key)) and not _stopped(row)
 
     dropped = [row for row in held if on_slot(row)]
     if dropped:

@@ -2074,12 +2074,14 @@ armed beside it carries `watch_id` and is moved, at the store's one write sink
 `autonudge.json`: same atomic write, same row digests, same quarantine. With the part
 not `on` at load, `"watches"` rows are held verbatim (`LoopStore.held_watches`) and
 re-emitted by every write, never armed; a later load under `on` arms them. A session
-close drops its slot's held rows only after the close committed (`forget_held`), so a
-failed close leaves them untouched. Whether that drop reaches the disk or not (a failed
+close drops its slot's held rows that would run only after the close committed
+(`forget_held`), so a failed close leaves them untouched; a stopped row (`active` false)
+stays, with its outcome. Whether that drop reaches the disk or not (a failed
 write, a crash in between, a row left by an older build), a load under `on` screens each
 stored extra watch against its session's persisted `closed` transcript marker before it
 arms (`autonudge_watches.screen_closed`, the gateway's `persisted_session_closed`): a
-closed session's row is dropped, an open one (loaded or not, or reopened) arms, and an
+closed session's row that would run is dropped (a stopped one stays, as history, as the
+primary row's outcome does), an open one (loaded or not, or reopened) arms, and an
 unreadable or missing marker keeps the row held and unarmed, logged, never deleted. A write
 never records a held row's digest as committed: it keeps only a digest the record
 already held for that row (`LoopStore.write_state`), so a gateway-committed watch still

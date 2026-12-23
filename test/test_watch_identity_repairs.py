@@ -781,6 +781,52 @@ async def test_an_unreadable_closed_marker_holds_the_watch_unarmed(
         reopened.stop()
 
 
+@pytest.mark.asyncio
+async def test_a_closed_sessions_terminal_watch_keeps_its_outcome(svc, monkeypatch, tmp_path):
+    from kiro_crew.monitoring.models import MonitorOutcome
+
+    _mode(monkeypatch, "on")
+    await svc.start()
+    await _arm(svc, PR_A)
+    secondary = await _arm(svc, PR_B)
+    await svc.retire_monitor_for_session_close(secondary.id)
+    svc.stop()
+    for _ in range(2):  # the first load writes its store; the second reads that write
+        reopened = await _restart_on(monkeypatch, tmp_path, lambda slot: True)
+        try:
+            kept = reopened.get_by_id(secondary.id)
+            assert kept is not None, "a closed session's outcome is history, not a live watch"
+            assert kept.active is False
+            assert kept.monitor.outcome is MonitorOutcome.SESSION_CLOSE
+        finally:
+            reopened.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_close_keeps_a_held_watch_that_already_stopped(svc, monkeypatch, tmp_path):
+    _mode(monkeypatch, "on")
+    await svc.start()
+    await _arm(svc, PR_A)
+    stopped = await svc.add(
+        slot_key=SLOT, message="check", idle_secs=1800, max_cycles=48, replace_existing=False
+    )
+    await svc.update(stopped.id, active=False, stopped_reason="manual")
+    svc.stop()
+    _mode(monkeypatch, "off")
+    held = AutoNudgeService(base_dir=tmp_path)
+    try:
+        await held.start()
+        await held.forget_held(SLOT)
+        assert [row["id"] for row in held._store.held_watches] == [stopped.id]
+    finally:
+        held.stop()
+    reopened = await _restart_on(monkeypatch, tmp_path, lambda slot: True)
+    try:
+        assert reopened.get_by_id(stopped.id).active is False
+    finally:
+        reopened.stop()
+
+
 def test_the_gateway_reads_the_closed_marker_the_close_commits(tmp_path):
     from kiro_crew.history import ConversationLog
     from kiro_crew.session_closed_marker import persisted_session_closed
