@@ -282,7 +282,13 @@ carries none for the same reason (not run live here), and `SendMessage` and
 
 Claude's file tools ask before they touch a host credential path. Every seed carries a
 `permissions.ask` rule for `Read` and for `Edit` on each
-`security.sandbox_credential_targets()` entry, as itself and as everything under it
+`security.sandbox_credential_targets()` entry, and on each Windows profile-folder store
+under a folder `%APPDATA%` or `%LOCALAPPDATA%` moves off its default place, as the
+environment names it (fully qualified), and on each profile-folder store where root resolution
+finds its folder, moved or not (`security.credential_rule_targets()`, which builds them with the
+mask's list from one root lookup: no store is looked up, and a root
+held as written keeps its written spelling alone; the mask holds such a store where its folder
+resolves to only on the home folder's drive), as itself and as everything under it
 (`_claude_credential_ask_rules` in `acp/client_claude_session.py`), after the scheduler
 rules, so such a call reaches Crew's sensitive-path floor in every permission mode,
 `auto` included, and is refused there. In `default`, `plan` and `acceptEdits` a
@@ -1451,6 +1457,11 @@ context assembly, which then leaves out an `AGENTS.md` the project's `CLAUDE.md`
 links to or directly imports, from the steering load and from a member's essential
 snapshot alike
 ([memory-skills-hooks](memory-skills-hooks.md), the steering-resources paragraph).
+`_claude_user_memory_loaded` records which files of `~/.claude/rules` that are also in
+`~/.kiro/steering` this session loads whole: the ones
+`claude_start_memory.user_memory_at_start` read just before the start, when the envelope leaves the `user` source in, which every envelope does today.
+`user_memory_loaded` passes them on, and context assembly leaves out each steering file
+that is one of them and has not changed since.
 
 What the project tiers REFUSE is carried, not dropped. Leaving a tier out must drop its
 allows, never its restrictions, so `_project_settings_restrictions` reads the
@@ -2567,8 +2578,8 @@ has no approver behind it, so it cannot inherit the gap below. It is started wit
 only the read built-ins (`tools`: Read, Grep, Glob, WebFetch, WebSearch), an empty
 `mcpServers` array and `strictMcpConfig`, inline settings that add a `permissions.ask`
 rule for each of those five tools (so an in-work-dir read asks too), deny the read tools every host sensitive path
-(`security.sandbox_credential_targets()`, as `Read(//<target>)` and
-`Read(//<target>/**)`) and set `disableAllHooks`, and bypass off; it is pinned
+(`security.sandbox_credential_targets()` and each Windows profile-folder store as configured and where its folder resolves, from one
+root lookup by `security.credential_rule_targets()`, as `Read(//<target>)` and `Read(//<target>/**)`) and set `disableAllHooks`, and bypass off; it is pinned
 like the exclusion path above, and refused below the same version floor. Its setting
 sources are not narrowed, because the user tier carries the provider routing and
 model ids the session needs: an allow rule or `additionalDirectories` entry there

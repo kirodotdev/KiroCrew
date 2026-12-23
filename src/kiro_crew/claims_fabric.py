@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
@@ -284,10 +285,16 @@ async def _get_or_create_held(
             # extraction) gets the shared session, never a session created as
             # that agent. A live ``_bg`` already ignores the requested agent.
             agent = BACKGROUND_AGENT
-            if key not in manager._sessions:
-                # Created on first use on a shared-runtime backend, and after a
-                # failed boot start on any other: through the same path the boot
-                # uses, so it keeps its start stamping.
+            live = manager._sessions.get(key)
+            if live is not None:
+                # Marked used before anything here suspends, so an idle sweep about
+                # to end it declines instead (``idle_sweep_fabric.expire_idle``), and
+                # this claim never cold-starts outside the single-flight start below.
+                live.last_used = time.monotonic()
+            else:
+                # Created on first use on a shared-runtime backend (again after an
+                # idle end), and after a failed boot start on any other: through the
+                # same path the boot uses, so it keeps its start stamping.
                 await manager._ensure_background(start_priority=start_priority)
         provider, is_new, resumed = await manager._allocation_boundary().get_or_create(
             key,

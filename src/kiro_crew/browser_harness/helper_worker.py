@@ -39,6 +39,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from itertools import takewhile
 from typing import Any, Callable
 
 #: Helper name -> (helpers.py function, accepted keyword arguments). A name starting
@@ -824,10 +825,12 @@ def _local_closed_secret_count(helpers: Any) -> int:
     process: nothing here looked inside it, so it counts as one secret field.
     """
     root = _pierced_document(helpers, "closed_secret_count")
+    nodes = list(_walk_dom(root, "closed_secret_count"))
+    named = _shell_fields(nodes)
     return sum(
         1
-        for node, closed in _walk_dom(root, "closed_secret_count")
-        if closed and (_secret_attrs(node) or _uninspected_frame(node))
+        for node, closed in nodes
+        if id(node) in named or (closed and (_secret_attrs(node) or _uninspected_frame(node)))
     )
 
 
@@ -836,30 +839,90 @@ def _uninspected_frame(node: dict[str, Any]) -> bool:
     return node["nodeName"].upper() in _FRAME_OWNERS and node.get("contentDocument") is None
 
 
-def _secret_attrs(node: dict[str, Any]) -> bool:
-    """Whether a DOM node is a field the walker's ``secretish`` names a secret."""
-    if node["nodeName"].upper() not in ("INPUT", "TEXTAREA"):
-        return False
+def _attributes(node: dict[str, Any]) -> dict[str, str]:
     flat = node.get("attributes") or []
     if not isinstance(flat, list):
         raise RuntimeError("closed_secret_count: malformed node")
-    attrs = {str(flat[i]).lower(): str(flat[i + 1]) for i in range(0, len(flat) - 1, 2)}
-    if attrs.get("type", "").lower() == "password" or "data-kc-asked" in attrs:
-        return True
+    return {str(flat[i]).lower(): str(flat[i + 1]) for i in range(0, len(flat) - 1, 2)}
+
+
+def _secret_name(attrs: dict[str, str]) -> bool:
     auto = attrs.get("autocomplete", "").lower()
     if any(word in auto.split() for word in _SECRET_AUTOCOMPLETE):
         return True
-    named = " ".join((attrs.get("name", ""), attrs.get("id", ""), attrs.get("autocomplete", "")))
+    named = "|".join((attrs.get("name", ""), attrs.get("id", ""), attrs.get("autocomplete", "")))
     return bool(_SECRET_NAME_RE.search(named) or _SECRET_NAME_RE.search(_split_camel(named)))
+
+
+def _secret_attrs(node: dict[str, Any]) -> bool:
+    """Whether a DOM node is a field the walker's ``secretNamed`` names a secret."""
+    tag = node["nodeName"].upper()
+    if tag not in ("INPUT", "TEXTAREA"):
+        return False
+    attrs = _attributes(node)
+    # Only an input has a type: a page can write the attribute on a textarea too.
+    kind = attrs.get("type", "").lower() if tag == "INPUT" else ""
+    if kind == "password" or "data-kc-asked" in attrs:
+        return True
+    return kind not in _NO_VALUE_TYPES and _secret_name(attrs)
+
+
+def _nameless(node: dict[str, Any]) -> bool:
+    """Whether a person types into *node* and it has no name of its own, or takes one letter."""
+    attrs = _attributes(node)
+    kinds = ("hidden", *_NO_VALUE_TYPES) if node["nodeName"].upper() == "INPUT" else ()
+    if (
+        node["nodeName"].upper() not in ("INPUT", "TEXTAREA")
+        or attrs.get("type", "").lower() in kinds
+    ):
+        return False
+    # A number as HTML reads one: "01" and " 1" are 1.
+    length = attrs.get("maxlength", "").strip(" \t\n\f\r").removeprefix("+")
+    digits = takewhile("0123456789".__contains__, length)
+    if "".join(digits).lstrip("0") == "1":
+        return True
+    named = attrs.get("name", "").strip() or attrs.get("id", "").strip()
+    return not named and attrs.get("autocomplete", "").strip().lower() in ("", "on", "off")
+
+
+def _shell_fields(nodes: list[tuple[dict[str, Any], bool]]) -> set[int]:
+    """The ``id`` of each field that a custom element around it gives its secret name, where a
+    closed root hides one of them from the walker: its ``inShell``, on the browser's DOM."""
+    by_id = {node.get("backendNodeId"): node for node, _ in nodes}
+    closed, out = {id(node) for node, inside in nodes if inside}, set()
+    above: dict[int, list[dict[str, Any]]] = {}
+    for node, _ in nodes:
+        slotted = [by_id.get(d.get("backendNodeId")) for d in node.get("distributedNodes") or []]
+        for kid in [
+            *(node.get("children") or []),
+            *(node.get("shadowRoots") or []),
+            *filter(None, slotted),
+        ]:
+            above.setdefault(id(kid), []).append(node)
+    for field, _ in nodes:
+        seen: set[int] = set()
+        pending = [field] if _nameless(field) else []
+        while pending:
+            for node in above.get(id(pending.pop()), []):
+                if id(node) in seen:
+                    continue
+                seen.add(id(node))
+                pending.append(node)
+                named = "-" in node["nodeName"] and _secret_name(_attributes(node))
+                if named and (id(field) in closed or id(node) in closed):
+                    out.add(id(field))
+    return out
 
 
 #: The elements that can hold a document of their own.
 _FRAME_OWNERS = frozenset({"IFRAME", "FRAME", "OBJECT", "EMBED"})
 #: ``autocomplete`` tokens that name a secret (the replay mask's rule).
 _SECRET_AUTOCOMPLETE = ("current-password", "new-password", "one-time-code", "cc-csc")
+#: Input types that are only pressed or ticked (the walker's ``NO_VALUE_TYPES``).
+_NO_VALUE_TYPES = ("checkbox", "radio", "submit", "button", "reset", "image")
 #: The walker's ``SECRET_NAME_RE`` (snapshot_walker.js), kept equal by a test.
 _SECRET_NAME_RE = re.compile(
-    r"(^|[^a-z])(password|passwd|pwd|otp|totp|mfa|cvv|cvc|secret|token|apikey)([^a-z]|$)",
+    r"(^|[^a-z])(pass[-_ ]?(word|wd|code|phrase)|pwd|otp|totp|mfa|cvv|cvc|secret|token|api[-_ ]?key|one[-_ ]?time[-_ ]?code)([^a-z]|$)",
     re.IGNORECASE,
 )
 

@@ -123,7 +123,7 @@ the gates after `spa_fallback` are appended by their lifecycle registrations, an
 
 ```mermaid
 graph LR
-    L[route_latency] --> K[card_turn_arrival] --> R[relay_ingress] --> H[relay_header_strip] --> Z[deny_audit] --> O[app_web_origin] --> V[relay_origin] --> A[host_canonical_redirect] --> B[host_validation] --> X[reject_compressed_body] --> C[no_cache] --> D[csrf] --> E[token_auth] --> Q[redaction_audience] --> F[sel_audit] --> T[card_turn_delegation] --> S[slot_ownership] --> G[spa_fallback] --> W[_workflow_ready] --> P[_crewmate_prune_gate] --> N[team_config] --> Y[_change_card_hook]
+    L[route_latency] --> K[card_turn_arrival] --> J[contract_refusals] --> R[relay_ingress] --> H[relay_header_strip] --> Z[deny_audit] --> O[app_web_origin] --> V[relay_origin] --> A[host_canonical_redirect] --> B[host_validation] --> X[reject_compressed_body] --> C[no_cache] --> D[csrf] --> E[token_auth] --> Q[redaction_audience] --> F[sel_audit] --> T[card_turn_delegation] --> S[slot_ownership] --> G[spa_fallback] --> W[_workflow_ready] --> P[_crewmate_prune_gate] --> N[team_config] --> Y[_change_card_hook]
 ```
 
 1. Route latency is outermost, so it times the full in-gateway handling, and the
@@ -134,7 +134,12 @@ graph LR
    header removed, before any other layer reads one; every other request it hands
    on unchanged. The client-sent strip (`relay_header_strip_middleware`,
    `dashboard/relay_headers.py`) sits just inside it and is the one place a
-   client-sent relay header is dropped
+   client-sent relay header is dropped. Just outer to both, `contract_refusals_middleware`
+   (`dashboard/crew_api_contract_refusals.py`) rewrites the error of any inner layer into the
+   Crew API's shape, on `POST /v1/crew/chats` and
+   `POST /v1/crew/chats/{chat_id}/messages` alone. A `Host` that `parse_app_host` or
+   `parse_relay_host` takes keeps the answer of that web origin's own router, and a request
+   aiohttp itself refuses reaches no layer
 3. The host barriers and CSRF reject a wrong `Host` and a cross-origin mutating
    request before token auth runs
 4. Token auth validates identity
@@ -1011,6 +1016,16 @@ Its scope-table row names no scope.
 `OWNER_ONLY_PUBLIC_ROUTES` under `crew_api.chats.stream.read` and passes no `app_route`:
 no app credential reaches it, and its handler asks for the machine owner, so a Shared
 Crew teammate gets `403 owner_only`.
+`POST /v1/crew/chats` (`crew_api_chat_create`) shares its path's row in
+`OWNER_ONLY_PUBLIC_ROUTES` with the `GET`, but only `("GET", "/v1/crew/chats")` is in
+`APP_SERVED_ROUTES`: it passes no `app_route`, so no app credential reaches it,
+`chats:list` included, and its handler asks for the machine owner. While
+Shared Crew is on it makes nothing (`422 capability_unavailable`). It then asks
+`crew_api_chat_rows.listed` whether the chat list would give the owner a chat this request
+makes, and answers `403 owner_only` when it would not: the sender is a person the gateway
+does not recognize as the owner. It then calls the dashboard's own `POST /api/chat/slots` handler on a clone of the request that keeps the
+caller's identity and `request.remote`, so a caller the Kiro relay named is still a
+remote one there.
 `GET /v1/crew/grant` is the one Public route not behind `owner_route`: its handler
 calls `crew_api_scopes.require_scope` with its own key, reads the grant named by the
 verified credential, and answers a first-party session `404 not_found`.
@@ -1734,6 +1749,7 @@ barriers from the shared factories, and installs the chain
 app.middlewares[:] = [
     make_route_latency_middleware(),
     card_turn_arrival_middleware,
+    contract_refusals_middleware,
     relay_ingress_middleware(strict_internal_paths=_STRICT_INTERNAL_API_PATHS),
     relay_header_strip_middleware,
     deny_audit_middleware,

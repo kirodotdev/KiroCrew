@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -709,7 +709,8 @@ class TestExpireIdle:
         """Run against the real ``reset``, so a swept entry would leave the map."""
         keys = (BACKGROUND_KEY, HEARTBEAT_KEY, "channel:slack:C1")
         sessions = {key: _register(mgr, key, last_used=0.0) for key in keys}
-        await mgr._expire_idle(1)
+        with patch.object(mgr, "_bg_backend_supports_runtime", return_value=False):
+            await mgr._expire_idle(1)
         for key, sess in sessions.items():
             assert mgr._sessions[key] is sess
             sess.provider.shutdown.assert_not_awaited()
@@ -743,7 +744,11 @@ class TestExpireIdle:
         with patch.object(mgr, "reset", AsyncMock(return_value=True)) as reset:
             await mgr._expire_idle(1)
         reset.assert_awaited_once_with(
-            "dashboard:1", expect_session=sess, skip_if_busy=True, skip_if_injecting=True
+            "dashboard:1",
+            expect_session=sess,
+            skip_if_busy=True,
+            skip_if_injecting=True,
+            refuse_if=ANY,
         )
         assert mgr._sessions["dashboard:1"] is sess, "only reset may drop the entry"
 

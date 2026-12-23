@@ -136,11 +136,13 @@ def hibernate_limit(session: object, limit: int, *, key: str = "") -> int:
 
     A session is background when its last turn declared a starter that is not a person,
     or when it is a sub-agent's (*key*), whose runs declare none. An app's own session is
-    not, whoever started its last turn: the app is its user.
+    not, whoever started its last turn: the app is its user. The gateway's own ``_bg``
+    keeps *limit*: it is no chat, so it has no expiry to defer and no return to announce.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.session_parts.policy import BACKGROUND_KEY
 
-    if limit <= 0 or not runtime_fabric_on():
+    if limit <= 0 or not runtime_fabric_on() or key == BACKGROUND_KEY:
         return limit
     provider = getattr(session, "provider", None)
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_IDLE_HIBERNATION

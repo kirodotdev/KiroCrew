@@ -18,6 +18,7 @@ function had at the base. A change to main's sweep is carried here by hand;
 from __future__ import annotations
 
 import asyncio
+import functools
 from typing import TYPE_CHECKING
 
 from kiro_crew import session_hibernate as _hibernate
@@ -26,18 +27,23 @@ from kiro_crew.session_idle_clock import SweepTally as _SweepTally
 from kiro_crew.session_idle_clock import idle_limit as _idle_limit
 from kiro_crew.session_idle_clock import last_activity as _last_activity
 from kiro_crew.session_idle_clock import turn_waiting as _turn_waiting
+from kiro_crew.session_parts.policy import BACKGROUND_KEY
 
 if TYPE_CHECKING:
     from kiro_crew.session_cleanup import SessionCleanup, SessionEntry
+
+
+def _used_since(session: "SessionEntry", used_at: float) -> bool:
+    """Whether a claim moved *session*'s ``last_used`` off *used_at*."""
+    return session.last_used != used_at
 
 
 async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTally) -> None:
     now = self._deps.monotonic()
     automated_timeout_secs = self._owner._cfg.session.automated_idle_timeout_secs
     await _hibernate.expire_hibernated(self, now, timeout_secs, automated_timeout_secs)
-    # The session object travels with its key: every judgement below is
-    # about THAT incarnation, and the reset must not land on a different one
-    # that took the key while this sweep was suspended.
+    # The session object travels with its key: every judgement below is about THAT
+    # incarnation, never one that took the key while this sweep was suspended.
     expired: list[tuple[str, bool, SessionEntry]] = []
     scan_stamps: dict[str, float | None] = {}
     #: Candidates only hibernation ends, with the ordinary limit they keep if held.
@@ -45,7 +51,7 @@ async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTa
     #: The shared runtimes this sweep ended a tenant of.
     left_runtimes: list[object | None] = []
     total_checked = 0
-    persistent_keys = self._deps.get_persistent_keys()
+    persistent_keys = self._deps.idle_kept_keys()
     channel_prefix = self._deps.get_channel_prefix()
     idle_exempt_keys = self._idle_exempt_keys()
     async with self._owner._lock:
@@ -237,9 +243,8 @@ async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTa
         if hold_reason is not None:
             self._deps.logger.warning("Idle sweep: %s %s", key, hold_reason)
 
-        # Preserve the historical attempt counter: it increments before the
-        # race-safe reset, while the hang-resilience counter below is gated
-        # on reset actually succeeding.
+        # The historical attempt counter increments before the race-safe reset;
+        # the hang-resilience counter below is gated on the reset succeeding.
         self._deps.stats_factory().inc_session_cleaned()
         try:
             entry = self._owner._sessions.get(key)
@@ -253,7 +258,8 @@ async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTa
         hibernating = not is_orphan and _hibernate.defer_expiry(
             self, key, scanned, full, _last_activity(scanned, full)
         )
-        if self._owner.on_session_expire and not hibernating:
+        # ``_bg`` has no chat to learn from.
+        if self._owner.on_session_expire and not hibernating and key != BACKGROUND_KEY:
             try:
                 self._deps.sel_factory().log_api_access(
                     caller="session_manager",
@@ -303,22 +309,21 @@ async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTa
         # declines on a mismatch, so a fresh incarnation keeps its runtime
         # instead of inheriting a verdict about its predecessor. A key-only
         # idle reset would shut down exactly that replacement runtime.
-        #
-        # Both paths also pass ``skip_if_injecting``, because both reach
-        # ``reset`` and ``reset`` suspends on the registry lock, so on either
-        # one an injection can begin after this sweep's own read and before
-        # the pop.
+        # ``reset`` suspends on the registry lock, so an injection or a claim
+        # (``last_used`` moves) can begin before the pop: both are re-read there.
         #
         # Expiry recycles a PROCESS; the conversation survives on disk and
         # resumes through ``session/load``. So this is not a parent end, and
         # the session's in-flight sub-agent runs are left alone -- they have
         # a conversation to deliver into, and their own run timeout bounds
         # them. That is why the call does not pass ``ends_conversation``.
+        used_at = scanned.last_used
         reset_done = await self._owner.reset(
             key,
             expect_session=scanned,
             skip_if_busy=True,
             skip_if_injecting=True,
+            refuse_if=functools.partial(_used_since, scanned, used_at),
         )
         if not reset_done:
             # The release above ran BEFORE the reset, so a reset that

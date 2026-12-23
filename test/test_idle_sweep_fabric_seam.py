@@ -38,7 +38,7 @@ _SEAM = (
     "            return await expire_idle(self, timeout_secs, tally)\n"
 )
 # MAIN_BASE value: sha256 of inspect.getsource(SessionCleanup._expire_idle) on main
-_MAIN_SHA256 = "c6f722524af7f960246f21ca65aca7d3624d7d0071e7347c9a042063d1fc3a2a"
+_MAIN_SHA256 = "d54797d1cec7d6197197aea7457607ef96c1f2302c72d98026967c9b361e222f"
 
 
 def _mains_sha256(ours: str) -> str:
@@ -73,7 +73,7 @@ def test_the_sweep_off_is_main_s_function() -> None:
     main = source.replace(_SEAM, "", 1)
     ours = hashlib.sha256(main.encode("utf-8")).hexdigest()
     assert ours == _mains_sha256(ours), (
-        "SessionCleanup._expire_idle is no longer main's sweep (a0c32180523). Carry "
+        "SessionCleanup._expire_idle is no longer main's sweep (6f7ac873ae5). Carry "
         "main's change into idle_sweep_fabric.expire_idle (the sweep with the runtime "
         "fabric on), then pin the new hash here."
     )

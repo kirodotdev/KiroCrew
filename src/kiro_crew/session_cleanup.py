@@ -39,6 +39,7 @@ from kiro_crew.session_background_hold import background_hold_secs, hold_expired
 from kiro_crew.session_idle_clock import SweepTally as _SweepTally
 from kiro_crew.session_idle_clock import idle_limit as _idle_limit
 from kiro_crew.session_idle_clock import last_activity as _last_activity
+from kiro_crew.session_parts.policy import BACKGROUND_KEY
 from kiro_crew.session_parts.provider_probes import _watchdog_handle_of
 from kiro_crew.session_rss_rebound import (
     RssFootprint,
@@ -142,6 +143,7 @@ class CleanupOwner(Protocol):
         skip_if_injecting: bool = False,
         clear_conversation: bool = False,
         ends_conversation: bool = False,
+        refuse_if: Callable[[], bool] | None = None,
     ) -> bool: ...
 
     async def _fire_recycle_callback(self, key: str, *, reason: str) -> None: ...
@@ -298,6 +300,7 @@ class CleanupDeps:
     provider_has_active_turn: Callable[[LLMProvider], bool]
     emit_counter: Callable[[str, dict[str, str | int | bool | float]], None]
     get_persistent_keys: Callable[[], frozenset[str]]
+    idle_kept_keys: Callable[[], frozenset[str]]  # the ones the idle sweep never ends
     get_channel_prefix: Callable[[], str]
     get_stuck_turn_report_secs: Callable[[], float]
     get_pycache_gc_interval_secs: Callable[[], float]
@@ -1168,12 +1171,11 @@ class SessionCleanup:
 
             return await expire_idle(self, timeout_secs, tally)
         now = self._deps.monotonic()
-        # The session object travels with its key: every judgement below is
-        # about THAT incarnation, and the reset must not land on a different one
-        # that took the key while this sweep was suspended.
+        # The session object travels with its key: every judgement below is about THAT
+        # incarnation, never one that took the key while this sweep was suspended.
         expired: list[tuple[str, bool, SessionEntry]] = []
         total_checked = 0
-        persistent_keys = self._deps.get_persistent_keys()
+        persistent_keys = self._deps.idle_kept_keys()
         channel_prefix = self._deps.get_channel_prefix()
         idle_exempt_keys = self._idle_exempt_keys()
         automated_timeout_secs = self._owner._cfg.session.automated_idle_timeout_secs
@@ -1345,9 +1347,8 @@ class SessionCleanup:
             if hold_reason is not None:
                 self._deps.logger.warning("Idle sweep: %s %s", key, hold_reason)
 
-            # Preserve the historical attempt counter: it increments before the
-            # race-safe reset, while the hang-resilience counter below is gated
-            # on reset actually succeeding.
+            # The historical attempt counter increments before the race-safe reset;
+            # the hang-resilience counter below is gated on the reset succeeding.
             self._deps.stats_factory().inc_session_cleaned()
             try:
                 entry = self._owner._sessions.get(key)
@@ -1356,7 +1357,7 @@ class SessionCleanup:
             except Exception:
                 turn_active = False
 
-            if self._owner.on_session_expire:
+            if self._owner.on_session_expire and key != BACKGROUND_KEY:  # no chat to learn from
                 try:
                     self._deps.sel_factory().log_api_access(
                         caller="session_manager",
@@ -1406,22 +1407,21 @@ class SessionCleanup:
             # declines on a mismatch, so a fresh incarnation keeps its runtime
             # instead of inheriting a verdict about its predecessor. A key-only
             # idle reset would shut down exactly that replacement runtime.
-            #
-            # Both paths also pass ``skip_if_injecting``, because both reach
-            # ``reset`` and ``reset`` suspends on the registry lock, so on either
-            # one an injection can begin after this sweep's own read and before
-            # the pop.
+            # ``reset`` suspends on the registry lock, so an injection or a claim
+            # (``last_used`` moves) can begin before the pop: both are re-read there.
             #
             # Expiry recycles a PROCESS; the conversation survives on disk and
             # resumes through ``session/load``. So this is not a parent end, and
             # the session's in-flight sub-agent runs are left alone -- they have
             # a conversation to deliver into, and their own run timeout bounds
             # them. That is why the call does not pass ``ends_conversation``.
+            used_at = scanned.last_used
             reset_done = await self._owner.reset(
                 key,
                 expect_session=scanned,
                 skip_if_busy=True,
                 skip_if_injecting=True,
+                refuse_if=lambda: scanned.last_used != used_at,
             )
             if not reset_done:
                 # The release above ran BEFORE the reset, so a reset that
