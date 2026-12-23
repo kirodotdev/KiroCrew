@@ -44,6 +44,7 @@ import kiro_crew.skills as sk
 from kiro_crew import pinned_fs
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
 from kiro_crew.skills import AutoSkillProvenance, ClaimRefusal, SkillsLoader
+from kiro_crew.testing.links import make_dir_link
 
 RUNTIME_PACKAGE = "kiro_crew.skill_runtime"
 RUNTIME_DIR = Path(sk.__file__).resolve().with_name("skill_runtime")
@@ -137,7 +138,8 @@ _LOADER_MEMBERS = {
         load_skill pending_candidate_is_staged preview_pending_update prune_pending
         read_auto_skill_body read_scoped_skill read_scoped_skill_page reconfigure
         resolve_dollar_skills
-        resolve_ledger_aliases resolve_tool_read_keys restore_auto_skill restore_builtin
+        resolve_ledger_aliases resolve_tool_read_keys resolve_tool_read_openings
+        restore_auto_skill restore_builtin
         run_skill_lifecycle scoped_skills search_skills search_skills_report
         set_inject_on_trigger set_pinned split_triggered stage_skill_candidate sync_builtins trigger_hint
         uninstalled_builtins update_auto_skill update_skill
@@ -277,6 +279,7 @@ _LOADER_SIGNATURES = {
     "resolve_dollar_skills": "(self, text: 'str', project_dir: 'str | Path | None' = None, *, only: 'list[str] | None' = None) -> 'list[tuple[str, str, str]]'",
     "resolve_ledger_aliases": "(self) -> 'dict[str, list[str]]'",
     "resolve_tool_read_keys": "(self, tool_name: 'str' = '', raw_params: 'dict | None' = None, command: 'str | None' = None) -> 'list[str]'",
+    "resolve_tool_read_openings": "(self, tool_name: 'str' = '', raw_params: 'dict | None' = None, command: 'str | None' = None) -> 'dict[str, str]'",
     "restore_auto_skill": "(self, slug: 'str') -> 'str | None'",
     "restore_builtin": "(self, name: 'str') -> 'bool'",
     "run_skill_lifecycle": "(self, *, max_auto_skills: 'int', stale_after_days: 'int', archive_after_days: 'int', cron_referenced: 'set[str] | None' = None, exempt: 'set[str] | None' = None, now: 'float | None' = None) -> 'dict'",
@@ -1524,7 +1527,7 @@ class TestTheLedgerAliasFold:
     def test_an_alias_key_folds_under_the_served_key(self, tmp_path, make_loader) -> None:
         root = tmp_path / "skills"
         _skill(root, "real")
-        (root / "renamed").symlink_to(root / "real", target_is_directory=True)
+        make_dir_link(root / "renamed", root / "real")
         loader = make_loader()
         loader._usage = self._Ledger("real", "renamed")
         assert loader.resolve_ledger_aliases() == {"real": ["renamed"]}

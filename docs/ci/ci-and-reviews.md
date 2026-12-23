@@ -80,6 +80,7 @@ pull_request
   |-- dependency-review.yml            license allowlist (its own job: it needs a write token)
   |-- docker-smoke.yml                 container contract (paths-filtered)
   |-- crew-image-build.yml             crew image recipes build (paths-filtered)
+  |-- helm-chart-ci.yml                Helm chart kind install (paths-filtered)
   |-- python-next.yml   "Python 3.14 (advisory)"  install/compile/import sweep; suite on a label
   |-- claude-review.yml "Opus 5.5 Review"     line-level, code-only, blocking
   |-- codex-review.yml  "GPT 6.1 Review"    line-level + PR intent, blocking
@@ -2576,8 +2577,9 @@ what starts them:
   `publish-cli.yml`'s `publish-cli`, `publish-docker.yml`'s `publish-docker`,
   `sign-and-notarize.yml`'s `sign` and `publish`, and `build-desktop.yml`'s
   `smoke-linux-packages` (also started by a manual dispatch)
-- a pull request or a merge group: `issue-gate.yml`'s `issue-gate` and
-  `merge-queue-readiness.yml`'s `readiness`
+- a pull request or a merge group: `issue-gate.yml`'s `issue-gate`,
+  `merge-queue-readiness.yml`'s `readiness`, and `helm-chart-ci.yml`'s
+  `install` (paths-filtered to the chart, also a manual dispatch)
 
 **`issue-gate` and the merge queue's `readiness` hold merges outright.**
 `pr-readiness.yml` carries `issue-gate.yml|Issue Gate` in its `workflow_specs`,
@@ -4229,6 +4231,14 @@ pending, which a paths-filtered lane would do on most PRs. Everything the lane b
 runs belongs to the aws-control app, so the workflow leaves the repository with that app;
 Kiro Crew core does not depend on it.
 
+**`helm-chart-ci.yml`** is paths-filtered to `deploy/helm/**`, its CI inputs in
+`.github/helm-ci/` and itself. It lints and renders the kiro-crew chart, then
+installs it on kind twice: with the defaults under the restricted Pod Security
+profile, and with the workload identity and the relay on, a SPIRE agent and the
+SPIFFE CSI driver standing in for the EKS Pod Identity agent. Each install runs
+`helm test`, the chart's sandbox detector. Like `docker-smoke.yml` it is absent
+from `pr-readiness.yml`'s lane list, for the same paths-filter reason.
+
 ## The AI review ladder
 
 Five line and shape reviewers plus the Security Scope Review, each with a
@@ -5089,6 +5099,19 @@ does not BLOCK on it, because the UX lane fails its run on the same failure and
 readiness already holds. An image hosted off a
 commit outside the PR, or one the description says shows another PR, is not evidence
 of this revision.
+
+**UX Review blocks on text a user cannot read.** Faint or low-contrast text (body
+text below WCAG AA, 4.5:1), text clipped by its container and text that overlaps
+other text or a control are a `BLOCK` in both UX lanes (lens 12), never a note,
+whichever theme the screenshot shows, when the diff adds or changes that text or
+the colour, theme, surface or container it sits on; untouched text elsewhere in
+the shot is a note. The predicate is the screenshot and the lane's own words for
+it, not a measured ratio. A guess that the capture drew it wrong (a
+headless browser, a missing backdrop blur, a font that did not load) keeps the
+`BLOCK`, titled `unverified -- blocking until re-shot`, and its fix names each
+screenshot to re-shoot in a real browser. On #36150 the lane called light-mode
+receipts "nearly unreadable", then passed them on a headless-glass guess; on a real
+machine the text was just as hard to read.
 
 **Design Review checks the readers of anything a PR takes away.** Both Design
 lanes run a TAKE-AWAY CHECK: the reviewer lists what the patch removes, renames,

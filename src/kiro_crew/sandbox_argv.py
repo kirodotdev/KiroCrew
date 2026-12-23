@@ -9,13 +9,10 @@ the run dir; ``sandbox_artifact_sweep`` reclaims the stale ones there. One of th
 from __future__ import annotations
 
 import contextlib
-import contextvars
-import errno
 import functools
 import logging
 import os
 import re
-import socket
 import stat
 import subprocess
 import tempfile
@@ -53,6 +50,12 @@ from kiro_crew.sandbox_leaves import (
     _crew_home_entries,
 )
 from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
+from kiro_crew.sandbox_run_dir import (
+    _LAUNCHER_SCRIPT_SUFFIX,
+    _SANDBOX_ARTIFACT_PREFIX,
+    _SEATBELT_PROFILE_SUFFIX,
+    _ensure_run_dir,
+)
 from kiro_crew.sandbox_seals import (
     SandboxCeilingUnsealable,
     _linked_kiro_hook_files,
@@ -65,6 +68,11 @@ from kiro_crew.sandbox_seals import (
     _resolved_kiro_hooks_targets,
     _resolved_kiro_mcp_registry_targets,
     _warn_link_once,
+)
+from kiro_crew.sandbox_session_services import (
+    _SESSION_SERVICES_KEPT,
+    _runtime_dir_is_durable,
+    _session_service_endpoints,
 )
 from kiro_crew.sandbox_staging import (
     _materialize_declared_mask_dirs,
@@ -116,64 +124,11 @@ from kiro_crew.sandbox_workspace import (
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
 logger = logging.getLogger("kiro_crew.sandbox")
-
-
-# Launcher scripts and seatbelt profiles are read exactly once at child exec.
-# Any file older than this threshold is garbage regardless of PID liveness.
-_LAUNCHER_MAX_AGE_SECONDS = 3600
-
-#: Artifact families the sweep reclaims, by filename prefix -> accepted
-#: suffixes. Every family tags the writing process's PID after the prefix.
-_SANDBOX_ARTIFACT_PREFIX = "kirocrew_sandbox_"
-#: The two artifacts written under that prefix, each named once. Three readers depend on
-#: these agreeing: the ``mkstemp`` calls that write them, the run-dir sweep's accepted
-#: suffixes below, and ``session_pid``'s managed-agent gate, which imports both to tell
-#: the Linux launcher apart from the macOS seatbelt profile sitting beside it under the
-#: same prefix.
-_LAUNCHER_SCRIPT_SUFFIX = ".py"
-_SEATBELT_PROFILE_SUFFIX = ".sb"
-#: The plan the Windows harness-mask launcher reads once, as it starts
-#: (``sandbox_windows.mask_argv``).
-_WINDOWS_MASK_PLAN_SUFFIX = ".json"
-_PI_GATE_ARTIFACT_PREFIX = "kirocrew_pi_gate_"
-# Named ONCE because two sweeps accept this family: the run dir still holds artifacts
-# written before they moved, and the gate dir holds the current ones. Two spellings could
-# drift and leave one of those directories unswept. ``.tmp`` is the mkstemp stage both pi
-# artifacts pass through before publication. ``.json`` is the per-session MCP handoff
-# (``kirocrew_pi_gate_<pid>_mcp_<nonce>.json``), removed once its session is established;
-# the sweep reclaims one a dead gateway left behind.
-_PI_GATE_ARTIFACT_SUFFIXES: tuple[str, ...] = (".sh", ".cmd", ".ts", ".tmp", ".json")
-_RUN_DIR_ARTIFACTS: dict[str, tuple[str, ...]] = {
-    _SANDBOX_ARTIFACT_PREFIX: (
-        _SEATBELT_PROFILE_SUFFIX,
-        _LAUNCHER_SCRIPT_SUFFIX,
-        _WINDOWS_MASK_PLAN_SUFFIX,
-    ),
-    # The run sweep accepts pi artifacts as well as sandbox launchers.
-    _PI_GATE_ARTIFACT_PREFIX: _PI_GATE_ARTIFACT_SUFFIXES,
-}
-# The DeepSeek Harness gate shares the pi-gate leaf: the sealed plugin
-# (``kirocrew_dsh_gate_<pid>.mjs``), its per-launch patch
-# (``kirocrew_dsh_gate_<pid>.patch.yml``) and the mkstemp stages both are
-# renamed from (``kirocrew_dsh_gate_<pid>_*.tmp`` / ``kirocrew_dsh_patch_<pid>_*.tmp``).
-# Like the pi artifacts they are written once per gateway process and reused, so
-# the PID in the name is the owner's own and liveness, not age, decides staleness.
-_DSH_GATE_ARTIFACT_PREFIX = "kirocrew_dsh_gate_"
-_DSH_PATCH_ARTIFACT_PREFIX = "kirocrew_dsh_patch_"
-_DSH_GATE_ARTIFACT_SUFFIXES: tuple[str, ...] = (".mjs", ".patch.yml", ".tmp")
-_PI_GATE_DIR_ARTIFACTS: dict[str, tuple[str, ...]] = {
-    _PI_GATE_ARTIFACT_PREFIX: _PI_GATE_ARTIFACT_SUFFIXES,
-    _DSH_GATE_ARTIFACT_PREFIX: _DSH_GATE_ARTIFACT_SUFFIXES,
-    _DSH_PATCH_ARTIFACT_PREFIX: (".tmp",),
-}
-
-# Legacy sandbox launcher directory (before migration to <config_dir>/run/).
-_LEGACY_LAUNCHER_DIR = "/tmp"
 
 
 # ── Backend: Linux namespace sandbox ──
@@ -211,199 +166,6 @@ def _ssh_supports_accept_new() -> bool:
     return False
 
 
-def _runtime_dir_is_durable(runtime_dir: str) -> bool:
-    """Whether *runtime_dir* (the plan's ``/run/user/$UID``) survives session churn.
-
-    The launcher stages the bind sources that mask ``.env`` and the other crew-home
-    leaves on ``/run/user/$UID`` first when this holds (see
-    ``sandbox_plan.namespace_payload``). That runtime directory belongs to the login
-    session; a PER-USER systemd manager keeps it coherent while the user is logged in,
-    and logind removes and remakes it on a host WITHOUT one as sessions come and go. A
-    bind source pinned inside it when that happens leaves the host leaf a bind of a
-    now-empty inode -- a 0-byte ``.env``.
-
-    The caller passes the SAME root the plan stages on
-    (``sandbox_plan.user_runtime_root``), never ``XDG_RUNTIME_DIR``: a manager found
-    under a different runtime dir says nothing about the one the bind sources use.
-
-    "A live manager" is the one LISTENING on its own private control socket,
-    ``<runtime_dir>/systemd/private`` (which ``systemctl --user`` dials). Only the
-    manager creates that socket. The session ``bus`` is not evidence: a plain
-    ``dbus-daemon --session`` listens there with no manager behind it, which is
-    exactly the host this order exists for. The test is a NON-BLOCKING ``connect()``,
-    not a stat of the socket FILE: a manager that died leaves the file behind, and only
-    a connect tells that apart from a live listener. ``connect_ex`` returning 0
-    (connected) or ``EAGAIN`` (listener with a full backlog) proves someone is
-    listening; anything else -- refused, no file, non-POSIX -- reads as not durable and
-    takes the ``/dev/shm`` order, the safe default (being wrong there only trades
-    ``/run/user/$UID``'s login-scoped auto-reclaim for ``/dev/shm``, which the janitor
-    reclaims too). The socket is closed at once, before any handshake, which the
-    manager treats as an ordinary client hang-up.
-    """
-    path = os.path.join(runtime_dir, "systemd", "private")
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-            probe.setblocking(False)
-            err = probe.connect_ex(path)
-    except (OSError, AttributeError) as exc:
-        # AttributeError: no AF_UNIX on this platform.
-        err = getattr(exc, "errno", None) or errno.EIO
-    return err in (0, errno.EAGAIN, errno.EINPROGRESS)
-
-
-#: The directories under a runtime dir that hold an endpoint which starts programs for a
-#: same-uid caller: the user service manager's own sockets, and the accessibility bus,
-#: a second bus daemon with service activation of its own, and the session bus's
-#: runtime service folder (``dbus-1/services``), which it loads activatable services from.
-_SESSION_SERVICE_DIR_LEAVES = ("systemd", "at-spi", "dbus-1")
-#: The bus address variables whose ``unix:path=`` sockets are masked too.
-_BUS_ADDRESS_ENV_KEYS = ("DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS")
-
-
-#: Set by :func:`session_services_kept` for a spawn whose call site passed
-#: ``keep_session_services=True``: a pod CLI call that starts, stops or reads pods as
-#: user units. Every other spawn masks the manager and the buses.
-_SESSION_SERVICES_KEPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "kirocrew_sandbox_session_services_kept", default=False
-)
-
-
-@contextlib.contextmanager
-def session_services_kept(kept: bool) -> Iterator[None]:
-    """Plan the spawns wrapped inside this block with the session services left as is."""
-    token = _SESSION_SERVICES_KEPT.set(kept)
-    try:
-        yield
-    finally:
-        _SESSION_SERVICES_KEPT.reset(token)
-
-
-def _precreate_service_dir(runtime: str, path: str, uid: int) -> None:
-    """Create *path* (mode 0700) in a runtime dir this uid owns, so it is always masked.
-
-    The accessibility bus daemon starts on demand and the user manager can start at a
-    later login, each creating its directory then. A directory that exists when the
-    sandbox starts is masked whole, so one made now keeps a later socket inside it
-    hidden from a sandbox started before. Both daemons accept an existing directory.
-    Nothing is created in a runtime dir another uid owns, or reached through a link.
-    """
-    try:
-        st = os.lstat(runtime)
-        if uid < 0 or st.st_uid != uid or not stat.S_ISDIR(st.st_mode):
-            return
-        os.mkdir(path, 0o700)
-    except OSError:
-        return
-
-
-def _session_service_endpoints(
-    uid: int, environ: Mapping[str, str]
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """``(dirs, sockets)``: the session service endpoints the namespace sandbox hides.
-
-    Read for ``/run/user/<uid>`` and for ``XDG_RUNTIME_DIR`` when that names another
-    directory, because clients derive both paths themselves, and for every
-    ``unix:path=`` socket the gateway's bus address variables name. Only entries that
-    exist now are listed, each under its resolved spelling as well as its written one,
-    so a runtime dir reached through a link is masked at the name the kernel reaches.
-    A socket inside a listed directory is left to the directory's mask. An abstract or
-    network address has no name to mask and is skipped (the launcher sets every bus
-    address to ``disabled:`` instead).
-    """
-    from kiro_crew.dbus_client import DBusAddressError, parse_address
-
-    runtimes = [sandbox_plan.user_runtime_root(uid)]
-    xdg = environ.get("XDG_RUNTIME_DIR", "")
-    if os.path.isabs(xdg):
-        runtimes.append(os.path.normpath(xdg))
-
-    def spellings(path: str) -> list[str]:
-        return list(dict.fromkeys((os.path.normpath(path), os.path.realpath(path))))
-
-    dirs: list[str] = []
-    for runtime in dict.fromkeys(runtimes):
-        for leaf in _SESSION_SERVICE_DIR_LEAVES:
-            path = os.path.join(runtime, leaf)
-            _precreate_service_dir(runtime, path, uid)
-            if os.path.isdir(path):
-                dirs.extend(spellings(path))
-    candidates = [os.path.join(runtime, "bus") for runtime in dict.fromkeys(runtimes)]
-    for key in _BUS_ADDRESS_ENV_KEYS:
-        address = environ.get(key, "")
-        if not address:
-            continue
-        try:
-            entries = parse_address(address)
-        except DBusAddressError:
-            continue
-        candidates.extend(value for kind, value in entries if kind == "path")
-    sockets: list[str] = []
-    for candidate in candidates:
-        try:
-            if not stat.S_ISSOCK(os.stat(candidate).st_mode):
-                continue
-        except OSError:
-            continue
-        for spelling in spellings(candidate):
-            if not any(sandbox_plan.path_within(spelling, d) for d in dirs):
-                sockets.append(spelling)
-    return tuple(dict.fromkeys(dirs)), tuple(dict.fromkeys(sockets))
-
-
-def namespace_launcher_script_dir() -> str:
-    """The directory :func:`namespace_argv` writes its launcher script into.
-
-    ``<config_dir>/run``, normalized, and named here because two readers need the one
-    answer: :func:`_ensure_run_dir`, which creates it, and ``session_pid``'s
-    managed-agent gate, which has to recognise a launcher path it did not build. Normalized
-    HERE so both sides of that comparison see one spelling: ``mkstemp`` returns an
-    ``abspath`` of its ``dir`` on 3.12+, so an uncollapsed path reaches ``/proc``
-    collapsed anyway. The case that needs it is the DEFAULT home under a ``HOME``
-    containing ``..``; an explicit ``KIROCREW_HOME`` is already ``.resolve()``d by
-    ``config.paths``.
-
-    A function rather than a constant because it reads the live data home, and a NAMED one
-    rather than two spellings of ``config_dir() / "run"`` because the writer and the
-    recogniser have to agree about it exactly. The launcher's other three shape values are
-    plain module constants, so the gate imports those directly instead.
-
-    Deliberately only the PREFERRED spelling. ``_ensure_run_dir`` degrades to the system
-    tmpdir when this directory cannot be created or chmod'd, and that directory is shared
-    with every other user of the host -- accepting it as a launcher location on a KILL
-    path would let a path anyone can write decide which process trees are reclaimable.
-    RESIDUAL, stated rather than closed: on a host where the crew ``run/`` directory
-    cannot be created, a sandboxed agent root is not recognised and its tracking entry is
-    retained instead of reaped, exactly as it was before the gate learned this shape.
-    Closing that needs identity the tmpdir path cannot supply.
-
-    This is also the only part of the launcher's shape that touches the filesystem:
-    ``config_dir()`` creates the data home if it is missing and can raise, so the gate
-    asks for it LAST, after every free test on the command line has already matched.
-    """
-    return os.path.normpath(os.path.abspath(str(config_dir() / "run")))
-
-
-def _ensure_run_dir() -> str:
-    """Create ``<config_dir>/run/`` with mode 0o700, falling back to tmpdir on failure."""
-    run_dir = namespace_launcher_script_dir()
-    try:
-        os.makedirs(run_dir, mode=0o700, exist_ok=True)
-        # exist_ok does not re-apply mode on existing dirs — enforce explicitly.
-        # 0o700 (owner-only rwx) is deliberately restrictive: this dir holds
-        # per-session sandbox launcher scripts and sockets that must NOT be
-        # world-readable. Semgrep's 0o644 suggestion is wrong for a directory
-        # (needs the execute/traverse bit) and would loosen, not tighten, access.
-        os.chmod(run_dir, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501  # fmt: skip
-    except OSError:
-        # ``gettempdir()`` probes candidate directories for writability, so it is called
-        # HERE and not beside the preferred spelling: on a read-only-root container with
-        # no writable tmp it raises, and an eager call would have turned every namespace
-        # and seatbelt spawn into a failure instead of a degraded one.
-        logger.warning("Cannot create %s; falling back to system tmpdir", run_dir)
-        run_dir = tempfile.gettempdir()
-    return run_dir
-
-
 # Interpreter flags for the namespace launcher. These matter for CONFINEMENT
 # ORDERING, not tidiness: the launcher IS a Python process, and everything the
 # interpreter does at startup happens BEFORE the script reaches ``unshare``. With
@@ -426,11 +188,17 @@ _LAUNCHER_INTERPRETER_FLAGS: tuple[str, ...] = ("-I", "-S")
 def _launcher_script_of(launcher_argv: list[str]) -> str:
     """The generated launcher script inside a ``namespace_argv`` result.
 
-    Derived from the flag count rather than hardcoded, so adding a flag cannot
-    silently return a flag token where a path is expected — which would both leak
-    the tempfile and hand the caller ``"-I"`` to ``unlink``.
+    The token after the first run of the interpreter flags, found in the argv the builder
+    returned, not at a fixed index: the head is one interpreter or a dynamic loader with
+    its options and program (``supervised_tree.running_interpreter_prefix``), and a fixed
+    index would hand the caller that program or a flag to ``unlink``. ``ValueError`` for
+    an argv with no script there.
     """
-    return launcher_argv[1 + len(_LAUNCHER_INTERPRETER_FLAGS)]
+    flags = list(_LAUNCHER_INTERPRETER_FLAGS)
+    for index in range(1, len(launcher_argv) - len(flags)):
+        if launcher_argv[index : index + len(flags)] == flags:
+            return launcher_argv[index + len(flags)]
+    raise ValueError("not a namespace launcher argv")
 
 
 def _log_refusals(refusals: tuple[sandbox_plan.Refusal, ...] | list[sandbox_plan.Refusal]) -> None:
@@ -514,7 +282,9 @@ def _plan_cwd(request: sandbox_plan.SandboxRequest, host_paths: list[str]) -> st
     return os.getcwd() if any(not os.path.isabs(path) for path in paths) else os.sep
 
 
-def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHost:
+def _live_plan_host(
+    request: sandbox_plan.SandboxRequest, *, permission_rule_leaves: tuple[str, ...] | None = None
+) -> sandbox_plan.PlanHost:
     """The production :class:`~kiro_crew.sandbox_plan.PlanHost`: this host, read now.
 
     Every fact is read from this module at call time -- the tier tables, the platform
@@ -524,6 +294,8 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     them: the namespace backend alone asks the process for its gid and the host ssh for
     ``accept-new`` support, and for its uid for the rename guards; both backends read the
     effective uid to tell which links on a hook's chain the agent could replace.
+    *permission_rule_leaves* is the permission rule switch as the caller already read it
+    (:func:`namespace_argv` reads it once per launch); ``None`` reads it here.
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
     home = str(Path.home())
@@ -624,11 +396,15 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # The folders a program outside the sandbox runs files from later (systemd user units,
     # session-bus services, autostart; launchd agents on macOS) ride this field too.
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
+    from kiro_crew import sandbox_permission_rules as rules
     from kiro_crew.app_manifest_files import app_manifest_targets
     from kiro_crew.project_mcp_files import policy_file_targets, project_mcp_targets
     from kiro_crew.sandbox_run_later import run_later_targets
     from kiro_crew.sandbox_seals import _resolved_kiro_internal_settings_targets
 
+    rule_leaves = (
+        rules.fenced_leaves() if permission_rule_leaves is None else permission_rule_leaves
+    )
     run_later_kept = namespace and _SESSION_SERVICES_KEPT.get()
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
@@ -637,6 +413,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         # Linux nothing reads it, and the name is writable from the sandbox.
         *(() if namespace else _resolved_kiro_internal_settings_targets()),
         *_resolved_kiro_hooks_targets(),
+        *rules.permission_rule_targets(rule_leaves),  # empty while the switch is off
         *app_manifest_targets(home),
         # Not for a spawn that keeps the session services (Dev Fleet's pod verbs write
         # their own user units there, and reach the user manager anyway).
@@ -1251,6 +1028,7 @@ def _spawn_plan(
     published_file_record: tuple[str, str, tuple[str, ...]] | tuple[()] = (),
     exec_cwd: str = "",
     project_folder: str = "",
+    permission_rule_leaves: tuple[str, ...] | None = None,
 ) -> sandbox_plan.ConfinementPlan:
     """Plan one spawn for *backend* against this host, logging what the plan refused.
 
@@ -1280,7 +1058,8 @@ def _spawn_plan(
         exec_cwd=exec_cwd,
         project_folder=project_folder,
     )
-    plan = sandbox_plan.plan_confinement(request, _live_plan_host(request))
+    host = _live_plan_host(request, permission_rule_leaves=permission_rule_leaves)
+    plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)
     return plan
 
@@ -1307,6 +1086,7 @@ def _build_launcher_script(
     published_file_record: tuple[str, str, tuple[str, ...]] | tuple[()] = (),
     exec_cwd: str = "",
     project_folder: str = "",
+    permission_rule_leaves: tuple[str, ...] | None = None,
 ) -> str:
     """The Linux namespace launcher program for one spawn, as Python source text.
 
@@ -1338,6 +1118,7 @@ def _build_launcher_script(
             published_file_record=published_file_record,
             exec_cwd=exec_cwd,
             project_folder=project_folder,
+            permission_rule_leaves=permission_rule_leaves,
         )
     )
 
@@ -1419,10 +1200,16 @@ def namespace_argv(
     _materialize_kiro_mcp_registry()
     _materialize_kiro_hooks_dirs()
     # The folders whose files run later outside the sandbox, the same way, in the home
-    # the module binds (the test floor points it at each test's own home). Call-time
-    # import, so the facade's census of this module's names is unchanged.
-    from kiro_crew import sandbox_run_later
+    # the module binds (the test floor points it at each test's own home), and kiro-cli's
+    # permission rule files while their fence is on. Call-time import, so the facade's
+    # census of this module's names is unchanged.
+    from kiro_crew import sandbox_permission_rules, sandbox_run_later
 
+    # The fence, read once for this launch and before the passes below record identities
+    # (loading the config can rewrite config.json): the names created here and the seal
+    # list the launcher is built with both come from this one reading.
+    rule_leaves = tuple(sandbox_permission_rules.fenced_leaves())
+    sandbox_permission_rules.materialize_permission_rules(rule_leaves)
     run_later_home = str(sandbox_run_later._DEFAULT_RUN_LATER_HOME)
     sandbox_run_later.materialize_run_later_dirs(run_later_home)
     # The desktop app's Linux cookie folders too, so their masks hold for a session
@@ -1607,6 +1394,7 @@ def namespace_argv(
         published_file_record=_published_file_record(),
         exec_cwd=exec_cwd,
         project_folder=project_folder,
+        permission_rule_leaves=rule_leaves,
     )
     run_dir = _ensure_run_dir()
     # Prefix and suffix from the module constants, not a second spelling of them: the
@@ -1635,9 +1423,11 @@ def namespace_argv(
 
     # The program the gateway runs, by its path: ``env``, ``systemd-run`` or a supervisor
     # execs this argv in turn, and in a virtual environment ``sys.executable`` is its
-    # ``bin/python``, which the sandbox leaves writable.
-    interpreter = supervised_tree.running_interpreter_path()
-    return [interpreter, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
+    # ``bin/python``, which the sandbox leaves writable. Under a dynamic loader the head
+    # is the loader this process runs, by ``/proc/<this pid>/exe``, with its library
+    # options and that program (``supervised_tree.running_interpreter_prefix``).
+    interpreter = supervised_tree.running_interpreter_prefix()
+    return [*interpreter, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
 
 
 def _pinned_env_bin() -> str:

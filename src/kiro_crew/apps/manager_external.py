@@ -83,8 +83,8 @@ def register_external_app(
     start_disabled: bool = False,
     version_checked: bool = False,
     activation_permitted: bool | None = None,
-    third_party: bool | None = None,
     agent_tools_consent: list[str] | tuple[str, ...] = (),
+    tools: Any = None,
 ) -> AppResult:
     """Register a self-managed app with Kiro Crew's app system.
 
@@ -93,8 +93,10 @@ def register_external_app(
     admission skips that blocking read here. ``activation_permitted`` is the caller's
     off-loop answer to the ``apps`` activation check (``_app_activation_denied``) that
     a carried-over record's owner-enable marker waits on; ``None`` asks it here.
-    ``third_party`` is the caller's off-loop provenance check for agent-tool widening;
-    ``None`` computes it here when tools are held back.
+    ``tools`` is the caller's ``app_agent_tools.tool_approval`` for the record this
+    call writes, resolved off the loop; ``None`` builds it here for that record (the
+    repository coordinate it keeps when the request names none), read only when tools
+    are held back.
 
     Self-managed apps (``resources="app"``) handle their own agent/skill/MCP
     registration.  Kiro Crew only tracks metadata so the dashboard can display them.
@@ -361,8 +363,13 @@ def register_external_app(
         approved_grants["agentTools"] = _card_approved_agent_tools(
             name, new_permissions, agent_tools_consent
         )
+    if tools is None:
+        # Deferred: ``app_agent_tools`` reads the manager facade, which imports this module.
+        from kiro_crew.apps.app_agent_tools import tool_approval  # noqa: PLC0415
+
+        tools = tool_approval(name, manifest_data, repository=trust_repository)
     widened_grants = bool(manifest_data) and any(
-        _widening_entries(name, approved_grants, new_permissions, third_party=third_party).values()
+        _widening_entries(name, approved_grants, new_permissions, tools=tools).values()
     )
 
     if existing:
@@ -462,6 +469,33 @@ def register_external_app(
                 request_hiding_refresh()
         crew_api_grant.after_record_write(name, meta.enabled)
     else:
+        # The approvals as they stand and whether a record is there, read before anything
+        # changes: a write below that fails puts back the approvals and undoes only the
+        # writes that landed (as ``install_app`` does).
+        meta_path = dest / INSTALLED_META_FILENAME
+        try:
+            prior_held_text = protected_app_state.owner_held_snapshot(name)
+            prior_set_text = _approved_grants_snapshot(name)
+            prior_secret = protected_app_state.read_secret(name)
+        except (OSError, UnicodeError, ValueError) as exc:
+            return AppResult(
+                ok=False, name=name, error=f"could not read the approvals of {name!r}: {exc}"
+            )
+        # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.manager_lookup import _record_absent  # noqa: PLC0415
+
+        if not _record_absent(meta_path):
+            # A record that is there but did not read, or a path something else occupies,
+            # is not a fresh install: refused before anything changes, so a failed
+            # registration never clears or replaces what an earlier install left.
+            return AppResult(
+                ok=False,
+                name=name,
+                error=(
+                    f"the install record of {name!r} cannot be read; repair or remove its "
+                    f"{INSTALLED_META_FILENAME}, then register it again"
+                ),
+            )
         # New registration. Ticked Bots that an earlier install under this name left
         # behind go first; if they cannot be removed, nothing is registered.
         # Deferred: an MCP server lists its tools without loading the Bot grant store.
@@ -511,17 +545,72 @@ def register_external_app(
             lifecycle=lifecycle,
             approvedGrantsStored=approved_grants is not None,
         )
-        if approved_grants is not None:
-            _write_approved_grants(name, approved_grants)
-        else:
-            # Nothing declared yet: the first manifest this route sends is approved
-            # as declared; one written into the app's folder approves nothing.
-            _write_awaiting_manifest(name)
-        _write_installed(name, meta)
-        # Persist manifest if provided (so dashboard can show full info).
-        if manifest_data:
-            manifest_path = dest / APP_MANIFEST_FILENAME
-            atomic_write(manifest_path, json.dumps(manifest_data, indent=2) + "\n")
+        try:
+            # The data folder and the new secret first: a failure there changes nothing
+            # else, and the manifest, written last and atomically, is never left replaced
+            # beside approvals put back.
+            app_data_dir(name)
+            from kiro_crew.dashboard.token_auth import generate_app_secret  # noqa: PLC0415
+
+            fresh_secret = generate_app_secret()
+            # The protected store only: a copy an older release left in the app's folder
+            # stays until the registration commits (``write_app_secret`` below).
+            protected_app_state.write_secret(name, fresh_secret)
+            if approved_grants is not None:
+                if manifest_data:
+                    # Function-local, so this facade owner gains no module name.
+                    from kiro_crew.apps.builtin_owner_held import record_consent  # noqa: PLC0415
+
+                    # The tools the install card listed and the owner sent back are their
+                    # approval; a fresh registration's record replaces an earlier install's,
+                    # as an install's does. A set recovered from the sealed store with no
+                    # manifest is the earlier approval itself, so its record stays as it is.
+                    record_consent(
+                        name,
+                        approved_grants,
+                        {"agentTools": list(approved_grants.get("agentTools", ()))},
+                        replace=True,
+                    )
+                _write_approved_grants(name, approved_grants)
+            else:
+                # Nothing declared yet: the first manifest this route sends is approved
+                # as declared; one written into the app's folder approves nothing.
+                _write_awaiting_manifest(name)
+            _write_installed(name, meta)
+            # Persist manifest if provided (so dashboard can show full info).
+            if manifest_data:
+                atomic_write(
+                    dest / APP_MANIFEST_FILENAME, json.dumps(manifest_data, indent=2) + "\n"
+                )
+        except (OSError, ValueError) as exc:
+            detail = f"failed to persist external registration: {exc}"
+            # Each undone on its own, so one that fails does not keep the others: the
+            # approvals, the disable mark the record's write may set before it writes, and
+            # the record, which no earlier one stood for (refused above).
+            undos = [
+                lambda: protected_app_state.restore_owner_held(name, prior_held_text),
+                lambda: _restore_approved_grants(name, prior_set_text),
+                lambda: protected_app_state.set_owner_disabled(name, prior_owner_disabled),
+                lambda: meta_path.unlink(missing_ok=True),
+                # The secret this call wrote first goes back to the one it replaced.
+                lambda: (
+                    protected_app_state.secret_path(name).unlink(missing_ok=True)
+                    if prior_secret is None
+                    else protected_app_state.write_secret(name, prior_secret)
+                ),
+            ]
+            undo_errors: list[str] = []
+            for undo in undos:
+                try:
+                    undo()
+                except (OSError, ValueError) as undo_exc:
+                    undo_errors.append(str(undo_exc))
+            if undo_errors:
+                detail += f" (rollback failed: {'; '.join(undo_errors)})"
+            from kiro_crew.apps.hidden_sessions import request_hiding_refresh
+
+            request_hiding_refresh()
+            return AppResult(ok=False, name=name, error=detail)
 
     # Ensure data directory exists
     app_data_dir(name)
@@ -538,8 +627,20 @@ def register_external_app(
         has_secret = False
     is_new_secret = not (existing and has_secret)
     if is_new_secret:
-        secret = generate_app_secret()
-        write_app_secret(name, secret)
+        if existing is None:
+            # Stored inside the fresh registration's rollback block above. Now that it
+            # committed, a copy an older release left in the app's folder goes, as
+            # ``write_app_secret`` removes it: best effort, the stored secret stands.
+            import contextlib  # noqa: PLC0415 - this facade owner gains no module name
+
+            from kiro_crew.dashboard.token_auth import _legacy_secret_path  # noqa: PLC0415
+
+            secret = fresh_secret
+            with contextlib.suppress(OSError):
+                _legacy_secret_path(name).unlink()
+        else:
+            secret = generate_app_secret()
+            write_app_secret(name, secret)
         # A first registration is an owner-authenticated install+enable (the route
         # requires an owner dashboard request), so it records the owner-enable marker
         # the token exchange reads (``validate_app_secret``). A re-registration records

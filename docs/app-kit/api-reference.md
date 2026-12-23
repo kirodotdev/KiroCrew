@@ -4382,7 +4382,9 @@ with its `X-App-Secret` to `POST /api/apps/<name>/token` for the same token, and
 again before it runs out: there is no refresh token.
 
 The token reaches only what your grant made: its own conversations and responses, and
-the Bots the owner ticks on your App's page, read on every request. A turn it starts takes no automatic
+with `bots:chat` or `bots:read`, the Bots the owner ticks on your App's page and, while it
+also holds `bots:create`, the Bots your App made, read on every request. `bots:create`
+alone makes Bots and reaches none of them. A turn it starts takes no automatic
 approval. `ctx.crew_api_token()` returns `""`, and the exchange answers 403, when the
 owner has not turned your App on, your App has no grant (one enabled before level 91
 gets one when the owner turns it off and on), or the grant is paused. Turning your App

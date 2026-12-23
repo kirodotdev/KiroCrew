@@ -36,6 +36,7 @@ from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
     from kiro_crew.dashboard.live_thinking import LiveThinking
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
@@ -138,6 +139,7 @@ class _ChatSlot:
         "_trusted_patterns",
         "_trusted_pattern_deadlines",
         "_deny_waivers",
+        "_session_approvals",
         "_titled",
         "_title_origin",
         "_title_epoch",
@@ -155,6 +157,7 @@ class _ChatSlot:
         "_detail_render_lock",
         "_live_thinking",
         "_last_stop_reason",
+        "_billed_usage",
         "_created_by",
         "_attribution",
         "_participants",
@@ -400,6 +403,9 @@ class _ChatSlot:
         "_others_wrote",
         "_wake_foreign_wrote",
         "_wake_mark_restored",
+        "_wake_card_wrote",
+        "_turn_job_wake",
+        "_wake_foreign_writes",
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
@@ -535,6 +541,7 @@ class _ChatSlot:
     _summary_turn_mark: int
     _summary_turn_generation: int
     _last_stop_reason: str
+    _billed_usage: TurnUsage | None
     _created_by: str
     _attribution: Any
     _participants: list[dict[str, Any]]
@@ -678,6 +685,7 @@ class _ChatSlot:
     _trusted_patterns: set[str]
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
+    _session_approvals: set[str]
     _hook_continuation_depth: int
     _refusal_recovery_depth: int
     _on_message: Callable[[str, dict], None] | None
@@ -831,6 +839,9 @@ class _ChatSlot:
     _others_wrote: bool
     _wake_foreign_wrote: bool
     _wake_mark_restored: bool
+    _wake_card_wrote: bool
+    _turn_job_wake: bool
+    _wake_foreign_writes: int
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool

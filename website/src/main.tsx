@@ -13,6 +13,7 @@ import './lib/installBasePath'
 // Empty in the stock build. See website/src/extensions.ts.
 import './extensions'
 import { startMemoryWatch } from './lib/memoryWatch'
+import { markSideInsetRail } from './lib/sideInsetRail'
 // Side effect only: when the slow frame log is on (Settings > Developer > Debug
 // tools), it starts here so it sees the page load. Off, it creates no observer.
 import './dev/slowFrameLog'
@@ -201,6 +202,8 @@ const idle: (cb: () => void) => void =
 if (!isEmbeddedPane()) {
   idle(() => { import('./pierre/PierreImpl').catch(() => { /* warmed on first use instead */ }) })
 }
+
+markSideInsetRail()
 
 // Sample this renderer's memory trajectory so a V8 cage OOM has a before, not
 // just an after. Reports V8 external memory (backing stores + external strings),

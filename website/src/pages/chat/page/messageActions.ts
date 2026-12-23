@@ -7,6 +7,7 @@ import { useWindowWidth } from '../../../hooks/useWindowWidth'
 import { useRailWidth } from '../../../hooks/useRailWidth'
 import { openActivityToTab, openActivityPanel, truncateAfterIndex, appendMessage, replaceMessages, toggleActivity } from '../../../store/chatSlice'
 import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../../lib/panelToggleShortcuts'
+import { useSafeAreaSideX } from '../../../lib/safeAreaSideX'
 import { usePanelTerminalsPending } from '../../../hooks/usePanelTabs'
 import type { SideTerminalAsk } from '../SidePanel'
 import { useSelectionQuoteAsk } from '../../../chat-core/composer/selectionActions'
@@ -259,13 +260,14 @@ export function useMessageActions({
   //    shrinks when the panel opens, which would oscillate beside <-> fill.
   const railWidth = useRailWidth()
   const winW = useWindowWidth()
+  const insetX = useSafeAreaSideX()
   // sidebarWidth is the width ChatSidebar reports its root paints at, already
   // held to this view and this window (see sidebarPaintWidth); the stored
   // preference stays with the sidebar for a wider window or for board view.
   // The embed chat frame and the pop-out session window mount no sidebar, so the
   // shared stored width takes no room from their row. A companion chat keeps it:
   // in the main window that chrome is really beside it.
-  const effectiveSidebarWidth = embedChatFrame ? 0 : clampSidebarWidth({ stored: sidebarWidth, winW, railW: railWidth })
+  const effectiveSidebarWidth = embedChatFrame ? 0 : clampSidebarWidth({ stored: sidebarWidth, winW: winW - insetX, railW: railWidth })
   const toggleAct = useCallback(() => {
     // Opening with no tabs shows the empty-state launcher grid (no seeded
     // default view) -- the user picks what to open.

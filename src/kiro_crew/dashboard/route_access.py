@@ -59,6 +59,7 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
     # Owner dashboard only (handlers/strands_provider_check.py): one tool-call
     # request to a saved Strands provider entry's base URL, with the owner's key.
     ("POST", "/api/strands-providers/test"): RouteAccess("strands_providers.test", UNSTABLE),
@@ -92,6 +93,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
     ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),
     ("POST", "/api/pods/host-sign-in/refused"): RouteAccess("pods.host_sign_in.refused", PREVIEW),
+    # The machine owner, or an app granted the routes for the mode only
+    # (handlers/pod_sign_in.py). No response carries the key.
+    ("GET", "/api/pods/sign-in"): RouteAccess("pods.sign_in.read", UNSTABLE),
+    ("POST", "/api/pods/sign-in"): RouteAccess("pods.sign_in.save", UNSTABLE),
+    ("POST", "/api/pods/sign-in/remove"): RouteAccess("pods.sign_in.remove", UNSTABLE),
     # Owner dashboard only, refused in the LTS edition
     # (handlers/worker_guidance_chip.py). Read-only.
     ("GET", "/api/crew-board/guidance"): RouteAccess("crew_board.guidance.read", PREVIEW),
@@ -172,6 +178,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):
     # a Bot's chat app connections, behind the channel_servers preview.
     ("GET", "/api/members/{slug}/channels"): RouteAccess("members.channels.read", UNSTABLE),
+    ("POST", "/api/members/{slug}/channels/restart"): RouteAccess(
+        "members.channels.write", UNSTABLE
+    ),
     ("PUT", "/api/members/{slug}/channels/{kind}"): RouteAccess("members.channels.write", UNSTABLE),
     ("DELETE", "/api/members/{slug}/channels/{kind}"): RouteAccess(
         "members.channels.write", UNSTABLE
@@ -792,6 +801,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and then the machine owner alone, who lists every Bot. Reads only.
     # Contract test: test_crew_api_bots.py.
     ("GET", "/v1/crew/bots"): RouteAccess("crew_api.bots.list", PREVIEW),
+    # An installed App's credential that holds bots:create and bots.create; the owner's
+    # session is 422 (crew_api_bot_create). Contract test: test_crew_api_bot_create.py.
+    ("POST", "/v1/crew/bots"): RouteAccess("crew_api.bots.create", PREVIEW),
     # The user's dashboard chats as metadata (crew_api_chats): a verified app credential
     # whose grant holds the chat list scope, or the owner gate and then the machine owner
     # alone. Reads only. Contract test: test_crew_api_chats.py.

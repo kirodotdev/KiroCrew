@@ -566,21 +566,29 @@ def read_owner_held_consent(app_name: str) -> dict[str, frozenset[str]]:
 
 
 def add_owner_held_consent(
-    app_name: str, entries: dict[str, frozenset[str]], *, replace: bool = False
+    app_name: str,
+    entries: dict[str, frozenset[str]],
+    *,
+    replace: bool = False,
+    keep: dict[str, frozenset[str]] | None = None,
 ) -> None:
     """Add *entries* to *app_name*'s owner-held approvals, under one lock.
 
     ``replace`` makes them the whole record instead, and with none removes it: a fresh
-    install, which no earlier approval under the name covers. Only the owner's install
-    consent and approval on the app's page call this. Raises ``OSError``/``ValueError``
-    when the record cannot be read or written.
+    install, which no earlier approval under the name covers. A family *keep* names
+    keeps only those of its earlier entries, so a record of approvals a later set no
+    longer stores does not grow. Only the owner's install consent and approval on the
+    app's page call this. Raises ``OSError``/``ValueError`` when the record cannot be
+    read or written.
     """
     path = _owner_held_path(app_name)
     if replace and not any(entries.values()):
         path.unlink(missing_ok=True)
         return
     with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".owner-held.lock")):
-        held = {} if replace else read_owner_held_consent(app_name)
+        held = {} if replace else dict(read_owner_held_consent(app_name))
+        for family, kept in (keep or {}).items():
+            held[family] = held.get(family, frozenset()) & kept
         merged = {
             f: sorted(held.get(f, frozenset()) | entries.get(f, frozenset()))
             for f in {*held, *entries}

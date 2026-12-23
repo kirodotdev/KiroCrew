@@ -147,6 +147,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
+    # Has server behavior: dashboard.handlers.automations answers GET /api/automations
+    # (the read-only Automations tab of Customize) only while it is on.
+    "automations",
     # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
     # background compaction for KAS dashboard chats (not cron) and stops Crew's own
     # threshold compaction on them.
@@ -189,13 +192,6 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.channel_host.boot starts the Slack v2 servers
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
-    # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
-    # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
-    "usage_limit_windows",
-    # Has server behavior: kiro_crew.usage_limit_pause.usage_limit_pause_on makes a
-    # spent usage limit that names its reset hold sub-agents, crons and background
-    # passes until then.
-    "usage_limit_pause",
     "visual_refresh",
     "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on

@@ -395,6 +395,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _drop_abandoned_load_barriers_of_closed_loops,
     _end_skill_projections_a_test_left,
     _forget_acp_plain_caches,
+    _forget_shared_mcp_clients,
     _isolate_advertised_models_listener,
     _isolate_kas_approve_for_me,
     _isolate_kas_model_catalog_recording,
@@ -444,6 +445,7 @@ from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_channel_host import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_channel_host_start,
 )
+from conftest_resets_channel_settings import _forget_channel_settings_build  # noqa: E402,F401
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
     _fresh_command_line_unread_warnings,
@@ -478,12 +480,16 @@ from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_capability_reads,
     _fresh_crew_mode_conductor,
 )
+from conftest_resets_crew_oauth_dcr import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_unanswered_crew_oauth_sign_ins,
+)
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
     _reset_roster_goal_facts,
 )
 from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
+    _drop_held_cron_output_pipes,
     _forget_cron_turn_agents,
 )
 from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers

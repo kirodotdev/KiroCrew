@@ -310,8 +310,8 @@ is built (`warm_task_brief_checking.py`) from what the welcome is about to read:
 the non-zero counts of pull requests it will read on GitHub, its work items
 (open ones, plus any that closed while the owner was away) and running worker
 chats, then the goal, redacted and cut to 60 characters at a boundary the
-shared grapheme check accepts, and never right after a virama that joins two
-consonants (a vowel sign, a conjunct, a flag or a ZWJ emoji is kept whole or left
+shared grapheme check accepts, which also keeps the two consonants a virama
+joins together (a vowel sign, a conjunct, a flag or a ZWJ emoji is kept whole or left
 out) ("Checking 2 PRs on GitHub, 3 tasks for “…”."), or the goal alone when
 every count is zero. The
 slots frame sends it as `preparing_text` with the language it is written in,
@@ -817,7 +817,7 @@ once in `kirocrew.crew_mode.worker_waits`, and a close counts the run in
 `kirocrew.crew_mode.runs_finished` and `steers_per_run`
 (`metrics.crew_mode.board_is_crew_mode`).
 
-**Card trust reaches the worker's subagents, not its sessions.** `approval_posture`
+**Card trust reaches the worker's subagents and its sessions.** `approval_posture`
 holds the two decisions on whether a slot's `_trust` passes to what it starts.
 `trust_reaches_subagents` is any `_trust`, a card-scoped one (`_trust_card_scoped`,
 the "Trust this crew member" grant on the conductor's approval card) included: every
@@ -828,9 +828,9 @@ parent-trust gate counts the card trust as a slot trust (`_slot_is_trusted`), an
 the override-derived trust reset counts it as standing trust. For a channel-born
 worker that stored `auto` is also what `messaging.approval` reads for the
 conversation's own text approvals, which the card trust already covers.
-`trust_carries` is `_trust` that is NOT card-scoped: `session_create`, forks and the
-workflow ceiling read it, so the sessions a card-trusted worker opens are born
-asking, on the same card. A revoke clears `_trust` and writes `""`, so a subagent
+`trust_carries` is the same `_trust`, card-scoped included: `session_create`, forks
+and the workflow ceiling read it, so the sessions a card-trusted worker opens start
+trusted, as a conductor on Trust's do. A revoke clears `_trust` and writes `""`, so a subagent
 spawned after it asks again, and one already running loses its `parent_policy=auto`
 grant on its next tool request ([subagent](subagent.md) § Revoked parent trust).
 Trust is never written to the transcript or its metadata; an owner's mode is kept
@@ -5898,6 +5898,28 @@ so absence clears it.
   `cron` actor. Its text is not redacted again: `ScriptContext` redacts it before
   it is sent. A caller that only asserts a `cron:` header gets no such reading
   (`test/test_cron_send_is_not_a_human_turn.py`).
+- **A person's turn takes the chat's Trust or YOLO only when the machine owner is shown to
+  have asked for it.** `deny_override.opener_is_outside` is the one place that says so, at the
+  turn's start: a turn with `_directive_user_origin` and neither `_directive_owner_origin` nor
+  a channel's mark is another dashboard user's and follows no mode. So every door a person
+  has (a send, a queued or steered send, an edit and resend, a rewind, a Regenerate, a queue
+  card's edit, `POST /v1/chat/completions`, `POST /v1/responses`) only has to pass
+  `is_host_owner_dashboard_request` as the owner mark, and one that says nothing gets the
+  narrower answer; a call with the bare internal secret names no person and is not the
+  owner's. A turn drained from the queue is judged entry by entry. An entry's
+  `OUTSIDE_TEXT_META_KEY` (`meta.outsideText`) outranks its origin marks: true for text a
+  caller knows is not the crew's (an app's edit, a peer whose own turn follows no mode), false
+  for a retry of a turn that did follow, from which a crew's steer took the owner mark.
+- **A second run of a saved request keeps the first run's answer.** Each run writes on the
+  request's row whether it took no mode (`outside_text.note_row`), and a steer that ended the
+  turn's mode marks its own row. Continue adds no words, so it reads that
+  (`outside_text.request_is_outside`, over the older saved rows when the window no longer
+  holds the request): a continuation of such a request takes no mode whoever presses it, one
+  another person or an app presses takes none either, and one no person pressed (a usage limit
+  that reset, Resume all, `kirocrew resume`) follows as the request did while the Shared Crew
+  preview is off, and follows no mode with it on. A Regenerate is its
+  presser's: another person's follows no mode, the owner's does unless the row is still an
+  app's text or a card a restart handed back.
 - **Provenance does NOT survive the restart, and that is a security property.**
   `_directive_user_origin` / `_directive_channel_origin` record that an entry's
   words came from an authenticated human, and the drain reduces the consumed
@@ -7536,7 +7558,7 @@ not disposal, is therefore what had to change.
 what keeps an ordinary Python process off a kill path: `argv[0]`'s basename is a CPython
 spelling, the launcher's interpreter flags occupy the next positions exactly and in order,
 that token's basename carries both the prefix and the suffix `sandbox_argv.py` generates its
-launcher tempfile with, its DIRECTORY is `sandbox.namespace_launcher_script_dir()`, and at
+launcher tempfile with (named in `sandbox_run_dir.py`), its DIRECTORY is `sandbox.namespace_launcher_script_dir()`, and at
 least one token follows. A plain `python foo.py kiro-cli` fails three of the five. The
 suffix is carried because the `.sb` seatbelt profile is written beside the launcher under
 the same prefix. The `<interpreter>` is `supervised_tree.running_interpreter_path()`: on
@@ -7554,7 +7576,10 @@ spelling, so the first condition also accepts an `argv[0]` that is exactly that:
 `/proc/1234/exe/x`, `/tmp/proc/1234/exe` and `/proc/1234/cwd` are refused, and the other
 four conditions are unchanged. The orphan-MCP sweep (`_is_orphan_mcp`) reads that
 `argv[0]` as the launcher's interpreter only beside the sandbox artifact prefix, so a
-launcher left behind by its gateway is still reached.
+launcher left behind by its gateway is still reached. Under a dynamic loader start the
+`<interpreter>` is that loader by `/proc/<gateway pid>/exe` with its options and the
+program (`supervised_tree.running_interpreter_prefix`), which the gate reads past
+(`session_pid._without_dynamic_loader`) before the first condition.
 
 The directory comparison is EXACT and lexical in both directions, and the normalization
 that makes that sound happens on the WRITER's side:

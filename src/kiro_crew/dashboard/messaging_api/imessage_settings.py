@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         logger,
+        run_channel_read,
         stored_folder_name,
     )
 
@@ -89,7 +90,7 @@ async def api_imessage_config_get(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "imessage.config.read")
     if owner_denied is not None:
         return owner_denied
-    cfg = KiroCrewConfig.load()
+    cfg = await run_channel_read(KiroCrewConfig.load)
     state: DashboardState = request.app["state"]
     return web.json_response(
         {

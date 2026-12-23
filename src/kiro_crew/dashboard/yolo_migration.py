@@ -12,10 +12,10 @@ back as the new YOLO. Instead:
    with no pick of its own takes Trust (no press asked for it, so a chat's own
    pick keeps its mode);
 3. the dashboard shows a one-time banner (:func:`notice_pending`) until the owner
-   closes it (:func:`dismiss`). It says the old YOLO is now Trust on all chats,
-   that Trust still shows cards (held rules, irreversible cloud commands, sub-agent
-   cards, rules the owner turned on), that Trust has no 6 hour timer, and that
-   the YOLO in Settings approves everything. When the installed policy denies
+   closes it (:func:`dismiss`). It says the old YOLO is now Trust on all chats
+   with no 6 hour timer, that Trust asks once a session about irreversible cloud
+   commands and most deny rules, and that the YOLO in Settings asks about only a
+   few deny rules (those held for a person). When the installed policy denies
    ``trust`` (an LTS ``approval_modes`` rule), the chats stay on Normal and the
    banner says so instead (:func:`notice_kept_normal`).
 

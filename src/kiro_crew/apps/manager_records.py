@@ -1398,33 +1398,25 @@ def _widening_entries(
     approved: dict[str, list[str]] | None,
     permissions: Any,
     *,
-    third_party: bool | None = None,
+    tools: Any,
 ) -> dict[str, list[str]]:
     """The held-back entries that make an update or re-registration widen *name*'s grants.
 
-    ``agentTools`` counts only for a third-party app, and only the tools its page
-    offers to approve: a first-party or adopted app's tools need no grant, and a
-    tool the owner turned off is an off switch there, not a new permission. An
-    unreadable revoked list offers none (``agent_tools_grant_row``). On-loop callers
-    pass provenance computed off-loop; ``None`` computes it here when tools are held.
+    ``agentTools`` counts only the tools the app's page offers to approve, read from
+    *tools* (``app_agent_tools.tool_approval``, built by the caller for the record it
+    writes or reads): none of a first-party app, none of an adopted app's ceiling, none
+    of a block approval could never turn on, and no tool the owner turned off (an off
+    switch, not a new permission), none at all when the revoked list is unreadable.
+    *tools* reads provenance only when tools are held back, so an off-loop caller
+    resolves it first.
     """
     held = _held_back_entries(approved, permissions)
     if not held.get("agentTools"):
         return held
-    if third_party is None:
-        # Deferred: ``app_agent_tools`` reads the manager facade, which imports this module.
-        from kiro_crew.apps import app_agent_tools  # noqa: PLC0415
-
-        third_party = app_agent_tools.is_third_party(name)
-    if not third_party:
+    if not tools.third_party:
         held.pop("agentTools", None)
     else:
-        revoked = protected_app_state.revoked_agent_tools_or_none(name)
-        held["agentTools"] = (
-            []
-            if revoked is None
-            else [e for e in held["agentTools"] if e.partition("@")[0] not in revoked]
-        )
+        held["agentTools"] = [e for e in held["agentTools"] if tools.offers(e)]
     return held
 
 

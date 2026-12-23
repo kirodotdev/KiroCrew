@@ -326,7 +326,10 @@ def test_a_pin_adopted_app_row_does_not_reenter_get_app(
     row = apps_manager.get_app(_APP)
     assert row["name"] == _APP and "agentToolsGrant" not in row
     assert calls == [_APP]
-    assert not app_agent_tools.is_third_party(_APP)
+    # Third party only beyond its ceiling, and every declared tool is in the ceiling.
+    assert app_agent_tools.is_third_party(_APP)
+    assert app_agent_tools.ceiling_entries(_APP) == frozenset(_entries())
+    assert calls == [_APP]
     calls.clear()
     rows = apps_manager.list_apps()
     assert [row["name"] for row in rows] == [_APP]
@@ -569,7 +572,9 @@ def test_widening_without_held_agent_tools_never_checks_provenance(monkeypatch, 
         pytest.fail("no held agent tools should need a provenance scan")
 
     monkeypatch.setattr(app_agent_tools, "is_third_party", unexpected_provenance)
-    held = manager_records._widening_entries(_APP, approved, permissions)
+    held = manager_records._widening_entries(
+        _APP, approved, permissions, tools=app_agent_tools.tool_approval(_APP, manifest)
+    )
     assert not any(held.values())
 
 
@@ -611,7 +616,7 @@ async def test_self_managed_registry_precomputes_agent_tool_provenance_off_loop(
 
     def register_on_loop(*args, **kwargs):
         assert threading.get_ident() == loop_thread
-        assert kwargs["third_party"] is third_party
+        assert kwargs["tools"].third_party is third_party
         registered.append(kwargs["name"])
         return register(*args, **kwargs)
 

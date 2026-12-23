@@ -3240,8 +3240,10 @@ decision as a `{channel_type: bool | null}` map (`true` = permitted, `false` =
 denied by policy, `null` = governance evaluation transiently FAILED → the UI shows
 "policy status unavailable", NOT "Off by admin"), for example (illustrative, not
 the full member list) `{"slack": true, "discord": false, "telegram": false}`. It calls
-`governance_permits("channels", <member>, session_key=HOST_SESSION_KEY,
-fail_closed=True)` per member, reading `Decision.permitted`
+`governance_permits_each("channels", <members>, session_key=HOST_SESSION_KEY,
+fail_closed=True)` once, which resolves the ceiling and profile one time (one read of
+the profiles folder, not one per member) and judges each member as
+`governance_permits` would, reading `Decision.permitted`
 (default-missing-to-`False`); a fail-closed **evaluation-error** Decision (marked
 by `rule == "default"` + a "governance error" reason) is surfaced as `null` rather
 than `false`, so a transient failure is never mislabeled as an explicit admin
@@ -4711,9 +4713,14 @@ edition rules included), to the lowest stop that rule may sit at while it is on:
 `security.deny_scope`, without `off`; `parsing.DENY_RULE_MIN_STOPS`, pinned equal
 to it). Any other key or stop, or a value that is not an object, fails the load,
 and a profile carrying it is rejected. Example: `{"deny_rule_min_stop": {"*":
-"trust", "git-publish-push-protected-branch-name": "yolo"}}` keeps every rule's
+"trust", "iac-teardown-terraform-destroy": "yolo"}}` keeps every rule's
 card from being answered by Trust or Approve for me, and that one rule's card
-(a push to a protected branch name) from being answered even by YOLO. Read through `deny_scope.policy_min_stop`, a memory read of the
+from being answered even by YOLO. This minimum is the only thing that holds an
+ordinary rule at `yolo`: a stop the owner saves for one ends at `trust`, and a rule
+held for a person (a disk or home wipe, a refused protected-branch push, a reverse
+shell) sits at `yolo` with no entry
+([2026-12-21](../../decisions/2026-12-21-only-the-class-held-for-a-person-reaches-the-yolo-stop.md)).
+Read through `deny_scope.policy_min_stop`, a memory read of the
 installed ceiling (the higher of the rule's entry and `*`; `normal`, no minimum,
 when it names neither; `yolo` when the ceiling cannot be read). A rule's stop is
 the higher of its saved stop and this minimum, everywhere the stop is read.
@@ -5262,7 +5269,8 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   `allowedTools` writers (`mcp_agent_sync`, app agents, doctor's auto-fix) still drop
   the whole server.
 - `platform/governance_profiles.py` — `ProfileStore` (hot-reload),
-  `resolve_active_scope`, `governance_permits`, `governance_floor_ordinal`,
+  `resolve_active_scope`, `governance_permits`, `governance_permits_each`,
+  `governance_floor_ordinal`,
   `GOVERNANCE_ERROR_REASON` (the eval-error marker consumers match on),
   `vet_and_audit`.
 - `security/paths_lists.py` — `_SENSITIVE_HOME_DIRS` keystone entries.
