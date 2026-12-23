@@ -108,6 +108,14 @@ may ship its own. Registration happens on enable and is undone on disable.
   like the skills in [skills.md](skills.md).
 - **MCP tools.** Auto-Improvement runs its own MCP server, and its tools are merged
   into the agents that are allowed them.
+- **Agent tools.** An app can give your chats tools it serves itself. An app from
+  another developer, or one installed from a folder, lists each tool only once you
+  approve it on the app's page (or on the store's install card). An update that adds
+  or changes a tool holds that tool back until you approve it again, and its other
+  tools keep working. An app that used to ship with Kiro Crew keeps its tools exactly
+  as Kiro Crew last shipped them with no approval; a tool it adds or changes later
+  waits for your approval the same way. Each approved tool has a switch on the app's
+  page.
 
 An app can also declare command-line tools it wants on your `PATH` — `gh` or
 `glab` for Auto-Improvement. A missing one never blocks the

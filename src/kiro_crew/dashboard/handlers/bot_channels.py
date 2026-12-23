@@ -10,8 +10,10 @@ Gates, in order: app tokens are refused; only the owner reads or writes; a write
 must come from the machine running the gateway, as every channel settings panel's
 save does (a remote or tunnelled session cannot plant a chat app token); the
 ``member`` named must be the one Bot the slug belongs to. A read never returns a
-token. Every change takes effect after a gateway restart (the host reads its
-entries at start), and the read says per connection whether one is still needed.
+token. A change is applied to the running host at once
+(``channel_host.boot.apply_config``): only the server of a changed entry restarts.
+While no host runs (the switch was off at the gateway's start) a change waits for
+a gateway restart, and the read says per connection whether it still waits.
 """
 
 from __future__ import annotations
@@ -91,19 +93,34 @@ def _slack_relay(cfg: KiroCrewConfig) -> bool:
 
 
 def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
-    from kiro_crew.channel_host.boot import STATE_DIRNAME, config_applied, config_denied
+    from kiro_crew.channel_host.boot import (
+        STATE_DIRNAME,
+        config_applied,
+        config_denied,
+        config_shared,
+        host_running,
+    )
     from kiro_crew.config.paths import data_home
     from kiro_crew.dashboard.slack_shared_access import bot_sender_views
 
     servers = getattr(getattr(cfg, "channel_servers", None), "servers", {}) or {}
     connections = bot_channels.connections_for(
-        servers, bot, slug, data_home() / STATE_DIRNAME, config_applied(), config_denied()
+        servers,
+        bot,
+        slug,
+        data_home() / STATE_DIRNAME,
+        config_applied(),
+        config_denied(),
+        config_shared(),
     )
     for row in connections:
         if row["channel_type"] == "slack":
             row["senders"] = bot_sender_views(row["allow_senders"], row.get("owner_id") or "")
     return {
         "preview": _preview_on(cfg),
+        # Whether a host runs: a save and a connection restart apply at once then.
+        # Without one only a restart of Kiro Crew starts a connection.
+        "live": host_running(),
         "channel_types": sorted(bot_channels.CHANNEL_TYPES),
         "connections": connections,
         # "relay" or "socket": the Slack form asks for tokens only over Socket Mode.
@@ -145,6 +162,7 @@ async def api_bot_channels_get(request: web.Request) -> web.Response:
 def _mutate_entry(
     server: str,
     build: Callable[[object], dict[str, Any]] | None,
+    cfg: KiroCrewConfig,
     *,
     creating: bool,
 ):
@@ -181,6 +199,13 @@ def _mutate_entry(
                     "this Bot already has this connection" if creating else "no such connection",
                 )
             servers[server] = build(current)
+            # Asked under the config lock, against the other Bots' entries as they
+            # are now. The host asks again at its start: this is only the early word.
+            from kiro_crew.channel_host.boot import config_applied, config_shared
+
+            bot_channels.refuse_shared_claims(
+                servers, server, config_shared().get(server), config_applied(), cfg
+            )
         section["servers"] = servers
         data["channel_servers"] = section
         return data
@@ -208,6 +233,17 @@ async def _write_config(mutate) -> web.Response | None:
     try:
         await run_config_write(update_config_locked, mutate=mutate)
     except bot_channels.ChannelRequestError as exc:
+        if exc.detail:
+            # A clash on a shared connection: the dialog names the Bot and channel.
+            return web.json_response(
+                {
+                    "error": str(exc),
+                    "code": exc.code,
+                    "refused_bot": exc.detail.get("refused_bot", ""),
+                    "refused_conversation": exc.detail.get("refused_conversation", ""),
+                },
+                status=409,
+            )
         return _refuse(exc.code, str(exc), 409)
     except ConfigWriteRefused as exc:
         # Nothing was written (a change made outside Kiro Crew awaits review, say);
@@ -232,8 +268,9 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     ``secret://`` references; an edit that leaves a token out keeps the stored one.
     A refused or failed write drops this save's names. A written one deletes no
     token: the one it replaces stays in the vault (Settings > Secrets lists it),
-    since a running server resolves its start-time reference on every respawn and
-    a hand-written entry may reference it too.
+    since a server the host has not replaced yet resolves the reference it runs on
+    at every respawn, and a hand-written entry may reference it too. The written
+    entry is then applied to the running host (:func:`_apply`).
     shortcut: a replaced token is left for the owner to delete; upgrade to a
     cleanup serialized with every config and vault writer once one exists.
     """
@@ -296,11 +333,13 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
             kind, slug, bot, parsed, now=now, rev=rev, current=current, relay=relay
         )
 
-    failed = await _write_config(_mutate_entry(server, build, creating=creating))
+    failed = await _write_config(_mutate_entry(server, build, cfg, creating=creating))
     if failed is not None:
         await _drop_unpublished(vault, set(fresh.values()))
         return failed
     logger.info("bot channels: %s %s for Bot slug %s", "added" if creating else "saved", kind, slug)
+    if await _apply() is False:
+        return _refuse(*_NOT_APPLIED)
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     return web.json_response(await asyncio.to_thread(_payload, cfg, slug, bot))
 
@@ -309,8 +348,7 @@ async def api_bot_channel_delete(request: web.Request) -> web.Response:
     """DELETE /api/members/{slug}/channels/{kind}?member=<name> — remove one connection.
 
     Drops the entry. Its tokens stay in the vault, as an edit's do (see
-    :func:`api_bot_channel_put`). A running server keeps running until the
-    gateway restarts.
+    :func:`api_bot_channel_put`). Its running server is stopped at once.
     """
     denied = await _gate(request, "members.channels.write", write=True)
     if denied is not None:
@@ -326,15 +364,100 @@ async def api_bot_channel_delete(request: web.Request) -> web.Response:
         server = bot_channels.server_name(kind, slug)
     except bot_channels.ChannelRequestError as exc:
         return _refuse(exc.code, str(exc))
-    failed = await _write_config(_mutate_entry(server, None, creating=False))
+    failed = await _write_config(_mutate_entry(server, None, cfg, creating=False))
     if failed is not None:
         return failed
     logger.info("bot channels: removed %s for Bot slug %s", kind, slug)
+    if await _apply() is False:
+        return _refuse(*_NOT_APPLIED)
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     return web.json_response(await asyncio.to_thread(_payload, cfg, slug, bot))
 
 
+#: The answer to a save or a remove whose write landed and whose apply failed, so a
+#: removed connection whose server still runs is never reported as gone.
+_NOT_APPLIED = (
+    "not_applied",
+    "saved, but the running connection did not take the change; restart Kiro Crew to apply it",
+    500,
+)
+
+
+async def _apply(restart: tuple[str, ...] = ()) -> bool | None:
+    """Have the running host run the saved entries now: True when it did, ``None``
+    when no host runs, False when it failed.
+
+    The write a save follows with this is already on disk, so a failure is logged
+    and the save or remove answers :data:`_NOT_APPLIED`.
+    """
+    from kiro_crew.channel_host.boot import apply_config
+
+    try:
+        return None if await apply_config(restart) is None else True
+    except Exception:  # noqa: BLE001 - the saved entry stands; the read says it waits
+        logger.warning("bot channels: the saved entries were not applied", exc_info=True)
+        return False
+
+
+async def api_bot_channel_restart(request: web.Request) -> web.Response:
+    """POST /api/members/{slug}/channels/restart — restart one connection's server.
+
+    Body ``{"member", "server"}``: *server* is one of the Bot's connections, as the
+    read lists it. Its server restarts from the saved entry, and every Bot the
+    entry serves is restarted with it; no other server is. Gated as a save is: a
+    restart drops the connection for a moment, so only the owner, on this machine.
+    """
+    denied = await _gate(request, "members.channels.write", write=True)
+    if denied is not None:
+        return denied
+    try:
+        body = await request.json()
+    except ValueError:
+        return _refuse("invalid_json", "invalid JSON body")
+    if not isinstance(body, dict):
+        return _refuse("invalid_json", "invalid JSON body")
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    slug = request.match_info["slug"]
+    bot, refused = _resolve_bot(cfg, slug, body.get("member", ""))
+    if refused is not None:
+        return refused
+    server = body.get("server")
+    rows = (await asyncio.to_thread(_payload, cfg, slug, bot))["connections"]
+    # A row the policy denied at the host's last read is still asked: the apply
+    # reads the policy again, and the answer below is from that read.
+    row = next((row for row in rows if row["server"] == server and row["valid"]), None)
+    if row is None:
+        return _refuse("not_found", "no such connection", 404)
+    assert isinstance(server, str)
+    entry = row["entry"]
+    applied = await _apply((entry,))
+    if applied is None:
+        return _refuse(
+            "host_not_running", "restart Kiro Crew once to start its channel connections", 409
+        )
+    if not applied:
+        return _refuse("restart_failed", "the connection could not be restarted", 500)
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    payload = await asyncio.to_thread(_payload, cfg, slug, bot)
+    row = next((row for row in payload["connections"] if row["entry"] == entry), None)
+    if row is None:
+        # Removed meanwhile (another tab's remove won): nothing restarted.
+        return _refuse("not_found", "the connection was removed", 404)
+    if row["denied"]:
+        return _refuse("denied", "the channels policy turns this connection off", 409)
+    if row.get("refused"):
+        return _refuse(row["refused"], "the shared connection could not be started", 409)
+    if row["restart_needed"]:
+        # Its key file is written when it listens (``ServerProcess.replace`` drops
+        # it), so none means the server did not come back: a refused token, say.
+        logger.warning("bot channels: %s did not come back for Bot slug %s", server, slug)
+        return _refuse("not_listening", "the connection did not come back; check its tokens", 502)
+    logger.info("bot channels: restarted %s for Bot slug %s", server, slug)
+    return web.json_response(payload)
+
+
 def register(app: web.Application) -> None:
     app.router.add_get("/api/members/{slug}/channels", api_bot_channels_get)
+    app.router.add_post("/api/members/{slug}/channels/restart", api_bot_channel_restart)
     app.router.add_put("/api/members/{slug}/channels/{kind}", api_bot_channel_put)
     app.router.add_delete("/api/members/{slug}/channels/{kind}", api_bot_channel_delete)

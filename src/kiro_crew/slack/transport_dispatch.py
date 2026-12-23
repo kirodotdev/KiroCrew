@@ -1265,14 +1265,19 @@ async def handle_message_transport(
         if hook_turn is not None:
             # The hooks match the sender's text as the turn sends it.
             hook_turn.prompt = text
+
+        def _yolo_live() -> bool:
+            """Slack's own YOLO (a dashboard-only CLI grant does not reach Slack) or this
+            channel's own (``channel_yolo``), read per request: an expiry or ``/yolo off``
+            stops it mid-turn."""
+            return is_yolo_mode() or channel_yolo.live(channel)
+
         driver = TurnDriver(
             client,
             TeeRenderer(renderer, _live) if _live is not None else renderer,
             approval_mode=approval_mode,
             decider=decider,
-            # Slack's own YOLO (a dashboard-only CLI grant does not reach Slack),
-            # or this channel's own (``channel_yolo``), read per request.
-            soft_confirm_yolo=lambda: is_yolo_mode() or channel_yolo.live(channel),
+            soft_confirm_yolo=_yolo_live,
             # Preserve native handle_message's auto_approve_subagent_spawn hook:
             # auto-approve spawn_run when the context builder's hook is enabled,
             # regardless of the interactive ladder. The predicate takes the
@@ -1283,11 +1288,12 @@ async def handle_message_transport(
             # subsequent tools for THIS session, mirroring native. Checked per
             # permission request so a mid-turn Trust click takes effect for the
             # remaining tools in the same turn. The grant is the owner's: a shared
-            # user's turn in a trusted thread still asks.
-            # This channel's own YOLO is read here too, per request, so its
-            # expiry or ``/yolo off`` stops it mid-turn.
-            auto_approve_session=lambda: channel_yolo.live(channel)
+            # user's turn in a trusted thread still asks. A live YOLO answers here
+            # too, so the driver records its yes as YOLO's.
+            auto_approve_session=lambda: _yolo_live()
             or (not is_shared_listed(user_id) and is_slack_session_trusted(session_key)),
+            # On a shared user's turn a first AWS account and role stays with a person.
+            owners_turn=not is_shared_listed(user_id),
             # A shared user's own grant on this session: it takes the event,
             # since it never answers a helper agent's call.
             auto_approve_sender=lambda event: (

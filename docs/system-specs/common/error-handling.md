@@ -389,26 +389,38 @@ Notable terminal (non-retryable) classes:
   usage limit: a short-term rate limit clears on its own, so it stays a retryable
   throttle — it is the named-window wording, not the 429, that marks a spent
   allowance a retry cannot recover.
-  Every field name and value Kiro Crew ASSUMES about a Kiro limit that names its
-  window (5-hour, weekly, monthly) lives in one module,
-  `src/kiro_crew/usage_limit_contract.py`: the `UsageWindow` enum, the frozen
-  `LimitWindow(window, percent, reset_at)`, the Kiro engine's limit `errorType`s,
-  the assumed 402 `data` keys for the reason and the reset, and the assumed
-  GetUsageLimits window keys. A reader imports it and never spells a wire name
-  itself, so the real contract is an edit to that file alone. Every user-visible
-  use sits behind the `usage_limit_windows` Feature Preview, default off.
-  With it on, `acp/usage_limit_window.kiro_window_limit` reads a frame from the Kiro
-  family only (`kiro`, `kas`, and `""`, the Kiro id), named one by one, so a Claude
-  seat's "5-hour limit" never gets a Kiro window. Such a frame is a spent limit when
+  Every Kiro plan-limit wire name Kiro Crew reads lives in one module,
+  `src/kiro_crew/usage_limit_contract.py`, as the Kiro Individual Plan Limits
+  client guide fixes it: the Kiro engine's limit `errorType`s, the GetUsageLimits
+  `usageBreakdownList[].usageWindows` keys (`displayName`, `percentUsed` from 0 to
+  100, optional `resetsAt`), the money keys, and the frozen
+  `UsageWindowReading(name, percent, reset_at)` every reader gets back. A reader
+  imports it and never spells a wire name itself.
+  `acp/usage_limit_window.is_kiro_limit` reads a frame from the Kiro family only
+  (`kiro`, `kas`, and `""`, the Kiro id), named one by one, so a Claude seat's
+  "5-hour limit" is never read as Kiro's. Such a frame is a spent limit when
   `data.errorType` is a limit type (KAS sends `UsageLimitReachedError` for every
-  HTTP 402), when `_RE_USAGE_LIMIT` matches, or when it is one of the two Kiro
-  sentences that pattern misses (an hourly limit, a "5-hour usage limit"); it is
-  then terminal and takes the usage-limit wording and card. Its window comes from
-  the assumed `data` reason, else the sentence, else `unknown`; its reset from the
-  assumed `data` reset, else the sentence's clause. `AcpError.usage_limit_window`
-  carries it, the row's meta carries `window` (an `unknown` one is left out), and
-  the card's reset line names it. Off, the raise path is exactly what it was; on,
-  a frame the pattern already matched keeps its message word for word.
+  HTTP 402; the service's reason for a spent window is `WINDOW_LIMIT_EXCEEDED`),
+  when `_RE_USAGE_LIMIT` matches, or when it is one of the two Kiro sentences that
+  pattern misses (an hourly limit, a "5-hour usage limit"); it is then terminal
+  and takes the usage-limit wording and card, and a frame the pattern already
+  matched keeps its message word for word. The 402 names no window and no reset,
+  so the card names no window either: the raise path tags
+  `AcpError.kiro_usage_limit` and asks for a usage refresh
+  (`usage_limit_pause.request_usage_refresh`), which the dashboard's usage poll
+  takes, and the refreshed reading's bars show which window is spent and when it
+  resets. A cron run, a sub-agent, a TaskRunner step, a workflow agent call and a
+  consolidation pass do not wait for that poll: before deciding between waiting
+  and failing they await
+  `usage_limit_pause.resolve_reset`, one bounded read through the dashboard's own
+  refresh (`dashboard/usage_limit_refresh.py`, bound when the dashboard starts and
+  gated like the usage poll: a signed-out kiro-cli is never read; callers that meet
+  the limit together share one read, which follows a refresh already running), so a spent
+  window's reset is known when they decide. The chat's error card awaits the same
+  read, for at most `CHAT_RESOLVE_SECS` and after the partial reply is saved. Only a published reading, one that passed the account
+  checks, tells the pause rule its windows, and an account change drops them and
+  the hold (`usage_limit_pause.forget_account`). A window whose reset has passed reads 0% and
+  not started on every surface until the next reading.
 
 The auth family has exactly ONE transient member, **credential propagation**.
 Bedrock refuses a freshly minted credential with "The security token included in
@@ -701,11 +713,16 @@ as for any other harness.
 ## Usage limit mid-turn
 
 One rule for a usage limit that runs out while work is under way, owned by
-`src/kiro_crew/usage_limit_pause.py` and behind the `usage_limit_pause` Feature
-Preview, default off. It applies to an error tagged `usage_limit` whose
-`usage_limit_reset_at` is ahead and within `limit_reset.MAX_RESET_AHEAD_SECS`
-(`usage_limit_pause.limit_reset_at`). With the preview off, for a limit that
-names no reset, and for every other error (a monthly or overage limit with no
+`src/kiro_crew/usage_limit_pause.py`, always on. It applies to an error tagged
+`usage_limit` whose reset is ahead and within `limit_reset.MAX_RESET_AHEAD_SECS`
+(`usage_limit_pause.limit_reset_at`). The reset is the error's own "resets ..."
+clause (`usage_limit_reset_at`) when it has one. A Kiro 402
+(`AcpError.kiro_usage_limit`) has none, so its reset is the latest reset among the
+spent windows of the newest GetUsageLimits reading (`note_usage_windows`, fed by
+the refresh the raise path asks for). That reading starts the background hold
+itself only within 20 minutes after a Kiro 402 (`_LIMIT_MET_SECS`); a usage bar at
+100% alone stops nothing, since bonus or pack credits may still pay. For a limit
+whose reset stays unknown, and for every other error (a monthly or overage limit with no
 reset clause, a throttle 429, a per-user rate limit) nothing below applies and
 each surface does what it did before.
 
@@ -719,7 +736,9 @@ each surface does what it did before.
    `retry_at` at the reset. A `spawn_run` run parks on that scope from the turn
    loop (`subagent_manager/usage_limit_park.py`), a row-less run included, its
    lane slot released; a TaskRunner step and a workflow agent call park through
-   their own dependency waits. The coordinator wakes one probe at the reset, then
+   their own dependency waits. A workflow call waits only when the reset comes
+   before its run's wall-clock ceiling ends; else it fails at once with the limit's
+   own error, as the wait could only end in the run's timeout. The coordinator wakes one probe at the reset, then
    the rest by capacity, so the reset brings no burst. Its wall-clock budget
    (`agent.dependency_wait_deadline_secs`) counts from the reset for this kind,
    not from the first report (`ScopeSchedule.deadline_start`, read by the
@@ -747,10 +766,23 @@ each surface does what it did before.
    charged (no `consecutive_failures`, so no auto-pause and no failure backoff),
    the job's `limit_hold_until` is set to the reset and persisted, and
    `CronJob.failure_backoff_until` returns it, so `is_due`, `next_wake_secs` and
-   `compute_next_run_ts` all wait for it, but only while the preview is on:
-   turned off, a held job runs on its schedule again. A success clears it. The
+   `compute_next_run_ts` all wait for it. A success clears it. A reset
+   read off the account's usage (a Kiro 402) is saved apart, as `usage_hold_until` with a
+   tag of the account (`usage_hold_account`: digests of the Crew sign-in, or of kiro-cli's
+   user id and e-mail), and the later of the two resets counts
+   (`limit_hold_ends`). That usage hold also stops counting once the readings are for
+   another account (a reading that names none proves no change), and it never outlasts the
+   windows the newest reading with windows still shows spent, so it ends when none is. The
+   schedule judges this on every read (`usage_limit_pause.usage_hold_ends`) and writes
+   nothing. The readings live in the
+   gateway process: after a restart the hold counts until a reading disproves it, and
+   `cron_list` in another process still names the wait. The
    Schedule board's failure-backoff note (`backoff_delaying_next_run`) leaves the
-   hold out, since it is no failure; the board's next run names the reset. The run's tab gets
+   hold out, since it is no failure; the board's next run names the reset. The run's
+   history row is `held`, not `failure` (`execution.close_run`, through
+   `usage_limit_cron_hold.usage_limit_wait` / `usage_limit_held_run`), and the board row carries
+   `usage_limit_held_until`, so the Schedule list shows the wait in muted text
+   instead of the red Failed badge and the rail does not flag it. The run's tab gets
    one row naming the reset; the bell rings once per window (two resets within a
    minute are one window), not once per job, and never for a silent job. A command
    or script job and a one-shot (`at`, `delete_after_run`) are not held: a
@@ -767,8 +799,8 @@ each surface does what it did before.
    take the rule.
 
 Not covered: sub-agents KAS runs itself (`invoke_sub_agent`, the `kas_subagents`
-preview) are the engine's, not Kiro Crew's to pause. The hold and the
-once-per-window notice live in the gateway process: a restart forgets them, and
+preview) are the engine's, not Kiro Crew's to pause. The hold, the
+once-per-window notice and the newest reading's windows live in the gateway process: a restart forgets them, and
 the first request after it meets the limit once more and records it again. The
 hold is not split by harness: a limit on one harness holds background passes on
 another until its reset.

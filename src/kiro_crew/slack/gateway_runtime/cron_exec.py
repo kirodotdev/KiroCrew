@@ -774,27 +774,31 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         run_pin = job.secret_env_pin
         run_dest = (job.channel_type, job.target_id)
         run_channel = (job.channel or "", job.thread_ts or "")
-        result = await run_in_cron_pool(
-            _vet_at_claim_then,
-            handoff,
-            job,
-            run_script_sandboxed,
-            job.script,
-            job.id,
-            job.message,
-            script_timeout,
-            job.secret_env,
-            run_pin,
-            delivery_fingerprint(
-                job.session_key,
-                job.silent,
-                *run_channel,
-                *run_dest,
-            ),
-            self._live_internal_secret,
-            job.env,
-            timeout=_claim_backstop(job, script_timeout),
-        )
+        from kiro_crew.cron_turn_agents import cron_turn_agent
+
+        # What the script starts (a sub-agent, a message) is the job's own.
+        with cron_turn_agent(f"cron:{job.id}", ""):
+            result = await run_in_cron_pool(
+                _vet_at_claim_then,
+                handoff,
+                job,
+                run_script_sandboxed,
+                job.script,
+                job.id,
+                job.message,
+                script_timeout,
+                job.secret_env,
+                run_pin,
+                delivery_fingerprint(
+                    job.session_key,
+                    job.silent,
+                    *run_channel,
+                    *run_dest,
+                ),
+                self._live_internal_secret,
+                job.env,
+                timeout=_claim_backstop(job, script_timeout),
+            )
         status = result.get("status", "error")
         if status == "cancelled":
             # User-initiated cancel: CronService.cancel() owns the

@@ -486,8 +486,15 @@ from kiro_crew.config.sections_limits import (  # noqa: F401
     parse_autocompact_pct,
     read_warm_task_brief_away_minutes,
 )
+from kiro_crew.config.sections_pods import (  # noqa: F401
+    POD_SIGN_IN_API_KEY,
+    POD_SIGN_IN_HOST,
+    POD_SIGN_IN_HOST_LOGIN,
+    POD_SIGN_IN_MODES,
+    PodsConfig,
+    coerce_pod_sign_in,
+)
 from kiro_crew.config.sections_session import (  # noqa: F401
-    BOT_MAX_WORKERS_CONDUCTING,
     BOT_MAX_WORKERS_DEFAULT,
     BOT_MAX_WORKERS_MAX,
     BOT_MAX_WORKERS_MIN,
@@ -680,6 +687,7 @@ _OWNERS = (
     "kiro_crew.config.sections_stt",
     "kiro_crew.config.sections_browser",
     "kiro_crew.config.sections_computer_use",
+    "kiro_crew.config.sections_pods",
     "kiro_crew.config.sections_files",
     "kiro_crew.config.sections_decisions",
     "kiro_crew.config.sections_telemetry",
