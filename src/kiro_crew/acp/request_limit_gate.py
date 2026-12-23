@@ -720,14 +720,6 @@ def recovery_open(
     return max(0.0, delay) < recovery_left(ladder_started_at, now=now)
 
 
-def cool_remaining() -> float:
-    """Seconds left in the open cool-down: ``0.0`` when none is open, or no gate is active."""
-    current = _gate
-    if current is None or not gate_enabled():
-        return 0.0
-    return current.cool_remaining()
-
-
 def retry_delay(fallback: float) -> float:
     """The chat ladder's pause before a re-send for the per-user limit.
 
@@ -755,7 +747,6 @@ __all__ = [
     "admit",
     "admitted",
     "bind",
-    "cool_remaining",
     "cool_until_wall",
     "current_priority",
     "gate_enabled",
