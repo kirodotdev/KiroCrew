@@ -398,6 +398,22 @@ async def test_rf_row_52_at_the_ceiling_a_step_joins_its_keys_engine(
 
 
 @pytest.mark.asyncio
+async def test_rf_row_52_an_engine_that_holds_the_session_is_no_place_for_its_second_start(
+    table, place, budget, monkeypatch
+):
+    """The first start may be released only once the second is up, so it founds, one a
+    reading, as a start whose key has no engine does."""
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
+    budget.unread_host = True
+    first = await place("k0", "cron:a")
+    await place("k1", "cron:b")
+    budget.reading_at = 30.0
+    assert (await place("k0", "cron:a")).runtime is not first.runtime
+    with pytest.raises(_Parked):
+        await place("k1", "cron:b")
+
+
+@pytest.mark.asyncio
 async def test_rf_row_52_with_a_reading_the_ceiling_is_a_keys_own(table, start, monkeypatch):
     monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
     for i in range(6):

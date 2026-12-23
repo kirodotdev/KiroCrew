@@ -1014,13 +1014,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         return True, None if room is None else budget.note_founding(ENGINE_COST_MB), room
 
     def _joinable(self, key: Hashable, person: bool, session_key: str = "") -> bool:
-        """Whether an engine of *key* and class has a lease free and room in its heap for
-        *session_key*'s session, or one is launching."""
+        """Whether an engine of *key* and class would take *session_key*'s start
+        (:meth:`_Entry.admits`, and room in its heap), or one is launching. An engine that
+        already holds this session is no place for it, as in :meth:`_pick`."""
         return any(f.key == key and f.person == person for f in self._foundings) or any(
             e.key == key
             and e.person == person
-            and not e.closed
-            and len(e.leases) < e.cap
+            and e.admits(session_key, cap=e.cap)
             and self.heap.admits(e, session_key)
             for e in self._entries
         )
