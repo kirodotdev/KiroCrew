@@ -46,10 +46,8 @@ _ON = {"includeMcpJson": True}
 _LISTS = {"toolsSettings": {"subagent": {"availableAgents": ["target"]}}}
 
 
-@pytest.fixture(autouse=True)
-def agents(_floor_monkeypatch):
-    """The agents folder; the list of files from before the opt-in rule is recorded empty."""
-    _floor_monkeypatch.delenv("ASBX_KIRO_MANDATORY_MCPS", raising=False)
+def _agents_folder():
+    """A writer of agent files; the list of files from before the opt-in rule is recorded empty."""
     folder = paths_mod.kiro_agents_dir()
     folder.mkdir(parents=True, exist_ok=True)
     kas_mcp_json_legacy._record(folder, kas_mcp_json_legacy.list_path())
@@ -60,6 +58,12 @@ def agents(_floor_monkeypatch):
 
     write.folder = folder
     return write
+
+
+@pytest.fixture(autouse=True)
+def agents(_floor_monkeypatch):
+    _floor_monkeypatch.delenv("ASBX_KIRO_MANDATORY_MCPS", raising=False)
+    return _agents_folder()
 
 
 def _ask(agent: str = "mine", *, key: str = CHAT, backend: str = ACP_BACKEND_KAS, work_dir=None):
@@ -112,10 +116,14 @@ def test_a_failed_read_is_unknown(agents, monkeypatch):
 
 
 @pytest.mark.parametrize(("fields", "expected"), [(_OFF, Tri.NO), (_ON, Tri.YES)])
-def test_a_registry_entry_counts_only_through_the_opt_in(agents, fields, expected):
+def test_a_registry_entry_counts_only_through_the_opt_in(monkeypatch, tmp_path, fields, expected):
     """The engine starts no registry-class entry while the opt-in is off, so its presence
-    alone keeps no session off a shared engine."""
+    alone keeps no session off a shared engine. The kiro home is the test's own: the
+    suite's isolation moves the agents folder and leaves the home, with its settings."""
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro"))
+    agents = _agents_folder()
     settings = paths_mod.kiro_home() / "settings"
+    assert settings.is_relative_to(tmp_path)
     settings.mkdir(parents=True, exist_ok=True)
     (settings / "mcp.json").write_text(
         json.dumps({"mcpServers": {"reg": {"type": "registry"}}}), encoding="utf-8"
