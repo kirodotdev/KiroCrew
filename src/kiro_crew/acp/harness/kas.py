@@ -105,7 +105,10 @@ from kiro_crew.acp.kas_tool_limits import (
     with_switched_off_tools,
 )
 from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN, build_kas_bundle_argv
-from kiro_crew.acp.kas_withheld_notice import withheld_credentials_notice
+from kiro_crew.acp.kas_withheld_notice import (
+    names_withheld_server,
+    withheld_credentials_notice,
+)
 from kiro_crew.acp.node_compile_cache import apply_node_compile_cache, ensure_engine_bundle_cache
 from kiro_crew.acp.session_mcp import session_mcp_disabled_servers, session_mcp_disabled_tools
 from kiro_crew.acp.spec_read_remedy import spec_read_refusal
@@ -646,6 +649,7 @@ class KasHarness(MembershipHarness):
             frozenset[str],
             str,
             str,
+            bool,
             str,
             tuple[tuple[str, str], ...],
         ]:
@@ -678,6 +682,8 @@ class KasHarness(MembershipHarness):
             spec_notices: list[str] = []
             # The lines among them that say the agent's own file refuses the shell.
             shell_refused: list[str] = []
+            # The keys a folder's own agent file set that this session does not take.
+            keys_dropped: list[str] = []
             # A session bound to an app's own agent projects that app's registered
             # file, read by its path, as it starts (an unattended task's as judged); a
             # bound file that is gone refuses the session instead of falling back to a
@@ -708,6 +714,7 @@ class KasHarness(MembershipHarness):
                         spec_notices,
                         project_hooks=session_projects_folder_hooks(session_key),
                         read_from=read_from,
+                        keys_dropped=keys_dropped,
                     )
                 except kas_agents_mod.KasAgentSpecAbsent as exc:
                     # Nothing defines the agent, so name what removed it (an app
@@ -1091,6 +1098,13 @@ class KasHarness(MembershipHarness):
                 )
                 if n
             )
+            names_refusal = (
+                any(shell_refused)
+                or "mcpServers" in keys_dropped
+                or names_withheld_server(
+                    withheld, own_registry=not marks_pointers, from_file=registry_files
+                )
+            )
             # Only the route the session head was measured on carries it.
             if self.session_head_sent:
                 head = session_head.head_blocks(agent, spec, session_key, PROVIDER_LABEL_KAS)
@@ -1150,6 +1164,7 @@ class KasHarness(MembershipHarness):
                 withdrawn,
                 notice,
                 "\n\n".join(n for n in shell_refused if n),
+                names_refusal,
                 "".join(helper_for[-1:]),
                 held,
             )
@@ -1163,6 +1178,7 @@ class KasHarness(MembershipHarness):
                 withdrawn_stubs,
                 withheld_notice,
                 shell_refused_line,
+                names_refusal,
                 helper_parent,
                 held_servers,
             ) = await asyncio.to_thread(
@@ -1181,6 +1197,7 @@ class KasHarness(MembershipHarness):
                 withheld_servers=held_servers,
                 withheld_credentials_notice=withheld_notice,
                 shell_refused_notice=shell_refused_line,
+                notice_names_refusal=names_refusal,
                 shipped_helper_parent=helper_parent,
                 mcp_prereg_clients=await asyncio.to_thread(
                     kas_client_secret.declared_clients,

@@ -517,6 +517,9 @@ class AcpSessionProvider(LLMProvider):
     kas_telemetry_notice = _handle_str("kas_telemetry_notice")
     kas_withheld_credentials_notice = _handle_str("kas_withheld_credentials_notice")
     shell_refused_notice = _handle_str("shell_refused_notice")
+    kas_notice_names_refusal = property(
+        lambda self: getattr(self._handle, "kas_notice_names_refusal", False) is True
+    )
 
     @property
     def zero_tool_ban_notice(self) -> str:
