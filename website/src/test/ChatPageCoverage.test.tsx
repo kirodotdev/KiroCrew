@@ -1210,7 +1210,7 @@ describe('ChatPage URL prompt hand-off', () => {
     const { store } = renderChatPage([], { url: `/chat?token=${token}` })
 
     await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toContain('chat menu'))
-    expect(store.getState().chat.agentSwitchNotice?.error).toBeUndefined()
+    expect(store.getState().chat.agentSwitchNotice?.error).toBe(true)
     expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
   })
 
