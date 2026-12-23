@@ -37,16 +37,16 @@ from kiro_crew import (
 #: rendering at that first parent instead (``mains_at_parent``).
 HASHES = {
     "conductor_spec": (
-        "cb3f39a4b5440ea46b8706d2a4e754655b8b0bfcfcd663d09e4954083c9efb74",
-        "c009d2b2f412766f5bebb74a034b097789a1fb7b3b2a7dc5d683dc7c6d827c19",
+        "9ad387d91d6777cd192cb698d2568c71847dc11e85eb0445fb9e86b423189292",
+        "3ad1a68b689760db5390d11e9b2978b480508630efafbff11986a397440cd719",
     ),
     "team_lead_spec": (
-        "94a6ab1bffbe14ea58f9e6b0d6dddb1d2e25d596bf1164d11e889fd83d49ece1",
-        "2a60060cd53d5457dc9bcb9121b0de5dfe8ece3b50674dd09d3b9a3652ae7304",
+        "69966d9092e9f9908a39724cb6eb4cbd733fdf155bb608bc87f0190567b65c37",
+        "0ed7f7f87668d683e1b3bb76e599f00e86e010cde01d5f43ab97b2ce1d0daa4e",
     ),
     "worker_spec": (
-        "05dc676b988038bb48657739a2d789c415414fdc46a35340d7f7cd91ed2c9e59",
-        "cd5f3aeb9ff5a00a553b8cf93274b6f1bfb4a4c1d6bb4cbcc6e5fa0c07c37dee",
+        "9c1103e3f27d30f8e16ee077c9f4b06a3b51d831ff305eba33428a5b5b7a90bc",
+        "906fa9f71768abc0fd118ef1db36f9c06df8a819153c9b77f2d5615eee8c5285",
     ),
     "member:conductor.patrol": (
         "774cfbe6d11b69e5137d75f5411f1a2eca83cef5505250be4ac3c86ac23f14c1",
@@ -122,15 +122,6 @@ MAINS_TEXT_SHAS = {
     "section:worker:all_tools": "6ed9f1aac2fbd060d77e5ab3523994922650006f9bb76931b1a058ad3815af7d",
     "wake_read_pointer": "b6c501d7b8b15c7607176db3b20acd5ee6c9398dedfd0d1771c9b3c93a1ac415",
 }
-
-
-@pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric(request) -> bool:
-    if request.param:
-        request.getfixturevalue("runtime_fabric_on")
-    else:
-        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    return request.param
 
 
 def _renderings(tmp_path, monkeypatch) -> dict[str, str]:
@@ -338,7 +329,7 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # Each value is sha256 of `git show MAIN_BASE:src/kiro_crew/<path>`. In CI's merge into
 # main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "d0e98b4d770dd45a9cbe1df8d41940227a9fa0196857455be40777343409bcd7",
+    "config/prompt.md": "1cc2301c16528f5aec1951732121557302726171697f34b6779e0923af206cdf",
     "builtin_skills/goal-conductor/SKILL.md": "57b2803d2e494c5a5af027a0263268d22dfd5821d67ae87e5f1ea25f0a58628d",
     "builtin_skills/goal-conductor/references/dispatch.md": "20e532b207550cd754d80f56f2a3773bc9ca0d077285954de8ab56586b62d630",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "078f44e2ce1f4c013e40ca42bf6f667ba6798002c0eb5462a74736dbb8a5bd01",
@@ -346,11 +337,11 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "e302fd616f728f346eb208c6a6b2137febbfd2db2ee262d873d967aceeab54a4",
-    "docs/configuration.md": "e9c492114c3d97fe3f6938e976b2b953c639b840c512871cb235a86e3e0c4397",
+    "docs/configuration.md": "282b7ebcbc340ae3eb792b9c86c042da3f794ba7ae71510da95fbf76f89e627f",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "713aab531aef588201ca30006fab27441627898304d8cf78bbd4e2bd65ab252c",
     "docs/session-control.md": "be7a7d540b7eb510fee617b051dc122eb75e8362e25c8f0b80664094163b5d79",
-    "docs/subagents.md": "7270ae50bda41ed3ae796ef5443777e3269674765d9eeb0f848fc4bf566175a8",
+    "docs/subagents.md": "bb4d23db3ded08e9b20f1545c598c50efe60c642c5bfed12f4dac7be49de798d",
     "docs/work-ledger.md": "03a538640fe6e146a9209706a3dd5b94ae751fe3541b1f5e74b124d057733345",
 }
 

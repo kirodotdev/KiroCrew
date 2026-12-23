@@ -10,17 +10,7 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, patch
 
-import pytest
 import test_handlers_messaging_coverage as cov
-
-
-@pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric(request) -> bool:
-    if request.param:
-        request.getfixturevalue("runtime_fabric_on")
-    else:
-        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    return request.param
 
 
 def _stale(*_a, **_kw):

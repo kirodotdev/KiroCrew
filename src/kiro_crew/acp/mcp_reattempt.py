@@ -58,6 +58,8 @@ from __future__ import annotations
 import functools
 import logging
 import re
+import time
+import weakref
 from collections.abc import Awaitable, Callable, Container, Mapping
 from typing import Any
 
@@ -195,15 +197,91 @@ def is_front_connection_failure(
     return http_session.served_on_front(stub_session_token, server)
 
 
+#: What KAS reports for a POST the front answered with an error status and no body, as
+#: it does while it cannot open the session (a restarting daemon, no descriptors left).
+_FRONT_REFUSED = "Error POSTing to endpoint:"
+#: How a start that ran into a passing shortage reads: gatewayd refusing a start while
+#: its breaker is open, its server gone before the handshake, a spawn the host refused, a
+#: stub or launcher that ended because its own spawn was refused, and the front holding a
+#: server back because the engine's organization rule did not arrive in time.
+_SHORTAGE = re.compile(
+    r"^MCP gateway at capacity for |^(?:the MCP server '.*' did not start: )?backend gone: "
+    r"|^Connection closed$|^the MCP server is not accepting requests$"
+    r"|^spawn .* (?:EAGAIN|EMFILE|ENFILE|ENOMEM)$|named no organization rule for this session within"
+)
+#: :func:`start_reattempt_reason`'s answer for a lost front connection, the one failure
+#: that is over within seconds and so is re-attempted at once (:func:`reattempt_front_now`).
+LOST_FRONT = "lost its front connection starting"
+
+
+def is_passing_shortage(error_message: object, stub_session_token: str, server: str) -> bool:
+    """Whether a failed server's start met a shortage that a later start may not.
+
+    One shared engine's death moves dozens of chats at once, so the shortage that killed
+    it (no process or descriptor left, gatewayd's breaker open) would take the server from
+    all of them for good. The front's empty refusal (:data:`_FRONT_REFUSED`) counts only
+    for a *server* this session was granted there. Off this is always ``False``.
+    """
+    if not runtime_fabric_on() or not isinstance(error_message, str):
+        return False
+    if _SHORTAGE.search(error_message) is not None:
+        return True
+    if error_message.strip() != _FRONT_REFUSED:
+        return False
+    from kiro_crew.mcp_gateway import http_session  # noqa: PLC0415
+
+    return http_session.served_on_front(stub_session_token, server)
+
+
+#: Tries a server gets while each fails on a passing shortage, on top of
+#: :data:`MAX_ATTEMPTS`: a shortage can outlast three turns of a busy chat. The waits
+#: between them double from the first to the longest, so ten reach about a quarter hour.
+SHORTAGE_TRIES = 10
+_SHORTAGE_FIRST_WAIT_SECS = 15.0
+_SHORTAGE_LONGEST_WAIT_SECS = 120.0
+#: Per session: each server's shortage tries so far and when the next one may go.
+_SHORTAGES: "weakref.WeakKeyDictionary[Any, dict[str, tuple[int, float]]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def note_shortage(handle: Any, server: str, error_message: object) -> None:
+    """A re-attempt of *server* failed on a passing shortage: give the try back, later.
+
+    Off, and for any other failure, it changes nothing: the try stays spent.
+    """
+    if not runtime_fabric_on():
+        return
+    token = getattr(handle, "stub_session_token", "") or ""
+    if not is_passing_shortage(error_message, token, server):
+        return
+    held = _SHORTAGES.setdefault(handle, {})
+    tries = held.get(server, (0, 0.0))[0]
+    if tries >= SHORTAGE_TRIES or handle._mcp_reattempt_counts.get(server, 0) < 1:
+        return
+    wait = min(_SHORTAGE_FIRST_WAIT_SECS * 2**tries, _SHORTAGE_LONGEST_WAIT_SECS)
+    held[server] = (tries + 1, time.monotonic() + wait)
+    handle._mcp_reattempt_counts[server] -= 1
+
+
+def shortage_holds(handle: Any, server: str) -> bool:
+    """Whether *server*'s next try still waits out its last shortage. Off: never."""
+    if not runtime_fabric_on():
+        return False
+    return time.monotonic() < _SHORTAGES.get(handle, {}).get(server, (0, 0.0))[1]
+
+
 def start_reattempt_reason(error_message: object, handle: Any, server: str) -> str:
-    """Why the readiness barrier's one re-attempt may fire, as its log line says, or ``""``."""
+    """Why a failed start may be re-attempted, as the barrier's log line says, or ``""``."""
     if is_start_timeout_failure(error_message):
         return "timed out starting"
     if not runtime_fabric_on():
         return ""
     token = getattr(handle, "stub_session_token", "") or ""
     if is_front_connection_failure(error_message, token, server):
-        return "lost its front connection starting"
+        return LOST_FRONT
+    if is_passing_shortage(error_message, token, server):
+        return "met a passing shortage starting"
     return ""
 
 

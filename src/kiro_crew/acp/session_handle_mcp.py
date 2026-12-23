@@ -42,6 +42,9 @@ from kiro_crew.acp._dispatch import classify_notification, classify_tool_call
 from kiro_crew.acp.client import _is_safe_oauth_url
 from kiro_crew.acp.kas_mcp_lazy_sign_in import REPLACES_LINK
 from kiro_crew.acp.mcp_connect_progress import McpConnectProgress
+from kiro_crew.acp.mcp_reattempt import (
+    LOST_FRONT,
+)
 from kiro_crew.acp.mcp_reattempt import MAX_ATTEMPTS as REATTEMPT_MAX
 from kiro_crew.acp.mcp_reattempt import (
     MCP_NOT_CONNECTED,
@@ -51,7 +54,9 @@ from kiro_crew.acp.mcp_reattempt import (
     is_sse_passing_failure,
     is_start_timeout_failure,
     mcp_pre_registered,
+    note_shortage,
     reattempt_front_now,
+    shortage_holds,
     start_reattempt_reason,
 )
 from kiro_crew.acp.mcp_session_report import (
@@ -1273,9 +1278,10 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
                 if is_start_timeout_failure(error):
                     # A saved sign-in whose refresh hangs fails this way.
                     self._probe_mcp_sign_in(name)
-            elif start_reattempt_reason(error, self, name):
+            elif reason := start_reattempt_reason(error, self, name):
                 self._mcp_reattempt_waiting.add(name)
-                lost_front.append(name)
+                if reason == LOST_FRONT:  # a shortage waits for the next turn start
+                    lost_front.append(name)
             elif is_sse_fallback_failure(error):
                 self._probe_mcp_sign_in(name, passing=is_sse_passing_failure(error))
             elif inherited and room:
@@ -1292,6 +1298,8 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
                 self._mcp_reattempt_phase[name] = "failed"
             elif phase in ("acting", "connecting"):
                 del self._mcp_reattempt_phase[name]
+                if phase == "acting":
+                    note_shortage(self, name, server.get("errorMessage"))
             if timed_out:
                 self._probe_mcp_sign_in(name)
         elif server.get("status") != "failed" and name in self._mcp_reattempt_waiting:
@@ -1760,6 +1768,8 @@ def _reattempt_failed_mcp_servers(self: AcpSessionHandle) -> None:
         if attempts >= REATTEMPT_MAX:
             continue
         if attempts == 0 and len(self._mcp_reattempt_counts) >= BUCKET_CAP:
+            continue
+        if shortage_holds(self, name):
             continue
         if not begin(self._session_id, name):
             continue

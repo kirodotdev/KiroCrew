@@ -19,7 +19,13 @@ from typing import Any
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import (
+    echo_daemon,
+    grant_frame,
+    registers_name_only,
+    release,
+    start_front,
+)
 
 from kiro_crew.mcp_gateway import http_front, http_per_chat, http_rule, http_session
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -626,44 +632,20 @@ async def test_a_daemon_that_does_not_know_the_rule_frame_is_asked_once(
 # ── the front, end to end ──
 
 
-async def _daemon(reader, writer, identity) -> None:
-    """The stub handler: registered, ready, then answers each request."""
-    import json
-
-    json.loads(await reader.readline())
-    writer.write(b'{"type":"registered"}\n')
-    await reader.readline()
-    writer.write(b'{"type":"ready"}\n')
-    await writer.drain()
-    while line := await reader.readline():
-        msg = json.loads(line)
-        if "id" in msg and "method" in msg:
-            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": {"m": msg["method"]}}
-            writer.write(json.dumps(reply).encode() + b"\n")
-            await writer.drain()
-
-
 @pytest.mark.asyncio
 async def test_the_front_holds_a_third_party_request_until_the_verdict_and_refuses_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(http_rule, "RULE_WAIT_SECS", 0)
-    port = await start_front(_daemon, backend_up=lambda register: True)
+    port = await start_front(echo_daemon, backend_up=lambda register: True)
     try:
-        frame = {
-            "type": "http_grant",
-            "token": TOKEN,
-            "pid": os.getpid(),
-            "pid_start_id": None,
-            "stub_session_token": STUB,
-            "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
-            "servers": {"kirocrew-core": [], THIRD: []},
-        }
+        frame = grant_frame(
+            TOKEN,
+            STUB,
+            caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+            servers={"kirocrew-core": [], THIRD: []},
+        )
         answer = http_front.apply_grant(frame, os.getpid(), os.getpid())
         assert answer["rule_gate"] == http_rule.FRONT_RULE_VERSION
         assert sorted(answer["served"]) == sorted(["kirocrew-core", THIRD])
@@ -765,24 +747,17 @@ async def test_a_grant_whose_verdict_is_withdrawn_waits_for_the_next_one() -> No
 async def test_an_open_stream_ends_once_the_verdict_withdraws_its_server(
     monkeypatch: pytest.MonkeyPatch, rule: str
 ) -> None:
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(http_rule, "RULE_WAIT_SECS", 0)
-    port = await start_front(_daemon, backend_up=lambda register: True)
+    port = await start_front(echo_daemon, backend_up=lambda register: True)
     try:
-        frame = {
-            "type": "http_grant",
-            "token": TOKEN,
-            "pid": os.getpid(),
-            "pid_start_id": None,
-            "stub_session_token": STUB,
-            "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
-            "servers": {THIRD: []},
-            "rule": http_rule.NOT_IN_FORCE,
-        }
+        frame = grant_frame(
+            TOKEN,
+            STUB,
+            caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+            servers={THIRD: []},
+            rule=http_rule.NOT_IN_FORCE,
+        )
         http_front.apply_grant(frame, os.getpid(), os.getpid())
         [grant] = http_front._GRANTS.values()
         auth = {"Authorization": f"Bearer {TOKEN}"}

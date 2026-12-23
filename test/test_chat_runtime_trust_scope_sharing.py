@@ -23,7 +23,21 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import test_chat_runtime_tree_sharing as tree_cases
 from chat_runtime_sharing_helpers import _PlacementProvider, confirming, make_placement
+from test_chat_runtime_tree_sharing import (  # noqa: F401 -- main's cases, collected here too
+    test_a_bot_service_agent_in_the_crewmate_folder_is_admitted_on_kas,
+    test_a_claude_lead_and_workers_with_different_agents_land_on_one_process,
+    test_a_lead_conductor_and_workers_with_different_agents_land_on_one_kas_process,
+    test_a_spec_that_gains_native_subagents_during_placement_takes_its_own_process,
+    test_a_spec_that_loses_its_loader_during_placement_takes_its_own_process,
+    test_an_agent_without_a_tool_search_loader_never_joins_another_agents_process,
+    test_an_edit_to_a_crewmate_folder_spec_changes_the_spec_generation,
+    test_an_unreadable_kas_spec_still_refuses_native_subagent_admission,
+    test_an_unreadable_spec_pins_its_process,
+    test_only_a_founder_decided_tool_surface_keys_the_spec,
+    test_only_a_loader_free_agent_under_tool_search_pins_its_process,
+)
 
 from kiro_crew import mate_worker
 from kiro_crew import runtime_ownership as ro
@@ -91,6 +105,17 @@ def _kas_placement(session_key: str, principal: str, **overrides):
     return p
 
 
+def _claude_placement(session_key: str, principal: str, **overrides):
+    """A claude placement of *principal*'s *session_key*, confirmed as read."""
+    args = dict(session_key=session_key, principal=principal)
+    args.update(overrides)
+    p = make_placement(provider=_PlacementProvider(backend=ACP_BACKEND_CLAUDE), **args)
+    p._read_confirmation = confirming(
+        (p._spec_generation, "acct-A", "auto", False, p._kas_telemetry)
+    )
+    return p
+
+
 def _place_all(
     placements,
     cap: int = 10,
@@ -121,56 +146,20 @@ def _place_all(
     return placed
 
 
+@pytest.fixture(autouse=True)
+def _mains_cases_place_into_the_pool(_floor_monkeypatch):
+    """The cases imported from main's file place into the gateway's one pool, whatever tree
+    they name, on the fabric's lease table."""
+
+    def in_the_pool(placement):
+        return lambda key, _tree, **overrides: placement(key, POOL, **overrides)
+
+    _floor_monkeypatch.setattr(tree_cases, "_kas_placement", in_the_pool(_kas_placement))
+    _floor_monkeypatch.setattr(tree_cases, "_claude_placement", in_the_pool(_claude_placement))
+    _floor_monkeypatch.setattr(tree_cases, "_place_all", _place_all)
+
+
 # -- one pool, one KAS process -----------------------------------------------------
-
-
-def test_a_lead_conductor_and_workers_with_different_agents_land_on_one_kas_process():
-    tree = [
-        _kas_placement(
-            LEAD,
-            POOL,
-            agent="kirocrew-team-lead",
-            configured_model="claude-opus-5.5",
-            spec_generation="lead-spec",
-        ),
-        _kas_placement(
-            CONDUCTOR, POOL, agent="kirocrew-conductor", configured_model="", spec_generation="c"
-        ),
-        _kas_placement(
-            WORKER_A,
-            POOL,
-            agent="kirocrew-worker",
-            configured_model="claude-opus-5",
-            spec_generation="w",
-        ),
-        _kas_placement(
-            WORKER_B,
-            POOL,
-            agent="kirocrew-worker",
-            configured_model="claude-sonnet",
-            spec_generation="w2",
-        ),
-    ]
-    placed = _place_all(tree)
-    assert len({rt.pid for rt in placed}) == 1
-    assert [p.joined for p in tree] == [False, True, True, True]
-    assert tree[-1].leases_on_runtime == 4
-
-
-def test_an_agent_without_a_tool_search_loader_never_joins_another_agents_process():
-    # Tool Search is decided per process from the founder's spec; a joiner whose spec
-    # grants no loader would be refused at session/new on a process that defers.
-    lead = _kas_placement(LEAD, POOL, agent="kirocrew-team-lead", spec_generation="lead")
-    bare = _kas_placement(
-        WORKER_A, POOL, agent="no-loader", spec_generation="nl", tool_surface_pinned=True
-    )
-    bare_twin = _kas_placement(
-        WORKER_B, POOL, agent="no-loader", spec_generation="nl", tool_surface_pinned=True
-    )
-    placed = _place_all([lead, bare, bare_twin])
-    assert placed[0].pid != placed[1].pid
-    assert placed[1].pid == placed[2].pid
-    assert bare.key.agent == "no-loader" and bare.key.spec_generation == "nl"
 
 
 def test_a_pinned_bot_worker_never_shares_its_process():
@@ -202,97 +191,6 @@ def test_the_recheck_asks_about_the_session_it_places():
 
 def _tool_search(enabled: bool):
     return SimpleNamespace(enabled=enabled)
-
-
-def test_a_spec_that_gains_native_subagents_during_placement_takes_its_own_process():
-    # Admission is read before placement and the KAS key carries no spec, so the
-    # grant is read again once the process is in hand.
-    lead = _kas_placement(LEAD, POOL, agent="kirocrew-team-lead")
-    worker = _kas_placement(WORKER_A, POOL, agent="kirocrew-worker")
-    placed = _place_all([lead, worker], native=lambda w, a, b="": a == "kirocrew-worker")
-    assert placed[0].pid != placed[1].pid
-    assert worker.joinable is False and lead.joined is False and worker.joined is False
-
-
-def test_a_spec_that_loses_its_loader_during_placement_takes_its_own_process():
-    # The key was built while the worker's spec granted the loader; the grant is
-    # read again once the process is in hand.
-    lead = _kas_placement(LEAD, POOL, agent="kirocrew-team-lead")
-    worker = _kas_placement(WORKER_A, POOL, agent="kirocrew-worker")
-    placed = _place_all([lead, worker], pins=lambda w, a, t, **_kw: a == "kirocrew-worker")
-    assert placed[0].pid != placed[1].pid
-    assert worker.joinable is False and worker.joined is False
-
-
-@pytest.mark.parametrize(
-    "spec, tool_search, pinned",
-    [
-        ({"tools": ["*"]}, _tool_search(True), False),
-        # A spec that mounts nothing switches MCP off for the whole process.
-        ({"tools": [], "includeMcpJson": False}, None, True),
-        ({"tools": [], "includeMcpJson": False}, _tool_search(True), True),
-        ({"tools": ["@kirocrew-core"]}, _tool_search(True), True),
-        # Settings sent with Tool Search off still carry the founder's neverDefer.
-        ({"tools": ["@kirocrew-core"]}, _tool_search(False), True),
-        ({"tools": ["@kirocrew-core"]}, None, False),
-    ],
-)
-def test_only_a_loader_free_agent_under_tool_search_pins_its_process(spec, tool_search, pinned):
-    with (
-        patch("kiro_crew.agent.ensure_agent_materialized"),
-        patch("kiro_crew.acp.harness.kas.resolve_projected_spec", return_value=(spec, None)),
-    ):
-        assert sharing.agent_pins_tool_surface("/w", "a", tool_search) is pinned
-
-
-def test_an_edit_to_a_crewmate_folder_spec_changes_the_spec_generation(tmp_path, monkeypatch):
-    # KAS resolves the Bot service agents from the crewmate folder, so a pinned
-    # key must see an edit there.
-    from kiro_crew.config import paths
-
-    mates, user = tmp_path / "mates", tmp_path / "user"
-    mates.mkdir()
-    user.mkdir()
-    spec = mates / "kirocrew-mate-worker.json"
-    spec.write_text('{"name": "kirocrew-mate-worker", "tools": []}')
-    monkeypatch.setattr(paths, "mate_agents_dir", lambda: mates)
-    monkeypatch.setattr("kiro_crew.agent.kiro_agents_dir_path", lambda: user)
-    before = sharing.agent_spec_generation(None, "kirocrew-mate-worker")
-    spec.write_text('{"name": "kirocrew-mate-worker", "tools": ["@kirocrew-core"]}')
-    assert sharing.agent_spec_generation(None, "kirocrew-mate-worker") != before
-
-
-def test_a_bot_service_agent_in_the_crewmate_folder_is_admitted_on_kas(tmp_path, monkeypatch):
-    # The Bot conductor and worker specs live only in the crewmate folder; the
-    # kiro-cli lookup (project, then user) misses them and refuses every Bot tree.
-    from kiro_crew.config import paths
-
-    mates, user = tmp_path / "mates", tmp_path / "user"
-    mates.mkdir()
-    user.mkdir()
-    (mates / "kirocrew-mate-worker.json").write_text(
-        '{"name": "kirocrew-mate-worker", "tools": ["@kirocrew-core"]}'
-    )
-    monkeypatch.setattr(paths, "mate_agents_dir", lambda: mates)
-    monkeypatch.setattr(paths, "kiro_agents_dir", lambda: user)
-    monkeypatch.setattr("kiro_crew.agent.kiro_agents_dir_path", lambda: user)
-    assert (
-        sharing.agent_spawns_native_subagents(None, "kirocrew-mate-worker", ACP_BACKEND_KAS)
-        is False
-    )
-
-
-def test_an_unreadable_kas_spec_still_refuses_native_subagent_admission():
-    with patch("kiro_crew.acp.harness.kas.resolve_projected_spec", side_effect=OSError("x")):
-        assert sharing.agent_spawns_native_subagents(None, "kirocrew-worker", ACP_BACKEND_KAS)
-
-
-def test_an_unreadable_spec_pins_its_process():
-    with (
-        patch("kiro_crew.agent.ensure_agent_materialized"),
-        patch("kiro_crew.acp.harness.kas.resolve_projected_spec", side_effect=OSError("x")),
-    ):
-        assert sharing.agent_pins_tool_surface("/w", "a", _tool_search(True)) is True
 
 
 @pytest.mark.parametrize("field", sorted(sharing_fabric.KAS_PER_SESSION_FIELDS))
@@ -351,47 +249,6 @@ def test_claude_leaves_each_per_session_field_out_of_the_key(field):
         **{**base, "trust_scope": ("x", "", "")}
     )
     assert ChatRuntimeKey.build(**base) != ChatRuntimeKey.build(**{**base, "work_dir": "/v"})
-
-
-def test_only_a_founder_decided_tool_surface_keys_the_spec():
-    """claude takes each session's MCP array in its own session/new, so no spec of its
-    sessions pins the process; KAS decides it once at initialize."""
-    assert sharing.keys_tool_surface(ACP_BACKEND_KAS) is True
-    assert sharing.keys_tool_surface(ACP_BACKEND_CLAUDE) is False
-    assert sharing.keys_tool_surface(ACP_BACKEND_KIRO) is False
-
-
-def _claude_placement(session_key: str, principal: str, **overrides):
-    """A claude placement of *principal*'s *session_key*, confirmed as read."""
-    args = dict(session_key=session_key, principal=principal)
-    args.update(overrides)
-    p = make_placement(provider=_PlacementProvider(backend=ACP_BACKEND_CLAUDE), **args)
-    p._read_confirmation = confirming(
-        (p._spec_generation, "acct-A", "auto", False, p._kas_telemetry)
-    )
-    return p
-
-
-def test_a_claude_lead_and_workers_with_different_agents_land_on_one_process():
-    """A tool-surface reader that would pin every spec is never asked on claude."""
-    tree = [
-        _claude_placement(
-            LEAD, POOL, agent="kirocrew-team-lead", configured_model="model-a", spec_generation="l"
-        ),
-        _claude_placement(
-            WORKER_A,
-            POOL,
-            agent="kirocrew-worker",
-            configured_model="model-b",
-            spec_generation="w",
-        ),
-        _claude_placement(
-            WORKER_B, POOL, agent="kirocrew-worker", configured_model="", spec_generation="w2"
-        ),
-    ]
-    placed = _place_all(tree, pins=lambda w, a, t, **_kw: True)
-    assert len({rt.pid for rt in placed}) == 1
-    assert [p.joined for p in tree] == [False, True, True]
 
 
 def test_two_scopes_claude_chats_never_share():

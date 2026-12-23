@@ -66,6 +66,36 @@ def test_a_failed_start_leaves_a_blocked_report_with_the_error(_recorded) -> Non
     assert [e["status"] for _u, e in _recorded] == ["blocked"]
 
 
+def test_a_report_the_host_had_no_descriptor_for_is_filed_later(_recorded, monkeypatch) -> None:
+    """The shortage that failed the start failed the report too, so its conductor waited."""
+    item_id = _bound_item()
+    reads = [OSError(24, "Too many open files")] * 2
+    real = wl.read_binding
+
+    def read_binding(key: str, *, strict: bool = False) -> Any:
+        if reads:
+            if strict:
+                raise reads.pop()
+            return None
+        return real(key, strict=strict)
+
+    monkeypatch.setattr(wl, "read_binding", read_binding)
+    monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0, 0.0))
+    assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == item_id
+    assert wl.read_work_item(CONDUCTOR, item_id).status == "blocked"
+
+
+def test_a_report_that_never_finds_room_ends_without_raising(_recorded, monkeypatch) -> None:
+    _bound_item()
+
+    def read_binding(key: str, *, strict: bool = False) -> Any:
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(wl, "read_binding", read_binding)
+    monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0, 0.0))
+    assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == ""
+
+
 def test_an_unbound_session_writes_nothing(_recorded) -> None:
     assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), "dashboard:nobody", ERROR)) == ""
     assert _recorded == []

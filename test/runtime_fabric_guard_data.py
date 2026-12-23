@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "4e20c499ec64"
+MAIN_BASE = "f2dd3e9d0038"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -39,7 +39,6 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.automated_mcp_scope": "L5b-2",
     "kiro_crew.budget_report": "L3",
     "kiro_crew.call_origin": "L3",
-    "kiro_crew.config.floor_hooks": "L1",
     "kiro_crew.cpu_lane": "L3",
     "kiro_crew.crew_log.slot_index_file": "L7a",
     "kiro_crew.dashboard.continue_mcp_grant": "L5b-2",
@@ -192,9 +191,8 @@ OFF_LOAD_ALLOWED: frozenset[str] = frozenset(
 
 #: Guard 1, the seam table: (module, function) pairs that may read the switch.
 #: ``function`` is the dotted qualified name (``Class.method``); lanes add theirs (pattern h).
-#: Guard 1: switch proxies, module-level functions whose answer is the switch read
-#: (``return runtime_fabric_on()``), by name -> home module. A call to one counts as a
-#: switch read at its caller, which must then be on ``SWITCH_SEAMS``.
+#: Guard 1: functions that ``return runtime_fabric_on()``, by name -> home module. A call
+#: to one is a switch read at its caller, which must then be on ``SWITCH_SEAMS``.
 SWITCH_PROXIES: dict[str, str] = {
     "_fabric_on": "kiro_crew.crew_log.session_tree_projection_seed",
     # Returns kiro_crew.hooks_fabric on, None off: ``(gate := runtime_fabric_gate()) is
@@ -204,9 +202,8 @@ SWITCH_PROXIES: dict[str, str] = {
 }
 
 #: Functions whose returned value is the switch AND something (``and``/``or``/``not``/
-#: ``bool()``), or a method proxy: no proxy Guard 1 reads by name, so every main-module
-#: caller of one must be on ``SWITCH_SEAMS`` or ``OFF_PINNED``
-#: (``test_every_caller_of_a_switch_valued_function_is_pinned``).
+#: ``bool()``), or a method proxy: Guard 1 reads none by name, so every main-module caller is
+#: a row (``test_every_caller_of_a_switch_valued_function_is_pinned``).
 SWITCH_VALUE_PROXIES: frozenset[tuple[str, str]] = frozenset(
     {
         ("kiro_crew.spec_env_launch_hints", "launch_hint"),
@@ -279,7 +276,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.config.schema", "served"),
         ("kiro_crew.metrics.chat_runtime_share", "record_refused"),
         ("kiro_crew.metrics.chat_runtime_share", "tenants_bucket"),
-        ("kiro_crew.permission_floor", "refusal_for"),
         ("kiro_crew.session_idle_clock", "hibernate_limit"),
         # L2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.agent_materialization.conductor_agents", "_governed_grants"),
@@ -499,6 +495,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.kas_legacy_negotiation", "_pin_legacy_negotiation"),
         ("kiro_crew.acp.mcp_projection_fingerprint", "projection_fingerprint"),
         ("kiro_crew.acp.mcp_reattempt", "is_front_connection_failure"),
+        ("kiro_crew.acp.mcp_reattempt", "is_passing_shortage"),
+        ("kiro_crew.acp.mcp_reattempt", "note_shortage"),
+        ("kiro_crew.acp.mcp_reattempt", "shortage_holds"),
         ("kiro_crew.acp.mcp_reattempt", "start_reattempt_reason"),
         ("kiro_crew.acp.mcp_spawn_gate_read", "through_gateway"),
         ("kiro_crew.acp.mcp_start_wait", "_moved_onto_session"),
@@ -652,7 +651,11 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.crew_log.projection_workers", "_workers_step"),
         ("kiro_crew.crew_log.projection_budget", "slot_fold_cell_bytes"),
         ("kiro_crew.crew_log.store_units", "session_units_by_slot"),
+        ("kiro_crew.crew_log.emit_surfaces", "on_work_recorded"),
+        ("kiro_crew.crew_log.writer", "CrewLogWriter._drain_once"),
         ("kiro_crew.cron_service.service.run_execution", "_execute_with_timeout"),
+        ("kiro_crew.slack.gateway_runtime.cron_turn", "_cron_run_single"),
+        ("kiro_crew.slack.gateway_runtime.cron_turn_sequence", "_cron_run_sequence"),
         ("kiro_crew.cron_service.service.run_execution", "_wait_awake"),
         ("kiro_crew.cron_service.service.run_kill", "_reset_and_kill_once"),
         ("kiro_crew.cron_service.service.run_teardown", "_reaper_loop"),

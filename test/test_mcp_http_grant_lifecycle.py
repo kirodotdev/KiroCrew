@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from mcp_http_front_helpers import grant_frame
 
 from kiro_crew.mcp_gateway import http_front as hf
 from kiro_crew.mcp_gateway import http_session
@@ -35,13 +36,7 @@ def _front(_floor_monkeypatch):
 
 def _grant(key: str, stub: str, pid: int = ME) -> str:
     token = secrets.token_hex(32)
-    frame: dict[str, Any] = {
-        "token": token,
-        "pid": pid,
-        "caller": {"session_key": key},
-        "servers": {"kirocrew-core": []},
-        "stub_session_token": stub,
-    }
+    frame: dict[str, Any] = grant_frame(token, stub, key, pid=pid)
     assert hf.apply_grant(frame, ME, ME)["type"] == "http-granted"
     return hf.token_digest(token)
 
@@ -65,13 +60,7 @@ def test_a_full_table_refuses_a_new_grant_and_drops_no_live_one(monkeypatch):
     main = _grant("dashboard:main-chat", "stub-main")
     hf._GRANTS[main].sessions["s1"] = _OpenSession()  # type: ignore[assignment]
     unopened = [_grant(f"subagent:{i}", f"stub-{i}") for i in range(hf._MAX_GRANTS - 1)]
-    frame = {
-        "token": secrets.token_hex(32),
-        "pid": ME,
-        "caller": {"session_key": "subagent:late"},
-        "servers": {"kirocrew-core": []},
-        "stub_session_token": "stub-late",
-    }
+    frame = grant_frame(secrets.token_hex(32), "stub-late", "subagent:late")
     assert hf.apply_grant(frame, ME, ME) == {"type": "http-refused", "reason": "full"}
     assert hf._live_grant(main) is not None
     assert all(hf._live_grant(d) is not None for d in unopened)

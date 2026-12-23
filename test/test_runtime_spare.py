@@ -9,9 +9,9 @@ reaches no agent process, and a gateway shutdown kills it and keeps no new one.
 from __future__ import annotations
 
 import asyncio
-import itertools
 
 import pytest
+from runtime_fabric_fakes import runtime_spawner
 
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
@@ -45,22 +45,13 @@ def _table(runtime_fabric_on):
     ro._reset_for_tests()
 
 
-def _spawner():
-    counter = itertools.count(1)
-
-    async def spawn():
-        return _Runtime(next(counter))
-
-    return spawn
-
-
 async def _place(key: str, session_key: str, spawn, cap: int = 16) -> ro.Acquisition:
     return await ro.table().acquire(key, session_key, spawn, cap=cap)
 
 
 @pytest.mark.asyncio
 async def test_the_last_chat_out_leaves_a_spare_the_next_chat_joins():
-    spawn = _spawner()
+    spawn = runtime_spawner(_Runtime)
     first = await _place("k", "dashboard:chat-1-1", spawn)
     assert await ro.table().release(first.lease, keep_spare=True) is None
     assert first.runtime.is_alive()
@@ -72,7 +63,7 @@ async def test_the_last_chat_out_leaves_a_spare_the_next_chat_joins():
 @pytest.mark.asyncio
 async def test_an_idle_spare_is_killed(monkeypatch):
     monkeypatch.setattr(runtime_spare, "SPARE_IDLE_SECS", 0.0)
-    acq = await _place("k", "dashboard:chat-1-1", _spawner())
+    acq = await _place("k", "dashboard:chat-1-1", runtime_spawner(_Runtime))
     await ro.table().release(acq.lease, keep_spare=True)
     await finished(acq.runtime.killed.wait(), "acq.runtime.killed.wait()")
     assert ro.table()._entries == []
@@ -83,7 +74,7 @@ async def test_spares_up_to_the_burst_width_are_kept_and_a_plain_release_keeps_n
     monkeypatch,
 ):
     monkeypatch.setattr(rof, "spread_processes", lambda: 2)
-    spawn = _spawner()
+    spawn = runtime_spawner(_Runtime)
     a = await _place("k1", "dashboard:chat-1-1", spawn)
     b = await _place("k2", "dashboard:chat-2-1", spawn)
     c = await _place("k3", "dashboard:chat-3-1", spawn)
@@ -98,7 +89,7 @@ async def test_spares_up_to_the_burst_width_are_kept_and_a_plain_release_keeps_n
 @pytest.mark.asyncio
 async def test_a_burst_after_a_burst_joins_the_spares_it_left(monkeypatch):
     monkeypatch.setattr(rof, "spread_processes", lambda: 3)
-    spawn = _spawner()
+    spawn = runtime_spawner(_Runtime)
     first = [await _place("k", f"dashboard:chat-{i}-1", spawn, cap=1) for i in range(3)]
     assert len({a.runtime for a in first}) == 3
     for acq in first:
@@ -110,7 +101,7 @@ async def test_a_burst_after_a_burst_joins_the_spares_it_left(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_shutdown_kills_the_spare_and_keeps_no_new_one():
-    spawn = _spawner()
+    spawn = runtime_spawner(_Runtime)
     a = await _place("k1", "dashboard:chat-1-1", spawn)
     b = await _place("k2", "dashboard:chat-2-1", spawn)
     await ro.table().release(a.lease, keep_spare=True)
@@ -156,7 +147,7 @@ async def test_a_shutdown_cut_at_the_spares_has_recorded_its_sessions(monkeypatc
 @pytest.mark.asyncio
 async def test_shutdown_waits_for_a_spare_whose_timer_already_fired():
     """The timer took the entry out of the table, so only its kill task names it."""
-    acq = await _place("k", "dashboard:chat-1-1", _spawner())
+    acq = await _place("k", "dashboard:chat-1-1", runtime_spawner(_Runtime))
     await ro.table().release(acq.lease, keep_spare=True)
     dying, let_die = asyncio.Event(), asyncio.Event()
 
@@ -182,7 +173,7 @@ async def test_shutdown_waits_for_a_spare_whose_timer_already_fired():
 @pytest.mark.asyncio
 async def test_shutdown_kills_every_spare_at_once(monkeypatch):
     monkeypatch.setattr(rof, "spread_processes", lambda: 3)
-    spawn = _spawner()
+    spawn = runtime_spawner(_Runtime)
     placed = [await _place(f"k{n}", f"dashboard:chat-{n}-1", spawn) for n in range(3)]
     asked: list[int] = []
     all_asked = asyncio.Event()
@@ -207,7 +198,7 @@ async def test_shutdown_kills_every_spare_at_once(monkeypatch):
 @pytest.mark.asyncio
 async def test_an_engine_past_its_age_is_no_spare():
     """Placement puts no chat on it, so kept it would only hold memory and a spare's place."""
-    acq = await _place("k", "dashboard:chat-1-1", _spawner())
+    acq = await _place("k", "dashboard:chat-1-1", runtime_spawner(_Runtime))
     acq.runtime._stale_by_age = lambda: True
     assert await ro.table().release(acq.lease, keep_spare=True) is acq.runtime
     assert ro.table()._entries == []

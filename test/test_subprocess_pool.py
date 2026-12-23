@@ -17,6 +17,7 @@ import types
 import pytest
 from path_gate_late_answer_helpers import LateAnswerClock
 
+from kiro_crew import platform_compat_fdwait
 from kiro_crew.security import _child_realpath as child_mod
 from kiro_crew.security.paths import _resolved_spellings_inline as _resolved_spellings
 from kiro_crew.subprocess_pool import executor as executor_mod
@@ -702,14 +703,13 @@ class TestCallerBudget:
     )
     @pytest.mark.parametrize("deadline_offset", [-1.0, 0.5])
     def test_the_rest_of_an_answered_frame_is_drained_after_the_deadline(
-        self, monkeypatch, deadline_offset
+        self, fabric_off_and_on, monkeypatch, deadline_offset
     ) -> None:
         # An answer can arrive in pieces.  Once its header is in, the child's
         # realpath is done, so each wait for a further piece gets at least
         # ``drain_secs``, whether the deadline has passed (-1.0) or is about to
         # (0.5).  The second piece is written only after the read has seen the
         # pipe empty, so a shorter wait there would refuse.
-        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         read_fd, write_fd = os.pipe()
         reader = os.fdopen(read_fd, "rb", buffering=0)
         writer = os.fdopen(write_fd, "wb", buffering=0)
@@ -724,7 +724,14 @@ class TestCallerBudget:
                 writer.write(b"b" * 8)
             return real_select(rlist, wlist, xlist, timeout)
 
-        monkeypatch.setattr(executor_mod, "select", types.SimpleNamespace(select=select_then_write))
+        def wait_then_write(waits, timeout):  # the fabric's wait, on the same script
+            return select_then_write(waits, [], [], timeout)[0]
+
+        if fabric_off_and_on:
+            monkeypatch.setattr(platform_compat_fdwait, "wait_readable", wait_then_write)
+        else:
+            scripted = types.SimpleNamespace(select=select_then_write)
+            monkeypatch.setattr(executor_mod, "select", scripted)
         try:
             deadline = time.monotonic() + deadline_offset
             got = executor_mod._read_exactly(reader, 16, deadline, drain_secs=30.0)

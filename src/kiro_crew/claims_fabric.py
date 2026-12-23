@@ -317,6 +317,21 @@ def person_turn_holds(sessions: Any, key: str) -> bool:
     return isinstance(holder, asyncio.Task) and canonical_key(key) in _PERSON_CLAIMS.get(holder, ())
 
 
+def require_live_engine(client: LLMProvider) -> None:
+    """Raise the engine's death when *client* lost its engine before its first prompt.
+
+    A scheduled turn opens its session, then builds its context, which takes a minute
+    or more with hundreds of chats busy. An engine that died in between has received
+    nothing of the turn, and a death raised before the dispatch is one the schedule
+    runs once more on a new engine (``cron_dispatch._cron_turn_reloads``).
+    """
+    if getattr(client, "is_alive", lambda: True)():
+        return
+    from kiro_crew.agent_sdk.drivers.acp_vocab import AcpProcessDied
+
+    raise AcpProcessDied("the engine died before the prompt was sent")
+
+
 async def get_or_create(
     manager: SessionManager, key: str, **kwargs: Any
 ) -> tuple[LLMProvider, bool, bool]:

@@ -19,7 +19,13 @@ from typing import Any, AsyncIterator, Optional
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import needs_listener_handoff, release, start_front
+from mcp_http_front_helpers import (
+    grant_frame,
+    needs_listener_handoff,
+    registers_name_only,
+    release,
+    start_front,
+)
 
 from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_copy, per_chat_record
 from kiro_crew.testing.wait import finished
@@ -122,16 +128,13 @@ async def _event_id(resp: aiohttp.ClientResponse) -> str:
 
 def _frame(per_chat: bool, regrant: bool = False) -> dict[str, Any]:
     name = SERVER if per_chat else "kirocrew-core"
-    frame: dict[str, Any] = {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": os.getpid(),
-        "pid_start_id": None,
-        "stub_session_token": "stub-cut",
-        "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
-        "servers": {name: []},
-        "rule": "not_in_force",
-    }
+    frame: dict[str, Any] = grant_frame(
+        TOKEN,
+        "stub-cut",
+        caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+        servers={name: []},
+        rule="not_in_force",
+    )
     if regrant:
         frame.update(regrant=True, per_chat_names=[name] if per_chat else [])
     return frame
@@ -158,11 +161,7 @@ async def _killed() -> None:
 
 @pytest_asyncio.fixture
 async def server(monkeypatch) -> AsyncIterator[_Server]:
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(
         http_front, "_per_chat_keys", lambda name, register, launch: (f"c-{name}", "r", launch)
     )

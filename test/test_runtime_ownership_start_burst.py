@@ -14,22 +14,14 @@ import asyncio
 import itertools
 
 import pytest
+from runtime_fabric_fakes import LiveRuntime, runtime_spawner
 
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
-from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, finished
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
-
-
-class _Runtime:
-    def __init__(self, offset: int) -> None:
-        self.pid = UNALLOCATABLE_PID + offset
-
-    def is_alive(self) -> bool:
-        return True
 
 
 @pytest.fixture
@@ -41,18 +33,9 @@ def clock(monkeypatch):
     ro._reset_for_tests()
 
 
-def _spawner():
-    counter = itertools.count(1)
-
-    async def spawn():
-        return _Runtime(next(counter))
-
-    return spawn
-
-
 def test_a_concurrent_burst_founds_one_process_per_start_burst(clock, monkeypatch):
     monkeypatch.setattr(rof, "burst_processes", lambda: 3)
-    spawn = _spawner()
+    spawn = runtime_spawner()
     n = rof.START_BURST * 3
 
     async def burst():
@@ -69,7 +52,7 @@ def test_a_concurrent_burst_founds_one_process_per_start_burst(clock, monkeypatc
 
 
 def test_a_later_arrival_joins_once_the_window_passed(clock):
-    spawn = _spawner()
+    spawn = runtime_spawner()
 
     async def place(keys):
         return [await ro.table().acquire("k", key, spawn, cap=16) for key in keys]
@@ -86,7 +69,7 @@ def test_a_finished_start_frees_its_place_at_once(clock):
     """A process takes the next chat as soon as one of its starts is up, not a
     window after it began: a start takes about a second once its servers are not
     waited for, and a 30 s window spread a 100-chat burst over 25 processes."""
-    spawn = _spawner()
+    spawn = runtime_spawner()
 
     async def place(keys):
         return [await ro.table().acquire("k", key, spawn, cap=16) for key in keys]
@@ -104,7 +87,7 @@ def test_a_burst_past_the_process_budget_waits_for_a_place(clock, monkeypatch):
     """Past ``burst_processes`` a start waits for a start to finish rather than
     founding one more process per ``START_BURST`` arrivals."""
     monkeypatch.setattr(rof, "burst_processes", lambda: 2)
-    spawn = _spawner()
+    spawn = runtime_spawner()
     n = rof.START_BURST * 3
 
     async def burst():
@@ -148,7 +131,7 @@ def test_a_wait_for_a_place_is_start_queue_time(clock, monkeypatch):
     seen: list[float] = []
     monkeypatch.setattr(turn_timing_fabric, "place_wait", seen.append)
     monkeypatch.setattr(rof, "burst_processes", lambda: 1)
-    spawn = _spawner()
+    spawn = runtime_spawner()
 
     async def burst():
         first = [
@@ -173,7 +156,7 @@ def test_a_start_still_connecting_past_half_a_minute_still_holds_its_place(clock
     MCP servers, a start stopped counting after 30 s, and 150-200 joins landed on
     each of 5 engines until 454 starts timed out. A start counts until its session
     is up (``mark_started``) or its lease goes."""
-    spawn = _spawner()
+    spawn = runtime_spawner()
 
     async def place(keys):
         return [await ro.table().acquire("k", key, spawn, cap=64) for key in keys]
@@ -189,7 +172,7 @@ def test_at_the_engine_ceiling_a_worker_start_waits_for_a_place(clock, monkeypat
     """Engines are the bound: a worker's start waits for one of the starts in
     flight to finish, it does not pile onto an engine still connecting."""
     monkeypatch.setattr(rof, "engine_ceiling", lambda: 1)
-    spawn = _spawner()
+    spawn = runtime_spawner()
 
     async def scenario():
         first = [
@@ -220,7 +203,7 @@ def test_at_the_engine_ceiling_a_persons_start_joins_the_engine_holding_the_fewe
     from kiro_crew import cpu_lane
 
     monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
-    spawn = _spawner()
+    spawn = runtime_spawner()
 
     async def scenario():
         cpu_lane.PERSON_PLACEMENT.set(True)
@@ -241,7 +224,7 @@ def test_at_the_engine_ceiling_a_persons_start_joins_the_engine_holding_the_fewe
     assert late.joined and late.runtime is b[0].runtime  # 4 sessions against 6
 
 
-class _AgingRuntime(_Runtime):
+class _AgingRuntime(LiveRuntime):
     aged = False
 
     def _stale_by_age(self) -> bool:
@@ -278,7 +261,7 @@ def test_at_the_engine_ceiling_an_engine_closed_to_joins_frees_its_place_at_once
     failed sign-in, RSS, an unconfirmed close) drains outside it, and its close wakes a
     worker's start parked at the ceiling, which founds at once."""
     monkeypatch.setattr(rof, "engine_ceiling", lambda: 1)
-    spawn = _spawner()
+    spawn = runtime_spawner()
 
     async def scenario():
         engine, late = await _a_worker_parked_at_a_ceiling_of_one(spawn)
@@ -323,7 +306,7 @@ def test_a_persons_start_waits_on_no_background_start_in_flight(clock, monkeypat
     from kiro_crew import cpu_lane
 
     monkeypatch.setattr(rof, "burst_processes", lambda: 1)
-    spawn = _spawner()
+    spawn = runtime_spawner()
 
     async def as_person():
         cpu_lane.PERSON_PLACEMENT.set(True)
@@ -352,14 +335,14 @@ def test_a_persons_start_waits_on_no_background_founding_in_flight(clock, monkey
     counter = itertools.count(100)
 
     async def spawn():
-        return _Runtime(next(counter))
+        return LiveRuntime(next(counter))
 
     async def scenario():
         hold = asyncio.Event()
 
         async def slow():
             await hold.wait()
-            return _Runtime(next(counter))
+            return LiveRuntime(next(counter))
 
         background = [
             asyncio.ensure_future(ro.table().acquire("k", f"dashboard:chat-{i}-1", slow, cap=16))

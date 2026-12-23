@@ -21,7 +21,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import needs_listener_handoff, release, start_front
+from mcp_http_front_helpers import (
+    grant_frame,
+    needs_listener_handoff,
+    registers_name_only,
+    release,
+    start_front,
+)
 from test_mcp_http_front_rejoin import ENGINE, OLD, TOKEN, VERSION, _Daemon, _headers, _post
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
@@ -39,26 +45,22 @@ START = "start-a"
 
 def _frame(token: str = TOKEN, **extra: Any) -> dict[str, Any]:
     return {
-        "type": "http_grant",
-        "token": token,
-        "pid": ME,
-        "pid_start_id": START,
-        "stub_session_token": f"stub-{token[:4]}",
-        "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
-        "servers": {"time": []},
-        # No organization sandbox rule is in force for the chat (``http_rule``).
-        "rule": "not_in_force",
+        **grant_frame(
+            token,
+            f"stub-{token[:4]}",
+            caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+            servers={"time": []},
+            pid_start_id=START,
+            # No organization sandbox rule is in force (``http_rule``); a re-grant carries it.
+            rule="not_in_force",
+        ),
         **extra,
     }
 
 
 @pytest.fixture
 def daemon(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     # The rebuild's match on the engine process: the test process stands for it.
     monkeypatch.setattr(http_front, "_runtime_gone", lambda grant: False)
     d = _Daemon()
@@ -267,7 +269,9 @@ async def test_the_broker_asks_only_before_a_stop_it_starts_again_after(monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("via", ["stub", "sharing"])
-async def test_both_broker_restarts_ask_before_the_stop(monkeypatch, via):
+@pytest.mark.parametrize("failure", [None, ValueError("line past the limit"), OSError("gone")])
+async def test_both_broker_restarts_ask_before_the_stop(monkeypatch, via, failure):
+    """The ask comes first, and one that fails never stops the restart."""
     from kiro_crew.slack.gateway import GatewayOrchestrator
 
     order: list[str] = []
@@ -290,14 +294,17 @@ async def test_both_broker_restarts_ask_before_the_stop(monkeypatch, via):
     monkeypatch.setattr(orch, "_init_mcp_gateway", init)
     # The broker's applies read the config through the last-valid load.
     monkeypatch.setattr("kiro_crew.config.live.load_last_valid", lambda prev: orch._cfg)
-    monkeypatch.setattr(
-        http_session, "keep_handshakes", AsyncMock(side_effect=lambda p: order.append("ask"))
-    )
+    if failure is None:
+        ask = AsyncMock(side_effect=lambda p: order.append("ask"))
+        monkeypatch.setattr(http_session, "keep_handshakes", ask)
+    else:
+        monkeypatch.setattr(http_session, "_ask", AsyncMock(side_effect=failure))
     if via == "stub":
         await orch._apply_mcp_stub()
     else:
         await orch._apply_mcp_gateway_enabled(True)
-    assert order[:3] == ["ask", "stop", "init"]
+    restart = ["stop", "init"] if failure else ["ask", "stop", "init"]
+    assert order[: len(restart)] == restart
 
 
 @pytest.mark.asyncio
@@ -382,40 +389,6 @@ async def test_an_answer_past_the_read_limit_carries_nothing(monkeypatch, caplog
             await finished(http_session.keep_handshakes(path), "the ask")
         assert not any("init_params" in r.frame for r in http_session._GRANTED.values())
         assert "handshakes not carried" in caplog.text
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("via", ["stub", "sharing"])
-@pytest.mark.parametrize("failure", [ValueError("line past the limit"), OSError("gone")])
-async def test_a_failed_ask_never_stops_either_broker_restart(monkeypatch, via, failure):
-    from kiro_crew.slack.gateway import GatewayOrchestrator
-
-    order: list[str] = []
-    orch = GatewayOrchestrator.__new__(GatewayOrchestrator)
-    orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=["alpha"]))
-    orch._mcp_gateway_manager = MagicMock(socket_path="/sock")
-    orch._mcp_gateway_pending = None
-    orch._mcp_stub_servers_started = frozenset({"beta"} if via == "stub" else {"alpha"})
-    orch.dashboard_state = None
-    orch.sessions = None
-
-    async def stop() -> None:
-        order.append("stop")
-        orch._mcp_gateway_manager = None
-
-    async def init(stub_servers: Any = None) -> None:
-        order.append("init")
-
-    monkeypatch.setattr(orch, "_stop_mcp_broker", stop)
-    monkeypatch.setattr(orch, "_init_mcp_gateway", init)
-    # The broker's applies read the config through the last-valid load.
-    monkeypatch.setattr("kiro_crew.config.live.load_last_valid", lambda prev: orch._cfg)
-    monkeypatch.setattr(http_session, "_ask", AsyncMock(side_effect=failure))
-    if via == "stub":
-        await orch._apply_mcp_stub()
-    else:
-        await orch._apply_mcp_gateway_enabled(True)
-    assert order[:2] == ["stop", "init"]
 
 
 # -- which ask failure warns ------------------------------------------------------

@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from acp_runtime_helpers import _feed, _make_runtime, _register, _start_reader, _stop_reader
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import grant_frame, release, start_front
 from test_kas_mcp_reinject_unchanged_set import _session
 
 from kiro_crew.acp import front_upgrade_fabric as upgrade
@@ -37,12 +37,9 @@ def _argv(server: str) -> list[str]:
 
 def _frame(*servers: str, **more: Any) -> dict[str, Any]:
     return {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": os.getpid(),
-        "stub_session_token": "stub-54",
-        "caller": {"session_key": "dashboard:c1"},
-        "servers": {name: _argv(name) for name in servers},
+        **grant_frame(
+            TOKEN, "stub-54", "dashboard:c1", servers={name: _argv(name) for name in servers}
+        ),
         **more,
     }
 

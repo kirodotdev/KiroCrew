@@ -769,6 +769,39 @@ account created, copying only files you trust. An entry owned by SYSTEM, the
 local Administrators group (an elevated run) or TrustedInstaller is left as it
 is, without a warning. Create a relocated home empty, or let Kiro Crew create it.
 
+### A workspace folder outside your profile
+
+On a local NTFS drive, a workspace folder outside your profile is open only to SYSTEM,
+Administrators, the folder's owner and your account. The files and folders in it take that
+access, except one that does not take its access from the folder above it or whose access
+your account may not change (often one another account made there): that one keeps what it
+had. An entry set by hand on one of them stays. The gateway gives a folder that
+already exists this list at its next start, in the background. When the workspace folder
+is set to a link, the gateway gives the list to the folder the link points to.
+After that, another account that could open the folder only because a folder above it
+gives access cannot open it.
+
+To give one account access again, give it access on the workspace folder itself:
+
+```text
+icacls <folder> /grant "<account>:(OI)(CI)M"
+```
+
+Kiro Crew keeps this grant, and the gateway logs one warning about it at each start. A
+folder whose own list already gives another account access (a folder shared on purpose)
+is left as it is in the same way.
+
+To give the folder its parent's access again, run `icacls <folder> /reset /t`. Kiro Crew
+keeps this change too, and logs one warning about it at each start, while its data folder
+keeps the record of the first pass. A gateway with another data folder (`KIROCREW_HOME`)
+closes the folder again: use the grant above for an account that must keep access.
+
+The gateway also logs one warning and uses the folder as it is when another account owns
+the folder, when the folder's list denies an account some access, when the folder is a
+reparse point that is not a link (such as a cloud-files folder), when the folder is on a
+network drive, and when it cannot change the folder's list. The full list is in the
+[config module spec](../system-specs/modules/config.md).
+
 ### The memory store: why a per-file pass, not just the directory
 
 `memory.db` (semantic/episodic memories and their embeddings) is the first

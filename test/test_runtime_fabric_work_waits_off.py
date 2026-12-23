@@ -25,15 +25,6 @@ _WRITE_BUDGET = {False: 65.0, True: 55.0}
 _POST_WAIT = 30.0
 
 
-@pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric(request) -> bool:
-    if request.param:
-        request.getfixturevalue("runtime_fabric_on")
-    else:
-        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    return request.param
-
-
 def _routes(monkeypatch) -> list[float]:
     timeouts: list[float] = []
 

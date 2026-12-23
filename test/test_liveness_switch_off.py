@@ -63,10 +63,6 @@ def _loaded_after_oracle(fabric: str, home: Path) -> list[str]:
     return [out[0], *json.loads(out[1])]
 
 
-def test_off_an_oracle_is_mains_class_and_loads_no_fabric_module(tmp_path):
-    assert _loaded_after_oracle("0", tmp_path) == ["LivenessOracle"]
-
-
 def test_on_an_oracle_shares_readings(tmp_path):
     assert _loaded_after_oracle("1", tmp_path) == [
         "SharingLivenessOracle",

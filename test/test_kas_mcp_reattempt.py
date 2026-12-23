@@ -21,6 +21,7 @@ import pytest
 from named_cases_helpers import named_cases
 from session_handle_helpers import bare_session_handle
 
+from kiro_crew.acp import mcp_reattempt
 from kiro_crew.acp.mcp_reattempt import MAX_ATTEMPTS, is_recoverable_auth_failure
 from kiro_crew.acp.mcp_session_report import BUCKET_CAP, NAME_CAP
 from kiro_crew.acp.runtime import AcpRuntime
@@ -188,6 +189,47 @@ def test_a_start_that_ran_out_of_time_is_re_attempted_until_it_connects():
     assert begun == [("s1", "aws")] * 2
 
 
+_FRONT_503 = "Error POSTing to endpoint: "
+
+
+def _served_on_front(monkeypatch, *names: str) -> None:
+    from kiro_crew.mcp_gateway import http_session
+
+    monkeypatch.setattr(
+        http_session, "served_on_front", lambda token, name: token == "tok" and name in names
+    )
+
+
+def test_a_server_the_front_could_not_open_is_connected_again_at_a_turn_start(
+    monkeypatch, runtime_fabric_on
+):
+    """No descriptors left in gatewayd, or a daemon restarting: the engine keeps such a
+    server ``failed`` for the session, so its chat had no tools of it long after."""
+    _served_on_front(monkeypatch, "aws")
+    begun: list = []
+    handle = _handle(begun)
+    handle.stub_session_token = "tok"
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status(_failed(error=_FRONT_503)), offer=False)
+    assert handle._mcp_reattempt_waiting == {"aws"}
+    handle._reattempt_failed_mcp_servers()
+    assert begun == [("s1", "aws")]
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connected"}), offer=False)
+    assert handle._mcp_reattempt_waiting == set()
+
+
+@pytest.mark.parametrize("fabric", [True, False])
+def test_the_same_text_from_a_server_of_its_own_is_not_re_attempted(monkeypatch, fabric):
+    # On, the server is not on the front; off, there is no front.
+    monkeypatch.setattr(mcp_reattempt, "runtime_fabric_on", lambda: fabric)
+    _served_on_front(monkeypatch, *([] if fabric else ["aws"]))
+    handle = _handle([])
+    handle.stub_session_token = "tok"
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status(_failed(error=_FRONT_503)), offer=False)
+    assert handle._mcp_reattempt_waiting == set()
+
+
 def test_a_start_that_never_finishes_in_time_spends_only_the_budget():
     begun: list = []
     handle = _handle(begun)
@@ -336,7 +378,7 @@ def test_a_kept_failure_past_a_full_set_of_names_seen_starting_is_counted_and_lo
     with caplog.at_level("WARNING", logger="kiro_crew.acp.session_handle"):
         for _ in range(2):
             handle._note_mcp_sign_in_status(
-                _status(*started, _failed(error="Connection closed")), offer=False
+                _status(*started, _failed(error="unknown option --stdoi")), offer=False
             )
     assert handle._mcp_reattempt_waiting == set()
     assert handle._mcp_sign_in_dropped == 1
@@ -679,3 +721,62 @@ def test_the_pre_registered_names_keep_the_roster_bounds():
     assert long_name not in handle._mcp_pre_registered
     # Every admitted one names a client id, so every one is still kept.
     assert handle._mcp_pre_registered == handle._mcp_network_servers
+
+
+def _fail_again(handle: AcpSessionHandle, error: str) -> None:
+    """The engine acts on the re-attempt, and its connect fails with *error*."""
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status(_failed(error=error)), offer=False)
+
+
+@pytest.fixture
+def shortage_clock(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(mcp_reattempt, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    return now
+
+
+def test_a_shortage_longer_than_the_budget_does_not_lose_the_server(
+    runtime_fabric_on, shortage_clock
+):
+    """13 of 64 chats spent all three tries inside one process shortage."""
+    begun: list = []
+    handle = _handle(begun)
+    _fail_again(handle, "backend gone: exit rc=1")
+    for _ in range(MAX_ATTEMPTS + 2):
+        handle._reattempt_failed_mcp_servers()
+        _fail_again(handle, "backend gone: exit rc=1")
+        sent = len(begun)
+        handle._reattempt_failed_mcp_servers()  # the next message, inside the wait
+        assert len(begun) == sent
+        shortage_clock[0] += 120.0
+    assert len(begun) == MAX_ATTEMPTS + 2
+    handle._reattempt_failed_mcp_servers()
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connected"}), offer=False)
+    assert handle._mcp_reattempt_waiting == set()
+
+
+def test_a_server_that_never_recovers_from_its_shortage_stops_being_tried(
+    runtime_fabric_on, shortage_clock
+):
+    begun: list = []
+    handle = _handle(begun)
+    _fail_again(handle, "Connection closed")
+    for _ in range(40):
+        handle._reattempt_failed_mcp_servers()
+        _fail_again(handle, "Connection closed")
+        shortage_clock[0] += 120.0
+    assert len(begun) == mcp_reattempt.SHORTAGE_TRIES + MAX_ATTEMPTS
+
+
+def test_off_nothing_is_given_back(monkeypatch, shortage_clock):
+    monkeypatch.setattr(mcp_reattempt, "runtime_fabric_on", lambda: False)
+    begun: list = []
+    handle = _handle(begun)
+    timed_out = "connection timed out after 60000ms"
+    _fail_again(handle, timed_out)
+    for _ in range(MAX_ATTEMPTS + 2):
+        handle._reattempt_failed_mcp_servers()
+        _fail_again(handle, "backend gone: exit rc=1")
+        shortage_clock[0] += 120.0
+    assert len(begun) == MAX_ATTEMPTS

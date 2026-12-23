@@ -22,6 +22,12 @@ from kiro_crew.config.loader import KiroCrewConfig, _resolve_stub_servers
 _CONTROL_PLANE = [MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS]
 
 
+@pytest.fixture
+def added(fabric_off_and_on) -> list[str]:
+    """What sharing adds to the operator's servers: Kiro Crew's own on, nothing off."""
+    return _CONTROL_PLANE if fabric_off_and_on else []
+
+
 def _resolve_unshared(data):
     """The resolver with sharing off unless *data* says otherwise.
 
@@ -66,13 +72,12 @@ class TestResolver:
             {"stub_servers": [], "poolable_servers": ["beta-mcp", "gamma-mcp"]}
         ) == []
 
-    @pytest.mark.usefixtures("runtime_fabric_on")
-    def test_the_deprecated_key_is_read_only_when_the_new_one_is_absent(self) -> None:
+    def test_the_deprecated_key_is_read_only_when_the_new_one_is_absent(self, added) -> None:
         """An existing install keeps its behaviour: a pooled server already ran
         behind a stub, since pooling was only reachable through one."""
         assert _resolve_unshared(
             {"enabled": True, "poolable_servers": ["beta-mcp"]}
-        ) == ["beta-mcp", *_CONTROL_PLANE]
+        ) == ["beta-mcp", *added]
 
     def test_a_disabled_gateway_migrates_to_nothing(self) -> None:
         """The other direction of the same guarantee, and the one that bites.
@@ -92,8 +97,7 @@ class TestResolver:
         also inert and must not be migrated."""
         assert _resolve_unshared({"poolable_servers": ["beta-mcp"]}) == []
 
-    @pytest.mark.usefixtures("runtime_fabric_on")
-    def test_an_explicit_new_key_ignores_enabled_entirely(self) -> None:
+    def test_an_explicit_new_key_ignores_enabled_entirely(self, added) -> None:
         """Once the operator writes ``stub_servers`` there is nothing to migrate,
         so the sharing switch has no say over the operator's own servers; it adds
         only Kiro Crew's control plane."""
@@ -102,7 +106,7 @@ class TestResolver:
         ) == ["alpha-mcp"]
         assert _resolve_unshared(
             {"enabled": True, "stub_servers": ["alpha-mcp"]}
-        ) == ["alpha-mcp", *_CONTROL_PLANE]
+        ) == ["alpha-mcp", *added]
 
     def test_a_fresh_install_stubs_nothing(self) -> None:
         assert _resolve_unshared({}) == []
@@ -120,13 +124,12 @@ class TestResolver:
 class TestThroughTheLoader:
     """The resolver wired into ``KiroCrewConfig.load``, which is what ships."""
 
-    @pytest.mark.usefixtures("runtime_fabric_on")
-    def test_a_legacy_config_arrives_as_stub_servers(self, tmp_path) -> None:
+    def test_a_legacy_config_arrives_as_stub_servers(self, tmp_path, added) -> None:
         cfg = _load_from_dict(
             {"mcp_gateway": {"enabled": True, "poolable_servers": ["legacy-mcp"]}},
             tmp_path,
         )
-        assert cfg.mcp_gateway.stub_servers == ["legacy-mcp", *_CONTROL_PLANE]
+        assert cfg.mcp_gateway.stub_servers == ["legacy-mcp", *added]
 
     def test_a_legacy_config_with_the_gateway_off_arrives_empty(self, tmp_path) -> None:
         """Nothing was running, so nothing starts running."""
@@ -137,8 +140,7 @@ class TestThroughTheLoader:
         assert cfg.mcp_gateway.stub_servers == []
         assert cfg.mcp_gateway.enabled is False
 
-    @pytest.mark.usefixtures("runtime_fabric_on")
-    def test_a_cleared_list_survives_the_load(self, tmp_path) -> None:
+    def test_a_cleared_list_survives_the_load(self, tmp_path, added) -> None:
         cfg = _load_from_dict(
             {
                 "mcp_gateway": {
@@ -149,17 +151,10 @@ class TestThroughTheLoader:
             },
             tmp_path,
         )
-        assert cfg.mcp_gateway.stub_servers == _CONTROL_PLANE
+        assert cfg.mcp_gateway.stub_servers == added
 
-    @pytest.mark.usefixtures("runtime_fabric_on")
-    def test_the_shipped_default_stubs_only_the_control_plane(self, tmp_path) -> None:
-        """No mcp_gateway section at all — the state of a fresh install: sharing is
-        on, so Kiro Crew's own servers are stubbed and no server of the operator's."""
+    def test_the_shipped_default_is_empty(self, tmp_path, added) -> None:
+        """No mcp_gateway section at all — the state of a fresh install: no server
+        of the operator's is stubbed, and Kiro Crew's own only where sharing is on."""
         cfg = _load_from_dict({}, tmp_path)
-        assert cfg.mcp_gateway.stub_servers == _CONTROL_PLANE
-
-    # With the runtime fabric off: main's own test, as main has it.
-    def test_the_shipped_default_is_empty(self, tmp_path) -> None:
-        """No mcp_gateway section at all — the state of a fresh install."""
-        cfg = _load_from_dict({}, tmp_path)
-        assert cfg.mcp_gateway.stub_servers == []
+        assert cfg.mcp_gateway.stub_servers == added

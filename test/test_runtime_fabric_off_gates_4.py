@@ -17,17 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew import env
-from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 from kiro_crew.mcp_gateway.daemon import control
-
-
-@pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric(request, monkeypatch) -> bool:
-    if request.param:
-        request.getfixturevalue("runtime_fabric_on")
-    else:
-        monkeypatch.delenv(RUNTIME_FABRIC_ENV, raising=False)
-    return request.param
 
 
 @pytest.mark.asyncio

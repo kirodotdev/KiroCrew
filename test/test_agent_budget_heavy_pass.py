@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from runtime_fabric_fakes import Clock
 
 from kiro_crew.agent_budget import (
     BACKGROUND_PROMOTE_SECS,
@@ -39,14 +40,6 @@ def _budget_clock_still(_floor_monkeypatch):
     from kiro_crew.testing.clock import ManualClock
 
     ManualClock().install(_floor_monkeypatch, agent_budget)
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 class _EveryServer:
@@ -87,7 +80,7 @@ def _budget(cls=AgentBudget, clock=None, width=WIDTH, lifted=False) -> AgentBudg
         read_free=read,
         read_machine=lambda: 230,
         floor=0,
-        clock=clock or _Clock(),
+        clock=clock or Clock(),
         cap_enabled=lambda: False,
         memory_lifted=lambda: lifted,
         engine_shares=lambda: True,
@@ -115,7 +108,7 @@ def _scene(cls) -> tuple[set, set, int]:
     """90 every-server claims, then the light claims; then 121 s later a new child.
     Returns (light keys started at once, started after 121 s incl. the new child,
     heavy claims held)."""
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(cls, clock)
 
     async def run() -> tuple[set, set, int]:
@@ -247,7 +240,7 @@ def test_the_fairest_pick_is_granted_at_its_own_weight(monkeypatch):
 def test_a_heavy_waiter_waits_while_lighter_claims_hold_in_use_above_its_line():
     """No bound: it is granted as soon as in_use + its weight fits its line again,
     and not before, however long it waited."""
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(AgentBudget, clock)
 
     async def run() -> None:

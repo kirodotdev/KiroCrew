@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from mcp_http_front_helpers import grant_frame
 from test_mcp_http_grant_lifecycle import (  # noqa: F401 -- fixtures register by import
     _SOCK,
     ME,
@@ -177,13 +178,7 @@ async def test_an_unanswered_grant_handed_to_a_collector_is_revoked_once_it_sett
 
 def test_a_grant_that_lands_after_its_revoke_is_refused() -> None:
     assert hf.apply_revoke({"stub_session_token": "stub-late"}, ME, ME) == {"type": "http-revoked"}
-    frame = {
-        "token": secrets.token_hex(32),
-        "pid": ME,
-        "caller": {"session_key": "dashboard:l"},
-        "servers": {"kirocrew-core": []},
-        "stub_session_token": "stub-late",
-    }
+    frame = grant_frame(secrets.token_hex(32), "stub-late", "dashboard:l", pid=ME)
 
     assert hf.apply_grant(frame, ME, ME)["type"] == "http-refused"
     assert hf._GRANTS == {}

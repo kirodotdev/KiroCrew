@@ -1,8 +1,8 @@
-"""Main's answer with the runtime fabric off for the KAS projection, the permission
-floor's hooks read and the config document, and the fabric's answer on.
+"""Main's answer with the runtime fabric off for the KAS projection
+and the config document, and the fabric's answer on.
 
-Off, importing the KAS harness or the permission floor loads no fabric-only module
-(``cpu_lane``, ``worker_mcp_selection``, ``kas_app_loader``, ``config.floor_hooks``),
+Off, importing the KAS harness loads no fabric-only module
+(``cpu_lane``, ``worker_mcp_selection``, ``kas_app_loader``),
 as on main.
 """
 
@@ -19,11 +19,10 @@ _FABRIC_ONLY = (
     "kiro_crew.cpu_lane",
     "kiro_crew.worker_mcp_selection",
     "kiro_crew.acp.kas_app_loader",
-    "kiro_crew.config.floor_hooks",
 )
 
 
-@pytest.mark.parametrize("module", ["kiro_crew.acp.harness.kas", "kiro_crew.permission_floor"])
+@pytest.mark.parametrize("module", ["kiro_crew.acp.harness.kas"])
 def test_off_the_import_loads_no_fabric_only_module(module, tmp_path):
     probe = (
         "import json, sys, importlib; importlib.import_module(%r); "

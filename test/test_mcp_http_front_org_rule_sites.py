@@ -21,7 +21,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import grant_frame, registers_name_only, release, start_front
 
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_provider_mcp_reinject import apply_pending_mcp_reinjection
@@ -232,22 +232,15 @@ async def _daemon(reader, writer, identity) -> None:
 async def test_a_regrant_the_daemon_already_holds_takes_the_verdict_it_carries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     await start_front(_daemon, backend_up=lambda register: True)
     try:
-        frame = {
-            "type": "http_grant",
-            "token": "d" * 64,
-            "pid": os.getpid(),
-            "pid_start_id": None,
-            "stub_session_token": STUB,
-            "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
-            "servers": {"kirocrew-core": [], THIRD: []},
-        }
+        frame = grant_frame(
+            "d" * 64,
+            STUB,
+            caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+            servers={"kirocrew-core": [], THIRD: []},
+        )
         http_front.apply_grant(frame, os.getpid(), os.getpid())
         grant = http_front._GRANTS[http_front.token_digest(frame["token"])]
         assert grant.rule == http_rule.PENDING

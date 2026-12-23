@@ -266,6 +266,9 @@ from conftest_knowledge_store import _knowledge_store_cross_thread_close  # noqa
 from conftest_limits_on import (  # noqa: E402,F401 -- bound for pytest
     _runtime_fabric_off,
     budget_reads_planted_memory,
+    fabric,
+    fabric_off_and_on,
+    runtime_fabric_off,
     runtime_fabric_on,
 )
 
@@ -695,6 +698,7 @@ from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and 
 from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_session_control_replays,
 )
+from conftest_resets_session_health import _forget_session_health  # noqa: E402,F401
 from conftest_resets_session_mounts import _forget_session_workspaces  # noqa: E402,F401
 from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_mcp_listing_logs,

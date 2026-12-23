@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import grant_frame, registers_name_only, release, start_front
 
 from kiro_crew.mcp_gateway import http_front, http_session
 
@@ -27,11 +27,7 @@ def clock(monkeypatch):
     """The front's clock, moved by the test: ``clock.now`` seconds."""
     fake = SimpleNamespace(now=1000.0)
     monkeypatch.setattr(http_front, "time", SimpleNamespace(monotonic=lambda: fake.now))
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     yield fake
     release()
     http_front._GRANTS.clear()
@@ -42,15 +38,11 @@ async def _daemon(reader: Any, writer: Any, identity: Any) -> None:
 
 
 def _frame(n: int, *, regrant: bool) -> dict[str, Any]:
-    frame: dict[str, Any] = {
-        "type": "http_grant",
-        "token": f"{n:064d}",
-        "pid": ME,
-        "pid_start_id": None,
-        "stub_session_token": f"stub-{n}",
-        "caller": {"session_key": f"dashboard:chat-{n}", "session_type": "dashboard"},
-        "servers": {"kirocrew-core": []},
-    }
+    frame: dict[str, Any] = grant_frame(
+        f"{n:064d}",
+        f"stub-{n}",
+        caller={"session_key": f"dashboard:chat-{n}", "session_type": "dashboard"},
+    )
     if regrant:
         frame["regrant"] = True
     return frame
@@ -111,25 +103,18 @@ async def test_rf_row_61_re_grants_never_keep_it_open_past_its_total_bound(clock
         await http_front.stop()
 
 
+@pytest.mark.parametrize(
+    "frame, answer",
+    [({"regrant": False}, "http-granted"), ({"peer": ME + 1}, "http-refused")],
+    ids=["first-grant", "owner-check-refused"],
+)
 @pytest.mark.asyncio
-async def test_a_first_grant_does_not_move_it(clock):
+async def test_a_first_grant_or_a_refused_frame_does_not_move_it(clock, frame, answer):
     await start_front(_daemon, regrant_pending=True)
     try:
         start = clock.now
         clock.now = start + BOUND - 1
-        assert _take(1, regrant=False) == "http-granted"
-        assert not _open_at(clock, start + BOUND)
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
-async def test_a_frame_the_owner_check_refuses_does_not_move_it(clock):
-    await start_front(_daemon, regrant_pending=True)
-    try:
-        start = clock.now
-        clock.now = start + BOUND - 1
-        assert _take(1, peer=ME + 1) == "http-refused"
+        assert _take(1, **frame) == answer
         assert not _open_at(clock, start + BOUND)
     finally:
         await http_front.stop()

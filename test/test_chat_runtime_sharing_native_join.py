@@ -13,24 +13,16 @@ import asyncio
 
 import pytest
 from chat_runtime_sharing_helpers import _PlacementProvider, confirming, make_placement
+from runtime_fabric_fakes import LiveRuntime
 
 import kiro_crew.runtime_ownership as ro
 from kiro_crew.acp import chat_runtime_sharing_fabric
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.providers import chat_share
-from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 #: The head's sharing rules are the runtime fabric's; main's preview answer is
 #: pinned by main's own copy of these tests (Guard 3).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
-
-
-class _Runtime:
-    def __init__(self, offset: int) -> None:
-        self.pid = UNALLOCATABLE_PID + offset
-
-    def is_alive(self) -> bool:
-        return True
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +40,7 @@ def _place_two(monkeypatch, *, engine_ready: bool) -> list[object]:
         chat_runtime_sharing_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): engine_ready
     )
     monkeypatch.setattr(chat_share, "agent_pins_tool_surface", lambda w, a, t, **_kw: False)
-    runtimes = iter([_Runtime(n) for n in range(1, 9)])
+    runtimes = iter([LiveRuntime(n) for n in range(1, 9)])
 
     async def spawn():
         return next(runtimes)

@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state, drain_background_tasks
+from runtime_fabric_fakes import Clock
 
 from kiro_crew import cpu_lane
 from kiro_crew import fabric_slots_push as slots_push_fabric
@@ -48,14 +49,6 @@ ROW_S = slots_frame.SLOT_PASS_SLICE_S / ROWS_PER_SLICE
 STEPS = 50
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 class _Ws(dict):
     closed = False
 
@@ -72,21 +65,21 @@ class _Turn:
 
 
 @pytest.fixture
-def pass_clock(monkeypatch, tmp_path) -> _Clock:
-    fake = _Clock()
+def pass_clock(monkeypatch, tmp_path) -> Clock:
+    fake = Clock(0.0)
     monkeypatch.setattr("kiro_crew.dashboard.state._pass_clock", fake)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     return fake
 
 
 @pytest.fixture
-def lane_clock(monkeypatch) -> _Clock:
-    fake = _Clock()
+def lane_clock(monkeypatch) -> Clock:
+    fake = Clock(0.0)
     monkeypatch.setattr(cpu_lane, "_now", fake)
     return fake
 
 
-def _state(monkeypatch, clock: _Clock, built: list[str], n: int = ROWS) -> DashboardState:
+def _state(monkeypatch, clock: Clock, built: list[str], n: int = ROWS) -> DashboardState:
     state = DashboardState(
         sessions=MagicMock(count=0),
         crons=MagicMock(list_jobs=MagicMock(return_value=[]), status=MagicMock(return_value={})),
@@ -98,7 +91,7 @@ def _state(monkeypatch, clock: _Clock, built: list[str], n: int = ROWS) -> Dashb
 
 
 def _fill(
-    monkeypatch, state: DashboardState, clock: _Clock, built: list[str], n: int
+    monkeypatch, state: DashboardState, clock: Clock, built: list[str], n: int
 ) -> DashboardState:
     """*n* rows on *state*'s list, each built at ROW_S fake seconds, recorded in *built*."""
     state._serving_loop = asyncio.get_running_loop()
@@ -354,9 +347,17 @@ async def _run(state, person: bool = True, **turn: Any) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("person, open_while_waiting", [(True, 1), (False, 0)])
+@pytest.mark.parametrize(
+    "turn, open_while_waiting",
+    [
+        ({"person": True}, 1),
+        ({"person": False}, 0),
+        ({"_prompt_depth": 1}, 1),  # a nested ``/prompts get`` turn, which is not timed
+    ],
+    ids=["person", "background", "nested"],
+)
 async def test_a_persons_turn_opens_the_window_and_its_first_event_closes_it(
-    tmp_path, monkeypatch, person, open_while_waiting
+    tmp_path, monkeypatch, turn, open_while_waiting
 ):
     seen: list[int] = []
 
@@ -366,7 +367,7 @@ async def test_a_persons_turn_opens_the_window_and_its_first_event_closes_it(
         seen.append(_framing())
         yield LLMEvent(kind=EVENT_COMPLETE)
 
-    await _run(_turn_state(tmp_path, monkeypatch, stream), person=person)
+    await _run(_turn_state(tmp_path, monkeypatch, stream), **turn)
     # A background turn (a worker, a conductor's wake) never holds a slice.
     assert seen == [open_while_waiting, 0]
     assert _framing() == 0
@@ -545,22 +546,6 @@ async def test_a_rounds_second_wait_times_out_on_what_its_budget_has_left(monkey
     finally:
         cpu_lane.person_frame_close(first)
         cpu_lane.person_frame_close(second)
-
-
-@pytest.mark.asyncio
-async def test_an_untimed_nested_turns_first_event_closes_the_window(tmp_path, monkeypatch):
-    """A nested ``/prompts get`` turn is not timed; its first event still closes the window."""
-    seen: list[int] = []
-
-    async def stream(*_a, **_k):
-        seen.append(_framing())
-        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Done.")
-        seen.append(_framing())
-        yield LLMEvent(kind=EVENT_COMPLETE)
-
-    await _run(_turn_state(tmp_path, monkeypatch, stream), _prompt_depth=1)
-    assert seen == [1, 0]
-    assert _framing() == 0
 
 
 # -- a pass the send's own push starts before dispatch: the turn opens the gate first ------

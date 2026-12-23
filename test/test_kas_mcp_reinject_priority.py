@@ -19,6 +19,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from mcp_http_front_helpers import grant_frame, registers_name_only
 
 from kiro_crew import cpu_lane
 from kiro_crew.acp import session_provider_mcp_reinject as reinject
@@ -149,22 +150,14 @@ def test_the_grant_line_names_the_session_its_origin_and_a_re_grant(monkeypatch,
     from kiro_crew.mcp_gateway import http_front
 
     monkeypatch.setattr(http_front, "http_port", lambda: PORT)
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(http_front, "_backend_up", lambda register: True)
-    frame = {
-        "type": "http_grant",
-        "token": "f" * 64,
-        "pid": os.getpid(),
-        "pid_start_id": None,
-        "stub_session_token": "stub-log",
-        "caller": {"session_key": "dashboard:chat\nforged", "origin": ORIGIN_PERSON},
-        "servers": {"kirocrew-core": []},
-        "regrant": True,
-    }
+    frame = grant_frame(
+        "f" * 64,
+        "stub-log",
+        caller={"session_key": "dashboard:chat\nforged", "origin": ORIGIN_PERSON},
+        regrant=True,
+    )
     try:
         with caplog.at_level(logging.INFO, logger=http_front.logger.name):
             http_front.apply_grant(frame, os.getpid(), os.getpid())

@@ -338,10 +338,9 @@ def entered_recall_pool(monkeypatch):
     pool.shutdown(wait=True)
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.asyncio
 async def test_server_deadline_retains_running_worker_admission(
-    entered_recall_pool, expire_recall_deadline
+    fabric_off_and_on, entered_recall_pool, expire_recall_deadline
 ):
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
 
@@ -360,7 +359,8 @@ async def test_server_deadline_retains_running_worker_admission(
             await await_until(task, what="the recall deadline")
         assert len(entered_recall_pool) == 1
         admission = asyncio.get_running_loop()._kirocrew_recall_admission
-        assert admission._value == pools._EMBED_ADMISSION_WIDTH - 1
+        width = pools._EMBED_ADMISSION_WIDTH if fabric_off_and_on else pools._MAX_EMBED_WORKERS
+        assert admission._value == width - 1
         assert await pools.run_in_embed_pool(lambda: "prompt") == "prompt"
     finally:
         release.set()

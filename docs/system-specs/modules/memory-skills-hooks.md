@@ -9554,6 +9554,29 @@ needs the body most — one matching no metadata — would be the one that reads
 `SKILL.md` present, at a cost following total body bytes rather than the number of
 matches. Global metadata is persisted beside body terms with the same file identity
 fingerprint; a new loader can reuse both without reading unchanged skill files.
+Metadata rows are keyed by path and a listing only adds them, so after a catalog
+build has stored and published its list, the metadata prune drops the rows (and
+their `skill_meta_term` rows) whose `SKILL.md` is missing. The build releases its
+waiters at publication and leaves the prune as a job (`_prune_job`) for the catalog
+worker, which runs one batch of it (`SkillSearchIndex.prune_metadata_batch`) at a
+time and only when no build is queued, so no waiter and no other scope waits on
+its stats. While a batch runs it holds the index handle (`_metadata_pruning`), so a
+`close()` that lands meanwhile leaves shutting the index down to that batch. It checks only
+paths under the building loader's own roots or an app provider's skill roots, and
+leaves every other row alone, because loaders with other roots share the file. Each
+such path with a `..` part is refused, since the root check compares text. The rest go
+through `validate_file_path` first, which refuses a Windows UNC share
+or a link to one before anything resolves it; a refused path keeps its row, and only
+the canonical path it returns is stat'ed, after a check that it too sits under those
+roots. A row is deleted only when that stat says
+the file does not exist; a permission or I/O error keeps it. Each batch is a window
+of at most 500 rows by rowid, cut before any field is checked, so a run of rejected
+rows cannot widen it. Inside the window SQL returns no field for a path or fingerprint that is not text of at most 4,096
+bytes, counted on the stored bytes so a NUL does not end the count, and returns the
+rest as bytes. Each row is decoded on its own, and a row that is not valid UTF-8 or
+holds a NUL is skipped while the sweep goes on. The stats run outside the index lock, and the delete names the
+fingerprint read with the row, so a row a listing rewrote in between keeps its new
+value.
 Metadata also stores a digest of the complete global skill file. Ranked search
 uses that digest to collapse byte-identical mirrors without reopening their bodies;
 paginated listing and exact-key reads retain every key. Schema changes rebuild this

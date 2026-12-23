@@ -109,36 +109,23 @@ def test_a_stop_during_the_pace_sleep_drops_that_resume(monkeypatch) -> None:
     assert world.sent == [] and world.told == ["a"]
 
 
-def test_a_stop_while_the_resume_is_prepared_drops_its_dispatch(monkeypatch) -> None:
-    async def main() -> _World:
-        world = _World(monkeypatch, ["a"])
-        world.prepare_gate = asyncio.Event()
-        loop = asyncio.ensure_future(world.rec._run())
-        await asyncio.wait_for(world.prepared.wait(), 30)  # between the sleep and the dispatch
-        assert world.stop("a") is True
-        world.prepare_gate.set()
-        await finished(loop, "rec._run()")
-        await finished(asyncio.gather(*list(world.rec.inflight)), "the started resumes")
-        return world
-
-    world = asyncio.run(main())
-    assert world.sent == [] and world.told == ["a"] and world.rec.due == {}
-
-
-def test_a_stop_while_a_signed_out_resume_is_prepared_drops_its_dispatch(monkeypatch) -> None:
+@pytest.mark.parametrize("signed_out", [False, True], ids=["due", "signed-out"])
+def test_a_stop_while_the_resume_is_prepared_drops_its_dispatch(monkeypatch, signed_out) -> None:
     """The sign-in poll picks a parked worker into ``due`` as a due one is, so a Stop
-    between the poll's send and the dispatch drops it."""
-    monkeypatch.setattr(
-        wr, "SIGN_IN_POLL_SECS", 0.0
-    )  # flake-ok: the poll runs at the loop's first pass; no assertion rides on it
+    between the poll's send, or the sleep, and the dispatch drops it."""
+    if signed_out:
+        monkeypatch.setattr(
+            wr, "SIGN_IN_POLL_SECS", 0.0
+        )  # flake-ok: the poll runs at the loop's first pass; no assertion rides on it
 
     async def main() -> _World:
-        world = _World(monkeypatch, [])
-        world.rec.state._slots["a"] = _slot("a")
-        world.rec.signed_out.add("a")
+        world = _World(monkeypatch, [] if signed_out else ["a"])
+        if signed_out:
+            world.rec.state._slots["a"] = _slot("a")
+            world.rec.signed_out.add("a")
         world.prepare_gate = asyncio.Event()
         loop = asyncio.ensure_future(world.rec._run())
-        await asyncio.wait_for(world.prepared.wait(), 30)  # between the poll and the dispatch
+        await asyncio.wait_for(world.prepared.wait(), 30)  # just before the dispatch
         assert world.stop("a") is True
         world.prepare_gate.set()
         await finished(loop, "rec._run()")

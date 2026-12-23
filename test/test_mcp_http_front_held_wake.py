@@ -9,14 +9,19 @@ is judged again by ``_authorized`` at every exit, and leaves the table as it goe
 from __future__ import annotations
 
 import asyncio
-import json
 import math
 import os
 import time
 from typing import Any, Optional
 
 import pytest
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import (
+    echo_daemon,
+    grant_frame,
+    registers_name_only,
+    release,
+    start_front,
+)
 
 from kiro_crew.mcp_gateway import http_front
 from kiro_crew.testing.wait import finished
@@ -27,11 +32,7 @@ A, B = "a" * 64, "b" * 64
 
 @pytest.fixture(autouse=True)
 def _clean(_floor_monkeypatch):
-    _floor_monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(_floor_monkeypatch)
     yield
     release()
     http_front._GRANTS.clear()
@@ -53,30 +54,12 @@ def parked(monkeypatch):
     return event
 
 
-async def _daemon(reader: Any, writer: Any, identity: Any) -> None:
-    await reader.readline()
-    writer.write(b'{"type":"registered"}\n')
-    await reader.readline()
-    writer.write(b'{"type":"ready"}\n')
-    await writer.drain()
-    while line := await reader.readline():
-        msg = json.loads(line)
-        if "id" in msg and "method" in msg:
-            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": {}}
-            writer.write(json.dumps(reply).encode() + b"\n")
-            await writer.drain()
-
-
 def _grant(token: str) -> None:
-    frame = {
-        "type": "http_grant",
-        "token": token,
-        "pid": ME,
-        "pid_start_id": None,
-        "stub_session_token": f"stub-{token[0]}",
-        "caller": {"session_key": f"dashboard:chat-{token[0]}", "session_type": "dashboard"},
-        "servers": {"kirocrew-core": []},
-    }
+    frame = grant_frame(
+        token,
+        f"stub-{token[0]}",
+        caller={"session_key": f"dashboard:chat-{token[0]}", "session_type": "dashboard"},
+    )
     assert http_front.apply_grant(frame, ME, ME)["type"] == "http-granted"
 
 
@@ -111,7 +94,7 @@ def _waiters(token: str) -> set:
 
 
 async def _front(until: float = math.inf) -> int:
-    port = await start_front(_daemon, regrant_pending=True)
+    port = await start_front(echo_daemon, regrant_pending=True)
     http_front._STATE["regrant_until"] = until
     return port
 

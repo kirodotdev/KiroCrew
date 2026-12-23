@@ -123,7 +123,7 @@ import json
 import logging
 import os
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional
 
 from kiro_crew import platform_compat
@@ -131,6 +131,7 @@ from kiro_crew.mcp_gateway import read_limits
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 from kiro_crew.mcp_gateway.hashing import format_pool_label
 from kiro_crew.mcp_gateway.read_limits import _config_readable_at_import
+from kiro_crew.mcp_gateway.resident_slot import ResidentSlot
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
@@ -338,6 +339,12 @@ class PoolKey:
         payload = json.dumps(asdict(self), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+    def without_build(self) -> "PoolKey":
+        """This key with ``binary_version`` blanked: the same server launched the
+        same way, whichever build of its binary. ``max_backends`` counts these,
+        so a server's older builds take no slot beside its newest one."""
+        return replace(self, binary_version="")
+
     def human_readable(self) -> str:
         """Short log-friendly label. NOT collision-resistant — use
         :meth:`stable_hash` as the actual pool dict key.
@@ -364,6 +371,7 @@ class BackendUnavailable(RuntimeError):
 class PoolAtCapacity(RuntimeError):
     """Raised by :meth:`BackendPool.add` when the pool is full and no idle
     backend can be evicted to make room (every slot is actively attached).
+    A new build of a server already in the pool is never refused for this.
     The connection handler turns this into a ``rejected`` reply of class
     ``capacity`` carrying ``retry_after_secs`` and NO ``fallback`` tag: this is
     a property of the host, not of the target, so authorising the stub's own
@@ -426,44 +434,6 @@ class ServerDrain:
     evicted: int
     draining: int
     private: int
-
-
-class ResidentSlot:
-    """One ``max_backends`` slot claimed BEFORE its backend is spawned.
-
-    A capacity check that runs only in ``add`` runs AFTER the spawn: under
-    pressure the daemon forks a process it then has to reap, and a stub learns
-    it is refused only after paying for the fork. A slot is taken by
-    :meth:`BackendPool.reserve_resident_slot` while nothing is spawned yet,
-    counts against capacity from that moment, and is CONSUMED by ``add`` when
-    the backend lands (the slot becomes the pool entry). ``release`` gives
-    it back on any failure between the two and is idempotent; releasing a
-    consumed slot is a no-op, since the entry owns the capacity then.
-    """
-
-    __slots__ = ("_pool", "digest", "_state")
-
-    def __init__(self, pool: "BackendPool", digest: str) -> None:
-        self._pool = pool
-        self.digest = digest
-        self._state = "pending"
-
-    @property
-    def pending(self) -> bool:
-        return self._state == "pending"
-
-    @property
-    def consumed(self) -> bool:
-        return self._state == "consumed"
-
-    def _consume(self) -> None:
-        self._state = "consumed"
-
-    def release(self) -> None:
-        if self._state != "pending":
-            return
-        self._state = "released"
-        self._pool._release_resident_slot(self)
 
 
 class BackendPool:
@@ -694,7 +664,8 @@ class BackendPool:
         evicted via LRU policy (lowest ``last_used_at``) before insertion.
         A backend with active refcount is NOT a valid eviction target —
         :meth:`_pick_lru_idle_locked` returns ``None`` if every entry is
-        in use, and ``add`` then raises :class:`PoolAtCapacity`. The spawn path
+        in use, and ``add`` then raises :class:`PoolAtCapacity` unless a
+        server's other builds fill the pool (:meth:`_make_room_locked`). The spawn path
         in :meth:`get_or_create` translates that into a classed ``capacity``
         rejection the stub must WAIT on -- never an authorisation to run the
         backend unpooled, which would put the launch outside every budget.
@@ -730,14 +701,8 @@ class BackendPool:
                 # The capacity check already ran when the slot was reserved,
                 # before the spawn; the slot now becomes the entry.
                 slot._consume()
-            elif len(self._backends) + len(self._resident_pending) >= self._max_backends:
-                evicted = await self._evict_lru_locked()
-                if evicted is None:
-                    self._capacity_rejects += 1
-                    raise PoolAtCapacity(
-                        f"pool at capacity ({self._max_backends}) and no idle "
-                        f"backend to evict for {key.human_readable()}"
-                    )
+            else:
+                await self._make_room_locked(key)
             self._backends[digest] = backend
             self.live_set_changed.set()
             if reserve:
@@ -1067,8 +1032,9 @@ class BackendPool:
         """Claim a ``max_backends`` slot for ``key`` BEFORE spawning into it.
 
         Raises :class:`PoolAtCapacity` when the pool is full of attached or
-        already-claimed entries and no idle one can be LRU-evicted -- with
-        nothing spawned, so the caller has nothing to reap. Idempotent per
+        already-claimed entries and no idle one can be LRU-evicted
+        (:meth:`_make_room_locked`) -- with nothing
+        spawned, so the caller has nothing to reap. Idempotent per
         digest while a claim is pending: the per-key spawn lock means one spawn
         per digest is in flight, and a blue-green retry inside it reuses the
         same slot. A digest that already has a live entry gets a consumed
@@ -1079,20 +1045,49 @@ class BackendPool:
             pending = self._resident_pending.get(digest)
             if pending is not None:
                 return pending
-            slot = ResidentSlot(self, digest)
+            slot = ResidentSlot(self, digest, key.without_build())
             if digest in self._backends:
                 slot._consume()
                 return slot
-            if len(self._backends) + len(self._resident_pending) >= self._max_backends:
-                evicted = await self._evict_lru_locked()
-                if evicted is None:
-                    self._capacity_rejects += 1
-                    raise PoolAtCapacity(
-                        f"pool at capacity ({self._max_backends}) and no idle "
-                        f"backend to evict for {key.human_readable()}"
-                    )
+            await self._make_room_locked(key)
             self._resident_pending[digest] = slot
             return slot
+
+    async def _make_room_locked(self, key: PoolKey) -> None:
+        """Make room for a new entry under ``key`` or raise :class:`PoolAtCapacity`.
+
+        Caller MUST hold ``self._lock``. The cap counts servers, not builds
+        (:meth:`PoolKey.without_build`): an upgrade re-keys a server while old
+        stubs stay attached, and counting every build refused the new one. So a
+        new build of a counted server, or another server while fewer than the
+        cap are counted, is admitted with nothing evicted. Only for a server with
+        no slot at a full count does the LRU evict another server's backends, and
+        only from a server whose entries can all go, since that frees a slot.
+        """
+        while (entries := len(self._backends) + len(self._resident_pending)) >= self._max_backends:
+            counted = {b.pool_key.without_build() for b in self._backends.values()}
+            counted.update(s.key for s in self._resident_pending.values())
+            if key.without_build() in counted or len(counted) < self._max_backends:
+                logger.info(
+                    "pool holds %d entries (cap %d); admitting %s, since a server's "
+                    "other builds take no slot of their own",
+                    entries,
+                    self._max_backends,
+                    key.human_readable(),
+                )
+                return
+            # A slot frees only once every entry of one server has gone, so the
+            # LRU takes from one server whose entries can all go; evicting part
+            # of a server still in use frees nothing.
+            if await self._evict_lru_locked(self._freeable_server_locked().__contains__) is None:
+                break
+        else:
+            return
+        self._capacity_rejects += 1
+        raise PoolAtCapacity(
+            f"pool at capacity ({self._max_backends}) and no idle "
+            f"backend to evict for {key.human_readable()}"
+        )
 
     def _release_resident_slot(self, slot: ResidentSlot) -> None:
         # Synchronous: a dict pop on the single event loop needs no lock, and
@@ -1248,12 +1243,14 @@ class BackendPool:
             await asyncio.shield(asyncio.gather(*reaps))
         return len(stale)
 
-    async def _evict_lru_locked(self) -> Optional["Backend"]:
-        """Pick and remove the least-recently-used idle backend. Caller
-        MUST hold ``self._lock``. Returns the evicted backend (NOT yet
-        shut down) or ``None`` if no entry is evictable.
+    async def _evict_lru_locked(
+        self, eligible: Callable[[str], bool] = lambda _digest: True
+    ) -> Optional["Backend"]:
+        """Pick and remove the least-recently-used idle backend whose digest
+        ``eligible`` accepts. Caller MUST hold ``self._lock``. Returns the
+        evicted backend (NOT yet shut down) or ``None`` if no entry is evictable.
         """
-        victim = self._pick_lru_idle_locked()
+        victim = self._pick_lru_idle_locked(eligible)
         if victim is None:
             return None
         digest, backend = victim
@@ -1274,27 +1271,49 @@ class BackendPool:
         self.spawn_shutdown(backend)
         return backend
 
-    def _pick_lru_idle_locked(self) -> Optional[tuple[str, "Backend"]]:
-        """Find the idle (refcount=0, unreserved) entry with the smallest
-        ``last_used_at``. Returns ``None`` if every entry is in use or
-        reserved. Caller MUST hold ``self._lock``.
+    def _pick_lru_idle_locked(
+        self, eligible: Callable[[str], bool] = lambda _digest: True
+    ) -> Optional[tuple[str, "Backend"]]:
+        """Find the idle (refcount=0, unreserved) entry whose digest
+        ``eligible`` accepts with the smallest ``last_used_at``. Returns
+        ``None`` if every such entry is in use or reserved. Caller MUST hold
+        ``self._lock``.
         """
         oldest: Optional[tuple[str, "Backend"]] = None
         for digest, backend in self._backends.items():
-            if backend.refcount != 0:
-                continue
-            if digest in self._reserved_digests:
-                continue
-            # A pinned (prewarmed) backend is never the LRU victim under
-            # capacity pressure — it is the warm backend a later attach reuses.
-            # The pinned set is bounded by the prewarm count, so skipping it
-            # cannot deadlock the cap; a dead pinned slot is still recycled by
-            # the heartbeat sweeper.
-            if backend.pinned:
+            if not eligible(digest) or not self._lru_evictable_locked(digest, backend):
                 continue
             if oldest is None or backend.last_used_at < oldest[1].last_used_at:
                 oldest = (digest, backend)
         return oldest
+
+    def _lru_evictable_locked(self, digest: str, backend: "Backend") -> bool:
+        """Whether the capacity LRU may take ``backend``: idle and unreserved.
+
+        A pinned (prewarmed) backend is never the LRU victim under capacity
+        pressure — it is the warm backend a later attach reuses. The pinned set
+        is bounded by the prewarm count, so skipping it cannot deadlock the cap;
+        a dead pinned slot is still recycled by the heartbeat sweeper. Caller
+        MUST hold ``self._lock``.
+        """
+        return backend.refcount == 0 and digest not in self._reserved_digests and not backend.pinned
+
+    def _freeable_server_locked(self) -> set[str]:
+        """Digests of the least recently used server whose every entry the LRU
+        may take and which has no pending slot, or an empty set: evicting those
+        frees one ``max_backends`` slot. Caller MUST hold ``self._lock``."""
+        pending = {slot.key for slot in self._resident_pending.values()}
+        servers: dict[PoolKey, list[tuple[str, "Backend"]]] = {}
+        for digest, backend in self._backends.items():
+            servers.setdefault(backend.pool_key.without_build(), []).append((digest, backend))
+        best: Optional[tuple[float, set[str]]] = None
+        for server, entries in servers.items():
+            if server in pending or not all(self._lru_evictable_locked(d, b) for d, b in entries):
+                continue
+            last_used = max(b.last_used_at for _, b in entries)
+            if best is None or last_used < best[0]:
+                best = (last_used, {d for d, _ in entries})
+        return best[1] if best is not None else set()
 
     async def drain_all_to_bluegreen(
         self,

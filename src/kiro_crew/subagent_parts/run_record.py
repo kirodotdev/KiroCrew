@@ -998,7 +998,8 @@ class SubagentInfo:
     # and a retry carry it (``subagent_backend_guards.consent_covers``).
     guard_consent: tuple | None = field(default=None, kw_only=True)
     # The line saying this run's backend runs without its agent's guards, when no
-    # dashboard tab of its origin could show it; its completion carries it.
+    # dashboard tab of its origin could show it, and the line saying the agent's own
+    # file refuses every shell command; its completion carries both.
     guard_note: str = ""
     # The (agent, backend, guards) set of that line until the run's outcome reaches
     # its parent, which records it as said (``subagent_backend_guards.note_reached``).

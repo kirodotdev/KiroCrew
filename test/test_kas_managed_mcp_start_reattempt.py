@@ -23,7 +23,7 @@ from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.acp.types import METHOD_KAS_MCP_STATUS, METHOD_KAS_TOOLS_CHANGED, JsonRpcMessage
-from kiro_crew.mcp_gateway import backend_handshake
+from kiro_crew.mcp_gateway import backend_handshake, http_rule
 
 # The classifier is imported per call, so a tree without it fails each test that asks
 # it something rather than stopping the whole run at collection.
@@ -378,6 +378,51 @@ def is_front_connection_failure(error: object, token: str, server: str) -> bool:
     from kiro_crew.acp import mcp_reattempt
 
     return mcp_reattempt.is_front_connection_failure(error, token, server)
+
+
+def is_passing_shortage(error: object, server: str) -> bool:
+    from kiro_crew.acp import mcp_reattempt
+
+    return mcp_reattempt.is_passing_shortage(error, _TOKEN, server)
+
+
+@pytest.mark.parametrize("error", ["Error POSTing to endpoint: ", "Error POSTing to endpoint:"])
+def test_the_fronts_empty_refusal_is_a_shortage_only_on_a_front_server(granted, error):
+    granted("kirocrew-cron")
+    assert is_passing_shortage(error, "kirocrew-cron") is True
+    assert is_passing_shortage(error, "github") is False
+    refused = error + '{"error": "unavailable"}'  # a server's own answer says why
+    assert is_passing_shortage(refused, "kirocrew-cron") is False
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "MCP gateway at capacity for rf-echo uid=1: circuit breaker OPEN for server 'rf-echo'",
+        "backend gone: exit rc=1",
+        "the MCP server 'rf-flood' did not start: backend gone: exit rc=1",
+        "the MCP server is not accepting requests",
+        "Connection closed",
+        "spawn /opt/crew/.venv/bin/python EAGAIN",
+        "spawn npx EMFILE",
+        f"the MCP server 'rf-echo' is not started: {http_rule._REFUSALS[http_rule.PENDING]}",
+    ],
+)
+def test_a_start_that_met_a_passing_shortage_qualifies_on_any_path(granted, error, monkeypatch):
+    from kiro_crew.acp import mcp_reattempt
+
+    granted()  # nothing on the front: the server runs as a stub or on its own
+    assert is_passing_shortage(error, "github") is True
+    monkeypatch.setattr(mcp_reattempt, "runtime_fabric_on", lambda: False)
+    assert is_passing_shortage(error, "github") is False
+
+
+@pytest.mark.parametrize(
+    "error", ["spawn nosuchserver ENOENT", "Error: bad flag", "the server said Connection closed"]
+)
+def test_a_fault_of_the_server_itself_is_left_alone(granted, error):
+    granted()
+    assert is_passing_shortage(error, "github") is False
 
 
 def test_fetch_failed_on_a_front_server_qualifies(granted):

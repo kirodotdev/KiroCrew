@@ -102,7 +102,6 @@ src/kiro_crew/channel_containment.py	L5b-2
 src/kiro_crew/cold_start_sizing.py	L3
 src/kiro_crew/conductor_patrol.py	L8a
 src/kiro_crew/conductor_wake.py	L8a
-src/kiro_crew/config/floor_hooks.py	L1
 src/kiro_crew/config/integration_sections.py	L1
 src/kiro_crew/config/live.py	L1
 src/kiro_crew/config/loader_builders.py	L1
@@ -121,6 +120,7 @@ src/kiro_crew/context_assembly/turn.py	L2
 src/kiro_crew/context_assembly/turn_message.py	L9
 src/kiro_crew/context_assembly/worker_mcp.py	L5b-2
 src/kiro_crew/cpu_lane.py	L3
+src/kiro_crew/crew_log/emit_surfaces.py	L7a
 src/kiro_crew/crew_log/projection_budget.py	L7a
 src/kiro_crew/crew_log/projection_catalogue.py	L7a
 src/kiro_crew/crew_log/projection_otel_session_tree.py	L8b
@@ -133,6 +133,7 @@ src/kiro_crew/crew_log/session_tree_projection_seed.py	L8b
 src/kiro_crew/crew_log/slot_index_file.py	L7a
 src/kiro_crew/crew_log/store_retention.py	L8b
 src/kiro_crew/crew_log/store_units.py	L7a
+src/kiro_crew/crew_log/writer.py	L7a
 src/kiro_crew/cron_service/service/run_execution.py	L3
 src/kiro_crew/cron_service/service/run_kill.py	L7b
 src/kiro_crew/cron_service/service/run_teardown.py	L3
@@ -340,7 +341,6 @@ src/kiro_crew/messaging/link.py	L7a
 src/kiro_crew/metrics/chat_runtime_share.py	L1
 src/kiro_crew/metrics/inventory_gauges.py	L1
 src/kiro_crew/notifications/memory_sharing_hint.py	L1
-src/kiro_crew/permission_floor.py	L1
 src/kiro_crew/platform_compat_fdwait.py	L5a
 src/kiro_crew/pod/limits.py	L2
 src/kiro_crew/probes/work_ledger.py	L8a

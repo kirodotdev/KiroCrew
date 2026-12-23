@@ -17,8 +17,8 @@ Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_stall_turn_sessions``, ``_stderr_lines``,
 ``_stdin_stall_death``.
 
-Instance fields read: ``_acp_backend``, ``_first_session_ready``, ``_last_activity``, ``_max_age_secs``,
-``_max_rss_depth``, ``_max_rss_mb``, ``_pid``, ``_process``, ``_session_inits_in_flight``,
+Instance fields read: ``_acp_backend``, ``_first_session_ready``, ``_held_logs``, ``_last_activity``,
+``_max_age_secs``, ``_max_rss_depth``, ``_max_rss_mb``, ``_pid``, ``_process``, ``_session_inits_in_flight``,
 ``_session_queues``, ``_spawn_monotonic``, ``_spawn_start_token``, ``_start_collectors``,
 ``_stderr_task``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
 ``_turn_active_sessions``, ``recording_allowed``.
@@ -32,7 +32,7 @@ import signal
 import time
 from typing import TYPE_CHECKING
 
-from kiro_crew import platform_compat, runtime_death
+from kiro_crew import diagnostics_kiro_home_logs, platform_compat, runtime_death
 from kiro_crew.acp import kas_engine_refusal, kas_extract_repair, runtime_process_tree
 from kiro_crew.acp.kas_engine_refusal import is_kas_engine_refusal_output
 from kiro_crew.acp.session_handle import AcpRuntimeDead
@@ -926,6 +926,10 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
     # "killed" without naming who killed would defeat the attribution the
     # kill path's own docstring requires.
     self._note_reaped(process.returncode, after_kill=False)
+    # Before the engine's next start can delete the runtime's own log folder.
+    await diagnostics_kiro_home_logs.off_loop(
+        diagnostics_kiro_home_logs.keep_exited, getattr(self, "_held_logs", {})
+    )
     if platform_compat.IS_WINDOWS:
         # A sweep ends only the descendants a line names, so drain the whole tree
         # now the way ``_kill_inner`` does, its job included; the drain retires the

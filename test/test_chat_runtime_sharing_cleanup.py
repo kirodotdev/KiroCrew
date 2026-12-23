@@ -24,6 +24,7 @@ from test_chat_runtime_sharing import (
 )
 
 import kiro_crew.runtime_ownership as ro
+from kiro_crew import edition_locks
 from kiro_crew.acp.runtime import AcpRuntimeError
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
@@ -31,7 +32,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
 )
-from kiro_crew.runtime_ownership import authorize_runtime_kill
+from kiro_crew.runtime_ownership import RuntimeOwnership, authorize_runtime_kill
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -635,7 +636,7 @@ class TestAnOversizedSharedProcessDrains:
         finally:
             ro._reset_for_tests()
 
-    def test_the_ceiling_closes_only_a_shared_runtime_over_it(self, monkeypatch):
+    def test_the_ceiling_closes_only_a_shared_runtime_over_it(self, fabric_off_and_on, monkeypatch):
         from types import SimpleNamespace
 
         import kiro_crew.session_cleanup_spare as spare
@@ -651,7 +652,9 @@ class TestAnOversizedSharedProcessDrains:
         assert spare.rss_limit_for(cleanup, 2, 350) == 300  # shared, over: closed
         assert closed == [2]
 
-    def test_the_busy_pass_scales_the_ceiling_like_the_idle_pass(self, monkeypatch):
+    def test_the_busy_pass_scales_the_ceiling_like_the_idle_pass(
+        self, fabric_off_and_on, monkeypatch
+    ):
         # At 1.5x the one-session ceiling, a runtime shared by two chats is within
         # its budget; an unshared one is over it and has its leftovers looked at.
         import logging as _logging
@@ -718,9 +721,10 @@ class _PlacedRuntime(FakeRuntime):
 def fresh_table_fixture(monkeypatch):
     import kiro_crew.providers.chat_share as share_mod
 
-    table = FabricRuntimeOwnership()
+    fabric = edition_locks.runtime_fabric_on()
+    table = FabricRuntimeOwnership() if fabric else RuntimeOwnership()
     monkeypatch.setattr(share_mod, "RUNTIME_OWNERSHIP", table)
-    # With the fabric on the placement takes its leases on ``runtime_ownership.table()``.
+    # The fabric's placement takes its leases on ``runtime_ownership.table()``.
     monkeypatch.setattr("kiro_crew.runtime_ownership.table", lambda: table)
     # The post-acquisition admission re-read (a KAS key carries no spec): no
     # native subagents, as the fake agents here grant none.
@@ -922,7 +926,9 @@ class TestChatSharePlacement:
         assert calls == [first]
         assert b.joined is True
 
-    def test_a_founded_start_logs_which_key_fields_kept_it_off(self, fresh_table, caplog):
+    def test_a_founded_start_logs_which_key_fields_kept_it_off(
+        self, fabric_off_and_on, fresh_table, caplog
+    ):
         # Names and emptiness only: the work directory is the one field that differs.
         own, fresh = _PlacedRuntime(pid=1), _PlacedRuntime(pid=2)
         spawn = spawner(own, fresh)
@@ -940,9 +946,8 @@ class TestChatSharePlacement:
         with caplog.at_level(logging.INFO, logger="kiro_crew.providers.chat_share"):
             asyncio.run(scenario())
         lines = [r.getMessage() for r in caplog.records if "founded:" in r.getMessage()]
-        assert lines[0].startswith(
-            "chat-runtime-sharing founded: no live process in this trust scope"
-        )
+        scope = "trust scope" if fabric_off_and_on else "tree"
+        assert lines[0].startswith(f"chat-runtime-sharing founded: no live process in this {scope}")
         assert "differs from candidate 0 in work_dir(ours=set,theirs=set)" in lines[1]
         assert tree not in "\n".join(lines)
 
@@ -1371,7 +1376,7 @@ class TestResolveChatShare:
             agent.chat_runtime_sharing_harnesses = harnesses
         return SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews), agent=agent)
 
-    def _resolve(self, monkeypatch, previews, provider, **kw):
+    def _resolve(self, monkeypatch, previews, provider, *, fabric=True, **kw):
         import kiro_crew.providers.chat_share as share_mod
         from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
         from kiro_crew.config import live
@@ -1380,7 +1385,9 @@ class TestResolveChatShare:
         cfg = self._cfg(previews, kw.get("harnesses"))
         monkeypatch.setattr(live, "snapshot", lambda: cfg)
         # Sharing follows the runtime fabric: "preview off" here is the fabric off.
-        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0" if previews == _OFF else "1")
+        monkeypatch.setenv(
+            "KIROCREW_RUNTIME_FABRIC", "0" if previews == _OFF or not fabric else "1"
+        )
         reads: list[str] = []
 
         def spec_generation(work_dir, agent):
@@ -1421,7 +1428,9 @@ class TestResolveChatShare:
             launch_agent="",
             remote_workspace=kw.get("remote", False),
         )
-        return asyncio.run(share_fabric.resolve_chat_share(provider, **args)), reads
+        # ``fabric=False`` with a preview on is main's placement, by main's own module.
+        resolve = (share_fabric if fabric else share_mod).resolve_chat_share
+        return asyncio.run(resolve(provider, **args)), reads
 
     def test_preview_off_places_nothing_and_reads_nothing(self, monkeypatch):
         placement, reads = self._resolve(monkeypatch, _OFF, _PlacementProvider())
@@ -1463,7 +1472,9 @@ class TestResolveChatShare:
             )
         assert placement is None
         assert reads == []
-        assert "reason=backend_not_chat_shareable" in caplog.text
+        (refusal,) = [r for r in caplog.records if "ineligible" in r.getMessage()]
+        assert "reason=backend_not_chat_shareable" in refusal.getMessage()
+        assert refusal.levelno == logging.INFO  # met on every start, so not a warning
 
     def test_an_ineligible_start_is_logged_by_reason_and_reads_nothing(self, monkeypatch, caplog):
         with caplog.at_level(logging.WARNING, logger="kiro_crew.providers.chat_share"):
@@ -1528,7 +1539,7 @@ class TestResolveChatShare:
         assert placement is None and reads == []
         assert self.kas_probes == 0
 
-    def test_a_kas_refusal_is_counted_under_its_harness(self, monkeypatch):
+    def test_a_kas_refusal_is_counted_under_its_harness(self, fabric_off_and_on, monkeypatch):
         import kiro_crew.providers.chat_share as share_mod
 
         counted: list[tuple] = []
@@ -1539,6 +1550,7 @@ class TestResolveChatShare:
             monkeypatch,
             {"chat_runtime_sharing": True},
             _PlacementProvider(backend=ACP_BACKEND_KAS),
+            fabric=fabric_off_and_on,
             harnesses={"kas": False},
         )
         assert counted == [("harness_switched_off", {"backend": ACP_BACKEND_KAS})]
@@ -1670,7 +1682,9 @@ class TestResolveChatShare:
         assert placement is None and reads == []
 
     @pytest.mark.parametrize("agent_turns", [True, False])
-    def test_a_claude_chat_shares_whatever_agent_started_turns_says(self, monkeypatch, agent_turns):
+    def test_a_claude_chat_shares_whatever_agent_started_turns_says(
+        self, fabric_off_and_on, monkeypatch, agent_turns
+    ):
         """The shared session handle reads a turn claude starts on its own
         (``session_handle_agent_turns``), so the setting places no claude chat."""
         import kiro_crew.providers.chat_share as share_mod
@@ -1688,6 +1702,7 @@ class TestResolveChatShare:
             monkeypatch,
             {"chat_runtime_sharing": True},
             _PlacementProvider(backend=ACP_BACKEND_CLAUDE),
+            fabric=fabric_off_and_on,
             harnesses={"claude": True},
         )
         assert placement is not None
@@ -1697,7 +1712,7 @@ class TestResolveChatShare:
         [("auto", "", False), (None, "auto", False), (None, "", True), ("plan", "", True)],
     )
     def test_a_claude_chat_in_auto_permission_mode_keeps_its_own_process(
-        self, monkeypatch, caplog, mode, env, shares
+        self, fabric_off_and_on, monkeypatch, caplog, mode, env, shares
     ):
         """Only the per-chat client audits the calls Claude's classifier approves
         unasked, so an ``auto`` chat (its own ask, or the operator's lever) never takes
@@ -1721,7 +1736,11 @@ class TestResolveChatShare:
         provider._client._permission_mode = mode
         with caplog.at_level("WARNING"):
             placement, _ = self._resolve(
-                monkeypatch, {"chat_runtime_sharing": True}, provider, harnesses={"claude": True}
+                monkeypatch,
+                {"chat_runtime_sharing": True},
+                provider,
+                fabric=fabric_off_and_on,
+                harnesses={"claude": True},
             )
         assert (placement is not None) is shares
         assert "is not recognised" not in caplog.text
