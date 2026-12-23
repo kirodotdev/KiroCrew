@@ -9098,7 +9098,7 @@
       "grants_reconsent_slack": "在你设置的 Slack 频道里发布、编辑自己发出的消息，并在它所发起话题串下回复。",
       "grants_reconsent_pods": "读取运行中 Pod 的 API，并在你打开 Pod 时提供登录链接，仅限运行其所指定检出的 Pod。",
       "grants_reconsent_pull_requests": "读取你在代码站点的登录身份能看到的拉取请求，包括其检查和审查评论。",
-      "grants_reconsent_hosts": "在你的 AWS 账户中启动机器（费用由 AWS 向你收取），并删除它启动的机器：默认同时最多 2 台，每台 4 小时。",
+      "grants_reconsent_hosts": "在你的 AWS 账户中启动机器（费用由 AWS 向你收取），并删除它启动的机器：默认同时最多 2 台，每台 4 小时。批准后，应用这样做时不会每次询问。",
       "grants_reconsent_worker_auto_approve": "在它自己的后台会话中批准工具调用，让它们在无人值守时继续工作。",
       "worker_auto_approve_desc": "可以在它自己启动的后台会话中批准工具调用，绝不会在你的对话中。每次授权都会过期、会被审计，并在应用关闭时结束。",
       "chat_slots_desc": "运行显示在该应用下的自有对话会话，并可通过定时器让它们持续运行。绝不包括你的对话。",

@@ -247,6 +247,7 @@ it.each([
   ['removed host', { removed_at: nowS() }],
   ['removed host with a code still on it', { removed_at: nowS(), signin: { url: 'https://x/?user_code=KEEP', code: 'KEEP' } }],
   ['host whose removal is not confirmed yet', { removal_requested_at: nowS() }],
+  ['host asked to go while its sign-in retry waits on a code', { removal_requested_at: nowS(), status: 'awaiting_signin' as const, signin: { url: 'https://x/?user_code=KEEP', code: 'KEEP' } }],
 ])('an unsigned %s gets no launch card and no sign-in', async (_name, over) => {
   useJob(job({ launched_by: 'host-check', signin_detected: false, ...over }))
   const u = userEvent.setup()

@@ -60,8 +60,9 @@ export const cancelledRowShown = (j: LaunchJob, nowMs: number) =>
  *  sign-in can be re-run against it rather than provisioning anything. */
 export const isRegistered = (j: LaunchJob) => j.steps.some(st => st.key === 'connect' && st.state === 'done')
 
-/** A finished launch whose host is being removed, or was. */
-export const hostIsGoing = (j: LaunchJob) => isTerminal(j) && (!!j.removal_requested_at || !!j.removed_at)
+/** A launch whose host is being removed, or was, whatever the job is still doing:
+ *  a sign-in retry can be waiting on a code for a machine that is being deleted. */
+export const hostIsGoing = (j: LaunchJob) => !!j.removal_requested_at || !!j.removed_at
 
 /** A launch that created a crew but whose Kiro sign-in never confirmed. Such a
  *  crew is registered (Stop / Delete work) but a chat on it fails with "not

@@ -355,6 +355,38 @@ def test_a_host_that_is_going_is_offered_no_sign_in(
     assert state.cloud_launch_store.get(job.id).status == lj.DONE
 
 
+@pytest.mark.parametrize("mark", ["removal_requested_at", "removed_at"])
+def test_a_code_waiting_on_a_host_that_is_going_is_not_returned(
+    granted, rows, limits, state, monkeypatch, mark  # noqa: F811
+) -> None:
+    """The owner deletes the host while a sign-in retry waits for the approval."""
+    monkeypatch.setattr(hc.sys, "platform", "linux")
+    job = _unsigned_crew(state)
+    job.status = lj.AWAITING_SIGNIN
+    job.signin = lj.SigninPrompt(url="https://x.test/?user_code=KEEP", code="KEEP")
+    state.cloud_launch_store.save(job)
+    application = web.Application()
+    application["state"] = state
+
+    def ask() -> Any:
+        request = make_mocked_request(
+            "POST",
+            f"/api/cloud/launch/{job.id}/signin",
+            app=application,
+            match_info={"id": job.id},
+        )
+        request["user"], request["app"] = "owner-1", ""
+        return _run(hc.api_cloud_launch_signin(request))
+
+    before = ask()
+    assert before.status == 200 and json.loads(before.body)["signin"]["code"] == "KEEP"
+    setattr(job, mark, time.time())
+    state.cloud_launch_store.save(job)
+    after = ask()
+    assert after.status == 409 and json.loads(after.body)["code"] == "launch_crew_removed"
+    assert b"KEEP" not in after.body
+
+
 def test_an_older_copy_saved_after_the_removal_keeps_it_removed(
     granted, rows, limits, state  # noqa: F811
 ) -> None:

@@ -682,7 +682,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       if (!j.instance_id || seen.has(j.instance_id)) continue
       seen.add(j.instance_id)
       const live = launchDetail?.id === j.id ? launchDetail : j
-      if (needsSignin(live) || (!isTerminal(live) && isRegistered(live))) m.set(j.instance_id, live)
+      if (needsSignin(live) || (!isTerminal(live) && !hostIsGoing(live) && isRegistered(live))) m.set(j.instance_id, live)
     }
     return m
   }, [launches, launchDetail])

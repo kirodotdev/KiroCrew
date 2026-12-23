@@ -102,7 +102,7 @@ describe('AppDetailPage — approved flag grants', () => {
 
   it('names a held-back hosts grant by its label', async () => {
     const text = await approve({ hostsGrant: { approved: false, staged: true } }, () => {
-      expect(screen.getByTestId('hosts-staged').textContent).toMatch(/^Starting machines in your AWS account, which AWS bills you for/)
+      expect(screen.getByTestId('hosts-staged').textContent).toMatch(/^Launching machines in your AWS account, which AWS bills you for/)
     })
     expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ hosts: ['ownLaunches'] }))
     expect(text).toBe('Approved: Machine launches. The app can use them now.')

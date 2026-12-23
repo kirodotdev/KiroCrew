@@ -9442,7 +9442,7 @@
       "grants_reconsent_slack": "Pubblicare e modificare i propri messaggi nei canali Slack che hai configurato, e rispondere nei thread che ha avviato.",
       "grants_reconsent_pods": "Leggere l'API di un pod in esecuzione e darti un link di accesso quando apri un pod, solo per un pod che esegue il checkout che indica.",
       "grants_reconsent_pull_requests": "Leggere le pull request che il tuo accesso a un sito di codice può vedere, con i loro controlli e i commenti di revisione.",
-      "grants_reconsent_hosts": "Avviare macchine nel tuo account AWS, che AWS ti addebita, e rimuovere quelle che ha avviato: di default fino a 2 alla volta, 4 ore ciascuna.",
+      "grants_reconsent_hosts": "Avviare macchine nel tuo account AWS, che AWS ti addebita, e rimuovere quelle che ha avviato: di default fino a 2 alla volta, 4 ore ciascuna. Dopo l’approvazione, l’app lo fa senza chiedere ogni volta.",
       "grants_reconsent_worker_auto_approve": "Approvare le chiamate agli strumenti nelle proprie sessioni in background, così continuano a lavorare mentre nessuno le segue.",
       "worker_auto_approve_desc": "Può approvare le chiamate agli strumenti nelle sessioni in background che avvia da sé, mai nelle tue chat. Ogni autorizzazione scade, viene registrata e termina quando l'app viene disattivata.",
       "chat_slots_desc": "Esegue sessioni di chat proprie, elencate sotto l'app, e può mantenerle attive con un timer. Mai le tue chat.",

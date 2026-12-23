@@ -1084,6 +1084,20 @@ async def api_cloud_launch_cancel(request: web.Request) -> web.Response:
     return web.json_response(updated.to_dict())
 
 
+def _crew_removed(operation: str, job: lj.LaunchJob) -> web.Response:
+    """The refusal of a sign-in on a crew that was removed or is being removed, without
+    any code still on the job."""
+    _audit(operation, "denied", request_id=job.id, error="crew removed")
+    return web.json_response(
+        {
+            "error": "this crew was removed or is being removed, so it cannot sign in",
+            "code": "launch_crew_removed",
+            "job": {**job.to_dict(), "signin": None},
+        },
+        status=409,
+    )
+
+
 def _unsigned_crew_may_be_reprobed(job: lj.LaunchJob) -> bool:
     """Is this a crew whose recorded "not signed in" may be out of date?
 
@@ -1199,6 +1213,10 @@ async def api_cloud_launch_signin(request: web.Request) -> web.Response:
         return web.json_response({"error": "not found", "code": "launch_job_not_found"}, status=404)
     if (refused := _lane_owner_refusal(request, job.provider_id, "launch_signin")) is not None:
         return refused
+    if job.removal_requested_at or job.removed_at:
+        # Whatever the job is doing: a retry can still hold a live code for a machine
+        # that is being deleted.
+        return _crew_removed("launch_signin", job)
     if job.status != lj.AWAITING_SIGNIN or not job.signin:
         if _unsigned_crew_may_be_reprobed(job):
             # Query off the loop, write on it under the lock. Both halves must
@@ -1402,15 +1420,7 @@ async def api_cloud_launch_signin_restart(request: web.Request) -> web.Response:
             # An app's host that is being removed, or was: its record stays for a day.
             # The ask is written under this same lock, so no removal starts beside a
             # sign-in admitted here.
-            _audit("launch_signin_restart", "denied", request_id=job_id, error="crew removed")
-            return web.json_response(
-                {
-                    "error": "this crew was removed or is being removed, so it cannot sign in",
-                    "code": "launch_crew_removed",
-                    "job": job.to_dict(),
-                },
-                status=409,
-            )
+            return _crew_removed("launch_signin_restart", job)
         if not job.instance_id or job.step(lj.STEP_CONNECT).state != lj.STEP_DONE:
             _audit("launch_signin_restart", "denied", request_id=job_id, error="no crew")
             return web.json_response(

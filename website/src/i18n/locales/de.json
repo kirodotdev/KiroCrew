@@ -9270,7 +9270,7 @@
       "grants_reconsent_slack": "Eigene Nachrichten in den Slack-Kanälen posten und bearbeiten, die du eingerichtet hast, und in Threads antworten, die sie begonnen hat.",
       "grants_reconsent_pods": "Aus der API eines laufenden Pods lesen und dir beim Öffnen eines Pods einen Anmeldelink geben, nur für einen Pod, der den von ihr genannten Checkout ausführt.",
       "grants_reconsent_pull_requests": "Pull Requests lesen, die deine Anmeldung bei einer Code-Plattform sehen kann, mit ihren Prüfungen und Review-Kommentaren.",
-      "grants_reconsent_hosts": "Rechner in deinem AWS-Konto starten, die AWS dir in Rechnung stellt, und die selbst gestarteten entfernen: standardmäßig bis zu 2 gleichzeitig, je 4 Stunden.",
+      "grants_reconsent_hosts": "Rechner in deinem AWS-Konto starten, die AWS dir in Rechnung stellt, und die selbst gestarteten entfernen: standardmäßig bis zu 2 gleichzeitig, je 4 Stunden. Nach der Genehmigung macht die App das, ohne jedes Mal zu fragen.",
       "grants_reconsent_worker_auto_approve": "Werkzeugaufrufe in ihren eigenen Hintergrundsitzungen genehmigen, damit sie unbeaufsichtigt weiterarbeiten.",
       "worker_auto_approve_desc": "Kann Werkzeugaufrufe in den Hintergrundsitzungen genehmigen, die sie selbst startet, niemals in deinen Chats. Jede Freigabe läuft ab, wird protokolliert und endet, wenn die App ausgeschaltet wird.",
       "chat_slots_desc": "Führt eigene Chatsitzungen, die unter der App erscheinen, und kann sie per Timer weiterlaufen lassen. Niemals deine Chats.",
