@@ -33,6 +33,7 @@ from kiro_crew.acp.claude_settings_sources import (
     a_source_decides_thinking,
     a_source_keeps_commands_in_its_sandbox,
     environment_loads_user_memory,
+    note_found_claude,
 )
 from kiro_crew.acp.harness import pi_node
 from kiro_crew.acp.harness._common import MembershipHarness
@@ -681,9 +682,9 @@ class ClaudeLaunch(ProcessAdapter):
         """
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=self._serves_chat)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
-        _point_at_claude_code(env, self._pinned_claude_code)
+        loads_user_memory = _name_claude_code(env, self._pinned_claude_code)
         if self._session is not None:
-            self._session._claude_process_loads_user_memory = environment_loads_user_memory(env)
+            self._session._claude_process_loads_user_memory = loads_user_memory
             self._session._claude_keeps_commands_in_own_sandbox = (
                 _settings_keep_commands_in_own_sandbox(
                     self._session, self._work_dir, env.get("CLAUDE_CONFIG_DIR")
@@ -935,6 +936,16 @@ def _point_at_claude_code(env: dict[str, str], pinned: str | None = None) -> Non
         )
 
 
+def _name_claude_code(env: dict[str, str], pinned: str | None = None) -> bool:
+    """:func:`_point_at_claude_code`, and whether that launch loads the user memory files."""
+    named = env.get("CLAUDE_CODE_EXECUTABLE")
+    loads = environment_loads_user_memory(env)
+    _point_at_claude_code(env, pinned)
+    if named:
+        return False
+    return note_found_claude(env.get("CLAUDE_CODE_EXECUTABLE")) and loads
+
+
 class ClaudeHarness(MembershipHarness):
     """claude-agent-acp as one process that several sessions share (``AcpRuntime``).
 
@@ -1031,8 +1042,7 @@ class ClaudeHarness(MembershipHarness):
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=True)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
         self._child_config_dir = env.get("CLAUDE_CONFIG_DIR")
-        self._process_loads_user_memory = environment_loads_user_memory(env)
-        _point_at_claude_code(env)
+        self._process_loads_user_memory = _name_claude_code(env)
 
     @property
     def verifies_agent_activation(self) -> bool:

@@ -57,6 +57,7 @@ NO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_CLAUDE_MDS"
 BARE_ENV = "CLAUDE_CODE_SIMPLE"
 SAFE_ENV = "CLAUDE_CODE_SAFE_MODE"
 RESTRICTED_ENV = "CLAUDE_CODE_RESTRICTED"
+PROGRAM_ENV = "CLAUDE_CODE_EXECUTABLE"
 
 harness = shared.harness
 env = member_essential_context_helpers.env
@@ -71,7 +72,8 @@ def _close_skills_loaders(close_skills_loaders):
 def _no_host_claude_settings(tmp_path, _floor_monkeypatch):
     """The host's own Claude Code settings and environment decide nothing here."""
     _floor_monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    for name in (NO_MEMORY_ENV, BARE_ENV, SAFE_ENV, RESTRICTED_ENV, "CLAUDE_CODE_ENTRYPOINT"):
+    names = (NO_MEMORY_ENV, BARE_ENV, SAFE_ENV, RESTRICTED_ENV, "CLAUDE_CODE_ENTRYPOINT")
+    for name in (*names, PROGRAM_ENV):
         _floor_monkeypatch.delenv(name, raising=False)
     # The walk above the project reaches the folders that hold pytest's own temp folder.
     read = claude_settings_sources.read_claude_settings_bytes
@@ -94,8 +96,11 @@ def _no_host_claude_settings(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setattr(claude_settings_sources, "_account_name", lambda: "me")
     _floor_monkeypatch.setattr("kiro_crew.sandbox.is_wsl", lambda: False)
     _floor_monkeypatch.setattr(plan, "_USER_MEMORY_READ_S", FALLBACK_TIMEOUT_SECS)
+    _floor_monkeypatch.setattr(claude_settings_sources, "_found_claude_is_program", True)
+    program = tmp_path / "claude-program"
+    program.write_bytes(b"\x7fELF")
     _floor_monkeypatch.setattr(
-        claude_harness, "_resolve_claude_code_executable", lambda: "/opt/claude"
+        claude_harness, "_resolve_claude_code_executable", lambda: str(program)
     )
 
 
@@ -895,6 +900,64 @@ def test_a_process_that_may_not_load_the_files_keeps_crews_copy(
     assert provider.user_memory_loaded
     setattr(process, field, value)
     assert provider.user_memory_loaded == frozenset()
+
+
+#: What a found ``claude`` starts with -> whether it is a program.
+_CLAUDE_FILES = {
+    "linux": (b"\x7fELF\x02", True),
+    "macos": (b"\xcf\xfa\xed\xfe\x0c", True),
+    "macos-universal": (b"\xca\xfe\xba\xbe\x00", True),
+    "windows": (b"MZ\x90\x00", True),
+    "shell-script": (b'#!/bin/sh\nexec claude --bare "$@"\n', False),
+    "no-interpreter-line": (b'exec claude --bare "$@"\n', False),
+    "batch-file": (b"@echo off\r\nclaude.exe --bare %*\r\n", False),
+    "powershell": (b"& claude.exe --bare @args\r\n", False),
+    "empty": (b"", False),
+    "unreadable": (None, False),
+}
+
+
+@pytest.mark.parametrize("shares", [False, True], ids=["own-process", "shared-process"])
+@pytest.mark.parametrize(
+    ("content", "loads"), list(_CLAUDE_FILES.values()), ids=list(_CLAUDE_FILES)
+)
+def test_a_found_claude_that_is_no_program_keeps_crews_copy(
+    home, tmp_path, monkeypatch, harness, shares, content, loads
+):
+    """A script can add ``--bare``, which loads no rule, and Crew does not see it do so."""
+    rule = _linked_rule(home).resolve()
+    found = tmp_path / "found-claude"
+    if content is not None:
+        found.write_bytes(content)
+    monkeypatch.setattr(claude_harness, "_resolve_claude_code_executable", lambda: str(found))
+    if shares:
+        harness.apply_spawn_env(_launch_env())
+        assert harness._process_loads_user_memory is loads
+    else:
+        provider = _provider(tmp_path / "project")
+        assert bool(provider.user_memory_loaded) is loads
+        assert _turn(tmp_path, provider).count(RULE) == (not loads)
+    # The steering list of the next chat, before its session starts, says the same.
+    assert plan.claude_user_memory_files(None) == ({rule} if loads else set())
+
+
+@pytest.mark.parametrize("shares", [False, True], ids=["own-process", "shared-process"])
+def test_a_claude_the_user_names_keeps_crews_copy(home, tmp_path, monkeypatch, harness, shares):
+    """A program too: it can be a launcher of the user's own."""
+    _linked_rule(home)
+    monkeypatch.setenv(PROGRAM_ENV, str(tmp_path / "claude-program"))
+    if shares:
+        harness.apply_spawn_env(_launch_env())
+        assert harness._process_loads_user_memory is False
+    else:
+        assert _turn(tmp_path, _provider(tmp_path / "project")).count(RULE) == 1
+    assert plan.claude_user_memory_files(None) == frozenset()
+
+
+def test_the_adapters_own_claude_is_a_program(home, tmp_path, monkeypatch):
+    _linked_rule(home)
+    monkeypatch.setattr(claude_harness, "_resolve_claude_code_executable", lambda: None)
+    assert RULE not in _turn(tmp_path, _provider(tmp_path / "project"))
 
 
 def test_wsl_keeps_crews_copy(home, monkeypatch):

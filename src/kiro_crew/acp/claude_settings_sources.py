@@ -471,21 +471,55 @@ def _withholds_user_memory(
         return True
 
 
+#: How a program file starts on Linux, macOS (thin or universal) and Windows. A shell
+#: script, a batch file and a file that names no interpreter start with none of these.
+_PROGRAM_MAGIC = (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"MZ")
+
+#: Whether the ``claude`` Crew found for its latest launch is a program: what the steering
+#: list of a chat with no session goes by, because finding it again runs ``mise``.
+_found_claude_is_program = True
+
+
+def note_found_claude(path: str | None) -> bool:
+    """Whether the ``claude`` Crew found at *path* is a program, kept for
+    :func:`next_launch_loads_user_memory`. ``None`` is the adapter's own, which is one.
+
+    A script counts as no: it can start Claude Code with ``--bare``, which loads no rule.
+    """
+    global _found_claude_is_program  # noqa: PLW0603
+    try:
+        if path is None:
+            _found_claude_is_program = True
+        else:
+            with open(path, "rb") as file:
+                _found_claude_is_program = file.read(4).startswith(_PROGRAM_MAGIC)
+    except OSError:
+        _found_claude_is_program = False
+    return _found_claude_is_program
+
+
 def environment_loads_user_memory(env: Mapping[str, str]) -> bool:
     """Whether a Claude Code process launched with *env* loads the user memory files Crew
-    reads: *env* does not turn them off (:func:`_names_no_memory`) and names the gateway's
-    own home and config directory, the one :func:`claude_config_dir` answers."""
-    return not _names_no_memory(env) and all(
-        env.get(name) == os.environ.get(name) for name in _CONFIG_DIR_ENV
+    reads: *env* does not turn them off (:func:`_names_no_memory`), names the gateway's
+    own home and config directory, the one :func:`claude_config_dir` answers, and names no
+    program of the user's, which can start Claude Code with ``--bare``. Asked before Crew
+    names the program itself."""
+    return (
+        not _names_no_memory(env)
+        and not env.get("CLAUDE_CODE_EXECUTABLE")
+        and all(env.get(name) == os.environ.get(name) for name in _CONFIG_DIR_ENV)
     )
 
 
 def next_launch_loads_user_memory() -> bool:
     """:func:`environment_loads_user_memory` for a process launched now, with today's
-    ``agent.env``. A running one keeps the environment it was launched with."""
+    ``agent.env`` and the ``claude`` the latest launch found. A running one keeps the
+    environment it was launched with."""
     from kiro_crew.acp.agent_env import agent_env_overlay
 
-    return environment_loads_user_memory({**os.environ, **agent_env_overlay()})
+    return _found_claude_is_program and environment_loads_user_memory(
+        {**os.environ, **agent_env_overlay()}
+    )
 
 
 def _account_name() -> str:
