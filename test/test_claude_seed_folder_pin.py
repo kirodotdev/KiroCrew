@@ -25,6 +25,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import client_claude_seed, seed_provenance
 from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+from kiro_crew.atomic_write import pinned_parent_replace_supported
 
 _SERVED = ["global.anthropic.claude-opus-5[1m]"]
 _SEED = "settings.local.json"
@@ -263,3 +264,25 @@ def test_a_folder_removed_before_the_pin_is_made_again(tmp_path, monkeypatch):
     assert removed == [folder]
     assert _mode(folder) == "default"
     assert client._claude_settings_dir_identity is not None
+
+
+@requires_symlinks
+@pytest.mark.skipif(
+    not pinned_parent_replace_supported(),
+    reason="the name is compared with the pin only where there is a dir_fd",
+)
+def test_a_seed_edited_in_place_survives_the_take_back(tmp_path, monkeypatch):
+    work, outside = tmp_path / "work", _outside(tmp_path)
+    client = _client(work)
+    real = client_claude_seed._seed_folder_still_named
+
+    def edit_before_comparison(folder, pin):
+        moved = _swap_for_a_link(folder, outside)
+        with (moved / _SEED).open("ab") as handle:
+            handle.write(b"!")
+        return real(folder, pin)
+
+    monkeypatch.setattr(client_claude_seed, "_seed_folder_still_named", edit_before_comparison)
+    assert _refused(client)
+    assert (work / ".claude.moved" / _SEED).read_bytes().endswith(b"!")
+    assert os.listdir(outside) == [] and client._claude_settings_authored is False

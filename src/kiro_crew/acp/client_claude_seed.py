@@ -1148,10 +1148,10 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
             # Another folder took the name after the pin, so the write sits where the
             # session does not read: recording it would call whatever the name now
             # holds Crew's own. Take it back through the pin and claim nothing.
+            mine = (len(payload.encode("utf-8")), seed_provenance.digest(payload))
             if reseed_aside is not None:
                 # ``_retract_reseed`` through the pin: only this write's own bytes go,
                 # and the earlier seed returns without replacing anything.
-                mine = (len(payload.encode("utf-8")), seed_provenance.digest(payload))
                 taken = self._claim_pathname_if_ours(local_settings, mine, parent_fd=seed_dir)
                 if taken is not None:
                     pinned_fs.unlink_verified(seed_dir, taken[0].name, taken[1])
@@ -1165,7 +1165,8 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
                 self._claude_settings_written = None
                 # Teardown hands an owner's holder back; the handler below, an adoption's.
                 self._claude_settings_claim_unrevoked = not adopted
-            else:
+            elif self._settings_path_holds(local_settings, mine, dir_fd=seed_dir):
+                # An in-place edit keeps the created inode; leave it unless our bytes remain.
                 pinned_fs.unlink_verified(
                     seed_dir, local_settings.name, (made_seed.st_dev, made_seed.st_ino)
                 )
