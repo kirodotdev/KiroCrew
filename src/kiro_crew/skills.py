@@ -224,6 +224,7 @@ from kiro_crew.skills_discovery import (  # noqa: F401
     _CATALOG_READ_WORKERS,
     _CATALOG_REVALIDATE_AFTER_SECS,
     _CHAIN_REFUSALS_WARNED,
+    _CLOSE_WAIT_SECS,
     _COLD_CATALOG_WAIT_SECS,
     _DISCOVERY_IN_PROGRESS_NOTICE,
     _INSTALLED_PACKAGE_DIR,
@@ -424,14 +425,14 @@ class SkillsLoader:
         self._catalog_pending: dict[str, int] = {}
         self._catalog_wakeup = threading.Event()
         self._catalog_worker: threading.Thread | None = None
-        # True while a build holds the search-index handle. `close()` then leaves
-        # shutting the index down to that build, so its store still lands: a host
+        # True while a build holds the search-index handle. `close()` then waits for
+        # that build to shut the index down, so its store still lands: a host
         # served only by short-lived loaders converges on nothing else.
         self._catalog_building = False
         # The metadata prune a stored build leaves for the worker, as (roots, rowid
         # cursor). The worker runs one batch of it only when no build is queued, so
         # a scope never waits behind it. `_metadata_pruning` is True while a batch
-        # holds the index handle, which `close()` then leaves to that batch.
+        # holds the index handle, and `close()` then waits for that batch.
         self._prune_job: tuple[tuple[str, ...], int] | None = None
         self._metadata_pruning = False
         # Guards the four structures above AND `_iter_cache`: background builds
@@ -541,43 +542,52 @@ class SkillsLoader:
         # bridge adds or removes under this root clears this loader's catalog too.
         _live_loaders.track(self)
 
-    def close(self) -> None:
+    def close(self, *, wait: bool = True) -> None:
         """Release persistent resources owned by this loader.
 
-        ``_closed`` is set FIRST, so a build already on the worker publishes
-        nothing into a loader that is going away, and so no new build can be queued
-        behind this call. The worker is a DAEMON thread and is not joined: a cold
-        first walk can outlive the loader that triggered it, and the unsigned MCP
-        fallback closes its loader as soon as one search returns, so joining here
-        would charge that call the very walk this design moved off the request path.
+        Call it off the event loop: it can block for ``_CLOSE_WAIT_SECS``.
+        ``wait=False`` never blocks, for a caller with an answer to return (the
+        unsigned MCP fallback) that does not delete the home.
 
-        A build still in flight KEEPS the index handle, and closes it itself when it
-        finishes. Closing it here instead would discard that walk's store, and on a
-        host served only by short-lived loaders the store is the one thing that lets
-        the next call skip the walk — so discarding it makes every call re-walk
-        forever. Publishing into this loader's memory is still refused; only the
-        persistence survives.
+        ``_closed`` is set FIRST, so a build already on the worker publishes
+        nothing into this loader and no new build can be queued.
+
+        A build or prune batch in flight KEEPS the index handle and closes it when it
+        finishes, so a finished walk's store still lands: on a host served only by
+        short-lived loaders that store is what lets the next call skip the walk. This
+        call waits for that, because Windows cannot delete a file a thread still
+        holds open. Past the bound it logs that the handle is still open and returns.
+        After that, or with ``wait=False``, the DAEMON worker closes it later.
 
         Every outstanding completion event is SET, because a queued build the
-        worker abandons never reaches the ``finally`` that would have set it — and a
-        cold caller waiting on that event would otherwise sit out its whole budget
-        for an answer that will never arrive.
+        worker abandons never reaches the ``finally`` that would have set it, and a
+        cold caller waiting on it would otherwise sit out its whole budget.
         """
         with self._catalog_lock:
             self._closed = True
             self._catalog_pending.clear()
             pending_events = [event for event, _gen in self._catalog_refreshes.values()]
             self._catalog_refreshes.clear()
-            # A build or prune batch in flight owns the handle until it returns; it
-            # closes the index on its own way out.
             self._prune_job = None
             busy = self._catalog_building or self._metadata_pruning
-            index = None if busy else self._search_index
+            worker = self._catalog_worker
         for event in pending_events:
             event.set()
         self._catalog_wakeup.set()
-        if index is not None:
-            index.close()
+        if busy and not wait:
+            return
+        if busy and worker is not None:
+            worker.join(timeout=_CLOSE_WAIT_SECS)
+            with self._catalog_lock:
+                busy = self._catalog_building or self._metadata_pruning
+        if busy:
+            logger.warning(
+                "skill catalog: search index still open after close() waited %.1fs; "
+                "the build using it closes it when it finishes",
+                _CLOSE_WAIT_SECS,
+            )
+        elif self._search_index is not None:
+            self._search_index.close()
 
     # ── Skill discovery: ``kiro_crew.skills_discovery`` ──
     _on_config_change = _discovery._on_config_change

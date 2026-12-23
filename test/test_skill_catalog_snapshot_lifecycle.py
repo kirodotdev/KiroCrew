@@ -8,6 +8,8 @@ that no caller waited for discovery.
 
 from __future__ import annotations
 
+import logging
+import os
 import threading
 import types
 from pathlib import Path
@@ -19,6 +21,7 @@ from test_skill_catalog_snapshot import _WAIT, _await, _keys, _skill
 from kiro_crew import skills as skills_module
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
 from kiro_crew.platform.defaults import DefaultMcpToolingProvider
+from kiro_crew.skill_search_index import SKILL_SEARCH_INDEX_FILENAME, SkillSearchIndex
 
 # Bound by name so pytest finds them here; the parameters below request them.
 harness = _snapshot.harness
@@ -164,14 +167,19 @@ class TestTheEditionRoots:
 
 
 class TestLifecycle:
-    def test_close_does_not_wait_for_a_walk(self, harness, monkeypatch, instant_budget):
+    def test_close_gives_up_on_a_walk_past_its_bound(
+        self, harness, monkeypatch, instant_budget, caplog
+    ):
+        monkeypatch.setattr(skills_module, "_CLOSE_WAIT_SECS", 0.0)
         loader = harness.loader()
         walk = harness.stub_walk(loader, monkeypatch, rows=[])
         assert loader._iter() == []
         walk.await_start()
         pending = loader._catalog_refreshes[""][0]
 
-        loader.close()
+        with caplog.at_level(logging.WARNING, logger=skills_module.logger.name):
+            loader.close()
+        assert "search index still open after close()" in caplog.text
         assert loader._closed is True
         # A caller already waiting on this build is released rather than left to
         # sit out its whole budget for an answer that will never arrive.
@@ -194,6 +202,7 @@ class TestLifecycle:
         assert loader._iter() == []
         walk.await_start()
 
+        monkeypatch.setattr(skills_module, "_CLOSE_WAIT_SECS", 0.0)
         loader.close()
         assert walk.gate is not None
         walk.gate.set()
@@ -222,3 +231,162 @@ class TestLifecycle:
         walk.await_start()
         _await(lambda: _keys(loader._iter()) == ["beta"], "the queued re-walk to publish")
         assert walk.calls >= 1
+
+
+def _assert_index_released(home: Path) -> None:
+    """No handle of this process is open on the index, so any OS can delete it."""
+    db = str((home / SKILL_SEARCH_INDEX_FILENAME).resolve())
+    fd_dir = Path("/proc/self/fd")
+    if fd_dir.is_dir():
+        held = []
+        for fd in os.listdir(fd_dir):
+            try:
+                target = os.readlink(fd_dir / fd)
+            except OSError:  # the descriptor listing the folder, or one just closed
+                continue
+            if target.startswith(db):
+                held.append(target)
+        assert held == []
+    # The delete itself is the check on Windows, which refuses an open file.
+    os.unlink(db)
+
+
+def _release_when_joined(loader, monkeypatch, gate: threading.Event) -> None:
+    """Open *gate* only once ``close()`` waits on the worker.
+
+    A ``close()`` that does not wait leaves the gate shut, so the worker still holds
+    the index when it returns, whatever the scheduling.
+    """
+    worker = loader._catalog_worker
+    assert worker is not None
+    real_join = worker.join
+
+    def join(timeout=None):
+        gate.set()
+        real_join(_WAIT)
+
+    monkeypatch.setattr(worker, "join", join)
+
+
+class TestCloseReleasesTheIndexFile:
+    @pytest.mark.parametrize("fails", [False, True], ids=["walk-finishes", "walk-raises"])
+    def test_during_a_build(self, harness, monkeypatch, instant_budget, fails):
+        loader = harness.loader()
+        walk = harness.stub_walk(loader, monkeypatch, rows=[])
+        if fails:
+
+            def failing(project_key=None):
+                walk(project_key)
+                raise RuntimeError("walk failed")
+
+            monkeypatch.setattr(loader, "_iter_uncached", failing)
+        loader._iter()
+        walk.await_start()
+        _release_when_joined(loader, monkeypatch, walk.gate)
+        loader.close()
+        _assert_index_released(harness.home)
+
+    @pytest.mark.parametrize("fails", [False, True], ids=["prune-finishes", "prune-raises"])
+    def test_during_a_metadata_prune(self, harness, monkeypatch, patient_budget, fails):
+        _skill(harness.root, "alpha")
+        loader = harness.loader()
+        started, gate = threading.Event(), harness.gate()
+        real = loader._search_index.prune_metadata_batch
+
+        def held(*args):
+            started.set()
+            assert gate.wait(_WAIT), "the prune was never released"
+            if fails:
+                raise RuntimeError("prune failed")
+            return real(*args)
+
+        monkeypatch.setattr(loader._search_index, "prune_metadata_batch", held)
+        loader._iter()
+        assert started.wait(_WAIT), "the prune never started"
+        _release_when_joined(loader, monkeypatch, gate)
+        loader.close()
+        _assert_index_released(harness.home)
+
+    def test_a_second_close_waits_for_the_build_the_first_gave_up_on(
+        self, harness, monkeypatch, instant_budget
+    ):
+        loader = harness.loader()
+        walk = harness.stub_walk(loader, monkeypatch, rows=[])
+        loader._iter()
+        walk.await_start()
+        with monkeypatch.context() as short:
+            short.setattr(skills_module, "_CLOSE_WAIT_SECS", 0.0)
+            loader.close()
+        _release_when_joined(loader, monkeypatch, walk.gate)
+        loader.close()
+        loader.close()
+        _assert_index_released(harness.home)
+
+    def test_a_build_that_starts_after_close_opens_nothing(self, harness, patient_budget):
+        _skill(harness.root, "alpha")
+        loader = harness.loader()
+        loader._iter()
+        loader.close()
+        # The worker can take a scope off the queue just before close() runs.
+        loader._run_catalog_build("", loader._catalog_generation)
+        assert loader._request_catalog_refresh("") is None
+        _assert_index_released(harness.home)
+
+    def test_a_failed_open_releases_its_handle(self, tmp_path, monkeypatch):
+        opened = []
+        real = _snapshot.skill_search_index_module.enable_wal
+
+        def failing(conn, **kwargs):
+            real(conn, **kwargs)
+            opened.append(conn)  # a live reference, so only close() can release it
+            raise OSError("open failed")
+
+        monkeypatch.setattr(_snapshot.skill_search_index_module, "enable_wal", failing)
+        index = SkillSearchIndex(tmp_path / SKILL_SEARCH_INDEX_FILENAME)
+        assert index.catalog_epoch() is None
+        index.close()
+        assert len(opened) == 1
+        _assert_index_released(tmp_path)
+
+    @pytest.mark.parametrize(
+        ("wait", "bound"), [(True, 0.0), (False, _WAIT)], ids=["bound-passed", "no-wait"]
+    )
+    def test_the_worker_closes_an_index_close_left_open(
+        self, harness, monkeypatch, instant_budget, caplog, wait, bound
+    ):
+        monkeypatch.setattr(skills_module, "_CLOSE_WAIT_SECS", bound)
+        loader = harness.loader()
+        walk = harness.stub_walk(loader, monkeypatch, rows=[])
+        loader._iter()
+        walk.await_start()
+        with caplog.at_level(logging.WARNING, logger=skills_module.logger.name):
+            loader.close(wait=wait)
+        assert ("search index still open" in caplog.text) is wait
+        assert loader._search_index._conn is not None, "the walk lost its handle"
+        assert walk.gate is not None
+        walk.gate.set()
+        loader._catalog_worker.join(_WAIT)
+        assert not loader._catalog_worker.is_alive()
+        _assert_index_released(harness.home)
+
+    def test_an_unsigned_skill_search_does_not_wait_for_a_walk(
+        self, harness, monkeypatch, instant_budget
+    ):
+        from kiro_crew import mcp_core
+        from kiro_crew.mcp_tools import skills as mcp_skills
+
+        loader = harness.loader()
+        walk = harness.stub_walk(loader, monkeypatch, rows=[])
+        closes = []
+        real_close = loader.close
+        monkeypatch.setattr(loader, "close", lambda **kw: (closes.append(kw), real_close(**kw)))
+        monkeypatch.setattr(mcp_core, "SkillsLoader", lambda **_kwargs: loader)
+        monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda _refusal: ("", ""))
+        # Running before the search, which joins it, so no budget decides the order.
+        assert loader._request_catalog_refresh("") is not None
+        walk.await_start()
+        answer = mcp_skills.skill_search("skill_search", {"query": "alpha"})
+        assert not answer.startswith("Error:"), answer
+        assert walk.calls == 1
+        assert closes == [{"wait": False}]
+        assert loader._catalog_building, "the search waited for the walk"

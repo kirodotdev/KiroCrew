@@ -90,6 +90,15 @@ _ITER_CACHE_TTL_SECS = 60.0
 # 5,000-skill tree from turning that guarantee into a minute of silence — such a
 # tree is served from its snapshot on every run but the first.
 _COLD_CATALOG_WAIT_SECS = 2.0
+
+# The most `SkillsLoader.close()` waits for a build or prune batch that still holds
+# the search index. It keeps a slow or stuck walk (a very large tree, a hung network
+# mount) from hanging a caller that is shutting down. Two seconds for the walk, the
+# budget a cold caller already pays, plus the two its store may wait on another
+# process's write lock (`skill_search_index._BUSY_TIMEOUT_SECS`). Past it the worker
+# still closes the index when the walk ends.
+_CLOSE_WAIT_SECS = 4.0
+
 #: Paths a check admitted for an unconfined read are remembered up to this many,
 #: the oldest admission first out. The rows are agent-influenced (the stored
 #: snapshot), so the set must not grow with them; an evicted path only costs

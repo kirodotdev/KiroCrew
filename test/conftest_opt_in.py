@@ -261,9 +261,9 @@ def close_skills_loaders(monkeypatch):
     finally:
         for loader in created:
             loader.close()
-        # ``close()`` wakes the ``skill-catalog-refresh`` worker to exit but does
-        # not join it, by design (a daemon walk may outlive a short-lived loader
-        # in production). A per-test thread probe reads the still-exiting worker
+        # ``close()`` wakes the ``skill-catalog-refresh`` worker to exit but joins
+        # it only while it holds the index, and then only up to a bound (a daemon
+        # walk may outlive a short-lived loader in production). A per-test thread probe reads the still-exiting worker
         # as a leak, so the join here -- bounded -- is what proves it left.
         for loader in created:
             worker = loader._catalog_worker

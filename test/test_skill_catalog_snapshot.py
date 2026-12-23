@@ -851,6 +851,7 @@ class TestInvalidation:
 
     def test_a_close_during_a_build_stops_the_adoption(self, harness, monkeypatch):
         """A build in flight keeps the index open, so only ``_closed`` can refuse."""
+        monkeypatch.setattr(skills_module, "_CLOSE_WAIT_SECS", 0.0)
         second, _alpha, _gone, walk = harness.stale_snapshot(monkeypatch, blocked=True)
         assert second._request_catalog_refresh("") is not None
         walk.await_start()

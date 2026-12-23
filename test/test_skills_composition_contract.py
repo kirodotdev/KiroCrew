@@ -247,7 +247,7 @@ _LOADER_SIGNATURES = {
     "archive_auto_skill": "(self, name: 'str') -> 'bool'",
     "catalog_project_skills": "(self, project_dir: 'str | Path') -> 'list[dict]'",
     "catalog_status": "(self, project_dir: 'str | Path | None' = None) -> 'str'",
-    "close": "(self) -> 'None'",
+    "close": "(self, *, wait: 'bool' = True) -> 'None'",
     "confined_triggered": "(self, names: 'list[str]', project_dir: 'str | Path | None' = None) -> 'set[str]'",
     "create_auto_skill": "(self, slug: 'str', *, description: 'str', triggers: 'str', procedure_md: 'str', provenance: 'AutoSkillProvenance', refusal: 'ClaimRefusal | None' = None) -> 'str | None'",
     "create_skill": "(self, name: 'str', content: 'str') -> 'bool'",

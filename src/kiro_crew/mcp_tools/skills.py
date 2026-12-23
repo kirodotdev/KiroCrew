@@ -168,7 +168,7 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
                     matches = matches[:limit]
                     incomplete = report.incomplete
             finally:
-                loader.close()
+                loader.close(wait=False)  # a walk in flight must not hold this answer
     except Exception as exc:  # pragma: no cover — defensive
         mcp_core.sel().log_tool_invocation(
             session_key=mcp_core._resolve_session_key(),

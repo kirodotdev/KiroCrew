@@ -415,6 +415,7 @@ class SkillSearchIndex:
                     logger.warning("skill-search-index: rolling back a transaction left open")
                     _rollback_quietly(self._conn)
                 return self._conn
+            conn = None
             try:
                 mkdirs_owner_only(self._path.parent)
                 prepare_owner_only_sqlite(self._path)
@@ -454,6 +455,8 @@ class SkillSearchIndex:
                     )
                 conn.commit()
             except (sqlite3.Error, OSError, ValueError) as exc:
+                if conn is not None:
+                    conn.close()  # no later close() can reach a handle not kept here
                 logger.warning(
                     "skill-search-index: unusable at %s; search falls back to reading bodies",
                     self._path,

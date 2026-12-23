@@ -1161,7 +1161,7 @@ class TestSkillSearch:
                     ],
                     False,
                 ),
-                close=lambda: closed.append(True),
+                close=lambda **_kw: closed.append(True),
             ),
         )
         out = _call_tool("skill_search", {"query": "x"})
@@ -1212,7 +1212,9 @@ class TestSkillSearch:
                     [{"name": "s", "key": "s", "description": "d", "path": "/p"}], False
                 )
 
-            return SimpleNamespace(search_skills_report=_search, close=lambda: closed.append(True))
+            return SimpleNamespace(
+                search_skills_report=_search, close=lambda **_kw: closed.append(True)
+            )
 
         monkeypatch.setattr(mcp_core, "SkillsLoader", _loader)
         out = _call_tool("skill_search", {"query": "x", "limit": 7})
@@ -1340,7 +1342,7 @@ class TestKnowledgeDedup:
             "KnowledgeStore",
             # ``execute`` answers the audience read: no source is for one bot.
             lambda _p: SimpleNamespace(
-                close=lambda: None,
+                close=lambda **_kw: None,
                 db=SimpleNamespace(
                     execute=lambda *_a: SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None),
                 ),

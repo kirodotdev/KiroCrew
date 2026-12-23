@@ -10247,16 +10247,21 @@ at a time rather than one each. A snapshot read off disk is revalidated only whe
 older than `_CATALOG_REVALIDATE_AFTER_SECS`, so a process that starts, answers one call
 and exits does not queue a walk of a tree another process enumerated moments ago.
 
-The worker is a DAEMON thread, started on first need and never joined by `close()`,
-which sets `_closed` first so a build already running publishes nothing into a loader
-that is going away. `concurrent.futures` was rejected here for one measured reason: it
+The worker is a DAEMON thread, started on first need. `close()` sets `_closed` first, so
+a build already running publishes nothing into a loader that is going away. `concurrent.futures` was rejected here for one measured reason: it
 joins its non-daemon workers at interpreter exit, so a walk this design deliberately
 abandoned would delay process exit instead (3.0s vs 0.05s on a 3-second task). A
 finished walk still PERSISTS, though: a build in flight keeps the index handle and
 closes it on its own way out, because on a host served only by short-lived loaders —
 the unsigned MCP fallback closes its loader as soon as one search returns — that store
 is the only thing that lets the next call skip the walk, so discarding it makes every
-call re-walk forever. `close()` also SETS every outstanding completion event, since a
+call re-walk forever. `close()` waits for that build, or for a metadata prune batch, for
+at most `_CLOSE_WAIT_SECS`, so when it returns no thread holds `skill_search_index.sqlite3`
+open and Windows can delete the file. The bound keeps a stuck walk from hanging a caller
+that is shutting down; a walk that outlasts it is logged at WARNING and closes the index
+when it finishes. The wait blocks the calling thread, so `close()` belongs off the event
+loop. The unsigned MCP fallback passes `wait=False`, so its answer never waits for a walk;
+the worker then closes the index. `close()` also SETS every outstanding completion event, since a
 queued build the worker abandons never reaches the `finally` that would have set it
 and a cold caller would otherwise sit out its whole budget.
 
