@@ -429,7 +429,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     state_dir = Path(env["CHANNEL_STATE_DIR"]) if env.get("CHANNEL_STATE_DIR") else None
     if state_dir:
         state_dir.mkdir(parents=True, exist_ok=True)
-    own = frozenset(u for u in (bot_user,) if u)
+    # The app's own posts: under its user id, or under its bot id when Slack names
+    # no user. ``"*"`` hears every other bot, so both are dropped.
+    own = frozenset(u for u in (bot_user, str(auth.get("bot_id") or "")) if u)
     feed: Any = None
     # Reply-only mode (SLACK_REPLY_ONLY=1): the bot sees every message from an
     # allowed person and decides itself whether to speak, but only where a person
