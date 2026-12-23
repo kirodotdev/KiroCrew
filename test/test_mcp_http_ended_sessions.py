@@ -342,12 +342,13 @@ async def test_the_daemon_reads_the_file_before_its_front_serves(tmp_path, monke
 
 def test_a_host_without_the_posix_open_flags_keeps_the_file_too(tmp_path, monkeypatch):
     """Windows has none of them; naming one there would end the daemon at its start."""
-    for flag in ("O_CLOEXEC", "O_NOFOLLOW", "O_NONBLOCK"):
-        monkeypatch.delattr(os, flag, raising=False)
     spec = importlib.util.spec_from_file_location("carry_elsewhere", http_front_carry.__file__)
     assert spec is not None and spec.loader is not None
     carry = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(carry)
     key = ("a" * 32, "b" * 32)
-    carry._append(tmp_path / "ended", key)
-    assert carry._read(tmp_path / "ended") == [key]
+    with monkeypatch.context() as patched:
+        for flag in ("O_CLOEXEC", "O_NOFOLLOW", "O_NONBLOCK"):
+            patched.delattr(os, flag, raising=False)
+        spec.loader.exec_module(carry)
+        carry._append(tmp_path / "ended", key)
+        assert carry._read(tmp_path / "ended") == [key]
