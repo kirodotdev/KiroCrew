@@ -636,7 +636,7 @@ def _other_lanes_boot_lines(stmt: ast.stmt) -> bool:
 #: MAIN_BASE), main's function there is projected instead.
 _MAIN_OFF_DIGESTS = {
     ("dashboard/chat_turn/turn_admission.py", "_turn_admit"): (
-        "9d13d0712022c353c5afbd291e8229ef76ce1b51bfc37f11cf875f7db0773d0e",
+        "cf70dc128755417b7a679c445de8f2e283d15ae6677ce6f20ad348fe21f0ee1d",
         _timing_point,
     ),
     ("dashboard/chat_turn/turn_failures.py", "_on_acp_error_card"): (

@@ -141,7 +141,7 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
 # with KIROCREW_HOME and HOME both empty folders and KIRO_HOME / XDG_* unset.
 MAINS_LIST_SHAS = {
     "mcp_core_tool_list": "01e972024765e3f8f286f46115bc0fff4b9667aeb15c8426270a230e7d6d7218",
-    "mcp_dashboard_tool_list": "8bd11414a6b3e5fd9c4007e3478f7292905dd0125e8485b3eabe0335b4bdedf2",
+    "mcp_dashboard_tool_list": "ae0b2015139270a83679bf2601b3a72efe03f8b297c77b326fa85a980c7aeff0",
     "mcp_work_tool_list": "fce280a36fae7877b6afb00a0578da95389d131a2b58f672b6dc1553eed7108c",
 }
 #: Main's ``propose_hook`` names this platform's hook shell (``server_request._hook_shell``,
