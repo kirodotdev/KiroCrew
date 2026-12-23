@@ -218,21 +218,27 @@ def schedule_reload_workers(
     return task
 
 
-async def _retry(state: Any, slot: Any) -> None:
+async def reload_owed(state: Any, slot: Any) -> str | None:
+    """Run the reload *slot* owes now, when it is idle: its outcome, as
+    :func:`reload_if_idle` answers, or None when it owes none. Never raises."""
     key = getattr(slot, "key", "")
+    # Claim what is owed: another turn end's retry, or a direct reload, may
+    # already have run it, and one owed reload tears the chat down once.
+    owed = _owed(state).pop(key, None)
+    if owed is None:
+        return None
+    notice, on_reloaded = owed
+    outcome = await reload_if_idle(state, slot, notice=notice, on_reloaded=on_reloaded)
+    if outcome == GONE:
+        # A failed reload stays owed for the next turn end.
+        _owed(state).setdefault(key, owed)
+    return outcome
+
+
+async def _retry(state: Any, slot: Any) -> None:
     for attempt in range(RETRIES):
         await asyncio.sleep(RETRY_SECS * (attempt + 1))
-        # Claim what is owed: another turn end's retry, or a direct reload, may
-        # already have run it, and one owed reload tears the chat down once.
-        owed = _owed(state).pop(key, None)
-        if owed is None:
-            return
-        notice, on_reloaded = owed
-        outcome = await reload_if_idle(state, slot, notice=notice, on_reloaded=on_reloaded)
-        if outcome == GONE:
-            # A failed reload stays owed for the next turn end.
-            _owed(state).setdefault(key, owed)
-        if outcome != BUSY:
+        if await reload_owed(state, slot) != BUSY:
             return
 
 

@@ -12,8 +12,9 @@ them off nothing starts, and the built-in channels never depend on this package.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -157,23 +158,43 @@ async def apply_config(restart: Collection[str] = ()) -> list[str] | None:
     return None if _apply is None else await _apply(restart)
 
 
-async def _reload_chat(orch: Any, session_key: str) -> None:
+async def _reload_chat(orch: Any, session_key: str) -> bool:
     """Reload the open chat *session_key* onto its spec now, or at its turn end when
-    it is busy. One with no agent process reads the spec at its next start."""
-    from kiro_crew.dashboard.crewmate_worker_reload import is_owed, reload_if_idle
+    it is busy: True then. One with no agent process reads the spec at its next start."""
+    from kiro_crew.dashboard.crewmate_worker_reload import BUSY, is_owed, reload_if_idle
     from kiro_crew.dashboard.resource_wakes import slot_key_for
 
     state = orch.dashboard_state
     slot = state.get_slot(slot_key_for(session_key)) if state is not None else None
+    if slot is None:
+        return False
     # A reload the chat already owes reads this spec at its turn end, and keeps the
     # notice and the callback it was asked with.
-    if slot is not None and not is_owed(state, slot):
-        await reload_if_idle(
-            state,
-            slot,
-            notice="Session reloaded so this bot's chat picks up its channel connection. "
-            "The conversation is kept.",
-        )
+    if is_owed(state, slot):
+        return True
+    outcome = await reload_if_idle(
+        state,
+        slot,
+        notice="Session reloaded so this bot's chat picks up its channel connection. "
+        "The conversation is kept.",
+    )
+    return outcome == BUSY
+
+
+async def _reload_pending(orch: Any, session_key: str) -> bool:
+    """Whether the open chat *session_key* still owes a reload after it was tried now.
+
+    A reload a busy chat owes runs a moment after its turn ends. A message taken
+    in between would start the next turn on the agent process that reload replaces,
+    so the reload is run here first. Still owed means the chat is busy: the
+    message waits for its turn end. A reload that failed holds nothing.
+    """
+    from kiro_crew.dashboard.crewmate_worker_reload import BUSY, reload_owed
+    from kiro_crew.dashboard.resource_wakes import slot_key_for
+
+    state = orch.dashboard_state
+    slot = state.get_slot(slot_key_for(session_key)) if state is not None else None
+    return slot is not None and await reload_owed(state, slot) == BUSY
 
 
 def config_shared() -> dict[str, dict[str, Any]]:
@@ -654,6 +675,19 @@ async def _start_channel_host(
             # the policy's posture does not list: taken, never delivered.
             logger.info("channel host: %s conversation refused by the policy; dropped", server)
             return DROPPED
+        # A Bot whose chat is owed a reload onto its channel tools takes no message
+        # until that reload has run, one left for its turn end included: a turn
+        # started before it runs on an agent process with no facade to answer through.
+        named = bots.get((server, bot))
+        if named is not None and named.crew_bot:
+            if reload_due(named.crew_bot):
+                logger.info("channel host: %s/%s waits for its chat to reload; held", server, bot)
+                return False
+            if session_key in at_turn_end:
+                if await _reload_pending(orch, session_key):
+                    logger.info("channel host: %s/%s waits for its chat's turn end", server, bot)
+                    return False
+                at_turn_end.discard(session_key)
         # Read after the last wait above, with no wait before the trust is decided
         # below: a save that lands meanwhile is judged here, never the entry it replaced.
         spec, member = bots.get((server, bot)), members.get(server)
@@ -741,11 +775,94 @@ async def _start_channel_host(
     applying = asyncio.Lock()
     #: Bots whose chat is owed a reload once their servers listen.
     owed: set[str] = set()
+    #: The chats whose reload was left for their turn end: busy when it was asked.
+    at_turn_end: set[str] = set()
+    #: Pays ``owed`` as the servers it waits for come up (``settle``), while any is owed.
+    settling: asyncio.Task[None] | None = None
+
+    def waiting(failed: Collection[str] = ()) -> set[str]:
+        """The Bots with a server that does not listen now, or is in *failed*: a
+        reload owed to one of them waits for that server."""
+        return {
+            b.crew_bot
+            for name, s in running.items()
+            if name in failed or not listens(name)
+            for b in s.bots
+        }
+
+    def reload_due(bot: str) -> bool:
+        """Whether Bot *bot*'s chat is owed a reload that is about to run: an apply
+        or a payment is under way, or every server of the Bot's listens and the
+        payer is woken by that. Never without a payer, and never while a server of
+        the Bot's is down: one that stays down holds none of its messages."""
+        return bot in owed and (
+            applying.locked()
+            or (settling is not None and not settling.done() and bot not in waiting())
+        )
+
+    async def pay(sessions: dict[str, str], failed: Collection[str] = ()) -> None:
+        """Reload the open chat of each Bot owed one whose servers all listen.
+        Called under ``applying``. Owed until its reload was asked, so no message
+        starts a turn in between."""
+        for bot in sorted(owed - waiting(failed)):
+            try:
+                if bot in sessions and await _reload_chat(orch, sessions[bot]):
+                    at_turn_end.add(sessions[bot])
+            finally:
+                owed.discard(bot)
+
+    async def settle() -> None:
+        """Pay each reload still owed once the servers it waits for listen: one that
+        comes back by its own retry (after a chat app outage, say) starts with no apply."""
+        while True:
+            async with applying:
+                await pay(
+                    {b.crew_bot: b.session for s in running.values() for b in s.bots if b.crew_bot}
+                )
+                down = [
+                    server
+                    for name, s in running.items()
+                    if any(b.crew_bot in owed for b in s.bots)
+                    and (server := host.server(name)) is not None
+                    and not server.ready.is_set()
+                ]
+            if not down:
+                return
+            ups = [asyncio.ensure_future(server.ready.wait()) for server in down]
+            try:
+                await asyncio.wait(ups, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for up in ups:
+                    up.cancel()
+
+    def resettle() -> None:
+        """Start :func:`settle` over on what is owed now. Called under ``applying``,
+        so the one it replaces is not in the middle of a payment."""
+        nonlocal settling
+        if settling is not None:
+            settling.cancel()
+        settling = loop.create_task(settle(), name="channel-host-reloads") if owed else None
+
+    @contextlib.asynccontextmanager
+    async def one_apply() -> AsyncIterator[None]:
+        """Hold ``applying`` for one apply, then start :func:`settle` over. An apply
+        that fails owes what was owed before it: a Bot is never held for a reload
+        that apply did not get to."""
+        async with applying:
+            before = set(owed)
+            try:
+                yield
+            except BaseException:
+                owed.clear()
+                owed.update(before)
+                raise
+            finally:
+                resettle()
 
     async def apply(restart: Collection[str]) -> list[str]:
         from kiro_crew.config.loader import KiroCrewConfig
 
-        async with applying:
+        async with one_apply():
             old, granted = dict(running), host_grants
             previous_envs, previous_suppressed = shared_envs, suppressed
             cfg = await asyncio.to_thread(KiroCrewConfig.load)
@@ -800,6 +917,23 @@ async def _start_channel_host(
             # the first server: its new shims judge by the saved entry.
             for name in changed:
                 await host.stop_shims(name)
+            # A chat mounts its facades when its agent process starts, and a facade
+            # reads its server's key file and tool list once. So a Bot's chat is
+            # reloaded when its facades changed, or a server of its was named or
+            # given another command or environment (a new token can change the
+            # tools), and only once those servers listen. A removed facade's tool
+            # names stay in the kept conversation and fail when called. Owed from
+            # here, before any server starts: a message that comes in once one
+            # listens waits for the reload (``reload_due``).
+            for name in changed:
+                before, after = old.get(name), wanted.get(name)
+                launch = (
+                    before and after and (before.command, before.env) != (after.command, after.env)
+                )
+                if after and (name in restart or launch):
+                    owed.update(b.crew_bot for b in after.bots if b.crew_bot)
+            grants = grant_facades(list(wanted.values()), str(home))
+            owed.update(b for b in {*granted, *grants} if granted.get(b) != grants.get(b))
             index(wanted.values())
             for name in changed:
                 await host.apply_server(name, wanted.get(name))
@@ -817,7 +951,7 @@ async def _start_channel_host(
             # the page saying the changed connections still wait.
             record(wanted.values(), denied, entries)
             # A server the policy denies is not started by its loop: not waited for.
-            down = {name for name in changed if name in denied}
+            failed = {name for name in changed if name in denied}
             for name in changed:
                 if name in denied:
                     continue
@@ -826,39 +960,17 @@ async def _start_channel_host(
                     starts.get(name, 0), APPLY_WAIT_SECS
                 ):
                     logger.warning("channel host: server %r is not listening yet", name)
-                    down.add(name)
-            # A chat mounts its facades when its agent process starts, and a facade
-            # reads its server's key file and tool list once. So a Bot's chat is
-            # reloaded when its facades changed, or a server of its was named or
-            # given another command or environment (a new token can change the
-            # tools), and only once those servers listen. A removed facade's tool
-            # names stay in the kept conversation and fail when called.
-            # shortcut: a chat owed a reload for a server that is still down gets it
-            # at the next apply, not when that server comes up by itself; upgrade to a
-            # reload from the server's own start if that shows up.
+                    failed.add(name)
+            # Paid now for each Bot whose servers all listen, one this apply did not
+            # touch included; the rest when the server they wait for comes up, by
+            # this apply's ``settle``.
             sessions = {
                 b.crew_bot: b.session
                 for s in (*old.values(), *wanted.values())
                 for b in s.bots
                 if b.crew_bot
             }
-            for name in changed:
-                before, after = old.get(name), wanted.get(name)
-                launch = (
-                    before and after and (before.command, before.env) != (after.command, after.env)
-                )
-                if after and (name in restart or launch):
-                    owed.update(b.crew_bot for b in after.bots if b.crew_bot)
-            owed.update(b for b in {*granted, *host_grants} if granted.get(b) != host_grants.get(b))
-            # Every server that does not listen, one this apply did not touch included.
-            down.update(
-                n for n in wanted if (s := host.server(n)) is not None and not s.ready.is_set()
-            )
-            waiting = {b.crew_bot for name in down if name in wanted for b in wanted[name].bots}
-            for bot in sorted(owed - waiting):
-                owed.discard(bot)
-                if bot in sessions:
-                    await _reload_chat(orch, sessions[bot])
+            await pay(sessions, failed)
             logger.info("channel host: applied the saved entries to %s", changed or "no server")
             return changed
 
@@ -882,9 +994,10 @@ async def _start_channel_host(
                 _apply = None
             if _listens is listens:
                 _listens = None
-            if regroup is not None:
-                regroup.cancel()
-                await asyncio.gather(regroup, return_exceptions=True)
+            for task in (regroup, settling):
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
             # Nothing left to stop before an exec once the host has ended.
             unregister = getattr(orch, "_channel_host_unregister", None)
             if unregister is not None:
