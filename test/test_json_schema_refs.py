@@ -514,3 +514,38 @@ def test_a_whole_float_inside_a_value_two_branches_take_is_an_int_when_both_say_
     arguments = {"a": [3.0]}
     validate_mcp_tool_arguments(arguments, _one({"anyOf": [ints, numbers]}))
     assert type(arguments["a"][0]) is float
+
+
+def test_a_ref_named_many_times_is_looked_up_once(monkeypatch):
+    seen = []
+    unquote = jsa.urllib.parse.unquote
+    monkeypatch.setattr(jsa.urllib.parse, "unquote", lambda ref: seen.append(ref) or unquote(ref))
+    schema = _one({"type": "array", "items": {"$ref": "#/$defs/i"}}, **{"$defs": {"i": _INT}})
+    validate_mcp_tool_arguments({"a": [1] * 9}, schema)
+    assert seen == ["$defs/i"]
+
+
+@pytest.mark.parametrize("keyword", ["const", "enum"])
+def test_comparing_a_long_text_costs_more_steps(monkeypatch, keyword):
+    text = "x" * jsa._MCP_ARGS_MAX_STRING
+    same = {"const": text} if keyword == "const" else {"enum": [text]}
+    schema = _one({"anyOf": [same, {"type": "null"}]})
+    validate_mcp_tool_arguments({"a": text}, schema)
+    monkeypatch.setattr(jsa, "_MCP_ARGS_MAX_STEPS", 25)
+    with pytest.raises(ValidationError, match="too many steps"):
+        validate_mcp_tool_arguments({"a": text}, schema)
+
+
+def test_a_pattern_child_that_gives_no_answer_uses_up_the_budget_fast(monkeypatch):
+    asked = []
+    monkeypatch.setattr(jsa, "_bounded_pattern_search", lambda p, v: asked.append(v))
+    words = {"type": "array", "items": {"pattern": "^(a+)+$"}}
+    schema = _one({"anyOf": [words, {"type": "array"}]})
+    validate_mcp_tool_arguments({"a": ["a!0"]}, schema)
+    asked.clear()
+    with pytest.raises(ValidationError, match="too many steps"):
+        validate_mcp_tool_arguments({"a": [f"a!{i}" for i in range(20)]}, schema)
+    assert len(asked) == 4
+    asked.clear()
+    long = [f"{i}" + "a" * jsa._PATTERN_VALUE_MAX_LEN for i in range(20)]
+    validate_mcp_tool_arguments({"a": long}, schema)

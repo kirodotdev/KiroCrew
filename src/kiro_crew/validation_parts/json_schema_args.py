@@ -188,6 +188,10 @@ _MCP_ARGS_MAX_STEPS = 100_000
 _MCP_ARGS_STEP_SIZE = 32
 #: What one pattern child costs: at most 500 of them below a ``$ref`` or an alternative.
 _MCP_ARGS_PATTERN_STEPS = 200
+#: And one that ends with no answer, which can take all of ``_PATTERN_TIMEOUT_SECS``: at most 4.
+_MCP_ARGS_PATTERN_LOST_STEPS = 25_000
+#: How many characters of a string are compared or copied as fast as one member is.
+_MCP_ARGS_CHARS_PER_MEMBER = 1024
 #: Most ``$ref`` and alternatives followed in a row for one value; past it is a loop.
 _MCP_ARGS_MAX_HOPS = 16
 #: Keywords that hold subschemas by name, so a key in there is no keyword.
@@ -216,7 +220,7 @@ class _Walk:
         self.left = _MCP_ARGS_MAX_STEPS
         #: Below a ``$ref`` or an alternative, at any depth: the work is charged.
         self.metered = False
-        #: How many values each container holds, itself included, by its id.
+        #: What it takes to compare each container, about one per value in it, by its id.
         self.sizes: dict[int, int] = {}
         #: Inside an alternative, whose failure need not refuse the call.
         self.trying = False
@@ -226,8 +230,15 @@ class _Walk:
         self.ints: dict[tuple[int, Any], Any] = {}
         #: The number just checked is a ``3.0`` that an ``integer``-only slot took.
         self.whole = False
+        #: What each ``$ref`` names, so a long one or a long list is read once.
+        self.refs: dict[str, Any] = {}
         #: Each pattern's verdict on a string, so alternatives start no second child for it.
         self.matched: dict[tuple[str, str], bool | None] = {}
+
+    def size_of(self, value: Any) -> int:
+        if isinstance(value, str):
+            return 1 + len(value) // _MCP_ARGS_CHARS_PER_MEMBER
+        return self.sizes.get(id(value), 1)
 
     def measure(self, value: Any, path: str, depth: int) -> int:
         """Refuse a value past the depth and string caps, whatever the schema says of it."""
@@ -240,12 +251,12 @@ class _Walk:
             for key, item in value.items():
                 if not isinstance(key, str):
                     raise ValidationError(path, "object keys must be strings")
-                size += self.measure(item, f"{path}.{key}", depth + 1)
+                size += self.size_of(key) - 1 + self.measure(item, f"{path}.{key}", depth + 1)
         elif isinstance(value, list):
             for i, item in enumerate(value):
                 size += self.measure(item, f"{path}[{i}]", depth + 1)
         else:
-            return size
+            return self.size_of(value)
         self.sizes[id(value)] = size
         return size
 
@@ -261,12 +272,14 @@ class _Walk:
         if not self.metered:
             return
         work = len(value) if isinstance(value, (dict, list)) else 0
+        work += len(path) // _MCP_ARGS_CHARS_PER_MEMBER
         if isinstance(schema, dict):
             work += len(schema)
             work += sum(len(part) for part in schema.values() if isinstance(part, (dict, list)))
             enum = schema.get("enum")
             compared = (len(enum) if isinstance(enum, list) else 0) + ("const" in schema)
-            work += compared * self.sizes.get(id(value), 1)
+            if compared:
+                work += compared * self.size_of(value)
         self.spend(1 + work // _MCP_ARGS_STEP_SIZE, path)
 
     def doubt(self, error: ValidationError) -> None:
@@ -299,23 +312,31 @@ class _Walk:
         return False
 
 
+def _is_index(key: str) -> bool:
+    """Whether *key* is how RFC 6901 writes a position in a list: ``0``, ``12``, never ``01``."""
+    return len(key) < 10 and key.isascii() and key.isdigit() and str(int(key)) == key
+
+
 def _local_ref(ref: Any, walk: _Walk, path: str) -> Any:
     """The subschema *ref* names inside the root schema; anything but a ``#/...`` pointer is refused."""
     if not isinstance(ref, str) or not ref.startswith("#/"):
         raise SchemaUnusable(path, "schema uses a `$ref` outside itself; failing closed")
     if walk.rebased:
         raise SchemaUnusable(path, "schema uses a `$ref` with a nested `$id`; failing closed")
+    if ref in walk.refs:
+        return walk.refs[ref]
     node = walk.root
     for part in urllib.parse.unquote(ref[2:]).split(_JSON_POINTER_SEPARATOR):
         key = part.replace("~1", _JSON_POINTER_SEPARATOR).replace("~0", "~")
         if isinstance(node, dict) and key in node:
             node = node[key]
-        elif isinstance(node, list) and key in map(str, range(len(node))):
+        elif isinstance(node, list) and _is_index(key) and int(key) < len(node):
             node = node[int(key)]
         else:
             raise SchemaUnusable(path, "schema uses a `$ref` that names nothing; failing closed")
     if not isinstance(node, (dict, bool)):
         raise SchemaUnusable(path, "schema uses a `$ref` to no schema; failing closed")
+    walk.refs[ref] = node
     return node
 
 
@@ -590,7 +611,10 @@ def _check(
         if isinstance(pattern, str):
             if (pattern, arguments) not in walk.matched:
                 walk.spend(_MCP_ARGS_PATTERN_STEPS, _path)
-                walk.matched[pattern, arguments] = _bounded_pattern_search(pattern, arguments)
+                verdict = _bounded_pattern_search(pattern, arguments)
+                walk.matched[pattern, arguments] = verdict
+                if verdict is None and len(arguments) <= _PATTERN_VALUE_MAX_LEN:
+                    walk.spend(_MCP_ARGS_PATTERN_LOST_STEPS, _path)
             verdict = walk.matched[pattern, arguments]
             if verdict is None:
                 # Oversized input, invalid pattern, or wall-clock timeout
