@@ -177,19 +177,20 @@ def _join_continued(before: str, after: str) -> str:
     return f"{before}\n\n{after}" if before and after else before + after
 
 
-async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> None:
+async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> bool:
     """Drop a prompt that failed before any output from the backend's history before
     it is re-sent, as the dashboard's retry does, so the model does not read every
-    attempt as another request. Fail-soft: the re-send goes out either way. *who*
-    names the retrying turn in the log line.
+    attempt as another request. Never raises; False when the backend still holds the
+    prompt. *who* names the retrying turn in the log line.
     """
     try:
         discarded = await provider.discard_unanswered_prompt() is True
     except Exception:
         logger.info("%s: could not drop the failed prompt", who, exc_info=True)
-        return
+        return False
     if discarded:
         logger.info("%s: dropped the failed prompt before re-sending it", who)
+    return True
 
 
 #: Events after which a turn is never sent again: the ones that answer its prompt, which is
@@ -259,9 +260,12 @@ async def retry_refused_model(
         if gate is not None:
             gate()
         # A message taken out of the backend's history is sent again, whatever was steered
-        # meanwhile. Only a Stop, or the gate refusing (shutdown, a sender no longer
-        # admitted), still ends the turn after this.
-        await _discard_failed_prompt(provider, "model access retry")
+        # meanwhile. Only a Stop, or the gate refusing (shutdown, a sender without
+        # access), still ends the turn after this. One the backend holds is not sent
+        # twice: the first refusal stands.
+        removed = await _discard_failed_prompt(provider, "model access retry")
+        if not removed and refusal is not None and not was_stopped():
+            raise refusal
     if not candidate or was_stopped():
         yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
         return

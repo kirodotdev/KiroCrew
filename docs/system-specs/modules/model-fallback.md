@@ -200,7 +200,8 @@ and each error surface must receive the same safe text.
   that makes the session forget the row a rewind needs), one that showed or asked the chat
   something, or a steer. The steer stamp is read before the switch and before the rewind; a
   message that was rewound is sent again unless the person pressed Stop or the caller's gate
-  refuses (shutdown). A replacement refused as well raises the first error. The second prompt's
+  refuses (shutdown). A recorded message the backend did not remove is not sent again, and a
+  replacement refused as well is not retried: both raise the first error. The second prompt's
   `[ACTIVE MODEL]` line names the replacement, and the notice goes out when it answers. No
   `TURN_FALLBACK_ATTR` marker is written: the pick is kept, and a later reopen tries it again.
 

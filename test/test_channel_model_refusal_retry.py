@@ -138,6 +138,19 @@ async def test_a_message_taken_out_of_the_history_is_always_sent_again() -> None
 
 
 @pytest.mark.asyncio
+async def test_a_message_the_backend_kept_is_not_sent_again() -> None:
+    class _Kept(_Model):
+        async def discard_unanswered_prompt(self) -> bool:
+            raise AcpError("the backend keeps the failed prompt")
+
+    model, notices = _Kept(), []
+    with pytest.raises(AcpError) as caught:
+        await _collect(model, notices)
+    assert caught.value.rejected_model == REFUSED
+    assert model.prompts == ["hello"] and notices == [], "the model must not read it twice"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "listed, moved_to",
     [
@@ -225,6 +238,7 @@ async def _slack(model: _Model, _tmp: Any) -> list[str]:
     class _Provider(_ScriptedSlackProvider):
         served_model = property(lambda self: model.served_model)
         set_model = staticmethod(model.set_model)
+        discard_unanswered_prompt = staticmethod(model.discard_unanswered_prompt)
 
         async def stream(self, message: str, timeout: float = 120.0) -> Any:
             source = model if message.endswith("hello") else self._base
@@ -241,6 +255,7 @@ def _wired(base: type, model: _Model) -> Any:
     provider = base()
     provider.stream = model.stream
     provider.set_model = model.set_model
+    provider.discard_unanswered_prompt = model.discard_unanswered_prompt
     return provider
 
 
