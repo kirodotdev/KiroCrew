@@ -5,7 +5,7 @@ author: abhiravg (drafted with an agent session)
 created: 2026-12-23
 last-audited: 2026-12-23
 audited-at: c92187c3d8
-doc-pr: null
+doc-pr: 58001
 implementation-prs: []
 tracking-issues: [54823]
 supersedes: []
