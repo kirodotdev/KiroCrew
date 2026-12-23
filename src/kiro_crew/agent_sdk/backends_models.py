@@ -84,6 +84,7 @@ ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION = frozenset(
         ACP_BACKEND_MIMOCODE,
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_NIM,
     }
 )
 
@@ -220,6 +221,7 @@ ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION = frozenset(
         ACP_BACKEND_OPENCODE,
         ACP_BACKEND_PI,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_NIM,
     }
 )
 
@@ -273,6 +275,7 @@ EFFORT_CONFIG_OPTION_IDS: Mapping[str, str] = {
     ACP_BACKEND_KAS: "effortLevel",
     ACP_BACKEND_PI: "thought_level",
     ACP_BACKEND_ANTIGRAVITY: "thinking_level",
+    ACP_BACKEND_NIM: "reasoning_effort",
 }
 
 #: The spelling used by every backend without a row in
@@ -563,6 +566,7 @@ ACP_BACKENDS_ADVERTISED_MODEL_SELECTION = frozenset(
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_NIM,
     }
 )
 
@@ -751,6 +755,12 @@ _MODEL_REGISTRY_NAMESPACE_BY_BACKEND: dict = {
     # Bedrock ids) the Strands CLI resolves, a vocabulary no other harness serves.
     ACP_BACKEND_STRANDS: "strands",
     ACP_BACKEND_ANTIGRAVITY: "antigravity",
+    # NIM gets its own key: its ids are the NIM endpoint's model catalog
+    # (e.g., ``meta/llama-3.1-70b-instruct``, ``nvidia/nemotron-3-ultra`` ...)
+    # as that endpoint serves, so sharing the ``acp`` bucket would let a NIM
+    # session replace the list the picker offers for kiro-cli with models
+    # kiro-cli cannot serve.
+    ACP_BACKEND_NIM: "nim",
 }
 
 

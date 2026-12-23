@@ -524,6 +524,10 @@ ACP_BACKEND_GOOSE = "goose"
 # closure -- so one global install is the whole precondition, with no workspace
 # checkout and no per-profile dependency step.
 ACP_BACKEND_DEEPSEEK = "deepseek"
+# NVIDIA NIM: an OpenAI-compatible inference endpoint serving optimized models
+# (Llama, Nemotron, Mistral, etc.). Users provide their self-hosted NIM endpoint
+# URL and API key; models are fetched dynamically from ``GET /v1/models``.
+ACP_BACKEND_NIM = "nim"
 # GitHub Copilot CLI: a single binary that serves ACP itself (``copilot --acp
 # --stdio``), so its install probe names ONE component, like opencode and goose. Its
 # permission route is an ACP v1 session config option (``allow_all``), the shape
@@ -601,6 +605,7 @@ ACP_BACKENDS_KNOWN: FrozenSet[str] = frozenset(
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_NIM,
     }
 )
 
@@ -626,6 +631,7 @@ ACP_BACKENDS_INDEPENDENT_SETUP: FrozenSet[str] = frozenset(
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_NIM,
     }
 )
 
@@ -770,6 +776,7 @@ BASELINE_SELECTABLE_BACKENDS: FrozenSet[str] = frozenset(
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_NIM,
     }
 )
 
@@ -799,6 +806,7 @@ POLICY_ID_BY_BACKEND: dict = {
     ACP_BACKEND_COPILOT: ACP_BACKEND_COPILOT,
     ACP_BACKEND_MIMOCODE: ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_ANTIGRAVITY: ACP_BACKEND_ANTIGRAVITY,
+    ACP_BACKEND_NIM: ACP_BACKEND_NIM,
 }
 
 #: The backend a deployment policy may never deny.

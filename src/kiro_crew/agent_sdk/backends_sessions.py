@@ -439,7 +439,7 @@ ACP_BACKENDS_HARNESS_OWNED_SESSIONS = frozenset(
 # after replaying the restored history
 # (``test/fixtures/acp_frames/strands/session-load-live.jsonl``).
 ACP_BACKENDS_LOAD_WITHOUT_MODES = frozenset(
-    {ACP_BACKEND_OPENCODE, ACP_BACKEND_DEEPSEEK, ACP_BACKEND_STRANDS}
+    {ACP_BACKEND_OPENCODE, ACP_BACKEND_DEEPSEEK, ACP_BACKEND_STRANDS, ACP_BACKEND_NIM}
 )
 
 # Backends that restore a session with ``session/resume`` instead of
@@ -489,7 +489,7 @@ ACP_BACKENDS_LOAD_WITHOUT_MODES = frozenset(
 # (a re-open would start fresh with the transcript replayed); the six releases
 # checked, 1.0.0 to 2.12.0, advertise both, as the capture does
 # (``test/fixtures/acp_frames/codex/session-live.jsonl``).
-ACP_BACKENDS_RESUME_WITHOUT_LOAD = frozenset({ACP_BACKEND_DEEPSEEK, ACP_BACKEND_CODEX})
+ACP_BACKENDS_RESUME_WITHOUT_LOAD = frozenset({ACP_BACKEND_DEEPSEEK, ACP_BACKEND_CODEX, ACP_BACKEND_NIM})
 
 
 def can_restore_session(backend: str, agent_capabilities: Mapping[str, Any]) -> bool:

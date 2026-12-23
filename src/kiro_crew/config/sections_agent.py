@@ -549,6 +549,26 @@ class AgentConfig:
             "key) and AWS_REGION mapped here. Ignored by every other backend.",
         ),
     )
+    nim_env: dict[str, str] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "NVIDIA NIM provider keys",
+            "Provider keys handed to the NVIDIA NIM backend ('nim' backend) as "
+            "environment variables at spawn, mapping an environment-variable NAME "
+            "to a 'secret://<vault name>' reference, the same shape as "
+            "agent.deepseek_env. Store the value under Settings > Secrets, then "
+            "map it here, e.g. "
+            '{"NIM_API_KEY": "secret://my-nim-key"}. The NIM backend uses the '
+            "NIM_API_KEY for authentication to the NIM endpoint. A plaintext "
+            "value is REFUSED at write time -- the config write itself fails, so "
+            "no credential is ever stored in config.json -- and so, at spawn, is "
+            "a name the harness would forward to its own shell children, a name "
+            "Kiro Crew owns, or one Kiro Crew's agent environment scrub strips; "
+            "the NIM session is refused before it starts with a message naming "
+            "the offending key. Empty means no key: a model served locally on "
+            "this machine needs none. Ignored by every other backend.",
+        ),
+    )
     strands_project: str = field(
         default="",
         metadata=_meta(
@@ -1515,6 +1535,9 @@ class AgentConfig:
         # The Strands map has the same shape and the same split: type here, names
         # at spawn (``acp.harness.strands``).
         self.strands_env = coerce_deepseek_env(self.strands_env)
+        # The NIM map has the same shape and the same split: type here, names
+        # at spawn (``acp.harness.nim``).
+        self.nim_env = coerce_deepseek_env(self.nim_env)
         self.child_env_defaults = coerce_child_env_defaults(self.child_env_defaults)
         self.env = coerce_agent_env(self.env)
         # Same defensive coercion for the throttle-fallback model: normalize to

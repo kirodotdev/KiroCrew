@@ -186,7 +186,7 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # removed by the client at the turn's terminal, never read into a later turn, and the
 # caller queues it: membership here means ``steer_needs_loss_recovery``, like goose.
 ACP_BACKENDS_STEERING_REQUEST = frozenset(
-    {ACP_BACKEND_CODEX, ACP_BACKEND_CLAUDE, ACP_BACKEND_GOOSE, ACP_BACKEND_PI}
+    {ACP_BACKEND_CODEX, ACP_BACKEND_CLAUDE, ACP_BACKEND_GOOSE, ACP_BACKEND_PI, ACP_BACKEND_NIM}
 )
 
 # Backends that take a USER's mid-turn message as a second ``session/prompt`` sent
@@ -377,6 +377,7 @@ ACP_BACKENDS_COMPACT = frozenset(
         ACP_BACKEND_PI,
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
+        ACP_BACKEND_NIM,
     }
 )
 
@@ -439,7 +440,7 @@ ACP_BACKENDS_HARNESS_MANAGED_COMPACTION = frozenset({ACP_BACKEND_KAS})
 # anyone deciding it. Such a harness declines, is told so in its own words
 # (:func:`compact_unsupported_reply` has a sentence for this case), and the gate
 # logs a WARNING naming the gap.
-ACP_BACKENDS_CONTEXT_RECYCLE = frozenset({ACP_BACKEND_DEEPSEEK})
+ACP_BACKENDS_CONTEXT_RECYCLE = frozenset({ACP_BACKEND_DEEPSEEK, ACP_BACKEND_NIM})
 
 # Backends that finish a manual ``/compact`` INSIDE the ``session/prompt`` turn,
 # so the turn's terminal frame is the done signal and there is no asynchronous
@@ -473,6 +474,7 @@ ACP_BACKENDS_INLINE_COMPACTION = frozenset(
         ACP_BACKEND_PI,
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
+        ACP_BACKEND_NIM,
     }
 )
 
@@ -503,7 +505,7 @@ ACP_BACKENDS_UNMARKED_COMPACTION_PAIR = frozenset({ACP_BACKEND_CODEX})
 # Out: opencode, goose and pi send nothing this client reads for a compaction
 # they start on their own; copilot, strands and deepseek have no capture of one.
 ACP_BACKENDS_SENT_IMAGE_RECORD = frozenset(
-    {ACP_BACKEND_KIRO, ACP_BACKEND_KAS, ACP_BACKEND_CODEX, ACP_BACKEND_CLAUDE}
+    {ACP_BACKEND_KIRO, ACP_BACKEND_KAS, ACP_BACKEND_CODEX, ACP_BACKEND_CLAUDE, ACP_BACKEND_NIM}
 )
 
 # The harnesses whose compaction Kiro Crew sees: whether Crew or the harness

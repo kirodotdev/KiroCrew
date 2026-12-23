@@ -34,6 +34,10 @@ from kiro_crew.dashboard.handlers.mcp_discover import (
 )
 from kiro_crew.dashboard.handlers.mcp_project_file import api_mcp_project_file
 from kiro_crew.dashboard.handlers.project_mcp_approve import api_mcp_project_server_approve
+from kiro_crew.dashboard.handlers.nim_provider_check import (
+    api_nim_provider_models,
+    api_nim_provider_test,
+)
 from kiro_crew.dashboard.handlers.strands_provider_check import (
     api_strands_provider_models,
     api_strands_provider_test,
@@ -67,6 +71,10 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/strands-providers/test", api_strands_provider_test)
     # Fetch models for the same entry, under the same rules; owner-only.
     app.router.add_post("/api/strands-providers/models", api_strands_provider_models)
+    # Test connection for one saved NIM provider entry; owner-only.
+    app.router.add_post("/api/nim-providers/test", api_nim_provider_test)
+    # Fetch models for the same entry, under the same rules; owner-only.
+    app.router.add_post("/api/nim-providers/models", api_nim_provider_models)
     app.router.add_get("/api/strands-python-env", api_strands_python_env_status)
     app.router.add_post("/api/strands-python-env/install", api_strands_python_env_install)
     app.router.add_get("/api/config/kirocrew", handlers.api_kirocrew_config)

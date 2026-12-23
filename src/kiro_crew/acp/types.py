@@ -53,6 +53,7 @@ from kiro_crew.acp_backends import (  # noqa: F401 - re-exported for existing im
     ACP_BACKEND_KIRO,
     ACP_BACKEND_LAUNCH,
     ACP_BACKEND_MIMOCODE,
+    ACP_BACKEND_NIM,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,

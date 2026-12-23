@@ -132,6 +132,42 @@
     "aliases": ["claude-fable-5.1", "claude-fable-5-1", "claude-fable-5-1[1m]"],
     "providers": { "claude_code": "global.anthropic.claude-fable-5-1[1m]", "acp": "claude-fable-5.1" }
   },
+  "nim-llama-3.1-70b": {
+    "display": "Llama 3.1 70B (NIM)",
+    "description": "NVIDIA NIM hosted Llama 3.1 70B Instruct",
+    "window": 128000,
+    "supports_effort": false,
+    "supports_image": false,
+    "aliases": ["nim-llama-3.1-70b-instruct", "meta/llama-3.1-70b-instruct"],
+    "providers": { "nim": "meta/llama-3.1-70b-instruct" }
+  },
+  "nim-llama-3.1-8b": {
+    "display": "Llama 3.1 8B (NIM)",
+    "description": "NVIDIA NIM hosted Llama 3.1 8B Instruct",
+    "window": 128000,
+    "supports_effort": false,
+    "supports_image": false,
+    "aliases": ["nim-llama-3.1-8b-instruct", "meta/llama-3.1-8b-instruct"],
+    "providers": { "nim": "meta/llama-3.1-8b-instruct" }
+  },
+  "nim-nemotron-3-ultra": {
+    "display": "Nemotron 3 Ultra (NIM)",
+    "description": "NVIDIA Nemotron 3 Ultra",
+    "window": 128000,
+    "supports_effort": false,
+    "supports_image": false,
+    "aliases": ["nvidia/nemotron-3-ultra"],
+    "providers": { "nim": "nvidia/nemotron-3-ultra" }
+  },
+  "nim-mistral-7b": {
+    "display": "Mistral 7B (NIM)",
+    "description": "NVIDIA NIM hosted Mistral 7B Instruct",
+    "window": 32768,
+    "supports_effort": false,
+    "supports_image": false,
+    "aliases": ["mistralai/mistral-7b-instruct-v0.3"],
+    "providers": { "nim": "mistralai/mistral-7b-instruct-v0.3" }
+  },
   "auto": {
     "display": "Auto",
     "description": "Let the provider pick the model",

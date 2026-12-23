@@ -39,6 +39,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_MIMOCODE,
+    ACP_BACKEND_NIM,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
@@ -52,6 +53,7 @@ from kiro_crew.providers.mirrors.deepseek import DeepSeekMirror
 from kiro_crew.providers.mirrors.goose import GooseMirror
 from kiro_crew.providers.mirrors.guarantee_spec import CLAIM_ROW_LIMITS
 from kiro_crew.providers.mirrors.mimocode import MimoCodeMirror
+from kiro_crew.providers.mirrors.nim import NIMMirror
 from kiro_crew.providers.mirrors.opencode import OpenCodeMirror
 from kiro_crew.providers.mirrors.strands import StrandsMirror
 
@@ -235,6 +237,7 @@ MIRRORS: dict[str, type[AgentConfigMirror]] = {
     ACP_BACKEND_COPILOT: CopilotMirror,
     ACP_BACKEND_STRANDS: StrandsMirror,
     ACP_BACKEND_MIMOCODE: MimoCodeMirror,
+    ACP_BACKEND_NIM: NIMMirror,
 }
 
 #: Every backend this build can spell, and how its MCP surface is reached.
@@ -447,6 +450,16 @@ PROJECTIONS: dict[str, McpProjection] = {
         # tool id, after the seed's "*": "ask", hid that tool from the model while its
         # sibling stayed listed and still asked.
         per_tool_deny=PerToolDeny.SETTINGS_FILE,
+    ),
+    ACP_BACKEND_NIM: McpProjection(
+        kind=ProjectionKind.MIRROR,
+        reason="nim.py -- the session/new mcpServers array, on the stdio element "
+        "shape following the single-binary harness pattern (opencode, goose, deepseek). "
+        "NIM is an OpenAI-compatible endpoint; the mirror projects the agent spec's "
+        "MCP servers into the array using the shared translation.",
+        # No per-call deny path is verified for this harness, so a narrowed server is
+        # withheld whole, the direction that cannot leave a switched-off tool reachable.
+        per_tool_deny=PerToolDeny.WHOLE_SERVER,
     ),
 }
 

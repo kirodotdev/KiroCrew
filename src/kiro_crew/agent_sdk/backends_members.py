@@ -90,6 +90,7 @@ ACP_BACKENDS_MEMBER_CAPABILITIES = frozenset(
         ACP_BACKEND_CODEX,
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_PI,
+        ACP_BACKEND_NIM,
     }
 )
 
@@ -115,7 +116,7 @@ ACP_BACKENDS_MEMBER_CAPABILITIES = frozenset(
 # included, stayed out of the model's tool list while its sibling asked and ran.
 # A saved spec that uses ``disabledTools`` is refused before spawn on a non-member
 # (``capability_tool_limits_unsupported``) rather than run wider than it was saved.
-ACP_BACKENDS_MEMBER_TOOL_LIMITS = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE})
+ACP_BACKENDS_MEMBER_TOOL_LIMITS = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE, ACP_BACKEND_NIM})
 
 # Backends that honour a crewmate WORKER's single-tool limits. The worker's spec
 # is built per session (``mate_worker.worker_session_spec``), with every tool the
@@ -464,6 +465,7 @@ ACP_BACKENDS_MEMBER_DISPATCH = frozenset(
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_PI,
+        ACP_BACKEND_NIM,
     }
 )
 
@@ -547,6 +549,7 @@ ACP_BACKENDS_MEMBER_PANEL = frozenset(
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_PI,
+        ACP_BACKEND_NIM,
     }
 )
 
