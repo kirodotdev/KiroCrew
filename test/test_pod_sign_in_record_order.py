@@ -44,6 +44,19 @@ def _writers(path: Path, primitives: set[str]) -> set[str]:
         found |= more
 
 
+def _withdraws_record(stmt: ast.stmt) -> bool:
+    """Whether *stmt* always removes the sign-in record: the removal itself, or a
+    ``with`` (such as ``suppress``) whose body is only that removal."""
+    if isinstance(stmt, ast.With) and len(stmt.body) == 1:
+        stmt = stmt.body[0]
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Call)
+        and _called(stmt.value) in {"unlink", "unlink_pinned"}
+        and any(isinstance(n, ast.Attribute) and n.attr == "RECORD_NAME" for n in ast.walk(stmt))
+    )
+
+
 def test_the_boot_writes_the_sign_in_only_after_its_last_refusal() -> None:
     sign_in = _ROOT / "pod" / "sign_in.py"
     writers = {
@@ -69,22 +82,23 @@ def test_the_boot_writes_the_sign_in_only_after_its_last_refusal() -> None:
     )
     assert sorted(_calls(func, writers)) == sorted(callers["pod/runtime_boot.py"])
     first = min(_calls(func, writers))
-    # The exec itself can only come after the writes, so a failed exec is the one
-    # refusal that may follow them; its handler withdraws the record
-    # (``test_pod_boot_exec_failure``). Only the handlers of a ``try`` around
-    # ``execve`` are let through.
-    exec_handlers = {
-        n.lineno
-        for t in ast.walk(func)
-        if isinstance(t, ast.Try) and any(_calls(s, {"execve"}) for s in t.body)
-        for h in t.handlers
-        for n in ast.walk(h)
-        if hasattr(n, "lineno")
-    }
+    # The exec itself can only come after the writes, so a failed exec may refuse
+    # after them, but only once its handler has withdrawn the record: what is let
+    # through is the handler's statements after an unconditional removal of it.
+    withdrawn: set[int] = set()
+    for t in ast.walk(func):
+        if not (isinstance(t, ast.Try) and any(_calls(s, {"execve"}) for s in t.body)):
+            continue
+        for h in t.handlers:
+            at = next((i for i, s in enumerate(h.body) if _withdraws_record(s)), None)
+            assert at is not None, f"the exec handler at line {h.lineno} keeps the record"
+            withdrawn |= {
+                n.lineno for s in h.body[at + 1 :] for n in ast.walk(s) if hasattr(n, "lineno")
+            }
     later = [line for line in _calls(func, {"_refuse"}) if line > first]
     # A raised PodError is a refusal too: ``boot`` turns it into one.
     later += [n.lineno for n in ast.walk(func) if isinstance(n, ast.Raise) and n.lineno > first]
-    later = [line for line in later if line not in exec_handlers]
+    later = [line for line in later if line not in withdrawn]
     assert not later, f"_boot_unguarded refuses at lines {later}, after a sign-in write"
 
 

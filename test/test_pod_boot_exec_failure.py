@@ -114,6 +114,8 @@ def test_a_transient_exec_failure_still_escapes_for_a_restart(
         rt.boot(c, "x")
     assert info.value.errno == exec_errno
     assert rt.refusal_reason(c, "x") is None
+    # The service manager's restart writes it again; until then no mode is left.
+    assert pod_sign_in.applied_mode(c.home_dir("x")) is None
 
 
 @requires_posix_pod_lifecycle

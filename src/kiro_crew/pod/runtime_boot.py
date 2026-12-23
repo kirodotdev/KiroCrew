@@ -660,8 +660,9 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         return _refuse(
             cfg, name, 3, env_overrides.engine_root_boot_refusal(name, refused_overrides)
         )
-    # Past the last refusal: only a boot that goes on writes what its sign-in needs, so
-    # a refused one leaves the pod's settings and record as the last boot applied them.
+    # Past the last refusal before the exec: only a boot that goes on writes what its
+    # sign-in needs, so one refused here leaves the pod's settings and record as the
+    # last boot applied them. A failed exec below withdraws the record.
     if sign_in.mode == pod_sign_in.MODE_API_KEY:
         try:
             pod_sign_in.write_pod_config_flags(home_dir)
@@ -788,6 +789,10 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
     except OSError as exc:
         import errno
 
+        # No gateway started, so the mode recorded above speaks for no pod: withdraw
+        # it before either exit, so the lend and `pod status` read none.
+        with contextlib.suppress(OSError, ValueError):
+            pinned_fs.unlink_pinned(home_dir / pod_sign_in.RECORD_NAME, what="pod sign-in record")
         # The script passed the exists/X_OK check above, yet the OS cannot run it:
         # the interpreter its shebang names is gone (ENOENT, e.g. a Python upgrade
         # removed it), it is no script (ENOEXEC), or its interpreter is not
@@ -796,10 +801,6 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # a restart may clear, so it still escapes for the service manager.
         if exc.errno not in (errno.ENOENT, errno.ENOEXEC, errno.EACCES):
             raise
-        # No gateway started, so the mode recorded above speaks for no pod: withdraw
-        # it, as a record that could not be written is, so the lend reads none.
-        with contextlib.suppress(OSError):
-            (home_dir / pod_sign_in.RECORD_NAME).unlink()
         return _refuse(
             cfg,
             name,
