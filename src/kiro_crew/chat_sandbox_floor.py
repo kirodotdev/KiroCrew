@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.memory_stores import UnknownMemoryStore
 
 UNKNOWN_SANDBOX = "unknown_sandbox"
 SANDBOX_LOOSER_THAN_GATEWAY = "sandbox_looser_than_gateway"
@@ -46,8 +47,11 @@ class SandboxFloorRefused(ValueError):
         self.code = code
 
 
-class ChatBelowSandboxFloor(ValueError):
-    """The message cannot use this chat's existing process."""
+class ChatBelowSandboxFloor(UnknownMemoryStore):
+    """The message cannot use this chat's existing process.
+
+    An ``UnknownMemoryStore``: the start refusal the chat channels show as worded and
+    never count as a runtime failure."""
 
     code = "chat_below_sandbox_floor"
 
@@ -248,7 +252,6 @@ async def restore_saved_floor(session_key: str) -> None:
     """Read the key and linked records, creating only an absent linked target."""
     if not session_key or session_key.startswith("subagent:"):
         return
-    from kiro_crew.memory_stores import UnknownMemoryStore
 
     sources = _sources(session_key)
 
@@ -306,7 +309,8 @@ def refuse_below_floor(runtime: Any, session_key: str | None) -> None:
         if not applied or sandbox_tier_tightened(applied, floor):
             raise ChatBelowSandboxFloor(
                 f"This chat needs sandbox level {floor}, but its running session is at "
-                f"{applied or 'unknown'}, so the message was not sent. Open a new chat."
+                f"{applied or 'an unknown level'}, so the message was not sent. "
+                "Open a new chat."
             )
 
 

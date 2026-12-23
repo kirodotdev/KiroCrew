@@ -985,10 +985,10 @@ class LLMProvider(ABC):
 
     @property
     def sandbox_mode(self) -> str | None:
-        """The requested ``agent.sandbox`` tier of this session's process.
+        """The ``agent.sandbox`` tier the process this session runs on was spawned under.
 
-        Session allocation recycles a looser request unless the applied tier
-        already meets the requirement. ``None`` is never recycled for its tier.
+        Session allocation recycles a session once the configured tier is stricter.
+        ``None`` (the H14 safe default) is never recycled for its tier.
         """
         return None
 

@@ -15307,7 +15307,8 @@ directory is hidden from sandboxes and refused by agent file tools. `save_floor`
 creates an absent record with an atomic fsync write, or checks an existing record
 without overwriting it. Missing records add no floor; unreadable, malformed,
 wrong-key or unknown-tier records refuse open and start. Transcript edits,
-compaction and vouch withdrawal leave floors intact.
+compaction and vouch withdrawal leave floors intact. An open that asks for no
+floor on a live slot reads no record and takes no lock: it answers as before level 105.
 
 SDK opens serialize disk judgment and slot publication. A creating open reserves
 its keys until publication, writes off-loop without publishing its cache, then
@@ -15347,7 +15348,9 @@ its account-change meaning.
 The dashboard appends the typed diagnostic without recording a runtime failure
 or triggering recovery. App `chat_slots.send` raises it synchronously for a live
 below-floor provider, before appending the user message. A refusal found during
-allocation is delivered by the task's ordinary dashboard error-row path.
+allocation is delivered by the task's ordinary dashboard error-row path. The chat
+channels show the same sentence, because the exception is an `UnknownMemoryStore`,
+the start refusal they already show as worded and never charge to the session.
 
 History-route deletion retires unowned floors off-loop, holding every alias's
 delete window through unlink and cancellation cleanup. Live slots, processes and

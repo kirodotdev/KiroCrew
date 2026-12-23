@@ -851,6 +851,8 @@ async def test_below_floor_claim_refuses_without_restarting_or_holding_a_permit(
 
     from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
     from kiro_crew.dashboard.chat_runner import _on_error
+    from kiro_crew.slack.transport_dispatch import _transport_error_text
+    from kiro_crew.telegram.transport_dispatch import _user_safe_failure_reason
 
     manager, providers, rows, killed = _handoff_manager(monkeypatch)
     key = "dashboard:floor-refusal"
@@ -866,6 +868,8 @@ async def test_below_floor_claim_refuses_without_restarting_or_holding_a_permit(
                 await manager.get_or_create(key)
             assert caught.value.code == "chat_below_sandbox_floor"
             assert "message was not sent" in str(caught.value)
+            for shown in (_transport_error_text, _user_safe_failure_reason):
+                assert "Open a new chat" in (shown(caught.value) or "")
             slot = SimpleNamespace(key="floor-refusal", _app="floor", append=Mock())
             state = SimpleNamespace(sessions=manager, get_slot=lambda name: slot)
             with pytest.raises(chat_sandbox_floor.ChatBelowSandboxFloor, match="Open a new chat"):

@@ -617,7 +617,7 @@ async def test_unchanged_write_refreshes_cache_without_fs_work(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("previous", ["", "cc"])
+@pytest.mark.parametrize("previous", ["cc"])
 @pytest.mark.parametrize("failure", ["permission", "delete"])
 async def test_failed_reopen_retires_only_new_floor(tmp_path, monkeypatch, previous, failure):
     from contextlib import nullcontext
@@ -929,7 +929,7 @@ async def test_retirement_holds_alias_windows_and_never_blocks_the_loop(tmp_path
             assert state.conversation_log.delete_in_flight(SESSION)
             task.cancel()
             with pytest.raises(ChatSlotRefused, match="being deleted"):
-                await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, "strict")
+                await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
         finally:
             release.set()
             with pytest.raises(asyncio.CancelledError):

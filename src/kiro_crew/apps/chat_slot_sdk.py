@@ -531,6 +531,9 @@ class ChatSlotSDK:
         existing = state.get_slot(key)
         if existing is not None:
             self._require_own(existing)
+            if not requested:
+                await _load_window(existing)
+                return existing, False
         log = state.conversation_log
         generation = log.delete_generation() if log is not None else 0
         meta: dict[str, Any] = {}
@@ -541,6 +544,8 @@ class ChatSlotSDK:
             if meta and str(meta.get("app") or "") != self._app:
                 raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
             if self.is_legacy_key(key) and str(meta.get("app") or "") != self._app:
+                # A legacy prefix is not namespaced to this app: it reaches a slot the
+                # app already holds (live, or saved under its name) and mints none.
                 self._audit_denial("chat_slot_create", key, LEGACY_KEY_DENIED)
                 raise ChatSlotRefused(
                     f"{key!r} is a legacy key: it opens only a slot this app already holds"
@@ -635,6 +640,9 @@ class ChatSlotSDK:
                         elif provider is None:
                             with floors._CACHE_LOCK:
                                 floors._FLOORS.pop(floors._key(own_key), None)
+                        # An empty model leaves the choice to the chat runner, as the
+                        # route does, and an empty agent or workspace leaves the slot's
+                        # own default.
                         chosen = {
                             field: value
                             for field, value in (
