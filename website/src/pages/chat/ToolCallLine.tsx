@@ -39,7 +39,7 @@ import { fmtDateFields, fmtDuration as fmtDurationParts, fmtUnit } from '../../i
 import { api } from '../../api/client'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { isApprovedDecision, isRejectedDecision } from '../../utils/approvalDecision'
-import { selectToolRowIndex, lookupLogEntry, denySiblingContent, isNewestOccurrence } from './toolRowIndex'
+import { selectToolRowIndex, lookupLogEntry, denySibling as denySiblingRow, isNewestOccurrence, isRestoredRowRunning } from './toolRowIndex'
 import { slotRowByKey } from '../../store/slotIndex'
 import type { ToolActivity } from '../../types'
 import { pathBasename, decodePathForDisplay } from '../../utils/pathBasename'
@@ -53,6 +53,7 @@ import { useSecondClock } from '../../hooks/useSecondClock'
 import { toolReturned } from '../../utils/toolReturned'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { ComputerUseSetupLink, computerUseSetupNeeded } from './ComputerUseSetupLink'
+import { CronForkHint } from './CronForkHint'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 // Lazy so the rarely-shown answers card stays out of the App chunk. A chunk
@@ -291,8 +292,13 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   // user-reject path also appends a Refused: message, but that flow ALSO resolves
   // a permission message as rejected — wasRejectedByPerm() takes precedence
   // below, so a user rejection still shows red, not amber.
-  const denySibling = denySiblingContent(index, toolCallId, message)
+  const refusedRow = denySiblingRow(index, toolCallId, message)
+  const denySibling = refusedRow?.content ?? ''
   const autoDenied = !!denySibling
+  // The gateway's Fork offer on a cron tab's refusal. Only in the active chat:
+  // the fork it runs forks the active chat, not a split-view pane's. The paired
+  // refusal belongs to this Tool: occurrence even when another call reuses its id.
+  const cronForkOffer = !bg && refusedRow?.meta?.fork_offer === 'cron'
   const autoDenyReason = extractDenyDetail(denySibling)
   const autoDenyNotice = extractDenyNotice(denySibling)
 
@@ -312,6 +318,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
       isAutoDenied: !rejected && autoDenied,
       autoDenyReason,
       autoDenyNotice,
+      cronForkOffer,
       purpose: e.purpose || '',
       input: e.input || (typeof message.meta?.input === 'string' ? message.meta.input : ''),
       output: e.output || metaOutput,
@@ -353,17 +360,15 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   const metaInput = (message.meta?.input as string | undefined) || ''
   const metaOutput = (message.meta?.output as string | undefined) || ''
   // A transcript read mid-call (a reload, a URL opened) has no log entry for
-  // the call still running. Its row reads running while the turn runs, the
-  // server has not marked it done (`meta.done`, set by a terminal result), and
-  // nothing but its tool run follows it.
-  const stillRunning = slotRunning && !!toolCallId && message.meta?.done !== true
-    && !rejected && !autoDenied && index.trailingToolRows.has(message)
+  // the call still running; the move-to-background chord reads the same test.
+  const stillRunning = isRestoredRowRunning(index, message, slotRunning)
   return {
     effectiveId: toolCallId || null,
     isDone: !stillRunning, isRejected: rejected,
     isAutoDenied: !rejected && autoDenied,
     autoDenyReason,
     autoDenyNotice,
+    cronForkOffer,
     purpose: (message.meta?.purpose as string) || '',
     // Persisted meta is served whole by the server (_tool_meta caps at 1 MB,
     // never clamps), so a historical row has no seam to mark.
@@ -572,7 +577,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const noticeServer = (message.meta?.mcp_server as string | undefined) || ''
 
   // Every store fact this row draws, in ONE subscription (selectToolRowView).
-  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, purpose, input, output, inputCut, outputCut, auto, ts, executionStartedAt, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
+  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, executionStartedAt, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
     useAppSelector(s => selectToolRowView(s, slot, message, toolCallId, label, crewItemsOverlay), sameToolRowView)
 
   const isRun = runMembers.length > 1
@@ -1527,6 +1532,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
       {/* A computer-use refusal that setup can clear gets the one button that
           opens the setup dialog, visible without expanding the row. */}
       {isDone && !denied && computerUseSetupNeeded({ mcpServer, trustedToolName, output }) && <ComputerUseSetupLink />}
+      {cronForkOffer && <CronForkHint />}
 
       {/* MCP App (SEP-1865): inline sandboxed render attached to this tool
           call. Appears below the details panel; presence is driven by the

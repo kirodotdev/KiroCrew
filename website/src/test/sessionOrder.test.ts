@@ -142,7 +142,7 @@ describe('comparePinnedThenSort', () => {
     expect(pinnedOrder(items, [])).toEqual(order(items))
   })
 
-  it('uses manual rank within pinned sessions while leaving the rest on the selected sort', () => {
+  it('ignores the stored pinned order under any sort but Manual', () => {
     const items: Sortable[] = [
       { key: 'pin-new', created: '2026-08-05T00:00:00Z' },
       { key: 'free-old', created: '2026-08-02T00:00:00Z' },
@@ -153,6 +153,32 @@ describe('comparePinnedThenSort', () => {
     const rank = new Map([['pin-old', 0], ['pin-new', 1]])
     const ranked = [...items]
       .sort((a, b) => comparePinnedThenSort(a, b, 'created-desc', pinned, rank))
+      .map(item => item.key)
+    expect(ranked).toEqual(['pin-new', 'pin-old', 'free-new', 'free-old'])
+  })
+
+  it('lifts a running pinned session first under "In progress, then newest"', () => {
+    const items: Sortable[] = [
+      { key: 'pin-fresh', last_ts: '2026-08-05T00:00:00Z' },
+      { key: 'pin-running', last_ts: '2026-08-01T00:00:00Z' },
+    ]
+    const ranked = [...items]
+      .sort((a, b) => comparePinnedThenSort(a, b, 'active-then-date', new Set(['pin-fresh', 'pin-running']), undefined, item => item.key === 'pin-running'))
+      .map(item => item.key)
+    expect(ranked).toEqual(['pin-running', 'pin-fresh'])
+  })
+
+  it('uses the stored pinned order under Manual', () => {
+    const items: Sortable[] = [
+      { key: 'pin-new', created: '2026-08-05T00:00:00Z' },
+      { key: 'free-old', created: '2026-08-02T00:00:00Z' },
+      { key: 'pin-old', created: '2026-08-01T00:00:00Z' },
+      { key: 'free-new', created: '2026-08-06T00:00:00Z' },
+    ]
+    const pinned = new Set(['pin-new', 'pin-old'])
+    const rank = new Map([['pin-old', 0], ['pin-new', 1]])
+    const ranked = [...items]
+      .sort((a, b) => comparePinnedThenSort(a, b, 'manual', pinned, rank))
       .map(item => item.key)
     expect(ranked).toEqual(['pin-old', 'pin-new', 'free-new', 'free-old'])
   })

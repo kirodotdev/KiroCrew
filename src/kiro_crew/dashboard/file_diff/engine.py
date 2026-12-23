@@ -1032,7 +1032,7 @@ def _texts(
     def check() -> None:
         remaining(deadline)
 
-    for name, side in zip(_SIDES, sides):
+    for side in sides:
         if view in _BYTE_VIEWS and side.size > formats_stream.HEX_MAX_BYTES:
             # Past the dump's cap the answer is the same whatever the bytes hold,
             # so no credential pass spends the deadline on them first.

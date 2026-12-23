@@ -117,15 +117,14 @@ KAS_AUTO_BACKGROUND_META = _meta(
 
 #: ``agent.codex_external_sandbox`` help text, kept here for the same line budget.
 CODEX_EXTERNAL_SANDBOX_HELP = (
-    "When true, a codex chat whose codex-acp offers the external-sandbox mode "
-    "runs in it: commands run inside Kiro Crew's sandbox under Codex's "
-    "'untrusted' approvals, so a command Codex counts as safe (such as a plain "
-    "file read) runs without asking Kiro Crew. When false (the default), Kiro "
-    "Crew keeps Codex in its read-only mode even when the adapter offers "
-    "external-sandbox, so each command that leaves Codex's own sandbox asks "
-    "Kiro Crew's gate first. Either way, a command that runs can read every "
-    "file Codex reads, including ~/.codex/auth.json. Applies to sessions "
-    "started after the change."
+    "When true, a codex chat on macOS or Linux with codex-acp 2.17.0 or later runs its "
+    "commands in Kiro Crew's sandbox alone, because Codex's own sandbox cannot start "
+    "inside it. Codex then asks Kiro Crew before commands and patches, unless a rule "
+    "saved in Codex allows them, and cannot open an interactive terminal. A CODEX_CONFIG "
+    "or CODEX_PATH you set yourself keeps Codex's own sandbox. When false (the default), Codex keeps "
+    "its own sandbox, so a command fails until Codex asks to run it without that "
+    "sandbox. Either way, a command that runs can read every file Codex reads, including "
+    "~/.codex/auth.json. Applies to sessions started after the change."
 )
 
 
@@ -188,8 +187,10 @@ KAS_API_KEY_HELP = {
         "environment has no effect on this route. A false that a 0.17.0-rc.3 or older "
         "release wrote into config.json on its own is removed once on load, as "
         "a superseded default; a false set after that keeps the key off. The "
-        "agent's own commands can "
-        "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
+        "commands, tools and MCP servers the engine starts do not inherit the key, "
+        "but they run as the same user, so a "
+        "command that reads the engine's own process environment can still read "
+        "it. kirocrew doctor "
         "and the dashboard's sign-in card name the key as the sign-in in use, the "
         "model picker lists the models the key is served once a chat has started, "
         "and credit usage shows the balance of the key's account when Kiro "

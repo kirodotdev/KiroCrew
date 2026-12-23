@@ -699,7 +699,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_failure_alert_due",
             "function",
             "(job: 'CronJob', streak: 'int', *, denied: 'bool' = False,"
-            " auth_expiry: 'bool' = False) -> 'bool'",
+            " auth_expiry: 'bool' = False, uncounted: 'bool' = False) -> 'bool'",
         ),
         ("_log_held_alert", "function", "(job: 'CronJob') -> 'None'"),
         (
@@ -728,7 +728,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, job: 'CronJob', detail: 'str', *, denied: 'bool' = False, "
             "awaiting_sign_in: 'bool' = False, "
-            "exit_code: 'int | None' = None, pin: 'tuple[str, str] | None' = None) -> 'bool'",
+            "exit_code: 'int | None' = None, pin: 'tuple[str, str] | None' = None, "
+            "uncounted: 'bool' = False) -> 'bool'",
         ),
         (
             "_alert_cron_interrupted",

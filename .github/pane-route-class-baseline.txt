@@ -186,6 +186,7 @@ GET /api/guide/agent/actions
 GET /api/guide/agent/language
 GET /api/guide/agent/status
 GET /api/hooks/agent/status
+GET /api/knowledge/agent-scope
 GET /api/knowledge/embedding/status
 GET /api/knowledge/entities
 GET /api/knowledge/entities/by-name/{name}/items
@@ -490,6 +491,7 @@ POST /api/hooks/agent
 POST /api/instances/{id}/crew-turn
 POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document
+POST /api/knowledge/agent-remove-source
 POST /api/knowledge/import
 POST /api/knowledge/ingest
 POST /api/knowledge/pick-folder
@@ -520,6 +522,7 @@ POST /api/member/self/memory/list
 POST /api/member/self/notes
 POST /api/member/self/propose
 POST /api/member/self/update
+POST /api/members/{slug}/channels/restart
 POST /api/members/{slug}/dashboard/page-offer
 POST /api/members/{slug}/dashboard/template
 POST /api/members/{slug}/goals/items/{goal_id}/restore
@@ -549,6 +552,7 @@ POST /api/outbox/notify
 POST /api/pinned-memory
 POST /api/pods/host-sign-in/refused
 POST /api/pods/host-sign-in/token
+POST /api/pods/sign-in/remove
 POST /api/project-scaffold/create
 POST /api/project-scaffold/scan
 POST /api/projects
@@ -637,6 +641,7 @@ POST /v1/conversations/{conversation_id}
 POST /v1/crew/approvals/{approval_id}/decision
 POST /v1/crew/artifacts
 POST /v1/crew/artifacts/{artifact_id}/comments
+POST /v1/crew/bots
 POST /v1/crew/bot-messaging/channels
 POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages
 POST /v1/crew/bot-messaging/conversations/{conversation_id}/read
@@ -689,6 +694,7 @@ PUT /api/members/{slug}/rules
 PUT /api/memory/provider
 PUT /api/projects/{id}
 PUT /api/workflows/definitions/{workflow_ref}/apps
+PUT /v1/crew/bot-messaging/bots/{bot}/home
 PUT /v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen
 PUT /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
 PUT /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}

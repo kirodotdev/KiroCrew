@@ -178,6 +178,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
         ToolApprovalPolicy,
+        _answer_for,
         _approval_expired,
         _body_field_link_origin,
         _orphan_reject_done,
@@ -222,7 +223,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.llm_helpers_parts.turn_usage import (  # noqa: F401
         _BILLING_STAT_HOLDERS,
+        _ENGINE_COUNTS,
         _NO_PRIOR_STATS,
+        _TOKEN_KEYS,
         _TURN_BILLED_ATTR,
         _TURN_BILLED_SO_FAR_ATTR,
         _WRAPPER_WALK_MAX_NODES,
@@ -230,8 +233,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _billing_stat_holders,
         _billing_stats,
         _interaction_request_fields,
+        _is_count,
         _provider_label,
         _sum_usage,
+        crew_api_usage,
+        good_amount,
+        good_usage,
         provider_last_turn_usage,
         record_interaction_event,
         turn_usage_so_far,

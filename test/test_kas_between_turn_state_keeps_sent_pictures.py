@@ -57,7 +57,10 @@ def _available_commands() -> JsonRpcMessage:
     return _update(
         {
             "sessionUpdate": "available_commands_update",
-            "availableCommands": [{"name": "compact", "description": "Compact"}],
+            # A prompt row: a KAS session keeps only those, for the slash gate.
+            "availableCommands": [
+                {"name": "review", "description": "Review", "_meta": {"kiro": {"type": "prompt"}}}
+            ],
         }
     )
 

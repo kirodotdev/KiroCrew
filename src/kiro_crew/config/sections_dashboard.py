@@ -147,6 +147,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
+    # Has server behavior: dashboard.handlers.automations answers GET /api/automations
+    # (the read-only Automations tab of Customize) only while it is on.
+    "automations",
     # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
     # background compaction for KAS dashboard chats (not cron) and stops Crew's own
     # threshold compaction on them.
@@ -189,13 +192,6 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.channel_host.boot starts the Slack v2 servers
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
-    # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
-    # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
-    "usage_limit_windows",
-    # Has server behavior: kiro_crew.usage_limit_pause.usage_limit_pause_on makes a
-    # spent usage limit that names its reset hold sub-agents, crons and background
-    # passes until then.
-    "usage_limit_pause",
     "visual_refresh",
     "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
@@ -433,10 +429,9 @@ class DashboardConfig:
             "Session-less internal calls",
             "What the gateway does with an internal call that names no session and comes "
             "from a process it cannot place outside the agent sandbox. 'log' admits it and "
-            "writes a security log row (one per caller and path every 10 minutes; an "
-            "'unchecked' row means the check was skipped while busy, so that caller is "
-            "not yet shown clear); "
-            "'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of "
+            "writes a security log row (one per caller and path every 10 minutes); "
+            "'enforce' refuses it. A caller whose process cannot be identified at all is "
+            "refused in both. Stays 'log' until the log shows no Kiro Crew tool of "
             "this shape. Takes effect on the next call; no restart.",
             enum=["log", "enforce"],
         ),
@@ -722,10 +717,9 @@ class DashboardConfig:
             "managed systemd/launchd service. An explicit value overrides both. "
             "Raise it on a host that does heavy subprocess work (long builds, "
             "test suites, many child reaps), which can wedge the loop briefly "
-            "without being genuinely dead. Clamped to 10s..300s. The desktop app's "
-            "liveness probe kills after about a minute independently, so a value "
-            "above that only takes effect for a headless gateway — the desktop "
-            "probe wins first and the stack dump is lost.",
+            "without being genuinely dead. Clamped to 10s..300s. The desktop app "
+            "waits up to about five minutes before it restarts a silent gateway "
+            "(about one minute on a Windows source install).",
             restart=True,
         ),
     )
@@ -782,11 +776,11 @@ class DashboardConfig:
         default=ALL_CHATS_OFF,
         metadata=_meta(
             "All chats mode",
-            "The approval mode the chat picker's All chats pill turned on, or 'off'. "
-            "Pressing a mode's pill puts every open chat you drive on it, a mode you "
-            "picked in a chat included, and plain chats you start from the dashboard "
-            "open on it; pressing the lit pill again turns All chats off, so new chats "
-            "open on Normal and open chats keep the mode they have. 'normal' asks "
+            "The approval mode plain chats you start from the dashboard open on, set in "
+            "Settings > Chat > Sessions > Default Approval Mode; 'off' opens them on "
+            "Normal. Choosing it changes no open chat; 'Apply to open chats' switched on then puts "
+            "every open chat you drive on it, a mode you picked in a chat included. "
+            "'normal' asks "
             "before each tool; 'trust_reads' runs read-only tools and read-only shell "
             "commands without asking; 'approve_for_me' lets the engine approve the "
             "calls it judges safe, where the chat can hold it, and is 'normal' "
@@ -1445,7 +1439,8 @@ class DashboardConfig:
             "'active-then-date' with running sessions first and then the rest, "
             "'unread-then-date' with unread sessions first and then the rest, each "
             "part by last activity, newest first. A view preference only; pinned "
-            "sessions keep their own order. Stored here (not only in the browser) so "
+            "sessions stay on top and follow the selected sort, keeping their own "
+            "drag order only under 'manual'. Stored here (not only in the browser) so "
             "the choice follows the user across browsers and the desktop app.",
             enum=[
                 "date-desc",

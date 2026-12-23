@@ -869,8 +869,10 @@ confirmation acknowledgement kept on the gateway (`GET`/`PUT /api/chat/yolo-ack`
 which is the machine owner's; a teammate keeps the per-browser copy. The same check
 writes a dashboard turn's owner mark (`_directive_owner_origin`, read back as the
 slot's `_turn_owner_sent`): a teammate's message into the owner's chat opens a turn
-that is not the owner's, so it gets no deny-rule override card, no YOLO or Trust
-answer given only on the owner's turn, no "Always allow" on a confirm card, no
+that is not the owner's and does not follow the chat's mode
+(`deny_override.turn_follows_chat_mode`), so it gets no deny-rule override card, no
+YOLO or Trust answer to a denied command or a confirm-only ask, not the chat's own
+YOLO, no "Always allow" on a confirm card, no
 Approve-for-me, no crew-scoped session read and no `crew=` dispatch. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only
@@ -1369,9 +1371,11 @@ Newest wins. The lesson stores decide what conflicts. The vector store (V1) repl
 an older lesson on topic overlap (shared keywords at least half the larger set) or
 cosine similarity above 0.85, whoever wrote either, since every route write is
 `user_explicit`. The JSONL store replaces a stored `preference` that overlaps a new
-explicit `preference` the same way. A member's private V2 store deletes only on an
-exact key. Two contradicting rules are never both kept, and the route reports what
-it replaced in `superseded`.
+explicit `preference` the same way. A write with no NOT-clause that would replace a
+lesson with one on keyword overlap is declined instead (`stored_clause_kept`; the rows
+and tiers it covers are in `memory-skills-hooks.md`). A member's private V2 store
+deletes only on an exact key. Two contradicting rules are never both kept, and the
+route reports what it replaced in `superseded`.
 
 Everyone is told. When `superseded` is not empty, `announce_replacement`:
 

@@ -73,10 +73,188 @@ def test_a_client_without_a_string_answer_reports_nothing(client):
     assert _refused_spawn_pin(_info("gpt-6.1-sol"), client) == ""
 
 
+# The model a session reports serving is not refusal evidence for an in-scope
+# pin: only a recorded refusal or a pin the harness scopes out fails the spawn.
+@pytest.mark.parametrize(
+    ("pinned", "served"),
+    [
+        ("claude-opus-5.5", "claude-sonnet-5.5"),
+        ("claude-opus-5.5", "opus"),
+        ("claude-opus-4-8", "global.anthropic.claude-opus-4-8[1m]"),
+    ],
+    ids=["another-model", "family-alias", "the-wire-id-the-start-path-chose"],
+)
+def test_a_reported_served_model_is_not_refusal_evidence(pinned, served):
+    client = SimpleNamespace(model_pin_refused="", served_model=served)
+    assert _refused_spawn_pin(_info(pinned), client) == ""
+
+
+# A pin another harness's model list owns is scoped out by every start path,
+# which inherits the harness default and records no refusal. The guard refuses only a
+# model_pin_refused record naming the spawn's pin or a pin the harness scopes out;
+# passing it does not confirm which model answered.
+_CLAUDE_LIST = ["claude-opus-4.8", "claude-sonnet-4.6"]
+_FOREIGN_PIN = "gpt-5.6-sol"
+
+
+def _rows(models: list[str]) -> list[dict[str, str]]:
+    return [{"modelId": m, "name": m} for m in models]
+
+
+def _session(backend: str, advertised: list[str], refused: str = "") -> SimpleNamespace:
+    rows = _rows(advertised)
+    return SimpleNamespace(
+        backend=backend, model_pin_refused=refused, available_models=lambda: rows
+    )
+
+
+@pytest.fixture
+def kiro_serves_the_pin(monkeypatch):
+    """Both harnesses have run: kiro advertised the pin, claude its own list."""
+    from kiro_crew import model_registry
+
+    monkeypatch.setattr(
+        model_registry,
+        "_ADVERTISED_MODELS",
+        {"claude_code": list(_CLAUDE_LIST), "acp": [_FOREIGN_PIN, "claude-opus-4.8"]},
+    )
+
+
+@pytest.mark.usefixtures("kiro_serves_the_pin")
+@pytest.mark.parametrize(
+    ("backend", "advertised", "model", "expected"),
+    [
+        ("claude", _CLAUDE_LIST, _FOREIGN_PIN, _FOREIGN_PIN),
+        ("claude", _CLAUDE_LIST, "claude-opus-4.8", ""),
+        ("claude", _CLAUDE_LIST, None, ""),
+        ("claude", _CLAUDE_LIST, "auto", ""),
+        ("kas", ["gpt-5.6-sol", "claude-opus-4.8"], _FOREIGN_PIN, ""),
+        ("strands", [], _FOREIGN_PIN, ""),
+        ("", _CLAUDE_LIST, _FOREIGN_PIN, ""),
+    ],
+    ids=[
+        "another-harnesses-pin",
+        "this-harnesses-pin",
+        "unpinned",
+        "auto",
+        "the-harness-that-serves-it",
+        "a-launch-argument-harness",
+        "no-backend",
+    ],
+)
+def test_a_spawn_pin_the_harness_scopes_out_is_reported(backend, advertised, model, expected):
+    assert _refused_spawn_pin(_info(model), _session(backend, advertised)) == expected
+
+
+def test_a_harness_that_advertised_no_list_is_no_evidence(monkeypatch):
+    from kiro_crew import model_registry
+
+    monkeypatch.setattr(model_registry, "_ADVERTISED_MODELS", {"acp": [_FOREIGN_PIN]})
+    assert _refused_spawn_pin(_info(_FOREIGN_PIN), _session("claude", [])) == ""
+
+
+@pytest.mark.usefixtures("kiro_serves_the_pin")
+def test_an_unreadable_model_list_falls_back_to_the_cached_one():
+    def _broken() -> list:
+        raise RuntimeError("list unavailable")
+
+    client = SimpleNamespace(backend="claude", model_pin_refused="", available_models=_broken)
+    assert _refused_spawn_pin(_info(_FOREIGN_PIN), client) == _FOREIGN_PIN
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("kiro_serves_the_pin")
+async def test_the_dedicated_client_start_drops_a_foreign_pin_and_the_spawn_refuses_it():
+    from kiro_crew.acp.client import ACP_BACKEND_CLAUDE, DEFAULT_MODEL, AcpClient
+
+    client = AcpClient(acp_backend=ACP_BACKEND_CLAUDE)
+    client._session_id = "sess-1"
+    client._model = _FOREIGN_PIN
+    client._available_models = _rows(_CLAUDE_LIST)
+    client._resolved_model_id = _CLAUDE_LIST[0]
+    sent: list = []
+
+    async def _send_request(method, params=None):
+        sent.append((method, params))
+        return 1
+
+    client._send_request = _send_request
+
+    await client._apply_startup_model()
+
+    assert client._model == DEFAULT_MODEL
+    assert client.model_pin_refused == ""
+    assert _refused_spawn_pin(_info(_FOREIGN_PIN), client) == _FOREIGN_PIN
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("kiro_serves_the_pin")
+async def test_the_shared_runtime_start_drops_a_foreign_pin_and_the_spawn_refuses_it():
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.acp.session_handle_model_selection import apply_configured_model
+
+    rows = _rows(_CLAUDE_LIST)
+    handle = SimpleNamespace(available_models=rows, model_pin_refused="", set_model=AsyncMock())
+
+    assert await apply_configured_model(handle, _FOREIGN_PIN, backend="claude") is None
+
+    handle.set_model.assert_not_awaited()
+    assert handle.model_pin_refused == ""
+    provider = SimpleNamespace(
+        backend="claude", model_pin_refused=handle.model_pin_refused, available_models=lambda: rows
+    )
+    assert _refused_spawn_pin(_info(_FOREIGN_PIN), provider) == _FOREIGN_PIN
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("kiro_serves_the_pin")
+async def test_the_warm_pool_claim_drops_a_foreign_pin_and_the_spawn_refuses_it():
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kiro_crew.providers.acp import AcpProvider
+    from kiro_crew.session import SessionManager
+
+    cfg = MagicMock()
+    cfg.session.pool_size = 2
+    cfg.session.pool_agent = "kirocrew"
+    cfg.session.pool_ttl_secs = 1800
+    cfg.session.timeout_secs = 3600
+    cfg.agent.default_agent = ""
+    cfg.agent.model = "auto"
+
+    pooled = MagicMock(spec=AcpProvider)
+    pooled.client = MagicMock()
+    pooled.client.backend = "claude"
+    pooled.client._model = _CLAUDE_LIST[0]
+    pooled.client.model_pin_refused = _CLAUDE_LIST[1]
+    pooled.client.rekey = MagicMock()
+    pooled.available_models = MagicMock(return_value=_rows(_CLAUDE_LIST))
+    pooled.is_process_alive = MagicMock(return_value=True)
+    pooled.cwd = ""
+    pooled.kas_memory_mode = ""
+
+    mgr = SessionManager(cfg, MagicMock(return_value=pooled))
+    mgr._drain_and_claim = AsyncMock(return_value=pooled)
+    mgr._schedule_replenish = MagicMock()
+    with patch(
+        "kiro_crew.session_allocation_parts.get_or_create._pool_template_pick",
+        return_value=_CLAUDE_LIST[0],
+    ):
+        provider, _is_new, _resumed = await mgr.get_or_create(
+            "slot-1", agent=None, model=_FOREIGN_PIN
+        )
+
+    assert provider is pooled
+    assert pooled.client.model_pin_refused == ""
+    assert _refused_spawn_pin(_info(_FOREIGN_PIN), pooled) == _FOREIGN_PIN
+
+
 async def _run(model: str | None, refused: str) -> tuple[SubagentInfo, object]:
     sessions = _mock_sessions()
     provider = sessions.get_or_create.return_value[0]
     provider.model_pin_refused = refused
+    provider.served_model = model or ""
     manager = _manager(sessions)
     with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
         info = manager.spawn("review the diff", model=model)
@@ -99,6 +277,27 @@ async def test_a_refused_spawn_pin_fails_the_run_before_its_prompt(model, refuse
 
     assert info.done
     assert f"model_unavailable: model '{refused}' is not served" in info.error, info.error
+    assert info.error_code == "model_unavailable"
+    provider.stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("kiro_serves_the_pin")
+async def test_a_spawn_pinned_to_another_harnesses_model_fails_before_its_prompt():
+    sessions = _mock_sessions()
+    provider = sessions.get_or_create.return_value[0]
+    provider.model_pin_refused = ""
+    provider.client.backend = "claude"
+    provider.available_models = lambda: _rows(_CLAUDE_LIST)
+    manager = _manager(sessions)
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        info = manager.spawn("review the diff", model=_FOREIGN_PIN)
+        assert info is not None and not info.error, info.error
+        await manager._tasks[info.id]
+
+    assert info.done
+    assert f"model_unavailable: model '{_FOREIGN_PIN}' is not served" in info.error, info.error
+    assert "on the backend that serves this model" in info.error
     assert info.error_code == "model_unavailable"
     provider.stream.assert_not_called()
 

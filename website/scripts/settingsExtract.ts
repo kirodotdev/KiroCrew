@@ -358,6 +358,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'ChatPanelLinkPatternsEditor.tsx': { tab: 'chat', params: { sub: 'transcript' } },
   // The default-folder picker ChatPanel's Sessions page mounts.
   'DefaultSessionFolderSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The default approval mode picker ChatPanel's Sessions page mounts.
+  'DefaultApprovalModeSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-creator session limit ChatPanel's Sessions page mounts.
   'SessionsPerCreatorSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Optimize prompt instructions editor ChatPanel's Composer page mounts.
@@ -381,6 +383,10 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // each runtime-fetched channel row; mapped so a static control added to it lands
   // on the Sources deep link.
   'NotificationsBridgeRoute.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The Host battery level select NotificationsPanel's Sources page mounts on the
+  // system.battery channel row; mapped so a static control added to it lands on the
+  // Sources deep link.
+  'NotificationsBatteryLevel.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The Bot status mark choice, mounted by DisplayPanel's Appearance page.
   'CrewIndicatorSetting.tsx': { tab: 'display', params: { sub: 'appearance' } },
 }

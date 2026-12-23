@@ -189,11 +189,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("focus-mode:toggle", handler);
     return () => ipcRenderer.removeListener("focus-mode:toggle", handler);
   },
-  // The OS refused to open a link in the browser (external-scheme.js,
-  // openExternalSafely). Only an http(s) address reaches the page.
+  // The OS refused to open a link (external-scheme.js, openExternalSafely).
+  // Only an http(s) address or an editor link reaches the page.
   onExternalOpenFailed: (cb) => {
     const handler = (_e, url) => {
-      if (typeof url === "string" && /^https?:\/\//i.test(url)) cb(url);
+      if (typeof url === "string" && /^(?:https?|vscode|vscode-insiders|kiro):\/\//i.test(url)) cb(url);
     };
     ipcRenderer.on("external-open-failed", handler);
     return () => ipcRenderer.removeListener("external-open-failed", handler);
@@ -456,6 +456,14 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
   const onShortcut = keptForFirstSubscriber("desktop-agent:shortcut", "desktop-agent:panel-hidden");
   const onSummon = keptForFirstSubscriber("desktop-agent:summon");
   contextBridge.exposeInMainWorld("desktopAgentAPI", {
+    // This shell keeps the panel window's top-left corner when the page asks
+    // for a new size (panel-window.js `panelBounds`), so the page pins its
+    // orb there and grows right and down. An older shell keeps the window's
+    // top edge and center instead, and the page there grows from the center
+    // as it did. A literal, not a runtime probe: the flag ships in the same
+    // bundle as the placement it promises, so an older shell omits it by not
+    // having this line.
+    pinsPanelOrigin: true,
     getConfig: () => ipcRenderer.invoke("desktop-agent:get-config"),
     setConfig: (cfg) => {
       const request = {};
@@ -469,18 +477,22 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     openAskApp: () => ipcRenderer.invoke("desktop-agent:open-ask-app"),
     onShortcut: (cb) => onShortcut(cb),
     onSummon: (cb) => onSummon(cb),
-    // What the panel is doing; the main process answers true once it has
-    // applied it. The panel asks for a run only after that answer.
-    reportState: (s) => ipcRenderer.invoke("desktop-agent:state", {
-      live: s?.live === true,
-      listening: s?.listening === true,
-    }),
+    // What the panel is doing and the menu bar item's face when it names one;
+    // the main process answers true once it has applied it. The panel asks
+    // for a run only after that answer.
+    reportState: (s) => {
+      const state = { live: s?.live === true, listening: s?.listening === true };
+      if (typeof s?.tray === "string") state.tray = s.tray;
+      return ipcRenderer.invoke("desktop-agent:state", state);
+    },
     hidePanel: () => ipcRenderer.send("desktop-agent:hide"),
     getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),
     askMic: () => ipcRenderer.invoke("desktop-agent:ask-mic"),
     onShellStop: (cb) => subscribe("desktop-agent:shell-stop", cb),
     // The panel's window hid, whatever hid it: the panel ends its listening.
     onPanelHidden: (cb) => subscribe("desktop-agent:panel-hidden", cb),
+    // The panel is in view again: its window shows, and no lock covers it.
+    onPanelShown: (cb) => subscribe("desktop-agent:panel-shown", cb),
     onStopOtherVoice: (cb) => subscribe("desktop-agent:stop-other-voice", cb),
     claimMic: () => ipcRenderer.send("desktop-agent:claim-mic"),
     // The panel page's measured size; the main process clamps it and answers

@@ -1077,7 +1077,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "platform_compat_ports.py::probe_port_listeners",
         # Read-only kernel socket attribution: trusted absolute lsof binary,
         # fixed flags and a validated numeric port, no shell/user command.
-        "platform_compat_ports.py::_macos_tcp_peer_pid",
+        "platform_compat_ports.py::_macos_tcp_peer_pids",
         "platform_compat_runtime.py::find_python_interpreter",
         # Windows opener child for os.startfile / webbrowser.open. Fixed argv:
         # `sys.executable -I -c` plus a module constant (and an int for `new`); the
@@ -1093,6 +1093,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # here under its own row. It cannot import the sandbox, which imports it.
         "platform_compat_kill.py::run_killing_tree_on_timeout",
         "platform_compat_kill.py::stdlib_run_killing_tree_on_timeout",
+        # The same for a child kept in the caller's process group: argv as handed.
+        "platform_compat_kill.py::run_stopping_own_tree_on_timeout",
         "platform_compat_trust.py::reveal_in_file_manager",
         "platform_compat_identity.py::process_command_line",
         # Same class as process_command_line: a read-only process-attribute query

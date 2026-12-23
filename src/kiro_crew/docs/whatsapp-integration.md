@@ -244,7 +244,8 @@ and exact, so `/stop the presses` reaches the agent as a sentence.
   message instead.
 - **Tool approval arrives as a numbered question**: the agent does not use tappable
   buttons here, so it asks and you reply `1` (approve), `2` (deny) or
-  `3` (trust this session). No reply within five minutes denies. Only the linked
+  `3` (trust this session). A trusted session still asks about each cloud command
+  that cannot be undone. No reply within five minutes denies. Only the linked
   account can answer, so an allow-listed peer or a group member cannot approve
   anything.
 - **Photos, voice notes and documents you send are read** (a voice note is

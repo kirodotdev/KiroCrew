@@ -19,16 +19,16 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 ``_pid``, ``_private_state_dir``, ``_process``, ``_process_instance``,
 ``_process_tree_confirmed_dead``, ``_prompt_capabilities``, ``_reader_task``, ``_sandbox_cleanup``, ``_scope_unit``,
 ``_skill_projection_generation``, ``_spawn_agent_env``, ``_spawn_monotonic``,
-``_spawn_skill_projection``, ``_spawn_spec``, ``_kas_telemetry_sent``, ``_spawn_start_token``, ``_start_time``, ``_stderr_task``,
+``_spawn_skill_projection``, ``_spawn_wall``, ``_spawn_spec``, ``_kas_telemetry_sent``, ``_spawn_start_token``, ``_start_time``, ``_stderr_task``,
 ``_tool_search_wire``, ``defers_mcp_tools``.
 
 ``_with_mcp_sign_in_storage`` (a plain function handed the runtime) also writes
 ``_mcp_secret_server`` and ``_mcp_prereg_sent``, and ``_with_mcp_apps`` writes
 ``_mcp_apps_declared``.
 
-Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
-``_founder_hosts_other_sessions``, ``_founder_session_key``, ``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_tool_search``,
-``_work_dir``.
+Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_codex_external_sandbox_override``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
+``_founder_hosts_other_sessions``, ``_founder_session_key``, ``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_ssh_auth_sock_forwarded``,
+``_tool_search``, ``_work_dir``.
 """
 
 from __future__ import annotations
@@ -418,6 +418,7 @@ async def _resolve_spawn_plan(self: AcpRuntime) -> SpawnPlan:
             harness_pin=self._harness_pin,
             extra_env=dict(self._extra_env or {}),
             agent_env=getattr(self, "_agent_env_override", None),
+            codex_external_sandbox=getattr(self, "_codex_external_sandbox_override", None),
         )
     )
     # The ONE derived-spec gate on this path, and the one host-level gate that is
@@ -902,7 +903,10 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
             # a file read either way. Both are blocking syscalls that must not
             # run on the loop, bundled into ONE thread hop. Guarded: the
             # sandbox temp file is live, so a cancellation here must not
-            # orphan it.
+            # orphan it. The ssh-agent socket search rides that hop too, and only
+            # when the wrap's verdict forwards the socket (the scrub keeps it then).
+            if self._ssh_auth_sock_forwarded:
+                acp_driver.resolve_ssh_auth_sock(env)
             resolve_krb5_ccname(env)
             # KIRO_API_KEY is one host's own MODEL credential and another
             # host's active hazard, so which way it goes is the harness's answer.
@@ -961,6 +965,9 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         _point_private_state_at_scratch(env, plan.private_state_env, private_state_dir)
 
     step_t0 = time.monotonic()
+    # Read before the child exists, so no log it writes predates the cutoff
+    # its exited-log copy compares mtimes with.
+    spawn_wall = time.time()
     launched = await launch(
         self,
         LaunchRequest(
@@ -999,6 +1006,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
     _add_spawn_step(self, "launch", step_t0)
     self._process = launched.process
     self._pid = self._process.pid
+    self._spawn_wall = spawn_wall
     # The same token the child carries in its environment (minted above, so
     # it could be passed in); random, not pid-derived, so it cannot
     # false-match a later spawn that the OS handed a recycled pid.
@@ -1701,7 +1709,10 @@ def _projected_spawn_spec(self: AcpRuntime) -> dict[str, Any] | None:
     observation of a file a revocation could land in between. Every other
     agent is resolved the way ``KasHarness.session_extras`` resolves it,
     through ``resolve_projected_spec``, so the two cannot disagree about which
-    spec a session runs.
+    spec a session runs. A Bot's worker process started for one session gets
+    that session's worker spec, the Bot's own file merged in
+    (``mate_worker_projection``), as the projection does; a process other
+    sessions run on keeps the stock worker spec.
     """
     snapshot = self._derived_spec_snapshot
     spec = getattr(snapshot, "spec", None)
@@ -1714,12 +1725,16 @@ def _projected_spawn_spec(self: AcpRuntime) -> dict[str, Any] | None:
     # materializes a spec that grants one.
     ensure_agent_materialized(self._agent)
     # Deferred: the harness module imports this package's types at its own top level.
-    from kiro_crew.acp.harness.kas import resolve_projected_spec
+    from kiro_crew.acp.harness.kas import (
+        MATE_WORKER_AGENT,
+        mate_worker_projection,
+        resolve_projected_spec,
+    )
 
     try:
-        return resolve_projected_spec(
+        spec, prompt_dir = resolve_projected_spec(
             kiro_agents_dir(), self._agent, getattr(self, "_work_dir", None)
-        )[0]
+        )
     except Exception:
         logger.warning(
             "agent %r: spec unreadable at spawn; MCP Tool Search stays off for this process",
@@ -1727,6 +1742,19 @@ def _projected_spawn_spec(self: AcpRuntime) -> dict[str, Any] | None:
             exc_info=True,
         )
         return None
+    founder = getattr(self, "_founder_session_key", "")
+    if (
+        self._agent != MATE_WORKER_AGENT
+        or not founder
+        or getattr(self, "_founder_hosts_other_sessions", None) is True
+    ):
+        return spec
+    try:
+        return mate_worker_projection(spec, prompt_dir, founder)
+    except Exception:
+        # The session's own projection refuses it, with the reason.
+        logger.debug("worker spec of %s unreadable at spawn", founder, exc_info=True)
+        return spec
 
 
 async def _source_agent(agent: str | None) -> str | None:

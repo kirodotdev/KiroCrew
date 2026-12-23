@@ -35,7 +35,12 @@ same turn-start re-attempt, from the same per-server budget.
 
 :func:`is_sse_fallback_failure` reads the one failure KAS reports for a remote OAuth
 server it holds no grant for, the error its legacy SSE fallback gets back; the
-KAS sign-in probe (``session_handle_mcp._probe_mcp_sign_in``) runs only on it.
+KAS sign-in probe (``session_handle_mcp._probe_mcp_sign_in``) runs on it. A remote
+server re-attempted for a start timeout is probed once too, without consulting the
+grant vault: a saved sign-in whose refresh hangs fails this way on every
+re-attempt, and only signing in again replaces it. Its answer counts only when a
+user message names the server after a re-attempt sent since its last connect also
+timed out, and never for a server :func:`mcp_pre_registered` names.
 
 :func:`sandbox_refusal_hint` reads one failure no re-attempt can cure: the engine
 refusing, under an organization's sandbox rule, every server it would start
@@ -53,7 +58,7 @@ from __future__ import annotations
 import functools
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Container, Mapping
 from typing import Any
 
 from kiro_crew import platform_compat
@@ -61,6 +66,7 @@ from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeError
 from kiro_crew.acp.transport_errors import is_auth_failure_output
 from kiro_crew.kas_registry_loopback import LOOPBACK_HOST
 from kiro_crew.mcp_gateway.backend_handshake import INITIALIZE_DEADLINE_REASON
+from kiro_crew.mcp_utils import KIRO_OAUTH_KEY, kiro_entry_client_id
 
 logger = logging.getLogger(__name__)
 
@@ -163,15 +169,71 @@ def is_start_timeout_failure(error_message: object) -> bool:
 #: How the legacy SSE transport reports a stream request answered with anything but
 #: 200; the status code follows in parentheses.
 _SSE_NON_200 = "SSE error: Non-200 status code"
+_SSE_STATUS = re.compile(re.escape(_SSE_NON_200) + r" \((\d{3})\)")
 
 
 def is_sse_fallback_failure(error_message: object) -> bool:
     """Whether a failed server's error is its legacy SSE fallback's non-200 answer.
 
     KAS reports a remote OAuth server it holds no grant for this way
-    (``SSE error: Non-200 status code (405)``), with any status code.
+    (``SSE error: Non-200 status code (405)``), with any status code, and one
+    whose stored grant the server refuses at connect.
     """
     return isinstance(error_message, str) and _SSE_NON_200 in error_message
+
+
+def mcp_pre_registered(
+    spec: object, wire_servers: object, admitted: Container[str]
+) -> frozenset[str]:
+    """The names of one session's MCP servers whose entry names an OAuth client id.
+
+    Pure, and never raises. Read from the agent spec's ``mcpServers`` map and the
+    ``mcpServers`` array the session sent, the sources of
+    ``session_handle_mcp.mcp_network_urls``; a name counts when either names a
+    client id (``mcp_utils.kiro_entry_client_id``), or a non-empty
+    ``oauth.clientId`` beside an empty top-level one. The engine may sign such a
+    client in with a client secret and then key its tokens by that secret too,
+    which ``mcp_grant_kas.kas_saved_sign_in_names`` cannot name, so its sign-in
+    cannot be kept apart from the vault. Only a name in *admitted* (the
+    session's ``mcp_network_urls``) counts, so the set keeps that map's bounds;
+    a name the map left out has no url to probe, so it is never taken.
+    """
+    names: set[str] = set()
+
+    def _add(name: object, entry: object) -> None:
+        if isinstance(name, str) and name in admitted and isinstance(entry, dict):
+            oauth = entry.get(KIRO_OAUTH_KEY)
+            nested = oauth.get("clientId") if isinstance(oauth, dict) else None
+            # Either spelling counts on its own: an empty top-level ``clientId``
+            # clears the id, yet the block's secret may still reach the engine.
+            if kiro_entry_client_id(entry) or (isinstance(nested, str) and nested.strip()):
+                names.add(name)
+
+    try:
+        servers = spec.get("mcpServers") if isinstance(spec, Mapping) else None
+        if isinstance(servers, Mapping):
+            for name, entry in servers.items():
+                _add(name, entry)
+        if isinstance(wire_servers, (list, tuple)):
+            for element in wire_servers:
+                if isinstance(element, Mapping):
+                    _add(element.get("name"), element)
+    except Exception:
+        logger.debug("MCP pre-registered clients unreadable", exc_info=True)
+    return frozenset(names)
+
+
+def is_sse_passing_failure(error_message: object) -> bool:
+    """Whether that fallback's stream request was answered with a status that passes.
+
+    A ``5xx``, or a ``408``, ``425`` or ``429`` (:data:`_TRANSIENT_REFRESH_STATUSES`):
+    the server erred or asked for a later try, so a stored grant was not refused there.
+    """
+    match = _SSE_STATUS.search(error_message) if isinstance(error_message, str) else None
+    if match is None:
+        return False
+    status = int(match.group(1))
+    return status >= 500 or status in _TRANSIENT_REFRESH_STATUSES
 
 
 #: The engine's ``errorMessage`` for a server it refused to start itself under an

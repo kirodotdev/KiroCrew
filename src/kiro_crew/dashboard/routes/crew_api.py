@@ -104,6 +104,7 @@ from kiro_crew.dashboard.crew_api_artifacts import (
     api_artifact_list,
     api_artifact_read,
 )
+from kiro_crew.dashboard.crew_api_bot_create import api_bot_create
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bot_wake import api_bot_wake, lose_running_wakes
 from kiro_crew.dashboard.crew_api_bots import api_bots
@@ -136,6 +137,7 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
     read_route,
     update_route,
 )
+from kiro_crew.dashboard.crew_api_owner_bot_register import register_route
 from kiro_crew.dashboard.crew_api_owner_cards import (
     DECIDE_OPERATION,
     api_owner_card_decision,
@@ -144,6 +146,7 @@ from kiro_crew.dashboard.crew_api_owner_cards import (
 )
 from kiro_crew.dashboard.crew_api_owner_goals import owner_goals_route
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
+from kiro_crew.dashboard.crew_api_response_background import lose_running_backgrounds
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
 from kiro_crew.dashboard.crew_api_response_reads import api_response_input_items, api_response_read
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore
@@ -235,6 +238,9 @@ def register(app: web.Application) -> None:
     # Twins of the Bot profile's routes (/api/members, /api/agents), for the machine owner alone
     # (crew_api_owner_bot_config).
     app.router.add_get("/v1/crew/owner/bots/{slug}", read_route(handlers.api_members))
+    app.router.add_put(
+        "/v1/crew/owner/bots/{slug}", register_route(handlers.api_kirocrew_agents_create)
+    )
     app.router.add_patch(
         "/v1/crew/owner/bots/{slug}", update_route(handlers.api_kirocrew_agent_update)
     )
@@ -319,6 +325,7 @@ def register(app: web.Application) -> None:
     app.on_startup.append(open_chat_event_streams)
     # Before the instance streams close: a running wake's stream is marked lost first.
     app.on_shutdown.append(lose_running_wakes)
+    app.on_shutdown.append(lose_running_backgrounds)
     app.on_shutdown.append(close_event_waits)
     # Read only: the Owner approval routes above keep the records and answer them.
     app.router.add_get("/v1/crew/approvals", api_approval_list)
@@ -335,6 +342,8 @@ def register(app: web.Application) -> None:
     # No bearer and entry port only: an entry grant's secret buys its token here.
     app.router.add_post("/v1/crew/token", crew_api_entry_grants.api_token)
     app.router.add_get("/v1/crew/bots", api_bots)
+    # Only an installed App's credential makes a Bot from its template (crew_api_bot_create).
+    app.router.add_post("/v1/crew/bots", api_bot_create)
     app.router.add_get("/v1/crew/bots/{bot_id}/goals", api_bot_goals)
     app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
     app.router.add_post("/v1/crew/bots/{bot_id}/wake", api_bot_wake)

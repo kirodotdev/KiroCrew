@@ -81,14 +81,22 @@ sent, as the dashboard keeps it), or at the turn's end (``incomplete``). Its
 fields follow ``crew_api_chat_items``: ``server_label`` is the frame's ``mcp_server``
 else ``builtin``, ``name`` its ``tool_name`` else its title, ``arguments`` its input,
 the latest a refining frame sent before the result. ``error`` stays null: no frame says
-a call was refused, and the chat's items carry the refusal once the turn ends. An
+a call was refused, and the chat's items carry the refusal once the turn ends. Its
+``crew`` holds what the engine itself said of the call (:func:`note_tool_data`, fed by
+``chat_tool_data`` just before the frame): its ``failed`` status is only there, as the
+item's own ``status`` says that the call ended, not how. The input, the edits, the files
+and the output's size are given nowhere else: the chat's row keeps only the kind and the
+status. An approval's ``crew`` names
+its call and the options the engine offered, and the ``Response``'s ``crew.stop_reason``
+is the engine's own word for the turn's end (:func:`note_stop_reason`), ``null`` when the
+gateway ended it. ``POST /v1/responses``, which apps call too, gives none of these. An
 approval's item is added and done at once, with the instance-wide ``apr_`` id the Owner
 approval routes give it; how the approval ended arrives as its call's result. The id
 is read from the approval record (``crew_api_approvals.record_raised``) when the first
 reader reaches the item, or at once when the chat's event stream reads it too, so a
 turn with no reader writes no record. Readers stop at an item whose id is being read;
-an approval that ended before it was read, or whose record cannot be written, has no
-item for any reader. Every reader builds the events from the start of the record, so
+an approval that ended before that read began, or whose record cannot be written, has
+no item for any reader. Every reader builds the events from the start of the record, so
 ``sequence_number`` is the same for every reader. ``response_id`` with
 ``starting_after=N`` leaves out the events up to N of that response. A segment's cut
 is applied when the next text of a new segment arrives, so a run given back after a
@@ -111,6 +119,7 @@ before the call. The text is the same and the chat's items show the rows.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -145,6 +154,8 @@ MAX_TEXT_CHARS: Final = 8 * 1024 * 1024
 #: :data:`_TEXT_CUT`, so what it holds past here is bounded by :data:`MAX_PARTS` and
 #: :data:`LABEL_MAX`; the reply text is still taken, and the reader answers
 #: ``incomplete`` with :data:`TEXT_LIMIT`. The watched records of one slot share it.
+#: What only ``crew`` shows is charged apart, to a second budget of this size
+#: (:attr:`_Turn.data_size`), so it never changes what is kept of these texts.
 MAX_TOOL_CHARS: Final = 8 * 1024 * 1024
 #: The most tool parts one record keeps: tool call frames (a call's first frame and
 #: each frame that refines it) and approvals. A call's result is not counted: a call has
@@ -264,6 +275,16 @@ class _Turn:
     #: The ids of the gateway's own result calls it holds nothing of
     #: (:func:`_gateway_result_call`); at most :data:`MAX_PARTS` of them.
     own_calls: set[str] = field(default_factory=set)
+    #: Per tool call id, what the engine said of the call so far (:func:`note_tool_data`).
+    #: Each value is replaced, never changed, so a part that holds one keeps it. At most
+    #: :data:`MAX_PARTS` of them.
+    data: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: What only ``crew`` shows, watched or not: the bytes of the inputs, edits and
+    #: locations :attr:`data` was ever given, and the characters of each approval's options
+    #: and call id. Past :data:`MAX_TOOL_CHARS` only these are cut.
+    data_size: int = 0
+    #: The engine's own word for why the turn ended, redacted, else ``None``.
+    stop_reason: str | None = None
 
     def add(self, kind: str, text: Any = "", size: int | None = None) -> None:
         cost = (len(text) or 1) if size is None else size
@@ -310,6 +331,11 @@ class _Ask:
     #: The tool name the engine gave, read when the card was registered: an app is
     #: given only this name, and the card's row can be gone by the time it reads.
     tool_name: str = ""
+    #: The call the approval is for and the options the engine offered, for display.
+    tool_call_id: str | None = None
+    options: list[dict[str, Any]] | None = None
+    options_truncated: bool | None = None
+    tool_call_id_truncated: bool | None = None
     #: Its title was cut at :data:`LABEL_MAX`: a reader that gives the title as its
     #: name (no tool name) says the turn was cut.
     title_cut: bool = False
@@ -441,6 +467,7 @@ def open_turn(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
                 record.size, record.full = earlier.size, earlier.full
                 record.tool_size, record.tools_full = earlier.tool_size, earlier.tools_full
                 record.tools, record.marks = earlier.tools, earlier.marks
+                record.data_size = earlier.data_size
                 record.closed = earlier.closed
             record.watched = True
             kept.append(record)
@@ -769,6 +796,7 @@ def note_tool_call(state: Any, key: str, frame: dict[str, Any]) -> None:
             getattr(state, "get_slot", lambda _key: None)(key), server, tool_name
         ):
             # Its later frames and its result are left out too: none is counted.
+            record.data.pop(call, None)
             if len(record.own_calls) < MAX_PARTS:
                 record.own_calls.add(_id_key(call))
             return
@@ -803,7 +831,7 @@ def note_tool_call(state: Any, key: str, frame: dict[str, Any]) -> None:
         # the owner's reader gives it: that reader says the turn was cut.
         # A refining frame that names no title keeps the cut fact of the one kept.
         cut_title = title_cut if named["title"] else call in record.cut_titles
-        part = {"call": call, **merged, "title_cut": cut_title}
+        part = {"call": call, **merged, "title_cut": cut_title, **_said(record, call)}
         if _add(state, key, _CALL, payload=part, size=size, cut=cut):
             record.calls[call] = merged
             # Only a call it holds is marked, so the set stays within MAX_PARTS.
@@ -830,6 +858,7 @@ def _id_key(call: str) -> str:
 def _leave_out(record: _Turn, call: str) -> None:
     """Count the tool call *call* left out, once while :attr:`_Turn.left_out` has room."""
     record.omitted += 1
+    record.data.pop(call, None)
     if len(record.left_out) < MAX_PARTS:
         record.left_out.add(_id_key(call))
     # shortcut: past MAX_PARTS left-out ids a refining frame of a call not kept counts
@@ -875,18 +904,68 @@ def note_tool_result(state: Any, key: str, frame: dict[str, Any]) -> None:
         cut = record.watched and _past_tools(record, len(call) + len(output))
         if cut and output:
             output = _TEXT_CUT
-        part = {"call": call, "output": output}
+        part = {"call": call, "output": output, **_said(record, call)}
         if _add(state, key, _RESULT, payload=part, size=len(call) + len(output), cut=cut):
             record.done.add(call)
     except Exception as exc:  # noqa: BLE001 - the broadcast never fails for it
         logger.warning("Crew API chat stream result not fed: %s", type(exc).__name__)
 
 
+def note_tool_data(
+    state: Any, key: str, call: str, patch: dict[str, Any], sizes: dict[str, int]
+) -> None:
+    """The engine said *patch* of the tool call *call* of slot *key*
+    (``crew_tool_data.shown_facts``), whose long parts take *sizes* bytes. It is noted
+    before the frame that draws it, so the item the frame opens or ends carries it. Only
+    the owner's stream gives it. Never raises.
+
+    It is charged to :attr:`_Turn.data_size`, with the approvals' options, so it never ends
+    a record or takes room from the texts: past :data:`MAX_TOOL_CHARS` a later input, edit
+    list or location list that does not fit is left out, and its flag says so
+    (``crew_tool_data.fitted``)."""
+    try:
+        record = running(state, key)
+        if record is None or record.result is not None or call in record.done:
+            return
+        if _id_key(call) in record.left_out or _id_key(call) in record.own_calls:
+            return
+        held = record.data.get(call)
+        if held is None and len(record.data) >= MAX_PARTS:
+            return
+        from kiro_crew.dashboard import crew_tool_data
+
+        patch, used = crew_tool_data.fitted(patch, sizes, MAX_TOOL_CHARS - record.data_size)
+        record.data_size += used
+        record.data[call] = crew_tool_data.merged(held, patch)
+    except Exception as exc:  # noqa: BLE001 - the turn never fails for it
+        logger.warning("Crew API chat stream call data not fed: %s", type(exc).__name__)
+
+
+def forget_tool_data(state: Any, key: str, call: str) -> None:
+    """Hold nothing more of what the engine said of the call *call* of slot *key*: its id
+    is another call's too (``chat_tool_data``). A part already in the record keeps what it
+    said, so every reader gets the same events."""
+    record = running(state, key)
+    if record is not None:
+        record.data.pop(call, None)
+
+
+def _said(record: _Turn, call: str) -> dict[str, Any]:
+    """What a part of *call* carries of what the engine said so far; nothing for none."""
+    data = record.data.get(call)
+    return {} if data is None else {"data": data}
+
+
+def note_stop_reason(state: Any, key: str, word: str | None) -> None:
+    """The engine ended the turn of slot *key* with *word* (redacted), or gave none."""
+    record = running(state, key)
+    if record is not None and record.result is None:
+        record.stop_reason = word
+
+
 def _permission_meta(slot: Any, request_id: str) -> dict[str, Any] | None:
     """The meta of the permission row the card of *request_id* drew, as the approval
     record reads it (``crew_api_approvals.live_approvals``), else ``None``."""
-    import json
-
     from kiro_crew.dashboard.state import row_mid
 
     mid = slot.approval_instance(request_id)
@@ -916,6 +995,7 @@ def note_approval(
         if meta is None:
             return
         from kiro_crew.dashboard.crew_api_approvals import PENDING_ARGUMENTS_MAX
+        from kiro_crew.dashboard.crew_tool_data import ask_of
 
         if _gateway_result_call(slot, meta.get("mcp_server"), meta.get("tool_name")):
             return
@@ -927,6 +1007,8 @@ def note_approval(
             # record keeps it whole: its text bound guards its memory, and the answer
             # cuts it to TOOL_TEXT_MAX with a mark (crew_api_response_feed).
             arguments = arguments[:PENDING_ARGUMENTS_MAX]
+        future = getattr(slot, "_approval_futures", {}).get(request_id)
+        said = ask_of(future, meta.get("tool_call_id"))
         ask = _Ask(
             record=record,
             request_id=request_id,
@@ -936,11 +1018,26 @@ def note_approval(
             lookup=lookup,
             tool_name=name,
             title_cut=title_cut,
+            tool_call_id=said.tool_call_id,
+            options=said.options,
+            options_truncated=said.options_truncated,
+            tool_call_id_truncated=said.tool_call_id_truncated,
         )
 
         def size() -> int:
             return len(request_id) + len(ask.server_label) + len(ask.name) + len(ask.arguments)
 
+        said_size = len(ask.tool_call_id or "")
+        if ask.options is not None:
+            said_size += len(json.dumps(ask.options, ensure_ascii=False))
+        if record.data_size + said_size > MAX_TOOL_CHARS:
+            # What stays is bounded by MAX_PARTS: how to answer, and an id of at most what
+            # a watched record would keep of a call.
+            said_size = 0
+            if ask.options is not None:
+                ask.options, ask.options_truncated = said.least, True
+            if len(ask.tool_call_id or "") > LABEL_MAX:
+                ask.tool_call_id, ask.tool_call_id_truncated = None, True
         # An approval past MAX_PARTS is refused by _add before its size is weighed.
         cut = record.watched and _has_room(record) and _past_tools(record, size())
         if cut and ask.arguments:
@@ -948,7 +1045,9 @@ def note_approval(
         if not _add(state, slot.key, _ASK, payload=ask, size=size(), cut=cut):
             if record.bounded is not None:
                 record.omitted += 1
-        elif now or record.watched:
+            return
+        record.data_size += said_size
+        if now or record.watched:
             # Read while the request still waits: a quick answer ends it, an ended
             # request is not listed, and a watched record's reader can be busy.
             ask.start()
@@ -1042,6 +1141,7 @@ class _Builder:
             "incomplete_details": None if incomplete is None else {"reason": incomplete},
             "metadata": {"chat": self._chat, "turn": str(record.turn)},
             "usage": None,
+            "crew": {"stop_reason": record.stop_reason if status != "in_progress" else None},
         }
 
     def start(self) -> list[dict[str, Any]]:
@@ -1092,6 +1192,12 @@ class _Builder:
             "arguments": named["arguments"],
         }
 
+    @staticmethod
+    def _call_crew(call: str | None, data: dict[str, Any] | None) -> dict[str, Any]:
+        from kiro_crew.dashboard.crew_tool_data import fields
+
+        return {"tool_call_id": call, **fields(data)}
+
     def _call(self, part: dict[str, Any]) -> list[dict[str, Any]]:
         named = {k: part[k] for k in _CALL_FIELDS}
         call = part["call"]
@@ -1101,6 +1207,8 @@ class _Builder:
             # A refining frame: its fields show when the call is done.
             self._calls[call][1].update(self._call_fields(named))
             return []
+        from kiro_crew.dashboard.crew_tool_data import shown_id
+
         events = self._close_text()
         item = {
             "type": "mcp_call",
@@ -1109,6 +1217,7 @@ class _Builder:
             **self._call_fields(named),
             "output": None,
             "error": None,
+            "crew": self._call_crew(shown_id(call), part.get("data")),
         }
         self._calls[call] = (self._index, item)
         self._items.append(item)
@@ -1118,10 +1227,13 @@ class _Builder:
         self._index += 1
         return events
 
-    def _call_done(self, call: str, status: str, output: str | None) -> list[dict[str, Any]]:
+    def _call_done(
+        self, call: str, status: str, output: str | None, data: dict[str, Any] | None
+    ) -> list[dict[str, Any]]:
         index, item = self._calls.pop(call)
         self._ended.add(call)
-        item.update(status=status, output=output)
+        crew = self._call_crew(item["crew"]["tool_call_id"], data)
+        item.update(status=status, output=output, crew=crew)
         return [self._event("response.output_item.done", output_index=index, item=dict(item))]
 
     def _ask(self, ask: _Ask) -> list[dict[str, Any]]:
@@ -1134,6 +1246,12 @@ class _Builder:
             "server_label": ask.server_label,
             "name": ask.name,
             "arguments": ask.arguments,
+            "crew": {
+                "tool_call_id": ask.tool_call_id,
+                "tool_call_id_truncated": ask.tool_call_id_truncated,
+                "options": ask.options,
+                "options_truncated": ask.options_truncated,
+            },
         }
         self._items.append(item)
         events += [
@@ -1160,7 +1278,7 @@ class _Builder:
         if kind == _RESULT:
             if text["call"] not in self._calls:
                 return []
-            return self._call_done(text["call"], "completed", text["output"])
+            return self._call_done(text["call"], "completed", text["output"], text.get("data"))
         if kind == _ASK:
             return self._ask(text)
         if kind == _DROP:
@@ -1225,5 +1343,5 @@ class _Builder:
             events = self._close_item("completed" if status == "completed" else "incomplete")
         # A call whose result never came ended with the turn.
         for call in list(self._calls):
-            events += self._call_done(call, "incomplete", None)
+            events += self._call_done(call, "incomplete", None, self._record.data.get(call))
         return [*events, self._event(last, response=self.response(status, incomplete=incomplete))]

@@ -9,6 +9,7 @@ the spawn environment scrub, and tool-purpose extraction.
 import asyncio
 import errno
 import sys
+import threading
 import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1060,6 +1061,8 @@ async def test_runtime_spawn_scrubs_sensitive_env_on_default_auto(monkeypatch):
     monkeypatch.setattr(runtime_mod, "cgroup_scope_argv", lambda argv: argv)
     monkeypatch.setattr(runtime_mod, "augmented_path", lambda p: p)
     monkeypatch.setattr(runtime_mod, "resolve_krb5_ccname", lambda env: None)
+    # The fake socket path is not on disk: keep the host's own agent out of it.
+    monkeypatch.setattr(client_mod, "_resolve_ssh_auth_sock", lambda env: None)
     monkeypatch.setattr(runtime_mod, "create_subprocess_limited", _fake_exec)
 
     rt = AcpRuntime(sandbox_mode="auto")  # default tier
@@ -1091,6 +1094,59 @@ async def test_runtime_spawn_scrubs_sensitive_env_on_default_auto(monkeypatch):
         assert env.get("SSH_AUTH_SOCK") == "/tmp/fake-agent.sock"
     assert env.get("KIROCREW_UNRELATED_KEEPME") == "keep-this-value"
     assert env.get("KIROCREW_RUNTIME_PYTHON") == runtime_mod.sys.executable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forwarded", [True, False])
+async def test_runtime_spawn_finds_the_agent_socket_only_when_forwarded(monkeypatch, forwarded):
+    """A gateway started without SSH_AUTH_SOCK (a service) hands the runtime's child
+    the agent socket the client spawn would find, off the loop, when the wrap's
+    verdict forwards it. A withheld spawn never looks for one."""
+    import kiro_crew.acp.runtime as runtime_mod
+
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    live = "/run/user/4242/live-agent.sock"
+    searched_on: list[threading.Thread] = []
+
+    def _find_socket(env):
+        searched_on.append(threading.current_thread())
+        env["SSH_AUTH_SOCK"] = live
+
+    captured: dict[str, object] = {}
+
+    class _StopSpawn(Exception):
+        pass
+
+    async def _fake_exec(*_args, **kwargs):
+        captured["env"] = kwargs.get("env")
+        raise _StopSpawn()
+
+    async def resolve_kiro_bin(*, environ=None, home=None):
+        return "/fake/kiro"
+
+    client_mod = _spawn_client_mod()
+    monkeypatch.setattr(client_mod, "_resolve_kiro_bin_for_spawn", resolve_kiro_bin)
+    monkeypatch.setattr(client_mod, "_resolve_ssh_auth_sock", _find_socket)
+    monkeypatch.setattr(runtime_mod, "_forward_ssh_auth_sock", lambda mode, hidden: forwarded)
+    monkeypatch.setattr(runtime_mod, "wrap_argv", lambda argv, mode, **_kw: (argv, None))
+    monkeypatch.setattr(runtime_mod, "cgroup_scope_argv", lambda argv: argv)
+    monkeypatch.setattr(runtime_mod, "augmented_path", lambda p: p)
+    monkeypatch.setattr(runtime_mod, "resolve_krb5_ccname", lambda env: None)
+    monkeypatch.setattr(runtime_mod, "create_subprocess_limited", _fake_exec)
+
+    rt = AcpRuntime(sandbox_mode="auto")
+    with pytest.raises(_StopSpawn):
+        await rt.spawn()
+
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert rt._ssh_auth_sock_forwarded is forwarded
+    if forwarded:
+        assert env.get("SSH_AUTH_SOCK") == live
+        assert searched_on and threading.current_thread() not in searched_on
+    else:
+        assert searched_on == []
+        assert "SSH_AUTH_SOCK" not in env
 
 
 class TestToolPurposeExtraction:

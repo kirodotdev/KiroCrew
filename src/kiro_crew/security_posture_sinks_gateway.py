@@ -191,7 +191,9 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "quoted an env file' into 'the seam stopped deciding'. Both scanners run, "
         "in the order credential-then-URL, over each half in FULL, and the clip to "
         "the consented budget is taken AFTER them -- a cut placed first can halve a "
-        "secret, and a half is a fragment neither pattern matches; a scanner that "
+        "secret, and a half is a fragment neither pattern matches. A key they missed "
+        "that crosses the clip is left out, or kept whole for the gate's scan "
+        "(`credential_cut`); a scanner that "
         "fails yields the empty string rather than the input, and the gate's own "
         "scan still refuses the whole request for a spelling this pass missed. "
         "Nothing else about the "
@@ -211,7 +213,9 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "and refusing would mean the measurement never runs on the transcripts most "
         "worth measuring. Both scanners run, credential-then-URL, over each field in "
         "FULL, and the stage's clip is taken AFTER them -- a cut placed first can "
-        "halve a secret into a fragment neither pattern matches; a scanner that "
+        "halve a secret into a fragment neither pattern matches. A key they missed "
+        "that crosses the clip is left out, or kept whole for the gate's scan "
+        "(`credential_cut`); a scanner that "
         "fails yields the empty string rather than the input, and the gate's own "
         "scan still refuses the whole request for a spelling this pass missed. "
         "Routed through `platform.context.redact_via_context` rather than the bare "
@@ -237,7 +241,9 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "run over each snippet in FULL, credential then URL, and the clip to 200 "
         "characters is taken AFTER them -- a cut placed first can halve a secret into "
         "a fragment neither pattern matches, the same order the mid-turn row above "
-        "states; a scanner that fails yields the empty string rather than the input, "
+        "states. A key they missed that crosses the clip is left out, or kept whole "
+        "for the gate's scan (`credential_cut`); "
+        "a scanner that fails yields the empty string rather than the input, "
         "and the gate's own scan still refuses the whole request for a spelling this "
         "pass missed.",
     ),
@@ -1094,6 +1100,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "none of what a stream redactor would hold back at the cut, so no start of a "
         "credential at the cut reaches the answer; a long label is redacted whole "
         "before it is cut. The dashboard's own view is unchanged.",
+    ),
+    (
+        "Crew API tool call details",
+        "dashboard/crew_tool_data.py",
+        "What the engine said of a tool call and of an approval's options, served to the "
+        "machine owner in GET /v1/crew/chats/{chat_id}/stream and .../items and in the owner's "
+        "approvals: the input object, the edits, the paths, the kind, the call's id and the stop "
+        "reason. All of it is redacted in full (`always_scan`), whatever the owner's switch says. "
+        "The whole value is redacted as one text, before any part is left out for its size, "
+        "and each string of it alone, names too, and a "
+        "string is served only when both leave it standing, so a private key sent line by line "
+        "is not. A token cut in two over two values is known by neither reading, here as in the "
+        "text form. What cannot be settled is dropped and marked. A chat's saved row keeps the "
+        "kind and the status alone; the rest is only in the running turn's memory.",
     ),
     (
         "Crew API chat list",

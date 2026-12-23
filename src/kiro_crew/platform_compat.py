@@ -36,6 +36,7 @@ import sys as _sys
 import threading  # noqa: F401
 import time  # noqa: F401
 import types  # noqa: F401
+import weakref  # noqa: F401
 from asyncio import subprocess as aio_subprocess  # noqa: F401
 from ctypes import wintypes  # type aliases only; imports cleanly on every platform  # noqa: F401
 from pathlib import Path  # noqa: F401
@@ -364,6 +365,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         linux_process_name,
         machine_id,
         own_process_start_time,
+        pidfd_is_running,
         process_argv,
         process_argv_fingerprint,
         process_argv_matches_exact,
@@ -390,8 +392,14 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     from kiro_crew.platform_compat_kill import (  # noqa: F401
         _POST_KILL_DRAIN_SECS,
         _STDLIB_RUN,
+        _STOP_POLL_SECS,
+        _TREE_JOBS,
+        _TREE_JOBS_LOCK,
         REAP_TIMEOUT_SECS,
+        _close_tree_job,
+        _communicate_until_stopped,
         _discard_output_until_exit,
+        _end_tree_job,
         _end_windows_tree_survivors,
         _isolated_group_of_live_child,
         _killpg,
@@ -412,6 +420,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         pgroup_exists,
         pin_windows_process_tree,
         run_killing_tree_on_timeout,
+        run_stopping_own_tree_on_timeout,
+        start_in_tree_job,
         stdlib_run_killing_tree_on_timeout,
         terminate_and_reap,
         terminate_and_reap_sync,
@@ -437,6 +447,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WIN_FILE_FLAG_OPEN_REPARSE_POINT,
         _WIN_FILE_LIST_DIRECTORY,
         _WIN_FILE_READ_ATTRIBUTES,
+        _WIN_FILE_SHARE_DELETE,
         _WIN_FILE_SHARE_READ,
         _WIN_FILE_SHARE_READ_WRITE,
         _WIN_FILE_WRITE_ATTRIBUTES,
@@ -508,6 +519,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _M_ARENA_MAX,
         _MACH_TASK_BASIC_INFO,
         _MACH_TASK_BASIC_INFO_COUNT,
+        _MACH_THREAD_BASIC_INFO,
+        _MACH_THREAD_BASIC_INFO_COUNT,
         _MEMORY_PRESSURE_NAMES,
         _MEMORY_PRESSURE_SYSCTL,
         _MIB_BYTES,
@@ -547,6 +560,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _MachTimeValue,
         _macos_available_mib,
         _macos_current_rss_bytes,
+        _macos_thread_cpu_seconds,
         _malloc_trim,
         _memory_status,
         _peak_rss_from_status,
@@ -584,6 +598,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         system_commit,
         system_cpu_percent,
         system_memory,
+        thread_cpu_seconds,
         trim_heap_if_needed,
     )
     from kiro_crew.platform_compat_native import (  # noqa: F401
@@ -629,7 +644,9 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _linux_loopback_listener_inodes,
         _linux_overflow_uid,
         _linux_tcp_peer_pid,
+        _linux_tcp_peer_pids,
         _macos_tcp_peer_pid,
+        _macos_tcp_peer_pids,
         _normalize_local_address,
         _normalized_tcp_endpoint,
         _proc_net_tcp_endpoint,
@@ -640,6 +657,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         find_listening_pids,
         find_port_listeners,
         get_tcp_peer_pid,
+        get_tcp_peer_pids,
         listening_pid_tool,
         listening_pid_tool_available,
         loopback_owner_pids,
@@ -785,6 +803,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     )
     from kiro_crew.platform_compat_runtime import (  # noqa: F401
         _BROWSER_CHILD_SOURCE,
+        _DEADLINE_CLOCK_ID,
         _ENABLE_PROCESSED_OUTPUT,
         _ENABLE_VIRTUAL_TERMINAL_PROCESSING,
         _EXIT_FLUSH_DEADLINE_SECS,
@@ -803,6 +822,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WINDOWS_ARM_MACHINES,
         BUNDLED_BACKEND_DIST_DIRNAME,
         REEXEC_CHILDREN_ENV,
+        _deadline_clock_id,
         _disarm_process_alarm_before_exec,
         _drain_event_log_for_exit,
         _drop_workspace_fallback_for_successor,
@@ -820,6 +840,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         boottime_now,
         browser_open_with_user_lookup,
         cancel_wheel_applies_in_flight,
+        deadline_now,
         ensure_line_buffered_stdout,
         ensure_utf8_console,
         execv_target_available,
@@ -940,6 +961,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         duplicate_asyncio_process_handle,
         open_kill_on_close_job,
         open_process_termination_handle,
+        open_windows_tree_job,
         resume_process_main_thread,
         windows_lineage_tree_pids,
     )
@@ -976,6 +998,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         terminate_windows_process_tree_owned,
         windows_tree_cleanup_pending,
         windows_tree_job_member_pids,
+        windows_tree_keeps_job,
     )
     from kiro_crew.platform_lock_compat import (  # noqa: F401
         _LOCK_POLL_MAX_SECS,

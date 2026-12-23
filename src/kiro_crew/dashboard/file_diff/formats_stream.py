@@ -247,12 +247,12 @@ PARSE_MAX_CONTAINERS = 1_000_000
 #: :class:`JsonNumber` more), so this bounds that shape to a few hundred MiB; a value
 #: past it answers ``too_large``.
 PARSE_MAX_VALUES = 3_000_000
+#: An empty array or object, outside any string: it holds no value of its own.
+_EMPTY_CONTAINER = re.compile(r"[\[{]\s*[\]}]")
 #: A JSON string, escapes included, so brackets inside one are not counted. An
 #: unterminated string (a lone ``\\`` at the end too) runs to the end of the text,
 #: so every match succeeds and each character is read once: a failed match would
 #: be retried at each later quote, quadratic on ``"`` then many ``\\"``.
-#: An empty array or object, outside any string: it holds no value of its own.
-_EMPTY_CONTAINER = re.compile(r"[\[{]\s*[\]}]")
 _JSON_STRING = re.compile(r'"(?:[^"\\]++|\\.?)*+(?:"|\Z)', re.DOTALL)
 
 
@@ -310,7 +310,9 @@ def _scalar_json(value: Any) -> str:
     if kind is float:
         if math.isfinite(value):
             return float.__repr__(value)
-        return "NaN" if value != value else ("Infinity" if value > 0 else "-Infinity")
+        if value != value:
+            return "NaN"
+        return "Infinity" if value > 0 else "-Infinity"
     return encode_basestring(str(value))
 
 

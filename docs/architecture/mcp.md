@@ -838,7 +838,7 @@ quarantine exclusion, and the discover-and-sync step (`sync_discovered_servers`,
 | Owner | Owns |
 |---|---|
 | `mcp_discovery_server_info.py` | `McpServerInfo`, the scope names and config-source tables, and `redact_mcp_headers` / `redact_mcp_error` (the configured header values are masked first, then the generic credential scanners) |
-| `mcp_discovery_probe_state.py` | the protocol revision every client handshake offers and steps down to, the probe timeouts and error cap, the once-only warning ledgers, and the probe-result cache |
+| `mcp_discovery_probe_state.py` | the protocol revision every client handshake offers and steps down to, `tools/list` paging, the probe timeouts and error cap, the once-only warning ledgers, and the probe-result cache |
 | `mcp_discovery_managed.py` | the managed servers' subcommand and tool-module tables, `managed_server_is_session_bound`, the in-process tool read, and stale-command repair |
 | `mcp_discovery_config.py` | loading the agent config and the `mcp.json` sources per scope, and `list_servers` |
 | `mcp_discovery_remote.py` | `_probe_remote`: the SSRF vet and pinned connection, the HTTP handshake, header expansion, and the authorization checks |
@@ -984,6 +984,14 @@ one (`test/test_mcp_probe_stale_error.py`).
   server no session can get a tool out of — the badge certifies "tools usable",
   so that combination reports as an error naming `tools/list`, not as `ok` with
   an empty list.
+- **A tool list split into pages is read to its end.** While a `tools/list`
+  result names a `nextCursor`, the probe asks again with it, so the row counts every tool the
+  server lists, a tool on two pages once. All the pages share the one wait a single-page list
+  gets, and a later page that fails fails the probe like the first. A cursor that is not a string
+  or that the server already named, a list longer than `_MAX_TOOL_PAGES` pages, or pages holding
+  more than `_MAX_TOOL_PAGES_CHARS` characters of JSON together, is the error `tools/list:
+  incomplete list (...)`, never a partial `ok`, with `probeMode` `refused`, so it does not count
+  toward quarantine. Both probes and the connection L1 smoke test use `mcp_discovery_probe_state.list_every_page` (`test/test_mcp_probe_tool_pages.py`).
 - Every result carries **`probedAt`** (wall-clock seconds of the probe that
   produced the status) and **`probeMode`** (`handshake` for a real round trip,
   `declared` for the managed in-process fallback below). Both ride the cache
@@ -1229,7 +1237,14 @@ one (`test/test_mcp_probe_stale_error.py`).
   Kiro Agent session reads the secret whatever ordinary chats run on. The
   row's masked field posts `{name, target, secret}` to the owner-only
   `POST /api/mcp/client-secret` (and `{name, target}` to
-  `/api/mcp/client-secret/clear`); the gateway looks the server up by name and
+  `/api/mcp/client-secret/clear`); the gateway looks the server up by the row's
+  name or, as the probe route does, a raw key some scope file holds (refusing a
+  raw key whose row folds several keys and holds none under its own name, or
+  whose entry as the rebuild merges it (the highest-priority global, the Kiro
+  Crew store's fields on top) names another OAuth client than its row, with 409
+  `mcp_server_name_ambiguous`; an alias key under which no scope file installs a
+  server, such as one holding only the `disabledTools` a tool toggle writes, does
+  not count), and
   takes its url, client id and `oauth.issuer` from config, so a request cannot
   name another client, and `target` (the row's `clientSecretTarget`, a digest of
   the three) must still match them, so a row drawn before the config changed is
@@ -1515,9 +1530,9 @@ An MCP server the agent calls may gate a tool on a human answer -- a confirmatio
 a short form, a link to visit -- by sending its agent an `elicitation/create`. Kiro
 Crew is the ACP CLIENT of that agent, so the ask reaches it as a server->client
 request (`elicitation/create` on a standard harness, `_kiro/mcp/elicitation` on
-KAS) and is put to the person as a card. A live YOLO or the chat's "Trust all
-tools" accepts a confirm-only ask (a form with no fields) with no card, for a call
-of the agent's own it approved on a turn the owner sent;
+KAS) and is put to the person as a card. A live YOLO or the chat's Trust
+accepts a confirm-only ask (a form with no fields) with no card, for a call it
+approved on a turn that follows the chat's mode;
 every other ask waits for a person, and a session with no person reachable
 declines. The wire shapes, the fail-closed parse, the
 consumer opt-in and the dashboard route are in
@@ -2673,6 +2688,22 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   `admission.derive_resident_ceiling`: `max_backends`, raised to the number of
   stubbed servers when that is higher, because every stubbed server needs one
   pooled backend and the ones past the cap lost their tools in every chat.
+  The cap counts pool keys without their `binary_version`
+  (`PoolKey.without_build`, also the key a `ResidentSlot` carries), so each
+  server takes one slot whatever its build. A binary upgrade re-keys a server
+  while long-lived stubs stay attached to the old backend, and counting every
+  build let those older builds refuse the new one, so new chats lost the
+  server's tools. At the cap, `_make_room_locked` admits a new build of a server
+  already counted, or another server while fewer than `max_backends` are
+  counted, with nothing evicted. Only for a server with no slot at a full count
+  does the LRU evict other backends, and only those of the least recently used
+  server whose every entry is idle, unreserved and unpinned, with no pending
+  slot (`_freeable_server_locked`), since evicting part of a server still in use
+  frees nothing. The pool can therefore hold more entries than `max_backends`
+  while older builds still serve open chats; `HostBudget` still charges every
+  spawn. An older build is reclaimed only as any idle backend is (the idle sweep,
+  or the credential drain), so a kept-alive server keeps its idle older build
+  until gatewayd restarts.
 
 Acquisition order inside `_acquire_backend`'s spawn closure -- after the per-key
 `_spawn_locks` dedup and after `CircuitBreaker.allow`, so a permit is never held
@@ -4163,9 +4194,12 @@ again continues it; every Undo step after the first re-checks what it still remo
 (the Bot's revision; a capability Undo's second step is held by its own
 preview token and revision) before it runs. While the gateway runs one of the
 card's steps, the public card also carries `step_running: true` (a flag, never
-the admission record), and a write step's admission sends one `card_update`
-frame once it is saved, before its route runs. So every view of the card (a
-reload, a chat opened again, another tab) shows that step running and offers
+the admission record), and a step's admission sends one `card_update` frame
+before its route runs: a write step's once it is saved, a one-off read step's
+(the MCP launch check) unsaved, since it changes nothing. A step withdrawn
+because it raised before it could change anything, and a read step whose result
+could not be saved, send the card again without the flag. So every view of the
+card (a reload, a chat opened again, another tab) shows that step running and offers
 neither Continue nor Undo until the step reports back; the conversation row and
 the slot list still change only with the step's result. A sign-in poll (a
 `repeat` GET) sends no start frame and saves nothing before its request runs: a
@@ -7226,8 +7260,8 @@ ancestry the kernel did not attest loses the register-time shortcut, not its
 identity — claim-push still reaches it through the index. A claim therefore matches
 a connection under a pid that connection only listed: it re-targets every
 connection that listed its runtime's pid and that the re-target rules above admit,
-whichever process sent it. This is a residual of the same kind as the unsigned
-mapping file below, by a separate route.
+whichever process opened the connection. This is a residual of the same kind
+as the unsigned mapping file below, by a separate route.
 
 **A tokenless register names itself only through the daemon.** Its
 `session_key`, `principal_id` and `channel_id` are written by whichever process
@@ -8054,7 +8088,15 @@ submission finishes; each step is one bounded POST, `_SubAgentsStep` drops its
 member list once every member is submitted, and a `spawn_run` that is cancelled
 or abandoned mid-submission reports each unsubmitted task lost to its wave
 (`_close_unsubmitted`, one bounded attempt from the loop's thread) so the wave
-digest closes without the stuck-wave sweep.
+digest closes without the stuck-wave sweep. `workflow_run` and
+`workflow_rerun_subtree` park the same way while a start waits on its approval
+card (`mcp_tools/workflows._StartStep`, one collect slice per step, each step's
+collect sent before its keepalive). Its `cancel` and its `abandon` withdraw the
+card, at most once per call and from a short-lived thread, so the loop's thread
+waits on it only when no thread can start; `abandon` returns `None` (nothing has started) unless a
+collect's reply was lost with no pending answer since, when it answers that the
+outcome is unknown, since the lost reply may have started the run. A lost reply to
+the first post answers the same.
 The loop registers it
 and runs the deferred's short `step()` whenever its `due_at()` has passed. On
 POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least

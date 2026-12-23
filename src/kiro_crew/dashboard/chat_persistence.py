@@ -86,6 +86,10 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     slot_transcript_key,
     with_bounded_redaction_records,
 )
+from kiro_crew.dashboard.recent_candidates import (  # noqa: F401
+    recent_candidates,
+    recent_session_wanted,
+)
 from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
     committed_filtered_note_ids,
     drop_committed_restored_notes,
@@ -119,6 +123,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     is_turn_interrupted,
     row_mid,
 )
+from kiro_crew.effort import EFFORT_LEVEL_SHAPE_RE as _SAFE_EFFORT_RE
 from kiro_crew.effort import EFFORT_LEVELS, EFFORT_VALUES
 from kiro_crew.execution_context import (  # noqa: F401
     EXECUTION_CONTEXT_KEY,
@@ -228,10 +233,8 @@ def get_reasoning_effort_ordered() -> list[str]:
     return list(_reasoning_effort_ordered)
 
 
-# Anchored with ``\Z`` (not ``$``) so a value with a trailing newline such as
-# "low\n" is rejected — ``$`` would match before the newline and let it through
-# to the persistence/subprocess boundary.
-_SAFE_EFFORT_RE = re.compile(r"[a-z][a-z0-9_-]{0,20}\Z")
+# A level read back from disk must have ``_SAFE_EFFORT_RE``'s shape: the one
+# ``kirocrew usage`` checks a stored row's level against (``effort.EFFORT_LEVEL_SHAPE_RE``).
 MAX_EFFORT_LEVELS_PER_CAPABILITY = 32
 MAX_RETAINED_REASONING_EFFORT_VALUES = 256
 # Crew panels are gateway-owned, precreated, and masked under both ordinary and
@@ -815,6 +818,7 @@ _facade_compose(
 )
 
 
+from kiro_crew.dashboard import rotated_edit as _rotated_edit  # noqa: E402
 from kiro_crew.dashboard import slot_window_tail as _window_tail  # noqa: E402
 
 # ── Composed owners ─────────────────────────────────────────────────────────────

@@ -101,9 +101,17 @@ function approvalOwner(hook) {
   };
 }
 
+/**
+ * The root context: Cordis 4.2 holds it under the `Context.root` symbol and refuses
+ * a `root` property read on a plugin context, while earlier releases hold it as
+ * `root`. A symbol read never throws on either.
+ */
+const ROOT = Symbol.for("cordis.root");
+
 /** The complete approval route visible before any session is created. */
 function approvalRouting(ctx) {
-  const hooks = ctx.root?.events?._hooks?.[APPROVAL_EVENT];
+  const root = ctx[ROOT] ?? ctx.root;
+  const hooks = root?.events?._hooks?.[APPROVAL_EVENT];
   const policy = ctx.approval?.config?.policy;
   return {
     answerers: Array.isArray(hooks) ? hooks.map(approvalOwner) : null,
@@ -128,14 +136,25 @@ function approvalRouting(ctx) {
  * executor, so the root one is read instead, and only a `NativeToolExecutor`
  * reports `native`. Anything else is reported as `executor:<its class name>`, or
  * null, and Kiro Crew refuses it.
+ *
+ * From dsh 0.3 the service has no executor either: the presentation is the root
+ * tool registry, and `selectRoot()` with no scope answers the registry the
+ * unscoped lookups go through. Only a `NativeToolRegistry` reports `native`;
+ * anything else is reported as `registry:<its class name>`, or null.
  */
 function toolsSnapshot(ctx) {
   const mode = ctx.tools?.defaultMode;
   if (typeof mode === "string") return { mode };
   try {
-    const kind = ctx.tools?.selectExecutor?.()?.constructor?.name;
-    if (kind === "NativeToolExecutor") return { mode: "native" };
-    return { mode: typeof kind === "string" ? `executor:${kind}` : null };
+    const tools = ctx.tools;
+    if (typeof tools?.selectExecutor === "function") {
+      const kind = tools.selectExecutor()?.constructor?.name;
+      if (kind === "NativeToolExecutor") return { mode: "native" };
+      return { mode: typeof kind === "string" ? `executor:${kind}` : null };
+    }
+    const kind = tools?.selectRoot?.()?.constructor?.name;
+    if (kind === "NativeToolRegistry") return { mode: "native" };
+    return { mode: typeof kind === "string" ? `registry:${kind}` : null };
   } catch {
     return { mode: null };
   }

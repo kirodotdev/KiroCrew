@@ -349,6 +349,17 @@ class KasHarness(MembershipHarness):
         machine = getattr(self, "spawn_machine_auth", None)
         if machine is not None:
             argv = kas_machine.with_engine_args(argv, machine)
+        elif key_signs_in:
+            # The engine keeps KIRO_API_KEY; the commands and servers it starts do not.
+            from kiro_crew.acp import kas_key_preload
+
+            try:
+                preload = await asyncio.to_thread(kas_key_preload.ensure_preload)
+            except OSError as exc:
+                raise AcpRuntimeError(
+                    f"{route.describe()}. Cannot write the engine's key preload: {exc}"
+                ) from exc
+            argv = kas_key_preload.with_preload(argv, preload)
         return SpawnPlan(
             argv=argv,
             spawn_label=KAS_BUNDLE_SPAWN_LABEL,
@@ -635,6 +646,7 @@ class KasHarness(MembershipHarness):
             frozenset[str],
             str,
             str,
+            str,
             tuple[tuple[str, str], ...],
         ]:
             helper_for: list[str] = []
@@ -664,6 +676,8 @@ class KasHarness(MembershipHarness):
             # nothing, has no snapshot, and is resolved nearest-first here.
             agents_dir = paths_mod.kiro_agents_dir()
             spec_notices: list[str] = []
+            # The lines among them that say the agent's own file refuses the shell.
+            shell_refused: list[str] = []
             # A session bound to an app's own agent projects that app's registered
             # file, read by its path, as it starts (an unattended task's as judged); a
             # bound file that is gone refuses the session instead of falling back to a
@@ -679,7 +693,7 @@ class KasHarness(MembershipHarness):
             elif bound is not None:
                 spec, prompt_dir = bound, agents_dir
                 # No file to name: the app's line names the app instead.
-                spec_notices.extend(n for n in (shell_refused_notice(agent, spec, None),) if n)
+                shell_refused.append(shell_refused_notice(agent, spec, None))
             else:
                 kas_agents_mod.refuse_held_spec(paths_mod.spec_dir_for(agent, agents_dir), agent)
                 read_from: list[Path] = []
@@ -710,7 +724,8 @@ class KasHarness(MembershipHarness):
                     raise AcpAgentUnavailable(reason, agent=agent) from exc
                 # The file the read took, so the line names that file and no other.
                 spec_file = read_from[0] if read_from else None
-                spec_notices.extend(n for n in (shell_refused_notice(agent, spec, spec_file),) if n)
+                shell_refused.append(shell_refused_notice(agent, spec, spec_file))
+            spec_notices.extend(n for n in shell_refused if n)
             # Preview on, a sub-agent run: approved as the chat that founded it is.
             spec, founding = founding_grants_spec(
                 spec, agent, session_key, spec_notices, session_cwd or work_dir
@@ -732,9 +747,9 @@ class KasHarness(MembershipHarness):
                     # Refused, never the bare base: what could not be read may
                     # hold the crewmate's own limits.
                     raise AcpAgentUnavailable(str(exc), agent=agent) from exc
-                spec_notices.extend(
-                    n for n in (worker_shell_refused_notice(spec, session_key),) if n
-                )
+                worker_line = worker_shell_refused_notice(spec, session_key)
+                shell_refused.append(worker_line)
+                spec_notices.extend(n for n in (worker_line,) if n)
             else:
                 from kiro_crew.bot_chat_app_tools import carries_app_tools
 
@@ -1134,6 +1149,7 @@ class KasHarness(MembershipHarness):
                 apps,
                 withdrawn,
                 notice,
+                "\n\n".join(n for n in shell_refused if n),
                 "".join(helper_for[-1:]),
                 held,
             )
@@ -1146,6 +1162,7 @@ class KasHarness(MembershipHarness):
                 app_launches,
                 withdrawn_stubs,
                 withheld_notice,
+                shell_refused_line,
                 helper_parent,
                 held_servers,
             ) = await asyncio.to_thread(
@@ -1163,6 +1180,7 @@ class KasHarness(MembershipHarness):
                 withdrawn_stub_names=withdrawn_stubs,
                 withheld_servers=held_servers,
                 withheld_credentials_notice=withheld_notice,
+                shell_refused_notice=shell_refused_line,
                 shipped_helper_parent=helper_parent,
                 mcp_prereg_clients=await asyncio.to_thread(
                     kas_client_secret.declared_clients,

@@ -35,7 +35,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/approvals/{approval_id}`](public-approvals.md#get-v1crewapprovalsapproval_id) | Read one approval | Available now: owner and apps | preview |
 | [`POST /v1/crew/approvals/{approval_id}/decision`](public-approvals.md#post-v1crewapprovalsapproval_iddecision) | Answer an approval (embed credential only) | Available now: the embed page only | preview |
 | [`GET /v1/crew/bots`](public-bots.md#get-v1crewbots) | List Bots and their status | Available now: owner and apps | preview |
-| [`POST /v1/crew/bots`](public-bots.md#post-v1crewbots) | Create a helper Bot | Planned | stable |
+| [`POST /v1/crew/bots`](public-bots.md#post-v1crewbots) | Create a helper Bot | Available now: apps only | preview |
 | [`GET /v1/crew/bots/{bot_id}/goals`](public-bots.md#get-v1crewbotsbot_idgoals) | Read a Bot's goals, key results and readings | Available now: owner and apps | preview |
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Available now: owner and apps | preview |
@@ -80,6 +80,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}`](public-bot-messaging.md#delete-v1crewbot-messagingconversationsconversation_idmembersmember) | Remove a member from a channel | Available now: owner only | experimental |
 | [`PUT /v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen`](public-bot-messaging.md#put-v1crewbot-messagingconversationsconversation_idbotsbotlisten) | Set what a Bot hears in a channel | Available now: owner only | experimental |
 | [`GET /v1/crew/bot-messaging/status`](public-bot-messaging.md#get-v1crewbot-messagingstatus) | Kiro bot messaging's server and delivery status | Available now: owner only | experimental |
+| [`PUT /v1/crew/bot-messaging/bots/{bot}/home`](public-bot-messaging.md#put-v1crewbot-messagingbotsbothome) | Open a Bot's home channel, the chat its Bot page shows | Available now: owner only | experimental |
 | [`POST /v1/crew/token`](public-crew.md#post-v1crewtoken) | Trade an entry grant's client id and secret for an access token | Available now: apps only | preview |
 | [`GET /v1/crew/channels`](public-channels.md#get-v1crewchannels) | List channels | Planned | stable |
 | [`POST /v1/crew/channels`](public-channels.md#post-v1crewchannels) | Create a channel | Planned | stable |
@@ -120,6 +121,7 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 |---|---|---|---|
 | [`GET /v1/crew/owner/bots`](owner-bots.md#get-v1crewownerbots) | Bot roster (the full list, Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/bots/{slug}`](owner-bots.md#get-v1crewownerbotsslug) | One Bot's configuration (Owner view) | Available now: owner only | experimental |
+| [`PUT /v1/crew/owner/bots/{slug}`](owner-bots.md#put-v1crewownerbotsslug) | Register a Bot by name, once (Owner view) | Available now: owner only | experimental |
 | [`PATCH /v1/crew/owner/bots/{slug}`](owner-bots.md#patch-v1crewownerbotsslug) | Change one Bot's configuration (Owner view) | Available now: owner only | experimental |
 | [`DELETE /v1/crew/owner/bots/{slug}`](owner-bots.md#delete-v1crewownerbotsslug) | Remove one Bot (Owner view) | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/bots/{slug}/avatar`](owner-bots.md#post-v1crewownerbotsslugavatar) | Stage a picture for one Bot (Owner view) | Available now: owner only | experimental |

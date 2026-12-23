@@ -16,7 +16,7 @@ import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2 } from '../../utils/previewFlags'
 import { LOCKED_FEATURE_PREVIEWS, useControlLocked } from '../../utils/editionLocks'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
-import { fmtNumber } from '../../i18n/format'
+import { fmtList, fmtNumber } from '../../i18n/format'
 import { RestartGatewayButton } from '../settings/AboutPanelUpdateFlow'
 import { parseAddInput } from '../settings/slackMemberInput'
 import { Row, RowGroup, RowIcon, RowText } from './profileRow'
@@ -50,10 +50,26 @@ const CHANNEL_FORMS: Record<string, { label: (t: TFn) => string; tokens: TokenFo
   },
 }
 
-/** How often the group asks again while a connection waits for a restart. */
+/** How often the group asks the host again which connections run. */
 const RESTART_POLL_MS = 15_000
 
-const waitsForRestart = (c: BotChannelConnection) => c.valid && c.restart_needed
+/** Whether the entry references a stored token for field *id* (`has_<id>`). */
+const hasToken = (c: BotChannelConnection, id: string) =>
+  (c as unknown as Record<string, unknown>)[`has_${id}`] === true
+
+/**
+ * Saved over the relay, then the transport went back to socket: the host does not
+ * start an entry missing a token, so no restart connects it. Only an entry this
+ * page wrote: a hand-written one may load its tokens from a file instead.
+ */
+const needsTokens = (c: BotChannelConnection, slackRelay: boolean) =>
+  c.needs_tokens === true && !(slackRelay && c.channel_type === 'slack')
+
+const waitsForRestart = (c: BotChannelConnection, slackRelay: boolean) =>
+  c.valid && c.restart_needed && !needsTokens(c, slackRelay)
+
+/** Over the relay a Slack Bot needs a channel id: the relay carries no direct message (D…). */
+const relayListens = (ids: Iterable<string>) => [...ids].some((id) => !id.startsWith('D'))
 
 export const botChannelsQueryKey = (slug: string, member: string) => ['bot-channels', slug, member] as const
 
@@ -61,18 +77,69 @@ export const botChannelsQueryKey = (slug: string, member: string) => ['bot-chann
 function saveErrorText(e: unknown, t: TFn): string {
   const code = apiErrorCode(e)
   if (code === 'local_only') return t('pages.membersPage.bot_channels_err_local')
+  if (code === 'relay_needs_channel') return t('pages.membersPage.bot_channels_err_relay_channel')
+  // Saved, but the running host did not take it: a retry cannot help, a restart does.
+  if (code === 'not_applied') return t('pages.membersPage.bot_channels_restart_caption')
   if (code.endsWith('bot_token')) return t('pages.membersPage.bot_channels_err_bot_token')
   if (code.endsWith('app_token')) return t('pages.membersPage.bot_channels_err_app_token')
+  if (code === 'everyone_needs_channel') return t('pages.membersPage.bot_channels_err_everyone')
   if (code.endsWith('allow_senders')) return t('pages.membersPage.bot_channels_err_senders')
   if (code.endsWith('allow_conversations')) return t('pages.membersPage.bot_channels_err_conversations')
   if (code.endsWith('owner_id')) return t('pages.membersPage.bot_channels_err_owner')
+  if (code === 'shared_conversation' || code === 'shared_no_list') {
+    const { bot, channel } = sharedClaim(e)
+    if (code === 'shared_no_list') {
+      return bot
+        ? t('pages.membersPage.bot_channels_err_shared_no_list', { bot })
+        : t('pages.membersPage.bot_channels_err_shared_no_list_unnamed')
+    }
+    return bot && channel
+      ? t('pages.membersPage.bot_channels_err_shared_conversation', { bot, channel })
+      : t('pages.membersPage.bot_channels_err_shared_conversation_unnamed')
+  }
   return t('pages.membersPage.bot_channels_err_generic')
 }
 
-function statusLine(c: BotChannelConnection, t: TFn): string {
+/** The other Bot and the channel a shared-connection refusal names; '' when the
+ *  body names none. */
+function sharedClaim(e: unknown): { bot: string; channel: string } {
+  try {
+    const body = JSON.parse(e instanceof ApiError ? e.body : '') as { refused_bot?: unknown; refused_conversation?: unknown }
+    return {
+      bot: typeof body.refused_bot === 'string' ? body.refused_bot : '',
+      channel: typeof body.refused_conversation === 'string' ? body.refused_conversation : '',
+    }
+  } catch {
+    return { bot: '', channel: '' }
+  }
+}
+
+/** *live*: a channel host runs, so a saved entry it does not run yet is one
+ *  connection restart away, not a restart of the whole product. */
+function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: boolean): string {
   if (c.denied) return t('pages.membersPage.bot_channels_status_denied')
+  // Bots on one Slack app share its connection. Two that would both take one
+  // channel are not started: a save fixes that, a restart does not.
+  if (c.refused === 'shared_conversation') {
+    return c.refused_second
+      ? t('pages.membersPage.bot_channels_status_refused_conversation_pair', { bot: c.refused_bot, second: c.refused_second, channel: c.refused_conversation })
+      : t('pages.membersPage.bot_channels_status_refused_conversation', { bot: c.refused_bot, channel: c.refused_conversation })
+  }
+  if (c.refused === 'shared_no_list') {
+    return c.refused_second
+      ? t('pages.membersPage.bot_channels_status_refused_no_list_pair', { bot: c.refused_bot, second: c.refused_second })
+      : t('pages.membersPage.bot_channels_status_refused_no_list', { bot: c.refused_bot })
+  }
   if (!c.managed || !c.valid) return t('pages.membersPage.bot_channels_status_hand')
+  if (needsTokens(c, slackRelay)) return t('pages.membersPage.bot_channels_status_needs_tokens')
+  if (c.restart_needed && live) return t('pages.membersPage.bot_channels_status_apply')
   if (c.restart_needed) return t('pages.membersPage.bot_channels_status_restart')
+  if (c.shared_with?.length) {
+    const bots = fmtList(c.shared_with)
+    return c.direct_messages
+      ? t('pages.membersPage.bot_channels_status_shared', { bots })
+      : t('pages.membersPage.bot_channels_status_shared_no_dm', { bots })
+  }
   return t('pages.membersPage.bot_channels_status_connected')
 }
 
@@ -82,9 +149,11 @@ function statusLine(c: BotChannelConnection, t: TFn): string {
  * leads to Feature Preview, so the group can be found; a build that locks
  * Feature Preview shows nothing.
  * One row per connection (a door to its edit dialog) and one Connect row per
- * chat app it does not have yet. Every change takes effect after a restart, so
- * the group's caption says so, each row says when it still waits for one, and
- * a Restart button sits under the group while one does.
+ * chat app it does not have yet. While a channel host runs (`live`), a save or
+ * a remove applies at once to that one connection, and each connection has its
+ * own Restart button. While none runs, every change takes effect after a
+ * restart: the caption says so, each row says when it still waits for one, and
+ * the product's Restart button sits under the group while one does.
  * A hand-written `config.json` entry is listed, not edited.
  */
 export default function BotChannelsSection({ slug, member, name }: { slug: string; member: string; name: string }) {
@@ -101,10 +170,12 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
     queryFn: () => api.botChannels(slug, member),
     enabled: on && !!slug && !!member,
     retry: false,
-    // A connection waiting for a restart turns Connected when the host publishes
-    // its key file, which no event announces: ask again while one waits.
+    // Server liveness changes without an event, so poll while the host can run a connection.
     refetchInterval: (query) =>
-      query.state.data?.connections.some(waitsForRestart) ? RESTART_POLL_MS : false,
+      query.state.data?.connections.some((c) =>
+        c.valid && !c.denied && !c.refused && !needsTokens(c, query.state.data?.slack_transport === 'relay'))
+        ? RESTART_POLL_MS
+        : false,
   })
   const [editing, setEditing] = useState<{ kind: string; connection: BotChannelConnection | null } | null>(null)
   if (!slug || !member || (!on && previewsLocked)) return null
@@ -129,8 +200,18 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
   const offered = (read.data?.channel_types ?? []).filter(
     (kind) => CHANNEL_FORMS[kind] && !connections.some((c) => c.channel_type === kind),
   )
+  const live = read.data?.live === true
   // While the Restart button shows, the caption would repeat what it says.
-  const waiting = connections.some(waitsForRestart)
+  // Slack over the Kiro relay takes no token of a Bot's own.
+  const slackRelay = read.data?.slack_transport === 'relay'
+  const waiting = connections.some((c) => waitsForRestart(c, slackRelay))
+  const caption = live ? t('pages.membersPage.bot_channels_live_caption') : t('pages.membersPage.bot_channels_restart_caption')
+  // A denied row keeps its button: the denial is the host's last read, and a
+  // restart reads the policy again (409 while it still denies). A row that
+  // needs tokens has none: the host does not start it, so no restart connects it.
+  const restartable = live
+    ? connections.filter((c) => c.valid && !c.refused && !needsTokens(c, slackRelay))
+    : []
   return (
     <section className="flex flex-col gap-1.5" data-testid="bot-channels">
       <PanelSectionHeader label={t('pages.membersPage.bot_channels_title')} className="px-1" />
@@ -141,7 +222,7 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
       />
       {read.isSuccess && (
         <>
-        <RowGroup caption={waiting ? undefined : t('pages.membersPage.bot_channels_restart_caption')} testId="bot-channels-group">
+        <RowGroup caption={waiting && !live ? undefined : caption} testId="bot-channels-group">
           {connections.map((c) => {
             const form = CHANNEL_FORMS[c.channel_type]
             const label = form ? form.label(t) : c.channel_type
@@ -150,14 +231,17 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
                 key={c.server}
                 icon={<ChannelBrandIcon channel={c.channel_type} size={16} />}
                 label={label}
-                sub={statusLine(c, t)}
+                sub={statusLine(c, slackRelay, t, live)}
+                // A shared or refused connection's line names Bots and a channel:
+                // it wraps so none of it is cut off.
+                wrap
                 onClick={() => setEditing({ kind: c.channel_type, connection: c })}
                 testId={`bot-channel-${c.channel_type}`}
               />
             ) : (
               <div key={c.server} className="flex items-center gap-3 w-full px-3.5 py-3 border-t border-border first:border-t-0" data-testid={`bot-channel-${c.server}`}>
                 <RowIcon icon={<ChannelBrandIcon channel={c.channel_type} size={16} />} />
-                <RowText label={label} sub={statusLine(c, t)} />
+                <RowText label={label} sub={statusLine(c, slackRelay, t, live)} />
               </div>
             )
           })}
@@ -171,7 +255,18 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
             />
           ))}
         </RowGroup>
-        {waiting && <BotChannelsRestart />}
+        {waiting && !live && <BotChannelsRestart />}
+        {restartable.map((c) => (
+          <BotChannelRestartConnection
+            key={c.server}
+            slug={slug}
+            member={member}
+            connection={c}
+            // Two rows of one type: each button names the server it restarts.
+            channel={(CHANNEL_FORMS[c.channel_type]?.label(t) ?? c.channel_type)
+              + (restartable.some((o) => o !== c && o.channel_type === c.channel_type) ? ` (${c.server})` : '')}
+          />
+        ))}
         </>
       )}
       {editing && (
@@ -179,9 +274,11 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
           slug={slug}
           member={member}
           name={name}
+          live={live}
           kind={editing.kind}
           connection={editing.connection}
           savedOwnerId={read.data?.saved_owner_id ?? ''}
+          relay={slackRelay && editing.kind === 'slack'}
           onClose={() => setEditing(null)}
         />
       )}
@@ -230,6 +327,39 @@ function BotChannelsRestart() {
         </span>
       </div>
       <ErrorNotice message={error || null} askAgent testId="bot-channels-restart-error" />
+    </div>
+  )
+}
+
+/** Restart one connection's server from its saved entry (`POST .../channels/restart`).
+ *  No other connection restarts, and open chats stay open. */
+function BotChannelRestartConnection({ slug, member, connection, channel }: {
+  slug: string
+  member: string
+  connection: BotChannelConnection
+  channel: string
+}) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const restart = useMutation({
+    mutationFn: () => api.restartBotChannel(slug, member, connection.server),
+    onSuccess: (data: BotChannelsRead) => queryClient.setQueryData(botChannelsQueryKey(slug, member), data),
+    // A connection that did not come back reads as waiting: ask for its row again.
+    onError: () => { void queryClient.invalidateQueries({ queryKey: botChannelsQueryKey(slug, member) }) },
+  })
+  const testId = `bot-channel-restart-${connection.channel_type}`
+  return (
+    <div className="flex flex-col gap-1.5 px-1">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Btn busy={restart.isPending} onClick={() => restart.mutate()} data-testid={testId}>
+          {t('pages.membersPage.bot_channels_restart_connection', { channel })}
+        </Btn>
+      </div>
+      <ErrorNotice
+        message={restart.isError ? t('pages.membersPage.bot_channels_restart_connection_error') : null}
+        askAgent
+        testId={`${testId}-error`}
+      />
     </div>
   )
 }
@@ -306,16 +436,20 @@ function SavedSenders({ senders }: { senders: BotChannelSender[] }) {
   )
 }
 
-function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, onClose }: {
+function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwnerId, relay, onClose }: {
   slug: string
   member: string
   name: string
+  /** A channel host runs: a save or a remove applies at once. */
+  live: boolean
   kind: string
   connection: BotChannelConnection | null
   /** The built-in Slack's saved owner id, offered for the owner field. It is a
    *  member id of the built-in Slack's workspace, which may not be this app's, so
    *  it is never filled in unasked. */
   savedOwnerId: string
+  /** Slack runs over the Kiro relay: no token fields, and at least one channel id. */
+  relay: boolean
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -344,12 +478,16 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
     onSuccess: settle,
   })
   const busy = save.isPending || remove.isPending
-  const missingToken = creating && form.tokens.some((f) => !(tokens[f.id] ?? '').trim())
+  // A field may be left empty only when a token is stored for it, or over the relay.
+  const tokenForms = relay ? [] : form.tokens
+  const missingToken = tokenForms.some(
+    (f) => !(tokens[f.id] ?? '').trim() && (creating || !connection || !hasToken(connection, f.id)),
+  )
   // The owner id goes out on a create, and on an edit only when it changed: as with
   // the channels, an id saved from another tab since this dialog opened is kept.
   const ownerSent = creating || ownerId.trim() !== (connection?.owner_id ?? '').trim()
-  const canSave = !busy && !missingToken && senderIds(senders).length > 0
   const conversationIds = new Set(senderList(conversations))
+  const canSave = !busy && !missingToken && senderIds(senders).length > 0 && (!relay || relayListens(conversationIds))
   // Untouched text sends nothing. Edited text is compared with the stored
   // entries as the host reads them, each trimmed and none split: spacing, order
   // and separators are not a change, and splitting a two-id entry is one.
@@ -359,7 +497,8 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
   const submit = () => save.mutate({
     member,
     create: creating,
-    tokens: Object.fromEntries(Object.entries(tokens).filter(([, v]) => v.trim())),
+    // Only the fields the form shows: over the relay none, even if typed before a switch.
+    tokens: Object.fromEntries(tokenForms.map((f) => [f.id, tokens[f.id] ?? '']).filter(([, v]) => v.trim())),
     allow_senders: senderIds(senders),
     ...(ownerSent ? { owner_id: ownerId.trim() } : {}),
     // An edit that leaves the set of ids unchanged sends no list, so the stored
@@ -377,7 +516,7 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
             <DialogTitle>{t('pages.membersPage.bot_channels_remove_title', { channel })}</DialogTitle>
           </DialogHeader>
           <DialogBody>
-            <p className="m-0 text-[13px] text-text">{t('pages.membersPage.bot_channels_remove_body', { name, channel, settings: t('nav.settings'), secrets: t('settings.tabs.secrets.label') })}</p>
+            <p className="m-0 text-[13px] text-text">{t(live ? 'pages.membersPage.bot_channels_remove_body_live' : 'pages.membersPage.bot_channels_remove_body', { name, channel, settings: t('nav.settings'), secrets: t('settings.tabs.secrets.label') })}</p>
             <ErrorNotice
               title={t('pages.membersPage.bot_channels_save_error')}
               message={remove.error ? saveErrorText(remove.error, t) : null}
@@ -411,7 +550,7 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
             onSubmit={(e) => { e.preventDefault(); if (canSave) submit() }}
             data-testid="bot-channel-form"
           >
-            {creating && form.createAppUrl && (
+            {creating && !relay && form.createAppUrl && (
               <div className="flex flex-col gap-1.5">
                 <span className="text-[13px] text-text">{t('pages.membersPage.bot_channels_create_app_body', { channel })}</span>
                 <a
@@ -425,7 +564,7 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
                 </a>
               </div>
             )}
-            {form.tokens.map((f) => (
+            {tokenForms.map((f) => (
               <label key={f.id} className="flex flex-col gap-1">
                 <span className="text-[13px] text-text">{f.label(t)}</span>
                 <Input
@@ -433,7 +572,7 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
                   autoComplete="off"
                   spellCheck={false}
                   value={tokens[f.id] ?? ''}
-                  placeholder={creating ? `${f.prefix}…` : t('pages.membersPage.bot_channels_token_kept')}
+                  placeholder={connection && hasToken(connection, f.id) ? t('pages.membersPage.bot_channels_token_kept') : `${f.prefix}…`}
                   aria-describedby={`bot-channel-${f.id}-hint`}
                   onChange={(e) => { save.reset(); setTokens((prev) => ({ ...prev, [f.id]: e.target.value })) }}
                   data-testid={`bot-channel-${f.id}`}
@@ -447,11 +586,12 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
                 value={senders}
                 spellCheck={false}
                 placeholder={ID_EXAMPLE}
-                aria-describedby="bot-channel-senders-hint"
+                aria-describedby="bot-channel-senders-hint bot-channel-senders-trust-hint"
                 onChange={(e) => { save.reset(); setSenders(e.target.value) }}
                 data-testid="bot-channel-allow_senders"
               />
               <span id="bot-channel-senders-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_hint')}</span>
+              <span id="bot-channel-senders-trust-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_trust_hint', { trust: t('components.approvalModePicker.trust_label') })}</span>
             </label>
             {connection?.senders && <SavedSenders senders={connection.senders} />}
             <label className="flex flex-col gap-1">
@@ -464,7 +604,9 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
                 onChange={(e) => { save.reset(); setConversations(e.target.value) }}
                 data-testid="bot-channel-allow_conversations"
               />
-              <span id="bot-channel-conversations-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_conversations_hint')}</span>
+              <span id="bot-channel-conversations-hint" className="text-[12px] text-muted" data-testid="bot-channel-conversations-hint">
+                {relay ? t('pages.membersPage.bot_channels_relay_conversations_hint') : t('pages.membersPage.bot_channels_conversations_hint')}
+              </span>
             </label>
             {/* A div, not a label: the Use button must not be the label's first
                 labelable element, or a click on the label text would press it. */}
@@ -503,7 +645,7 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
               askAgent={false}
               testId="bot-channel-save-error"
             />
-            <p className="m-0 text-[12px] text-muted">{t('pages.membersPage.bot_channels_restart_caption')}</p>
+            <p className="m-0 text-[12px] text-muted">{t(live ? 'pages.membersPage.bot_channels_live_caption' : 'pages.membersPage.bot_channels_restart_caption')}</p>
           </form>
         </DialogBody>
         <DialogFooter>

@@ -76,6 +76,7 @@ from kiro_crew.history_append import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.history_cache import (
     _METADATA_CACHE_MAX,
+    _METADATA_CACHE_MAX_BYTES,
     _PARSED_BYTES_PER_FILE_BYTE,
     _TRANSCRIPT_CACHE_IDLE_TTL,
     _TRANSCRIPT_CACHE_MAX,
@@ -86,6 +87,7 @@ from kiro_crew.history_cache import (
     _SearchTextCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
+    metadata_entry_weight,
 )
 from kiro_crew.history_derivation import (  # noqa: F401 - facade re-exports
     INCOGNITO_EXCLUDED_HEADER,
@@ -435,8 +437,11 @@ class ConversationLog:
         #: Sized by ``_METADATA_CACHE_MAX``, not ``cache_max``: ``list_sessions``
         #: reads it in a whole-directory cyclic scan that a smaller LRU cannot hit.
         #: Tests needing a small bound assign ``_meta_cache`` directly.
+        #: Also bounded by bytes, nested values counted: one line can be any size.
         self._meta_cache: _LRUCache[tuple[CacheIdentity, int, dict]] = _LRUCache(
-            _METADATA_CACHE_MAX
+            _METADATA_CACHE_MAX,
+            max_weight=_METADATA_CACHE_MAX_BYTES,
+            weigh=metadata_entry_weight,
         )
         #: ``((identity, size), gen, (title_or_None, has_messages))`` — the
         #: first-user-message title ``list_sessions`` derives for a session whose
