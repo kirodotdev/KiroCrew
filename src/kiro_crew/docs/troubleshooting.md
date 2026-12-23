@@ -78,18 +78,22 @@ a terminal:
    read it and keeps `read-only`. This happens when `codex-acp` only starts the real one, as
    pnpm's global command and the shims of asdf and mise do. Set `CODEX_ACP_BIN` to
    `dist/index.js` in the package folder, in the gateway's own environment and not in
-   `agent.env`, and restart the gateway. The path is
+   `agent.env`. The path is
    `$(npm root -g)/@agentclientprotocol/codex-acp/dist/index.js` for a global npm copy, and
    `$(pnpm root -g)/@agentclientprotocol/codex-acp/dist/index.js` for a pnpm one.
-3. Run `kirocrew config get agent.codex_external_sandbox`. If it says `false`, run
-   `kirocrew config set agent.codex_external_sandbox true`.
+3. Run `kirocrew config get agent.codex_external_sandbox`. If it says `False`, run
+   `kirocrew config set agent.codex_external_sandbox true`. This needs no restart.
 4. Unset `CODEX_CONFIG` and `CODEX_PATH` in the gateway's environment and in `agent.env`, if
-   you set them. After a change in the gateway's environment, restart the gateway.
-5. Start a new chat.
+   you set them.
+5. If you updated codex-acp or changed the gateway's environment, restart the gateway with
+   `kirocrew restart`, or however you run it. Until then a new chat can get a Codex process
+   that started before the change.
+6. Start a new chat. A chat that is already open can keep its old Codex process.
 
 Under WSL, if the row points under `/mnt/c/`, Crew may be picking up the Windows npm
 installation. Run `npm i -g @agentclientprotocol/codex-acp@2` in Ubuntu, then
-run `kirocrew doctor` again and verify that the row shows a Linux path.
+run `kirocrew doctor` again and verify that the row shows a Linux path. Then go on with
+step 3.
 
 ### Claude models missing on Windows when using a proxy
 
