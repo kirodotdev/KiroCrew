@@ -27,6 +27,7 @@ from test_work_grant_mcp import (  # noqa: F401 - the world and its fixtures
     _call,
     _grant,
     _granted,
+    _in_the_gap,
     _open_item,
     _plant,
     _record_route,
@@ -599,3 +600,17 @@ async def test_a_failed_delivery_ends_with_the_items_grant(recs, monkeypatch):
     await grant.drop_grants(state, WORKER_KEY)
     await asyncio.gather(*state._background_tasks)
     assert grant._undelivered(state) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_persons_steer_is_not_answered_by_a_grant(records, monkeypatch):  # noqa: F811
+    """A steer sent while the grant is delivered moves no field of the item, and a decision
+    after it would read as the conductor's answer to it."""
+    item_id = _open_item()
+    _in_the_gap(monkeypatch, lambda: wl.apply_person_steer(CONDUCTOR, item_id, text="use blue"))
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 200 and "steer waits" in body["note"], body
+    assert _granted(records) == ("puppeteer",)
+    assert not wl.read_work_item(CONDUCTOR, item_id).decision
