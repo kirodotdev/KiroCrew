@@ -1,8 +1,14 @@
 /** The sidebar's persisted width and its resize handle (pointer drag and arrow keys). */
 import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
-import { SIDEBAR_MIN, SIDEBAR_MAX, sidebarRoomWidth, parseStoredSidebarWidth, sidebarPaintWidth } from '../chat/sidebarWidth'
+import { SIDEBAR_MIN, SIDEBAR_MAX, sidebarRoomWidth, parseStoredSidebarWidth, sidebarPaintWidth, foldSidebarWidth, foldInset } from '../chat/sidebarWidth'
+import { useViewportSegments } from '../../hooks/useViewportSegments'
+import { leadingEdge } from '../../lib/layoutFormTransition'
 import { CHAT_PANE_MIN_W } from '../chat/LazySidePanel'
 import { useRailWidth } from '../../hooks/useRailWidth'
+import { useFocusMode, FOCUS_INSET } from '../../hooks/useFocusMode'
+import { useBottomTerminal } from '../../hooks/useBottomTerminal'
+import { useTerminalEnabled } from '../../utils/terminalRegistry'
+import { useTerminalPoppedOut } from '../../utils/terminalPopout'
 import { useWindowWidth } from '../../hooks/useWindowWidth'
 import { useSafeAreaSideX } from '../../lib/safeAreaSideX'
 import { usePointerDrag } from '../../hooks/usePointerDrag'
@@ -10,13 +16,18 @@ import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { SIDEBAR_LS_KEY, SIDEBAR_PRE_BOARD_LS_KEY } from './persistence'
 
 /** The persisted sidebar width and its drag and keyboard resize. */
-export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = false, boardActive }: {
+export function useSidebarResize({ onWidthChange, onDragChange, onFoldLockChange, fillsHost = false, embedded = false, boardActive }: {
   /** Told the width the root paints at, which the host seats it at. */
   onWidthChange: ((w: number) => void) | undefined
   onDragChange: ((dragging: boolean) => void) | undefined
+  /** Told whether the fold owns the width, in the commit that reports it, so
+   *  the host never pairs a fold width with a stale flag. */
+  onFoldLockChange?: (locked: boolean) => void
   /** The host stretches the sidebar to its own width (the mobile drawer, the
    *  sessions embed), so no chat pane sits beside it to reserve room for. */
   fillsHost?: boolean
+  /** Not the dashboard's own chat page, as ChatPage decides it. */
+  embedded?: boolean
   /** Board view is showing. Only the board may grow past SIDEBAR_MAX. */
   boardActive: boolean
 }) {
@@ -43,7 +54,39 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
   // mid-session after a wide drag must not leave the root, and the resize handle
   // on its right edge, far outside the drawer box that clips it. The stored
   // preference itself is kept for a wider window, as ChatPage keeps it.
-  const paintedSidebarWidth = sidebarPaintWidth({ stored: Math.min(sidebarWidth, viewMax), ...room })
+  // The fold owns the width only on the dashboard's own chat page: while the
+  // device reports a fold there, the list ends at it and `foldLocked` hides
+  // the resize handle, so nothing writes the stored preference, which comes
+  // back when the device is flattened. An embedded chat or a popout keeps its
+  // own width.
+  const segments = useViewportSegments()
+  // Focus mode publishes a 0px rail but pads the shell's content column by
+  // FOCUS_INSET on the left (App.tsx), so that gutter takes room from a left
+  // leading segment too.
+  // shortcut: reads "focus on and rail 0" as focus mode being active; switch
+  // to the shell's focusActive if a 0px rail ever means something else here.
+  const focusOn = useFocusMode().enabled
+  const leading = leadingEdge()
+  const focusGutter = focusOn && room.railW === 0 && leading === 'left' ? FOCUS_INSET : 0
+  const foldLocked = segments !== null && !fillsHost && !embedded
+  const foldLockedRef = useRef(foldLocked)
+  foldLockedRef.current = foldLocked
+  // A terminal docked on the right (open, not fullscreen) takes its width out
+  // of the chat row (App.tsx). The fold's list has no handle to give that room
+  // back, so it is held to what the row leaves beside the chat pane's minimum,
+  // as the ordinary paint holds a stored width to the window.
+  // Only while the shell renders that dock: enabled and not popped out
+  // (App.tsx shows a detached bar below the row instead).
+  const terminal = useBottomTerminal()
+  const terminalEnabled = useTerminalEnabled()
+  const terminalPoppedOut = useTerminalPoppedOut()
+  const terminalW = terminalEnabled && !terminalPoppedOut && terminal.open && !terminal.fullscreen && terminal.position === 'right' ? terminal.width : 0
+  const paintedSidebarWidth = foldLocked && segments
+    ? Math.min(
+      foldSidebarWidth({ segments, railW: room.railW, leading, inset: foldInset() + focusGutter }),
+      terminalW > 0 ? sidebarRoomWidth({ ...room, winW: room.winW - terminalW }) : Infinity,
+    )
+    : sidebarPaintWidth({ stored: Math.min(sidebarWidth, viewMax), ...room })
   // The root's inline style. A switch between list and board view repaints at
   // once, as main's board auto-widen and its restore already do.
   const rootStyle = { width: paintedSidebarWidth }
@@ -67,10 +110,14 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
   onWidthChangeRef.current = onWidthChange
   const onDragChangeRef = useRef(onDragChange)
   onDragChangeRef.current = onDragChange
+  const onFoldLockChangeRef = useRef(onFoldLockChange)
+  onFoldLockChangeRef.current = onFoldLockChange
   // The host seats the sidebar from this report, so it follows every change,
   // a switch between list and board view or a window resize included, before
   // the frame paints.
   useLayoutEffect(() => { onWidthChangeRef.current?.(paintedSidebarWidth) }, [paintedSidebarWidth])
+  // Declared after the width report, so one commit carries both.
+  useLayoutEffect(() => { onFoldLockChangeRef.current?.(foldLocked) }, [foldLocked])
   // The one place a drag or nudge saves. A resize that ends on the painted width
   // it began from changed nothing the user can see (a press with no travel, or
   // pushing against the ceiling), so the stored preference stands: it may be a
@@ -82,6 +129,16 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
     }
     setSidebarWidth(w)
     safeSetItem(SIDEBAR_LS_KEY, String(w))
+  }, [])
+
+  // Clears a drag's global side effects: the body styles and the parent's
+  // dragging flag. A no-op when no drag is running.
+  const abandonDrag = useCallback(() => {
+    if (!sidebarDraggingRef.current) return
+    sidebarDraggingRef.current = false
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+    onDragChangeRef.current?.(false)
   }, [])
 
   // threshold 0: a dedicated edge affordance resizes immediately on press (no
@@ -97,6 +154,8 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
       onDragChangeRef.current?.(true)
     },
     onMove: ({ dx }) => {
+      // A drag the fold abandoned (see abandonDrag) stays inert.
+      if (!sidebarDraggingRef.current) return
       // A move with no horizontal travel (the zero-delta move threshold 0 fires
       // on press, or a pen's pressure or vertical jitter) lands on the start
       // width, so commitResize keeps the stored preference on release.
@@ -104,10 +163,8 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
       setSidebarWidth(newW)
     },
     onEnd: () => {
-      sidebarDraggingRef.current = false
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-      onDragChangeRef.current?.(false)
+      if (!sidebarDraggingRef.current) return
+      abandonDrag()
       commitResize(sidebarWidthRef.current, sidebarStartW.current, sidebarStoredAtStart.current)
     },
   })
@@ -121,6 +178,8 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
    *  can give it back. Persisting the automatic width without that destroys their
    *  chosen width permanently and strands a ~900px sidebar in list view. */
   const widenForBoard = useCallback((next: number) => {
+    // The fold owns the width: a board opened while folded saves nothing.
+    if (foldLockedRef.current) return
     safeSetItem(SIDEBAR_PRE_BOARD_LS_KEY, String(sidebarWidthRef.current))
     setSidebarWidth(next)
     safeSetItem(SIDEBAR_LS_KEY, String(next))
@@ -141,13 +200,14 @@ export function useSidebarResize({ onWidthChange, onDragChange, fillsHost = fals
   // body styles and the parent's dragging state would stay stuck. Restore them
   // on teardown. The old mouse-only handler did this in its listener cleanup;
   // the pointer migration must preserve it.
-  useEffect(() => () => {
-    if (sidebarDraggingRef.current) {
-      sidebarDraggingRef.current = false
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-      onDragChangeRef.current?.(false)
-    }
-  }, [])
-  return { paintedSidebarWidth, rootStyle, sidebarMax, paintedWidthRef, sidebarResize, nudgeSidebar, widenForBoard, restorePreBoardWidth }
+  useEffect(() => abandonDrag, [abandonDrag])
+  // Folding mid-drag removes the handle (foldLocked), and the pointer's release
+  // can no longer reach it, so the drag ends here. It saves nothing: the fold
+  // owns the width, and the width from before the drag comes back on unfolding.
+  useLayoutEffect(() => {
+    if (!foldLocked || !sidebarDraggingRef.current) return
+    abandonDrag()
+    setSidebarWidth(sidebarStoredAtStart.current)
+  }, [foldLocked, abandonDrag])
+  return { paintedSidebarWidth, foldLocked, rootStyle, sidebarMax, paintedWidthRef, sidebarResize, nudgeSidebar, widenForBoard, restorePreBoardWidth }
 }

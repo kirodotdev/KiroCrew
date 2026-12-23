@@ -1,6 +1,6 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowLeftToLine, ChevronRight, PanelLeft } from 'lucide-react'
+import { ArrowLeftToLine, ChevronRight, Flag, PanelLeft } from 'lucide-react'
 import { GithubIcon, DiscordIcon } from '../../components/BrandIcon'
 import type { getThemeBranding } from '../../themeBranding'
 import { i18nT } from '../../i18n/t'
@@ -8,6 +8,9 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { useNavTip } from './navTip'
+import { useViewportSegments } from '../../hooks/useViewportSegments'
+import { useSessionsListClosable } from '../../hooks/useSessionsListOnScreen'
+import { leadingEdge } from '../../lib/layoutFormTransition'
 import { PackLoaderImage } from '../../pages/chat/PackLoaderImage'
 
 /** Glyph inside the nav-rail header's expand/collapse button — the same
@@ -45,10 +48,16 @@ export function RailHeaderGlyph({ avatar, boxClass, iconSize }: { avatar: string
   )
 }
 
+/** How long a press on the locked toggle shows its reason. */
+const LOCK_NOTE_MS = 2000
+
 /** The rail header: the brand mark that is also the collapse toggle. */
-export function RailBrandToggle({ effectiveCollapsed, toggleNav, avatar, branding, botName }: {
+export function RailBrandToggle({ effectiveCollapsed, locked = false, toggleNav, avatar, branding, botName }: {
   effectiveCollapsed: boolean
-  toggleNav: () => void
+  /** A reported fold holds the rail compact; a press asks to close the sessions list. */
+  locked?: boolean
+  /** False when the press could not free the rail. */
+  toggleNav: () => boolean | void
   avatar: string
   branding: ReturnType<typeof getThemeBranding>
   botName: string
@@ -58,6 +67,38 @@ export function RailBrandToggle({ effectiveCollapsed, toggleNav, avatar, brandin
   // Collapsed, the logo is the only expand control and carries no text, so it
   // gets the same instant hover/focus label as the collapsed nav rows (#25743).
   const { tip, tipOn, rowRef, showTip, hideTip, dismissTip, pointerProps } = useNavTip<HTMLButtonElement>(effectiveCollapsed)
+  // A locked toggle's name says why the rail is held; its press frees it.
+  // While the list can close, the press frees the rail, so the name says that
+  // action; only a press that cannot widen it keeps the held name. Neither state shows a padlock (it read as forbidden).
+  const listClosable = useSessionsListClosable()
+  const frees = locked && listClosable
+  const held = locked && !listClosable
+  const label = frees ? i18nT('app.sidebar_hide_list_to_widen') : held ? i18nT('app.sidebar_compact_while_folded') : effectiveCollapsed ? i18nT('app.expand_sidebar') : i18nT('app.collapse_sidebar')
+  // A tap or a key press on the locked toggle shows why, below the mark, for
+  // LOCK_NOTE_MS: on touch the hover tip never shows, so the press is the only
+  // moment to say it. Cleared on blur and when the lock lifts.
+  const [lockNote, setLockNote] = useState(0)
+  const freesHintId = useId()
+  useEffect(() => {
+    if (!lockNote) return
+    const t = setTimeout(() => setLockNote(0), LOCK_NOTE_MS)
+    return () => clearTimeout(t)
+  }, [lockNote])
+  useEffect(() => { if (!locked) setLockNote(0) }, [locked])
+  // Where the press's reason sits: the row's box, read when the press lands.
+  // The note ends at the fold: its width is bounded by the leading segment's
+  // right edge (the hinge), and it wraps rather than crossing it.
+  const segments = useViewportSegments()
+  // shortcut: the bound assumes a left-to-right layout (the rail on the left,
+  // the leading segment first); upgrade with sidebarWidth's leadingSegment when
+  // a right-to-left locale ships.
+  const foldEdge = segments && leadingEdge() === 'left' ? segments[0].x + segments[0].width : null
+  const [noteAt, setNoteAt] = useState<{ top: number; left: number; width: number; height: number } | null>(null)
+  useEffect(() => {
+    if (!locked || !lockNote || !rowRef.current) { setNoteAt(null); return }
+    const r = rowRef.current.getBoundingClientRect()
+    setNoteAt({ top: r.top, left: r.left, width: r.width, height: r.height })
+  }, [locked, lockNote, rowRef])
   /*
    * mb-1.5 (6px) + the container's gap-0.5 (2px) = 8px between the
    * header and the first nav item, without widening the 2px item gaps.
@@ -94,18 +135,25 @@ export function RailBrandToggle({ effectiveCollapsed, toggleNav, avatar, brandin
           brand block makes the row taller. */}
       <button
         type="button"
+        // A locked press is not a no-op: toggleNav closes the sessions list,
+        // which frees the rail, then expands it. The description says so while
+        // the list can close.
+        aria-describedby={frees ? freesHintId : undefined}
         className="group relative flex items-center gap-2 w-full p-0 bg-transparent border-none cursor-pointer text-left"
-        onClick={() => { dismissTip(); toggleNav() }}
+        // The note says why the rail is held, so it shows only when the press did not free it.
+        onClick={() => { dismissTip(); if (toggleNav() === false && locked) setLockNote(n => n + 1) }}
         {...pointerProps}
         onMouseEnter={showTip}
         onMouseLeave={hideTip}
         onFocus={showTip}
-        onBlur={hideTip}
-        title={effectiveCollapsed ? i18nT('app.expand_sidebar') : i18nT('app.collapse_sidebar')}
-        aria-label={effectiveCollapsed ? i18nT('app.expand_sidebar') : i18nT('app.collapse_sidebar')}
+        onBlur={() => { hideTip(); setLockNote(0) }}
+        title={label}
+        // Spelled out (same keys and condition as `label`): the ui-index reader registers literals and catalog keys only.
+        aria-label={frees ? i18nT('app.sidebar_hide_list_to_widen') : held ? i18nT('app.sidebar_compact_while_folded') : effectiveCollapsed ? i18nT('app.expand_sidebar') : i18nT('app.collapse_sidebar')}
         aria-expanded={!effectiveCollapsed}
         {...uiLocation('shell.nav-toggle', rowRef)}
       >
+        {frees && <span id={freesHintId} className="sr-only">{i18nT('app.sidebar_locked_frees_hint')}</span>}
         <span className={`flex items-center gap-2.5 min-w-0 transition-[margin] duration-300 ${effectiveCollapsed ? 'mt-1 ml-0.5' : ''}`}>
           <RailHeaderGlyph avatar={avatar} boxClass={branding?.logoClass ?? (effectiveCollapsed ? 'w-9 h-9' : 'w-7 h-7')} iconSize={effectiveCollapsed ? 24 : 18} />
           <AnimatePresence initial={false}>
@@ -155,13 +203,27 @@ export function RailBrandToggle({ effectiveCollapsed, toggleNav, avatar, brandin
             </motion.span>
           )}
         </AnimatePresence>
-        {effectiveCollapsed && tip && <OverlayPortal>
+        {/* One label by the mark, in the overlay root so the rail cannot clip
+            it: the hover/focus tip beside the mark, or the reason a press on
+            the locked toggle shows (lockNote) below it, positioned from the row
+            since the touch press never set `tip`. */}
+        {effectiveCollapsed && (tip || noteAt) && <OverlayPortal>
           <div
-            data-testid="rail-expand-tip"
-            className={`fixed flex items-center px-3 rounded-md bg-card border border-border shadow-lg text-text text-sm font-medium z-[9999] pointer-events-none whitespace-nowrap transition-opacity duration-150 ${tipOn ? 'opacity-100' : 'opacity-0'}`}
-            style={{ top: tip.top, left: tip.left + tip.width + 4, height: tip.height }}
+            data-testid={noteAt ? 'rail-lock-note' : 'rail-expand-tip'}
+            aria-hidden={noteAt ? 'true' : undefined}
+            className={`fixed flex items-center px-3 rounded-md bg-card border border-border shadow-lg text-text text-sm font-medium z-[9999] pointer-events-none ${locked ? 'py-1.5 whitespace-normal' : 'whitespace-nowrap'} transition-opacity duration-150 ${tipOn || noteAt ? 'opacity-100' : 'opacity-0'}`}
+            style={(() => {
+              const at = noteAt ?? tip!
+              // Locked (a fold is reported), the label sits below the mark and
+              // ends at the fold, for the press note and the hover/focus tip
+              // alike: beside the mark it covered the sessions header's New
+              // button and crossed the hinge.
+              return locked
+                ? { top: at.top + at.height + 6, left: at.left, maxWidth: foldEdge !== null ? Math.max(0, foldEdge - at.left - 8) : undefined }
+                : { top: at.top, left: at.left + at.width + 4, height: at.height }
+            })()}
           >
-            {i18nT('app.expand_sidebar')}
+            {label}
           </div>
         </OverlayPortal>}
       </button>
@@ -252,10 +314,27 @@ export function RailSectionRows({ open, className, children }: { open: boolean; 
   )
 }
 
-export function RailCommunityLinks({ effectiveCollapsed, setReportProblemOpen }: {
+export function RailCommunityLinks({ effectiveCollapsed, locked = false, setReportProblemOpen }: {
   effectiveCollapsed: boolean
+  /** A reported fold holds the rail compact (RailBrandToggle's `locked`). */
+  locked?: boolean
   setReportProblemOpen: (open: boolean) => void
 }) {
+  // A fold that holds the rail compact with no sessions: the toggle cannot
+  // widen the rail, so the row below would keep Report issue inert. It moves
+  // out of that row to a compact icon button in the narrow rail, the one copy
+  // of its target (`shell.report-problem`), with the same name and action.
+  const listClosable = useSessionsListClosable()
+  const reportOutside = effectiveCollapsed && locked && !listClosable
+  const compactIcon = 'flex items-center justify-center w-8 h-8 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors'
+  const reportButton = (
+    <button type="button" onClick={() => setReportProblemOpen(true)} title={i18nT('app.report_a_problem_with_diagnostics')} aria-label={i18nT('app.report_a_problem_with_diagnostics')} {...uiLocation('shell.report-problem')}
+      className={reportOutside
+        ? `${compactIcon} cursor-pointer bg-transparent border-0 p-0`
+        : 'min-w-0 overflow-hidden text-ellipsis rounded text-muted hover:text-text transition-colors cursor-pointer bg-transparent border-0 p-0 text-[12px]'}>
+      {reportOutside ? <Flag size={15} aria-hidden /> : i18nT('app.report_issue')}
+    </button>
+  )
   /*
    * Community row — a leading GitHub mark, then two links on ONE
    * line separated by a middot, then the icon-only Discord link.
@@ -307,6 +386,27 @@ export function RailCommunityLinks({ effectiveCollapsed, setReportProblemOpen }:
    * alone names no target. Hidden while the rail is collapsed (folds
    * away via max-height so the collapse stays smooth).
    */
+  const starLink = (
+    <a href="https://github.com/kirodotdev/KiroCrew" target="_blank" rel="noopener noreferrer" title={i18nT('app.star_kirocrew_on_github')} aria-label={i18nT('app.star_kirocrew_on_github')}
+      className={reportOutside ? compactIcon : 'shrink-0 rounded text-muted hover:text-text transition-colors'}>
+      {reportOutside ? <GithubIcon size={15} /> : i18nT('app.star_us')}
+    </a>
+  )
+  const discordLink = (
+    <a href="https://kiro.dev/discord/" target="_blank" rel="noopener noreferrer" title={i18nT('app.discord_community')} aria-label={i18nT('app.kiro_discord_community')}
+      className={reportOutside ? compactIcon : 'flex items-center justify-center ml-1 w-6 h-6 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors shrink-0'}><DiscordIcon size={15} /></a>
+  )
+  // The held narrow rail with no sessions: the row's three actions as icons in
+  // a column, each the one copy of itself, and no inert row behind them.
+  if (reportOutside) {
+    return (
+      <div className="flex flex-col items-center gap-0.5 mt-1 border-t border-border pt-1.5">
+        {starLink}
+        {reportButton}
+        {discordLink}
+      </div>
+    )
+  }
   return (
     <div {...(effectiveCollapsed ? { inert: '' } : {})} className={`overflow-hidden transition-all duration-200 ${effectiveCollapsed ? 'max-h-0 opacity-0' : 'max-h-16 opacity-100 mt-1'}`}>
       <div className="flex items-center border-t border-border pl-3 pr-0.5 pt-2.5 pb-0.5 whitespace-nowrap">
@@ -322,7 +422,7 @@ export function RailCommunityLinks({ effectiveCollapsed, setReportProblemOpen }:
             language), the second link drops to its own line with the full
             row width instead of truncating to a third of itself. */}
         <div className="rail-community-links flex flex-wrap items-center gap-x-[5px] gap-y-0.5 flex-1 min-w-0 ml-1.5 text-[12px]">
-          <a href="https://github.com/kirodotdev/KiroCrew" target="_blank" rel="noopener noreferrer" title={i18nT('app.star_kirocrew_on_github')} aria-label={i18nT('app.star_kirocrew_on_github')} className="shrink-0 rounded text-muted hover:text-text transition-colors">{i18nT('app.star_us')}</a>
+          {starLink}
           <span aria-hidden="true" className="shrink-0 opacity-40">·</span>
           {/* "Report issue" opens the SAME diagnostics flow as Settings ›
               About › Support rather than linking to the bare issue list.
@@ -333,9 +433,9 @@ export function RailCommunityLinks({ effectiveCollapsed, setReportProblemOpen }:
               destination is reachable WITH evidence attached. A <button>
               (not an <a>) because it no longer navigates — styled to match
               its sibling link so the row's width budget above is unchanged. */}
-          <button type="button" onClick={() => setReportProblemOpen(true)} title={i18nT('app.report_a_problem_with_diagnostics')} aria-label={i18nT('app.report_a_problem_with_diagnostics')} {...uiLocation('shell.report-problem')} className="min-w-0 overflow-hidden text-ellipsis rounded text-muted hover:text-text transition-colors cursor-pointer bg-transparent border-0 p-0 text-[12px]">{i18nT('app.report_issue')}</button>
+          {reportButton}
         </div>
-        <a href="https://kiro.dev/discord/" target="_blank" rel="noopener noreferrer" title={i18nT('app.discord_community')} aria-label={i18nT('app.kiro_discord_community')} className="flex items-center justify-center ml-1 w-6 h-6 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors shrink-0"><DiscordIcon size={15} /></a>
+        {discordLink}
       </div>
     </div>
   )

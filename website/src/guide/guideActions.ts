@@ -32,7 +32,8 @@ import { registeredCopies, registeredId, registeredWithin } from '../uiLocations
 import { GUIDE_GATE_TEXT_KEYS, GUIDE_SELECTION_TEXT_KEYS, isGate, isSelectionScope } from './guidePredicates'
 import { findKey, isFindRole, normalizeName, type FindQuery } from './findByName'
 import { isSensitiveSetting, isTrustRootLocationId, isTrustRootPath } from './findTargetPolicy'
-import { touchFirstForm } from '../lib/touchLayoutForm'
+import { LAYOUT_ROUTE_CHANGED_EVENT, touchFirstForm } from '../lib/touchLayoutForm'
+import { FOLD_TWO_PANE_QUERY } from '../hooks/useViewportSegments'
 import { APP_NAME_RE, APP_TARGET_ID_RE } from './appTargets'
 
 /** Stable `data-guide-anchor` values. A control opts in by carrying one. */
@@ -279,20 +280,34 @@ function resolveMcpOpenAdd(params: Record<string, unknown>): GuideActionResoluti
  *  `viewport: mobile` placements are exactly what that hook renders. */
 const PHONE_QUERY = '(max-width: 767px)'
 
-export function currentGuideViewport(): 'desktop' | 'mobile' {
+export function currentGuideViewport(pathname?: string): 'desktop' | 'mobile' {
   const mm = typeof window !== 'undefined' ? window.matchMedia : undefined
-  const phone = touchFirstForm() ?? (typeof mm === 'function' && mm.call(window, PHONE_QUERY).matches)
+  const phone = (pathname === undefined ? touchFirstForm() : touchFirstForm(pathname))
+    ?? (typeof mm === 'function' && mm.call(window, PHONE_QUERY).matches)
   return phone ? 'mobile' : 'desktop'
 }
 
-/** Subscribe to the viewport class changing (for `useSyncExternalStore`). */
+/** The form *placement* is walked in: its destination route's for a routed
+ *  placement (a fold gives the two-pane form on the chat route only, so leaving
+ *  chat can change it), *viewport* for one that stays on the page. */
+function placementViewport(placement: UiGuidePlanPlacement, viewport: 'desktop' | 'mobile'): 'desktop' | 'mobile' {
+  return placement.route ? currentGuideViewport(placement.route.split(/[?#]/)[0]) : viewport
+}
+
+/** Subscribe to the viewport class changing (for `useSyncExternalStore`). A
+ *  fold at the same width, or a route change while folded, moves the form
+ *  (touchLayoutForm) with no width change, so both wake it too. */
 export function subscribeGuideViewport(onChange: () => void): () => void {
   const mm = typeof window !== 'undefined' ? window.matchMedia : undefined
   if (typeof mm !== 'function') return () => undefined
-  const list = mm.call(window, PHONE_QUERY)
-  if (typeof list?.addEventListener !== 'function') return () => undefined
-  list.addEventListener('change', onChange)
-  return () => list.removeEventListener('change', onChange)
+  const lists = [mm.call(window, PHONE_QUERY), mm.call(window, FOLD_TWO_PANE_QUERY)]
+    .filter(list => typeof list?.addEventListener === 'function')
+  for (const list of lists) list.addEventListener('change', onChange)
+  window.addEventListener(LAYOUT_ROUTE_CHANGED_EVENT, onChange)
+  return () => {
+    for (const list of lists) list.removeEventListener('change', onChange)
+    window.removeEventListener(LAYOUT_ROUTE_CHANGED_EVENT, onChange)
+  }
 }
 
 /**
@@ -333,7 +348,8 @@ export function pickGuidePlacement(
       ?? plan.placements.find(p => p.route === null)
       ?? plan.placements[0]
   }
-  return plan.placements.find(p => p.viewport === viewport) ?? plan.placements.find(p => p.viewport === undefined) ?? null
+  return plan.placements.find(p => p.viewport !== undefined && p.viewport === placementViewport(p, viewport))
+    ?? plan.placements.find(p => p.viewport === undefined) ?? null
 }
 
 function currentLocation(): { pathname: string; search: string } {

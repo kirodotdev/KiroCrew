@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { UI_REVEAL_STATES } from './conditions'
 
 interface Req { kind: string; value?: string; location?: string; when?: string; id?: string }
 interface Placement { surface_id: string; route: string; parent_ids: string[]; entry_kind: string; requires: Req[] }
@@ -64,7 +65,8 @@ const EXPECTED: Record<string, Expect> = {
     ],
   },
   'shell.nav-toggle': {
-    kind: 'toggle', labelKey: 'app.expand_sidebar', aliasKeys: ['app.collapse_sidebar'], source: RAIL_SRC, en: 'Expand sidebar', zh: '展开侧边栏',
+    // The folded-lock name is an alias, so the guide quotes the label a folded rail shows.
+    kind: 'toggle', labelKey: 'app.expand_sidebar', aliasKeys: ['app.collapse_sidebar', 'app.sidebar_compact_while_folded', 'app.sidebar_hide_list_to_widen'], source: RAIL_SRC, en: 'Expand sidebar', zh: '展开侧边栏',
     placements: [shell('rail', [], [vp('desktop')])],
   },
   'shell.notifications': {
@@ -155,5 +157,29 @@ describe('shell and notifications area locations', () => {
     const line = (id: string) => FEED_SRC.split('\n').find(l => l.includes(`uiLocation('${id}'`)) ?? ''
     expect(line('notifications.page-mark-all-read')).toContain('!mac && unread > 0')
     expect(line('notifications.page-clear-all')).toContain('!mac && items.length > 0')
+  })
+})
+
+describe('Report issue directions are true in each narrow-rail state', () => {
+  // find_ui quotes this text as the Report issue reveal step's only_if. The toggle
+  // names it quotes are the en catalog's strings for shell.nav-toggle's states.
+  const text = UI_REVEAL_STATES.nav_rail_collapsed
+  const en = (key: string) => (index.labels.en ?? {})[key]
+  it('collapsed by choice: the toggle is named, and pressing it widens the rail', () => {
+    expect(text).toContain(`"${en('app.expand_sidebar')}"`)
+  })
+  it('held beside a list that can close: the hide-list name, and that the press hides the list', () => {
+    expect(text).toContain(`"${en('app.sidebar_hide_list_to_widen')}"`)
+    expect(text).toMatch(/hides the sessions list/)
+  })
+  it('the skip is keyed on the held toggle\'s visible name, not on there being no sessions', () => {
+    // A roomy fold (951px book, 475.5px segments) with no sessions and the rail
+    // collapsed by choice reads "Expand sidebar", and Report issue is behind it.
+    expect(text).toContain(`reads "${en('app.sidebar_compact_while_folded')}"`)
+    expect(text).toMatch(/already shows Star us, Report issue and Discord/)
+    expect(text).not.toMatch(/with no sessions the rail cannot widen/)
+  })
+  it('the committed index carries the same text', () => {
+    expect((index as unknown as { reveal_states: Record<string, string> }).reveal_states.nav_rail_collapsed).toBe(text)
   })
 })

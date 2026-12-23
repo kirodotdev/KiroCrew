@@ -101,11 +101,37 @@ def test_novice_phrasing_finds_the_control(query: str, lang: str, target: str) -
         ("打开终端", "zh-CN", "shell.terminal"),
         ("开发者页面", "zh-CN", "settings.tab.developer"),
         ("专注模式", "zh-CN", "shell.focus-mode"),
+        # The rail toggle's name beside a fold, while the sessions list can close.
+        ("Hide sessions list to widen menu", "en", "shell.nav-toggle"),
     ],
 )
 def test_the_clear_phrasings_rank_the_control_first(query: str, lang: str, top: str) -> None:
     d = ui_index.find_ui(query, lang)
     assert d["status"] == "ok" and d["results"][0]["id"] == top, d
+
+
+def test_the_rail_toggle_names_its_held_label_with_no_sessions() -> None:
+    # With no sessions the list cannot close, so the toggle keeps the held name.
+    label = "Menu stays narrow to fit beside the hinge"
+    rec = ui_index.find_ui(label, "en")["results"][0]
+    assert rec["id"] == "shell.nav-toggle", rec
+    assert rec["label"] == label, rec
+    held = next(s for s in rec["label_by_state"] if s["when"] == "nav_rail_held_no_sessions")
+    assert held["label"] == label, rec
+
+
+def test_the_rail_toggle_names_its_fold_held_label() -> None:
+    # Beside a fold with a closable sessions list the toggle reads the hide-list
+    # name, so the guide can quote what is on screen in that state.
+    rec = ui_index.find_ui("Hide sessions list to widen menu", "en")["results"][0]
+    assert rec["id"] == "shell.nav-toggle", rec
+    assert rec["label"] == "Hide sessions list to widen menu", rec
+    assert {
+        "label": "Hide sessions list to widen menu",
+        "when": "nav_rail_held_by_fold",
+    }.items() <= next(
+        s for s in rec["label_by_state"] if s["when"] == "nav_rail_held_by_fold"
+    ).items(), rec
 
 
 # ── exact placements ──
@@ -165,6 +191,17 @@ def test_report_problem_quotes_the_visible_link_text() -> None:
     assert rail["requires"][1]["kind"] == "shown_by"
     assert rail["requires"][1]["path"] == ["Expand sidebar"]
     assert rail["requires"][1]["when"] == "nav_rail_collapsed"
+    # The step's condition names the toggle in each narrow-rail state, and never
+    # says to expand a rail a folded screen with no sessions cannot widen.
+    only_if = rail["requires"][1]["only_if"]
+    assert '"Expand sidebar"' in only_if
+    assert '"Hide sessions list to widen menu"' in only_if and "hides the sessions list" in only_if
+    # Only the held "Menu stays narrow" toggle has the icon row. On a roomy fold
+    # (951px book) with no sessions and the rail collapsed by choice, the toggle
+    # reads "Expand sidebar" and the step holds, so "no sessions" alone never skips it.
+    assert 'reads "Menu stays narrow to fit beside the hinge"' in only_if
+    assert "already shows Star us, Report issue and Discord" in only_if
+    assert "with no sessions the rail cannot widen" not in only_if
     assert _path(menu) == ["Open menu", "Report issue"]
     assert _req(menu) == ["mobile", "not_on_sessions_page"]
     zh = _loc("报告问题", "shell.report-problem", "zh-CN")
