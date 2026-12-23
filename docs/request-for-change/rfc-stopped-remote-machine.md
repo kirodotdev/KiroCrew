@@ -362,8 +362,8 @@ codes stay the same. It removes nothing.
   label. A cloud-stopped row is unchanged. A chained row with the code, and a
   row with another code, still read Disconnected with Diagnose.
 - `docs/system-specs/modules/instances.md` §4 item 4 gets the code and the
-  self-heal rule, next to where it documents `ssm_start_session_denied` (the
-  only spec that names that code today).
+  self-heal rule. §13 ("The SSM connection method"), the only place a spec
+  names `ssm_start_session_denied` today, is not changed.
 
 ## Security considerations
 
