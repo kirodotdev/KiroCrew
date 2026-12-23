@@ -876,8 +876,13 @@ class TestFloorFollowsWindowsProfileFolders:
                 # Not ``root``: the drive stand-in above reads that name when it is called.
                 top = tmp_path / ("drive" if drive else "$KC_QA_SET")
                 # The home holds the default roaming stores, which resolve: its sweep refuses them.
-                folders = [(top, windows), (local, windows), (local / "Other", False)]
-                for folder, holds in [*folders, (tmp_path / "home", False)]:
+                # Refused where the folder resolves elsewhere, as the drive stand-in does.
+                folders = [(top, windows and drive), (local, windows and drive)]
+                for folder, holds in [
+                    *folders,
+                    (local / "Other", False),
+                    (tmp_path / "home", False),
+                ]:
                     assert _probe_local_uri(str(folder)).sensitive is holds, folder
             if reader == "spec_carry" and not drive:
                 # It expands a set $NAME as kiro-cli does, so it never names that folder.
@@ -888,6 +893,45 @@ class TestFloorFollowsWindowsProfileFolders:
             reads_as_expected()
             if reader in ("canonical", "kas_prompt"):  # their on-loop branches
                 asyncio.run(on_loop())
+        finally:
+            security._home_targets_cache.clear()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="the profile-folder rows are Windows rows")
+    def test_a_plain_folder_holding_a_held_store_is_a_source_whose_sweep_skips_the_store(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """``%LOCALAPPDATA%`` moved to another drive, no link on the way: the folder above it can
+        be a knowledge source, as the home folder can at the default place. The sweep's check of
+        each file (``is_sensitive_path`` on its resolved path) still refuses the store in it."""
+        from kiro_crew import security
+        from kiro_crew.dashboard.handlers.knowledge_sources import _probe_local_uri
+        from kiro_crew.security import paths, paths_resolver
+
+        base = Path(os.path.realpath(tmp_path)) / "other"
+        local = base / "Local"
+        store = local / "kiro-cli" / "notes.md"
+        store.parent.mkdir(parents=True)
+        store.write_text("token", encoding="utf-8")
+        (base / "notes.md").write_text("notes", encoding="utf-8")
+        root = os.path.normcase(os.path.join(local, ""))
+        on_drive_of = paths_resolver._on_drive_of
+
+        def elsewhere(path: str, *homes: str) -> bool:
+            held = os.path.normcase(os.path.join(path, "")).startswith(root)
+            return not held and on_drive_of(path, *homes)
+
+        monkeypatch.setattr(paths, "_on_drive_of", elsewhere)
+        self._home(monkeypatch, tmp_path, LOCALAPPDATA=str(local))
+        try:
+            assert security.profile_folder_held_as_written()
+            for folder in (base, local):
+                probe = _probe_local_uri(str(folder))
+                assert probe.sensitive is False and probe.is_dir, folder
+            for path, refused in [(store, True), (base / "notes.md", False)]:
+                assert paths.is_sensitive_path(str(path.resolve())) is refused, path
+            # The store itself, and its folder, are refused as a source.
+            assert _probe_local_uri(str(store)).sensitive
+            assert _probe_local_uri(str(store.parent)).sensitive
         finally:
             security._home_targets_cache.clear()
 
