@@ -1053,6 +1053,7 @@ class TestSendHandlerHook:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             # The runner's own echo reads the link at turn start; it must already be there.

@@ -287,6 +287,21 @@ async def api_member_thread(request: web.Request) -> web.Response:
             {"error": "invalid member slug", "code": "invalid_member_slug"}, status=400
         )
 
+    return await open_member_thread(
+        state, slug, caller=request.remote or "", origin=request_slot_origin(request.get("app", ""))
+    )
+
+
+async def open_member_thread(
+    state: DashboardState, slug: str, *, caller: str, origin: Any
+) -> web.Response:
+    """Get or create the pinned DM thread of the Bot whose slug is *slug*.
+
+    The half of ``POST /api/members/{slug}/thread`` after its caller checks, for
+    a caller the gateway already trusts (the bot messaging host opening the chat a
+    channel session is made from). *caller* names it in the audit rows, *origin*
+    is the new slot's origin. *slug* must already be validated.
+    """
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     binding = await asyncio.to_thread(members_mod.read_dm_binding, slug)
 
@@ -332,7 +347,7 @@ async def api_member_thread(request: web.Request) -> web.Response:
             # refused the same way rather than reaching the 404 below.
             try:
                 _sel().log_api_access(
-                    caller=request.remote or "",
+                    caller=caller,
                     operation="member_thread_open",
                     outcome="denied",
                     source="member_pin",
@@ -368,7 +383,7 @@ async def api_member_thread(request: web.Request) -> web.Response:
             if _history_exists:
                 try:
                     _sel().log_api_access(
-                        caller=request.remote or "",
+                        caller=caller,
                         operation="member_thread_open",
                         outcome="denied",
                         source="member_pin",
@@ -449,7 +464,7 @@ async def api_member_thread(request: web.Request) -> web.Response:
                         agent=member_name,
                         workspace=member_workspace,
                         mode=members_mod.DM_SLOT_MODE,
-                        origin=request_slot_origin(request.get("app", "")),
+                        origin=origin,
                     )
                     slot.project = project
                     if _pre_created:
@@ -485,7 +500,7 @@ async def api_member_thread(request: web.Request) -> web.Response:
         # thread), and until then the thread refuses to speak as anyone else.
         try:
             _sel().log_api_access(
-                caller=request.remote or "",
+                caller=caller,
                 operation="member_thread_open",
                 outcome="denied",
                 source="member_pin",

@@ -1,0 +1,10 @@
++50
+The drive admin-share fold reads the UNC server as a host instead of matching a fixed list of
+spellings: it skips the SMB redirector's provider name (and the one ";" name the redirector
+skips after it), reads an IPv6 address (bare, in brackets or as an ipv6-literal.net name, a
+zone counting only on this machine's own address, and for a link-local one only its own zone,
+which the adapter table read carries) and a plain dotted-decimal IPv4 address as that
+address, compares a name without ASCII case or one trailing dot, and applies a "..",
+a trailing dot or a doubled separator under the provider name from the root Win32 gives it,
+so each spelling of this machine that Windows opens as the local drive is judged as the
+drive path the documented deny already covers.

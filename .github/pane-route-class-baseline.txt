@@ -40,6 +40,8 @@ DELETE /api/projects/{id}
 DELETE /api/workflows/kas/recipes
 DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
+DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
+DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}
 DELETE /v1/crew/owner/bots/{slug}
 DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}
@@ -184,6 +186,7 @@ GET /api/guide/agent/actions
 GET /api/guide/agent/language
 GET /api/guide/agent/status
 GET /api/hooks/agent/status
+GET /api/knowledge/agent-scope
 GET /api/knowledge/embedding/status
 GET /api/knowledge/entities
 GET /api/knowledge/entities/by-name/{name}/items
@@ -291,6 +294,10 @@ GET /v1/crew/artifacts/{artifact_id}
 GET /v1/crew/artifacts/{artifact_id}/comments
 GET /v1/crew/artifacts/{artifact_id}/versions
 GET /v1/crew/approvals/{approval_id}
+GET /v1/crew/bot-messaging/conversations
+GET /v1/crew/bot-messaging/conversations/{conversation_id}/messages
+GET /v1/crew/bot-messaging/status
+GET /v1/crew/bot-messaging/users
 GET /v1/crew/bots
 GET /v1/crew/bots/{bot_id}/goals
 GET /v1/crew/bots/{bot_id}/reports
@@ -484,6 +491,7 @@ POST /api/hooks/agent
 POST /api/instances/{id}/crew-turn
 POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document
+POST /api/knowledge/agent-remove-source
 POST /api/knowledge/import
 POST /api/knowledge/ingest
 POST /api/knowledge/pick-folder
@@ -514,6 +522,7 @@ POST /api/member/self/memory/list
 POST /api/member/self/notes
 POST /api/member/self/propose
 POST /api/member/self/update
+POST /api/members/{slug}/channels/restart
 POST /api/members/{slug}/dashboard/page-offer
 POST /api/members/{slug}/dashboard/template
 POST /api/members/{slug}/goals/items/{goal_id}/restore
@@ -522,6 +531,7 @@ POST /api/members/{slug}/import-files
 POST /api/members/{slug}/wake
 POST /api/memory/migrate
 POST /api/memory/promote
+POST /api/memory/rate
 POST /api/memory/provider/bench/evalsets
 POST /api/memory/provider/bench/runs
 POST /api/memory/provider/bench/runs/{id}/resume
@@ -542,6 +552,7 @@ POST /api/outbox/notify
 POST /api/pinned-memory
 POST /api/pods/host-sign-in/refused
 POST /api/pods/host-sign-in/token
+POST /api/pods/sign-in/remove
 POST /api/project-scaffold/create
 POST /api/project-scaffold/scan
 POST /api/projects
@@ -630,6 +641,10 @@ POST /v1/conversations/{conversation_id}
 POST /v1/crew/approvals/{approval_id}/decision
 POST /v1/crew/artifacts
 POST /v1/crew/artifacts/{artifact_id}/comments
+POST /v1/crew/bots
+POST /v1/crew/bot-messaging/channels
+POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages
+POST /v1/crew/bot-messaging/conversations/{conversation_id}/read
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
@@ -679,5 +694,9 @@ PUT /api/members/{slug}/rules
 PUT /api/memory/provider
 PUT /api/projects/{id}
 PUT /api/workflows/definitions/{workflow_ref}/apps
+PUT /v1/crew/bot-messaging/bots/{bot}/home
+PUT /v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen
+PUT /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
+PUT /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}
 PUT /v1/crew/owner/bots/{slug}/goals/key-results
 PUT /v1/crew/owner/bots/{slug}/goals/long-term

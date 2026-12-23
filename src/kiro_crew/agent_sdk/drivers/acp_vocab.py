@@ -9,9 +9,10 @@ native-child marker and the statuses its card stays open on, the notice a harnes
 turn's stream draws background work under and the background cards its harness still
 runs (and loses) are backend
 vocabulary a consumer compares against or raises on, and so is the continuation that hands a timed-out call back to the
-model. The in-flight tool-call tracker is here too: a sub-agent's run
+model, and the test of whether a launch failed on this gateway's own interpreter, which an update removed. The in-flight tool-call tracker is here too: a sub-agent's run
 record builds one as a dataclass field default, so the class has to be bound
-when that module is imported. They reach application code from here, so a
+when that module is imported. So is the bounded set of open call ids that a
+sub-agent's turn limit keeps its counted calls in. They reach application code from here, so a
 consumer never names ``kiro_crew.acp`` itself
 (``scripts/check_agent_sdk_boundary.py``).
 
@@ -25,6 +26,7 @@ the import this module replaces.
 
 from __future__ import annotations
 
+from kiro_crew.acp._dispatch_parts.tool_call_provenance import InFlightIdSet
 from kiro_crew.acp.engine_fallback import (
     EngineFallbackWalk,
     ModelFallbackNotice,
@@ -43,6 +45,7 @@ from kiro_crew.acp.harness_notices import (
     HarnessNotice,
     title_ends_sentence,
 )
+from kiro_crew.acp.install_removed import is_own_install_removed
 from kiro_crew.acp.liveness import InFlightToolTracker
 from kiro_crew.acp.raw_sdk_tasks import (
     END_COMPLETED,
@@ -160,6 +163,9 @@ __all__ = [
     "AcpScopeAdmissionTimeout",
     "AcpTimeoutError",
     "InFlightToolTracker",
+    # The bounded set of one turn's open call ids: a sub-agent's turn limit keeps
+    # the calls it counted there (``subagent_manager.limit_bail.OwnCalls``).
+    "InFlightIdSet",
     "StructuredStatus",
     "classify_stop_reason",
     # The engine's own in-prompt model fallback (``acp/engine_fallback.py``): the
@@ -202,6 +208,9 @@ __all__ = [
     # tool-stall recovery queue of its own.
     "continue_timed_out_calls",
     "timed_out_continuation",
+    # This gateway's own interpreter, removed by an update (``acp/install_removed.py``):
+    # whether a launch error was that, for a cron run that charges the failure.
+    "is_own_install_removed",
 ]
 
 

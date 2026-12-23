@@ -193,6 +193,87 @@ paths:
         the slug; 409 ambiguous_slug when several do and member does not pick one. The host owner''s credential is
         required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal
         callers receive 403 owner_only.'
+    put:
+      operationId: put_v1_crew_owner_bots_slug
+      summary: Register a Bot by name, once (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's name. A Bot whose config name or slug is this value is the one registered; a new
+          one is created under this name, which must be a Bot id (1-64 letters, digits, '-' or '_').
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerBotRegister'
+      responses:
+        '200':
+          description: The Bot was already there; nothing was written
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotRegistered'
+        '201':
+          description: Created
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotRegistered'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: POST /api/agents
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/agent_admin/crew_records.py (api_kirocrew_agents_create)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-21. Makes sure a Bot of this name exists, so a script that starts
+        a headless gateway can call it on every start. When no Bot has the name it runs the handler of the
+        dashboard''s POST /api/agents with name set to the path value, so the Bot gets its memory, workspace and
+        identity as a Bot made in the dashboard does, and answers 201 with created true. When a Bot has it,
+        nothing is written: 200 with created false, name and slug. A Bot changed since it was registered is never
+        put back; PATCH changes it. kiro_agent is
+        required on a create, as on POST /api/agents, and that route''s refusals keep their codes in the contract
+        error body. A field the body names that is not in OwnerBotRegister is 400 invalid_request with the field
+        in param. An approval_mode above normal, or an unset one, which opens the Bot in trust, is recorded in the
+        audit log before the Bot is made, and the Bot is not made when that record cannot be written. 409
+        ambiguous_slug when the path value names more than one Bot, by slug or by config name. The
+        host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates, app
+        tokens and loopback internal callers receive 403 owner_only.'
     patch:
       operationId: patch_v1_crew_owner_bots_slug
       summary: Change one Bot's configuration (Owner view)
@@ -2960,6 +3041,16 @@ components:
             with it, and quota.elevated is refused when asked, with error=invalid_scope on the redirect (proposed
             amendment, 2026-12-07). memory.global may be asked; it unlocks no scope by itself and lets the owner
             turn on the grant's memory_global (proposed amendment, 2026-12-16).
+        requested_workspace_roots:
+          type: array
+          items:
+            type: string
+          description: >-
+            The folders the app asks its conversations may work in (POST /v1/conversations crew.workdir), sent as
+            the repeated workspace_roots query parameter of GET /oauth/authorize, one folder per occurrence; empty
+            when it sent none. Each is an absolute path written without . or .., at most 1024 characters, with no
+            repeat and at most 32 of them; any other value redirects with error=invalid_request. Asking reads no
+            filesystem, and asking again requires the same values in the same order (work folder amendment, 2026-12-20, proposed).
         created_at:
           $ref: ./components.yaml#/components/schemas/Timestamp
         expires_at:
@@ -2992,6 +3083,11 @@ components:
             $ref: ./components.yaml#/components/schemas/Entitlement
           description: Only when approved; the entitlements the owner gave, which may be none (proposed amendment,
             2026-12-07).
+        granted_workspace_roots:
+          type: array
+          items:
+            type: string
+          description: Only when approved; the work folders the owner gave, which may be none (work folder amendment, 2026-12-20, proposed).
         scope_notices:
           type: object
           additionalProperties:
@@ -3101,6 +3197,18 @@ components:
             422 entitlement_not_requested. A scope that needs an entitlement is given only with it: scopes naming
             one without it is 400 invalid_scope, and scopes left out leaves out each such scope whose entitlement is
             not given (proposed amendment, 2026-12-07).'
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: 'Only with approve: the work folders to give, a subset of requested_workspace_roots with no
+            repeat; one the app did not ask for is 400 invalid_request. Left out: none, because a folder is never
+            given by default. Each must be an existing directory now (400 mount_not_found) reached through no
+            symbolic link (400 mount_is_link), and may not be, hold or sit in the Kiro Crew data home or the folder
+            that holds the installed Apps'' own work folders, <workspace root>/apps (403
+            mount_forbidden). The grant keeps each with the identity it has now, and a folder gives a working
+            directory only while the same directory is at that path: one moved, replaced or turned into a link
+            gives none until the owner gives it again in a new consent (work folder amendment, 2026-12-20, proposed).'
         memory_global:
           type: boolean
           description: 'Only with approve: turn on the grant''s Global memory switch, which POST /v1/crew/memory/recall
@@ -3277,6 +3385,11 @@ components:
             soft_confirm_why:
               type: string
               description: That row's reason.
+            session_allow:
+              type: string
+              description: Set when an allow covers this kind of call for the rest of the chat's session. Names each
+                scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when
+                none is a cloud service.
             deny_override_rule:
               type: string
               description: Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
@@ -3292,6 +3405,16 @@ components:
             deny_override_command:
               type: string
               description: The refused command, redacted.
+            deny_override_irreversible:
+              type: string
+              description: Set when the refused command cannot be undone. The high-risk row's reason.
+            deny_override_session_only:
+              type: string
+              description: Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the
+                rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
+            deny_override_once_only:
+              type: string
+              description: Set when an allow covers this one call only.
             run_task_id:
               type: string
               description: The task run a task gate belongs to.
@@ -3654,6 +3777,57 @@ components:
           type: boolean
         show_sessions_in_list:
           type: boolean
+    OwnerBotRegister:
+      type: object
+      description: The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own
+        memory, and a picture is staged after the Bot exists.
+      additionalProperties: false
+      properties:
+        kiro_agent:
+          type: string
+          description: The agent the Bot boots from. Required when the Bot is created.
+        model:
+          type: string
+        reasoning_effort:
+          type: string
+        approval_mode:
+          type: string
+        display_name:
+          type: string
+        description:
+          type: string
+        triggers:
+          type: string
+        source:
+          type: string
+        workspace:
+          type: string
+        session_color:
+          type: string
+    OwnerBotRegistered:
+      type: object
+      required:
+      - created
+      - name
+      - slug
+      properties:
+        created:
+          type: boolean
+          description: true when this call made the Bot.
+        name:
+          type: string
+          description: The Bot's config name.
+        slug:
+          type: string
+          description: The Bot's slug, the path value of its other Owner routes.
+        member_id:
+          type: string
+          description: The new Bot's immutable identity. Only on a create.
+        warnings:
+          type: array
+          description: The create's warnings, as POST /api/agents answers them. Only on a create, when there are any.
+          items:
+            type: string
     OwnerBotConfigSaved:
       type: object
       required:
@@ -3930,6 +4104,12 @@ components:
             gets them through publication review (a restricted entitlement needs one more request with a reason).
             For a grant made through local authorization they are those the owner gave in the decision and has not
             taken back with PATCH (proposed amendment, 2026-12-07).
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: The work folders the owner gave a local grant and has not taken back with PATCH, as given;
+            empty for an installed App's grant, whose work folder is its own (GET /v1/crew/grant) (work folder amendment, 2026-12-20, proposed).
         ent_mode:
           enum:
           - reviewed
@@ -4043,6 +4223,12 @@ components:
             type: string
           description: With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the
             other modes, the Bots currently in the range (read only).
+        app_created_ids:
+          type: array
+          items:
+            type: string
+          description: With mode selected, the Bots this app created that it may use as well, none of them ticked
+            by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed).
     WakeLimits:
       type: object
       description: Limits for bots:wake. The defaults are proposals.
@@ -4174,6 +4360,14 @@ components:
             not hold is 422 entitlement_not_held, and the grant is not changed. Dropping one keeps the scope it
             unlocks: the app''s next call that needs it is 403 entitlement_required (proposed amendment,
             2026-12-07).'
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: 'The new full list; it may only drop work folders the grant holds. Naming one it does not
+            hold is 403 insufficient_scope, and the grant is not changed; an installed App''s grant is 422
+            capability_unavailable. A conversation made in a dropped folder is refused from its next turn with
+            403 workspace_not_granted (work folder amendment, 2026-12-20, proposed).'
         bots:
           type: object
           additionalProperties: false

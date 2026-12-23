@@ -278,7 +278,8 @@ export interface DecisionsView {
   bucket: number | null
   /**
    * Whether the owner consented to sending TOOL-CALL ARGUMENTS — the extra egress
-   * category `tool.risk` needs, and the only thing that lets it run.
+   * category a sub-agent start's `model.route` question carries, and the only
+   * thing that lets that question be asked.
    *
    * Read from the keystone's own answer rather than inferred from `enabled`: a
    * consent recorded before this scope existed reads `false` here, which is
@@ -498,6 +499,22 @@ export function readModelRoute(config: unknown): Record<string, string> {
     out[tier] = typeof raw === 'string' ? raw : ''
   }
   return out
+}
+
+/**
+ * Whether `decisions.model_route_derive` is on, out of a `GET /api/config/kirocrew`
+ * body. Config-only and off by default.
+ *
+ * It is what routes a sub-agent start at all (`routed_spawn_model` returns before
+ * asking anything while it is off), so the `tool_args` switch that consents to that
+ * request is drawn only while this reads `true`. Only a literal `true` counts,
+ * because `gate.model_route_derive` accepts nothing else: a hand-edited `"true"` or
+ * `1` leaves every start unrouted, and a switch drawn for it would gate nothing.
+ */
+export function readModelRouteDerive(config: unknown): boolean {
+  const root = asRecord(config)
+  const decisions = root ? asRecord(root.decisions) : null
+  return decisions?.model_route_derive === true
 }
 
 /**

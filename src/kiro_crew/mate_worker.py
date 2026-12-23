@@ -807,7 +807,7 @@ def _with_conducting_kit(spec: dict[str, Any], conducting: bool) -> dict[str, An
     return conducting_worker_kit(spec)
 
 
-def _use_registered_app_launch_lines(base: dict[str, Any], mate_spec: dict[str, Any]) -> None:
+def _use_registered_app_launch_lines(base: dict[str, Any], mate_spec: dict[str, Any]) -> bool:
     """Launch each enabled app's server *mate_spec* adds as the gateway registers it now.
 
     The file says WHICH of an app's servers the Bot has; how to start one is the
@@ -817,19 +817,23 @@ def _use_registered_app_launch_lines(base: dict[str, Any], mate_spec: dict[str, 
     ``disabledTools``). Every other server, an app server that config does not
     list now, and one whose declared name has a ``/`` keep the file's entry: only
     an unaliased ``app:server`` key carries a ``:``, and an alias can be another
-    server's. Blocking.
+    server's. False when that config could not be read: every entry stays the file's.
+    Blocking.
     """
     servers = mate_spec.get("mcpServers")
     base_servers = _servers(base.get("mcpServers"))
-    if not isinstance(servers, dict) or not set(servers) - set(base_servers):
-        return
+    if not isinstance(servers, dict) or not any(":" in n for n in set(servers) - set(base_servers)):
+        return True
     from kiro_crew import agent as agent_mod
     from kiro_crew.apps import bridges
     from kiro_crew.mate_capability_catalog import _TRANSPORT_DROP
     from kiro_crew.mcp_provenance import DERIVED_KEY, SOURCE_KEY, WITHHELD_KEY
 
     enabled = agent_mod._app_owned_mcp_keys()
-    registered = bridges.registered_app_mcp_servers()
+    try:
+        registered = bridges.registered_app_mcp_servers(strict=True)
+    except Exception:  # noqa: BLE001 - any failed read keeps the file's lines
+        return False
     not_launch = _TRANSPORT_DROP | {DERIVED_KEY, WITHHELD_KEY, SOURCE_KEY}
     for name, entry in servers.items():
         live = registered.get(name)
@@ -839,6 +843,7 @@ def _use_registered_app_launch_lines(base: dict[str, Any], mate_spec: dict[str, 
             continue
         own = {k: v for k, v in entry.items() if k in _TRANSPORT_DROP}
         servers[name] = {**{k: v for k, v in live.items() if k not in not_launch}, **own}
+    return True
 
 
 def _binding_alias(member_id: str) -> str:
@@ -1079,6 +1084,7 @@ def worker_session_spec(
     mcp_tool_limits_carried: bool = False,
     native_tool_limits_carried: bool = False,
     mounted: bool | None = None,
+    channel: bool = True,  # False: the caller applies the bot messaging channel rewrite
 ) -> dict[str, Any]:
     """The spec a crewmate's worker session on *session_key* runs: base plus its kit.
 
@@ -1153,7 +1159,7 @@ def worker_session_spec(
     if app_turn:
         kit["app_turn"] = True
     if refuse_tool_limits or refuse_spec_policy:
-        return resolve_worker_spec(
+        spec = resolve_worker_spec(
             literal_base,
             member_id,
             refuse_tool_limits=refuse_tool_limits,
@@ -1162,7 +1168,11 @@ def worker_session_spec(
             native_tool_limits_carried=native_tool_limits_carried,
             **kit,
         )
-    return resolve_worker_spec(literal_base, member_id, **kit)
+    else:
+        spec = resolve_worker_spec(literal_base, member_id, **kit)
+    from kiro_crew.channel_host.bot_messaging_session import channel_session_spec  # bot messaging
+
+    return channel_session_spec(spec, session_key) if channel else spec
 
 
 def crewmate_worker_backend(config: KiroCrewConfig, crewmate: str | None = None) -> str:
@@ -1174,10 +1184,10 @@ def crewmate_worker_backend(config: KiroCrewConfig, crewmate: str | None = None)
     :class:`~kiro_crew.crewmate_harness.CrewmateHarnessUnavailable` as
     ``crewmate_harness.crewmate_backend_pin`` does for the worker's own session
     before ``members.select_provider_backend`` runs.
-    Without a pin it is ``agent.member_acp_backend`` as the loader reads it (a
-    stored ``kiro`` already reads as KAS; with none stored it follows
-    ``agent.acp_backend``, or KAS when Crew bots cannot run there) crossed through
-    ``resolve_selected_backend``, the same gate the member route applies.
+    Without a pin it is ``agent.member_acp_backend`` as the loader reads it (a stored
+    ``kiro`` already reads as KAS; with none stored, the harness
+    ``config.loader_builders._read_backend_choice`` lands an inherited Bot on) crossed
+    through ``resolve_selected_backend``, the same gate the member route applies.
 
     *config* is the whole loaded config, never its ``agent`` section: the pin
     lives in ``config.agents``, so a section passed here raises instead of

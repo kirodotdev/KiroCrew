@@ -362,6 +362,7 @@ def test_a_wake_is_one_hidden_turn_whose_handoff_follows_the_session_tools(
         "human_seen": False,
         "mirror_reply_only": True,
         "sound_automation": True,
+        "goal_checkin": True,
     }
     prompt = args[2]
     assert prompt.startswith("[Heartbeat]")
@@ -377,6 +378,45 @@ def test_a_wake_is_one_hidden_turn_whose_handoff_follows_the_session_tools(
     assert "agent out" not in prompt and "template" not in prompt
     for word in ("must", "never", "exactly", "do not"):
         assert word not in prompt.lower()
+
+
+@pytest.mark.parametrize("ledger", [True, False])
+def test_a_ledger_bots_heartbeat_carries_its_needs_you_list(
+    _floor_monkeypatch, ledger: bool
+) -> None:
+    from kiro_crew import member_mate_tools
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    sent: list[tuple] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k))
+    )
+    _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: True)
+    _floor_monkeypatch.setattr(member_mate_tools, "member_has_ledger_tools", lambda _m: ledger)
+    _floor_monkeypatch.setattr(goal_reminder, "needs_you_for", lambda _k: "[needs you] LIST")
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    ((args, _kwargs),) = sent
+    assert ("[needs you] LIST" in args[2]) is ledger
+
+
+@pytest.mark.parametrize("mounted", [True, False])
+def test_the_live_dispatch_mount_outranks_the_configured_answer(
+    _floor_monkeypatch, mounted: bool
+) -> None:
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    sent: list[str] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda _s, _slot, prompt, **_k: sent.append(prompt)
+    )
+    # The configuration says the opposite of what the live session mounted.
+    _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: not mounted)
+    _floor_monkeypatch.setattr(mate_thread_wakes, "dispatch_mounted", lambda _st, _sl: mounted)
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert ("session_create" in sent[0]) is mounted
 
 
 def test_with_the_ledger_a_heartbeat_handoff_is_a_tracked_item() -> None:
@@ -776,6 +816,7 @@ def test_a_wake_loads_an_unloaded_thread_and_starts_one_turn(_floor_monkeypatch)
         "human_seen": False,
         "mirror_reply_only": True,
         "sound_automation": True,
+        "goal_checkin": True,
     }
     assert args[2].startswith("[Heartbeat]")
     # The next wake finds the thread loaded and loads nothing.

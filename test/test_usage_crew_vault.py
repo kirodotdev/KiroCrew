@@ -484,6 +484,18 @@ class TestVaultOwnership:
             assert sessions_mod._vault_owns_usage_sync() is False
         takes.assert_not_called()
 
+    def test_a_stored_kiro_harness_owns_through_a_real_load(self):
+        # A ``config.json`` that still names the removed Kiro CLI harness runs on
+        # KAS (``backend_from_stored``), and the load already resolves it, so the
+        # vault owns the reading with no remap of its own.
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.loader_locations import config_path
+
+        config_path().write_text(json.dumps({"agent": {"acp_backend": "kiro"}}), encoding="utf-8")
+        assert KiroCrewConfig.load().agent.acp_backend == "kas"
+        assert KiroCrewConfig.load().to_dict()["agent"]["acp_backend"] == "kas"
+        assert sessions_mod._vault_owns_usage_sync() is True
+
     def test_unreadable_config_keeps_gated_path(self):
         with patch("kiro_crew.config.loader.KiroCrewConfig.load", side_effect=OSError("nope")):
             assert sessions_mod._vault_owns_usage_sync() is False
@@ -593,6 +605,58 @@ class TestUsageGateBypass:
             await asyncio.sleep(0)
         assert json.loads(resp.body) == {"usage": {}}
         fetch.assert_awaited_once_with(vault_owned=True)
+
+    @pytest.mark.asyncio
+    async def test_a_sign_in_change_drops_the_old_accounts_usage_hold(self):
+        # A's spent window held background passes; B signed in between refreshes.
+        from kiro_crew import usage_limit_pause
+
+        usage_limit_pause.note_hold(10**12)
+        sessions_mod._usage_cache_ts = 10**12
+        sessions_mod._usage_cache = {"credits_plan": 5.0, "credits_used": 1.0}
+        sessions_mod._usage_cache_vault_fp = _FP_A
+        with (
+            patch.object(sessions_mod, "_vault_owns_usage", AsyncMock(return_value=True)),
+            patch("kiro_crew.auth.bridge.vault_identity_fingerprint", return_value=_FP_B),
+            patch.object(sessions_mod, "_fetch_usage_bg", AsyncMock(return_value=None)),
+        ):
+            await sessions_mod.api_sessions_usage(_request())
+        assert usage_limit_pause.hold_until() is None
+
+    def test_publishing_another_accounts_reading_drops_the_old_hold(self):
+        # A Refresh after the switch publishes B's reading with no foreign GET first.
+        from kiro_crew import usage_limit_pause
+
+        reading = {"credits_plan": 5.0, "credits_used": 1.0}
+        sessions_mod._publish_usage(dict(reading), vault_fp=_FP_A)
+        usage_limit_pause.note_hold(10**12)
+        sessions_mod._publish_usage(dict(reading), vault_fp=_FP_A)
+        assert usage_limit_pause.hold_until() == 10**12  # the same account keeps it
+        sessions_mod._publish_usage(dict(reading), vault_fp=_FP_B)
+        assert usage_limit_pause.hold_until() is None
+
+    @pytest.mark.parametrize("reason", ["plan_without_limit", "api_key", None])
+    def test_another_account_with_no_reading_drops_the_old_hold(self, reason):
+        # B has no balance to show: its marker still ends A's hold.
+        from kiro_crew import usage_limit_pause
+
+        sessions_mod._publish_usage({"credits_plan": 5.0, "credits_used": 1.0}, vault_fp=_FP_A)
+        usage_limit_pause.note_hold(10**12)
+        sessions_mod._cache_vault_failure(_FP_A, reason)
+        assert usage_limit_pause.hold_until() == 10**12  # the same account keeps it
+        sessions_mod._cache_vault_failure(_FP_B, reason)
+        assert usage_limit_pause.hold_until() is None
+
+    @pytest.mark.parametrize("back_to, held", [(_FP_A, True), (_FP_B, False)])
+    def test_a_signed_out_marker_between_two_accounts_hides_no_change(self, back_to, held):
+        from kiro_crew import usage_limit_pause
+
+        reading = {"credits_plan": 5.0, "credits_used": 1.0}
+        sessions_mod._publish_usage(dict(reading), vault_fp=_FP_A)
+        usage_limit_pause.note_hold(10**12)
+        sessions_mod._cache_vault_failure("", "signin_required")
+        sessions_mod._publish_usage(dict(reading), vault_fp=back_to)
+        assert (usage_limit_pause.hold_until() is not None) is held
 
     @pytest.mark.asyncio
     async def test_sign_in_change_during_a_refresh_is_refreshed_by_the_next_poll(self):

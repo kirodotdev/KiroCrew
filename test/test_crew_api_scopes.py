@@ -203,6 +203,8 @@ def test_the_owner_only_list_is_read_before_the_table() -> None:
 
 #: The route only an installed App's credential reaches (crew_api_github_commands).
 INSTALLED_ONLY = ("POST", "/v1/crew/github/commands/{command_id}")
+#: The other one: an installed App makes a Bot from its own agent (crew_api_bot_create).
+BOT_CREATE = ("POST", "/v1/crew/bots")
 #: The route a local grant reaches only with the entitlement ``knowledge.read``
 #: (crew_api_knowledge). ``ALL_SCOPES`` asks for no entitlement, so it holds none.
 KNOWLEDGE = ("POST", "/v1/crew/knowledge/search")
@@ -228,7 +230,15 @@ SCHEDULES = {
     ("POST", "/v1/crew/schedules/{schedule_id}/run"),
 }
 #: The served routes the ``ALL_SCOPES`` grant is refused ``entitlement_required`` on.
-NEEDS_ENTITLEMENT = {INSTALLED_ONLY, KNOWLEDGE, NOTIFICATIONS, MEMORY, *WORKFLOWS, *SCHEDULES}
+NEEDS_ENTITLEMENT = {
+    INSTALLED_ONLY,
+    BOT_CREATE,
+    KNOWLEDGE,
+    NOTIFICATIONS,
+    MEMORY,
+    *WORKFLOWS,
+    *SCHEDULES,
+}
 
 
 def test_the_routes_that_serve_an_app_credential() -> None:
@@ -265,6 +275,7 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("GET", "/v1/crew/artifacts/{artifact_id}/comments"),
         ("POST", "/v1/crew/artifacts/{artifact_id}/comments"),
         INSTALLED_ONLY,
+        BOT_CREATE,
         KNOWLEDGE,
         NOTIFICATIONS,
         ("POST", "/v1/files"),
@@ -288,11 +299,13 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         assert ROUTES[key].api_tier == PUBLIC
         assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), *local}
     # The Public routes no app is served yet: a chat's items and its running turn,
-    # for the machine owner.
+    # for the machine owner, and bot messaging's routes, the owner's alone.
+    from kiro_crew.dashboard.crew_api_bot_messaging import OPERATIONS
+
     assert crew_api_auth.app_owner_only_routes() == {
         "/v1/crew/chats/{chat_id}/items",
         "/v1/crew/chats/{chat_id}/stream",
-    }
+    } | {path for _method, path in OPERATIONS}
 
 
 @pytest.mark.asyncio

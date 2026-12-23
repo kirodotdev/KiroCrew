@@ -515,6 +515,11 @@ class AcpClient:
         #: (``mcp_prune.spec_dropped_servers``). Recorded as failed on every
         #: attempt's report, beside the pruned ones.
         self._mcp_spec_dropped: tuple[PrunedServer, ...] = ()
+        #: Servers a launch harness left out of its launch file, with why
+        #: (Strands on Windows: ``strands.windows_mcp_split``). Set by each launch and
+        #: read, not consumed, by every attempt's report, so a load that falls back
+        #: to new still names them.
+        self._mcp_launch_left_out: tuple[PrunedServer, ...] = ()
         #: The MCP array a harness was given at LAUNCH rather than on the wire, or
         #: ``None`` when the wire array is the whole set. Strands' Python-project
         #: mode refuses a non-empty ``session/new`` array, so its servers ride the
@@ -1609,9 +1614,9 @@ class AcpClient:
     # has not answered: the answer to a steer sent then would not be read until
     # the approval is, past the steer's own wait.
     _parked_on_permission: bool = False
-    # (turn request id, ``<user_message>``-wrapped text) for each steer accepted
-    # into the running turn and not yet released by its terminal.
-    _steers_accepted: list[tuple[int, str]]
+    # ``<user_message>``-wrapped text of each steer accepted into the running turn
+    # and not yet reported consumed or released by its terminal.
+    _steers_accepted: list[str]
     # (turn request id, text) for each steer that arrived while a tool call of
     # the running turn was open, oldest first, until it is sent.
     _steers_held: list[tuple[int, str]]

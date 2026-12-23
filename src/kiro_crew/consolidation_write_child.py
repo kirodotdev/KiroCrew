@@ -180,8 +180,10 @@ class _Conn:
             self.inbox.put(None)
 
     def close(self) -> None:
-        self.outbox.put(None)
+        # Kill before closing stdin: a child that saw EOF first would exit 0 by itself,
+        # and a caller could not tell that stop from a crash.
         _kill(self.proc)
+        self.outbox.put(None)
 
 
 class WriteChild:

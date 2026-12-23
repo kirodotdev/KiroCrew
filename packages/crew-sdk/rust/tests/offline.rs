@@ -726,14 +726,15 @@ fn streamed_output_items_keep_unknown_fields_and_their_variant() {
         "type": "response.output_item.done", "sequence_number": 1,
         "item": {
             "type": "mcp_call", "id": "call_1", "server_label": "builtin",
-            "name": "example_tool", "status": "incomplete"
+            "name": "example_tool", "status": "incomplete", "approval_request_id": "apr_1"
         }
     });
     let event: types::ResponseStreamEvent = serde_json::from_value(payload.clone()).unwrap();
     let Some(types::OutputItem::McpCallItem(item)) = &event.item else {
         panic!("expected McpCallItem, got {:?}", event.item);
     };
-    assert_eq!(item.extra["status"], "incomplete");
+    assert_eq!(item.status.as_deref(), Some("incomplete"));
+    assert_eq!(item.extra["approval_request_id"], "apr_1");
     assert_eq!(serde_json::to_value(&event).unwrap(), payload);
 
     // Even with every MessageItem field, the required type still selects McpCallItem.

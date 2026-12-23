@@ -254,8 +254,8 @@ _REPLACE_BUDGET_MAX_BACKOFF_SECONDS = 0.40
 #: up. The live holder and its hold time are unmeasured; a harness held a real
 #: transcript for 2.0 s and reproduced the fault, so this sits above that with
 #: margin while bounding how long the session lock is held when a reader never
-#: closes. The rewrite call sites pass it; every other ``replace_with_retry``
-#: caller leaves ``budget_s`` unset and keeps the count-based loop.
+#: closes. The rewrite call sites pass it; the AutoNudge store passes its own
+#: budget, and a caller that leaves ``budget_s`` unset keeps the count-based loop.
 TRANSCRIPT_REPLACE_BUDGET_SECONDS = 3.0
 
 
@@ -510,8 +510,9 @@ def replace_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | No
     here, any budget of 1 or less simply degrades to a plain ``os.replace``.
 
     *budget_s* changes what "bounded" means WITHOUT changing anything else. Left
-    unset (the default, every caller but the transcript rewrites), the loop is
-    the count-based heuristic above: ``_REPLACE_MAX_ATTEMPTS - 1`` sleeps of
+    unset (the default, every caller but the transcript rewrites and the
+    AutoNudge store), the loop is the count-based heuristic above:
+    ``_REPLACE_MAX_ATTEMPTS - 1`` sleeps of
     ``_REPLACE_BACKOFF_SECONDS`` each, then the final attempt. Set, the sleep
     doubles from ``_REPLACE_BUDGET_MIN_BACKOFF_SECONDS`` up to
     ``_REPLACE_BUDGET_MAX_BACKOFF_SECONDS`` and the loop runs until
@@ -1818,16 +1819,44 @@ def publish_replacement(staged: str, path: Path | str, *, budget_s: float | None
     """Rename a staged file over *path* (the retrying rename).
 
     ``atomic_write``'s by-name route publishes through here too. A failed rename
-    removes the staged file before raising. *budget_s* is forwarded to
-    :func:`replace_with_retry`: unset keeps the count-based Windows retry, set
-    gives the rename the elapsed-time budget a transcript rewrite needs against a
-    held reader.
+    removes the staged file, or on Windows on the event loop schedules that, before
+    raising (:func:`_unlink_held_staged`). *budget_s* is forwarded to :func:`replace_with_retry`:
+    unset keeps the count-based Windows retry, set gives the rename the elapsed-time
+    budget a transcript rewrite needs against a held reader.
     """
     try:
         replace_with_retry(staged, path, budget_s=budget_s)
     except BaseException:
-        _unlink_temp(staged, None)
+        _unlink_held_staged(staged)
         raise
+
+
+def _unlink_held_staged(staged: str) -> None:
+    """Remove a failed rename's staged file, retrying the count arm's Windows window.
+
+    One unlink meets the hold that refused the rename. On the event loop the retry runs on
+    the default executor (as in ``history_locks``), or is one plain try once that executor is
+    shut down; a copy still held after the window gets a pathless warning.
+    """
+
+    def remove() -> None:
+        try:  # dst only labels the debug lines, so the path stays out of the log
+            _retry_sharing_window(lambda tmp, _: os.unlink(tmp), staged, "a staged temp file")
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("could not remove a failed publish's staged temp file; left in place")
+
+    if not platform_compat.IS_WINDOWS:
+        _unlink_temp(staged, None)
+    elif not on_event_loop():
+        remove()
+    else:
+        try:  # a shut-down executor raises: never let that replace the caller's error
+            fut = asyncio.get_running_loop().run_in_executor(None, remove)
+            fut.add_done_callback(lambda f: f.exception())
+        except RuntimeError:
+            _unlink_temp(staged, None)
 
 
 def discard_replacement(staged: str) -> None:

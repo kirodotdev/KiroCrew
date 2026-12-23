@@ -99,14 +99,60 @@ def test_a_store_linked_inside_a_windows_profile_is_refused_by_its_real_path(
         assert security.is_sensitive_write_path(path) is True
 
 
-def test_the_probe_lists_real_folders_on_wsl_only(
+def test_the_probe_lists_folders_and_links_to_folders_on_wsl_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     profile = _wsl_profile(monkeypatch, tmp_path)
-    # The link and the file in the users folder are no profile.
-    assert security_paths._wsl_windows_profiles() == (str(profile),)
+    # A link to a folder is listed; the file and a link that does not reach a folder are
+    # no profile, one through a missing name and ``..`` included.
+    os.symlink(tmp_path / "gone", profile.parent / "broken")
+    os.symlink(os.path.join(tmp_path, "gone", "..", "home"), profile.parent / "stale")
+    link = str(profile.parent / "All Users")
+    # Each profile comes with the folder it resolves to.
+    pair = (str(profile), str(profile))
+    assert security_paths._wsl_windows_profiles() == ((link, str(profile)), pair)
     monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: False)
     assert security_paths._wsl_windows_profiles() == ()
+
+
+def test_a_profile_that_is_a_junction_gets_the_floor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _wsl_profile(monkeypatch, tmp_path)
+    # DrvFs reports an NTFS junction as a link; its target lies outside the users folder.
+    moved = tmp_path / "profiles" / "alice"
+    moved.mkdir(parents=True)
+    os.symlink(moved, profile.parent / "alice")
+    security._home_targets_cache.clear()
+    for path in (profile.parent / "alice" / ".aws/credentials", moved / ".aws/credentials"):
+        assert security.sensitive_path_refusal(str(path)) is not None
+        assert security.is_sensitive_write_path(str(path)) is True
+    assert security.sensitive_path_refusal(str(profile / ".aws/credentials")) is not None
+
+
+def test_a_profile_link_is_resolved_once_and_pins_no_expiry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _wsl_profile(monkeypatch, tmp_path)
+    link = str(profile.parent / "All Users")
+    asked: list[str] = []
+    resolve = security_paths._realpaths_or_none
+
+    def _recorded(paths: list[str]) -> list[str | None]:
+        asked.extend(paths)
+        return resolve(paths)
+
+    monkeypatch.setattr(security_paths, "_realpaths_or_none", _recorded)
+    floor = list(paths_targets._SENSITIVE_HOME_DIRS)
+    on = paths_targets._home_dir_targets_uncached(floor)
+    # The build resolves no entry through the link, so the link pins no expiry.
+    assert not [p for p in asked if p.startswith(link + os.sep)]
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: False)
+    off = paths_targets._home_dir_targets_uncached(floor)
+    assert on.resolution_differed is off.resolution_differed
+    # Both spellings of a profile entry stay in the set.
+    for root in (link, str(profile)):
+        assert os.path.join(root, ".aws").casefold() in on
 
 
 def test_a_users_folder_that_cannot_be_read_is_read_again_later(
@@ -117,7 +163,7 @@ def test_a_users_folder_that_cannot_be_read_is_read_again_later(
     monkeypatch.setattr(security_paths, "_WSL_WINDOWS_USERS", str(later), raising=False)
     assert security_paths._wsl_windows_profiles() == ()
     (later / "dev").mkdir(parents=True)
-    assert security_paths._wsl_windows_profiles() == (str(later / "dev"),)
+    assert security_paths._wsl_windows_profiles() == ((str(later / "dev"), str(later / "dev")),)
 
 
 def test_a_profile_created_after_a_build_is_refused_by_the_next_build(
@@ -141,13 +187,14 @@ def test_the_sets_only_gain_profile_leaves_and_off_wsl_the_folder_is_never_read(
     on = paths_targets._home_dir_targets_uncached(floor)
     monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: False)
 
-    def _unread(users: str) -> tuple[str, ...]:
+    def _unread(users: str) -> tuple[tuple[str, str], ...]:
         raise AssertionError(f"{users} listed off WSL")
 
     monkeypatch.setattr(security_paths, "_profiles_under", _unread, raising=False)
     off = paths_targets._home_dir_targets_uncached(floor)
     assert off < on
-    assert all(t.startswith(str(profile).casefold() + os.sep) for t in on - off)
+    roots = tuple(str(p).casefold() + os.sep for p in (profile, profile.parent / "All Users"))
+    assert all(t.startswith(roots) for t in on - off)
     security._home_targets_cache.clear()
     assert security.sensitive_path_refusal(str(profile / ".aws/credentials")) is None
 
@@ -170,7 +217,7 @@ def test_a_wedged_profile_listing_holds_one_thread_and_later_checks_refuse_at_on
     gate = threading.Event()
     calls: list[str] = []
 
-    def _held(users: str) -> tuple[str, ...]:
+    def _held(users: str) -> tuple[tuple[str, str], ...]:
         calls.append(users)
         assert gate.wait(FALLBACK_TIMEOUT_SECS)
         return listed(users)

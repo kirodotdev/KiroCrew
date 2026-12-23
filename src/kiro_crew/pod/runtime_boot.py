@@ -13,6 +13,7 @@ because that is the namespace the pod suite patches.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.pod import env_overrides, launchd
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime, runtime_attestation, runtime_home, runtime_ports
+from kiro_crew.pod import sign_in as pod_sign_in
 from kiro_crew.pod import windows as win_backend
 from kiro_crew.pod.config import (
     EXIT_PROVISIONING,
@@ -210,7 +212,15 @@ def pod_context(cfg: PodConfig, name: str) -> tuple[Path, dict[str, str]]:
     # a `pod exec` command is another process the host refuses, so it keeps the
     # pod's own sign-in instead of picking a bundle engine it cannot authenticate.
     env.pop(pod_host_sign_in.SOCKET_ENV, None)
-    env.update(env_overrides.overrides_from_env_data(env_data)[0])
+    # build_pod_env starts from the CALLER's shell here, not the service's
+    # environment, so the engine pins are the ones the pod's gateway holds.
+    env = env_overrides.pod_engine_env(cfg, name, env)
+    applied, refused = env_overrides.overrides_from_env_data(
+        env_data, checkout=checkout, home=cfg.home_dir(name), base_env=env
+    )
+    if env_overrides.engine_root_unhonoured(env_data, applied):
+        raise PodError(env_overrides.engine_root_boot_refusal(name, refused))
+    env.update(applied)
     return bin_path, env
 
 
@@ -563,12 +573,11 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # seeds keep the existing config-only path.
         runtime_home.write_pod_config(home_dir, seed)
     # Independent of the scenario/directory-seed split above: every pod, seeded
-    # or blank, gets its own OAuth-grant-cache home, with the runtime identity
-    # store snapshotted in so the harness can resolve its access token (see
-    # ``_seed_pod_os_home`` and ``build_pod_env``'s ``KIROCREW_OS_HOME``
-    # docstring). The host's SSO cache is NOT copied -- ``.aws/sso/cache`` is
-    # created EMPTY and holds only grants this pod itself mints. Create-only per
-    # file, so re-running boot against an already-seeded home is a no-op.
+    # or blank, gets its own OAuth-grant-cache home (see ``_seed_pod_os_home`` and
+    # ``build_pod_env``'s ``KIROCREW_OS_HOME`` docstring). Nothing from the host is
+    # copied in -- ``.aws/sso/cache`` is created EMPTY and holds only grants this
+    # pod itself mints -- and an old kiro-cli sign-in copy is removed. Re-running
+    # boot against an existing home leaves its grants alone.
     #
     # A REFUSAL here is fatal, not skippable. This directory becomes the pod
     # child's ``HOME``; if a component is a planted symlink, booting anyway hands
@@ -617,6 +626,9 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
     _clear_refusal(cfg, name)
 
     print(f"kirocrew-pod: name={name} port={port} home={home_dir} checkout={checkout}")
+    host_home = env_data.get(pod_host_sign_in.HOST_HOME_KEY, "")
+    # Read here, outside every sandbox: the saved pod key is in the host's .env.
+    sign_in = pod_sign_in.resolve(env_data, host_home, live_port=cfg.live_port)
     embedless = runtime.embeddings_disabled(env_data)
     pod_env = runtime.build_pod_env(
         cfg,
@@ -624,11 +636,56 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         port,
         checkout,
         skip_model_download=embedless,
-        host_home=env_data.get(pod_host_sign_in.HOST_HOME_KEY, ""),
+        host_home=host_home,
     )
+    unsigned_env = dict(pod_env)
+    # After the scrub, so the key handed over is the one saved for pods.
+    pod_sign_in.apply_to_env(pod_env, sign_in)
     # Applied after the scrub, which is safe because only allowlisted test-seam
     # keys are read; a hand-edited value that fails the check is named and dropped.
-    overrides, refused_overrides = env_overrides.overrides_from_env_data(env_data)
+    # The probe also sees the data home's .env pins the gateway loads after exec;
+    # pod_env itself stays without them so the gateway's own .env load owns them.
+    overrides, refused_overrides = env_overrides.overrides_from_env_data(
+        env_data,
+        checkout=checkout,
+        home=home_dir,
+        # The probe needs no sign-in: the handed key stays with the gateway alone.
+        base_env=env_overrides.service_engine_env(
+            {k: v for k, v in pod_env.items() if k != "KIRO_API_KEY"}, home_dir
+        ),
+    )
+    if env_overrides.engine_root_unhonoured(env_data, overrides):
+        # A kept fake root that does not resolve (or a probe that timed out) must not
+        # boot the real engine.
+        return _refuse(
+            cfg, name, 3, env_overrides.engine_root_boot_refusal(name, refused_overrides)
+        )
+    # Past the last refusal: only a boot that goes on writes what its sign-in needs, so
+    # a refused one leaves the pod's settings and record as the last boot applied them.
+    if sign_in.mode == pod_sign_in.MODE_API_KEY:
+        try:
+            pod_sign_in.write_pod_config_flags(home_dir)
+        except (PodError, OSError) as exc:
+            # Not a refusal: the pod still boots, signed in as before.
+            print(f"kirocrew-pod: sign-in: {exc}; the pod signs in as before")
+            sign_in = pod_sign_in.PodSignIn()
+            pod_env = dict(unsigned_env)
+    if sign_in.mode != pod_sign_in.MODE_API_KEY:
+        # Settings an earlier api_key boot turned on go back, so this mode boots as before.
+        try:
+            pod_sign_in.clear_pod_config_flags(home_dir)
+        except (PodError, OSError) as exc:
+            print(f"kirocrew-pod: sign-in: {exc}; the key's settings stay on")
+    if sign_in.note:
+        print(f"kirocrew-pod: sign-in: {sign_in.note}")
+    try:
+        # What `pod status --json` and `pod ls --json` report as `sign_in`.
+        pod_sign_in.record_applied(home_dir, sign_in.mode, sign_in.problem)
+    except (PodError, OSError) as exc:
+        print(f"kirocrew-pod: sign-in: could not record the mode ({exc})")
+        # An earlier boot's record must not speak for this one (the lend reads it).
+        with contextlib.suppress(OSError):
+            (home_dir / pod_sign_in.RECORD_NAME).unlink()
     for reason in refused_overrides:
         print(f"kirocrew-pod: ignoring env override: {reason}")
     pod_env.update(overrides)

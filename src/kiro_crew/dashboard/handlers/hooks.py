@@ -964,10 +964,10 @@ async def _run_hook_inner(
             interactive=False,
             agent=agent,
             resumed=resumed,
-            # Fallback label only: with the session's provider passed below,
-            # build_message builds on the SERVED harness label (`kas` on KAS),
-            # the same rule chat, cron, task and subagent turns follow, so the
-            # skill directory matches what skill_search can load.
+            # Fallback label only. With the session's provider passed below,
+            # build_message builds on the SERVED harness label (`kas` on KAS), as
+            # chat, cron, task and subagent turns do. The skill directory and the
+            # skill_search scope are then the ones a chat on that harness gets.
             provider_type=KiroCrewConfig.load().agent.provider,
             memory_store=memory_store,
             execution_context=execution,
@@ -1507,6 +1507,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.hooks_scripts import (  # noqa: F401
+        _MAX_HOOK_TEST_CONTEXT_CHARS,
         _UNSENT_AUTHORED,
         _bot_configured,
         _get_hook_store,

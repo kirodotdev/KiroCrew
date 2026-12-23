@@ -71,7 +71,10 @@ _GIT_PUBLISH_RE = re.compile(
     # ``(git push`` runs git exactly as ``; git push`` does -- without it the
     # glued subshell form ``(git push origin main)`` matched no branch and the
     # only enforcement for git-publish (this floor) never fired.
-    r"(?:^|[;&|`\n(]|\$\()\s*git\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*push(?=\s|[)`;&|]|$)"
+    # The skip after the opener is whitespace without ``\n`` (``[^\S\n]``): a
+    # newline is itself an opener, so a match across one starts at the last
+    # newline, the verdict is the same, and a newline run is scanned once.
+    r"(?:^|[;&|`\n(]|\$\()[^\S\n]*git\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*push(?=\s|[)`;&|]|$)"
 )
 
 
@@ -93,9 +96,9 @@ _GIT_PUBLISH_GLUE_RE = re.compile(r"git(?:\$\([^)]*\)|`[^`]*`)+push")
 # program token is treated as a publish (FAIL CLOSED); ``_is_push_to_protected_branch``
 # then reads the push target and denies a protected / bare / ambiguous one while
 # still allowing an explicit feature-branch target.  Ported from the upstream
-# project.
+# project.  The skip after the opener leaves out ``\n``, as in ``_GIT_PUBLISH_RE``.
 _GIT_PUBLISH_SUBST_PROGRAM_RE = re.compile(
-    r"(?:^|[;&|`\n])\s*"
+    r"(?:^|[;&|`\n])[^\S\n]*"
     r"(?:\$\([^)]*\)|`[^`]*`|\$\{[^}]*\}|\$[A-Za-z_]\w*)"
     r"\s+push(?=\s|$|[)`;&|])"
 )

@@ -340,6 +340,7 @@ def spawn(
     _card_turn: bool = False,
     _first_run_key: str | None = None,
     _guard_consent: "tuple | None" = None,
+    _owner_grants_withheld: bool = False,
 ) -> SubagentInfo | None:
     result = self._admission.spawn_impl(
         task,
@@ -396,6 +397,7 @@ def spawn(
         _card_turn=_card_turn,
         _first_run_key=_first_run_key,
         _guard_consent=_guard_consent,
+        _owner_grants_withheld=_owner_grants_withheld,
     )
     assert not isinstance(result, PreparedSpawn)
     if isinstance(result, SubagentInfo):
@@ -534,6 +536,12 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
     """
     info = await self._spawn_async_start(task, **kwargs)
     if info is not None:
+        if getattr(info, "queued", False) is True and not info.done:
+            from kiro_crew.dashboard import deny_override
+
+            if deny_override.SPAWN_FOLLOWS_CHAT_MODE.get():
+                # The pump builds this member's real record when it starts it.
+                self.carry_spawn_follows(info.id, deny_override.SPAWN_DASHBOARD_STATE.get())
         await self._await_spawn_record(info)
     return info
 
@@ -933,12 +941,46 @@ def _take_spawn_attempt(self: SubagentManager, agent_id: str) -> Any:
     return carried.pop(agent_id, None) if carried else None
 
 
+def carry_spawn_follows(self: SubagentManager, agent_id: str, state: Any) -> None:
+    """Keep, for a queued member, that its spawn follows its chat's approval mode.
+
+    :func:`spawn_async` calls it for a member the gate queued whose start follows the
+    chat's mode (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``), so the run the pump starts
+    later answers under that mode as one started at once does. *state* is the dashboard
+    state the chat lives in, one per process. In memory, bounded like the attempts above;
+    a dropped or forgotten member follows no mode.
+    """
+    self.spawn_dashboard_state = state
+    live = self._agents.get(agent_id)
+    if live is not None:
+        live._deny_follows_chat_mode = True
+        return
+    carried = self.__dict__.setdefault("_queued_spawn_follows", {})
+    carried.pop(agent_id, None)
+    carried[agent_id] = True
+    while len(carried) > _QUEUED_SPAWN_ATTEMPT_LIMIT:
+        del carried[next(iter(carried))]
+
+
+def _take_spawn_follows(self: SubagentManager, agent_id: str, queued: bool) -> bool:
+    """``SubagentInfo._deny_follows_chat_mode`` for a member starting now: what was carried
+    for a *queued* one, False when nothing was; what the call starting any other says
+    (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``)."""
+    if not queued:
+        from kiro_crew.dashboard.deny_override import SPAWN_FOLLOWS_CHAT_MODE
+
+        return SPAWN_FOLLOWS_CHAT_MODE.get()
+    carried = self.__dict__.get("_queued_spawn_follows") or {}
+    return carried.pop(agent_id, False)
+
+
 def _forget_pending_start(self: SubagentManager, agent_id: str) -> None:
     """Drop what this process kept for a start that began or never will."""
     self._forget_pressure_clock(agent_id)
-    carried = self.__dict__.get("_queued_spawn_attempts")
-    if carried:
-        carried.pop(agent_id, None)
+    for kept in ("_queued_spawn_attempts", "_queued_spawn_follows"):
+        carried = self.__dict__.get(kept)
+        if carried:
+            carried.pop(agent_id, None)
     self._floor_waits.pop(agent_id, None)
     self._held_approval_modes.pop(agent_id, None)
     self._floor_deferred_ids.discard(agent_id)
@@ -991,7 +1033,13 @@ def _after_dispatch(
 async def _spawn_with_approval(
     self: SubagentManager, info: SubagentInfo, held: tuple[str, ...] = ()
 ) -> None:
-    return await self._admission._spawn_with_approval_impl(info, held)
+    from kiro_crew.dashboard.deny_override import asking_for_run
+    from kiro_crew.messaging import owner_grants
+
+    # The approver reads the run it asks about.
+    asks = asking_for_run(info, self.spawn_dashboard_state)
+    with asks, owner_grants.asking_for(owner_grants.withheld_of(info)):
+        return await self._admission._spawn_with_approval_impl(info, held)
 
 
 def _log_spawned(self: SubagentManager, info: SubagentInfo) -> None:

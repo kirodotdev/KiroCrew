@@ -132,6 +132,7 @@ components:
       - entitlement_not_held
       - idempotency_key_reused
       - idempotency_key_in_use
+      - name_taken
       - idempotency_result_gone
       - rate_limited
       - concurrency_limit
@@ -301,7 +302,9 @@ components:
         (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields
         that only tune generation or do bookkeeping, and list them in the response''s `crew.ignored_parameters`.
         Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities`
-        reports; when the agent does not support one, 422 `capability_unavailable`.'
+        reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null
+        included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its
+        conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).'
       properties:
         model:
           type: string
@@ -516,12 +519,28 @@ components:
         its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed
         - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the
         dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own
-        tools.
+        tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored
+        response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and
+        approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting,
+        before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool,
+        never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is
+        empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the
+        owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their
+        JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps;
+        a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its
+        `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
       properties:
         type:
           const: mcp_call
         id:
           type: string
+        status:
+          enum:
+          - in_progress
+          - completed
+          - incomplete
+          description: 'Amendment, 2026-12-18, proposed: in a turn''s output, `in_progress` while the call
+            runs, `completed` once its result came, `incomplete` when the turn ended first.'
         server_label:
           type: string
         name:
@@ -567,7 +586,9 @@ components:
       - id
       - server_label
       - name
-      description: The id is the instance-wide approval id.
+      description: 'The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn''s
+        output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not
+        given yet.'
       properties:
         type:
           const: mcp_approval_request
@@ -605,7 +626,10 @@ components:
       type:
       - object
       - 'null'
-      description: Filled when token counts are known; otherwise the whole field is null, never 0.
+      description: Holds only what the engine reported; null when it reported nothing or when the
+        figures cannot be read, never 0. An engine that bills in credits may report only credits, and
+        the token counts are then absent; the openai clients read usage.input_tokens as None (Python)
+        or undefined (JavaScript).
       properties:
         input_tokens:
           type: integer
@@ -696,6 +720,13 @@ components:
               type: array
               items:
                 type: string
+            omitted_tool_items:
+              type: integer
+              minimum: 0
+              description: How many tool calls and approvals the turn made that the live output leaves out,
+                because the turn passed the most tool items one answer gives. Present only when not zero, and
+                only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless
+                the turn failed, was cancelled or hit another limit first. A stored response holds no count.
       description: 'Retention: stored responses (with the stream events used to resume), the event index, resolved
         approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days`
         in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the
@@ -712,7 +743,22 @@ components:
         `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2).
         Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`,
         `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients
-        skip `crew.*` events they do not know.'
+        skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn''s output
+        has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its
+        `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done`
+        and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is
+        `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result
+        came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn''s end
+        `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is
+        `response.output_item.added` and `response.output_item.done` at once. The text the `message` items
+        carry is the turn''s reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and
+        `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST
+        /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a
+        tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no
+        tool item between it is one `message` item. A response keeps its reply alone, so `GET
+        /v1/responses/{id}?stream=true` sends the reply''s events, and a `starting_after` past its last event,
+        as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending
+        with the terminal event: the client drops the text it gathered and rebuilds it.'
       properties:
         type:
           enum:
@@ -831,6 +877,10 @@ components:
               - idle
               - running
               - needs_approval
+            workdir:
+              type: string
+              description: The turn's working directory as stored, present when the conversation was made with
+                crew (workspace amendment, 2026-12-18, proposed).
     CreateConversationRequest:
       type: object
       properties:
@@ -841,6 +891,21 @@ components:
           maxItems: 0
           items: {}
           description: Initial items are not accepted (they would put a conversation that never happened into history).
+        crew:
+          $ref: '#/components/schemas/ConversationWorkspace'
+    ConversationWorkspace:
+      type: object
+      additionalProperties: false
+      required:
+      - workdir
+      description: The working directory every turn of the conversation runs in, fixed when it is made
+        (workspace amendment, 2026-12-18, proposed).
+      properties:
+        workdir:
+          type: string
+          maxLength: 1024
+          description: An absolute path written without . or .., an existing directory, through no symbolic link,
+            strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`).
     UpdateConversationRequest:
       type: object
       required:
@@ -2748,6 +2813,15 @@ components:
       description: 'The app''s view of its own grant: which scopes it has, which Bots it may use, its quota and
         status, and the reason when it is paused. Only this grant; other apps are not visible.'
       properties:
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`).
+            An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the
+            gateway outside the Kiro Crew data home (workspace amendment, 2026-12-18, proposed). A local grant has
+            the folders the owner gave it in the decision, each while the same directory is at its path (work
+            folder amendment, 2026-12-20, proposed).
         id:
           type: string
           pattern: ^grt_
@@ -2784,6 +2858,12 @@ components:
               type: array
               items:
                 type: string
+            app_created_ids:
+              type: array
+              items:
+                type: string
+              description: With mode selected, the Bots this app created that it may use as well, none of them
+                ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed).
         chat_titles:
           type:
           - boolean
@@ -2828,17 +2908,18 @@ components:
       type: object
       required:
       - template
+      - name
       additionalProperties: false
-      description: Create a helper Bot. The prompt and tools come from a template in the manifest that the user
-        consented to; the request cannot carry prompt text or choose a model.
+      description: Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or
+        a model.
       properties:
         template:
           type: string
-          description: A template name in the manifest's bundle.bot_templates.
+          description: The name of one of the App's own agents, as its agent file declares it.
         name:
           type: string
           maxLength: 80
-          description: Display name; the template's name when omitted.
+          description: The new Bot's name, held to the dashboard's Bot name rules.
     RecallRequest:
       type: object
       required:
@@ -4274,7 +4355,7 @@ components:
                   request_id: req_01JBXQ4K7Y2M
     Conflict:
       description: '409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03,
-        proposed). Carries X-Crew-Quota-* on delegated-credential requests.'
+        proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'

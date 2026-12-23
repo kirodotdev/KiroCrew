@@ -1,5 +1,9 @@
 # Kiro CLI Documentation
 
+Kiro Crew no longer installs, selects or runs kiro-cli for its chats; these pages
+document the separate kiro-cli product and the Kiro CLI harness code kept until
+its removal.
+
 Offline mirror of the `kiro-cli` documentation. Nothing constrains the CLI to a
 particular line at runtime. `acp/client_spawn_env.py` finds the binary with
 `kiro_cli.resolve_kiro_cli`: the `KIROCREW_KIRO_BIN` override first, then the

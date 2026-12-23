@@ -11,6 +11,7 @@ import type { CronJob } from '../types'
 import { isCancelledByUser } from '../utils/cronCancelled'
 import { isPartlyBlocked } from '../utils/cronPartlyBlocked'
 import { runWaitingUntil } from '../utils/cronRunWait'
+import { isTimedOut } from '../utils/cronTimedOut'
 
 /** A state pill: the shared Badge, one line (its own whitespace-nowrap); the
  *  Next Run column's width is set so the longest English pill fits, and a
@@ -32,6 +33,17 @@ function fmtAgo(ts: number, nowMs: number): string {
  *  only when its own label changes. */
 function Ago({ ts, word = t => t }: { ts: number; word?: (time: string) => string }) {
   return <>{useSecondClock(nowMs => word(fmtAgo(ts, nowMs)))}</>
+}
+
+/** A run that met a spent usage limit: the wait for its reset while the reset is
+ *  ahead, read against the shared clock so the line clears on a page left open,
+ *  then the plain last-ran line. Never the red Failed badge. */
+function UsageLimitWait({ until, ranAt }: { until?: number | null; ranAt: number }) {
+  const at = typeof until === 'number' && until > 0 ? until : 0
+  const waiting = useSecondClock(nowMs => at * 1000 > nowMs, at > 0)
+  return waiting && at > 0
+    ? <span className="block whitespace-normal text-[11px] leading-tight" data-testid="cron-usage-limit-wait">{i18nT('pages.schedulePage.usage_limit_wait', { time: fmtDateTimeNumeric(at) })}</span>
+    : <span className="block truncate text-[11px]"><Ago ts={ranAt} word={time => i18nT('pages.schedulePage.last_ran_at', { time })} /></span>
 }
 
 /** Why the next run sits later than the schedule says: a job with auto-pause
@@ -95,9 +107,9 @@ export function jobStatePill(j: CronJob): ReactNode {
  * after N failures), Waiting for sign-in, Never runs; with `pillInRow` (a
  * phone) that state is drawn on the job's own line instead and line 1 is empty.
  * Line 2 is the last run, worded by how it
- * ended. A healthy job reads "in 3h / Last run 2h ago" in the muted colour;
- * only a state the user may act on takes a colour, and its reason is the hover
- * text.
+ * ended: a run stopped at its time limit reads Timeout, not Failed. A
+ * healthy job reads "in 3h / Last run 2h ago" in the muted colour; only a
+ * state the user may act on takes a colour, and its reason is the hover text.
  */
 export function JobWhen({ job: j, pillInRow = false }: { job: CronJob; pillInRow?: boolean }) {
   const waitingUntil = runWaitingUntil(j)
@@ -138,7 +150,13 @@ export function JobWhen({ job: j, pillInRow = false }: { job: CronJob; pillInRow
           // whether it still waits (the badge above) or not.
           : j.host_sign_in_held
             ? <span className="block truncate text-[11px]"><Ago ts={ranAt} word={time => i18nT('pages.schedulePage.last_ran_at', { time })} /></span>
-          : ended('err', i18nT('pages.schedulePage.last_run_failed'), 'cron-failed-note')
+          // Met a spent usage limit: a wait for the reset, never red, and after
+          // the reset the plain last-ran line until the next run.
+          : j.usage_limit_held
+            ? <UsageLimitWait until={j.usage_limit_held_until} ranAt={ranAt} />
+            : isTimedOut(j)
+              ? ended('err', i18nT('components.executionsView.timeout'), 'cron-timed-out-note')
+              : ended('err', i18nT('pages.schedulePage.last_run_failed'), 'cron-failed-note')
   }
 
   return (

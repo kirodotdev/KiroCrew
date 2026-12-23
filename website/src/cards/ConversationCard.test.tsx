@@ -22,7 +22,7 @@ import { CARD_REGISTRY } from './cardRegistry'
 import { fillBody } from './runPlan'
 import ConversationCard, { readCardRef } from './ConversationCard'
 import { cardsRereadMs } from './useChangeCards'
-import { answerWindow } from './ChangeCard'
+import { answerWindow, STOPPED_LINE_GRACE_MS } from './ChangeCard'
 import type { ChatMessage } from '../types'
 import { CardAuthorContext, cardProposer } from './cardAuthor'
 import { mergeRenderers, resolveRenderer } from '../app-sdk/messageRenderers'
@@ -1124,10 +1124,22 @@ describe('change card', () => {
       progress: { op: 'apply', done: 1, total: 2 },
       resume: { step: 1, responses: [{ member_id: 'm-7', name: 'scout' }] },
     })]
-    renderCards()
-    const go = await screen.findByTestId('change-card-apply') as HTMLButtonElement
-    expect(go.textContent).toBe(L('continue_apply'))
-    expect(go.disabled).toBe(false)
+    // Cached before the first commit, so the card's stop timer runs on a clock
+    // only this test moves; the file's Date-only clock is back before the press.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: NOW })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(cardsQueryKey(SLOT), pending)
+    renderCards(undefined, {}, client)
+    const go = screen.getByTestId('change-card-apply') as HTMLButtonElement
+    // Between two steps of another view's apply the card looks the same, so it reads
+    // as applying first (its line and its button), and as stopped only once that lasts.
+    const line = screen.getByTestId('change-card-status')
+    expect(line.textContent).toBe(L('status_applying_step', { done: 2, total: 2 }))
+    expect([go.textContent === L('continue_apply'), go.disabled]).toEqual([false, true])
+    await act(async () => { await vi.advanceTimersByTimeAsync(STOPPED_LINE_GRACE_MS) })
+    expect(line.textContent).toBe(L('status_stopped_step', { step: 2, total: 2 }))
+    expect([go.textContent, go.disabled]).toEqual([L('continue_apply'), false])
+    vi.useFakeTimers({ toFake: ['Date'], now: NOW + STOPPED_LINE_GRACE_MS })
     fireEvent.click(go)
     await waitFor(() => expect(stepCalls()).toHaveLength(1))
     const sent = stepCalls()[0]
@@ -1394,6 +1406,12 @@ describe('one-shot schedule', () => {
     expect(apply.textContent).toBe(L('primary_schedule_once'))
     expect(screen.getByTestId('change-card-due').textContent).toMatch(/2 minutes/)
     expect(screen.queryByTestId('change-card-expires')).toBeNull()
+  })
+
+  it('rounds the due line to the nearest unit from an hour up', async () => {
+    pending = [once({ next_run_at: Math.floor(NOW / 1000) + 2 * 86_400 + 23 * 3600 })]
+    renderCards()
+    expect((await screen.findByTestId('change-card-due')).textContent).toMatch(/in 3 days/)
   })
 
   it('takes the button away the moment the run time passes, says so aloud, and keeps focus on the card', async () => {

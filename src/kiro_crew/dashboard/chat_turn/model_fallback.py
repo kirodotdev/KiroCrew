@@ -65,6 +65,10 @@ if TYPE_CHECKING:
         _requeue_owed_completion,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
+    from kiro_crew.dashboard.chat_turn.turn_settle import (
+        _decline_context_tokens,
+        _decline_log_fields,
+    )
 
 
 def _app_allocation_kwargs(slot: "_ChatSlot") -> dict[str, str]:
@@ -1243,6 +1247,7 @@ async def _refusal_fallback_retry(turn) -> bool:
     _cand = _resolve_refusal_fallback_target(turn._turn_refusal, turn.client)
     if not _cand:
         return False
+    _context = _decline_context_tokens(turn.client)
     _primary = await _refusal_fallback_swap(slot, turn.client, _cand, session_key=session_key)
     if _primary is None:
         return False
@@ -1352,14 +1357,13 @@ async def _refusal_fallback_retry(turn) -> bool:
         meta={"kind": TRANSIENT_RETRY_KIND},
     )
     logger.warning(
-        "Model refusal for slot %s (category=%s) — %s on "
-        "refusal fallback %r (primary=%r, tool_calls=%d)",
+        "Model refusal for slot %s (category=%s) — %s on refusal fallback %r (tool_calls=%d) %s",
         slot.key,
         _cat or "-",
         "continuing once" if turn._turn_tool_calls > 0 else "retrying once",
         _safe_cand,
-        _safe_primary,
         turn._turn_tool_calls,
+        _decline_log_fields(turn, _primary, _context),
     )
     return True
 

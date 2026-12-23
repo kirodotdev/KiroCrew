@@ -55,7 +55,13 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]`` key
     # that overrides it (5,063 -> 5,143, the row's exact size).
     "kirocrew": 5_143,
-    "kirocrew-worker": 1_200,
+    # 1,200 for ``work_brief``, ``work_report`` and ``mcp_server_wait``; then +2,300
+    # for ``spawn_run``, the sub-agent tool a worker hands the independent parts of
+    # its item to when the engine mounts none of its own (2,165 measured, plus 5% of it: 1,200 -> 3,473, the next 50 up),
+    # because ``spawn_run``'s description carries the installed agent roster and so
+    # moves a little per host; then +29 for what an omitted ``model`` runs on and
+    # what tasks without ``isolate`` share (3,365 -> 3,394, inside the budget).
+    "kirocrew-worker": 3_500,
     "kirocrew-mate-worker": 1_200,
     # ``nothing_to_do`` alone, 257 measured with :func:`_engine_tokens`; plus 5%, the
     # next 50 up.
@@ -78,9 +84,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # then +50 for the message limits ``session_create``, ``session_send`` and
     # ``work_dispatch`` serve, and the ``decision`` and ``goal`` limits of
     # ``work_ledger_record`` (45 measured: 9,036 -> 9,081, the next 50 up), so a
-    # message over a limit is cut before it is sent and not refused after.
-    "kirocrew-pipeline-conductor": 9_100,
-    "kirocrew-security-conductor": 9_100,
+    # message over a limit is cut before it is sent and not refused after; then +100
+    # for ``guidance`` on ``work_dispatch``, served in every build but LTS since worker
+    # guidance left Feature previews (88 measured: 9,089 -> 9,177, the next 50 up).
+    "kirocrew-pipeline-conductor": 9_200,
+    "kirocrew-security-conductor": 9_200,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
@@ -88,10 +96,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # ``include_memory`` (8,211 -> 8,306, the next 50 up); then +50 for ``until_pid``
     # on ``wait`` (8,318 -> 8,379, the next 50 up); then +800 for ``resource_status``
     # and ``session_status`` (8,379 -> 9,194, the next 50 up); then +50 for the same
-    # served limits (45 measured: 9,196 -> 9,241, the next 50 up).
-    "kirocrew-conductor": 9_250,
-    "kirocrew-ledger-conductor": 9_250,
-    "kirocrew-team-lead": 9_250,
+    # served limits (45 measured: 9,196 -> 9,241, the next 50 up); then +100 for the
+    # same ``guidance`` field (88 measured: 9,249 -> 9,337, the next 50 up).
+    "kirocrew-conductor": 9_350,
+    "kirocrew-ledger-conductor": 9_350,
+    "kirocrew-team-lead": 9_350,
 }
 
 
@@ -216,6 +225,17 @@ class TestJobToolIds:
             "mcpServers": {"kirocrew-work": {}, "my-server": {}},
         }
         assert job_tool_ids("kirocrew-worker", own_spec) == ["kirocrew-work::work_brief"]
+
+    def test_a_dispatched_worker_keeps_spawn_run_direct_and_a_bots_worker_does_not(self):
+        """The worker prompt tells a dispatched worker to hand the independent parts
+        of its item to sub-agents, and ``spawn_run`` is the tool that does it when the
+        engine mounts no sub-agent tool of its own, so the call is on its first turn's
+        tool list; a Bot's worker shares the item calls but not that row."""
+        worker = job_tool_ids("kirocrew-worker", {"tools": _ALL_SERVERS})
+        mate_worker = job_tool_ids("kirocrew-mate-worker", {"tools": _ALL_SERVERS})
+        assert "kirocrew-core::spawn_run" in worker
+        assert "kirocrew-core::spawn_run" not in mate_worker
+        assert set(worker) - set(mate_worker) == {"kirocrew-core::spawn_run"}
 
     def test_a_bots_chat_keeps_only_its_quiet_end_direct(self):
         """A Bot's heartbeat wake ends on ``nothing_to_do``; deferred, every quiet

@@ -989,22 +989,22 @@ export function MembersPageSidePanel({
                       transition={instantPlacement ? { duration: 0 } : { duration: 0.18, ease: [0.2, 0, 0, 1] }}
                       className={panelSlides
                         ? isMobile
-                          ? `fixed ${historySearchOnScreen ? 'top-safe z-[60]' : 'top-safe-offset-[42px] z-40'} bottom-safe left-safe right-safe flex justify-end`
+                          ? `fixed ${historySearchOnScreen ? 'top-safe z-[60]' : 'top-safe-offset-[42px] z-40'} bottom-safe inset-x-safe-shell flex justify-end`
                           // Desktop drag: no scrim, and the uncovered chat keeps its pointer.
-                          : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end pointer-events-none [&>*]:pointer-events-auto'
+                          : 'fixed top-safe-offset-[42px] bottom-safe inset-x-safe-shell z-40 flex justify-end pointer-events-none [&>*]:pointer-events-auto'
                         : beside
                         ? 'h-full overflow-visible flex justify-end shrink-0'
                         /* Both placements are dismissable, and the overlay carries a
                            second dismiss on top of the strip's close: the scrim,
                            the drawer convention. On a phone the panel is
-                           handed the window width (`fillWidth`) so it fills the
-                           scrim; on a tablet-width window the panel keeps its own
+                           given a `fillWidth` that accounts for the side insets;
+                           on a tablet-width window the panel keeps its own
                            (resizable, persisted) width against the dimmed chat. */
                         // The history search in front covers the topbar too on a
                         // phone, so only its own field and Cancel are at the top.
                         : isMobile && historySearchOnScreen
-                        ? 'fixed top-safe bottom-safe left-safe right-safe z-[60] flex justify-end bg-bg'
-                        : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end bg-bg/60 backdrop-blur-xs'}
+                        ? 'fixed top-safe bottom-safe inset-x-safe-shell z-[60] flex justify-end bg-bg'
+                        : 'fixed top-safe-offset-[42px] bottom-safe inset-x-safe-shell z-40 flex justify-end bg-bg/60 backdrop-blur-xs'}
                       style={sidePanelHiddenNow ? { display: 'none' } : undefined}
                       // The scrim dismisses only the side panel. The Profile card is a
                       // sibling and stays mounted, including any schedule draft it holds.
@@ -1028,7 +1028,7 @@ export function MembersPageSidePanel({
                           ? { style: { x: sidePanelX } }
                           : { initial: innerMotion.initial, animate: innerMotion.animate, exit: innerMotion.exit })}
                         transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
-                        className={beside && !panelSlides ? 'h-full flex justify-end relative' : 'h-full flex justify-end max-w-full relative'}
+                        className={`h-full flex justify-end relative${beside && !panelSlides ? '' : ' max-w-full'}${isMobile ? ' bg-bg' : ''}`}
                         data-testid="member-side-panel-slide"
                       >
                         {/* The open reply thread covers the panel's tabs while it is on
@@ -1073,9 +1073,8 @@ export function MembersPageSidePanel({
                              reserve. */
                           onClose={beside ? closeDocked : closeOverlay}
                           extraReserveW={beside && rosterShown ? roster.width + PANEL_GAPS_W : 0}
-                          /* Phone only (see panelFillWidth): the overlay fills the
-                             window. Off the phone this is undefined and the panel
-                             sizes itself. */
+                          /* Phone only: the panel fills the space inside the side
+                             insets. Off the phone it sizes itself. */
                           fillWidth={panelFillWidth}
                           // The Dashboard chip is a guide target (`members.dashboard-tab`).
                           segments={[{ key: CREW_DASHBOARD_TAB_ID, label: t('pages.membersPage.dashboard_tab'), ...uiLocation('members.dashboard-tab') }]}

@@ -309,9 +309,12 @@ def installed_version() -> str | None:
     """The version a start from this install would run, or ``None`` when unknown.
 
     A managed venv answers with the tree its stable link resolves to
-    (``crew-venv-<version>``); any other install with its installed metadata,
-    read fresh from disk. A policy-command install that cannot be read answers
-    ``None``, and the caller treats that as "not known to differ".
+    (``crew-venv-<version>``); any other install with the metadata version of
+    the distribution it installs as (``kirocrew``, or ``kirocrew-lts`` for an
+    LTS build), read fresh from disk by
+    :func:`kiro_crew.release_channel.distribution_version`. A policy-command
+    install that cannot be read answers ``None``, and the caller treats that as
+    "not known to differ".
     """
     try:
         from kiro_crew.platform import wheel_engine
@@ -326,12 +329,9 @@ def installed_version() -> str | None:
                 return tree.name[len(prefix) :]
     except Exception:
         logger.debug("managed venv version unreadable", exc_info=True)
-    try:
-        from importlib import metadata
+    from kiro_crew.release_channel import distribution_version
 
-        return metadata.version("kirocrew")
-    except Exception:
-        return None
+    return distribution_version()
 
 
 def status_fields() -> dict[str, object]:

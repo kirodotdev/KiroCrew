@@ -501,13 +501,11 @@ def _apply_pod_home_remap(env: dict[str, str], *, pod_home_remap: bool) -> dict[
 
     Three obligations come with moving ``HOME``, each closed here:
 
-    * kiro-cli's own sign-in must keep working. ``pod.runtime._seed_pod_os_home``
-      mirrors the AGENT RUNTIME's identity store (``~/.local/share/kiro-cli`` and
-      its per-platform siblings, derived from ``identity_stores``) into this tree
-      at pod boot, which is where the harness actually resolves its access token.
-      The host's ``.aws/sso/cache`` is NOT copied: that staging existed in an
-      earlier revision and was deleted, so a pod's ``.aws/sso/cache`` starts empty
-      and holds only grants the pod itself mints.
+    * No host sign-in follows the child. Nothing copies kiro-cli's identity store
+      into this tree (``pod.runtime_home._remove_staged_sign_in_copies`` deletes
+      a copy an earlier release left), and the host's ``.aws/sso/cache`` is NOT
+      copied either, so a pod's ``.aws/sso/cache`` starts empty and holds only
+      grants the pod itself mints.
     * ``USERPROFILE`` moves WITH ``HOME`` (Windows spelling of the same
       concept) so a Windows pod does not read one remapped path and the other
       unremapped.
@@ -722,8 +720,7 @@ def apply_pod_bundle_spawn(
     identically -- because the obstacle is toolbox's mount plan, not a file the
     child cannot find. The bundle binary the shim itself falls back to has no
     such dependency: under the same remapped ``HOME`` it starts and reaches its
-    normal "not logged in" state, which is precisely the state
-    ``pod.runtime._seed_pod_os_home``'s staged SSO token answers.
+    normal "not logged in" state.
 
     **So Kiro Crew's own sandbox takes over for that child.** Skipping the
     seatbelt/delegation is only sound while kiro-cli's internal sandbox actually
@@ -945,6 +942,8 @@ def _prepare_spawn_workspace(self: AcpClient) -> None:
     diagnostic to report. It carries the names of the ``mcp.json`` servers the
     spec's opt-in mounts, a read that never raises either.
     """
+    # First, before anything is made or written in a conversation's folders.
+    launch_mod.refuse_moved_workspace(self._session_key)
     ensure_directory(self._work_dir)  # 0700 only when it is in the data home
     # A stored skill-view name is never the agent to launch: it maps back to
     # the agent it was built from, whose current view the spawn prepares.

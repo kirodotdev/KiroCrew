@@ -110,7 +110,9 @@ export interface UnreadRun {
  * `null` means "nothing to land on": no marker (a first visit), a marker whose
  * row is gone (a truncated or reset transcript -- never guess a boundary from a
  * row that is not there), or a marker that IS the newest row (caught up, the
- * default bottom placement stands). The first unseen message must itself carry
+ * default bottom placement stands). A user row after the marker that `own`
+ * names the reader's moves the boundary down to it: it and all above it are seen,
+ * and a run that would start at or above it is no run. The first unseen message must itself carry
  * a durable id, or there is nothing for the divider to attach to.
  */
 /** Whether the marker's row is among `messages` at all. `false` with a bounded
@@ -128,6 +130,7 @@ export function findUnreadRun(
   messages: readonly ChatMessage[],
   seenTail: string | null,
   undrawn?: (m: ChatMessage) => boolean,
+  own?: (m: ChatMessage) => boolean,
 ): UnreadRun | null {
   if (!seenTail || messages.length === 0) return null
   // Over the rows that have a server identity only: the reader's own queued or
@@ -141,6 +144,17 @@ export function findUnreadRun(
     if (durableMessageId(rows[i]) === seenTail) { at = i; break }
   }
   if (at < 0) return null
+  // The reader's own message, and everything above it, is seen whatever the
+  // marker says. The marker can only be saved from a row with a server
+  // identity, and a send is still provisional when the reader sends and leaves
+  // (an optimistic or queued bubble), so it stays on the reply BEFORE the send.
+  // Only a row `own` says is the reader's moves the boundary: a teammate's
+  // message in a shared Crew is as unseen as a reply. Without `own`, none does.
+  if (own) {
+    for (let i = rows.length - 1; i > at; i--) {
+      if (rows[i].role === 'user' && own(rows[i])) { at = i; break }
+    }
+  }
   // Only drawn rows start or count a run, or the divider would sit over nothing.
   const unseen = rows.slice(at + 1).filter((m) => !undrawn?.(m))
   if (unseen.length === 0) return null

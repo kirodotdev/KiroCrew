@@ -481,6 +481,10 @@ declare global {
     percent?: number
     bytesPerSecond?: number
     installHandoff?: 'windows-installer' | 'automatic-relaunch'
+    // On the feed lane's `installing`: the stage of the quit-time install, and
+    // whether the app comes back by itself afterwards. Absent from an older shell.
+    stage?: 'checking' | 'stopping' | 'preparing' | 'closing'
+    reopens?: boolean
     laneVersion?: string
     runningAheadOfLane?: boolean | null
     replayed?: boolean
@@ -522,6 +526,9 @@ declare global {
     policyGoverned?: boolean
     /** The version an overnight restart did not bring in; "" when none. */
     overnightFailed?: string
+    /** macOS: the version the start-time retry gave up on, while the app still
+     *  runs the version it left. "" when none. */
+    installRetryFailed?: string
   }
 
   interface UpdateResult {

@@ -79,7 +79,6 @@ logger = logging.getLogger(__name__)
 #: the config loader off a hot path's import graph.
 DECISION_POINT_NAMES = (
     "skills.select",
-    "tool.risk",
     "message.steer",
     "model.route",
     "compaction.keep",
@@ -115,18 +114,12 @@ LANE_JEV = LANE_ENDPOINT
 #: loop for a minute.
 _LLM_TIMEOUT_MIN_SECS, _LLM_TIMEOUT_MAX_SECS = _provider.SESSION_LLM_TIMEOUT_WINDOW
 
-#: Points whose request carries TOOL-CALL ARGUMENTS, and which therefore need the
-#: keystone's ``tool_args`` scope on top of consent itself
-#: (``consent.consented_tool_args``). A point is in here because of what it SENDS:
-#: consent covers only the text the owner reviewed (the message excerpt and the
-#: candidate descriptions), so an absent scope refuses the point outright.
-POINTS_NEEDING_TOOL_ARGS = frozenset({"tool.risk"})
-
 #: Points whose request carries a WHOLE SLOT TRANSCRIPT -- the conversation text and
 #: every tool input in it -- and which therefore need the keystone's ``compaction``
-#: scope (``consent.consented_compaction``). Separate from ``tool_args`` (the
-#: arguments of the call about to run): this is everything the session has run, in
-#: a request one to two orders of magnitude larger.
+#: scope (``consent.consented_compaction``). Separate from ``tool_args`` (one
+#: tool-call argument, the request scope a sub-agent start's route asks with): this
+#: is everything the session has run, in a request one to two orders of magnitude
+#: larger.
 POINTS_NEEDING_COMPACTION = frozenset({"compaction.keep"})
 
 #: Points whose request carries the TEXT OF RECALLED MEMORIES, and which therefore
@@ -445,7 +438,7 @@ def _consented_for(
     install without consent must cost nothing, and the governed probe writes an
     audited SEL row on every evaluation.
 
-    *point* lets a scoped point (:data:`POINTS_NEEDING_TOOL_ARGS` and the like) be
+    *point* lets a scoped point (:data:`POINTS_NEEDING_COMPACTION` and the like) be
     refused on a keystone that consents to sending but not to THAT category. It is
     checked here, not in the IO-free :func:`_sampled`, to reuse this keystone read.
     ``None`` asks for no scope.
@@ -520,7 +513,6 @@ _unscoped_warned: set[str] = set()
 #: ``test_decisions_memory_text_scope.py`` and ``test_decisions_consent.py`` pin the two
 #: against each other.
 POINT_SCOPE_KEYS: dict[str, str] = {
-    **{p: _consent.STATE_KEY_TOOL_ARGS for p in POINTS_NEEDING_TOOL_ARGS},
     **{p: _consent.STATE_KEY_COMPACTION for p in POINTS_NEEDING_COMPACTION},
     **{p: _consent.STATE_KEY_MEMORY_TEXT for p in POINTS_NEEDING_MEMORY_TEXT},
     **{p: _consent.STATE_KEY_NUDGE_EVIDENCE for p in POINTS_NEEDING_NUDGE_EVIDENCE},
@@ -535,7 +527,6 @@ POINT_SCOPE_KEYS: dict[str, str] = {
 #: which for a gate whose open state sends conversation text means sending a
 #: category nobody consented to.
 _POINT_SCOPES: dict[str, tuple[str, str]] = {
-    **{p: ("consented_tool_args", "tool-call arguments") for p in POINTS_NEEDING_TOOL_ARGS},
     **{
         p: ("consented_compaction", "the conversation and its tool-call inputs")
         for p in POINTS_NEEDING_COMPACTION
@@ -1071,6 +1062,33 @@ def scrub_reason(
     return ERROR_SCRUBBED_URL if flagged else None
 
 
+def _encodable(state: dict | str, questions: list[Question]) -> tuple[dict | str, list[Question]]:
+    """The request with no half of a surrogate pair in it (``credential_cut.well_formed``).
+
+    A request body is UTF-8, which cannot hold one, so one such character in a page's
+    text, a turn or a skill's name would fail the whole decision. A request with none,
+    which is nearly every one, is returned as it is."""
+    import json
+
+    from kiro_crew.credential_cut import each_string, well_formed
+
+    texts = [json.dumps(state, ensure_ascii=False, default=str)]
+    texts += [text for question in questions for text in question_texts(question)]
+    if all(well_formed(text) is text for text in texts):
+        return state, questions
+
+    def fixed(value: Any) -> Any:
+        # A question's option and its rubric keep one name, so no alias here.
+        if isinstance(value, dict):
+            return {fixed(k): fixed(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [fixed(v) for v in value]
+        return well_formed(value) if isinstance(value, str) else value
+
+    rebuilt = [replace(q, **{k: fixed(v) for k, v in vars(q).items()}) for q in questions]
+    return each_string(state, well_formed), rebuilt
+
+
 def _request_needs(
     questions: Sequence[Question], images: Mapping[str, ImageAsset] | None = None
 ) -> frozenset[str]:
@@ -1447,6 +1465,8 @@ async def decide(
     # For every lane but the judge's LLM one this is ``provider.model`` with the
     # same fallback the System One client applies, unchanged.
     model = lane_model(cfg, lane=lane)
+    # Before the scrub, so what is scanned is what is sent.
+    state, questions = _encodable(state, questions)
     # The scrub runs first: the list check below writes the model id to the SEL,
     # so an id the scrub refuses (a pasted credential) never reaches that row.
     refusal = scrub_reason(state, questions, model=model, unclipped=unclipped)

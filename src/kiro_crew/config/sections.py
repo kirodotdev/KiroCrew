@@ -111,6 +111,7 @@ from kiro_crew.config.sections_agent import (  # noqa: F401
     coerce_fallback_model,
     yolo_duration_to_secs,
 )
+from kiro_crew.config.sections_agent_capacity import CAPACITY_META  # noqa: F401
 from kiro_crew.config.sections_agent_env import (  # noqa: F401
     _PRIVATE_NETWORKS,
     AGENT_ENV_CREDENTIAL_CLASS,
@@ -165,6 +166,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     _VALID_JAIL_MODES,
     _WARNED_AGENT_FIELDS,
     _YOLO_DURATION_SECS,
+    AGENT_STARTED_TURNS_HELP,
     BACKGROUND_WORKER_AGENTS,
     BOT_BACKGROUND_ROLE,
     CODEX_EXTERNAL_SANDBOX_HELP,
@@ -176,6 +178,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     KAS_AUTH_CALLBACK,
     KAS_AUTH_MACHINE,
     KAS_AUTH_MODES,
+    KAS_AUTO_BACKGROUND_META,
     KAS_BUNDLE_DEFAULT_URL,
     KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP,
     KAS_MACHINE_HELP,
@@ -191,6 +194,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     OPTIMIZER_INSTRUCTIONS_MAX_CHARS,
     PROVIDER_LIST_META,
     ROLE_MODEL_KEYS,
+    SELF_APPLY_REQUESTS,
     TASK_KINDS,
     YOLO_UNTIL_SHUTDOWN,
     _bot_name_char,
@@ -206,6 +210,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     _unselectable_failover_names,
     _validated_completion_keep,
     _warn_agent_field_once,
+    clean_self_apply,
     coerce_effort,
     coerce_kas_bundle_url,
     coerce_member_approval_mode,
@@ -297,8 +302,13 @@ from kiro_crew.config.sections_computer_use import (  # noqa: F401
 )
 from kiro_crew.config.sections_dashboard import (  # noqa: F401
     _MANAGED_SERVICE_ENV,
+    ALL_CHATS_CHOICES,
+    ALL_CHATS_NORMAL,
+    ALL_CHATS_OFF,
+    ALL_CHATS_VALUES,
     DEFAULT_APPROVAL_MODES,
     EXTERNAL_TERMINAL_APPS,
+    FEATURE_PREVIEW_DEFAULT_ON,
     FEATURE_PREVIEW_FLAGS,
     FEATURE_PREVIEW_REQUIRES,
     LEGACY_FEATURE_PREVIEW_ALIASES,
@@ -317,7 +327,11 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
     DashboardConfig,
     JiraAuthEntry,
     LinkPatternRule,
+    all_chats_choice,
+    all_chats_stored,
+    dashboard_replacing_non_object,
     normalize_verbosity,
+    previews_replacing_non_object,
 )
 from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
     _BITBUCKET_CLOUD_HOSTS,
@@ -472,8 +486,15 @@ from kiro_crew.config.sections_limits import (  # noqa: F401
     parse_autocompact_pct,
     read_warm_task_brief_away_minutes,
 )
+from kiro_crew.config.sections_pods import (  # noqa: F401
+    POD_SIGN_IN_API_KEY,
+    POD_SIGN_IN_HOST,
+    POD_SIGN_IN_HOST_LOGIN,
+    POD_SIGN_IN_MODES,
+    PodsConfig,
+    coerce_pod_sign_in,
+)
 from kiro_crew.config.sections_session import (  # noqa: F401
-    BOT_MAX_WORKERS_CONDUCTING,
     BOT_MAX_WORKERS_DEFAULT,
     BOT_MAX_WORKERS_MAX,
     BOT_MAX_WORKERS_MIN,
@@ -650,6 +671,7 @@ logger = logging.getLogger("kiro_crew.config.loader")
 #: Owner modules, lowest layer first: the first one binding a name answers a read of it.
 _OWNERS = (
     "kiro_crew.config.sections_defaults",
+    "kiro_crew.config.sections_agent_capacity",
     "kiro_crew.config.sections_agent_env",
     "kiro_crew.config.sections_agent_fields",
     "kiro_crew.config.sections_agent",
@@ -665,6 +687,7 @@ _OWNERS = (
     "kiro_crew.config.sections_stt",
     "kiro_crew.config.sections_browser",
     "kiro_crew.config.sections_computer_use",
+    "kiro_crew.config.sections_pods",
     "kiro_crew.config.sections_files",
     "kiro_crew.config.sections_decisions",
     "kiro_crew.config.sections_telemetry",

@@ -199,11 +199,19 @@ async def _gateway(
 
     install_usage_fake()
 
-    # Ensure Node >= 16 so frontend builds work (avoids legacy fallback).
+    # Ensure Node >= 16 so frontend builds work (avoids legacy fallback). Off the
+    # event loop: a timed-out probe also waits for the tree it started to stop.
+    import threading  # here, not at module level: this facade's runtime imports are frozen
+
     from kiro_crew.cli import _ensure_node, _node_ok  # circular import: cli -> cli_server -> cli
 
-    if not _node_ok():
-        _ensure_node()
+    node_probe_stop = threading.Event()
+    try:
+        if not await asyncio.to_thread(_node_ok, stop=node_probe_stop):
+            await asyncio.to_thread(_ensure_node, stop=node_probe_stop)
+    finally:
+        # A cancelled await (a Ctrl-C) leaves its thread waiting; this ends the probe.
+        node_probe_stop.set()
 
     # Resolve the dashboard's React build. Skipped in slack-only mode since no
     # dashboard will be served. When the prebuilt dist/ is missing the gateway
@@ -232,7 +240,10 @@ async def _gateway(
                 "Could not restore the launchd live-gateway launcher: %s", exc
             )
 
-    if not config_path().exists():
+    # A link whose target is gone reads as absent, but it is the owner's file: a
+    # default saved through it would replace the owner's settings.
+    cfg_file = config_path()
+    if not await asyncio.to_thread(lambda: cfg_file.exists() or cfg_file.is_symlink()):
         cfg = KiroCrewConfig()
         # Boot has installed the context, so an edition's default STT provider is
         # known here; seeding the field default would persist ``local`` as a choice.
@@ -302,7 +313,14 @@ async def _run_task(args: argparse.Namespace) -> None:
     # CALLER CONTRACT (vector_memory_lifecycle.py): async callers offload init() — it is
     # blocking file IO end to end (sqlite connect, migrations, lockdown pass)
     # and would stall the loop.
-    await asyncio.to_thread(vector_memory.init)
+    try:
+        await asyncio.to_thread(vector_memory.init)
+    except Exception as exc:
+        # A damaged memory.db is one error line and the repair advice, exit 1.
+        from kiro_crew.memory_startup import exit_if_memory_db_damaged
+
+        exit_if_memory_db_damaged(vector_memory._db_path, exc)
+        raise
     # Embeddings are always-on: wire the factory; bind embed_fn when the model
     # is already present, or when an Ollama server makes the vectors (no model
     # file). Deliberately NO download kick here — `kirocrew run` is a one-shot

@@ -639,7 +639,9 @@ class TestReinjectedAfterCompaction:
         _seed_verbosity("concise")
         msg, _ = _builder(tmp_path).build_message("carry on", is_new_session=False)
         assert "[REINJECTED AFTER COMPACTION" not in msg
-        assert _folded(_RESPONSE_PREFERENCES_HEADER) not in msg
+        # A plain follow-up gets the one-line reminder, not the full rules.
+        assert "Concise mode is on" not in msg
+        assert msg.count("## Reply style: Concise (still on)") == 1
 
     def test_not_duplicated_on_a_new_session(self, tmp_path):
         """A new session already carries it in session context."""

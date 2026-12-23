@@ -84,7 +84,7 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/context.py", "read_newest_first"),
         ("kiro_crew/context.py", "read_oldest_first"),
         ("kiro_crew/context.py", "recent"),
-        ("kiro_crew/context_assembly/turn_message.py", "recent"),
+        ("kiro_crew/context_assembly/turn_message_skills.py", "recent"),
         # Resume's cursor: counts slot detail's full-reader corpus, renders nothing;
         # and the chat's own history search pages that corpus, as slot detail does.
         ("kiro_crew/dashboard/archived_prefix.py", "read_messages_chained_full"),

@@ -14,7 +14,7 @@ attempt was never mirrored, so it runs unmirrored, as with no client at all.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -31,18 +31,25 @@ async def wait_for_slack_reconnect(state: Any) -> None:
         await wait()
 
 
-# (title, body, dashboard copy id): the bell reads the copy in the dashboard's language.
-REPLY_NOTICE = (
+class SlackNotice(NamedTuple):
+    """A not-delivered notice. The bell reads ``copy_id`` in the dashboard's language."""
+
+    title: str
+    body: str
+    copy_id: str
+
+
+REPLY_NOTICE = SlackNotice(
     "Slack: reply not delivered",
     "Reconnect Slack in Settings. The reply is in the dashboard.",
     "slack_reply_not_delivered",
 )
-APPROVAL_NOTICE = (
+APPROVAL_NOTICE = SlackNotice(
     "Slack: approval not posted",
     "Answer it in the dashboard, then reconnect Slack in Settings.",
     "slack_approval_not_posted",
 )
-TURN_END_NOTICE = (
+TURN_END_NOTICE = SlackNotice(
     "Slack: thread not tidied",
     "Reconnect Slack in Settings. The turn's progress line is still in its Slack thread.",
     "slack_thread_not_tidied",
@@ -55,7 +62,7 @@ def slack_reply_client(
     channel: str,
     *,
     turn: Any = None,
-    notice: tuple[str, str, str] = REPLY_NOTICE,
+    notice: SlackNotice = REPLY_NOTICE,
 ) -> Any:
     """The published Slack client a send owed to a linked thread posts with.
 
@@ -72,12 +79,12 @@ def slack_reply_client(
         if getattr(turn, "_mirror_owner_told", False):
             return None
         turn._mirror_owner_told = True
-    logger.warning("Slack did not reconnect: %s for %s", notice[0], session_key)
+    logger.warning("Slack did not reconnect: %s for %s", notice.title, session_key)
     state.notify(
         "agent",
-        notice[0],
-        notice[1],
+        notice.title,
+        notice.body,
         meta={"session_key": session_key, "channel": channel},
-        i18n={"id": notice[2]},
+        i18n={"id": notice.copy_id},
     )
     return None

@@ -4,7 +4,7 @@ import { escapeFromAnotherDialog, escapeFromOpenMenu } from '../../../components
 import { isEditableTarget } from '../../../utils/editableTarget'
 
 /** An open dialog that is not inside the card (the command bar, a Modal) holds Escape even when focus is not in it. */
-const dialogOutside = (card: Element | null) => Array.from(document.querySelectorAll('[role="dialog"]:not([data-escape-passthrough])')).some(d => !card?.contains(d))
+const dialogOutside = (card: Element | null) => Array.from(document.querySelectorAll('[role="dialog"]')).some(d => !card?.contains(d))
 
 /** A key press the graph must leave alone: one an IME is composing (`isComposing`, or keyCode 229 where a
  *  browser reports it without the flag), or one another surface owns. */

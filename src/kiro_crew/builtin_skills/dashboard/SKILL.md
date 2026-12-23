@@ -30,6 +30,9 @@ holds the markup, CSS and script; it is the only view, and a stored view of
 blocks is read back as `view.html`. Every field read by a binding or a script belongs in `model`.
 The gateway derives `kind` and `bound_to` from the caller. Saving stores a
 draft; `dashboard_apply` with no arguments makes it a new live version.
+For a page too large to send in one call, write the HTML to a file in your
+working directory or `$KIROCREW_SCRATCH` and pass its absolute path as
+`view_file` instead of `view`.
 
 The save runs the page once, offline, over a synthetic copy of the current
 record: the same fields, list lengths, nulls and types, with invented values.

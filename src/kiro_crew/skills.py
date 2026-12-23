@@ -95,6 +95,7 @@ from kiro_crew.skill_runtime import delivery as _delivery
 from kiro_crew.skill_runtime import listing as _listing
 from kiro_crew.skill_runtime import read_credit as _read_credit
 from kiro_crew.skill_runtime import search as _search
+from kiro_crew.skill_runtime import shared_walk as _shared_walk  # noqa: F401
 from kiro_crew.skill_runtime import versions as _versions
 from kiro_crew.skill_runtime.authoring import SkillHasNestedSkills
 from kiro_crew.skill_runtime.catalog import (  # noqa: F401
@@ -754,6 +755,19 @@ class SkillsLoader:
         ``skill_runtime.read_credit.resolve_tool_read_keys``.
         """
         return _read_credit.resolve_tool_read_keys(self, tool_name, raw_params, command)
+
+    def resolve_tool_read_openings(
+        self,
+        tool_name: str = "",
+        raw_params: dict | None = None,
+        command: str | None = None,
+    ) -> dict[str, str]:
+        """``resolve_tool_read_keys``, each key mapped to its file's opening text.
+
+        Filesystem-bound: callers keep it off the event loop. Contract and rationale:
+        ``skill_runtime.read_credit.resolve_tool_read_openings``.
+        """
+        return _read_credit.resolve_tool_read_openings(self, tool_name, raw_params, command)
 
     def credit_skill_reads(self, keys: list[str]) -> None:
         """Record a delivery for each key in *keys*. Best-effort, never raises.

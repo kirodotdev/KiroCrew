@@ -501,9 +501,14 @@ def stamp_startup(apps: list[dict[str, Any]], *, owner: bool) -> None:
     """Add each listed app's ``startup`` row in place. Blocking: run off the event loop.
 
     Only the owner's dashboard mounts startup modules, so every other caller is told
-    ``denied`` rather than ``admitted``.
+    ``denied`` rather than ``admitted``. A ``list_apps`` row already holds its parsed
+    manifest: one that declares no ``ui.startup`` gets no row without a second read.
+    A declared entry, or a manifest the listing could not read (``{}``), is read here.
     """
     for app in apps:
+        listed = app.get("manifest")
+        if isinstance(listed, dict) and listed and not _declared_entry(listed):
+            continue
         try:
             row = _app_state(str(app.get("name", "")))
         except Exception:  # noqa: BLE001 -- one bad app must not fail the list

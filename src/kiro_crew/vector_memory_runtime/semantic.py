@@ -661,10 +661,12 @@ def write_value(
     retirement_embedding: list[float] | None = None,
     retirement_embedding_resolved: bool = False,
     retirement_value_json: str | None = None,
+    proposals: list[tuple[int, bool]] | None = None,
 ) -> tuple[SemanticRejectCode, str] | None:
     """Write a semantic memory entry with full validation pipeline.
 
-    Returns None if written, (code, message) if rejected.
+    Returns None if written, (code, message) if rejected. A write kept as a review
+    proposal also appends ``(proposal id, the row is removed)`` to *proposals*.
 
     *facets* stamps the crew lineage's carve axes and is ignored on v1. It is
     applied only on a SUCCESSFUL write, so a rejected value leaves no axis
@@ -718,6 +720,7 @@ def write_value(
         retirement_embedding=retirement_embedding,
         retirement_embedding_resolved=retirement_embedding_resolved,
         retirement_value_json=retirement_value_json,
+        _proposals=proposals,
     )
     if conflict is not None:
         logger.info("Semantic write rejected for %r: %s", key, conflict)

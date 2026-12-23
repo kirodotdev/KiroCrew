@@ -50,8 +50,10 @@ from kiro_crew.acp import (
     kas_profile,
     kas_wire,
     mcp_block_refresh,
+    raw_sdk_tasks,
 )
 from kiro_crew.acp._dispatch import (
+    add_credits,
     classify_notification,
     is_unattributed_error_candidate,
     parse_metadata,
@@ -72,6 +74,7 @@ from kiro_crew.acp.elicitation import (
     is_elicitation_request,
 )
 from kiro_crew.acp.end_token import drop_end_token
+from kiro_crew.acp.failure_text_hold import hold_read_receipts
 from kiro_crew.acp.prompt_blocks import (
     SentImageLedger,
     StagedImages,
@@ -126,6 +129,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     claude_steer_runs,
 )
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR
 from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
 from kiro_crew.metrics.chat_runtime_share import (
     chat_leases_on,
@@ -670,7 +674,7 @@ async def _run_turn(
     self._turn_steering_denied = False
     self._steers_proven = []
     self._steers_accepted = []
-    claude_steer_runs(self).reset()
+    claude_steer_runs(self).start_turn(raw_sdk_tasks.track_turn(self))
     self._held_steers_unanswered = set()
     # A goose steer still unechoed was discarded with its run; its caller already
     # queued the text on the turn's teardown (``steer_needs_loss_recovery``).
@@ -1085,7 +1089,8 @@ async def _run_turn(
     self._engine_fallback.begin_prompt(self)
     # Credits reported between turns belong to no turn's window; this turn
     # bills them (see ``_track_metadata``).
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
 
     # send_request must be inside the turn-state guard: _turn_done was just
@@ -1207,11 +1212,15 @@ async def _run_turn(
         self._runtime, "acp_backend", ""
     ) in ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR and not prompt_is_adapter_command(_params)
     _held: list[AcpEvent] = []
-    _dispatch = drop_end_token(
+    _turn_events = (
         self._dispatch_events(req_id, timeout, extract_command_result=extract_command_result)
         if observe_idle is None
         else self._dispatch_events(req_id, timeout, observe_idle=observe_idle)
     )
+    if getattr(self._runtime, "acp_backend", "") in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
+        # A failed request's text must not mark a steer read.
+        _turn_events = hold_read_receipts(_turn_events, claude_steer_runs(self))
+    _dispatch = drop_end_token(_turn_events)
     try:
         if self._cancelled and self._prompt_written:
             # A Stop that landed while this prompt was being built wrote its
@@ -1493,7 +1502,8 @@ async def _close_abandoned_turn(self: AcpSessionHandle, *, bill: bool = False) -
         params = msg.params if isinstance(msg.params, dict) else {}
         action = self._classify(msg)
         if action == "metadata":
-            self.last_prompt_stats.credits += parse_metadata(params)[1]
+            stats = self.last_prompt_stats
+            stats.credits = add_credits(stats.credits, parse_metadata(params)[1])
         elif action == "update" and self._runtime.acp_backend == ACP_BACKEND_KAS:
             update = params.get("update")
             if not isinstance(update, dict) or update.get("sessionUpdate") != UPDATE_SESSION_INFO:

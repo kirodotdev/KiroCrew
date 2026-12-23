@@ -79,6 +79,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import (
     crew_api_approvals,
+    crew_api_bot_messaging_routes,
     crew_api_conversations,
     crew_api_embed,
     crew_api_entry_grants,
@@ -103,6 +104,7 @@ from kiro_crew.dashboard.crew_api_artifacts import (
     api_artifact_list,
     api_artifact_read,
 )
+from kiro_crew.dashboard.crew_api_bot_create import api_bot_create
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bot_wake import api_bot_wake, lose_running_wakes
 from kiro_crew.dashboard.crew_api_bots import api_bots
@@ -135,6 +137,7 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
     read_route,
     update_route,
 )
+from kiro_crew.dashboard.crew_api_owner_bot_register import register_route
 from kiro_crew.dashboard.crew_api_owner_cards import (
     DECIDE_OPERATION,
     api_owner_card_decision,
@@ -234,6 +237,9 @@ def register(app: web.Application) -> None:
     # Twins of the Bot profile's routes (/api/members, /api/agents), for the machine owner alone
     # (crew_api_owner_bot_config).
     app.router.add_get("/v1/crew/owner/bots/{slug}", read_route(handlers.api_members))
+    app.router.add_put(
+        "/v1/crew/owner/bots/{slug}", register_route(handlers.api_kirocrew_agents_create)
+    )
     app.router.add_patch(
         "/v1/crew/owner/bots/{slug}", update_route(handlers.api_kirocrew_agent_update)
     )
@@ -334,12 +340,17 @@ def register(app: web.Application) -> None:
     # No bearer and entry port only: an entry grant's secret buys its token here.
     app.router.add_post("/v1/crew/token", crew_api_entry_grants.api_token)
     app.router.add_get("/v1/crew/bots", api_bots)
+    # Only an installed App's credential makes a Bot from its template (crew_api_bot_create).
+    app.router.add_post("/v1/crew/bots", api_bot_create)
     app.router.add_get("/v1/crew/bots/{bot_id}/goals", api_bot_goals)
     app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
     app.router.add_post("/v1/crew/bots/{bot_id}/wake", api_bot_wake)
     app.router.add_get(CHATS_PATH, api_chats)
     app.router.add_get(CHAT_ITEMS_PATH, api_chat_items)
     app.router.add_get(CHAT_STREAM_PATH, api_chat_stream)
+    # Bot messaging for the Bot page, owner only: a light table whose handlers
+    # import crew_api_bot_messaging only once the preview is on.
+    crew_api_bot_messaging_routes.register(app)
     app.router.add_get("/v1/crew/artifacts", api_artifact_list)
     app.router.add_post("/v1/crew/artifacts", api_artifact_create)
     app.router.add_get("/v1/crew/artifacts/{artifact_id}", api_artifact_read)

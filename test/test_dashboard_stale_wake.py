@@ -1,6 +1,6 @@
-"""Waking a Bot for its out-of-date Dashboard fields (preview ``dashboard_stale_wake``).
+"""Waking a Bot for its out-of-date Dashboard fields (every build but LTS).
 
-The out-of-date line (``dashboard_stale_fields``) reached a Bot only inside a turn, so a
+The out-of-date line (``dashboard_agentic.stale_line``) reached a Bot only inside a turn, so a
 Bot with neither Daily Goal Reminder nor Heartbeat on kept a stale field until someone
 talked to it. The gateway's one stale-wake cron job now starts one hidden turn in that
 Bot's own thread (:mod:`kiro_crew.dashboard.stale_wake`). Each test below fails when its
@@ -18,7 +18,11 @@ piece of the change is removed:
   the tick after the queue empties never wakes it;
 * a book that is there but cannot be read wakes no one and is kept -- read it as empty
   and a Bot woken inside the floor is woken again, and the save drops every other row;
-* preview off: no wake, and the job is removed and never installed;
+* a job the owner paused stays paused through a restart -- re-add it enabled and paid
+  wakes resume with no one asking;
+* an LTS build: no wake, and the job is removed and never installed; any other build
+  wakes whatever ``dashboard.feature_previews`` holds -- read a stored switch again and
+  a stored ``false`` stops it;
 * a tick that woke no one writes no run-history row -- drop the ``quiet_run`` check in
   the run recorder and every ten-minute tick adds one to the shared, capped index.
 """
@@ -70,7 +74,7 @@ def _slot(**extra: Any) -> Any:
 def world(tmp_path, monkeypatch):
     """One Bot whose stale fields the test sets, with every wake recorded."""
     monkeypatch.setattr(stale_wake, "data_home", lambda: tmp_path)
-    monkeypatch.setattr(stale_wake, "switch_state", lambda: True)
+    monkeypatch.setattr(stale_wake, "enabled", lambda: True)
     monkeypatch.setattr(stale_wake, "bots", lambda: [(SLUG, MEMBER, SLOT_KEY)])
     w = SimpleNamespace(stale=[], now=1_000_000.0, turns=[], records=[], slot=_slot())
     monkeypatch.setattr(
@@ -217,25 +221,14 @@ def test_a_queued_thread_starts_no_turn_and_is_woken_once_its_queue_empties(
     assert world.records == [["headline"]]
 
 
-def test_with_the_preview_off_nothing_wakes_and_the_job_removes_itself(world, monkeypatch) -> None:
-    monkeypatch.setattr(stale_wake, "switch_state", lambda: False)
-    world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
-    crons = _Crons([SimpleNamespace(id="j1", managed_by=stale_wake.MANAGED_KEY, enabled=True)])
-    assert asyncio.run(stale_wake.fire(_State(world.slot), crons)) == "skipped: the preview is off"
-    assert world.turns == [] and world.records == []
-    assert crons.removed == ["j1"] and crons.added == []
-
-
-def test_a_config_that_cannot_be_read_wakes_no_one_and_keeps_the_job(world, monkeypatch) -> None:
-    monkeypatch.setattr(stale_wake, "switch_state", lambda: None)
+def test_in_an_lts_build_nothing_wakes_and_the_job_removes_itself(world, monkeypatch) -> None:
+    monkeypatch.setattr(stale_wake, "enabled", lambda: False)
     world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
     crons = _Crons([SimpleNamespace(id="j1", managed_by=stale_wake.MANAGED_KEY, enabled=True)])
     out = asyncio.run(stale_wake.fire(_State(world.slot), crons))
-    assert out == "skipped: the config could not be read"
-    assert world.turns == [] and crons.removed == []
-    # The config watcher path keeps it too.
-    asyncio.run(stale_wake.sync_job(crons))
-    assert crons.removed == [] and crons.added == []
+    assert out == "skipped: off in the LTS edition"
+    assert world.turns == [] and world.records == []
+    assert crons.removed == ["j1"] and crons.added == []
 
 
 def test_the_row_is_saved_before_the_turn_starts(world, monkeypatch, tmp_path) -> None:
@@ -332,6 +325,22 @@ class _Crons:
         self.removed.append(job_id)
         self.jobs = [j for j in self.jobs if j.id != job_id]
 
+    async def remove_job_if_async(
+        self, job_id: str, *, expected_revision: str, revision_of: Any, **_kw: Any
+    ) -> str:
+        # The store's compare-and-delete: the row as it stands now, not the listed one.
+        self.before_locked_remove()
+        row = next((j for j in self.jobs if j.id == job_id), None)
+        if row is None:
+            return "not_found"
+        if revision_of(row) != expected_revision:
+            return "changed"
+        await self.remove_job_async(job_id)
+        return "removed"
+
+    def before_locked_remove(self) -> None:
+        return None
+
     async def add_managed_job_async(self, key: str, **kw: Any) -> Any:
         self.added.append(kw["cron_expr"])
         job = SimpleNamespace(id="new", managed_by=key, enabled=True)
@@ -339,22 +348,67 @@ class _Crons:
         return job
 
 
-def test_the_job_exists_exactly_while_the_preview_is_on(monkeypatch) -> None:
+def test_the_job_exists_exactly_while_the_build_wakes(monkeypatch) -> None:
     crons = _Crons([])
-    monkeypatch.setattr(stale_wake, "switch_state", lambda: True)
+    monkeypatch.setattr(stale_wake, "enabled", lambda: True)
     asyncio.run(stale_wake.sync_job(crons))
     asyncio.run(stale_wake.sync_job(crons))
     assert crons.added == [stale_wake.TICK_EXPR]
     assert [j.managed_by for j in crons.jobs] == [stale_wake.MANAGED_KEY]
-    monkeypatch.setattr(stale_wake, "switch_state", lambda: False)
+    monkeypatch.setattr(stale_wake, "enabled", lambda: False)
     asyncio.run(stale_wake.sync_job(crons))
     assert crons.jobs == []
 
 
-def test_a_start_with_the_preview_off_removes_a_job_left_from_before(monkeypatch) -> None:
+def test_a_paused_job_stays_paused_through_a_restart_sync(monkeypatch) -> None:
+    """``kirocrew cron pause`` is how an owner stops every wake: the start-up sync keeps
+    the paused job as it is rather than replace it with an enabled one."""
+    paused = SimpleNamespace(id="j1", managed_by=stale_wake.MANAGED_KEY, enabled=False)
+    crons = _Crons([paused])
+    monkeypatch.setattr(stale_wake, "enabled", lambda: True)
+
+    async def _start() -> None:
+        stale_wake.schedule_sync(crons)
+        await asyncio.gather(*stale_wake._SYNC_TASKS)
+
+    asyncio.run(_start())
+    assert crons.jobs == [paused] and paused.enabled is False
+    assert crons.removed == [] and crons.added == []
+
+
+def test_a_pause_survives_a_start_of_an_lts_build_on_the_same_home(monkeypatch) -> None:
+    """An LTS start removes an enabled job but keeps a paused one, so the next start of
+    another build finds the pause rather than an empty store it fills with an enabled
+    job."""
+    paused = SimpleNamespace(id="j1", managed_by=stale_wake.MANAGED_KEY, enabled=False)
+    crons = _Crons([paused])
+    monkeypatch.setattr(stale_wake, "enabled", lambda: False)
+    asyncio.run(stale_wake.sync_job(crons))
+    assert crons.jobs == [paused] and crons.removed == []
+    monkeypatch.setattr(stale_wake, "enabled", lambda: True)
+    asyncio.run(stale_wake.sync_job(crons))
+    assert crons.jobs == [paused] and paused.enabled is False and crons.added == []
+
+
+def test_a_pause_that_lands_during_the_lts_removal_keeps_the_row(monkeypatch) -> None:
+    """The LTS sync lists an enabled job; a ``cron pause`` saved before the removal
+    takes the store lock keeps the paused row, compared under that lock."""
+    job = SimpleNamespace(id="j1", managed_by=stale_wake.MANAGED_KEY, enabled=True)
+    crons = _Crons([job])
+
+    def _pause_now() -> None:
+        job.enabled = False
+
+    crons.before_locked_remove = _pause_now
+    monkeypatch.setattr(stale_wake, "enabled", lambda: False)
+    asyncio.run(stale_wake.sync_job(crons))
+    assert crons.jobs == [job] and crons.removed == []
+
+
+def test_an_lts_start_removes_a_job_left_from_before(monkeypatch) -> None:
     # Its own tick may never reach the cleanup: the fire-time gate can refuse the run.
     crons = _Crons([SimpleNamespace(id="j1", managed_by=stale_wake.MANAGED_KEY, enabled=True)])
-    monkeypatch.setattr(stale_wake, "switch_state", lambda: False)
+    monkeypatch.setattr(stale_wake, "enabled", lambda: False)
 
     async def _start() -> None:
         stale_wake.schedule_sync(crons)
@@ -406,38 +460,25 @@ def test_a_damaged_book_reads_as_empty(monkeypatch, tmp_path, body) -> None:
     assert stale_wake.read_book() == {}
 
 
-def _previews(monkeypatch, previews: dict[str, bool]) -> None:
-    from kiro_crew.config import KiroCrewConfig
-
-    cfg = SimpleNamespace(
-        dashboard=SimpleNamespace(feature_previews=previews), degraded_sections=frozenset()
-    )
-    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
-
-
-@pytest.mark.parametrize("section", ["*", "dashboard"])
-def test_a_torn_config_reads_as_unknown_not_off(monkeypatch, section) -> None:
-    from kiro_crew.config import KiroCrewConfig
-
-    cfg = SimpleNamespace(
-        dashboard=SimpleNamespace(feature_previews={}), degraded_sections=frozenset({section})
-    )
-    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
-    assert stale_wake.switch_state() is None
-
-
 @pytest.mark.parametrize(
-    ("previews", "on"),
-    [
-        ({}, False),
-        ({"dashboard_stale_wake": True}, False),
-        ({"dashboard_stale_fields": True}, False),
-        ({"dashboard_stale_fields": True, "dashboard_stale_wake": True}, True),
-    ],
+    "previews",
+    [{}, {"dashboard_stale_fields": False}, {"dashboard_stale_fields": False, "webhooks": True}],
+    ids=["none", "stored-off", "stored-off-beside-another"],
 )
-def test_the_wake_needs_both_previews(monkeypatch, previews, on) -> None:
-    _previews(monkeypatch, previews)
-    assert stale_wake.enabled() is on
+def test_the_mark_and_the_wake_are_on_whatever_the_previews_hold(
+    monkeypatch, tmp_path, previews
+) -> None:
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"dashboard": {"feature_previews": previews}}), "utf-8")
+    monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: cfg_path)
+    assert dashboard_agentic.stale_fields_enabled() is True
+    assert stale_wake.enabled() is True
+
+
+def test_an_lts_build_neither_marks_nor_wakes(monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+    assert dashboard_agentic.stale_fields_enabled() is False
+    assert stale_wake.enabled() is False
 
 
 def test_the_stale_state_carries_each_fields_write_stamp(monkeypatch) -> None:
@@ -480,7 +521,7 @@ def test_the_stale_state_carries_each_fields_write_stamp(monkeypatch) -> None:
     )
     assert dashboard_agentic.member_stale_state(SLUG, MEMBER) == ([], "")
     assert primed == [(SLOT_KEY, "agentic")]
-    # Preview off: nothing, so the job has nothing to wake for.
+    # An LTS build: nothing, so the job has nothing to wake for.
     monkeypatch.setattr(dashboard_agentic, "stale_fields_enabled", lambda: False)
     assert dashboard_agentic.member_stale_state(SLUG, MEMBER) == ([], "")
 
@@ -514,7 +555,7 @@ def test_the_wake_line_names_every_stale_field(monkeypatch) -> None:
 
 def test_only_a_tick_that_woke_someone_is_loud() -> None:
     assert stale_wake.quiet_outcome("nothing to wake")
-    assert stale_wake.quiet_outcome("skipped: the preview is off")
+    assert stale_wake.quiet_outcome("skipped: off in the LTS edition")
     assert not stale_wake.quiet_outcome("asked 1 Bot(s) to update")
     assert not stale_wake.quiet_outcome(
         "stopped: the wake book could not be saved (asked 0 Bot(s))"

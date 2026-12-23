@@ -14,7 +14,7 @@ Orchestrator fields read: ``_adaptive_controller``, ``_app_update_task``, ``_aut
 ``_socket_client``, ``_test_mode``, ``_update_check_task``, ``cron_svc``, ``dashboard_state``,
 ``heartbeat_svc``, ``sessions``, ``subagent_mgr``, ``task_runner``.
 Orchestrator fields written: ``_force_exit_claimed`` (by the signal-handler install),
-``_ctrl_c_marking`` (by the first Ctrl-C).
+``_ctrl_c_marking`` (by the first Ctrl-C), ``_shutdown_step`` (by the bounded cleanup).
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -57,8 +57,8 @@ if TYPE_CHECKING:
 
 async def _shutdown(self: GatewayOrchestrator) -> None:
     """Graceful cleanup of all services."""
-    # ``_shutdown_and_exit`` runs this whole method under
-    # ``wait_for(..., GRACEFUL_SHUTDOWN_SECS)``, so this is that bound's deadline.
+    # ``_shutdown_and_exit`` runs this whole method under an ``asyncio.timeout_at``
+    # deadline GRACEFUL_SHUTDOWN_SECS away, so this is that bound's deadline.
     graceful_deadline = asyncio.get_running_loop().time() + GRACEFUL_SHUTDOWN_SECS
     # Before any service a task run uses is stopped (memory just below, then the
     # MCP broker and sessions): a step those stops break is the shutdown, not the
@@ -117,6 +117,7 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         # before it is pushed, so the page reads both back on reconnect. New
         # sockets are refused from now on (``ws.api_ws``); the late
         # ``close_all_ws()`` below still stops the flush loop and turn heartbeat.
+        self._shutdown_step = "closing dashboard sockets"
         await self.dashboard_state.close_ws_for_shutdown()
     # The chats this stop cuts go to the last-stop record. `kirocrew resume`
     # resumes them, and the next boot does only when an update ran in between,
@@ -127,9 +128,11 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
 
     # A stop the desktop app sent before its relaunch is a planned restart.
     restarting = getattr(self.dashboard_state, "_shutdown_is_restart", False) is True
+    self._shutdown_step = "recording running chats"
     await restart_resume.record_running_slots(self.dashboard_state, stop=not restarting)
     self._memory_repair_stop.set()
     if self._memory_repair_task is not None:
+        self._shutdown_step = "stopping memory repair"
         self._memory_repair_task.cancel()
         await asyncio.gather(self._memory_repair_task, return_exceptions=True)
     if self._memory_startup is not None:
@@ -142,6 +145,7 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # the GRACEFUL_SHUTDOWN_SECS that saves active chat slots.
     replay = self._inbound_replay_task
     if replay is not None and not replay.done():
+        self._shutdown_step = "stopping the inbound replay"
         replay.cancel()
         with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError, Exception):
             await asyncio.wait_for(replay, timeout=1.0)
@@ -150,6 +154,7 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # running in its worker thread finishes on its own; this only stops new ones.
     profile_watch = self._profile_watch_task
     if profile_watch is not None and not profile_watch.done():
+        self._shutdown_step = "stopping the profile watch"
         profile_watch.cancel()
         with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError, Exception):
             await asyncio.wait_for(profile_watch, timeout=1.0)
@@ -161,6 +166,7 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # that saves active chat slots (this whole method runs under
     # GRACEFUL_SHUTDOWN_SECS). It is a daemon thread, so anything still running
     # after that dies at exit anyway.
+    self._shutdown_step = "stopping the policy refresher"
     with contextlib.suppress(Exception):
         from kiro_crew.platform.policy_distribution import stop_refresher
 
@@ -200,6 +206,7 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         # into the old file if a stop that early ever matters.
         if not getattr(self.dashboard_state, "_interrupted_restore_pending", False):
             interrupted = background_tasks.interrupted_snapshot()
+            self._shutdown_step = "saving background jobs"
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(
                     asyncio.to_thread(save_interrupted, interrupted), timeout=2.0
@@ -215,6 +222,7 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         # disk would block the loop). Offload to the bounded
         # subprocess_executor with a deadline so a slot's final save is
         # attempted off-loop and cannot stall the shutdown path.
+        self._shutdown_step = "saving chat history"
         try:
             await asyncio.wait_for(
                 asyncio.get_running_loop().run_in_executor(
@@ -233,6 +241,7 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         self.dashboard_state.file_indexes.stop_all()
 
     if installer_tasks or app_update_drain:
+        self._shutdown_step = "stopping update work"
         remaining = update_stop_deadline - asyncio.get_running_loop().time()
         _done, pending = await asyncio.wait(
             installer_tasks | app_update_drain, timeout=max(0.0, remaining)
@@ -258,6 +267,7 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # on which to kill the process tree and perform its bounded reap.
     repair_task = self._console_script_repair_task
     if repair_task is not None and not repair_task.done():
+        self._shutdown_step = "stopping the console-script repair"
         repair_task.cancel()
         await asyncio.gather(repair_task, return_exceptions=True)
 
@@ -282,6 +292,7 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # then runs inline under it.
     autonudge_shutdown_interrupted = False
     if self.autonudge_svc:
+        self._shutdown_step = "draining AutoNudge"
         drain_task = asyncio.create_task(
             self.autonudge_svc.shutdown(), name="gateway-shutdown-autonudge-drain"
         )
@@ -325,6 +336,8 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         autonudge_svc = self.autonudge_svc
         try:
             await self._stop_services_and_sessions(eager_spawns=eager_spawns)
+            # Not in the finally: a raise or cut above keeps the step it happened in.
+            self._shutdown_step = "settling AutoNudge writes"
         finally:
             if autonudge_svc:
                 # A cut made above frees the teardown; it does not make the drained
@@ -379,11 +392,13 @@ async def _stop_services_and_sessions(
     # await is the first bounded teardown step so a removal that keeps absorbing
     # cancellation cannot prevent AutoNudge's drain from running.
     if self._handler_tasks:
+        self._shutdown_step = "waiting for cancelled handlers"
         await asyncio.gather(*self._handler_tasks, return_exceptions=True)
 
     if self.cron_svc:
         from kiro_crew import cron as _cron_facade
 
+        self._shutdown_step = "stopping cron"
         try:
             await self.cron_svc.stop()
         finally:
@@ -404,6 +419,7 @@ async def _stop_services_and_sessions(
                 for fut in pending:
                     fut.cancel()
     if self.heartbeat_svc:
+        self._shutdown_step = "stopping the heartbeat"
         self.heartbeat_svc.stop()
         await self.heartbeat_svc.wait_closed()
 
@@ -411,6 +427,7 @@ async def _stop_services_and_sessions(
     # server would keep reading its chat app after the gateway is gone.
     from kiro_crew.channel_host.boot import stop_channel_host
 
+    self._shutdown_step = "stopping channel hosts"
     await stop_channel_host(self)
     from kiro_crew.channel_host.auto_boot import stop_auto_events
 
@@ -430,6 +447,7 @@ async def _stop_services_and_sessions(
     broker_stop.add_done_callback(self._background_tasks.discard)
 
     # Kill all ACP processes and close connections
+    self._shutdown_step = "closing sessions, channels and the dashboard"
     cleanup_tasks: list = []
     if self._adaptive_controller is not None:
         # Reached only past a live controller, so the module is resident
@@ -491,6 +509,7 @@ async def _stop_services_and_sessions(
     if self.dashboard_state:
         from kiro_crew.dashboard.crew_api_approvals import finish_writes_before_exit
 
+        self._shutdown_step = "finishing approval writes"
         await finish_writes_before_exit(self.dashboard_state, PERSISTENCE_DRAIN_GRACE_SECS, "stop")
 
     # AFTER the gather, not beside cancel_all() above: cancel_all() is what stops
@@ -499,14 +518,17 @@ async def _stop_services_and_sessions(
     # because ``close()`` is synchronous and waits for the store's writer lock --
     # on the loop that stalls shutdown behind an in-flight executor write.
     if self.subagent_mgr:
+        self._shutdown_step = "closing the subagent store"
         await asyncio.to_thread(self.subagent_mgr.close)
 
+    self._shutdown_step = "stopping memory startup"
     await asyncio.to_thread(self._stop_memory_startup)
 
     # close_all() above ended every ACP session, so a dashboard turn that was
     # mid-reply is now unwinding, and it saves the text its user watched stream
     # before it ends; the hard exit after this method would beat the save. After
     # the closes, so the steps above keep their share of the shutdown deadline.
+    self._shutdown_step = "waiting for cut turns"
     await wait_for_unwinding_turns(self.dashboard_state)
     # Keep the closed service reachable until every dashboard handler and
     # connection is gone. A slot close admitted during teardown must reach
@@ -525,9 +547,11 @@ async def _stop_services_and_sessions(
     if not getattr(self, "_test_mode", False):
         from kiro_crew.agent_sdk.drivers import acp as acp_driver
 
+        self._shutdown_step = "pruning skill views"
         await asyncio.to_thread(acp_driver.prune_skill_view_aliases_at_stop)
     # Shielded: a deadline cut ends this teardown, not the broker stop, which goes
     # on through the exit's own tail.
+    self._shutdown_step = "stopping the MCP broker"
     await asyncio.shield(broker_stop)
 
 
@@ -791,15 +815,15 @@ async def _shutdown_and_exit(
 
     # Exit status for the os._exit below. 0 for an operator stop (SIGTERM,
     # `systemctl stop`, Ctrl-C) so a restart-on-failure supervisor leaves
-    # the gateway down as asked. Non-zero when the stale-asset watchdog is
-    # what set the event: that shutdown exists ONLY to be restarted, and
-    # a supervisor with `Restart=on-failure` semantics never relaunches an
-    # exit 0, and an older unit file may lack `Restart=always`, leaving
-    # the gateway down. The watchdog has already
-    # returned (True on the vanish path) by the time it sets the event, so
-    # its task result is the signal; see shutdown_exit_code.
+    # the gateway down as asked. Non-zero when one of the self-initiated
+    # shutdowns below set the event: that shutdown exists ONLY to be
+    # restarted, and a supervisor with `Restart=on-failure` semantics never
+    # relaunches an exit 0, and an older unit file may lack `Restart=always`,
+    # leaving the gateway down.
+    # The first term, the stale-asset watchdog's, is 0 in every state: that
+    # watchdog never sets the event (see shutdown_exit_code).
     #
-    # The listener guard is the other self-initiated shutdown: it set the
+    # The listener guard is one self-initiated shutdown: it set the
     # event because the TCP listener died and could not be rebound, so the
     # process was alive but unreachable. That state must never be an
     # exit 0 either -- the supervisor has to relaunch it.
@@ -810,13 +834,13 @@ async def _shutdown_and_exit(
     # and reading only the primary would turn that escalation into an exit 0
     # the supervisor does not relaunch.
     #
-    # The persistence watchdog is a third self-initiated shutdown: it set
+    # The persistence watchdog is a second self-initiated shutdown: it set
     # the event because the data home stopped persisting after a healthy
     # boot (a seccomp filter inherited from a torn-down sandbox turning
     # file opens into ENOSYS). That cannot be cured in-process, so it must
     # exit non-zero too for the supervisor to relaunch a fresh process.
     #
-    # A refused bind address is a fourth: the policy refuses the address
+    # A refused bind address is a third: the policy refuses the address
     # the gateway listens on and the in-app restart could not run, so a relaunch is
     # what binds the address the policy permits.
     exit_code = (
@@ -884,10 +908,50 @@ async def _shutdown_and_exit(
     # Remote session environments stop with the gateway that drives them, in
     # parallel with the graceful shutdown and under their own ceiling.
     _env_stop = asyncio.create_task(_stop_session_environments())
+    # ``_shutdown`` writes each step's name to ``_shutdown_step`` as the step
+    # starts, so the warning below says which step the stop was in when its
+    # budget ran out or it raised. The deadline's step is read in the loop pass
+    # that cuts the stop, before the cut task resumes: a step that absorbs the
+    # cut can return, or let later steps rename ``_shutdown_step``.
+    self._shutdown_step = "starting"
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    deadline = started + GRACEFUL_SHUTDOWN_SECS
+    deadline_step = self._shutdown_step
+
+    def _read_deadline_step() -> None:
+        nonlocal deadline_step
+        deadline_step = self._shutdown_step
+
+    deadline_read = loop.call_at(deadline, _read_deadline_step)
+    graceful_bound = asyncio.timeout_at(deadline)
+    error: Exception | None = None
     try:
-        await asyncio.wait_for(self._shutdown(), timeout=GRACEFUL_SHUTDOWN_SECS)
-    except (asyncio.TimeoutError, Exception):
-        logger.warning("Graceful shutdown timed out — force exiting")
+        async with graceful_bound:
+            await self._shutdown()
+    except Exception as exc:
+        error = exc
+    finally:
+        deadline_read.cancel()
+    elapsed = loop.time() - started
+    # Only the bound's own expiry is a timeout: a TimeoutError a step raised
+    # before it (a lock or pool wait giving up) is an error like any other.
+    if graceful_bound.expired():
+        logger.warning(
+            "Graceful shutdown timed out after %.1fs in step %r — force exiting",
+            elapsed,
+            deadline_step,
+            # A cut's chain ends at the await it landed in and holds an error it
+            # replaced; an error raised after an absorbed cut is logged as raised.
+            exc_info=error,
+        )
+    elif error is not None:
+        logger.warning(
+            "Graceful shutdown failed after %.1fs in step %r — force exiting",
+            elapsed,
+            self._shutdown_step,
+            exc_info=error,
+        )
     await _sign_in_drain
     await _env_stop
     # The app backends this gateway spawned. The dashboard's cleanup hook stops
@@ -962,7 +1026,7 @@ async def _shutdown_and_exit(
     await drain_queued_writes(occasion="exit")
     # This is a hard exit too: os._exit skips atexit, so the log queue's
     # drain hook never runs here either. Without this the whole shutdown
-    # tail is lost -- including the "Graceful shutdown timed out" warning
+    # tail is lost -- including the graceful-shutdown deadline warning
     # logged a few lines up, the one record a stuck-shutdown post-mortem
     # actually needs. Bounded and off-loop so a wedged disk cannot delay
     # the exit (see drain_log_queue_before_hard_exit).

@@ -59,8 +59,8 @@ def worker_groups(
     }
     groups: list[DiffGroup] = []
     heads: dict[str, str] | None = None  # every tree's HEAD, read once when needed
-    spent = 0  # screened bytes, the view's share
-    scanned = 0  # raw bytes read, the refresh's work
+    view_bytes = 0
+    scanned_bytes = 0
     lost = False
     # Numbered by board position, so "Helper agent 2 of 5" is the board's second row.
     for index, row in enumerate(rows, start=1):
@@ -69,7 +69,7 @@ def worker_groups(
         if id(row) not in shown:
             lost = True  # a worker the plan leaves out ("+N more"): said, not read
             continue
-        if spent > MAX_VIEW_BYTES or scanned >= scan_bytes:
+        if view_bytes > MAX_VIEW_BYTES or scanned_bytes >= scan_bytes:
             lost = True  # either budget spent: the rest are left out, and said so
             break
         head = git_ops.branch_commit(cwd, row.branch)
@@ -86,13 +86,13 @@ def worker_groups(
         fork = git_ops.merge_base(cwd, "HEAD", head)
         if not fork or fork == head:
             continue
-        got = git_ops.commit_range_diff(cwd, fork, head, cap=scan_bytes - scanned)
+        got = git_ops.commit_range_diff(cwd, fork, head, cap=scan_bytes - scanned_bytes)
         if got is None:
             lost = True  # git failed on a branch with commits of its own
             continue
-        scanned += len(got[0])
+        scanned_bytes += len(got[0])
         body, cut = screen(got[0], got[1])
-        spent += len(body)
+        view_bytes += len(body)
         groups.append(
             DiffGroup(header=header(index, len(rows), row), tracked=body, tracked_truncated=cut)
         )

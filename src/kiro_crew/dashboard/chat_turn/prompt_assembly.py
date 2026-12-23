@@ -54,6 +54,7 @@ from kiro_crew.messaging.dispatch import (
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
+from kiro_crew.slack.turn_requester import end_goal_checkin
 from kiro_crew.user_json import wide_bom_reason
 
 if TYPE_CHECKING:
@@ -495,7 +496,7 @@ def _resolve_prompt_mention(
         return message, "not_found", ""
 
     # Parse @name from start of message — name ends at first whitespace or EOL
-    body = message[1:]  # strip leading @
+    body = message.removeprefix("@")
     parts = body.split(None, 1)
     mention = parts[0] if parts else body
     user_text = parts[1].strip() if len(parts) > 1 else ""
@@ -763,6 +764,7 @@ def _expand_dollar_skills(
             slot.agent or "kirocrew",
             project_dir=project_dir,
             provider_type=served_provider_label(served),
+            skills=skills,
         )
         resolved = skills.resolve_dollar_skills(message, project_dir, only=only)
     except Exception:
@@ -1171,6 +1173,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             ) or any(m.get("role") == "assistant" for m in slot.messages):
                 slot._pending_thread_parent = None
             else:
+                # The parent is text from Slack: a check-in that gains it is not the Bot's own.
+                end_goal_checkin(slot)
                 _thread_parent_kwargs = {
                     "channel_id": _parent_channel,
                     "thread_ts": _parent_thread,

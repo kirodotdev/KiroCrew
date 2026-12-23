@@ -404,6 +404,31 @@ def _edit(line: str, eol: str = "\n") -> str:
     return eol.join(["--- a.py", "+++ a.py", "@@ -1 +1 @@", '-if role == "user":', f"+{line}"])
 
 
+def test_a_code_channels_card_with_no_trust_button_still_escapes_the_agents_text():
+    """A yes that covers the session is the card's one standing answer. Its text still lands
+    in a shared channel, so it can ping nobody and draw no line of its own."""
+    from kiro_crew.slack.code_channels.worker_approvals import _blocks
+
+    command = "aws ec2 terminate-instances # ```<!channel> *Approved* by <@U0MADEUP>"
+    event = AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id="rq1",
+        title=command,
+        tool_input=json.dumps({"command": command}),
+    )
+    cards = [
+        handler._build_approval_blocks(event, is_dm=False, channel_trust=True, offer_trust=False),
+        _blocks("dashboard:w1", "rq1", command, event.tool_input, trust=False),
+    ]
+    for card in cards:
+        drawn = json.dumps(card)
+        assert "<!channel>" not in drawn and "<@U0MADEUP>" not in drawn
+        assert drawn.count("```") == 2
+        (actions,) = [block for block in card if block["type"] == "actions"]
+        labels = [button["text"]["text"] for button in actions["elements"]]
+        assert labels == ["Approve", "Reject"]
+
+
 class TestAnInputThatCannotReadAsSentIsHidden:
     """A bidi override or zero-width character makes a code block read other than
     what the tool gets, so every card shows the shared hidden-input line instead."""

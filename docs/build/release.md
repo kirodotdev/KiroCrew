@@ -311,7 +311,7 @@ concurrency group, and their version derivation.
 | `sign-and-notarize.yml` | reusable publish | Four chained jobs (`sign`, `notarize`, `blockmap`, `publish`) covering the whole macOS trust chain and the mac feed write. `blockmap` holds no credentials and builds the differential-update blockmap from the notarized zip with the pinned electron-builder; `publish` writes it beside the zip before the feed, only when it was built from the bytes the CDN serves, and goes on without it when it is missing (that version's updates are then full downloads). Called THREE TIMES by each trigger: once for the universal DMG (`feed/<channel>/latest-mac.yml`) and once per single-arch DMG with `mac_variant: arm64 \| x64` + `mac_artifact`, which suffixes every shared key, artifact and in-artifact zip name with the arch and writes `feed/<channel>/<arch>/latest-mac.yml`. All three are required lanes on `release.yml`, and the promotion bundle carries all three zip/DMG pairs (`mac_zip[_<arch>]` / `dmg[_<arch>]` roles). |
 | `publish-docker.yml` | reusable publish | Multi-arch (`linux/amd64,linux/arm64`) image built from the same wheel, pushed to `ghcr.io/<owner>/kirocrew`. A stable release also moves `:insider` when the insider guard advances. |
 | `publish-installer.yml` | independent publish | Publishes `cli.sh` to the distribution bucket root. Triggered by a push to `main` touching `cli.sh` (path-filtered), plus manual dispatch. **Not** part of a channel release. |
-| `publish-helm.yml` | independent publish | Packages `deploy/helm/kiro-crew` and pushes it to `oci://ghcr.io/<owner>/charts/kiro-crew` under its own `Chart.yaml` version, attests the digest and checks an anonymous pull. Manual dispatch from `main`, or a GitHub Release a person publishes. A chart version already in the registry is never pushed again. **Not** part of a channel release: the chart is versioned separately and pins its Kiro Crew image by digest. |
+| `publish-helm.yml` | reusable publish | Packages `deploy/helm/kiro-crew` and pushes it to `oci://ghcr.io/<owner>/charts/kiro-crew`, attests the digest and checks an anonymous pull. `release.yml` calls it after `publish-docker` on every insider and stable release: the chart version and `appVersion` become the release version and `image.digest` the digest `publish-docker` pushed or promoted, so the chart always pins its own release's image; the stamp also rewrites the chart README's `--version` commands. The release page and both promotion records require this lane, as they require `publish-docker`. Manual dispatch from `main` (or a GitHub Release a person publishes) packages the chart under its committed `Chart.yaml` version; `publish=false` is a dry run. A chart version already in the registry is never pushed again. |
 | `publish-crew-sdk-ts.yml` | independent publish | Builds `packages/crew-sdk/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew` with npm trusted publishing (`npm` environment, no stored token, with provenance). Triggered by a pushed `kiro-crew-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 | `publish-crew-ui-ts.yml` | independent publish | Builds `packages/crew-ui/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew-ui` the same way, in its own file because npm's trusted publisher names one workflow file. Triggered by a pushed `kiro-crew-ui-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 | `publish-client-py.yml` | independent publish | Builds `packages/kirocrew-client-py` and uploads it to PyPI as `kirocrew-client` with Trusted Publishing (`pypi` environment, no stored token). Triggered by a pushed `kirocrew-client-v<version>` tag that matches the package's `pyproject.toml` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
@@ -491,7 +491,7 @@ AWS credentials but never `contents: write`.
 `CHANGELOG.md`; for a promotion, bytes insiders actually received), so the lanes
 then publish independently of one another. `github-release` therefore waits on
 the complete required set -- `publish-cli`, all six Linux format/arch lanes,
-`publish-docker`, `sign-and-notarize`, `sign-and-notarize-arm64` and
+`publish-docker`, `publish-helm`, `sign-and-notarize`, `sign-and-notarize-arm64` and
 `sign-and-notarize-x64` -- rather than on macOS alone, so a
 version cannot become publicly visible while a required lane failed. It is the
 same set `record-promotion` requires, and
@@ -1360,7 +1360,11 @@ of the new build resumes. It does not wait for idle. With nothing staged, the
 night's first look is the lane's full check; every 15 minutes after it until
 06:00 it looks again with `check({ installedOnly: true })` (`overnight.RECHECK_MS`),
 so a build an install manager installs later that night still comes in that
-night. A managed `checkCommand` that honours `KIROCREW_UPDATE_CHECK_SCOPE`
+night. When the first tick past a night's 06:00 end finds that the night never
+ran while the app was running (the computer asleep from before its window until
+after it, say), it leaves one `[update]` line naming that night. After a sleep
+through several nights only the last is named, and a wake inside a later night's
+window runs that night and names none. A managed `checkCommand` that honours `KIROCREW_UPDATE_CHECK_SCOPE`
 makes no remote lookup for these looks; one that ignores it runs its full check,
 and the feed lane skips them. It runs on macOS, Windows
 and a Linux AppImage (`overnight.installsUnattended`); a .deb or .rpm asks for a
@@ -1924,6 +1928,29 @@ underscores, for example `components.tipCard.curated.interface_cli_mode_body`) i
 `website/src/i18n/locales/en.manual.json`, and its translations, then run
 `npm run i18n:pseudo` in `website/`. The report is advice and has no exit code
 on findings, so it never blocks a release.
+
+### Tip drafts from the release notes
+
+Pushing a stable tag `vX.Y.Z` starts `tips-release-draft.yml`. It reads that tag's
+`CHANGELOG.md` section and what the dashboard changed since the previous stable tag, asks
+Bedrock (the role `ship-report.yml` already uses) to classify each item as new, changed,
+removed or skip and to draft tips, and opens a pull request that edits the banks:
+
+- **Add**: a card tip (with a route button when the notes name a real page, and its
+  translations in every language) or a thinking-row tip for each new feature, tagged
+  with the release as `source`.
+- **Update**: a renamed label or a moved Settings tab is rewritten by rule in English and
+  every language. Any other rewrite is listed for a person.
+- **Retire**: a tip whose route, control or label is gone, with its catalog rows.
+
+Every draft has to pass the checks CI runs (`test/test_tips_freshness.py` and the tips
+tests); a draft that fails is dropped and named in the pull request. The job never merges:
+the pull request gets the normal review (CODEOWNERS). Without the Bedrock role only the
+rule-based updates and retirements run. Re-run it for any release with
+`gh workflow run tips-release-draft.yml -f version=X.Y.Z` (an existing draft branch is kept
+unless you also pass `-f replace=true`), or locally with
+`python3 scripts/tips_from_release.py run --version X.Y.Z --out /tmp/tips`, then
+`npm --prefix website run i18n:pseudo` when it touched a catalog (the workflow does this itself).
 
 ## LTS edition releases
 

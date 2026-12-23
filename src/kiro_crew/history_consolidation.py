@@ -70,6 +70,8 @@ from kiro_crew.history_consolidation_selection import (
     _record_rotation,
     _relevance_scores,
     _select_semantic_block,
+    _select_semantic_rows,
+    _SemanticSelection,
 )
 from kiro_crew.history_consolidation_skills import _session_touched_sensitive
 from kiro_crew.history_consolidation_span import (  # noqa: F401 - facade re-exports
@@ -1561,7 +1563,9 @@ _BOUND_FOR_IMPORTERS = (
     _record_rotation,
     _relevance_scores,
     _select_semantic_block,
+    _select_semantic_rows,
     _semantic_snapshot,
+    _SemanticSelection,
     authored_lesson_applies,
     background_turn,
     copy,
