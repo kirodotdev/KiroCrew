@@ -1,12 +1,12 @@
 ---
 title: App backends lose the gateway secret; a scoped dashboard-proxy grant replaces it
-status: draft
+status: accepted
 kind: decision
 author: kirocrew-worker (drafted for maintainer decision)
 created: 2026-11-22
 last-audited: 2026-11-23
 audited-at: e7ab2e7ac6
-doc-pr:
+doc-pr: 40809
 implementation-prs: [40783]
 tracking-issues: []
 supersedes: []
@@ -15,7 +15,7 @@ superseded-by: []
 
 # RFC: App backends lose the gateway secret; a scoped dashboard-proxy grant replaces it
 
-Status: draft. This document puts a decision on the base branch because the change it covers REMOVES a capability that the current spec describes. It asks maintainers to accept the removal, or to reject it and say what should ship instead. A maintainer accepts it by setting `status: accepted` when merging. The author cannot accept it.
+Status: accepted. Maintainer buluoray accepted it on 2026-12-19 ([comment on #40809](https://github.com/kirodotdev/KiroCrew/pull/40809#issuecomment-7871845547)); maintainer bolichen97 then lifted his earlier hold. This document puts a decision on the base branch because the change it covers REMOVES a capability that the current spec describes. The implementation restarts from #40783 on a fresh branch off main.
 
 - Implementation: [#40783](https://github.com/kirodotdev/KiroCrew/pull/40783) (draft).
 - Related:
