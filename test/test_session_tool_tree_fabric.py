@@ -170,6 +170,53 @@ async def test_rf_row_113_a_force_end_closes_a_shared_engine_before_it_reads(
 
 
 @pytest.mark.asyncio
+async def test_a_command_tree_that_could_not_be_read_is_a_kill_failure(monkeypatch) -> None:
+    """Nobody saw what the command left, so the run is not recorded as cleanly ended."""
+
+    def capture(calls: tool_tree.ShellCalls) -> list[tuple[int, str]]:
+        if calls.session_id == "sess-b":
+            raise TimeoutError
+        return [(UNALLOCATABLE_PID + 1, "s")]
+
+    ended: list[int] = []
+    monkeypatch.setattr(run_kill_fabric, "table", lambda: _Table({"cron:a", "cron:b"}))
+    monkeypatch.setattr(run_kill_fabric.tool_tree, "shell_calls", lambda provider: provider)
+    monkeypatch.setattr(run_kill_fabric.tool_tree, "capture", capture)
+    monkeypatch.setattr(
+        run_kill_fabric.tool_tree, "end", lambda engine, _tree: ended.append(engine) or []
+    )
+    pairs = [
+        (SimpleNamespace(provider=_calls(UNALLOCATABLE_PID + n, sid)), None)
+        for n, sid in ((2, "sess-b"), (3, "sess-a"))
+    ]
+    found = await run_kill_fabric.read_commands(pairs, "cron:a")  # type: ignore[arg-type]
+    failure = await run_kill_fabric.end_commands(found)
+    assert failure == "the run's command could not be read, so it may still be running"
+    assert ended == [UNALLOCATABLE_PID + 3], "the tree that was read is still ended"
+
+
+def test_a_pid_used_again_during_the_walk_is_never_a_target(monkeypatch) -> None:
+    """The captured process ends between its check and the walk of what it started."""
+    root, child, stranger = (UNALLOCATABLE_PID + n for n in (1, 2, 3))
+    starts = {root: iter(["s", "new", "new"]), child: iter(["c"] * 9), stranger: iter(["x"] * 9)}
+    signalled: list[Any] = []
+    monkeypatch.setattr(liveness, "iter_descendants", lambda _proc, _pid: [root, stranger])
+    monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: next(starts[pid]))
+    monkeypatch.setattr(
+        platform_compat, "terminate_pids_pinned", lambda pids, **_k: signalled.extend(pids) or 0
+    )
+    assert tool_tree.end(UNALLOCATABLE_PID, [(root, "s")]) == []
+    assert signalled == []
+    # A pid under the root in one listing and not in the next is no descendant of it.
+    listings = iter([[root, child, stranger], [root, child]])
+    starts[root] = iter(["s"] * 9)
+    monkeypatch.setattr(liveness, "iter_descendants", lambda _proc, _pid: next(listings))
+    monkeypatch.setattr(tool_tree, "_runs", lambda *_a: False)
+    assert tool_tree.end(UNALLOCATABLE_PID, [(root, "s")]) == []
+    assert signalled == [(child, "c"), (root, "s")]
+
+
+@pytest.mark.asyncio
 async def test_rf_row_44_a_command_that_stays_is_the_kill_failure(monkeypatch) -> None:
     monkeypatch.setattr(run_kill_fabric.tool_tree, "end", lambda _engine, tree: [tree[0][0]])
     failure = await run_kill_fabric.end_commands({1: [(77, "s"), (78, "s")]})
