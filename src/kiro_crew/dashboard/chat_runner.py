@@ -160,7 +160,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
-    _close_agent_turn_stream,
+    _close_event_stream,
     _send_owed_agent_cancel,
     agent_origin_meta,
     is_agent_started_row,
@@ -1381,7 +1381,7 @@ async def _run_chat(
         # re-apply build_message's provenance so only the user's text is upgraded.
         if _agent_started:
             _note_kas_wake(state, slot, turn, client)
-            event_stream = turn._agent_turn_stream = client.stream_unsolicited()
+            event_stream = client.stream_unsolicited()
         elif turn._kas_observe:
             # Reads the turn KAS started on this session itself; sends nothing.
             event_stream = client.stream_observe()
@@ -1414,6 +1414,7 @@ async def _run_chat(
             if not is_slash:
                 event_stream = _disarming_first_event_notice(turn, event_stream)
                 _arm_first_event_notice(turn)
+        turn._event_stream = event_stream
         # Admission, the session claim, the prompt build and every gate are
         # behind this turn, so the session's background helpers (title, tags)
         # cannot delay it from here on: this is the mark they wait for.
@@ -1771,7 +1772,7 @@ async def _run_chat(
             turn_timing.emit("no_visible")
         else:
             turn_timing.resume(_timing_hidden)
-        await _close_agent_turn_stream(turn)
+        await _close_event_stream(turn)
         clear_live_thinking(slot)
         # An interrupted or unexecuted proposal must not survive into a turn
         # whose backend may reuse its call id. Executed walker work is separate.
