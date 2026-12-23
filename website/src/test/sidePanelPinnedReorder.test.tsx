@@ -185,6 +185,34 @@ describe('the side panel strip follows the pinned order', () => {
     expect(chipNames()).toEqual([LABEL.changes, LABEL.artifacts, LABEL.files])
   })
 
+  it("leaves another browser tab's newer save of a chat's strip alone when only the order changes", () => {
+    vi.useFakeTimers()
+    const slot = 'slot-x'
+    const key = `mc-panel-tabs:${slot}`
+    const hook = renderHook(() => {
+      const tabsCtl = usePanelTabs(slot)
+      usePinnedViews({ tabsCtl, slot, panelHidden: false, pinSummary: false, summaryOn: false, summaryWithheld: false })
+      return tabsCtl
+    })
+    act(() => { vi.advanceTimersByTime(400) }) // this tab's first save of the strip
+    // Another browser tab on the same chat opens a file there and saves the strip.
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null') as { tabs: PanelTab[]; activeId: string | null }
+    saved.tabs.push({ id: 'file:/repo/a.ts', kind: 'file', title: 'a.ts', path: '/repo/a.ts' })
+    saved.activeId = 'file:/repo/a.ts'
+    const newer = JSON.stringify(saved)
+    localStorage.setItem(key, newer)
+    // Then it drags the pinned tabs in another chat, and this tab hears the order.
+    const order = JSON.stringify(['files', 'changes', 'artifacts'])
+    act(() => {
+      localStorage.setItem(PINNED_VIEW_ORDER_KEY, order)
+      window.dispatchEvent(new StorageEvent('storage', { key: PINNED_VIEW_ORDER_KEY, newValue: order }))
+    })
+    expect(hook.result.current.tabs.map(t => t.id)).toEqual(['files', 'changes', 'artifacts'])
+    act(() => { vi.advanceTimersByTime(400) })
+    // This tab's copy has no file tab. Saving it for the order would drop the file.
+    expect(localStorage.getItem(key)).toBe(newer)
+  })
+
   it('arms a drag on a pinned chip from a primary press, and keeps it unclosable', () => {
     renderPanel()
     const item = screen.getByTestId('side-panel-pinned-chip-files')
