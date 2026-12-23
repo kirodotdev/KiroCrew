@@ -431,9 +431,11 @@ def take_from_frame(grant: Any, frame: Mapping[str, Any]) -> None:
 
 def apply_rule(frame: Mapping[str, Any], peer_pid: Optional[int], owner_pid: int) -> dict[str, Any]:
     """Set the verdict ``http_rule`` names on every grant of its stub token. Owner only."""
+    from kiro_crew.mcp_gateway import gatewayd as facade
     from kiro_crew.mcp_gateway import http_front
 
     if owner_pid <= 0 or peer_pid != owner_pid:
+        facade._audit_front("mcp-gateway.http-rule", "denied", f"pid:{peer_pid}", "not the owner")
         return {"type": "http-refused", "reason": "not the owner"}
     stub, rule = frame.get("stub_session_token"), frame.get("rule")
     if not isinstance(stub, str) or not stub or not isinstance(rule, str) or rule not in VERDICTS:

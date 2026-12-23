@@ -55,6 +55,9 @@ def frame_bytes(frame: Any) -> int:
 
 #: The answer to a request under an id its session still waits on.
 ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight here"}
+#: The front's own answer to a call its client cancelled, never a server's: a reader tells
+#: it from one by identity (``http_per_chat.PerChatCopy._forward``).
+CANCELLED = {"code": -32603, "message": "request cancelled"}
 
 
 class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
@@ -99,8 +102,8 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
         self._wakeup_next(self._getters)  # type: ignore[attr-defined]
 
     def admit(self, frame: Any) -> list[Any]:
-        """Queue *frame*, taking off the oldest until it fits; the frames that lost their
-        place, for refusal. *frame* is the one, and none is taken off, when an empty queue
+        """Queue *frame*, taking off the oldest until it fits (:meth:`_oldest`); the frames
+        that lost their place, for refusal. *frame* is the one, and none is taken off, when an empty queue
         would not hold it beside what streams took and have not written. Alone, with
         nothing waiting or taken, it is queued whatever its size."""
         size = frame_bytes(frame) + self.taken_bytes
@@ -110,9 +113,23 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
         while self.qsize() and (
             self.qsize() + self.taken >= self.maxsize or self.held_bytes + size > MAX_QUEUED_BYTES
         ):
-            dropped.append(self.get_nowait())
+            dropped.append(self._oldest())
         self.put_nowait(frame)
         return dropped
+
+    def _oldest(self) -> Any:
+        """Take off the oldest frame that is no answer, or the oldest when all are.
+
+        Only a per-chat copy's queue holds answers, one at most to each request the copy
+        sent, and its relay acts on each (``http_per_chat.PerChatCopy._answered``).
+        """
+        frames: Any = self._queue  # type: ignore[attr-defined]
+        at = next((i for i, frame in enumerate(frames) if "method" in frame), 0)
+        frame = frames[at]
+        del frames[at]
+        self.held_bytes -= self._sizes[at]
+        del self._sizes[at]
+        return frame
 
 
 def is_ask(frame: Any) -> bool:
@@ -209,11 +226,17 @@ class OpenAsks:
 def questions_open(grants: Iterable[Any]) -> bool:
     """Whether a session of *grants* was asked something its client has not answered."""
     for grant in grants:
-        for session in grant.sessions.values():
-            copy = getattr(session, "copy", None)
-            if len(session.asked) if copy is None else copy._owner_of:
-                return True
+        if any(question_open(session) for session in grant.sessions.values()):
+            return True
     return False
+
+
+def question_open(session: Any) -> bool:
+    """Whether *session* was asked something its client has not answered."""
+    copy = getattr(session, "copy", None)
+    if copy is None:
+        return len(session.asked) > 0
+    return any(asked.owner is session for asked in copy._owner_of.values())
 
 
 def asks_changed() -> None:

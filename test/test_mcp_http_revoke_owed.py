@@ -47,6 +47,7 @@ class _Gatewayd:
         self.pid = UNALLOCATABLE_PID
         self.full = False
         self.refuse_revokes = False
+        self.peer: Optional[int] = ME
         self.hold_regrants: Optional[asyncio.Event] = None
         self.on_wire = asyncio.Event()
         #: ``(daemon pid, frame type, stub token)`` of each frame a daemon read.
@@ -70,7 +71,7 @@ class _Gatewayd:
             raise ConnectionRefusedError(111, "Connection refused")
         self.read.append((self.pid, kind, stub))
         if kind == "http_revoke":
-            return hf.apply_revoke(frame, ME, ME)
+            return hf.apply_revoke(frame, self.peer, ME)
         if kind == "regrant" and self.hold_regrants is not None:
             self.on_wire.set()
             await self.hold_regrants.wait()
@@ -230,6 +231,21 @@ async def test_a_revoke_still_refused_leaves_the_rest_for_the_next_pass_and_regr
         "stub-1",
         "stub-2",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_revoke_the_daemon_refused_stays_owed_until_one_takes_it(gatewayd):
+    runtime = _runtime()
+    await _start(runtime, "chat-r", "stub-r")
+    gatewayd.peer = None  # the kernel did not say who sent it
+    http_session.revoke_http_session(runtime, "chat-r")
+    await _settled()
+    assert gatewayd.granted_stubs() == ["stub-r"]
+    assert http_session._UNREVOKED == {"stub-r": _SOCK}
+
+    gatewayd.peer = ME
+    await http_session.regrant_after_restart(_SOCK, gatewayd.pid)
+    assert gatewayd.granted_stubs() == [] and http_session._UNREVOKED == {}
 
 
 @pytest.mark.asyncio

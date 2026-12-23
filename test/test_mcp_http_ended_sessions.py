@@ -192,9 +192,14 @@ async def test_the_next_pong_takes_a_deleted_session_off_the_gateways_record(gat
 @pytest.mark.asyncio
 async def test_a_delete_that_cannot_be_recorded_is_not_acknowledged(gateway):
     sid = await _open(gateway.port, "time")
+    await gateway.pong()
     gateway.path.mkdir()
-    assert await gateway.delete(sid) == 500
+    for _ in range(2):  # a retry that cannot be recorded either is no more done
+        assert await gateway.delete(sid) == 500
     gateway.path.rmdir()
+    assert await gateway.delete(sid) == 200
+    await gateway.crash()
+    assert await gateway.call(sid) == 404
 
 
 @pytest.mark.asyncio

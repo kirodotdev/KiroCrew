@@ -168,6 +168,37 @@ async def test_a_cancel_of_the_waiting_call_is_taken_during_the_drain(engine):
     assert reply["error"]["message"] == "request cancelled"
 
 
+async def test_a_question_whose_stream_was_cut_is_read_on_a_new_one_during_the_drain(engine):
+    await engine.begin()
+    asked = await engine.question()
+    (grant,) = http_front._GRANTS.values()
+    (session,) = grant.sessions.values()
+    session.events.put_nowait(asked)  # as given back by a stream cut before it was written
+    session.stream = None  # that stream takes nothing more
+    session.getter.cancel()
+    await finished(http_front.begin_stop(), "begin_stop")
+    engine.stream.close()
+    engine.stream = await finished(engine.http.get(engine.url, headers=engine.headers), "a stream")
+    assert await engine.question() == asked
+    await finished(engine.post({"id": asked["id"], "result": {"n": 2}}), "the answer's POST")
+    _, reply = await finished(engine.call, "the call's own answer")
+    assert reply["result"] == {"n": 2}
+
+
+async def test_a_session_asked_nothing_opens_no_stream_during_the_drain(engine):
+    await engine.begin()
+    await engine.question()
+    calling = dict(engine.headers)
+    del engine.headers["Mcp-Session-Id"]
+    assert (await engine.post({"id": 9, "method": "initialize", "params": {}}))[0] == 200
+    assert engine.headers["Mcp-Session-Id"] != calling["Mcp-Session-Id"]
+    await finished(http_front.begin_stop(), "begin_stop")
+    cut = {**calling, "Last-Event-ID": "call:2"}
+    for headers in (engine.headers, cut):
+        with pytest.raises(aiohttp.ClientConnectionError):
+            await finished(engine.http.get(engine.url, headers=headers), "a stream")
+
+
 async def test_no_new_work_is_taken_while_the_front_listens_for_an_answer(engine):
     await engine.begin()
     await engine.question()

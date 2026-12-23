@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -645,6 +646,7 @@ async def test_when_a_copys_process_ends_its_own_scope_is_stopped(
     monkeypatch.setattr(per_chat_copy, "stop_scope", _stop)
     ended = asyncio.Event()
     backend = MagicMock()
+    backend.process.returncode = None
     backend.process.wait = AsyncMock(side_effect=ended.wait)
     wrap_file = tmp_path / "launcher.sh"
     wrap_file.write_text("")
@@ -657,6 +659,39 @@ async def test_when_a_copys_process_ends_its_own_scope_is_stopped(
     await task
     assert stopped == ["kirocrew-pc-0123456789abcdef.scope"]
     assert not wrap_file.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="a copy's scope is Linux's")
+async def test_a_scope_stops_when_its_server_exits_though_a_child_holds_its_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """That child is what the stop ends: ``Process.wait`` waits for it too."""
+    read, write = os.pipe()  # the child lives until the test closes *write*
+    stopped = asyncio.Event()
+
+    async def _stop(unit: str) -> bool:
+        stopped.set()
+        return True
+
+    monkeypatch.setattr(per_chat_copy, "stop_scope", _stop)
+    monkeypatch.setattr(per_chat_copy, "_EXIT_POLL_SECS", 0)
+    code = (
+        "import subprocess, sys; subprocess.Popen([sys.executable, '-c',"
+        " 'import sys; sys.stdin.read()'], stdin=0)"
+    )
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", code, stdin=read, stderr=asyncio.subprocess.PIPE
+    )
+    os.close(read)
+    try:
+        backend = MagicMock(process=process)
+        per_chat_copy.discard_wrap_on_exit(backend, None, "kirocrew-pc-0123456789abcdef.scope")
+        await finished(stopped.wait(), "the scope's stop")
+        assert process.stderr is not None and not process.stderr.at_eof()
+    finally:
+        os.close(write)
+        await finished(process.wait(), "the child's end")
 
 
 async def _respawn_asks(monkeypatch: pytest.MonkeyPatch, old: Any, conn: Any) -> dict[str, Any]:

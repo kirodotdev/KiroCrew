@@ -486,10 +486,10 @@ _SESSION_STUB_TOKENS = "_http_grant_stub_tokens"
 #: Revocations in flight, so the loop keeps a reference to each until it lands.
 _REVOKES: set[asyncio.Task[Any]] = set()
 #: stub session token -> the socket its revoke goes to, oldest first: every revoke no
-#: gatewayd has answered yet. A revoke that met a full accept queue, timed out or found
-#: no daemon is sent again before the next re-grant pass sends any grant
+#: gatewayd has taken yet. A revoke that met a full accept queue, timed out, was refused
+#: or found no daemon is sent again before the next re-grant pass sends any grant
 #: (:func:`regrant_after_restart`, on each liveness pong and after each spawn), so it
-#: reaches the live daemon or the next one; a daemon's answer forgets it.
+#: reaches the live daemon or the next one; ``http-revoked`` forgets it.
 _UNREVOKED: dict[str, str] = {}
 #: The most revokes kept unanswered, the oldest dropped first (``http_front._MAX_GRANTS``).
 _MAX_UNREVOKED = 65536
@@ -604,7 +604,7 @@ def _spawn_revoke(socket_path: str, stub: str) -> None:
 
 
 async def _deliver_revoke(socket_path: str, stub: str) -> bool:
-    """Send *stub*'s owed revoke once; whether a daemon answered it (then it is forgotten)."""
+    """Send *stub*'s owed revoke once; whether a daemon took it (then it is forgotten)."""
     try:
         await _revoke(socket_path, stub)
     except (OSError, ValueError, asyncio.TimeoutError):
@@ -616,11 +616,12 @@ async def _deliver_revoke(socket_path: str, stub: str) -> bool:
 
 
 async def _revoke(socket_path: str, stub_session_token: str) -> None:
-    """Send gatewayd the revoke of *stub_session_token*'s grants; raises when none answered."""
+    """Send gatewayd the revoke of *stub_session_token*'s grants; raises unless it says done."""
     frame = {"type": "http_revoke", "stub_session_token": stub_session_token}
     answer = await asyncio.wait_for(_ask(socket_path, frame), _GRANT_TIMEOUT_SECS)
-    if not isinstance(answer, dict) or not answer:
-        raise ConnectionError("gatewayd closed the revoke's connection unanswered")
+    if not isinstance(answer, dict) or answer.get("type") != "http-revoked":
+        # Closed unanswered, or refused: the kernel did not name this gateway as the peer.
+        raise ConnectionError("gatewayd did not take the revoke")
 
 
 async def _resend_revokes(socket_path: str) -> None:

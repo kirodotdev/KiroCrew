@@ -3175,8 +3175,9 @@ stub token it was asked to revoke (at most 65536, the oldest dropped first;
 mints its own stub token and a re-grant names only a live session's, so no live grant
 is refused; a restarted gatewayd starts with an empty note, as with an empty table. The
 gateway sends a revoke without waiting for it, and keeps each one until a gatewayd
-answers it (`http_session._UNREVOKED`, by stub token, at most 65536, the oldest dropped
-first): a revoke that met a full accept queue, timed out or found no daemon is sent
+answers `http-revoked` (`http_session._UNREVOKED`, by stub token, at most 65536, the oldest
+dropped first): a revoke that met a full accept queue, timed out, was refused (the kernel
+did not name the gateway as the peer) or found no daemon is sent
 again, oldest first, at the start of the next re-grant pass, before any grant, so on that
 daemon's next liveness pong or to the next daemon; the first not delivered stops that
 resend until the next pass, and the re-grants go on. The pass reads each record again
@@ -3353,7 +3354,8 @@ restart goes on; it logs one warning (`handshakes not carried`) when an answer c
 could not be read or used, and only a debug line when no daemon answered at all or the
 daemon runs no HTTP front (`no listener`), where nothing could have been carried. The
 answer also names, per grant, each MCP session with a digest of the handshake result its
-client was given (`http_front_carry.SESSIONS_FIELD`), and the new daemon does not resume
+client was given and whether a call that can hold state ran on its per-chat copy
+(`http_front_carry.SESSIONS_FIELD`), and the new daemon does not resume
 one whose server now answers its handshake differently, as a stdio stub does not on its
 reconnect (`stub_link._replay_initialize`), nor a third-party session the gateway had not
 heard of: the request meets the `404` and the engine opens the server again.
@@ -3363,7 +3365,8 @@ written down before it takes effect. A session its client deleted, and one that 
 resource subscription (it dies with the daemon, and a stub refuses to reconnect for the
 same reason), are appended to `<socket>.mcp-ended` (owner-only, digests only,
 `http_front_carry.end_rebuilds`) before the DELETE is answered or the subscribe is sent on;
-when that write fails the DELETE is answered `500` and the subscribe with an error, unsent.
+when that write fails the DELETE is answered `500` with the session left open, so a retry
+writes it first, and the subscribe is answered with an error, unsent.
 The next daemon reads the file before its front serves (`open_ended`) and, when it cannot,
 resumes nothing. The file outranks what the gateway carries, and past 16,384 ids it forgets
 those of grants that are gone. A live chat that still loses one to that bound is marked

@@ -18,6 +18,8 @@ import asyncio
 import json
 from typing import Any, Optional
 
+from kiro_crew.mcp_gateway.http_front_events import question_open
+
 #: What a call gets when its answer was lost with its session or its daemon: the model
 #: reads it as the tool's error. It never says to retry, since the call may have run.
 OUTCOME_UNKNOWN = (
@@ -106,6 +108,18 @@ def _give_back(session: Any, msg: dict[str, Any]) -> None:
         session.events.put_back(msg)
 
 
+def _brings_question(request: Any, grant: Any, server: str, session_id: str) -> bool:
+    """Whether a stopping front still opens this stream: its session has a question open.
+
+    Its client may not have read it yet, when the stream before was cut first, and the
+    call that waits for the answer is drained here (``http_front_stop.begin_stop``).
+    """
+    session = grant.sessions.get(session_id)
+    if session is None or session.server != server or session_id in grant.rebuilding:
+        return False
+    return question_open(session) and _cut_call(request) is None
+
+
 async def _handle_get(request: Any) -> Any:
     from aiohttp import web
 
@@ -113,10 +127,12 @@ async def _handle_get(request: Any) -> Any:
     from kiro_crew.mcp_gateway import http_rule
 
     grant = await front._authorized_or_held(request)
-    if grant is None or front._STATE.get("stopping"):
-        return front._refuse(request, 401)
     session_id = request.headers.get("Mcp-Session-Id", "")
     server = request.match_info.get("server", "")
+    if grant is None or (
+        front._STATE.get("stopping") and not _brings_question(request, grant, server, session_id)
+    ):
+        return front._refuse(request, 401)
     # Ahead of the rule: it serves and rebuilds nothing, and a refusal's 405 would hang it.
     if (cut := _cut_call(request)) is not None and server in grant.registers:
         return await _answer_cut_call(request, cut)

@@ -24,7 +24,7 @@ from test_http_per_chat_calls import _INIT, _Server
 from test_mcp_http_per_chat_sender_audit import RUNTIME_PID, STARTER, _clean, _mock_backend
 
 from kiro_crew.mcp_gateway import gatewayd as gw
-from kiro_crew.mcp_gateway import http_per_chat, per_chat_record
+from kiro_crew.mcp_gateway import http_front_carry, http_per_chat, per_chat_record
 from kiro_crew.mcp_gateway.daemon import connection as connection_mod
 from kiro_crew.mcp_gateway.hashing import hash_effective_env
 from kiro_crew.mcp_gateway.http_front import VirtualIdentity
@@ -259,3 +259,44 @@ async def test_rf_row_59_the_daemon_asks_the_front_before_a_resend(
             await writer.wait_closed()
         await asyncio.gather(handler, return_exceptions=True)
         parked.cancel()
+
+
+def _grant(carried: Any) -> Any:
+    return SimpleNamespace(key="g" * 64, sessions={}, carried=carried, changed=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before", ["login", "a list alone", "login, then the copy died", None])
+async def test_a_rebuilt_session_is_told_its_state_is_gone_only_if_it_had_some(server, before):
+    """*before*: what it ran on the daemon before; ``None`` when nothing is on record."""
+    reply = {"result": {"capabilities": {}}}
+    old, session = _grant(None), _chat(server)
+    old.sessions[session.session_id] = session
+    http_front_carry.note_handshake(old, session, reply)
+    pong = old.changed
+    await _ask(session, "", "tools/list")
+    if before == "a list alone":
+        assert old.changed == pong  # nothing new for the gateway
+    else:
+        await _ask(session, "login")
+        assert old.changed > pong  # so the next pong's answer names it
+        await _ask(session, "again")
+    if before == "login, then the copy died":
+        server.kill()
+        await _ask(session, "", "tools/list")
+        assert session.state_lost
+    carried = http_front_carry._sessions(old) if before else None
+    session.copy.close()
+
+    rebuilt = http_per_chat.PerChatSession(
+        _chat(_Dies()).copy, lambda sid: None, session_id=session.session_id
+    )
+    new = _grant(carried)
+    assert http_front_carry.same_handshake(new, rebuilt, reply)
+    if before != "a list alone":
+        new.sessions[rebuilt.session_id] = rebuilt
+        if carried:  # owed still, should this daemon end before the chat calls
+            assert http_front_carry._sessions(new) == carried
+        told = _said(await _ask(rebuilt, "click"))
+        assert http_per_chat.STATE_GONE in told and "not run" in told
+    assert "result" in await _ask(rebuilt, "navigate")
