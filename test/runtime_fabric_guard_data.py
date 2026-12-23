@@ -1156,18 +1156,14 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
 }
 
 #: Which lane owns each product file, for the per-lane report (audit rows, M5 sites,
-#: the added-module table). A file with no row reports as ``?``.
-#: One row per line in the TSV beside this: path, lane.
-FILE_LANE: dict[str, str] = {
-    path: lane
-    for path, lane in (
-        row.split("\t")
-        for row in Path(__file__)
-        .with_name("runtime_fabric_file_lanes.tsv")
-        .read_text(encoding="utf-8")
-        .splitlines()
-    )
-}
+#: the added-module table): one "file, tab, lane" row each. A file with no row reports as ``?``.
+FILE_LANE: dict[str, str] = dict(
+    row.split("\t")
+    for row in Path(__file__)
+    .with_name("runtime_fabric_file_lanes.tsv")
+    .read_text(encoding="utf-8")
+    .splitlines()
+)
 
 #: Guard 3: main's failing ids with the switch off at the head.
 #: ``MUST_BE_ZERO`` classes may not fail after the rework; the others may stay with
