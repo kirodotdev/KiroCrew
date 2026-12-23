@@ -122,10 +122,12 @@ class WorkflowSteer:
     asked_here: bool = False
     #: The turn being read is one the agent started.
     agent_turn: bool = False
+    #: A person stopped this turn, which the agent started.
+    stopped: bool = False
     #: The Workflow tasks that ran when this turn was stopped.
     stopping: frozenset[str] = frozenset()
     #: The background Agents, by child session id, that this turn saw or that still ran
-    #: when it was stopped.
+    #: when it was stopped, and those first reported running after that.
     stopping_children: frozenset[str] = frozenset()
     #: When all of those had ended (monotonic).
     stopped_at: float | None = None
@@ -227,6 +229,7 @@ def start_dispatch(state: WorkflowSteer, *, prompted: bool) -> None:
     state.agent_turn = not prompted
     state.stopping = frozenset()
     state.stopping_children = frozenset()
+    state.stopped = False
     state.stopped_at = None
     if prompted or (
         state.asked_at is not None and time.monotonic() - state.asked_at > ASK_CARRY_SECS
@@ -374,6 +377,18 @@ async def stop_children(reader: Any) -> None:
         await reader.cancel_native_child(child)
 
 
+async def stop_late_children(reader: Any) -> None:
+    """Stop each background Agent first reported running after the turn's Stop, once: the
+    Stop did not know it, and the turn waits for its end too."""
+    state = _state(reader)
+    if state is None or not state.stopped:
+        return
+    late = running_children(reader) - state.stopping_children
+    state.stopping_children |= late
+    for child in sorted(late):
+        await reader.cancel_native_child(child)
+
+
 def note_stop(reader: Any) -> None:
     """A person's Stop is about to be sent: remember which Workflows and, in a turn the
     agent started, which background Agents it has to end.
@@ -381,6 +396,8 @@ def note_stop(reader: Any) -> None:
     A second Stop of the same turn keeps what the first one found.
     """
     state = _state(reader)
+    if state is not None and state.agent_turn:
+        state.stopped = True
     if state is not None and state.agent_turn and not state.stopping_children:
         # One that ended in this turn counts too: with none running, its end is all there
         # is to close the turn by.

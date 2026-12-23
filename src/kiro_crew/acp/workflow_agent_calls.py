@@ -566,6 +566,7 @@ async def next_frame(
                 watching = bool(calls.open)
             workflow_steer.release(reader)
             if agent_turn:
+                await workflow_steer.stop_late_children(reader)
                 await _close_stopped(reader, calls)
             if calls.ready:
                 return calls.ready.popleft()

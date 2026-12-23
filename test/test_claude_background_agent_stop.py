@@ -174,6 +174,25 @@ async def test_a_stop_after_the_last_agent_ended_still_ends_the_turn() -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_agent_first_reported_after_the_stop_is_stopped_too() -> None:
+    client, reader, _sent = _steering_client()
+    written = _written(client)
+    turn = await _agents_turn(client, reader)
+
+    await client.cancel_session()
+    _feed(reader, _agent("agent-late", RUNNING))
+    _feed(reader, *(_agent(child, STOPPED) for child in AGENTS))
+    await async_wait_until(lambda: ws.running_children(client) == {"agent-late"})
+    await _still_open(turn)
+    assert written == [(METHOD_CANCEL, sid) for sid in ("s1", *AGENTS, "agent-late")]
+
+    _feed(reader, _agent("agent-late", STOPPED))
+    events = await await_until(turn, what="the stopped turn")
+    assert (events[-1].kind, events[-1].stop_reason) == (EVENT_COMPLETE, "cancelled")
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
 async def test_the_cancel_after_a_provider_error_spares_the_agents() -> None:
     client, reader, _sent = _steering_client()
     written = _written(client)
