@@ -501,6 +501,13 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               message={i18nT('components.approvalModePicker.access_check_failed')}
               describedBy={gateCheckFailedId}
             />
+            {/* The same retry Settings offers; the menu stays open for its answer. */}
+            <DropdownMenuItem
+              aria-describedby={gateCheckFailedId}
+              onSelect={event => { event.preventDefault(); void gate.retry() }}
+            >
+              {i18nT('pages.settings.chatPanel.retry')}
+            </DropdownMenuItem>
           </>
         )}
         {pickFailed && (

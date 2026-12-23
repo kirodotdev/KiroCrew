@@ -413,6 +413,20 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     await waitFor(() => expect(vi.mocked(api.viewerOwnerGateOk).mock.calls.length).toBeGreaterThan(reads))
   })
 
+  it("offers Retry in the menu when a teammate's access check fails, as Settings does", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('down'))
+    renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-gate-ok'])?.status).toBe('error'))
+    open('Normal')
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-gate-ok'])?.fetchStatus).toBe('idle'))
+    const reads = vi.mocked(api.viewerOwnerGateOk).mock.calls.length
+    vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Retry' }))
+    await waitFor(() => expect(vi.mocked(api.viewerOwnerGateOk).mock.calls.length).toBeGreaterThan(reads))
+    await waitFor(() => expect(screen.getByTestId('approval-mode-default-link')).toBeInTheDocument())
+  })
+
   it.each([
     ["a Bot's chat", [{ key: 'dashboard:1', mode: 'member', teammate_session: false }]],
     ['a chat the slot list does not name yet', []],
