@@ -77,3 +77,82 @@ def test_the_on_loop_admission_is_a_priority_admission():
     finally:
         loop.close()
     assert isinstance(admission, PriorityAdmission)
+
+
+class _Line:
+    """One slot, a line of builds waiting for it, and a clock the test moves."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.order: list[str] = []
+        self.admission = PriorityAdmission(1)
+        self.admission._clock = lambda: self.now
+        self._tokens: list[object] = []
+        self._tasks: list[asyncio.Task[object]] = []
+
+    async def join(self, name: str) -> None:
+        priority = StartPriority.FOREGROUND if name[0] == "p" else StartPriority.BACKGROUND
+        waiting, served = self.admission.waiting, len(self.order)
+
+        async def take() -> None:
+            self._tokens.append(await _take(self.admission, priority, self.order, name))
+
+        self._tasks.append(asyncio.create_task(take(), context=contextvars.copy_context()))
+        await async_wait_until(
+            lambda: self.admission.waiting == waiting + 1 or len(self.order) > served
+        )
+
+    async def serve(self, *join: str) -> str:
+        """End the running build once *join* are in line; the name that runs next."""
+        for name in join:
+            await self.join(name)
+        served = len(self.order)
+        self.admission.give_back(self._tokens.pop())
+        await async_wait_until(lambda: len(self.order) == served + 1)
+        assert len(self.admission.holders) == 1, "more builds at once than there are slots"
+        return self.order[-1]
+
+
+async def _busy_line() -> _Line:
+    line = _Line()
+    await line.join("p-running")
+    await async_wait_until(lambda: line.order == ["p-running"])
+    return line
+
+
+@pytest.mark.asyncio
+async def test_a_background_build_gets_its_turn_while_people_keep_coming():
+    line = await _busy_line()
+    await line.join("bg")
+    served = []
+    for n in range(8):  # one build a second, and the next person is always in line already
+        line.now += 1.0
+        served.append(await line.serve(f"p{n}", *([f"p{n}+"] if n == 0 else [])))
+    assert "bg" in served, "people kept coming and the background build never ran"
+    assert served.index("bg") == 4, "it goes ahead at 5 s: not sooner, and not later"
+
+
+@pytest.mark.asyncio
+async def test_no_person_waits_for_more_than_one_late_background_build():
+    line = await _busy_line()
+    for n in range(4):
+        await line.join(f"bg{n}")
+    for n in range(3):
+        await line.join(f"p{n}")
+    line.now = 60.0
+    served = [await line.serve() for _ in range(3)]
+    served.append(await line.serve("p3"))
+    served += [await line.serve() for _ in range(4)]
+    assert served == ["bg0", "p0", "p1", "p2", "bg1", "p3", "bg2", "bg3"]
+
+
+@pytest.mark.asyncio
+async def test_a_late_background_build_that_left_the_line_passes_nobody():
+    line = await _busy_line()
+    await line.join("bg-gone")
+    await line.join("p0")
+    line._tasks[1].cancel()
+    await asyncio.gather(line._tasks[1], return_exceptions=True)
+    await line.join("bg-new")
+    line.now = 4.0
+    assert await line.serve() == "p0"

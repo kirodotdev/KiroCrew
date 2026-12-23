@@ -223,11 +223,14 @@ class PriorityCountingSemaphore(asyncio.Semaphore):
     def locked(self) -> bool:
         return self._value <= 0
 
+    def _new_waiter(self) -> asyncio.Future[None]:
+        return asyncio.get_running_loop().create_future()
+
     async def acquire(self) -> Literal[True]:
         if self._value > 0 and not self._fg and not self._bg:
             self._value -= 1
             return True
-        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        waiter = self._new_waiter()
         queue = self._fg if PRIORITY.get() is StartPriority.FOREGROUND else self._bg
         queue.append(waiter)
         try:
@@ -241,9 +244,13 @@ class PriorityCountingSemaphore(asyncio.Semaphore):
             raise
         return True
 
+    def _serving_order(self) -> tuple[Deque[asyncio.Future[None]], Deque[asyncio.Future[None]]]:
+        """The queues the next freed permit looks in, first to last."""
+        return self._fg, self._bg
+
     def release(self) -> None:
         self.releases += 1
-        for queue in (self._fg, self._bg):
+        for queue in self._serving_order():
             while queue:
                 waiter = queue.popleft()
                 if not waiter.done():

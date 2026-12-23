@@ -14,7 +14,8 @@ import asyncio
 import functools
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, Deque, TypeVar
+from weakref import WeakKeyDictionary
 
 from kiro_crew import cpu_lane
 from kiro_crew.embed_admission_wait import Admission, _log_timeout, acquire
@@ -40,10 +41,47 @@ def configure_default_executor_on() -> None:
     loop.set_default_executor(pool)
 
 
+#: How long a background build waits for its slot before one of them goes ahead of the
+#: people in line. With 256 busy chats somebody always waits, and a scheduled job's first
+#: prompt stood in line for 9 to 38 s.
+BACKGROUND_TURN_SECS = 5.0
+
+
 class PriorityAdmission(cpu_lane.PriorityCountingSemaphore, Admission):
     """Main's per-loop :class:`~kiro_crew.embed_admission_wait.Admission` (``workers``,
     ``waiting``, ``holders``, ``give_back``) served person first, its releases counted
-    (:class:`cpu_lane.PriorityCountingSemaphore`'s ``acquire`` and ``release``)."""
+    (:class:`cpu_lane.PriorityCountingSemaphore`'s ``acquire`` and ``release``).
+
+    A background build in line for :data:`BACKGROUND_TURN_SECS` takes the next slot, ahead
+    of the people waiting then. The next one does so only once all of those are served, so
+    a person waits for one background build more at most, however many are late.
+    """
+
+    def __init__(self, workers: int) -> None:
+        super().__init__(workers)
+        self._clock = time.monotonic
+        #: When each waiter joined the line.
+        self._joined: WeakKeyDictionary[asyncio.Future[None], float] = WeakKeyDictionary()
+        #: The last person in line when a background build last went ahead.
+        self._passed: asyncio.Future[None] | None = None
+
+    def _new_waiter(self) -> asyncio.Future[None]:
+        waiter = super()._new_waiter()
+        self._joined[waiter] = self._clock()
+        return waiter
+
+    def _serving_order(self) -> tuple[Deque[asyncio.Future[None]], Deque[asyncio.Future[None]]]:
+        people = [waiter for waiter in self._fg if not waiter.done()]
+        oldest = next((waiter for waiter in self._bg if not waiter.done()), None)
+        if (
+            not people
+            or oldest is None
+            or self._passed in people
+            or self._clock() - self._joined[oldest] < BACKGROUND_TURN_SECS
+        ):
+            return super()._serving_order()
+        self._passed = people[-1]
+        return self._bg, self._fg
 
 
 class AdmissionSlot(_AdmissionSlot):
