@@ -1,5 +1,6 @@
 """Readers for the steer requests: ``_session/steering`` (whether it is advertised, and
-its answer) and the goose frames its own steer request depends on.
+its answer), claude-agent-acp's prompt queue and the claude model-cycle frames a
+steer is read against, and the goose frames its own steer request depends on.
 
 ``acp/types.py`` re-exports them, which is the import path callers use.
 """
@@ -48,6 +49,37 @@ def steering_advertised(init_resp: object) -> bool:
     meta = init_resp.get("_meta") if isinstance(init_resp, dict) else None
     steering = meta.get("steering") if isinstance(meta, dict) else None
     return isinstance(steering, dict) and steering.get("supported") is True
+
+
+def prompt_queueing_advertised(init_resp: object) -> bool:
+    """Whether an ``initialize`` result advertises claude-agent-acp's prompt queue.
+
+    claude-agent-acp advertises ``agentCapabilities._meta.claudeCode.promptQueueing``:
+    a ``session/prompt`` sent while a turn runs is queued for Claude Code instead
+    of refused. Only a literal ``true`` counts.
+    """
+    caps = init_resp.get("agentCapabilities") if isinstance(init_resp, dict) else None
+    meta = caps.get("_meta") if isinstance(caps, dict) else None
+    claude = meta.get("claudeCode") if isinstance(meta, dict) else None
+    return isinstance(claude, dict) and claude.get("promptQueueing") is True
+
+
+def claude_cycle_update(params: object, session_id: str) -> dict[str, Any] | None:
+    """The update of a ``session/update`` *params* from *session_id*'s own model cycle.
+
+    None for a frame naming another session, or stamped with an Agent call (a
+    native sub-agent's, ``parent_tool_use``): a child's frame says nothing about
+    the parent's cycle.
+    """
+    if not isinstance(params, dict):
+        return None
+    update = params.get("update")
+    if not isinstance(update, dict):
+        return None
+    frame_sid = params.get("sessionId")
+    if (frame_sid and frame_sid != session_id) or parent_tool_use(update):
+        return None
+    return update
 
 
 def goose_announced_run(params: object) -> tuple[bool, str | None]:
@@ -177,6 +209,22 @@ class ClaudeSteerRuns:
         ):
             self.landed(wrapped)
 
+    def _own_output(self, update: dict[str, Any]) -> bool:
+        """Whether *update*, already known to name no child, is output of Claude's own
+        cycle, by the rules :meth:`observe` states."""
+        kind = update.get("sessionUpdate")
+        if kind == "tool_call":
+            return self._workflows is None or not self._workflows.ran
+        if kind == "agent_message_chunk":
+            return not _is_compaction_notice(update.get("content"))
+        return kind in _CLAUDE_CYCLE_OUTPUT
+
+    def proves_cycle(self, params: object, session_id: str) -> bool:
+        """Whether a ``session/update`` *params* shows a model cycle of *session_id*
+        running, as :meth:`observe` judges it. Reads only, and advances no steer."""
+        update = claude_cycle_update(params, session_id)
+        return update is not None and self._own_output(update)
+
     def observe(self, params: object, session_id: str) -> None:
         """Advance the noted steers past a ``session/update`` *params* of *session_id*.
 
@@ -190,26 +238,17 @@ class ClaudeSteerRuns:
         ahead of the Agent call that started it, so the cycle that made that one runs.
         An adapter's compaction notice comes as text no model wrote, so it proves nothing.
         """
-        if not isinstance(params, dict):
-            return
-        update = params.get("update")
-        if not isinstance(update, dict):
-            return
-        frame_sid = params.get("sessionId")
-        if (frame_sid and frame_sid != session_id) or parent_tool_use(update):
+        update = claude_cycle_update(params, session_id)
+        if update is None:
             return
         kind = update.get("sessionUpdate")
         if kind == "usage_update" and "cost" in update:
             self._closed.extend(self._landed)
             self._landed.clear()
             return
-        if kind not in _CLAUDE_CYCLE_OUTPUT:
-            return
-        if kind == "tool_call" and self._workflows is not None and self._workflows.ran:
+        if not self._own_output(update):
             return
         is_text = kind == "agent_message_chunk"
-        if is_text and _is_compaction_notice(update.get("content")):
-            return
         self.own_output += 1
         if self._closed:
             self._ran.extend(self._closed)

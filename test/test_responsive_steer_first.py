@@ -317,6 +317,25 @@ async def test_a_burst_steers_into_the_protected_answer_and_never_cancels_it(env
 
 
 @pytest.mark.asyncio
+async def test_a_steer_that_reaches_the_next_step_never_cancels_the_turn(env, clock):
+    """A claude steer queued as a prompt is read at the model's next step without
+    the running tool being cut, so an unconsumed one after the grace cancels
+    nothing and stays pending for the turn to report."""
+    state, slot, request, *_ = env
+    wires = _steerable(slot)
+    slot._acp_client.steer_reaches_next_step = True
+    receipt = await _send(request, slot, "Change course", "send-next")
+    assert receipt == {"ok": True, "steered": True, "responsive": "steered"}
+    grace = rc.turn_state(slot).grace
+    await _expire(clock, grace)
+    state.sessions.cancel_owned_turn.assert_not_called()
+    assert not rc.turn_state(slot).interrupted
+    assert rc.steer_unconsumed(slot, "Change course")
+    assert wires == [rc.RESPONSE_GUIDANCE + "Change course"]
+    slot.task.cancel()
+
+
+@pytest.mark.asyncio
 async def test_a_cancel_claimed_during_grace_is_not_repeated(env, clock):
     state, slot, request, *_ = env
     _steerable(slot)
