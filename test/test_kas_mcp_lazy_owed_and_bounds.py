@@ -420,6 +420,41 @@ def test_a_clients_answer_is_queued_past_a_full_write_queue():
     assert backend._writes.get_nowait()[0] == answer + b"\n" and server.asked == set()
 
 
+def test_a_cancellation_reaches_a_server_whose_write_queue_is_full():
+    """The server took the call, so it must hear the stop; one it took no call for is capped."""
+    backend: Any = object.__new__(lazy._Backend)
+    backend.proc = SimpleNamespace(stdin=io.BytesIO())
+    backend._write_lock = threading.Lock()
+    backend._writes = queue.SimpleQueue()
+    backend._writer = threading.current_thread()  # nothing drains it here
+    backend.write_broken = backend.stopping = False
+    backend.slot, backend.ready, backend.ready_ok = None, threading.Event(), True
+    backend.ready.set()
+    backend._queued = lazy._WRITE_QUEUE_CAP
+    server, _out = _server(None)
+    server.backend = backend
+    server.owed = {"7": ""}
+    stop = b'{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}'
+    server.from_client(stop)
+    assert backend._writes.get_nowait()[0] == stop + b"\n" and server.owed == {}
+    server.from_client(stop)
+    assert backend._writes.empty()
+
+
+def test_a_cancellation_is_held_past_full_lines_behind_its_call(monkeypatch):
+    server, out = _server(None)
+    monkeypatch.setattr(lazy, "_WRITE_QUEUE_CAP", 2 * lazy._LINE_COST)
+    lines = lazy._Lines()
+    call = b'{"id":1,"method":"tools/call"}'
+    stop = b'{"method":"notifications/cancelled","params":{"requestId":1}}'
+    assert lines.put(call) and not lines.put(stop)
+    server._refuse_line(stop, lines)
+    server._refuse_line(b'{"method":"notifications/progress"}', lines)
+    lines.close()
+    assert list(iter(lines.get, None)) == [call, stop]
+    assert _errors(out) == []
+
+
 def test_held_lines_are_bounded_in_bytes_and_one_longer_line_is_taken_alone():
     lines = lazy._Lines()
     big = b"x" * (lazy._WRITE_QUEUE_CAP + 1)

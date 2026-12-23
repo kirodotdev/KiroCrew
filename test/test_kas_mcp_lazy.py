@@ -199,10 +199,12 @@ def test_an_older_shared_declaration_runs_as_a_session_server(shim_factory):
     shim = shim_factory("shared")
     shim.handshake()
     assert shim.request("tools/call", {"name": "count"})["result"]["content"][0]["text"] == "1"
+    # More than one when the idle stop came between the handshake and the first call.
+    starts = _count(shim.events(), "start")
     assert shim.request("tools/call", {"name": "count"})["result"]["content"][0]["text"] == "2"
-    assert _count(shim.events(), "start") == 1
+    assert _count(shim.events(), "start") == starts
     assert shim.close() == 0
-    shim.wait_for(lambda e: _count(e, "eof") == 1, "the server to stop with the session")
+    shim.wait_for(lambda e: _count(e, "eof") == starts, "the server to stop with the session")
 
 
 def test_a_server_that_exits_on_its_own_ends_the_launcher(shim_factory):

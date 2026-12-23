@@ -237,23 +237,21 @@ def _started(target: Callable[..., None], *args: Any) -> threading.Thread | None
 
 
 class _Lines:
-    """The client's lines, held in order while an earlier one waits for a restarted server.
+    """The client's lines, in order, while an earlier one waits for a restarted server.
 
-    Bounded in bytes by the budget of the write queue they go to next, and refused past
-    it as there. The reader never waits for room: a reply behind the refused line may be
-    what the server's handshake waits for.
-    """
+    Bounded by the write queue's budget. The reader never waits for room: a reply behind
+    the refused line may be what the server's handshake waits for."""
 
     def __init__(self) -> None:
         self._lines: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
         self._lock = threading.Lock()
         self._held = 0
 
-    def put(self, line: bytes) -> bool:
-        """Hold *line*; False past the bound, unless nothing is held."""
+    def put(self, line: bytes, capped: bool = True) -> bool:
+        """Hold *line*; False past the bound, unless nothing is held or it is not *capped*."""
         cost = len(line) + _LINE_COST
         with self._lock:
-            if self._held and self._held + cost > _WRITE_QUEUE_CAP:
+            if capped and self._held and self._held + cost > _WRITE_QUEUE_CAP:
                 return False
             self._held += cost
         self._lines.put(line)
@@ -1232,15 +1230,17 @@ class LazyServer:
             if method is None:
                 self._client_answer(msg, line)
             elif "id" not in msg:
+                capped = True
                 if method == _CANCELLED:
                     # The server owes no answer now, and most send none. A handshake
                     # (its purpose starts with NUL) is not the client's to cancel.
                     request = _cancelled_id(msg)
                     if not self.owed.get(request, "\0").startswith("\0"):
                         del self.owed[request]
+                        capped = False  # one per request the server took: it must hear it
                     if self.listen is not None and self.listen[1] == request:
                         self.listen = None  # closed: no later server is sent it
-                self._client_notification(method, line)
+                self._client_notification(method, line, capped)
             else:
                 self._client_request(msg, method, line)
             self._watch_sooner()
@@ -1254,13 +1254,13 @@ class LazyServer:
                 # refused, and there is one per question the server itself asked.
                 self.backend.write(line, capped=False)
 
-    def _client_notification(self, method: str, line: bytes) -> None:
+    def _client_notification(self, method: str, line: bytes, capped: bool) -> None:
         if method == "notifications/initialized":
             self.initialized_seen = True
         # A server still starting is sent ``initialized`` after its handshake answer
         # (:meth:`_ensure`); nothing else may reach it before that answer.
         if self.backend is not None and self.backend.ready.is_set():
-            self.backend.write(line)
+            self.backend.write(line, capped=capped)
 
     def _warm(self) -> None:
         """Start the server behind a list answered from memory."""
@@ -1469,22 +1469,22 @@ class LazyServer:
                 pass
             backend._signal_group(kill=True)
 
-    def _refuse_line(self, line: bytes) -> None:
-        """Answer a request there was no room to hold; a notification is owed nothing."""
+    def _refuse_line(self, line: bytes, lines: _Lines) -> None:
+        """Answer a request there was no room to hold, and hold a cancellation anyway: the
+        call it ends may be ahead of it. Another notification is owed nothing."""
         try:
             msg = json.loads(line)
         except (ValueError, RecursionError):
             return
         if isinstance(msg, dict) and "id" in msg:
             self._error(msg["id"], "the MCP server is not accepting requests")
+        elif isinstance(msg, dict) and msg.get("method") == _CANCELLED:
+            lines.put(line, capped=False)
 
     def _relay_lines(self, lines: _Lines) -> None:
         """Take the client's requests and notifications in order, off the stdin reader.
-
-        One that needs a restarted server waits here for its handshake. The server may
-        ask the client something first (a ``ping``), and the reader is then free to pass
-        the reply on.
-        """
+        One waits here for a restarted server's handshake, with the reader free to pass on
+        a reply the server asks for first (a ``ping``)."""
         try:
             while (line := lines.get()) is not None:
                 if not self.done.is_set():
@@ -1509,7 +1509,7 @@ class LazyServer:
             if _is_reply(line):
                 self.from_client(line)
             elif not lines.put(line):
-                self._refuse_line(line)
+                self._refuse_line(line, lines)
         lines.close()
         relay.join(_STOP_GRACE_SECS)  # one still waiting for a server is not waited for
         self.finish(0)
