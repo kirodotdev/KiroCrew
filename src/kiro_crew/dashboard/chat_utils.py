@@ -796,6 +796,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SUBAGENT_HEALTH_PROMPT_KIND,
         SYNTHETIC_RECOVERY_KIND,
         TEXT_INJECTED_META_KEY,
+        TOOLS_WITHHELD_NOTICE_KIND,
         TRANSIENT_RETRY_KIND,
         USAGE_LIMIT_KIND,
         WORKFLOW_FOLLOWUP_KIND,

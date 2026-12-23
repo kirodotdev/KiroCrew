@@ -684,7 +684,8 @@ dashboard chat session also gets one notice row naming it
 (`dashboard/chat_turn/mcp_session._notice_unresolved_control_plane`), unless the
 session's settings file withholds Kiro Crew's servers, which the seed-declined
 notice already says; any other unresolved ref stays in the log, the report and the
-doctor.
+doctor. The notice row carries `meta.kind: "tools_withheld"`, so it stays out of the
+turn's folded steps ([acp-client](acp-client.md)).
 
 The doctor also names each crew fork of the default spec that mounts an edition
 server it cannot call (`doctor_checks/mcp._doctor_fork_edition_refs`): a direct
