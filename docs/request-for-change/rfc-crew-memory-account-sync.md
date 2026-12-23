@@ -18,9 +18,8 @@ superseded-by: []
 as #56249 and is not merged. Acceptance is requested from a maintainer and has not been
 given. A maintainer decided one question on 2026-12-23: the upload is off by default
 ([§12](#12-open-questions) Q1). The main baseline is `8e56740fae`. The design below
-describes #56249 as implemented at `d3dfc07267`, with two changes that pull request is
-making and that commit does not hold: the default off (§5.2) and the hold on deletions taken
-down (§5.3).
+describes #56249 as implemented at `f5aac8df64`, which holds the default off (§5.2), the
+creation load under it (§5.5) and the hold on removals taken down (§5.3).
 
 ## 1. Summary
 
@@ -117,8 +116,7 @@ item without opening the Crew that holds it.
 
 One cloud namespace per Crew instance (`CREW-<instance id>`), holding every store of that
 instance, plus one registry record per instance (id, name, host name, Crew version, last
-sync). An imported copy gets its own ID, distinct from the source and from any empty
-registration made during EC2 provisioning (§12).
+sync). An imported copy gets its own ID, distinct from the source.
 
 A kind of item is uploaded only when both ways back exist for it: a delete made in Kiro
 Files can be applied to it locally, and a load can rebuild it in a new home.
@@ -133,8 +131,9 @@ Files can be applied to it locally, and a load can rebuild it in a new home.
 | Lessons that exist only in the legacy lessons file | no: a loaded home has no such file |
 | Facts under a key namespace the home's own configuration adds | no: the load does not copy that configuration |
 
-Every item is sent with credentials and exfiltration URLs redacted. The local item keeps
-its text. An item past the service's size bounds is held and never sent shortened.
+Every item sent has credentials and exfiltration URLs redacted. The local item keeps its
+text. An item whose id holds a credential, or one past the service's size bounds, is held
+and not sent: none is sent renamed or shortened.
 
 ### 5.2 The default, and the three controls
 
@@ -144,7 +143,7 @@ the Kiro service.
 
 | Control | Who sets it | Default | Off means |
 |---|---|---|---|
-| `memory.cloud_sync_enabled` | the owner: Settings → Memory, `kirocrew config set`, or `config.json` | **off** | a sync pass or a load makes no registration, upload, listing or download request. The delete in §5.4 is still allowed: it reads the registration, lists the instance's record ids and deletes those records, and sends no memory |
+| `memory.cloud_sync_enabled` | the owner: Settings → Memory, `kirocrew config set`, or `config.json` | **off** | a sync pass, a source listing or a terminal restore makes no registration, upload, listing or download request. Two things do not ask this setting. The delete in §5.4 reads the registration, lists the instance's record ids and deletes those records, and sends no memory. The one load a new Crew takes at creation was chosen by its owner in the wizard (§5.5) |
 | `capabilities.memory_cloud_sync` in `security_policy.json` | an administrator | permitted when no policy names it; **off in an LTS build** until the organization's remote policy turns the row on | no request of this feature at all, the delete in §5.4 included, and the owner's setting cannot be switched on from the dashboard or `kirocrew config set` |
 | the account's and organization's memory sync | the person or their organization, in Kiro | Kiro's own | the service refuses each request; Crew retries hourly |
 
@@ -153,8 +152,8 @@ evaluated is treated as forbidding.
 A refusal by the policy is written to the security event log.
 
 When any of the three is off, no memory is sent and nothing is fetched, a deletion made in
-Kiro Files included. The one request that can still leave the machine is the §5.4 delete,
-which the owner's setting does not block; the policy does block it.
+Kiro Files included. Two requests can still leave a machine whose setting is off: the §5.4
+delete, and the one load its owner chose when creating it (§5.5). The policy blocks both.
 Turning a control off deletes nothing in this first release. The records
 the account already holds stay until the person deletes them in Kiro Files. The snapshot
 file the service built from them for a load (§5.5) stays in the service's storage. A Crew
@@ -192,15 +191,24 @@ RFC (§5.7).
 Deleting an item locally deletes its cloud record only when the store holds the row's
 tombstone. A missing file or an emptied document is not treated as proof of a deletion.
 
-**The hold on mass deletions.** A pass that would delete at least 20 records and more than
-half of what it has uploaded holds those deletions and logs a warning. The hold covers
-both directions with the same thresholds: deletions a pass sends up, and deletions it
-takes down from the account, so a wrong or compromised account listing cannot empty the
-local stores in one pass. Held deletions stay held until the owner confirms them on that
-Crew, by the same step in both directions. A single delete in Kiro Files is under the
-threshold and still applies on the next pass. #56249 at `d3dfc07267` holds only deletions
-sent up, and keeps them held without a step for the owner; it is adding the hold on
-deletions taken down, and the owner's step is to be confirmed there.
+**The hold on mass deletions.** A pass that would delete 20 or more records and more than
+half of what it has sent holds those deletions and logs a warning. The same bounds apply
+in both directions.
+
+- **Removals taken down.** When the account names that many sent records as removed,
+  nothing is deleted locally and the pairings are kept, so a wrong or compromised listing
+  cannot empty the local stores. **Settings → Memory** shows the held count with one
+  action that applies them on this machine. The action is served only to the machine
+  owner's own browser session, is audited, asks the account nothing, and is refused on a
+  Shared Crew. A later pass also applies held removals once they are at most half of what
+  was sent. Fewer than 20 apply at once, so a single delete in Kiro Files still applies on
+  the next pass.
+- **A put the account answers as deleted.** A record sent before whose put the account
+  now refuses as deleted is the person's delete, not yet listed. It is not applied on the
+  spot: the next pull applies it with the other removals, under the same hold.
+- **Deletions sent up.** They are held under the same bounds, and the account keeps the
+  records. A later pass sends them once they are under the bounds. There is no owner
+  action for these yet; that is a limit of #56249.
 
 ### 5.4 Deleting a Crew's memory when the Crew is removed
 
@@ -229,24 +237,26 @@ pass then treats the deletions as described next.
 
 **What it does to the removed Crew.** Remove does not stop that Crew, and the delete changes
 nothing on its machine. Its next pass reads these records as deleted in the account. They
-are every record it uploaded, so the hold on mass deletions (§5.3) applies: a Crew that
-keeps running does not empty its local stores in one pass. The removals are held on that
-Crew until its owner confirms them there. A Crew that had uploaded fewer than 20 records
-is under the threshold and deletes the local memory paired with each one. The choice says
-so before the owner confirms. What is left to decide is [§12](#12-open-questions) Q5.
+are every record it sent, so the hold on mass deletions (§5.3) applies. A Crew that keeps
+running with 20 or more memories keeps them until its owner applies the held removals in
+its own **Settings → Memory**. One with fewer than 20 deletes them at its next sync. The
+choice says so before the owner confirms. What is left to decide is
+[§12](#12-open-questions) Q5.
 
 ### 5.5 The one-time load into a new home
 
 - **New EC2 Crew.** In **Settings → Remote Crew → Add Crew → Set up a new Crew**, the owner
   can choose one source before provisioning. Leaving the selection empty gives an ordinary
   launch with no import step, and nothing is fetched. The signed-in personal Crew running
-  the wizard (the parent) lists its account's sources when the owner asks for the list and
-  its policy allows it; its own stores need not be empty. It verifies the selection and
-  sends the source ID and service-verified owner binding to the new instance, never
-  credentials. The new Crew's own setting starts off like any other, and the owner's choice
-  of a source is what permits its one load. To be confirmed in #56249: whether the parent's
-  own setting must also be on to list sources (at `d3dfc07267` it must), how the worker
-  reads the choice, and whether the new Crew uploads afterward without a further step.
+  the wizard (the parent) lists its account's sources only when its own setting is on and
+  its policy permits. With the setting off the list is empty and the wizard says so. Its
+  own stores need not be empty. It verifies the selection and sends the source ID and
+  service-verified owner binding to the new instance, never credentials. Choosing a source
+  is the owner's opt-in for that one load: the new Crew's worker asks only the security
+  policy, and its own setting is neither asked nor changed. The selection reaches the
+  worker only over the root-owned launch channel, so an agent on the new Crew cannot grant
+  it. A Shared Crew and a workload identity still refuse. Afterward the new Crew's setting
+  is still off, and it sends nothing until its owner turns sync on there.
 - **Terminal.** On Linux or macOS, `kirocrew setup --restore-memory <new home name>` uses
   the owner's existing personal sign-in in a home whose setting is on, and publishes a
   complete, separate sibling data home under an unused name. It does not replace the
@@ -258,8 +268,8 @@ or one that skips sign-in. A launch that carries a source does not seed the ordi
 crewmate on the new instance: the imported roster supplies the crewmates. The launch card
 shows a fifth step, **Import memory into the new Crew**, which cannot be cancelled while it
 runs. After the new service signs in and connects, the launch job stops it through SSM.
-The worker locks the home, checks its policy and that the owner permitted the load, and
-verifies the source owner with the destination's own sign-in. It must find fresh native
+The worker locks the home, checks its policy, and verifies the source owner with the
+destination's own sign-in. It must find fresh native
 stores, not existing memory, a prior import or a replacement provider.
 
 In a private temporary sibling the worker rebuilds the snapshot and verifies that the
@@ -335,7 +345,8 @@ not give a person with more than one Crew:
   no memory-service request at all; a policy denial can still write a local security event.
 - **Who can start a load.** The owner's authenticated browser on the parent chooses a
   source, not a destination path or credential. Only the new instance's worker can install
-  that selection. The separate CLI restore requires the owner's interactive terminal.
+  that selection, and it accepts one only from the root-owned launch channel. The
+  separate CLI restore requires the owner's interactive terminal.
   Neither entry point is available to agents, Shared Crew teammates or workload identities.
 - **Who can delete on removal.** The owner's authenticated browser on the gateway that
   lists the Crew. The request names a Crew of that list and nothing else; the Crew can
@@ -419,16 +430,15 @@ account is deleted: it is not built, and the service team tracks it.
 2. **Is LTS-off the right baseline?** The proposal keeps an LTS build from uploading until
    the organization's remote policy turns the row on.
 3. **Should Crew clean up empty registrations?** If sign-in changes during the first
-   registration (§5.6), an empty registry record may remain in the first account. A new
-   EC2 Crew can also register before import and leave an empty record when it adopts its
-   new destination ID, and Delete on Remove empties one (§5.4). No Crew action removes a
+   registration (§5.6), an empty registry record may remain in the first account. Delete
+   on Remove empties one (§5.4). No Crew action removes a
    registration (§5.7). Should Crew remove these records, or is deletion in Kiro Files
    enough?
 4. **Edits in Kiro Files.** Out of scope here. Is read-only display enough for the first
    version?
 5. **Is the deletion on removal acceptable?** Delete on Remove (§5.4) reaches the removed
-   Crew as deletions made in the account. With the hold in §5.3 a Crew that keeps running
-   no longer empties its stores in one pass: the removals wait for its owner's confirmation
-   on that Crew. Left to decide: whether that confirmation is enough, given that a Crew with
-   fewer than 20 uploaded records still applies them at once, or whether a delete on
-   removal should never be applied locally, which needs a rule §5.3 does not have.
+   Crew as deletions made in the account. With the hold in §5.3 a running Crew with 20 or
+   more memories keeps them until its owner applies the held removals there; one with
+   fewer deletes them at its next sync. Left to decide: whether that is enough, or whether
+   a delete on removal should never be applied locally, which needs a rule §5.3 does not
+   have.
