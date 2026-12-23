@@ -558,6 +558,9 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
             await runtime_spare.kill_spares(table())  # type: ignore[arg-type]  # on: the fabric's table
         except Exception:
             logger.debug("close_all: warm spare kill failed", exc_info=True)
+        from kiro_crew.sandbox_slice_fabric import give_back_at_stop  # noqa: PLC0415
+
+        await give_back_at_stop()
 
     # Provider shutdown can enqueue multiple blocking process-maintenance
     # jobs, so the fan-out stays bounded.

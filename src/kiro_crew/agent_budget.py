@@ -393,11 +393,21 @@ class AgentBudget(ThrottleLine):
     def founding_room_mb(self) -> float | None:
         """The live room an engine founding may take, in MB: the width less what is held
         (``None`` while off or with no free reading). Session claims and foundings draw on
-        this one room: a founding narrows the width (:meth:`note_founding`)."""
-        if not self.enabled or self._limit is None or self._free_read < 0:
+        this one room: a founding narrows the width (:meth:`note_founding`). A due reading is
+        taken first, also where it finds no memory: foundings there are paced by it."""
+        if not self.enabled or self._limit is None:
             return None
-        room = (self.limit() - self.in_use) * SESSION_COST_MB
+        width = self.limit()
+        if self._free_read < 0:
+            return None
+        room = (width - self.in_use) * SESSION_COST_MB
         return room if self._low_line is None else min(0.0, room)
+
+    @property
+    def unread_host(self) -> bool:
+        """Whether the budget runs on a host whose free memory its last reading could not
+        take (macOS always), so no founding is charged to a room."""
+        return self.enabled and self._limit is not None and self._free_read < 0
 
     @property
     def floor_lost(self) -> bool:

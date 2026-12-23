@@ -40,6 +40,7 @@ class _Room:
     """The agent budget as the placement reads it, with the room the test sets."""
 
     reading_at = 0.0
+    unread_host = False
     room: float | None = None
 
     def __init__(self) -> None:
@@ -164,6 +165,20 @@ async def test_rf_row_19_two_deaths_at_once_are_two_waves(engines):
             recovery.note_lost_turn(engine, chat, chat)
     await asyncio.gather(*(engines.start(chat) for chat in chats))
     assert len(engines.made) <= 2
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_a_wave_passes_over_an_engine_whose_heap_is_full(engines, monkeypatch):
+    """The wave's one engine takes 4 of its 10 chats: the rest open others, not wait for it."""
+    monkeypatch.setattr(ro.table().heap, "admits", lambda entry, _key="": len(entry.leases) < 4)
+    dead = _Runtime(900)
+    chats = [_chat(i) for i in range(10)]
+    _die(dead, tenants=10)
+    for chat in chats:
+        recovery.note_lost_turn(dead, chat, chat)
+    homes = [await engines.start(chat) for chat in chats]
+    assert len(engines.made) == 3
+    assert max(homes.count(engine) for engine in engines.made) == 4
 
 
 @fabric

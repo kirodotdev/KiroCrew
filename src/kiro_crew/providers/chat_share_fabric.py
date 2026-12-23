@@ -288,6 +288,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 spawn_shared,
                 cap=self.cap,
                 clock=self._clock,
+                loads=self._resumes(),
             )
             turn_timing.lap("place", "acquire")
             try:
@@ -403,6 +404,13 @@ class ChatSharePlacement(main.ChatSharePlacement):
         return await self._place_alone(
             spawn, f"keyed inputs kept moving across {_PLACEMENT_ATTEMPTS} placements"
         )
+
+    def _resumes(self) -> str:
+        """The native session this start loads, as the start reads it; empty for a new one."""
+        if getattr(self._provider, "memory_mode", "") != "persistent":
+            return ""
+        sid = getattr(self._provider._client, "_resume_session_id", "")
+        return sid if isinstance(sid, str) else ""
 
     def _closed_below_the_floor(
         self, spawn: Callable[[], Awaitable[AcpRuntime]]

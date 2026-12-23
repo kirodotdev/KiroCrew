@@ -192,6 +192,7 @@ def place(
         if e.key == key
         and e.person == person
         and e.admits(session_key, cap=cap)
+        and table.heap.admits(e, session_key)
         and table._alive(e)
         and not table._drained_for_age(e)
         and e.starting(now) < burst
@@ -204,15 +205,22 @@ def place(
     opened = sum(
         1
         for f in wave.foundings
-        if f.key == key and f.person == person and (f in launching or _serves(table, f.entry))
+        if f.key == key
+        and f.person == person
+        and (f in launching or _serves(table, f.entry, session_key))
     )
     if opened < math.ceil(len(wave.members) / CHATS_PER_ENGINE):
         return None
     return WAIT
 
 
-def _serves(table: "FabricRuntimeOwnership", entry: object) -> bool:
-    return any(e is entry and not e.closed and table._alive(e) for e in table._entries)
+def _serves(table: "FabricRuntimeOwnership", entry: object, session_key: str) -> bool:
+    """Whether *entry* is an engine the wave can still fill: one whose heap has no room for
+    *session_key*'s session is not, so the wave opens another instead of waiting for it."""
+    return any(
+        e is entry and not e.closed and table.heap.admits(e, session_key) and table._alive(e)
+        for e in table._entries
+    )
 
 
 def launching(session_key: str, founding: "_Founding") -> None:

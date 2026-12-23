@@ -318,6 +318,17 @@ memory-ballooning command is killed *before* `memory.max` takes out the entire a
 It is requested explicitly (`--oom-bias`) by the `tool`, `build`, `extractor` and
 `unbounded_session_host` profiles only (`_PROFILE_OOM_BIAS`).
 
+With the runtime fabric on, an engine no person waits on (the class the background
+`CPUWeight` above goes by) and everything it starts carry 300 points more than a person's
+engine (`acp/launch_fabric.ends_first`, `BACKGROUND_OOM_POINTS`), so when the slice or the
+host runs out, the kernel ends background work before the engine that holds up to 64 of a
+person's chats. The points are thousandths of the memory being shared out: a process that
+holds 30% more of it than the background engine still goes first, so one runaway command
+under a person's engine is not spared at the cost of every worker. A `sh` inside the scope raises the
+score, relative to the one it inherits, and execs the command. Where no scope wraps the
+engine, `unbounded_session_host` gives both kinds the top score, so size decides there. Off,
+as on main, both carry the same score.
+
 For `unbounded_session_host` and `unweighted_session_host` only, the shim also raises the
 child's nice value by 10 (`--nice=10`, `_PROFILE_NICE`), inherited the same way, so the
 gateway keeps CPU under contention when no scope `CPUWeight` covers the agent tree.
@@ -920,13 +931,15 @@ itself and the injection works as described above.
    the slice reads it finite (`sandbox_slice_fabric.restore_own_slice_pair`), and a
    gateway with the fabric off writes its line only once per process per login session,
    so it never takes the line back while the other runs
-   (`test_e_two_gateways_do_not_take_turns`). And nothing puts that line back when the
-   gateway stops: the slice keeps `MemoryHigh=infinity` until a process with the fabric
-   off applies its line again (the first agent spawn of its next start, or of a new login
-   session). So a gateway run with the switch on beside an everyday gateway with it off
-   removes the off one's aggregate soft ceiling for the login session; the slice's hard
-   `MemoryMax` stays at main's value or lower. A reset at a clean stop would not cover a
-   killed gateway; a slice of each gateway's own is the real fix.
+   (`test_e_two_gateways_do_not_take_turns`). A clean stop gives main's pair back
+   (`sandbox_slice_fabric.give_back_main_pair`): `MemoryHigh`, and on a
+   host under 15 GiB `MemoryMax`, each only where the unit still reads what this gateway
+   wrote. So while a gateway with the switch on runs beside an everyday gateway with it
+   off, the off one has no aggregate soft ceiling; the slice's hard `MemoryMax` stays at
+   main's value or lower. A killed gateway gives nothing back, and the slice keeps
+   `MemoryHigh=infinity` until a process with the fabric off applies its line again (the
+   first agent spawn of its next start, or of a new login session). A slice of each
+   gateway's own would end both, and with them the one hard limit over all agents.
 
 ## Interaction notes
 

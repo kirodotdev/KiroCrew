@@ -234,9 +234,10 @@ class EngineCapacity:
         return MIN_SLOTS
 
     def below_line(self) -> bool:
-        """Whether the host is below main's danger line, read now: blocking, so only the
-        budget's own reading asks (``AgentBudget._measure``) and every other reader takes
-        its answer (``AgentBudget.below_danger_line``). Never on macOS, whose available
+        """Whether the host is below main's danger line, read now: blocking, so asked
+        only on a thread, by the budget's own reading (``AgentBudget._measure``) and the
+        warm spares' watch (``runtime_spare._look_at_memory``); every other reader takes the
+        budget's answer (``AgentBudget.below_danger_line``). Never on macOS, whose available
         reading the budget does not trust."""
         from kiro_crew import platform_compat
 

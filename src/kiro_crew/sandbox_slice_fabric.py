@@ -1,20 +1,130 @@
 """The Runtime Fabric's half of ``kiro_crew.sandbox_slice``: the pressure sampler
 putting this gateway's own slice pair back after a process with the fabric off
-wrote main's.
+wrote main's, and a clean stop giving main's pair back (:func:`give_back_main_pair`).
 
-Fabric-only: imported only from the switch-on branch of
-``sandbox_slice.check_agents_slice_pressure``. It reads and writes the slice
+Fabric-only: imported only from the switch-on branches of
+``sandbox_slice.check_agents_slice_pressure`` and
+``session_lifecycle_parts.fleet.close_all``. It reads and writes the slice
 module's own state there, so the caches stay in one place.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+import os
 import subprocess
 from pathlib import Path
 
 from kiro_crew import platform_compat
 from kiro_crew import sandbox_slice as s
+
+_MIB = 1024 * 1024
+#: How long a stop waits for the slice's values to be written; it takes about 20 ms.
+_STOP_WAIT_SECS = 2.0
+
+
+def _main_pair_mb() -> tuple[int, int]:
+    """The slice's ``MemoryHigh`` and ``MemoryMax`` in MB as main sizes them: plain shares
+    of the host's RAM, the second as configured when it is."""
+    high, most = s._SLICE_FALLBACK_MEMORY_HIGH_MB, s._CGROUP_FALLBACK_MAX_TOTAL_MEMORY_MB
+    try:
+        total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        high = int(total * s._SLICE_MEMORY_HIGH_FRACTION) // _MIB or high
+        most = int(total * s._CGROUP_TOTAL_MEMORY_FRACTION) // _MIB or most
+    except (ValueError, OSError, AttributeError):
+        pass
+    limits = s._read_resource_limits()
+    configured = limits.max_total_memory_mb if limits is not None else None
+    return high, configured if configured is not None and configured >= 1 else most
+
+
+def _slice_reads(systemctl: str) -> dict[str, str]:
+    """What the unit holds, not its cgroup files: a slice whose last scope ended has none
+    and still keeps its ``--runtime`` values."""
+    shown = subprocess.run(
+        [
+            systemctl,
+            "--user",
+            "show",
+            "--property=MemoryHigh",
+            "--property=MemoryMax",
+            s._CGROUP_AGENTS_SLICE,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+    )
+    if shown.returncode != 0:
+        return {}
+    return dict(row.split("=", 1) for row in shown.stdout.splitlines() if "=" in row)
+
+
+async def give_back_at_stop() -> None:
+    """:func:`give_back_main_pair` in a worker thread, waited for at most
+    :data:`_STOP_WAIT_SECS`: a user manager that does not answer must not take the time a
+    stop has for ending its engines. The write goes on without the wait."""
+    with contextlib.suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(asyncio.to_thread(give_back_main_pair), _STOP_WAIT_SECS)
+
+
+def give_back_main_pair() -> None:
+    """At a clean stop, write main's ``MemoryHigh`` and ``MemoryMax`` over this gateway's own.
+
+    The slice is one per user and keeps its values until the login session ends, so a
+    gateway with the fabric off beside this one, or started later without it, would run
+    its agents with no soft ceiling. Each half is written only where the slice still reads
+    what this process wrote and main's differs, so a value someone else set stays. Another
+    gateway with the fabric on puts its own back at its next sampler tick. Then this
+    process counts as having applied nothing: the sampler leaves the slice alone, and a
+    spawn after a stop that did not happen applies both again. Blocking; never raises.
+    """
+    with s._SLICE_MEMHIGH_MUTEX:
+        applied_high, applied_max = s._SLICE_MEMHIGH_APPLIED, s._SLICE_LIMITS_APPLIED
+        if applied_high is None and not applied_max:
+            return
+        s._SLICE_MEMHIGH_APPLIED = None
+        s._SLICE_LIMITS_APPLIED, s._SLICE_LIMITS_EPOCH = False, None
+        systemctl = platform_compat.trusted_system_bin("systemctl")
+        if systemctl is None:
+            return
+        high, most = _main_pair_mb()
+        own_max = s._slice_limits_from_config()[0]
+        props: list[str] = []
+        try:
+            reads = _slice_reads(systemctl)
+            if applied_high is not None and applied_high != f"{high}M":
+                own = applied_high
+                own = own if own == "infinity" else str(int(own[:-1]) * _MIB)
+                if reads.get("MemoryHigh") == own:
+                    props.append(f"MemoryHigh={high}M")
+            # A pod's MemoryMax is on its own child slice, which nobody else uses.
+            shared = s._slice_limits_unit() == s._CGROUP_AGENTS_SLICE
+            if applied_max and shared and most != own_max:
+                if reads.get("MemoryMax") == str(own_max * _MIB):
+                    props.append(f"MemoryMax={most}M")
+            if not props:
+                return
+            command = [systemctl, "--user", "set-property", "--runtime", s._CGROUP_AGENTS_SLICE]
+            wrote = subprocess.run(
+                [*command, *props],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            s.logger.warning("agent slice: main's memory lines were not given back: %s", exc)
+            return
+        if wrote.returncode != 0:
+            why = (wrote.stderr or "").strip()
+            s.logger.warning("agent slice: main's memory lines were not given back: %s", why)
+            return
+        s.logger.info("agent slice: gave main's %s back at stop", " ".join(props))
 
 
 def restore_own_slice_pair(slice_dir: Path) -> None:

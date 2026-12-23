@@ -53,6 +53,8 @@ kiro_crew.acp.runtime_host_requests	_run_mcp_reattempt	0b1277fcf9f2b219	main	?		
 kiro_crew.acp.runtime_host_requests	_run_mcp_sign_in	fd81937b9a5a95ee	main	?		kiro_crew.acp.runtime_host_requests:_run_mcp_sign_in	fd81937b9a5a95ee	e3b0c44298fc1c14
 kiro_crew.acp.runtime_host_requests	begin_mcp_sign_in	1de4e61294fa2660	main	?		kiro_crew.acp.runtime_host_requests:begin_mcp_sign_in	1de4e61294fa2660	e3b0c44298fc1c14
 kiro_crew.acp.runtime_host_requests	mcp_sign_in_holds	5ece3b3468b91a71	main	?		kiro_crew.acp.runtime_host_requests:mcp_sign_in_holds	5ece3b3468b91a71	e3b0c44298fc1c14
+kiro_crew.acp.runtime_liveness	_drain_stderr	beb86f50d46774a1	main	L6a		kiro_crew.acp.runtime_liveness:_drain_stderr	beb86f50d46774a1	e3b0c44298fc1c14
+kiro_crew.acp.runtime_liveness	_exit_reason	59457b2904bbc97b	main	L6a		kiro_crew.acp.runtime_liveness:_exit_reason	59457b2904bbc97b	e3b0c44298fc1c14
 kiro_crew.acp.runtime_process_tree	_capture_child_records	34e945813e9613ba	main	L6a		kiro_crew.acp.runtime_process_tree:_capture_child_records	34e945813e9613ba	e3b0c44298fc1c14
 kiro_crew.acp.runtime_process_tree	_direct_children	3637a483887ae9fd	main	L6a		kiro_crew.acp.runtime_process_tree:_direct_children	3637a483887ae9fd	e3b0c44298fc1c14
 kiro_crew.acp.runtime_process_tree	_read_basename	39f8b344c49f4417	main	L6a		kiro_crew.acp.runtime_process_tree:_read_basename	39f8b344c49f4417	e3b0c44298fc1c14

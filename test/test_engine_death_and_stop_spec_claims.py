@@ -101,7 +101,9 @@ def test_resource_protection_names_the_cross_gateway_slice_line() -> None:
     gaps = " ".join(text.split("\n## Known gaps\n", 1)[1].split("\n## ", 1)[0].split())
     hint = "update resource-protection.md, Known gaps: the cross-gateway slice line"
     assert "`sandbox_slice_fabric.restore_own_slice_pair`" in gaps, hint
-    assert "nothing puts that line back when the gateway stops" in gaps, hint
+    # A clean stop gives the line back, which the give-back's own tests run; a kill does not.
+    assert "`sandbox_slice_fabric.give_back_main_pair`" in gaps, hint
+    assert "A killed gateway gives nothing back" in gaps, hint
     cited = "test_e_two_gateways_do_not_take_turns"
     assert f"`{cited}`" in gaps, hint
     assert _defines_test("test_agents_slice_sticky.py", cited), "the cited test is gone"

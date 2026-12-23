@@ -558,6 +558,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # L6a-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.acp.liveness", "LivenessOracle.__new__"),
         ("kiro_crew.acp.liveness", "consult_offloaded"),
+        # An engine that ended on a full JavaScript heap says so (engine_heap_fabric).
+        ("kiro_crew.acp.runtime_liveness", "_drain_stderr"),
+        ("kiro_crew.acp.runtime_liveness", "_exit_reason"),
         ("kiro_crew.acp.runtime_process_tree", "_capture_child_records"),
         ("kiro_crew.acp.runtime_process_tree", "_direct_children"),
         ("kiro_crew.acp.runtime_process_tree", "_read_basename"),
