@@ -870,7 +870,7 @@
     walkRoot(start || document, 0);
     return { unreadable: n, seen: seen, deep: deep };
   }
-  // -- the `read` op: the page's content as text --------------------------------
+  // -- the `read` op: the page's content as text or HTML ------------------------
   // The gateway pages the result; past this the page side stops, so a huge page
   // cannot make the worker's reply line unbounded.
   var READ_PAGE_CAP = 2000000;
@@ -1107,6 +1107,7 @@
   // read (cross-origin, or an `object` / `embed`) is counted, never read; so is
   // a root nested past the walk's depth, apart, in `deepRoots`.
   function readText(root) {
+    root = root || document.body || document.documentElement;
     var parts = [], size = 0;
     function add(node) {
       // Past the cap, not at it: one more root makes the content longer than the
@@ -1262,18 +1263,22 @@
       return result;
     },
 
-    // The page's text for the `read` op, scoped to `ref` when one is given.
-    // `skippedFrames` counts the frames left out, `deepRoots` the roots nested
-    // too deep to read.
-    read: function (ref) {
-      var root = null;
+    // The page's content for the `read` op, scoped to `ref` when one is given:
+    // its text, or with a `format` (ops.py passes "html" alone) its html, from the
+    // reader `browser_harness/html_read.py` installs in this world once a document,
+    // given this walker's own secret-field rule. Without that reader it refuses
+    // `html_absent`. What the read gives rides along: `skippedFrames` counts the
+    // frames left out and a text read's `deepRoots` the roots nested too deep to
+    // read.
+    // Kept short: every byte here rides on every walker call's IPC line.
+    read: function (ref, format) {
+      var root = null, html = format && window[Symbol.for("kc.html")];
       if (ref) {
         root = lookup(ref);
         if (!root) return refuse("ref_stale");
       }
-      if (!root) root = document.body || document.documentElement;
-      var read = readText(root);
-      var out = { ok: true, url: String(location.href), title: String(document.title), skippedFrames: read.skippedFrames, deepRoots: read.deepRoots };
+      if (format && !html) return refuse("html_absent");
+      var read = (html || readText)(root, insideSecretEditable), out = Object.assign({ ok: true, url: String(location.href), title: String(document.title) }, read);
       var capped = read.content.length > READ_PAGE_CAP ? read.content.slice(0, READ_PAGE_CAP) : read.content;
       capped = capJsonSize(capped, READ_JSON_BUDGET);
       out.content = capped;

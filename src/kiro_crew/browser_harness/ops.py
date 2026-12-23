@@ -57,6 +57,10 @@ from kiro_crew.browser_harness.frames import (
     split_frame_ref,
     walker_answer,
 )
+from kiro_crew.browser_harness.ops_walker import (  # noqa: F401 - ops is their import path
+    WALKER_PATH,
+    WALKER_SOURCE,
+)
 from kiro_crew.browser_snapshots import SNAPSHOT_DIR_NAME
 from kiro_crew.browser_snapshots import prune as prune_snapshots
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -120,8 +124,6 @@ SLOW_OPS: frozenset[str] = frozenset(
     {"navigate", "back", "wait_for", "wait_for_element", "wait_for_network_idle", "fill", "reflex"}
 )
 
-WALKER_PATH = Path(__file__).with_name("snapshot_walker.js")
-
 # ``eN`` names an element of the page (same-origin frames included); ``f<tag>eN`` one
 # inside a cross-origin frame the gateway reads itself (``browser_harness.frames``).
 _REF_RE = re.compile(r"^(?:f[1-9][0-9]{0,3})?e[1-9][0-9]*$")
@@ -168,46 +170,6 @@ STEPS_CAP = 50
 _URL_MAX = 4096
 
 _SleepFn = Callable[[float], Awaitable[None]]
-
-
-#: What a space on either side of means nothing in JavaScript, outside a string.
-_TIGHT = "=== !== == != && || ? < > <= >= + *".split()
-
-
-def _tight(line: str) -> str:
-    """*line* without those spaces, unless it may hold a regular expression, a comment, an
-    escape or a string in another quote: then as it is."""
-    if any(mark in line for mark in "/'`\\"):
-        return line
-    parts = line.split('"')  # every other part is a string
-    for i in range(0, len(parts), 2):
-        for sign in _TIGHT:
-            parts[i] = parts[i].replace(f" {sign} ", sign)
-        parts[i] = parts[i].replace(", ", ",").replace(") {", "){").replace("; ", ";")
-        for word in ("if", "for", "function"):
-            parts[i] = parts[i].replace(f"{word} (", f"{word}(")
-    return '"'.join(parts)
-
-
-def _load_walker() -> str:
-    """The walker as one JavaScript expression, without comment lines and idle white space.
-
-    Every page call resends it as ONE line to the Harness daemon, which reads at most
-    64 KiB per line (``test_browser_walker_ipc_line.py`` pins the margin).
-    """
-    lines = (line.strip() for line in WALKER_PATH.read_text(encoding="utf-8").splitlines())
-    source, last = "", "{"
-    for line in lines:
-        if line and not line.startswith("//"):
-            # A line end beside one of these adds no semicolon; one after a comment stays.
-            joined = "//" not in last and (last[-1] in "{;,(&|?:=" or line[0] in "})?:&|.")
-            source += ("" if joined else "\n") + _tight(line)
-            last = line
-    return source
-
-
-# Read once per process: the file ships in the package and never changes at runtime.
-WALKER_SOURCE: str = _load_walker()
 
 
 async def _no_sleep(_seconds: float) -> None:  # pragma: no cover - replaced by the route
@@ -553,7 +515,8 @@ async def _page(
 ) -> Any:
     """Call one method of the walker in the page: the ONLY use of the ``js`` and
     ``js_isolated`` helpers (:data:`PAGE_WORLD_METHODS` run in the first, the rest,
-    guard counts included, in the walker's isolated world).
+    guard counts included, in the walker's isolated world), but for ``_read``'s
+    install of the html reader, which judges the tab the same way first.
 
     A ``f<tag>eN`` ref runs the method in that cross-origin frame instead, through
     the gateway's session (``resolve`` then answers page pixels). The guards'
@@ -954,11 +917,14 @@ READ_CONTENT_CAP = TEXT_CAP - 2_000
 #: How far back a truncated page is scanned for whitespace; longer than any
 #: credential the redactor matches.
 READ_CUT_SCAN = 512
+#: The ``format`` values ``read`` accepts.
+READ_FORMATS = ("text", "html")
 
 
 async def _read(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
-    if args.get("format", "text") != "text":
-        return refusal("bad_format", "only text is supported")
+    fmt = args.get("format", "text")
+    if fmt not in READ_FORMATS:
+        return refusal("bad_format", f"format must be one of: {', '.join(READ_FORMATS)}")
     offset = args.get("offset", 0)
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         return refusal("bad_offset", "offset must be a whole number of characters, 0 or more")
@@ -971,8 +937,23 @@ async def _read(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
             f"read cannot be scoped to {ref}, an element of a cross-origin frame; "
             "read the page without a ref",
         )
-    await _step(ctx, "Read the page text")
-    data = await _page(ctx, "read", ref)
+    # Imported here, as the fence markers below are: the tool list loads this module.
+    from kiro_crew.browser_harness import html_read
+
+    if fmt == "text":
+        await _step(ctx, "Read the page text")
+        data = await _page(ctx, "read", ref)
+    else:
+        await _step(ctx, "Read the page HTML")
+        data = await _page(ctx, "read", ref, fmt)
+        if isinstance(data, dict) and data.get("code") == html_read.ABSENT:
+            # Its reader goes to a document once, apart: the walker's line has no room.
+            # The tab is judged first, as before each walker call.
+            refused = await _refuse_current_url(ctx)
+            if refused is not None:
+                raise _PageRefused(refused)
+            await ctx.helper("js_isolated", expression=html_read.INSTALL)
+            data = await _page(ctx, "read", ref, fmt)
     if isinstance(data, dict) and data.get("code") == "ref_stale":
         return refusal("ref_stale", f"ref {ref} is not on the current page; re-snapshot")
     if not isinstance(data, dict) or not isinstance(data.get("content"), str):
@@ -1005,6 +986,7 @@ async def _read(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
         "ok": True,
         "url": str(data.get("url", "")),
         "title": str(data.get("title", "")),
+        "format": fmt,
         "content": page,
         "offset": offset,
         "total": total,
@@ -1017,12 +999,14 @@ async def _read(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     counts = [data.get("skippedFrames"), data.get("deepRoots")]
     skipped, deep = (c if isinstance(c, int) and not isinstance(c, bool) else 0 for c in counts)
     notes = []
-    if skipped > 0:
+    if fmt == "html":
+        notes.append(html_read.note(ref, skipped))
+    elif skipped > 0:
         notes.append(
             f"{skipped} cross-origin frame(s) or embedded document(s) were not read; "
             "their text is not included"
         )
-    if deep > 0:
+    if deep > 0 and fmt == "text":
         notes.append(
             f"{deep} shadow root(s) or frame(s) nested past the read depth were not read; "
             "read a ref inside them"
