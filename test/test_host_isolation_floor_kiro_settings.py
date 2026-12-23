@@ -45,7 +45,7 @@ def refused(request):
         lambda path: os.open(path, os.O_CREAT | os.O_WRONLY),
         lambda path: Path(path).write_text("x"),
         lambda path: Path(path).mkdir(),
-        lambda path: os.replace(Path(path).with_suffix(".tmp"), path),
+        lambda path: os.replace(Path(path).with_suffix(".tmp"), path),  # rename-ok: the floor refuses it
         lambda path: os.unlink(path),
     ],
     ids=["open", "bytes", "os.open", "write_text", "mkdir", "replace", "unlink"],
