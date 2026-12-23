@@ -1420,8 +1420,17 @@ def _wrap_remote_command(command: str, run_as: str) -> str:
     import base64
 
     b64 = base64.b64encode(command.encode("utf-8")).decode("ascii")
-    # Single-line, no embedded newlines: SSM can't mangle it.
-    return f"echo {b64} | base64 -d | sudo -u {run_as} -i bash"
+    # Single-line, no embedded newlines: SSM can't mangle it. sudo words its
+    # unknown-user refusal in the remote's own language, and the classifiers that
+    # name that cause read the English line, so a user ``id`` cannot find gets that
+    # line first, whatever the locale. ``id`` reads no stdin, so the script still
+    # reaches ``sudo``; with no ``id`` on the box, ``sudo`` answers as before.
+    unknown = f"sudo: unknown user {run_as}"
+    check = (
+        f"command -v id >/dev/null 2>&1 && ! id -u {run_as} >/dev/null 2>&1 "
+        f"&& {{ echo '{unknown}' >&2; exit 1; }}"
+    )
+    return f"echo {b64} | base64 -d | {{ {check}; sudo -u {run_as} -i bash; }}"
 
 
 def _session_manager_plugin_install_plan(

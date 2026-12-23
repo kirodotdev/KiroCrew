@@ -12,7 +12,7 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.cloud import aws, ssm
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 #: How long a killed tree's descendant may take to leave the process table.
 #: Well under the 30 s the stand-in descendants sleep, so a test that waited on
@@ -1609,6 +1609,39 @@ class TestWrapRemoteCommand:
         # The embedded payload decodes back to the exact original script.
         token = wrapped.split()[1]
         assert base64.b64decode(token).decode() == script
+
+    @pytest.mark.skipif(os.name == "nt", reason="the line runs under bash on the remote")
+    def test_an_unknown_user_gets_the_english_line_in_any_locale(self, tmp_path):
+        """sudo words its refusal in the remote's language; the classifiers read the
+        English line, so the wrapper writes it for a user ``id`` cannot find, and
+        hands the script to sudo for a user it can."""
+        import getpass
+        import subprocess
+
+        stub = tmp_path / "sudo"
+        stub.write_text('#!/bin/sh\necho "ran sudo $*"; cat\n', encoding="utf-8")
+        stub.chmod(0o755)
+        env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "LC_ALL": "de_DE.UTF-8"}
+
+        def run(user: str) -> subprocess.CompletedProcess[str]:
+            line = ssm._wrap_remote_command("echo payload", user)
+            return subprocess.run(
+                ["bash", "-c", line],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=FALLBACK_TIMEOUT_SECS,
+            )
+
+        unknown = run("kc-no-such-user")
+        assert unknown.returncode == 1
+        assert "sudo: unknown user kc-no-such-user" in unknown.stderr
+        assert "ran sudo" not in unknown.stdout
+        known = run(getpass.getuser())
+        assert known.returncode == 0, known.stderr
+        assert f"ran sudo -u {getpass.getuser()} -i bash" in known.stdout
+        assert "echo payload" in known.stdout
 
 
 class TestAwsCliRefusal:

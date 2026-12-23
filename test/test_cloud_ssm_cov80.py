@@ -810,7 +810,7 @@ class TestRunCommand:
         assert result.ok is True
         assert result.stdout == "done"
         # The remote script is base64-wrapped so SSM cannot mangle newlines.
-        assert "base64 -d | sudo -u ec2-user -i bash" in str(sent["argv"])
+        assert "sudo -u ec2-user -i bash" in str(sent["argv"])
 
     def test_poll_failure_then_timeout_returns_the_stderr(self, monkeypatch) -> None:
         monkeypatch.setattr(
