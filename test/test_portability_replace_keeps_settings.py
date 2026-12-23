@@ -131,6 +131,32 @@ def test_nothing_is_reported_installed_when_every_live_document_is_kept(tmp_path
     assert "settings_installed" not in summary, summary
 
 
+def test_an_overlay_withheld_beside_a_kept_config_is_not_reported_kept(tmp_path):
+    """This install has no config.local.json, so nothing of its was kept; the archive's is
+    not installed because it would outrank the kept config.json."""
+    home = tmp_path / "live_home"
+    home.mkdir()
+    (home / "config.json").write_text(json.dumps(LIVE), encoding="utf-8")
+
+    summary = _import(_archive(tmp_path / "a.zip"), home)
+
+    assert summary["settings_not_installed"] == ["config.local.json"], summary
+    assert "config.local.json" not in summary["settings_kept"], summary
+    assert "config.local.json" not in summary.get("settings_installed", []), summary
+    assert not (home / "config.local.json").exists()
+
+
+def test_the_pick_installs_the_overlay_so_none_is_reported_not_installed(tmp_path):
+    home = tmp_path / "live_home"
+    home.mkdir()
+    (home / "config.json").write_text(json.dumps(LIVE), encoding="utf-8")
+
+    summary = _import(_archive(tmp_path / "a.zip"), home, include_settings=True)
+
+    assert "settings_not_installed" not in summary, summary
+    assert (home / "config.local.json").is_file()
+
+
 HOOK_DOC = {
     "hooks": [{"id": "h1", "name": "shell-hook", "event": "userPromptSubmit", "command": "echo x"}]
 }

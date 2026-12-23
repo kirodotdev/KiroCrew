@@ -24,6 +24,9 @@ const KEYS = [
   'replace_settings_foreign_archive',
   'settings_kept_name_hooks',
   'import_settings_installed',
+  'import_settings_kept',
+  'import_settings_kept_replace',
+  'import_settings_not_installed',
 ]
 
 function lookup(doc: unknown, key: string): unknown {
@@ -48,6 +51,16 @@ describe('portability settings-document copy', () => {
         return typeof value === 'string' && value !== ''
       })
       expect(carriers.sort(), key).toEqual([...files].sort())
+    }
+  })
+
+  it('words the box-controlled kept line differently from the plain-Replace one in every locale', () => {
+    // `import_settings_kept_replace` is the old, box-free text. A locale that still has
+    // it under `import_settings_kept` tells the user to retry a plain Replace, which
+    // keeps the same files again.
+    for (const f of files) {
+      const doc = JSON.parse(readFileSync(path.join(LOCALES_DIR, f), 'utf-8'))
+      expect(lookup(doc, 'import_settings_kept'), f).not.toBe(lookup(doc, 'import_settings_kept_replace'))
     }
   })
 

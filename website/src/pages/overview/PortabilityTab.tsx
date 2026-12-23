@@ -560,6 +560,11 @@ export default function PortabilityTab() {
         if (installedFiles.length) {
           warnings.push(i18nT('pages.overview.portabilityTab.import_settings_installed', { files: fmtList(installedFiles.map(settingsFileLabel)) }))
         }
+        // Files this install lacks that a Replace left uninstalled, so none is "kept".
+        const notInstalled = keptSettingsFiles(summary.settings_not_installed)
+        if (notInstalled.length) {
+          warnings.push(i18nT('pages.overview.portabilityTab.import_settings_not_installed', { files: fmtList(notInstalled.map(settingsFileLabel)) }))
+        }
         const keptFiles = keptSettingsFiles(summary.settings_kept)
         if (keptFiles.length) {
           // The settings box only controls the files a Replace holds back; the other kept

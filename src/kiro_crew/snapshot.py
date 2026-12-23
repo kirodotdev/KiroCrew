@@ -269,6 +269,7 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _save_locked_document_to,
     _settings_installed_by_replace,
     _settings_kept_by_replace,
+    _settings_withheld_by_replace,
     _trees_absent_from_bundle,
     host_local_installable,
 )
@@ -1301,10 +1302,16 @@ def _print_replace_settings_notice(
     """
     installing = _settings_installed_by_replace(snap, mc, components, include_config)
     kept = _settings_kept_by_replace(snap, mc, components, include_config)
+    withheld = _settings_withheld_by_replace(snap, mc, components, include_config)
     if kept:
         print(
             f"Settings: a Replace keeps this install's live {', '.join(kept)}. "
             "Add --include-config to overwrite them with the archive's."
+        )
+    if withheld:
+        print(
+            f"Settings: {', '.join(withheld)} will not be installed because this install's "
+            "config.json is kept. Add --include-config to install it."
         )
     if not installing:
         return

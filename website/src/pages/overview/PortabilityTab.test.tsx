@@ -361,6 +361,19 @@ describe('PortabilityTab restoring browser settings', () => {
     expect(resumeUiPrefsSync).not.toHaveBeenCalled()
   })
 
+  it('says a withheld overlay was not installed, and does not call it kept', async () => {
+    await importWith({
+      items: ['full replace'],
+      settings_kept: ['config.json'],
+      settings_not_installed: ['config.local.json'],
+    })
+
+    const text = (await screen.findAllByTestId('portability-import-warning')).map(n => n.textContent).join(' ')
+    expect(text).toContain('Not installed from the archive: local settings overrides.')
+    expect(text).toContain('This install kept its own agent and gateway settings.')
+    expect(text).not.toMatch(/kept its own[^.]*local settings overrides/)
+  })
+
   it('names the settings box for a kept file only that box brings over', async () => {
     await importWith({ items: ['config (merged)'], settings_kept: ['hooks.json'] })
 
@@ -767,6 +780,7 @@ describe('PortabilityTab replace-import confirmation', () => {
       const keeps = within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_keeps_settings'), { selector: 'p' })
       // Only files this install already has are kept; a missing one still installs.
       expect(keeps.textContent).toContain('A settings file this install does not have is installed from the archive')
+      expect(keeps.textContent).toContain('except config.local.json while config.json is kept')
       expect(within(dialog).queryByText(i18nT('pages.overview.portabilityTab.replace_settings_foreign_archive'), { selector: 'p' })).toBeNull()
       // The "kept" line must not be followed by a line saying a settings file is installed.
       expect(within(dialog).queryByText(/no settings file/)).toBeNull()

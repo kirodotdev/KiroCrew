@@ -170,6 +170,7 @@ from kiro_crew.snapshot import (
     _refuse_corrupt_source_databases,
     _settings_installed_by_replace,
     _settings_kept_by_replace,
+    _settings_withheld_by_replace,
     _staging_is_pinned,
     _windows_cannot_write,
     adopt_archive_crons_name,
@@ -836,7 +837,8 @@ def apply_import_zip(
             ``settings_kept`` (see `_merge_settings`). Replace restores ui-prefs and the
             notification settings, and installs ``config.json``, ``config.local.json`` and
             ``hooks.json`` over an existing file only with *include_settings*; it names
-            each one it kept in ``settings_kept`` and fills a missing one regardless.
+            each one it kept in ``settings_kept`` and fills a missing one regardless, except
+            a ``config.local.json`` beside a kept ``config.json`` (``settings_not_installed``).
         channel_settings: the running gateway's notification-settings store, so a
             restored mute applies at once and is not written back over by the
             in-memory copy. ``None`` (no gateway in this process) loads one from disk.
@@ -1113,6 +1115,7 @@ def apply_import_zip(
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
                 # Taken before the replace: afterwards every name exists and none looks kept.
                 kept_settings = _settings_kept_by_replace(snap, mc, None, include_settings)
+                withheld_settings = _settings_withheld_by_replace(snap, mc, None, include_settings)
                 installed_settings = _settings_installed_by_replace(
                     snap, mc, None, include_settings
                 )
@@ -1134,6 +1137,9 @@ def apply_import_zip(
             summary["items"].append("full replace")
             if kept_settings:
                 summary["settings_kept"] = kept_settings
+            # Not "kept": this install has no such file, and the archive's is not installed.
+            if withheld_settings:
+                summary["settings_not_installed"] = withheld_settings
             # Named so the result can say that the archive's config is now in effect and
             # may not come from this install: a picked file, or one this install lacked.
             if installed_settings:
@@ -1144,7 +1150,9 @@ def apply_import_zip(
             unmoved_installed.update(
                 folder
                 for name, folder in unmoved_saved.items()
-                if name in vetted_settings and name not in kept_settings
+                if name in vetted_settings
+                and name not in kept_settings
+                and name not in withheld_settings
             )
             if "ui-prefs.json" in vetted_settings:
                 summary["ui_prefs_restored"] = True

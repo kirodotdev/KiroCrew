@@ -756,8 +756,9 @@ and names each document it kept in the summary (`settings_kept`). Its Replace re
 `ui-prefs.json` and `notification_settings.json`, and replaces an existing `config.json`,
 `config.local.json` or `hooks.json` only when the request carries `include_settings=1`
 (the dialog's checkbox, off by default; `SETTINGS_PICK_FILES`), backing up the replaced
-documents into `pre-restore-<ts>/` first. A missing live file is installed either way, and
-the files kept are named in `settings_kept`. `kirocrew restore --mode replace` follows the
+documents into `pre-restore-<ts>/` first. A missing live file is installed either way,
+except `config.local.json` while `config.json` is kept (named in `settings_not_installed`),
+and the files kept are named in `settings_kept`. `kirocrew restore --mode replace` follows the
 same rule with `--include-config`, prints one notice naming the three files (also under
 `--dry-run`) and, when picked, a second line that the archive may not come from this install.
 The rule and its writers are in [config](config.md#settings-import-dashboard-merge). A

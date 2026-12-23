@@ -379,13 +379,37 @@ def _keeps_live_settings(
 def _settings_kept_by_replace(
     snap: Path, mc: Path, components: list[str] | None, include_settings: bool
 ) -> list[str]:
-    """The settings documents the archive carries that a Replace will leave in place."""
+    """The settings documents the archive carries that a Replace will leave in place.
+
+    Only files this install HAS: a file left absent is in `_settings_withheld_by_replace`.
+    """
     if not _want(components, "config"):
         return []
     return [
         f
         for f in SETTINGS_PICK_FILES
-        if (snap / f).is_file() and _keeps_live_settings(mc, f, include_settings)
+        if (snap / f).is_file()
+        and _keeps_live_settings(mc, f, include_settings)
+        and os.path.lexists(mc / f)
+    ]
+
+
+def _settings_withheld_by_replace(
+    snap: Path, mc: Path, components: list[str] | None, include_settings: bool
+) -> list[str]:
+    """The settings documents a Replace does not install although this install lacks them.
+
+    That is the ``config.local.json`` overlay beside a kept ``config.json``: it outranks
+    that config, so installing it would apply the archive's settings anyway.
+    """
+    if not _want(components, "config"):
+        return []
+    return [
+        f
+        for f in SETTINGS_PICK_FILES
+        if (snap / f).is_file()
+        and _keeps_live_settings(mc, f, include_settings)
+        and not os.path.lexists(mc / f)
     ]
 
 

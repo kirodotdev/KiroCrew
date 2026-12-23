@@ -113,7 +113,10 @@ def test_replace_does_not_install_the_overlay_beside_a_kept_config(home, tmp_pat
     assert rc == 0, out
     assert json.loads((home / "config.json").read_text(encoding="utf-8")) == LIVE
     assert not (home / "config.local.json").exists(), "the archive's overlay was installed"
-    assert "config.local.json" in out, "the notice names the overlay it kept"
+    assert (
+        "config.local.json will not be installed because this install's config.json is kept" in out
+    )
+    assert "keeps this install's live config.local.json" not in out, "it has no such file to keep"
 
 
 def test_replace_with_the_pick_installs_the_overlay_where_none_exists(home, tmp_path, capsys):
@@ -214,8 +217,9 @@ def test_only_the_missing_documents_are_named_as_installed_when_some_exist(home,
 
     out = capsys.readouterr().out
     assert rc == 0, out
-    # config.local.json is named as kept too: it outranks the kept config.json.
-    assert "keeps this install's live config.json, config.local.json." in out, out
+    # config.local.json is not "kept" (there is none); it is named as withheld instead.
+    assert "keeps this install's live config.json." in out, out
+    assert "config.local.json will not be installed because" in out, out
     assert "no hooks.json" in out, out
     assert SECOND_LINE in out, out
 

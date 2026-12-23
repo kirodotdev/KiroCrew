@@ -438,7 +438,8 @@ and `hooks.json` replace this install's files only with the box ticked (the dial
 says so and, when ticked, warns that the archive's config can change your sandbox, approval
 and channel settings), and
 the files it replaces are saved to `pre-restore-<timestamp>/` first. A file that does
-not exist yet is installed either way. Replace also leaves `session_map.json` alone,
+not exist yet is installed either way, except `config.local.json` while `config.json` is
+kept: that overlay would outrank the kept file, so it is named as not installed. Replace also leaves `session_map.json` alone,
 and installs the archive's `workspace_dir` only when it is a plain folder under
 this home (not the home itself, the data home or a folder holding it, or a
 protected folder); otherwise this install's copy stays and the result names it.
