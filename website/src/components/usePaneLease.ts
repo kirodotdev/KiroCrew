@@ -14,8 +14,10 @@
  *  - The parent posts `mc-embedded-ping {nonce}` after every iframe load that is
  *    not the initial about:blank, when the pane announces readiness, when it
  *    becomes the active pane, and every CHECK_INTERVAL_MS for the active pane
- *    while this document is visible. The pane answers `mc-embedded-alive` with
- *    the same nonce, synchronously, for its whole document lifetime.
+ *    while this document is visible. A check while a deadline is pending sends
+ *    nothing, and each ping replaces the last nonce, so at most one is ever
+ *    outstanding. The pane answers `mc-embedded-alive` with the same nonce,
+ *    synchronously, for its whole document lifetime.
  *  - A reply counts only from the pane iframe's own window and only with a nonce
  *    of the current generation. Each load starts a new generation and forgets
  *    every older nonce, so a late answer from the document being replaced cannot
@@ -60,7 +62,9 @@ const CHECK_DEADLINE_MS = 5_000
 const CHECK_MISSES_TO_REVOKE = 2
 
 interface Lease {
-  nonces: Set<string>
+  /** The one outstanding ping. A new ping replaces it, so at most one nonce is
+   *  ever valid; it stays valid after its deadline so a late reply still counts. */
+  nonce: string | undefined
   timer: number | undefined
   /** The pending timer is a load deadline (not a check's). */
   loadDeadline: boolean
@@ -91,7 +95,7 @@ export interface PaneLease {
   check(id: string): void
   /** Consume an `mc-embedded-alive` message. True when `data` is one, valid or not. */
   accept(id: string, data: { type?: unknown; nonce?: unknown }, source: MessageEventSource | null): boolean
-  /** The viewport gave up on this pane: forget pending nonces and the restore
+  /** The viewport gave up on this pane: forget the pending nonce and the restore
    *  permission, so no reply can revive it and hide Retry. */
   invalidate(id: string): void
   /** True when a lease-capable pane's ready announcement must not hide Retry,
@@ -131,7 +135,7 @@ export function usePaneLease(opts: {
     const leaseOf = (id: string): Lease => {
       let l = leasesRef.current.get(id)
       if (!l) {
-        l = { nonces: new Set(), timer: undefined, loadDeadline: false, misses: 0, capable: false, givenUp: false, revoked: false, revokedDocument: '' }
+        l = { nonce: undefined, timer: undefined, loadDeadline: false, misses: 0, capable: false, givenUp: false, revoked: false, revokedDocument: '' }
         leasesRef.current.set(id, l)
       }
       return l
@@ -139,7 +143,7 @@ export function usePaneLease(opts: {
     const ping = (id: string, l: Lease): boolean => {
       const nonce = `${++nonceSeq}`
       if (!post(id, { type: 'mc-embedded-ping', v: 1, nonce })) return false
-      l.nonces.add(nonce)
+      l.nonce = nonce
       return true
     }
     const revoke = (id: string, l: Lease, after: 'load' | 'check') => {
@@ -158,8 +162,9 @@ export function usePaneLease(opts: {
     const check = (id: string) => {
       const l = leaseOf(id)
       if (!l.capable) return
-      // A pending deadline (the load's, or a check's) already covers this ping.
-      if (!ping(id, l) || l.timer !== undefined) return
+      // A pending deadline (the load's, or a check's) already covers this check:
+      // no new nonce while one is outstanding.
+      if (l.timer !== undefined || !ping(id, l)) return
       l.timer = window.setTimeout(() => {
         l.timer = undefined
         l.misses += 1
@@ -175,7 +180,7 @@ export function usePaneLease(opts: {
         l.capable = capable
         if (!capable) {
           stopTimer(l)
-          l.nonces.clear()
+          l.nonce = undefined
           l.misses = 0
         }
         check(id)
@@ -185,7 +190,7 @@ export function usePaneLease(opts: {
         const l = leaseOf(id)
         const unansweredLoad = l.capable && l.loadDeadline
         if (!unansweredLoad) stopTimer(l)
-        l.nonces = new Set()
+        l.nonce = undefined
         l.misses = 0
         l.revoked = false
         if (!l.capable || !ping(id, l) || unansweredLoad) return
@@ -201,13 +206,13 @@ export function usePaneLease(opts: {
         if (data.type !== 'mc-embedded-alive') return false
         const l = leasesRef.current.get(id)
         const win = optsRef.current.iframeRefs.current.get(id)?.contentWindow
-        if (!l || !win || source !== win || typeof data.nonce !== 'string' || !l.nonces.has(data.nonce)) return true
+        if (!l || !win || source !== win || typeof data.nonce !== 'string' || data.nonce !== l.nonce) return true
         stopTimer(l)
-        l.nonces.clear()
+        l.nonce = undefined
         l.misses = 0
         // A replacement already started (a new token or capability): the reply
         // is from the document being replaced and must not mark its successor
-        // ready. Drop the restore and the old nonces now, not at the next load.
+        // ready. Drop the restore and the old nonce now, not at the next load.
         if (l.revoked && documentKey(store.getState().instances.warm[id]) !== l.revokedDocument) {
           l.revoked = false
           return true
@@ -223,7 +228,7 @@ export function usePaneLease(opts: {
       invalidate: id => {
         const l = leaseOf(id)
         stopTimer(l)
-        l.nonces.clear()
+        l.nonce = undefined
         l.misses = 0
         l.revoked = false
         l.givenUp = true

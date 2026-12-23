@@ -13,6 +13,41 @@ import { usePaneLease } from '../components/usePaneLease'
 afterEach(() => { vi.useRealTimers() })
 
 describe('usePaneLease', () => {
+  it('keeps one outstanding nonce when a pane floods ready announcements and never answers', () => {
+    vi.useFakeTimers()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: null, mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    const win = { postMessage: vi.fn() }
+    const el = document.createElement('iframe')
+    Object.defineProperty(el, 'contentWindow', { value: win, configurable: true })
+    const iframeRefs = { current: new Map([['cd-1', el]]) }
+    const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>
+    const { result } = renderHook(() => usePaneLease({
+      iframeRefs, activeId: null, paneTargetOrigin: () => 'http://localhost:7778', setTimedOut: () => {},
+    }), { wrapper })
+    const lease = result.current
+    const pings = () => win.postMessage.mock.calls.map(c => c[0]).filter(m => m?.type === 'mc-embedded-ping')
+
+    // 200 announcements inside one check deadline: one ping, one nonce.
+    for (let i = 0; i < 200; i++) act(() => lease.ready('cd-1', true))
+    expect(pings()).toHaveLength(1)
+    // Across many deadlines, each new ping replaces the last nonce.
+    for (let i = 0; i < 20; i++) {
+      act(() => { vi.advanceTimersByTime(5_000) })
+      for (let j = 0; j < 10; j++) act(() => lease.ready('cd-1', true))
+    }
+    const sent = pings()
+    expect(sent.length).toBeLessThanOrEqual(21)
+    // An older nonce no longer counts: answering it leaves the pending deadline
+    // in place, so the next announcement still sends no new ping.
+    act(() => {
+      lease.accept('cd-1', { type: 'mc-embedded-alive', nonce: sent[0].nonce }, win as unknown as MessageEventSource)
+    })
+    act(() => lease.ready('cd-1', true))
+    expect(pings()).toHaveLength(sent.length)
+  })
+
   it('invalidate drops the restore permission: a later answer does not revive the pane', () => {
     vi.useFakeTimers()
     const store = createTestStore({
