@@ -67,6 +67,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
@@ -80,7 +81,7 @@ from kiro_crew import mcp_work_once, work_preview, work_verify
 from kiro_crew.mcp_core_parts.gateway import _get, _post
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
 from kiro_crew.mcp_reply_limit import length, limited, page_limit, reply_limit
-from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
+from kiro_crew.mcp_shared import DeferredTool, call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.mcp_work_tool_list import (  # noqa: F401 - served as this module's own
     _CHECK_TOOL_DEFINITIONS,
     _REPLY_SENTENCE,
@@ -418,9 +419,20 @@ def fit_ledger(
 _fit_ledger = fit_ledger
 
 
-@functools.lru_cache(maxsize=None)
+#: Calls run on several step-pool threads (``mcp_work_lanes``), and a first load
+#: flips the process-wide ``sys.dont_write_bytecode``, so loads take turns.
+_SKILL_SCRIPT_LOCK = threading.Lock()
+
+
 def _skill_script(name: str) -> ModuleType:
-    """Import one of goal-conductor's bundled scripts from the PACKAGED skill.
+    """Import one of goal-conductor's bundled scripts from the PACKAGED skill, once."""
+    with _SKILL_SCRIPT_LOCK:
+        return _load_skill_script(name)
+
+
+@functools.lru_cache(maxsize=None)
+def _load_skill_script(name: str) -> ModuleType:
+    """:func:`_skill_script`'s load, run under its lock.
 
     Loaded by file location because the skill directory is not a package, and from
     the install's own ``builtin_skills`` tree (never a user skills root), so the
@@ -984,6 +996,35 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
     )
 
 
+def _call_tool_in_lane(name: str, raw_args: dict[str, Any]) -> str | DeferredTool:
+    """The loop's entry: :func:`_call_tool`, with the handler run in its caller's lane.
+
+    Validation and the audit row are the same as :func:`_call_tool`'s. Only where
+    the handler runs differs: on the loop's step pool, after the caller's earlier
+    calls, so the loop's one worker is free for the next caller at once
+    (:mod:`kiro_crew.mcp_work_lanes`).
+    """
+    # Lazy: a chat's own work server often answers no call at all, so it never pays
+    # for the module (``test_mcp_helper_after_first_calls_budget``).
+    from kiro_crew import mcp_work_lanes
+
+    caller = _resolve_session_key()
+
+    def _in_lane(tool: str, args: dict[str, Any]) -> DeferredTool:
+        return mcp_work_lanes.LaneCall(
+            caller, tool, functools.partial(_call_tool_inner, tool, args)
+        )
+
+    return call_tool_with_logging(
+        name,
+        raw_args,
+        _validate_args,
+        _in_lane,
+        session_key=caller or SERVER_NAME,
+        downstream_service=SERVER_NAME,
+    )
+
+
 ADVERTISE_CALLER_IDENTITY = SERVER.advertise_caller_identity
 
 
@@ -995,5 +1036,5 @@ def run_mcp_server() -> None:
     # ran it (``mcp_entry.EARLY_ANSWERS``).
     _redeem_pickup()
     run_mcp_stdio_loop(
-        SERVER.name, SERVER.version, _list_tools, _call_tool, **SERVER.loop_options()
+        SERVER.name, SERVER.version, _list_tools, _call_tool_in_lane, **SERVER.loop_options()
     )

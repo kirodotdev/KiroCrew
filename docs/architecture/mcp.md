@@ -8784,12 +8784,38 @@ a daemon thread into a queue the loop waits on with the same short timeout; the
 worker, the parked-call timer, cancels and ping answers do not depend on how a
 frame was read.
 
+**`kirocrew-work` runs every call in its caller's lane.** The work server is pooled,
+so one process answers every session's `work_report`, `work_ledger_record`,
+`work_brief`, `work_ledger_read`, `work_ask_record` and `accept_eval`, and each is a
+loopback round trip of seconds. On one worker those round trips ran end to end: on a
+host with about a hundred sessions sending 7 to 19 calls a minute, a call waited about
+95 s in the median and up to 30 min before it started, and a full queue refused new
+calls as busy. Its loop entry, `mcp_work._call_tool_in_lane`, validates on the worker
+as `_call_tool` does and then returns a `mcp_work_lanes.LaneCall`, a deferred whose one
+step runs the handler on the step pool. Calls of different callers run side by side.
+Calls of one caller, keyed by the caller's session key, run one at a time in the order
+the loop received them, as on the one worker, and a call the gateway names no caller
+for joins the shared unnamed lane. At most `LONG_CALLS_MAX` (half the pool)
+`accept_eval` calls run at once, because their round trip lasts while the gateway runs
+the evaluator. A call leaves its lane when its step ends, when it is cancelled or
+abandoned before it ran, or, for a call the loop dropped some other way, once nothing
+refers to it, because the lane holds weak references. `_call_tool` itself stays
+blocking for tests and other callers. An `accept_eval` step is the one deliberate
+exception to the rule that a step is short: it holds its pool thread for as long as
+the evaluator runs, up to an hour, as the one worker was held before. In-flight
+reports therefore stop vouching for it after `DEFERRED_STEP_STUCK_SECS`, and a
+pruned install's exit waits at most twice that bound for it and then answers it
+with the lane's "answer was lost" text. `accept_eval` records nothing, so sending it again
+on the restarted server returns the verdict.
+
 **A call still running at EOF.** At stdin EOF the loop waits `_EOF_JOIN_SECS`
-(5 s) for the call on the worker, then exits. A call still running then never
-gets its answer, so the loop logs one WARNING, `stdio EOF: tool call abandoned;
-tool=<name> age_s=<run time> join_s=<wait>`, with no arguments, request id or
-result; a call that ends inside the wait is settled as any finished call is
-and logs nothing new.
+(5 s) for the call on the worker and for every step already running, one wait for
+all of them, then exits. A queued step is withdrawn first, so none starts for a
+client that is gone. A call still running then never gets its answer, so the loop
+logs one WARNING for each, `stdio EOF: tool call abandoned; tool=<name>
+age_s=<run time> join_s=<wait>`, with no arguments, request id or result; a call
+that ends inside the wait is settled as any finished call is, with its answer and
+its audit row, and logs nothing new.
 
 **The progress heartbeat.** A parked call whose `tools/call` carried a
 `_meta.progressToken` (a string or an integer; `request_progress_token`) gets an

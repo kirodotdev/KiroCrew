@@ -1450,6 +1450,41 @@ def _run_stdio_dispatch_loop(
             },
         )
 
+    def _answer_running_steps_at_eof(deadline: float) -> None:
+        """At stdin EOF, let each step already RUNNING finish by ``deadline`` and
+        answer it, as the worker's call is joined and answered.
+
+        A server whose every call runs as one step (``kirocrew-work``'s lanes)
+        would otherwise lose the reply and the audit row of a call that ends a
+        moment after its client closed stdin. A QUEUED step is withdrawn first,
+        so none starts for a client that is gone, and a step still running at
+        ``deadline`` gets the worker's abandoned line.
+        """
+        for entry in _deferred.values():
+            if entry.stepping is not None:
+                entry.stepping.cancel()  # withdraws a queued step; a running one stays
+        running = [
+            (key, entry, entry.stepping)
+            for key, entry in _deferred.items()
+            if entry.stepping is not None and not entry.stepping.cancelled()
+        ]
+        if not running:
+            return
+        concurrent.futures.wait(
+            [fut for _key, _entry, fut in running], timeout=max(0.0, deadline - time.monotonic())
+        )
+        now = time.monotonic()
+        for key, entry, fut in running:
+            if fut.done():
+                _harvest_step(key, entry)
+                continue
+            logger.warning(
+                "stdio EOF: tool call abandoned; tool=%s age_s=%.1f join_s=%.1f",
+                entry.tool_name,
+                now - (entry.step_started or entry.step_queued),
+                _EOF_JOIN_SECS,
+            )
+
     # Windows: select() cannot poll stdin, so a pump thread reads it.
     # What the server answered before this loop started (``serve_before_handlers``):
     # the client's ``initialize`` params, the frames it read and left unanswered, and
@@ -1514,10 +1549,12 @@ def _run_stdio_dispatch_loop(
                         _deliver_finished_worker(1.0)
                     continue
                 if req is None:
-                    # EOF: wait for worker then exit. Parked calls die with the
-                    # client that owned them; the ``finally`` below cancels
-                    # their queued steps so no worker runs one for a client
-                    # that is gone, then shuts the pool down.
+                    # EOF: wait for the worker and for the steps already running,
+                    # one ``_EOF_JOIN_SECS`` for all of them, then exit. Parked
+                    # calls die with the client that owned them: their queued
+                    # steps are withdrawn so no worker runs one for a client that
+                    # is gone, and the ``finally`` below shuts the pool down.
+                    eof_deadline = time.monotonic() + _EOF_JOIN_SECS
                     worker = _worker_thread
                     if worker is not None:
                         _deliver_finished_worker(_EOF_JOIN_SECS)
@@ -1530,6 +1567,7 @@ def _run_stdio_dispatch_loop(
                                 time.monotonic() - _current_started,
                                 _EOF_JOIN_SECS,
                             )
+                    _answer_running_steps_at_eof(eof_deadline)
                     break
                 if isinstance(req, _Skipped):
                     # One iteration per dropped frame, so a finished worker's
