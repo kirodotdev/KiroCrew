@@ -590,7 +590,11 @@ class AcpProvider(LLMProvider):
         from kiro_crew.agent_sdk.backends import known_limitation_issue
 
         backend = str(getattr(self._client, "backend", "") or "")
-        return known_limitation_issue(backend, getattr(self._client, "acp_config_options", None))
+        return known_limitation_issue(
+            backend,
+            getattr(self._client, "acp_config_options", None),
+            str(getattr(self._client, "agent_version", "") or ""),
+        )
 
     @property
     def agent_prompt_upgrade_notice(self) -> str:
