@@ -19,6 +19,7 @@ in the window, and after the restore has ended.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import itertools
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -527,3 +528,81 @@ async def test_a_press_as_the_restore_ends_wins_over_the_one_that_waited(tmp_pat
     assert slot._trust is False
     await mode_scope._press_all_chats(state, "trust_reads", None, None)
     assert slot._trust_reads is True
+
+
+def _restoring(tmp_path, *kept_trust: str):
+    """A boot whose kept modes are not back yet, and the record it took."""
+    state = _make_state(tmp_path)
+    state.push_slots_update = lambda *_a, **_k: None
+    held = tuple(
+        chat_trust_restart.HeldMode(key, "trust", f"dashboard:{key}", keep=True, own_pick=True)
+        for key in kept_trust
+    )
+    state._chat_trust_held = held
+    return state, held
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pick_meanwhile", [False, True])
+async def test_the_restore_ending_while_a_press_is_saved_does_not_outlive_it(
+    tmp_path, play, monkeypatch, pick_meanwhile: bool
+) -> None:
+    state, held = _restoring(tmp_path, "late")
+    state._slots["lead"] = _ChatSlot("lead")
+    pressed = "trust_reads" if pick_meanwhile else "normal"
+
+    async def _restore_ends_now(*_a, **_k) -> bool:
+        late = state._slots["late"] = _ChatSlot("late")
+        mode_scope.note_restored(state, late)
+        await chat_trust_restart.restore_or_report(state, held)
+        if pick_meanwhile:
+            await apply_approval_mode(
+                state,
+                mode="normal",
+                slot=late,
+                slot_key="late",
+                request_app="",
+                cron_creator="a-workflow",
+                audit_caller=lambda label: label,
+            )
+        return True
+
+    monkeypatch.setattr(mode_scope, "_write_default", _restore_ends_now)
+    await mode_scope._press_all_chats(state, pressed, None, None)
+    await mode_scope.apply_held_press(state)
+    late = state._slots["late"]
+    # A pick made after the press stays; else the press decides, not the kept Trust.
+    assert (late._trust, late._trust_reads) == (False, False)
+
+
+@pytest.mark.asyncio
+async def test_a_workflow_pick_while_the_press_lowers_the_chat_stays(
+    tmp_path, play, monkeypatch
+) -> None:
+    state, _held = _restoring(tmp_path)
+    slot = state._slots["lead"] = _ChatSlot("lead")
+    slot._trust = True
+    real_apply = mode_scope.apply_all_chats
+
+    async def _lower_then_workflow(*args, **kwargs) -> int:
+        applied = await real_apply(*args, **kwargs)
+        monkeypatch.setattr(mode_scope, "apply_all_chats", real_apply)
+        # Another caller's task, as a workflow step is.
+        await asyncio.create_task(
+            apply_approval_mode(
+                state,
+                mode="normal",
+                slot=slot,
+                slot_key="lead",
+                request_app="",
+                cron_creator="a-workflow",
+                audit_caller=lambda label: label,
+            ),
+            context=contextvars.Context(),
+        )
+        return applied
+
+    monkeypatch.setattr(mode_scope, "apply_all_chats", _lower_then_workflow)
+    await mode_scope._press_all_chats(state, "trust_reads", None, None)
+    await mode_scope.apply_held_press(state)
+    assert (slot._trust, slot._trust_reads) == (False, False)

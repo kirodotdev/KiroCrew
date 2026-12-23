@@ -57,11 +57,12 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
     """
     reconciler_started = False
     state.arm_slot_list_rebuild_deadline()
+    from kiro_crew.dashboard import mode_scope
     from kiro_crew.shared_crew.wiring import prepare_gateway
 
     await prepare_gateway(state)
     try:
-        from kiro_crew.dashboard import chat_trust_restart, mode_scope
+        from kiro_crew.dashboard import chat_trust_restart
 
         # The chats that held an approval mode when the previous process stopped,
         # read before the restore rebuilds them without it (``chat_trust_restart``);
@@ -182,6 +183,7 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         await mode_scope.apply_held_press(state)
         raise
     finally:
+        mode_scope.end_press_wait(state)
         # Every pass that can rebuild an owed tab has run (or the restore raised).
         state.restoring_open_slot_keys = frozenset()
         state.owed_slot_keys_known.set()

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
@@ -695,23 +696,30 @@ async def apply_all_chats(
 
 
 _WAITING_ATTR = "_all_chats_waiting"
+_ARRIVING_ATTR = "_all_chats_arriving"
 _SETTLED_ATTR = "_all_chats_settled"
+#: Set in the task of a press while it lowers chats: those writes are its own, no newer pick.
+_PRESS_WRITES: ContextVar[bool] = ContextVar("all_chats_press_writes", default=False)
 
 
 class _WaitingPress:
-    """An All chats press made before the kept modes are back (:func:`_hold_press`)."""
+    """An All chats press made before the kept modes are back (:func:`_hold_press`).
 
-    def __init__(self, mode: str, seen: dict[str, int], reach: list[Any], own: set[str]) -> None:
+    Made before the press awaits anything, so a chat restored or picked while the press
+    is still being saved counts as it does later.
+    """
+
+    def __init__(self, state: Any, mode: str) -> None:
         self.mode = mode
         #: Per session, the pick count at the press: a chat with a newer one keeps its pick.
-        self.seen = seen
+        self.seen = dict(_pick_gens(state))
         #: The chats open at the press, then each one the restore adds. A chat opened
         #: since is newer than the press, which does not reach it.
-        self.reach = reach
-        #: The sessions the press itself is lowering now; those writes are no newer pick.
-        self.own = own
+        self.reach: list[Any] = list(state._slots.values())
         #: The sessions picked since.
         self.since: set[str] = set()
+        #: A mode was picked for every chat since: nothing is left for this press.
+        self.over = False
 
 
 def waiting_press(state: Any) -> _WaitingPress | None:
@@ -719,22 +727,29 @@ def waiting_press(state: Any) -> _WaitingPress | None:
     return press if isinstance(press, _WaitingPress) else None
 
 
+def _open_presses(state: Any) -> list[_WaitingPress]:
+    """The press that waits, and the one being saved now."""
+    presses = (getattr(state, name, None) for name in (_WAITING_ATTR, _ARRIVING_ATTR))
+    return [press for press in presses if isinstance(press, _WaitingPress)]
+
+
 def note_restored(state: Any, slot: Any) -> None:
     """The restore brought *slot* back: a waiting All chats press reaches it too."""
-    press = waiting_press(state)
-    if press is not None:
+    for press in _open_presses(state):
         press.reach.append(slot)
 
 
 def note_pick_after_press(state: Any, slot: Any) -> None:
     """A mode was picked in *slot* (every chat when ``None``): newer than a waiting press."""
-    press = waiting_press(state)
-    if press is None:
+    if _PRESS_WRITES.get():
         return
+    for press in _open_presses(state):
+        if slot is None:
+            press.over = True
+        else:
+            press.since.add(_session_of(slot))
     if slot is None:
         setattr(state, _WAITING_ATTR, None)
-    elif _session_of(slot) not in press.own:
-        press.since.add(_session_of(slot))
 
 
 def press_waits_for(state: DashboardState, slot: Any) -> bool:
@@ -763,13 +778,13 @@ def _holds_more(state: Any, slot: Any, mode: str) -> bool:
 
 
 async def _hold_press(
-    state: DashboardState, mode: str, plan: list[tuple[Any, int]], saved: Pick
+    state: DashboardState, press: _WaitingPress, plan: list[tuple[Any, int]], saved: Pick
 ) -> None:
     """Keep an All chats press until the kept modes are back (:func:`apply_held_press`).
 
     Applied now, it would miss the chats not back yet, and a kept Trust restored later
-    would stand over it. Until then it only lowers: a chat that approves more than *mode*
-    takes *mode* now, and no chat is raised. The newest press replaces an older one.
+    would stand over it. Until then it only lowers: a chat that approves more than its
+    mode takes that mode now, and no chat is raised. The newest press replaces an older one.
     Under the All chats lock.
     """
     from kiro_crew.dashboard.chat_trust_restart import (
@@ -778,16 +793,18 @@ async def _hold_press(
         end_app_picks_below,
     )
 
+    if press.over:
+        return
+    mode = press.mode
     more = [(slot, seen) for slot, seen in plan if _holds_more(state, slot, mode)]
     lowering = {_session_of(slot) for slot, _ in more}
-    seen_at = dict(_pick_gens(state))
-    seen_at.update((_session_of(slot), seen) for slot, seen in plan)
-    press = _WaitingPress(mode, seen_at, list(state._slots.values()), lowering)
+    press.seen.update((_session_of(slot), seen) for slot, seen in plan)
     setattr(state, _WAITING_ATTR, press)
     drop_unrestored(state)
     # The record follows what the chats hold; a crash now leaves them asking.
     saved.release()
     claims = _press_claims(state)
+    own = _PRESS_WRITES.set(True)
     try:
         for slot, seen in plan:
             session = _session_of(slot)
@@ -804,13 +821,13 @@ async def _hold_press(
             await asyncio.to_thread(drop_proposals, state, session, still=_unpicked)
         await apply_all_chats(state, mode, plan=more, may_raise=False)
     finally:
-        press.own = set()
+        _PRESS_WRITES.reset(own)
 
 
 async def apply_held_press(state: DashboardState) -> None:
     """The kept modes are back, or will not come: apply the All chats press that waited.
 
-    From here a press applies at once. A chat picked since the press keeps its pick, and
+    A chat picked since the press keeps its pick, and
     so do the workers below it. Never raises: a chat it could not set asks for approval.
     """
     async with _all_chats_lock(state):
@@ -832,8 +849,13 @@ async def apply_held_press(state: DashboardState) -> None:
         except Exception:
             logger.warning("Could not apply the waiting All chats press", exc_info=True)
         finally:
-            setattr(state, _WAITING_ATTR, None)
-            setattr(state, _SETTLED_ATTR, True)
+            end_press_wait(state)
+
+
+def end_press_wait(state: Any) -> None:
+    """The restore is over, however it ended: from here a press applies at once."""
+    setattr(state, _WAITING_ATTR, None)
+    setattr(state, _SETTLED_ATTR, True)
 
 
 def _press_must_wait(state: Any) -> bool:
@@ -1028,10 +1050,28 @@ async def _press_all_chats(
     # so the press is refused, as Off is, before anything is saved or written.
     if not await asyncio.to_thread(yolo_migration.cancel):
         return not_saved_response()
+    held: _WaitingPress | None = None
     if _press_must_wait(state):
+        # Decided once, before the first await: the restore may end while this saves.
         from kiro_crew.dashboard.chat_trust_restart import stop_following
 
+        held = _WaitingPress(state, mode)
+        setattr(state, _ARRIVING_ATTR, held)
         stop_following(state)  # a chat with a kept mode of its own is one the press reaches
+    try:
+        return await _press_planned(state, mode, pressed, pressed_seen, expected, held)
+    finally:
+        setattr(state, _ARRIVING_ATTR, None)
+
+
+async def _press_planned(
+    state: DashboardState,
+    mode: str,
+    pressed: Any,
+    pressed_seen: int | None,
+    expected: str | None,
+    held: _WaitingPress | None,
+) -> web.Response:
     plan = await all_chats_plan(state, pressed, pressed_seen)
     saved = plan_pick(state, plan)
     keeps = [slot for slot, _ in plan]
@@ -1043,7 +1083,7 @@ async def _press_all_chats(
         return not_saved_response()
     try:
         return await _press_saved(
-            state, mode, pressed, plan, saved, {slot.key for slot in keeps}, expected
+            state, mode, pressed, plan, saved, {slot.key for slot in keeps}, expected, held
         )
     finally:
         saved.release()
@@ -1057,6 +1097,7 @@ async def _press_saved(
     saved: Pick,
     saved_keys: set[str],
     expected: str | None = None,
+    held: _WaitingPress | None = None,
 ) -> web.Response:
     from kiro_crew.sel import sel
 
@@ -1095,8 +1136,8 @@ async def _press_saved(
         )
     except Exception:
         logger.warning("SEL audit failed for the All chats mode", exc_info=True)
-    if _press_must_wait(state):
-        await _hold_press(state, mode, plan, saved)
+    if held is not None:
+        await _hold_press(state, held, plan, saved)
         applied = len(plan)
     else:
         applied = await apply_all_chats(

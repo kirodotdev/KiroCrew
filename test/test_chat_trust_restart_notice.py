@@ -486,6 +486,8 @@ class TestARecordItCannotTrustKeepsNothing:
         slot = state.get_slot(KEY)
         assert slot._trust is False
         assert slot._trust_reads is (ends != "crash")
+        # Whatever ended the restore, a later press applies at once.
+        assert mode_scope._press_must_wait(state) is False
         # A chat opened after the press is newer than it.
         assert opened[0]._trust_reads is False
         await _settle(state)
