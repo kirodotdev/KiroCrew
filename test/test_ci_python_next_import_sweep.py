@@ -94,7 +94,7 @@ def test_the_lane_drops_the_warning_pytest_asyncio_repeats() -> None:
     """pytest keeps every copy of a recorded warning. On 3.14 the pinned
     pytest-asyncio raises this one about a million times per worker while it
     collects, which filled the runner's memory. The lane's own ``-W`` value has to
-    drop it, and only it."""
+    drop it, and leave the same warning from any other module visible."""
     workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
     lane = (workflows / "python-next.yml").read_text(encoding="utf-8")
     values = re.findall(r'^ +-W "([^"]+)" \\$', lane, re.MULTILINE)
@@ -105,14 +105,22 @@ def test_the_lane_drops_the_warning_pytest_asyncio_repeats() -> None:
         "Python 3.16; use inspect.iscoroutinefunction() instead"
     )
     other = "'asyncio.set_event_loop_policy' is deprecated and slated for removal in Python 3.16"
+    raised = [
+        (repeated, "pytest_asyncio.plugin"),
+        (repeated, "test_gateway_subagent_wiring"),
+        (other, "pytest_asyncio.plugin"),
+    ]
 
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         warnings.filterwarnings(*parse_warning_filter(values[0], escape=True))
-        warnings.warn(repeated, DeprecationWarning, stacklevel=1)
-        warnings.warn(other, DeprecationWarning, stacklevel=1)
+        for line, (text, module) in enumerate(raised, start=1):
+            warnings.warn_explicit(text, DeprecationWarning, f"{module}.py", line, module=module)
 
-    assert [str(w.message) for w in seen] == [other]
+    assert [(str(w.message), w.filename) for w in seen] == [
+        (repeated, "test_gateway_subagent_wiring.py"),
+        (other, "pytest_asyncio.plugin.py"),
+    ]
 
 
 def test_the_lane_sizes_its_workers_as_the_backend_tests_do() -> None:

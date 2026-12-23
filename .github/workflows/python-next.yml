@@ -170,8 +170,9 @@ jobs:
         # coverage: one worker per 2.5 GiB after 2 GiB for the host, capped at
         # the core count.
         #
-        # The ignored warning comes from pytest-asyncio 0.21.2 itself while it
-        # collects. pytest keeps every copy, about a million in each worker:
+        # The ignored warning is the one pytest-asyncio 0.21.2 itself raises
+        # while it collects; the same warning from any other module stays
+        # visible. pytest keeps every copy, about a million in each worker:
         # 2.3 GiB after collection against 0.9 GiB without them, and workers
         # died part-way through every shard.
         run: |
@@ -183,5 +184,5 @@ jobs:
           echo "::remove-matcher owner=python::"
           python -m pytest -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 --no-cov \
             -m "not ipv6_required and not real_venv" \
-            -W "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning" \
+            -W "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:pytest_asyncio.plugin" \
             --file-shards 8 --file-shard ${{ matrix.group }}
