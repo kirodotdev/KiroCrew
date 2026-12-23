@@ -60,13 +60,15 @@ def isolated_home(tmp_path, monkeypatch):
     managers — so every layout assertion below saw an empty result on Windows CI
     while passing on POSIX. ``ProgramFiles`` is cleared too, because a Windows
     runner can hold a real nodejs.org install in ``C:\\Program Files\\nodejs``.
-    ``LOCALAPPDATA`` points inside the home: on Windows it holds mise's data dir.
+    ``LOCALAPPDATA`` and ``APPDATA`` point inside the home: on Windows the first
+    holds mise's data dir, the second fnm's and nvm-windows' versions.
     """
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
     monkeypatch.delenv("HOMEDRIVE", raising=False)
     monkeypatch.delenv("HOMEPATH", raising=False)
     monkeypatch.delenv("ProgramFiles", raising=False)
@@ -506,6 +508,50 @@ def test_the_all_versions_cache_is_keyed_on_the_xdg_root(nvm_home, tmp_path, mon
     monkeypatch.setenv("XDG_CONFIG_HOME", str(first))
     assert env_mod.node_all_bin_dirs() == (str(d),)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(second))
+    assert env_mod.node_all_bin_dirs() == ()
+
+
+# --- fnm under a relocated XDG data dir ---
+def _fnm_bin(data_root: Path, version: str) -> Path:
+    return _fake_node_bin(data_root / "fnm" / "node-versions" / version / "installation" / "bin")
+
+
+def test_fnm_follows_xdg_data_home_in_every_consumer(nvm_home, tmp_path, monkeypatch):
+    """The relocated root is found, and leads the default root an fnm set up
+    without the variable keeps, even when that one holds the newer Node."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+    moved = _fnm_bin(tmp_path / "xdg-data", "v22.9.0")
+    default = _fnm_bin(nvm_home / ".local" / "share", "v24.0.0")
+
+    assert env_mod.node_bin_dirs() == (str(moved), str(default))
+    assert env_mod.node_all_bin_dirs() == (str(moved), str(default))
+    assert str(moved) in env_mod.augmented_path("").split(os.pathsep)
+
+
+@pytest.mark.parametrize("splitting", [False, True])
+def test_an_unusable_xdg_data_home_leaves_fnm_at_its_default(
+    nvm_home, tmp_path, monkeypatch, splitting
+):
+    """Neither a cwd-relative nor a PATH-splitting value may add a PATH entry."""
+    monkeypatch.chdir(tmp_path)
+    value = f"{tmp_path}{os.pathsep}x" if splitting else "relative-data"
+    monkeypatch.setenv("XDG_DATA_HOME", value)
+    if not splitting:
+        _fnm_bin(tmp_path / value, "v22.0.0")
+    default = _fnm_bin(nvm_home / ".local" / "share", "v20.0.0")
+
+    assert env_mod._xdg_data_dir(str(nvm_home)) == str(nvm_home / ".local" / "share")
+    assert env_mod.node_bin_dirs() == (str(default),)
+    assert env_mod.node_all_bin_dirs() == (str(default),)
+
+
+def test_the_all_versions_cache_is_keyed_on_the_xdg_data_root(nvm_home, tmp_path, monkeypatch):
+    # MISE_DATA_DIR is fixed, so only the data dir's own key can tell the scans apart.
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "mise"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-a"))
+    d = _fnm_bin(tmp_path / "xdg-a", "v22.0.0")
+    assert env_mod.node_all_bin_dirs() == (str(d),)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-b"))
     assert env_mod.node_all_bin_dirs() == ()
 
 

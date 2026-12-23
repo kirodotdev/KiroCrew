@@ -325,7 +325,9 @@ _NODE_MANAGER_GLOBS = (
     "{mise_data}/installs/node/*/bin",
     "{home}/.asdf/installs/nodejs/*/bin",
     *_NVM_VERSION_GLOBS,
-    # fnm: XDG default, legacy ``~/.fnm``, and the Apple data dir it uses on macOS.
+    # fnm: the XDG data dir (:func:`_xdg_data_dir`), then its default, which an fnm set
+    # up without ``XDG_DATA_HOME`` keeps; legacy ``~/.fnm``; the Apple data dir on macOS.
+    "{xdg_data}/fnm/node-versions/*/installation/bin",
     "{home}/.local/share/fnm/node-versions/*/installation/bin",
     "{home}/.fnm/node-versions/*/installation/bin",
     "{home}/Library/Application Support/fnm/node-versions/*/installation/bin",
@@ -427,6 +429,15 @@ def _xdg_config_dir(home: str) -> str:
     return xdg if os.path.isabs(xdg) else os.path.join(home, ".config")
 
 
+def _xdg_data_dir(home: str) -> str:
+    """The XDG data dir: ``XDG_DATA_HOME`` when one absolute dir, else ``~/.local/share``.
+
+    A relative or PATH-splitting value is ignored (:func:`_validated_bin_dir`).
+    """
+    xdg = _validated_bin_dir(os.environ.get("XDG_DATA_HOME", ""))
+    return xdg or os.path.join(home, ".local", "share")
+
+
 def nvm_dirs() -> tuple[str, ...]:
     """nvm's candidate root dirs (:data:`_NVM_ROOTS`), ``~/.nvm`` first.
 
@@ -454,6 +465,7 @@ def nvm_version_bin_dirs() -> tuple[str, ...]:
             home,
             (),  # nvm's globs never reference {mise_data}
             _xdg_config_dir(home),
+            "",  # nor {xdg_data}
             all_versions=True,
             patterns=_NVM_VERSION_GLOBS,
         )
@@ -491,6 +503,7 @@ def _manager_version_bin_dirs(
     home: str,
     mise_data: tuple[str, ...],
     xdg_config: str,
+    xdg_data: str,
     *,
     all_versions: bool,
     patterns: tuple[str, ...] = _NODE_MANAGER_GLOBS,
@@ -514,7 +527,7 @@ def _manager_version_bin_dirs(
         if pattern in _MISE_WINDOWS_GLOBS and _validated_bin_dir(mise_root) is None:
             continue
         root, _, leaf = pattern.format(
-            home=home, mise_data=mise_root, xdg_config=xdg_config
+            home=home, mise_data=mise_root, xdg_config=xdg_config, xdg_data=xdg_data
         ).partition("/*")
         keep = Path.is_dir if all_versions else _has_node
         try:
@@ -572,7 +585,8 @@ def node_bin_dirs() -> tuple[str, ...]:
        because it names the version that script decided on.
     3. The highest version found under each per-version manager root
        (mise / asdf / nvm / fnm; mise in each :func:`mise_data_dirs` dir; nvm
-       under both ``~/.nvm`` and the XDG config dir; on Windows also mise's
+       under both ``~/.nvm`` and the XDG config dir; fnm under the XDG data dir
+       first, :data:`_NODE_MANAGER_GLOBS`; on Windows also mise's
        version folders, which hold ``node.exe`` themselves, and fnm and
        nvm-windows under ``%APPDATA%``).
     4. Shim and single-dir roots (mise shims, volta, n; on Windows also Volta's
@@ -610,7 +624,12 @@ def node_bin_dirs() -> tuple[str, ...]:
     globs = (*_NODE_MANAGER_GLOBS, *_windows_globs(home))
     ordered.extend(
         _manager_version_bin_dirs(
-            home, mise_data, _xdg_config_dir(home), all_versions=False, patterns=globs
+            home,
+            mise_data,
+            _xdg_config_dir(home),
+            _xdg_data_dir(home),
+            all_versions=False,
+            patterns=globs,
         )
     )
 
@@ -673,12 +692,16 @@ def _homebrew_keg_node_bin_dirs() -> list[str]:
 
 @functools.lru_cache(maxsize=1)
 def _node_all_bin_dirs(
-    home: str, mise_data: tuple[str, ...], xdg_config: str, windows_globs: tuple[str, ...] = ()
+    home: str,
+    mise_data: tuple[str, ...],
+    xdg_config: str,
+    xdg_data: str,
+    windows_globs: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     """Cached body of :func:`node_all_bin_dirs`, keyed on its inputs.
 
-    Keyed on every root the globs format, so a caller under a different HOME or
-    config dir gets a fresh scan while the steady-state gateway globs once.
+    Keyed on every root the globs format, so a caller under a different HOME,
+    config or data dir gets a fresh scan while the steady-state gateway globs once.
     """
     out: list[str] = []
     seen: set[str] = set()
@@ -687,6 +710,7 @@ def _node_all_bin_dirs(
             home,
             mise_data,
             xdg_config,
+            xdg_data,
             all_versions=True,
             patterns=(*_NODE_MANAGER_GLOBS, *windows_globs),
         ),
@@ -718,7 +742,9 @@ def node_all_bin_dirs() -> tuple[str, ...]:
     """
     home = os.path.expanduser("~")
     windows_globs = _windows_globs(home)
-    return _node_all_bin_dirs(home, mise_data_dirs(home), _xdg_config_dir(home), windows_globs)
+    return _node_all_bin_dirs(
+        home, mise_data_dirs(home), _xdg_config_dir(home), _xdg_data_dir(home), windows_globs
+    )
 
 
 def node_augmented_path(base_path: str = "") -> str:
@@ -1059,7 +1085,11 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
         )
     windows_globs = _windows_globs(resolved_home, home)
     extra += _node_all_bin_dirs(
-        resolved_home, mise_data, _xdg_config_dir(resolved_home), windows_globs
+        resolved_home,
+        mise_data,
+        _xdg_config_dir(resolved_home),
+        _xdg_data_dir(resolved_home),
+        windows_globs,
     )
     extra += env_node_windows.manager_dirs(resolved_home, home, env_node_windows.INSTALLER_DIRS)
     # No anchors on Windows: System32 comes first there and _SYSTEM_BIN_DIRS never
