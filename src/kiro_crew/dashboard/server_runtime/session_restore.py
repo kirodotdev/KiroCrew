@@ -36,8 +36,9 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
     in batches instead (``publish_restored_slots``, paced by ``restore_batches``), so
     a slow restore shows its chats as they come back. Each batch moves the mint
     counter first, past the tabs still owed too, so clients never see slots under a
-    counter that could still re-mint a colliding index. A chat takes its kept approval
-    mode back before the batch that shows it (``chat_trust_restart.restore_chat``).
+    counter that could still re-mint a colliding index. A chat in a batch asks for
+    approval until the kept modes come back, all at once after the last chat
+    (``chat_trust_restart.restore_or_report``).
 
     Slot lists are labelled partial while this runs (see
     ``DashboardState.begin_slot_list_rebuild``). The channel conversations belong
@@ -103,18 +104,14 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
 
         publish = restored_slots_publisher(state)
 
-        async def _on_restored(key: str) -> None:
-            await chat_trust_restart.restore_chat(state, held_modes, key)
-            publish()
-
         try:
             with state.suspend_slots_push():
-                await chat.restore_open_slots_async(state, on_restored=_on_restored)
+                await chat.restore_open_slots_async(state, on_restored=publish)
                 restored = await chat.restore_recent_sessions_async(
                     state,
                     cfg.dashboard.restore_window_minutes if cfg.dashboard.restore_sessions else 0,
                     folders_only=not cfg.dashboard.restore_sessions,
-                    on_restored=_on_restored,
+                    on_restored=publish,
                 )
                 if restored:
                     logger.info("Restored %d session(s)", restored)

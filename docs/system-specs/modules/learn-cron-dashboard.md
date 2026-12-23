@@ -3376,9 +3376,10 @@ The owners, lowest layer first:
   then at the pace `dashboard/restore_batches.py` sets: a gap of two seconds that doubles
   after each list up to fifteen, or twenty times what the last list took to build,
   whichever is longer. It
-  sends nothing while another block is open, moves the mint counter past every open
-  and still-owed tab first, and each chat takes its kept approval mode back before
-  the list that shows it (`chat_trust_restart.restore_chat`).
+  sends nothing while another block is open, and moves the mint counter past every open
+  and still-owed tab first. A chat it shows asks for approval until the kept modes
+  come back, all at once after the last chat (`chat_trust_restart.restore_or_report`).
+  A mode picked before that wins, and is never raised by an older kept one.
 - `state_parts/slots_diff.py` — the coalesced slot list as row deltas for
   `slot_diff.1` sockets: the per-view base (`DiffBase`), the delta and its full-frame
   fallbacks, the shared row texts every slots frame of a pass is built from, the

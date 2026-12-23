@@ -20,8 +20,6 @@ they did before the exit, so there is nothing to act on.
   just before a crash does not come back.
 * :func:`arm` runs at boot before the restore: it takes the previous process's record
   and only then lets this process write.
-* :func:`restore_chat` runs for each chat as the restore rebuilds it, so a chat that
-  the session list already shows holds its mode before a person writes in it.
 * :func:`restore_or_report` runs after the restore. A kept chat gets its mode back
   (Approve for me goes back into the keys and its idle session is started again, so
   the engine switch is set when it next starts)
@@ -90,10 +88,10 @@ _EXPECTED_ATTR = "_chat_trust_expected"
 #: The sessions an explicit pick touched since boot (:func:`note_mode_pick`).
 _PICKS_ATTR = "_chat_trust_picks"
 _ALL_SESSIONS = "*"
+#: The record this boot took (:func:`arm`), for the picks made before it is restored.
+_HELD_ATTR = "_chat_trust_held"
 #: Set once this boot's restore has run (:func:`restore_or_report`).
 _RESTORED_ATTR = "_chat_trust_restored"
-#: The entries :func:`restore_chat` gave back while the restore still ran.
-_EARLY_ATTR = "_chat_trust_restored_early"
 #: The report task this boot's restore started (:func:`report_task`).
 _REPORT_ATTR = "_chat_trust_report"
 
@@ -724,6 +722,7 @@ def arm(state: Any) -> tuple[HeldMode, ...]:
     except Exception:
         logger.debug("Could not take the previous chat approval-mode record", exc_info=True)
     setattr(state, _WRITER_ATTR, _Writer(written=frozenset(signed), pending=frozenset(signed)))
+    setattr(state, _HELD_ATTR, held)
     return held
 
 
@@ -732,9 +731,9 @@ def note_mode_pick(state: Any, slot: Any) -> None:
 
     Called before anything is written by ``apply_approval_mode``, and by the picks that
     do not go through it: an approval card's Trust or Reads, in the dashboard or in
-    Slack, and Approve for me turned off. A kept mode the boot restore has not applied yet to that session
-    is then not applied: the owner's newer choice wins, even a Normal picked on a chat
-    that is still Normal. Never raises.
+    Slack, and Approve for me turned off. A kept mode the boot restore has not applied
+    yet to that session is then not applied: the owner's newer choice wins, even a
+    Normal picked on a chat that is still Normal. Never raises.
     """
     try:
         picked = getattr(state, _PICKS_ATTR, None)
@@ -759,6 +758,9 @@ def note_mode_pick(state: Any, slot: Any) -> None:
                             writer.written = frozenset()
             else:
                 kept_grants.remove_record(kept_grants.CHATS_RECORD)
+            _stop_following(state)
+            if slot is not None:
+                _end_app_picks_below(state, slot)
         else:
             # A chat still waiting on its turned-off report is in the record only
             # until the report is done; a pick that reaches it now replaces it.
@@ -774,6 +776,63 @@ def note_mode_pick(state: Any, slot: Any) -> None:
                         writer.gen += 1
     except Exception:
         logger.debug("Could not record an approval-mode pick", exc_info=True)
+
+
+def _stop_following(state: Any) -> None:
+    """Take each chat with a kept Trust or Reads of its own out of its creator's reach.
+
+    Restoring the mode does so too (:func:`_restore_kept`). Until then the chat reads as
+    one that follows its creator, and a Trust picked on the creator would raise it.
+    """
+    from kiro_crew.approval_mode_policy import session_mode_permitted
+
+    for entry in getattr(state, _HELD_ATTR, ()):
+        slot = state.get_slot(entry.key)
+        if (
+            slot is not None
+            and entry.keep
+            and entry.mode not in _QUIET_MODES
+            and not getattr(slot, "_app", "")
+            and _session_of(slot) == entry.session
+            and session_mode_permitted(entry.mode)
+        ):
+            slot._posture_inherited = False
+
+
+def _end_app_picks_below(state: Any, slot: Any) -> None:
+    """Turn off the modes apps picked since the boot on chats *slot*'s creation led to.
+
+    A pick on *slot* lowers them through the chats between. Those are not back in their
+    own modes yet, and the walk stops at a chat it may not raise, so it would leave a
+    chat below holding more than *slot*. The walk a person's pick makes raises it again.
+    """
+    from kiro_crew.dashboard.chat_handlers import sync_session_policies
+
+    slots = list(state._slots.values())
+    above, lowered = [slot.key], False
+    for creator in above:
+        for child in slots:
+            # A chat whose own mode a person set stays, and so does all below it.
+            if child._created_by != creator or not child._posture_inherited:
+                continue
+            if child.key in above:
+                continue
+            above.append(child.key)
+            session = _session_of(child)
+            if _held_mode(child) and _picked_since_boot(state, session):
+                for sharing in slots:
+                    if _session_of(sharing) == session:
+                        sharing._trust = False
+                        sharing._trust_reads = False
+                lowered = True
+    if lowered:
+        sync_session_policies(state)
+
+
+def _picked_since_boot(state: Any, session: str) -> bool:
+    """Whether a mode was picked for *session*, or for every chat, since the boot."""
+    picked: set[str] = getattr(state, _PICKS_ATTR, set())
+    return _ALL_SESSIONS in picked or session in picked
 
 
 def note_title(mode: str) -> str:
@@ -916,12 +975,6 @@ def _undo_restore(
     _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:refused")
 
 
-def _picked_since_boot(state: Any, entry: HeldMode) -> bool:
-    """Whether a mode was picked for *entry*'s session, or for every chat, since the boot."""
-    picked: set[str] = getattr(state, _PICKS_ATTR, set())
-    return _ALL_SESSIONS in picked or entry.session in picked
-
-
 def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     """Give restored *slot* back its kept mode, as the picker writes it. Returns success.
 
@@ -933,6 +986,7 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     its posture through the same walk a pick runs.
     """
     from kiro_crew.approval_mode_policy import session_mode_permitted
+    from kiro_crew.dashboard.chat_handlers import _apply_inherited_postures
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     if getattr(slot, "_app", "") or effective_session_key(slot) != entry.session:
@@ -941,7 +995,7 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     if entry.mode != "normal" and not session_mode_permitted(entry.mode):
         _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:policy")
         return False
-    if _picked_since_boot(state, entry):
+    if _picked_since_boot(state, entry.session):
         _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:picked_since_boot")
         return False
     sharing = [s for s in list(state._slots.values()) if effective_session_key(s) == entry.session]
@@ -980,47 +1034,25 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
         _undo_restore(state, slot, sharing, entry, policy_written=True)
         return False
     _audit(f"mode_change:{entry.mode}", "enabled", f"{entry.key}, kept_after_restart")
-    return True
-
-
-def _keep_for_late_sharers(state: Any, slot: Any, entry: HeldMode) -> None:
-    """Give *slot*'s kept mode to the chats of its session that were rebuilt after it.
-
-    Only while *slot* still holds that mode and nobody picked one since the boot, so
-    the record never writes over what came after it.
-    """
-    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-
-    if _picked_since_boot(state, entry) or _recorded_mode(state, slot) != entry.mode:
-        return
-    holds = (_held_mode(slot), slot._mode_own_pick)
-    if any(
-        effective_session_key(other) == entry.session
-        and (_held_mode(other), other._mode_own_pick) != holds
-        for other in list(state._slots.values())
-    ):
-        _restore_kept(state, slot, entry)
-
-
-def _hand_to_workers(state: Any, entry: HeldMode) -> None:
-    """Hand *entry*'s mode to its chat's inheriting workers, while the chat holds it.
-
-    Not once a mode was picked since the boot, even the same one: a pick decides for
-    itself whether it reaches the workers, and an app's may not raise one.
-    """
-    from kiro_crew.dashboard.chat_handlers import _apply_inherited_postures
-
-    if _picked_since_boot(state, entry):
-        return
-    slot = state.get_slot(entry.key)
-    if slot is None or entry.mode in _QUIET_MODES or _held_mode(slot) != entry.mode:
-        return
+    # A worker picked since the boot keeps what that pick gave it, and so do the chats
+    # below it: this older mode stops there, as at a worker whose mode a person set.
+    picked = [
+        s
+        for s in list(state._slots.values())
+        if s._posture_inherited and _picked_since_boot(state, effective_session_key(s))
+    ]
+    for other in picked:
+        other._posture_inherited = False
     try:
         _apply_inherited_postures(
             state, slot, may_raise=True, audit_caller=lambda _c: "dashboard:kept_after_restart"
         )
     except Exception:
         logger.warning("Could not hand a kept mode to the workers of %s", entry.key, exc_info=True)
+    finally:
+        for other in picked:
+            other._posture_inherited = True
+    return True
 
 
 def _restore_wake_mark(slot: Any, entry: HeldMode) -> None:
@@ -1072,23 +1104,6 @@ def _notify_lost(state: Any, mode: str, chats: list[tuple[HeldMode, Any]]) -> No
         meta={"slot": first.key, "approval_mode": mode},
         i18n=copy,
     )
-
-
-async def restore_chat(state: Any, held: tuple[HeldMode, ...], key: str) -> None:
-    """Give the chat *key* its kept mode back as soon as the restore rebuilt it.
-
-    A chat that lost its mode is left to :func:`restore_or_report`, which tries once
-    more and reports it. Workers take their creator's mode there too: which of them
-    share a session is known only once every chat is back. Never raises.
-    """
-    slot = state.get_slot(key)
-    if slot is None:
-        return
-    early: set[HeldMode] = getattr(state, _EARLY_ATTR, None) or set()
-    setattr(state, _EARLY_ATTR, early)
-    for entry in held:
-        if entry.key == key and entry.keep and await _keep(state, slot, entry):
-            early.add(entry)
 
 
 async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
@@ -1184,40 +1199,27 @@ def _drop_approve_for_me(state: Any, entry: HeldMode) -> None:
     approve_for_me_keys(state).discard(entry.session)
 
 
-async def _keep(state: Any, slot: Any, entry: HeldMode) -> bool:
-    """Give *slot* back the mode *entry* keeps for it. Returns success; never raises."""
-    kept = False
-    try:
-        kept = _restore_kept(state, slot, entry)
-        if kept and entry.mode == "approve_for_me":
-            await _restart_for_approve_for_me(state, slot, entry)
-        return kept
-    except Exception:
-        logger.warning("Could not keep the approval mode of chat %s", entry.key, exc_info=True)
-        if kept:
-            # Only the key this restore put back: one a newer pick added stays.
-            _drop_approve_for_me(state, entry)
-        return False
-
-
 async def _restore(state: Any, held: tuple[HeldMode, ...]) -> list[tuple[HeldMode, Any]]:
     """Give each kept chat its mode back. Returns the recorded chats owed a report."""
     lost: list[tuple[HeldMode, Any]] = []
-    early: set[HeldMode] = getattr(state, _EARLY_ATTR, None) or set()
     for entry in held:
         slot = state.get_slot(entry.key)
         if slot is None:
             continue
-        # An early one was given back as the chat was rebuilt. What the chat holds now is
-        # that mode or a newer pick, and neither is a loss to report.
-        if entry in early:
-            _keep_for_late_sharers(state, slot, entry)
-            _hand_to_workers(state, entry)
-            continue
-        if entry.keep and await _keep(state, slot, entry):
-            _hand_to_workers(state, entry)
-            continue
-        if entry.mode in _QUIET_MODES:
+        kept = False
+        try:
+            kept = entry.keep and _restore_kept(state, slot, entry)
+            if kept:
+                if entry.mode == "approve_for_me":
+                    await _restart_for_approve_for_me(state, slot, entry)
+                continue
+        except Exception:
+            logger.warning("Could not keep the approval mode of chat %s", entry.key, exc_info=True)
+            if kept:
+                # Only the key this restore put back: one a newer pick added stays.
+                _drop_approve_for_me(state, entry)
+        # A mode somebody picked over the kept one is not a loss to report.
+        if entry.mode in _QUIET_MODES or _picked_since_boot(state, entry.session):
             continue
         if _owed(state, slot, entry.mode):
             lost.append((entry, slot))

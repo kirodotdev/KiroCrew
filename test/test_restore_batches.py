@@ -49,7 +49,7 @@ def test_each_restored_chat_can_be_sent_with_the_count(tmp_path, monkeypatch):
     frames = _slot_frames(state, monkeypatch)
     counters: list[int] = []
 
-    async def _publish(_key: str) -> None:
+    def _publish() -> None:
         assert state.publish_restored_slots() is True
         counters.append(state._slot_counter)
 
