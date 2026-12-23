@@ -899,8 +899,8 @@ async def test_every_slot_kind_reads_the_closed_marker_its_close_writes(
         elif state == "closed" and recorded is None:
             assert row is None and held == []
         else:
-            # Unreadable, or a linked tab whose transcript the snapshot no longer
-            # names: never armed, never deleted.
+            # Unreadable, or a closed linked tab, which the snapshot does not
+            # name: never armed, never deleted.
             assert row is None and held == [sibling.id]
     finally:
         reopened.stop()
