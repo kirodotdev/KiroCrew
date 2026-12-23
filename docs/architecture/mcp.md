@@ -3064,8 +3064,14 @@ gateway asks gatewayd what a grant would serve now (an `http_grant` frame with `
 which grants nothing), and if anything, main's MCP re-injection closes the session and
 loads the same id with those servers on the front (`acp.front_upgrade_fabric`). Not at the
 first turn after a start, not while the chat holds live work
-(`session_hibernate.holds_live_work`), and once per chat
-(`test_mcp_http_front_leaves_stubs.py`). gatewayd opens no
+(`session_hibernate.holds_live_work`), not on a surface that runs no turn again whose
+session was lost (Slack and Discord chats keep their stubs), and once per chat; a
+re-injection that found nothing to change does not spend it. That close ends every MCP
+server of the session, so a chat that has called a server which is not Kiro Crew's own
+since its start is never moved: an open page or a login there would be gone with nobody
+told. It keeps its stubs until its session ends, as on main. The runtime's reader notes
+the call from the engine's `tool_call` updates (`front_upgrade_fabric.note_call`,
+`test_mcp_http_front_leaves_stubs.py`). gatewayd opens no
 person's server only to start it: an open that sends no `initialize` holds a spawn
 permit for the gate's whole window (`SPAWN_PERMIT_INIT_WINDOW_SECS`, 30 s), ahead of
 Kiro Crew's own servers a session start waits for. A re-grant after a restart (the

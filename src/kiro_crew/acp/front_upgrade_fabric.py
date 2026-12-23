@@ -8,28 +8,85 @@ session and loads the same id with the servers on the front, replaying its histo
 load is sent only when it carries another set, so a backend that went down meanwhile
 costs nothing.
 
+That close ends every MCP server of the session: its stubs, what a stub ran itself while
+gatewayd was down, and the servers the engine started. A config change ends them too, but
+there the change asks for it; here nobody did. So a chat whose session has called a server
+that is not Kiro Crew's own is never moved (:func:`note_call`): that server may hold an
+open page, a login or a cursor, which nothing brings back and nobody would be told about.
+It runs on its stubs, as on main, until its session ends. Kiro Crew's own servers keep
+theirs on disk (``session_hibernate.holds_tool_state``), and one no call reached holds
+nothing of the chat's.
+
 Once per chat, and never where it could cost work: not at the first turn after a start,
 which a person already waited on; not with a sub-agent, a background command, a loop or a
 completion event of the chat live; not on a surface that does not run a turn again whose
-session was lost (``engine_native_leave._must_stay``).
+session was lost, a Slack or Discord chat among them (``engine_native_leave._must_stay``).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp._dispatch import _kiro_mcp_server_name
 from kiro_crew.acp.engine_native_leave import _must_stay
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway import http_session
+from kiro_crew.mcp_utils import mcp_server_alias
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_provider import AcpSessionProvider
 
 logger = logging.getLogger("kiro_crew.acp.session_provider")
 
-#: The chats already moved, or marked to be, oldest first.
-_MOVED: dict[str, None] = {}
+#: The chats already moved, or marked to be, oldest first, each with the stub token of the
+#: session it left.
+_MOVED: dict[str, str] = {}
 _MOVED_MAX = 4096
+_CREW_SERVERS = frozenset(mcp_server_alias(name) for name in KIROCREW_BIN_MCP_SERVERS)
+_CALL_UPDATES = ("tool_call", "tool_call_update")
+
+
+def _called_server(update: dict[str, Any]) -> str:
+    """The MCP server the call *update* reports went to, or ``""`` for any other call.
+
+    Named by the engine, or, for a call through its ``tool_call`` tool that it left
+    unnamed, by the tool id the model wrote.
+    """
+    server = _kiro_mcp_server_name(update)
+    if server:
+        return server
+    raw = update.get("rawInput")
+    tool_id = raw.get("tool_id") if isinstance(raw, dict) else None
+    # ``server::tool``, and ``tool::server::tool`` on a newer engine.
+    parts = tool_id.split("::") if isinstance(tool_id, str) else []
+    return parts[-2] if len(parts) > 1 else ""
+
+
+def note_call(runtime: Any, session_id: str, params: Any) -> None:
+    """Note on a session's kept stubs that it called a server which may now hold state.
+
+    The runtime's reader calls it for each notification, in a turn or between two. A
+    session with no kept stub, nearly every one, costs a lookup. A workflow step's call
+    counts for the chat that runs it. The turns a load replays are read before the session
+    has stubs to look up, so an earlier process's calls never count.
+    """
+    owner = getattr(runtime, "_announced_children", {}).get(session_id, session_id)
+    kept = http_session.kept_stubs_of(runtime, owner)
+    if kept is None or kept.called or not isinstance(params, dict):
+        return
+    update = params.get("update")
+    if not isinstance(update, dict) or update.get("sessionUpdate") not in _CALL_UPDATES:
+        return
+    server = _called_server(update)
+    if server and mcp_server_alias(server) not in _CREW_SERVERS:
+        kept.called = server
+        logger.info(
+            "session %s: called %r, which may hold state; it keeps its %d stub(s)",
+            owner,
+            server[:128],
+            len(kept.servers),
+        )
 
 
 async def upgrade_at_turn(self: AcpSessionProvider) -> None:
@@ -37,15 +94,22 @@ async def upgrade_at_turn(self: AcpSessionProvider) -> None:
     key = getattr(self, "_session_key", "") or ""
     token = getattr(getattr(self, "_handle", None), "stub_session_token", "") or ""
     kept = http_session.kept_stubs(token) if token else None
-    if kept is None or not key or key in _MOVED:
+    if kept is None or not key or _MOVED.get(key, token) != token:
         return
     first, kept.turned = not kept.turned, True
-    if first or getattr(self, "_mcp_reinject_pending", False):
+    if first or kept.called or getattr(self, "_mcp_reinject_pending", False):
         return  # a pending re-send asks for a grant of its own
-    ready = await http_session.ready_on_front(kept)
-    if not ready or await _must_stay(key):
+    # Still the session a move was marked on: the set composed for it was the running one,
+    # so nothing was sent and the chat has its one move left. It is tried again only once
+    # gatewayd would serve another set (``KeptStubs.tried``).
+    _MOVED.pop(key, None)
+    ready = frozenset(await http_session.ready_on_front(kept))
+    # Live work is asked last, as the close follows it; ``called`` again, for a call made
+    # while the two answers were awaited.
+    if not ready or ready == kept.tried or await _must_stay(key) or kept.called:
         return
-    _MOVED[key] = None
+    kept.tried = ready
+    _MOVED[key] = token
     if len(_MOVED) > _MOVED_MAX:
         del _MOVED[next(iter(_MOVED))]
     logger.info(
@@ -55,3 +119,6 @@ async def upgrade_at_turn(self: AcpSessionProvider) -> None:
         len(kept.servers),
     )
     self.mark_mcp_config_changed()
+
+
+__all__ = ["note_call", "upgrade_at_turn"]

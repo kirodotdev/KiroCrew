@@ -246,10 +246,19 @@ async def _await_starts(built: Mapping[str, Optional[dict[str, Any]]]) -> None:
 
 
 def _ready(own: frozenset[str], built: Mapping[str, Optional[dict[str, Any]]]) -> dict[str, Any]:
-    """The answer to a grant frame that only asks (``ready``): what a grant would serve now."""
-    from kiro_crew.mcp_gateway import http_front as front
+    """The answer to a grant frame that only asks (``ready``): what a grant would serve now.
 
-    names = [n for n, r in built.items() if r and (n in own or front._backend_up(r))]
+    Another server under one of Kiro Crew's own names is never in it: a grant leaves that
+    one on its stub whether or not its backend is up (``http_front.apply_grant``).
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+    from kiro_crew.mcp_gateway import http_rule
+
+    names = [
+        n
+        for n, r in built.items()
+        if r and (n in own or (n not in http_rule.CREW_NAMES and front._backend_up(r)))
+    ]
     return {
         "type": "http-ready",
         "ready": names if front.room_for_pairs(len(names), background=True) else [],

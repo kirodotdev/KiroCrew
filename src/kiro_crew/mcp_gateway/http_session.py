@@ -305,6 +305,10 @@ class KeptStubs:
         self.servers = servers
         #: Whether a turn of the session has begun since that start.
         self.turned = False
+        #: The first server not Kiro Crew's own that the session called since that start.
+        self.called = ""
+        #: What gatewayd would serve when a move was last tried and changed nothing.
+        self.tried: frozenset[str] = frozenset()
 
 
 #: stub session token -> the stubs its session kept. Dropped at the session's end; past the
@@ -316,6 +320,14 @@ _MAX_KEPT_STUBS = 4096
 def kept_stubs(stub_session_token: str) -> Optional[KeptStubs]:
     """The stubs the session holding *stub_session_token* runs though the front could serve them."""
     return _KEPT_STUBS.get(stub_session_token)
+
+
+def kept_stubs_of(runtime: Any, session_id: Any) -> Optional[KeptStubs]:
+    """:func:`kept_stubs` of the session *runtime* serves as *session_id*."""
+    tokens = getattr(runtime, "__dict__", {}).get(_SESSION_STUB_TOKENS)
+    if not _KEPT_STUBS or not tokens or not isinstance(session_id, str):
+        return None
+    return _KEPT_STUBS.get(tokens.get(session_id, ""))
 
 
 async def ready_on_front(kept: KeptStubs) -> list[str]:

@@ -3,7 +3,7 @@
 The first session that finds a person's backend down keeps its stub, which starts it; a
 grant that comes meanwhile waits for that start, at most ``START_WAIT_SECS``. A session
 left on stubs moves to the front once, before a later turn, when gatewayd says it would
-serve them and the chat holds no live work.
+serve them, the chat holds no live work, and no server that may hold state was called.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
+from acp_runtime_helpers import _feed, _make_runtime, _register, _start_reader, _stop_reader
 from mcp_http_front_helpers import release, start_front
 
 from kiro_crew.acp import front_upgrade_fabric as upgrade
@@ -114,6 +115,22 @@ async def test_rf_row_54_asking_what_is_ready_grants_nothing(up):
     assert http_front._GRANTS == {} and http_front_probes._STARTS == {}
 
 
+@pytest.mark.asyncio
+async def test_rf_row_54_another_server_under_a_crew_name_is_never_ready(up):
+    """A grant leaves it on its stub though its backend is up: a move would change nothing."""
+
+    async def attested(register: dict[str, Any]) -> bool:
+        return register["server_name"] != "kirocrew-debug"
+
+    http_front._STATE["attested"] = attested
+    up.update({"kirocrew-debug", "third"})
+    frame = _frame("kirocrew-debug", "third", "kirocrew-core")
+    prepared = await http_front.prepare_per_chat(dict(frame, ready=True), os.getpid(), os.getpid())
+    asked = dict(frame, ready=True)
+    answer = http_front.apply_grant(asked, os.getpid(), os.getpid(), prepared)
+    assert sorted(answer["ready"]) == await _served(frame) == ["kirocrew-core", "third"]
+
+
 def _entries(*names: str) -> list[dict[str, Any]]:
     return [
         {"name": n, "command": "py", "args": ["-m", http_session.STUB_MODULE, *_argv(n)]}
@@ -180,7 +197,7 @@ async def test_rf_row_54_a_chat_on_a_stub_moves_once_at_a_later_turn(chat):
     assert not await _turn(chat) and chat.asked == 0  # the start's own turn
     assert await _turn(chat)
     # A set that kept its stub again is not tried again.
-    assert not await _turn(chat) and chat.asked == 1
+    assert not await _turn(chat)
 
 
 @pytest.mark.asyncio
@@ -199,3 +216,109 @@ async def test_rf_row_54_a_chat_with_no_stub_asks_nothing(chat):
     http_session._KEPT_STUBS.clear()
     assert not await _turn(chat) and not await _turn(chat)
     assert chat.asked == 0
+
+
+def _call(session_id: str, server: str = "", *, method: str = "session/update", **more: Any) -> Any:
+    kiro = {"toolOrigin": "default", **({"serverName": server} if server else {})}
+    update = {"sessionUpdate": "tool_call", "toolCallId": "t1", "_meta": {"kiro": kiro}, **more}
+    return {"method": method, "params": {"sessionId": session_id, "update": update}}
+
+
+async def _read(*frames: dict[str, Any], children: dict[str, str] | None = None) -> str:
+    """The server the reader noted for session ``sid``, on stub token ``tok``, from *frames*."""
+    runtime, stream, _proc = _make_runtime()
+    runtime._http_grant_stub_tokens = {"sid": "tok"}
+    runtime._announced_children.update(children or {})
+    queue = _register(runtime, "sid")["sid"]
+    reader = await _start_reader(runtime)
+    try:
+        for frame in (*frames, {"method": "session/update", "params": {"sessionId": "sid"}}):
+            _feed(stream, {"jsonrpc": "2.0", **frame})
+        while "update" in (await finished(queue.get(), "the last frame")).params:
+            pass
+    finally:
+        await _stop_reader(reader)
+    kept = http_session.kept_stubs("tok")
+    assert kept is not None
+    return kept.called
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize(
+    "frame, noted",
+    [
+        (_call("sid", "puppeteer"), "puppeteer"),
+        (
+            _call("sid", "npm:@playwright/mcp", sessionUpdate="tool_call_update"),
+            "npm:@playwright/mcp",
+        ),
+        (_call("sid", rawInput={"tool_id": "puppeteer::open", "arguments": {}}), "puppeteer"),
+        (_call("sid", rawInput={"tool_id": "tool::puppeteer::open"}), "puppeteer"),
+        (_call("sid", rawInput={"tool_id": "tool::kirocrew-core::wait"}), ""),
+        (_call("step", "puppeteer"), "puppeteer"),
+        (_call("sid", "kirocrew-core"), ""),
+        (_call("sid", rawInput={"command": "ls"}), ""),
+        (_call("other", "puppeteer"), ""),
+        (_call("sid", "puppeteer", sessionUpdate="agent_message_chunk"), ""),
+    ],
+    ids=[
+        "named",
+        "scoped update",
+        "tool id",
+        "long tool id",
+        "crew tool id",
+        "step",
+        "crew",
+        "built in",
+        "other chat",
+        "text",
+    ],
+)
+@pytest.mark.asyncio
+async def test_rf_row_54_the_reader_notes_a_call_that_may_leave_state(chat, frame, noted):
+    assert await _read(frame, children={"step": "sid"}) == noted
+
+
+@pytest.mark.asyncio
+async def test_rf_row_54_with_the_fabric_off_the_reader_notes_nothing(chat, monkeypatch):
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    monkeypatch.setattr(upgrade, "note_call", pytest.fail)
+    assert await _read(_call("sid", "puppeteer")) == ""
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+async def test_rf_row_54_a_chat_that_called_a_server_with_state_is_never_moved(chat):
+    """The move's close would end the open page or login, and nobody asked for it."""
+    await _turn(chat)
+    await _read(_call("sid", "puppeteer"))
+    assert not await _turn(chat) and not await _turn(chat)
+    assert chat.asked == 0 and upgrade._MOVED == {}
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+async def test_rf_row_54_a_call_made_while_the_move_is_decided_keeps_the_chat(chat, monkeypatch):
+    async def must_stay(_key: str) -> bool:
+        http_session._KEPT_STUBS["tok"].called = "puppeteer"
+        return False
+
+    monkeypatch.setattr(upgrade, "_must_stay", must_stay)
+    await _turn(chat)
+    assert not await _turn(chat) and upgrade._MOVED == {}
+
+
+@pytest.mark.parametrize("sent", [True, False])
+@pytest.mark.asyncio
+async def test_rf_row_54_a_move_that_sent_nothing_is_not_the_chats_one(chat, sent):
+    """The composed set can equal the running one; the chat then keeps its one move."""
+    await _turn(chat)
+    assert await _turn(chat)
+    if sent:  # the reload has a stub token of its own, and here a stub left again
+        chat.provider._handle = SimpleNamespace(session_id="sid", stub_session_token="new")
+        http_session._KEPT_STUBS["new"] = http_session.KeptStubs("/s", 4242, {"fourth": []})
+        await _turn(chat)
+    # The same answer is not tried again at every turn; another one is.
+    assert not await _turn(chat)
+    chat.ready = ["third", "fourth"]
+    assert await _turn(chat) is not sent
