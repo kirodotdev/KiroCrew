@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import functools
 import hashlib
 import itertools
 import json
@@ -40,8 +41,10 @@ logger = logging.getLogger("kiro_crew.mcp_gateway.http_front")
 
 CONTROL_PLANE = frozenset({MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS})
 #: The grant and re-grant frame field, and the answer's: MCP session id ->
-#: the digest of the handshake result its client was given.
+#: the digest of the handshake result its client was given, and :data:`_HAD_STATE`.
 SESSIONS_FIELD = "mcp_sessions"
+#: Behind that digest: a call that can hold state ran on the session's per-chat copy.
+_HAD_STATE = "+"
 #: Numbers each change of what a grant would tell the gateway, so a pong's ask is
 #: answered with the grants changed since the last one and costs nothing at rest.
 _CHANGES = itertools.count(1)
@@ -205,6 +208,7 @@ def note_handshake(grant: Any, session: Any, reply: Any) -> None:
     """*session*'s client was given *reply* to its ``initialize``."""
     if isinstance(reply, dict) and isinstance(reply.get("result"), dict):
         session.told = digest(reply["result"])
+        session.on_stateful = functools.partial(changed, grant)
         changed(grant)
 
 
@@ -216,7 +220,12 @@ def note_answered(grant: Any, session: Any, call: "asyncio.Future[Any]") -> None
 
 def _sessions(grant: Any) -> dict[str, str]:
     """What *grant* knows of each session: those not rebuilt yet, then its own."""
-    own = {sid: t for sid, s in grant.sessions.items() if (t := getattr(s, "told", None))}
+    own = {}
+    for sid, s in grant.sessions.items():
+        if told := getattr(s, "told", None):
+            # State a copy lost and its chat was not told of yet is owed on the next daemon too.
+            had = getattr(s, "stateful", False) or getattr(s, "state_lost", False)
+            own[sid] = told + _HAD_STATE * had
     known = {**(grant.carried or {}), **own}
     return {sid: told for sid, told in known.items() if not is_ended(grant, sid)}
 
@@ -275,14 +284,20 @@ def may_rebuild(grant: Any, server: str, session_id: str) -> bool:
 
 
 def same_handshake(grant: Any, session: Any, reply: dict[str, Any]) -> bool:
-    """Whether the rebuilt *session* was answered as before the restart; noted if so."""
+    """Whether the rebuilt *session* was answered as before the restart; noted if so.
+
+    A per-chat one is then owed the notice that its state is gone, when the record says it
+    had some or names nothing for it (``http_per_chat.PerChatSession.state_lost``).
+    """
     told = (grant.carried or {}).get(session.session_id)
-    if told is not None and told != digest(reply["result"]):
+    if told is not None and told.rstrip(_HAD_STATE) != digest(reply["result"]):
         logger.warning(
             "http_front: %r answers its handshake differently now; the session is not resumed",
             session.server,
         )
         return False
+    if hasattr(session, "state_lost"):
+        session.state_lost = told is None or told.endswith(_HAD_STATE)
     note_handshake(grant, session, reply)
     return True
 

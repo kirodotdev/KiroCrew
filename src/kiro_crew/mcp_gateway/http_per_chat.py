@@ -955,8 +955,9 @@ class PerChatCopy:
                 session.state_lost = False  # said here
                 said = f"{reply['error']['message']}. {STATE_GONE}"
                 reply = dict(reply, error=dict(reply["error"], message=said))
-        elif stateful:
+        elif stateful and not session.stateful:
             session.stateful = True
+            session.on_stateful()
         if method in _LIST_METHODS:
             digest = _list_digest(reply)
             if digest is not None:
@@ -1218,8 +1219,9 @@ class PerChatSession:
         #: and whether that copy ended since with this session not told
         #: (:meth:`PerChatCopy._note_state_lost`).
         self.stateful = False
-        #: A rebuilt one's copy ended with the daemon before: what ran there is not known.
-        self.state_lost = session_id is not None
+        self.state_lost = False
+        #: Told when :attr:`stateful` is set, for the next daemon (``http_front_carry``).
+        self.on_stateful: Callable[[], None] = lambda: None
         self.closed = False
         #: Set by :meth:`close`: wakes this session's GET streams (``http_front._next_event``).
         self.ended = asyncio.Event()

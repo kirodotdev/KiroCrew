@@ -3354,7 +3354,8 @@ restart goes on; it logs one warning (`handshakes not carried`) when an answer c
 could not be read or used, and only a debug line when no daemon answered at all or the
 daemon runs no HTTP front (`no listener`), where nothing could have been carried. The
 answer also names, per grant, each MCP session with a digest of the handshake result its
-client was given (`http_front_carry.SESSIONS_FIELD`), and the new daemon does not resume
+client was given and whether a call that can hold state ran on its per-chat copy
+(`http_front_carry.SESSIONS_FIELD`), and the new daemon does not resume
 one whose server now answers its handshake differently, as a stdio stub does not on its
 reconnect (`stub_link._replay_initialize`), nor a third-party session the gateway had not
 heard of: the request meets the `404` and the engine opens the server again.
