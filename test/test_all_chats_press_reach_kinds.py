@@ -1,8 +1,9 @@
 """What "Apply to open chats" reaches, as the Default Approval Mode row's help says.
 
-The help says the press changes everyone's open chats, and that Bot, app, scheduled
-and Slack chats keep their mode. ``mode_scope.all_chats_plan`` decides it, for the
-owner's press and a Shared Crew teammate's alike (``sessions_only``).
+The help says the press changes all open chats, and that Bot, app, scheduled and Slack
+chats don't change. ``mode_scope.all_chats_plan`` decides it, the same for the owner's
+press and a Shared Crew teammate's (``test_teammate_session_turn_rights`` pins that
+the two plans are equal).
 """
 
 from __future__ import annotations
@@ -28,13 +29,12 @@ def _chats(state):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("teammate", [False, True], ids=["owner", "teammate"])
 async def test_the_press_reaches_every_open_chat_but_bot_app_scheduled_and_slack(
-    tmp_path, teammate: bool
+    tmp_path,
 ) -> None:
     state = _make_state(tmp_path)
     reached, kept = _chats(state)
-    plan = {slot.key for slot, _ in await mode_scope.all_chats_plan(state, sessions_only=teammate)}
+    plan = {slot.key for slot, _ in await mode_scope.all_chats_plan(state)}
     assert reached <= plan, "everyone's open chats change"
     assert not (plan & kept), "Bot, app, scheduled and Slack chats keep their mode"
 

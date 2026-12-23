@@ -806,31 +806,70 @@ def test_a_teammates_text_in_a_session_is_not_outside_text(tmp_path) -> None:
     assert opener_is_outside(turn(session, (entry, another))) is True, "one outside entry is enough"
 
 
+async def _press_plan(state, *, teammate: bool, monkeypatch) -> list[str]:
+    """The chats an All chats press from session ``s1`` applies to, as the route runs it."""
+    from kiro_crew.dashboard import chat_handlers, mode_scope, yolo_migration
+
+    request = _mocked(state, teammate=teammate, path="/api/chat/all-chats-mode")
+
+    async def _body(_request):
+        return {"mode": "trust", "slot": "s1"}, None
+
+    reached: list[list[str]] = []
+
+    async def _apply(_state, _mode, _pressed, *, plan, **_kw):
+        reached.append(sorted(slot.key for slot, _ in plan))
+        return len(plan)
+
+    async def _write(_mode, **_kw):
+        return True
+
+    monkeypatch.setattr(chat_handlers, "read_bounded_json", _body)
+    monkeypatch.setattr(mode_scope.chat_yolo, "scope", lambda: mode_scope.chat_yolo.SCOPE_OFF)
+    monkeypatch.setattr("kiro_crew.approval_mode_policy.session_mode_permitted", lambda _m: True)
+    monkeypatch.setattr("kiro_crew.config.loader.overlay_pins", lambda *_a: False)
+    monkeypatch.setattr(yolo_migration, "cancel", lambda: True)
+    monkeypatch.setattr(mode_scope, "save_widening", AsyncMock(return_value=True))
+    monkeypatch.setattr(mode_scope, "_write_default", _write)
+    monkeypatch.setattr(mode_scope, "apply_all_chats", _apply)
+    resp = await mode_scope.api_all_chats_mode(request)
+    assert resp.status == 200, resp.text
+    (plan,) = reached
+    return plan
+
+
 @pytest.mark.asyncio
-async def test_a_teammates_all_chats_press_reaches_only_their_sessions(tmp_path) -> None:
-    """A teammate's press leaves a session a Bot opened on another template alone; the
-    owner's press reaches it as before (``mode_scope.all_chats_plan``)."""
+async def test_a_teammates_all_chats_press_reaches_exactly_the_owners_chats(
+    tmp_path, monkeypatch
+) -> None:
+    """The maintainer's ruling: a teammate's press in a session changes every
+    chat the owner's press does, a session a Bot opened on another template included.
+    Bots' own chats, app, scheduled, channel and Slack chats stay out for both."""
     from types import SimpleNamespace as _NS
 
-    from kiro_crew.dashboard import mode_scope
     from kiro_crew.dashboard.chat_utils_slots import slot_history_key
     from kiro_crew.dashboard.state_parts import bot_worker_cap
     from kiro_crew.members_parts.member_sessions import _slot_part
 
     state = _make_state(tmp_path)
-    plain = state.get_or_create_slot("s1")
+    state.get_or_create_slot("s1")
+    state.get_or_create_slot("owners-other")
     child = state.get_or_create_slot("child-1")
     child.agent = "kirocrew-worker"
+    state.get_or_create_slot("bot-thread")._member_approval_seeded = True
+    state.get_or_create_slot("cron-chat")._origin = "cron"
+    state.get_or_create_slot("slack-chat")._slack_linked = True
+    state.get_or_create_slot("app-chat")._app = "some-app"
     key = slot_history_key(child)
     bot_worker_cap.note_new_worker(key, _NS(selection_kind="", member_id="bot-a", template_id=""))
     try:
-        owners = [slot for slot, _ in await mode_scope.all_chats_plan(state)]
-        teammates = [slot for slot, _ in await mode_scope.all_chats_plan(state, sessions_only=True)]
+        owners = await _press_plan(state, teammate=False, monkeypatch=monkeypatch)
+        teammates = await _press_plan(state, teammate=True, monkeypatch=monkeypatch)
     finally:
         bot_worker_cap._RECORDS_READ.discard(_slot_part(key))
         bot_worker_cap._BOT_SESSIONS.pop(_slot_part(key), None)
-    assert plain in owners and child in owners
-    assert teammates == [plain]
+    assert teammates == owners
+    assert owners == ["child-1", "owners-other", "s1"]
 
 
 @pytest.mark.asyncio
@@ -986,3 +1025,29 @@ def test_a_teammates_approve_for_me_press_is_audited_under_their_own_name(
         f"dashboard:approve_for_me:{TEAMMATE_SUBJECT}" if teammate else "dashboard:approve_for_me"
     )
     assert callers == [expected]
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_teammates_all_chats_press_is_refused(tmp_path, monkeypatch) -> None:
+    import json
+
+    from kiro_crew.dashboard import chat_handlers, mode_scope
+    from kiro_crew.shared_crew import ssm_invites
+
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    ssm_invites._cache.pop(TEAMMATE_INVITE)  # type: ignore[union-attr]
+    request = _mocked(state, teammate=True, path="/api/chat/all-chats-mode")
+
+    async def _body(_request):
+        return {"mode": "trust", "slot": "s1"}, None
+
+    press = AsyncMock()
+    monkeypatch.setattr(chat_handlers, "read_bounded_json", _body)
+    monkeypatch.setattr(mode_scope, "_press_all_chats", press)
+    monkeypatch.setattr(mode_scope.chat_yolo, "scope", lambda: mode_scope.chat_yolo.SCOPE_OFF)
+    monkeypatch.setattr("kiro_crew.approval_mode_policy.session_mode_permitted", lambda _m: True)
+    resp = await mode_scope.api_all_chats_mode(request)
+    assert resp.status == 403
+    assert json.loads(resp.text)["code"] == "all_chats_owner_only"
+    press.assert_not_called()

@@ -52,11 +52,15 @@ _SEL_CALLER = "dashboard:all_chats"
 
 
 def _teammate_outside_session(request: web.Request, slot: Any) -> bool:
-    """Whether *request* is a teammate's pressing from a slot that is not a session."""
+    """Whether *request* is a teammate's pressing from a slot that is not a session, or
+    one whose access is not live (``turn_sender.still_admitted``)."""
     from kiro_crew.dashboard.deny_override import teammate_in_session
     from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+    from kiro_crew.shared_crew.turn_sender import sender_of, still_admitted
 
-    return is_shared_crew_teammate(request) and not teammate_in_session(request, slot)
+    if not is_shared_crew_teammate(request):
+        return False
+    return not teammate_in_session(request, slot) or not still_admitted(sender_of(request))
 
 
 def _press_caller(request: web.Request) -> str:
@@ -559,14 +563,11 @@ async def all_chats_plan(
     pressed_seen: int | None = None,
     *,
     own_picks: bool = True,
-    sessions_only: bool = False,
 ) -> list[tuple[Any, int]]:
     """The chats an All chats press reaches, each with the pick count it was read at.
 
-    *sessions_only*: a Shared Crew teammate pressed it, so it reaches only the chats
-    that are sessions (``deny_override.is_teammate_session``, a check of the kind of
-    chat, not who started it: the owner's and every teammate's alike), never a
-    Bot's chat or a session a Bot opened, which a teammate cannot set directly either.
+    The same chats whoever pressed it, the owner or a Shared Crew teammate in a session
+    (the maintainer's ruling that a teammate's press in a session is the owner's).
 
     Read once, before the press saves anything (:func:`save_widening`), so the
     chats it saves are the ones it applies to, and a pick that begins in one of
@@ -577,7 +578,6 @@ async def all_chats_plan(
     its Profile, not All chats, sets it, so it is neither saved nor applied.
     """
     from kiro_crew.dashboard.chat_trust_restart import _profile_modes
-    from kiro_crew.dashboard.deny_override import is_teammate_session
 
     gens = _pick_gens(state)
     targets = [
@@ -595,11 +595,7 @@ async def all_chats_plan(
         _profile_modes,
         [slot for slot, _ in targets if not getattr(slot, "_member_approval_seeded", False)],
     )
-    return [
-        (slot, seen)
-        for slot, seen in targets
-        if slot.key not in crewmates and (not sessions_only or is_teammate_session(slot))
-    ]
+    return [(slot, seen) for slot, seen in targets if slot.key not in crewmates]
 
 
 def plan_pick(
@@ -832,8 +828,6 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
         expected = shown if isinstance(shown, str) else None
         if mode == ALL_CHATS_OFF:
             return await _press_off(state, pressed, expected, caller=_press_caller(request))
-        from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
-
         return await _press_all_chats(
             state,
             mode,
@@ -841,7 +835,6 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
             seen,
             expected,
             caller=_press_caller(request),
-            sessions_only=is_shared_crew_teammate(request),
         )
 
 
@@ -942,7 +935,6 @@ async def _press_all_chats(
     expected: str | None = None,
     *,
     caller: str = _SEL_CALLER,
-    sessions_only: bool = False,
 ) -> web.Response:
     from kiro_crew.dashboard import yolo_migration
 
@@ -951,7 +943,7 @@ async def _press_all_chats(
     # so the press is refused, as Off is, before anything is saved or written.
     if not await asyncio.to_thread(yolo_migration.cancel):
         return not_saved_response()
-    plan = await all_chats_plan(state, pressed, pressed_seen, sessions_only=sessions_only)
+    plan = await all_chats_plan(state, pressed, pressed_seen)
     saved = plan_pick(state, plan)
     keeps = [slot for slot, _ in plan]
     if mode == "approve_for_me":

@@ -147,8 +147,10 @@ def _teammate_outside_session(request: web.Request, slot: Any) -> bool:
     if not _shared_crew_teammate(request):
         return False
     from kiro_crew.dashboard.deny_override import is_teammate_session
+    from kiro_crew.shared_crew.turn_sender import sender_of, still_admitted
 
-    return not is_teammate_session(slot)
+    # A teammate whose access is not live is outside every session.
+    return not is_teammate_session(slot) or not still_admitted(sender_of(request))
 
 
 def _pending_elicitation_ids(slot: Any) -> set[str]:

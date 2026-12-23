@@ -13,9 +13,8 @@
  * Shared Crew teammate passes only when the link named the session they came from
  * (`?session=`). Their row works as the owner's: a pick saves the new-chat default
  * at once, naming that session (`slot`), and the switch sends an All chats press from
- * it, which reaches every open plain chat, the owner's and other teammates' too,
- * never a Bot's (the row's help says so for everyone). The gateway checks the session
- * and that the teammate still has access.
+ * it, which reaches exactly the chats the owner's press does (the row's help says so
+ * for everyone). The gateway checks the session and that the teammate still has access.
  * Modes the `approval_modes` policy disables are not offered. A stored one shows
  * no value, with a note naming the blocked mode, so picking Normal stores `off`.
  */
