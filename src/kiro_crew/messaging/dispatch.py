@@ -638,6 +638,7 @@ class ChannelTurns:
         landed: bool = False,
         is_new: bool = False,
         stop_reason: str | None = None,
+        spooled: bool | None = None,
     ) -> TurnOutcome:
         return TurnOutcome(
             verdict,
@@ -645,6 +646,7 @@ class ChannelTurns:
             landed=landed,
             is_new=is_new,
             stop_reason=stop_reason,
+            spooled=spooled,
             monitor=(
                 _monitor_result(verdict, accepted=bool(monitor.hook.accepted), acquired=acquired)
                 if monitor is not None
@@ -839,6 +841,8 @@ class ChannelTurns:
         # every later gate reads, never the live session, so a hard Stop and a
         # successor claim landing while the renderer is set up cannot slip past.
         _claim_token: Any = None
+        # Whether a shutdown refusal's spool entry was written (see SessionClosingError).
+        refusal_spooled: bool | None = None
         # The token from THIS pass's acquisition: the fence reads its entry, so a
         # compaction replay fences against the session the replay reacquired, not
         # the first acquisition's entry that an earlier reset already popped.
@@ -1674,7 +1678,7 @@ class ChannelTurns:
             if monitor is None and not (
                 self._restricted is not None and await self._restricted(session_key)
             ):
-                await spool_refused_turn(channel_type=channel, route=asker.route)
+                refusal_spooled = await spool_refused_turn(channel_type=channel, route=asker.route)
         except ToollessTurnUnavailable as exc:
             # Refused before the prompt opened; the sender gets one neutral line so
             # the silence is not read as being ignored, the SEL row already names why.
@@ -1794,15 +1798,16 @@ class ChannelTurns:
                     # a turn that never opened one (or whose reset raised) costs a
                     # dictionary lookup.
                     _set_replay_gap(sessions, session_key, opened=False)
-        return self._outcome(verdict, monitor, acquired=_acquired)
+        return self._outcome(verdict, monitor, acquired=_acquired, spooled=refusal_spooled)
 
 
-async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> None:
+async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> TurnOutcome:
     """Run one authorized inbound message end to end, from a :class:`ChannelTurn`.
 
     The compatibility entry for the dispatchers that still describe each turn
     field by field: every field maps one-to-one onto :class:`ChannelTurns`, so this
-    is the same pipeline with no divergence of its own.
+    is the same pipeline with no divergence of its own. Returns the turn's
+    :class:`TurnOutcome`; callers that need nothing from it ignore it.
     """
     persist = turn.persist
     notice = turn.notice
@@ -1827,7 +1832,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
         surface=turn.after_persist,
         restricted=_restricted,
     )
-    await turns._run_admitted(
+    return await turns._run_admitted(
         Asker(
             turn.session_key,
             turn.conversation_id,

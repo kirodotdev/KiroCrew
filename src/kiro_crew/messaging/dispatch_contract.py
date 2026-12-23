@@ -507,6 +507,9 @@ class TurnOutcome:
     is_new: bool = False
     stop_reason: str | None = None
     monitor: MonitorDispatchResult | None = None
+    #: For a SHUTTING_DOWN refusal, whether its durable spool entry was written;
+    #: None when no spool write was attempted (a wake, a restricted session).
+    spooled: bool | None = None
 
 
 #: A renderer, or ``async (muted) -> Renderer`` called once the mute is decided.
