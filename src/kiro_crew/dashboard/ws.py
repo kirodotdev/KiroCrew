@@ -1042,13 +1042,14 @@ async def _serve_ws(
                 if ws.get("_is_dashboard_user", False):
                     try:
                         # The profile half of this token needs the profiles directory
-                        # re-stat'd, and ``_dir_fingerprint`` is an ``iterdir`` plus a
-                        # ``stat`` per file — a synchronous filesystem walk, which is
-                        # what AUTOSDE's ``no-blocking-call-on-event-loop`` prohibits
-                        # here. Offloaded, so a slow or large profile store delays
-                        # this socket's own tick instead of stalling chat turns and
-                        # heartbeats for every session on the loop. The token read
-                        # itself is two locked integer reads and stays inline.
+                        # re-stat'd, and ``_dir_fingerprint`` is a ``stat`` per file,
+                        # plus an ``iterdir`` whenever the directory changed. That is
+                        # a synchronous filesystem walk, which is what AUTOSDE's
+                        # ``no-blocking-call-on-event-loop`` prohibits here. Offloaded,
+                        # so a slow or large profile store delays this socket's own tick
+                        # instead of stalling chat turns and heartbeats for every
+                        # session on the loop. The token read itself is two locked
+                        # integer reads and stays inline.
                         await asyncio.to_thread(poll_profiles_fresh)
                         current = governance_answer_generation()
                         if current != answer_generation:

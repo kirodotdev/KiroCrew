@@ -2667,6 +2667,30 @@ per interval, one that opens but still fails to read costs one reload per
 interval, and a file that failed only on its encoding (`UnicodeError`) is not
 recorded and not retried.
 
+The name listing behind the fingerprint is reused while the directory's own stat
+(`st_dev`, `st_ino`, `st_mtime_ns`, `st_ctime_ns`) is unchanged, so a gated call on
+an unchanged directory runs one `stat` per profile and no `iterdir`. Creating,
+deleting or renaming an entry moves the directory's times, and every file is still
+stat'd on every call, so each of those changes and an in-place edit is enforced on
+the next call. A listing taken within 2 s of the directory's last change is never
+reused. A listing whose mtime and ctime are both whole seconds is also never reused,
+because a wall-clock round trip can repeat that coarse stat.
+
+A settled, nanosecond-precision signature is classified off the calling thread by
+reading `/proc/self/mountinfo`. Until the verdict is held for that exact signature,
+and for every unsupported host or filesystem, the directory is listed on every call.
+Only a positive verdict for a local Linux filesystem that tracks directory entries
+allows caching. Keying both positive and negative verdicts by the full signature
+handles a later mount reusing a device id without reading the mount table on the
+gated path.
+
+Each cached listing also records the wall-minus-monotonic clock offset. A decrease
+larger than 0.5 s invalidates the listing on the next call. Smaller adjustments stay
+inside the 2 s settle window. A nanosecond filesystem can still repeat a stat if the
+clock steps back, an entry changes in the exact same timestamp tick, and the clock
+steps forward with no gated call between. A directory watcher is the upgrade path
+for detecting that collision.
+
 Freshness picks its reload discipline from **one** condition — has this store ever
 loaded? — not from which thread is calling. `_Snapshot.loaded` records that
 distinction, and it is load-bearing: a never-loaded snapshot is EMPTY, and an empty
@@ -4404,7 +4428,8 @@ entry until its 30-second stale window, focus, or an unrelated slot mutation.
 Detecting the edit needs the profiles directory re-stat'd, and on an idle dashboard
 nothing else would touch the store, so the watcher has to be what looks. That walk
 lives in a separate `poll_profiles_fresh()`, which the watcher offloads with
-`asyncio.to_thread`: `_dir_fingerprint` is an `iterdir` plus a `stat` per file, and
+`asyncio.to_thread`: `_dir_fingerprint` is a `stat` per file, plus an `iterdir`
+whenever the directory changed, and
 AUTOSDE's `no-blocking-call-on-event-loop` names filesystem walks as the prohibited
 class, so a slow or large profile store must delay one socket's tick rather than
 stall chat turns and heartbeats for every session. `governance_answer_generation()`
