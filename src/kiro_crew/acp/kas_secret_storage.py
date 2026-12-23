@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
+from kiro_crew import mcp_grant_kas
 from kiro_crew.mcp_grant_kas import PERSISTED_KINDS, TOKENS_KINDS, persistence_enabled
 
 logger = logging.getLogger(__name__)
@@ -729,6 +730,26 @@ class SecretStorageServer:
     def holds_apart(self, names: Iterable[str]) -> bool:
         """Whether any of *names* is kept apart from the vault now (:meth:`keep_apart`)."""
         return any(name in self._kept_apart for name in names)
+
+    async def holds_unread_sign_in(self, mcp_url: str) -> bool:
+        """Whether the vault holds a sign-in for *mcp_url* this process never read or wrote.
+
+        One saved elsewhere since this engine last read, which its last connect cannot
+        have used. Told by the entry's revision, so nothing is decrypted. False while
+        this engine would not be given that entry: its names are kept apart, or it
+        reads only entries it saw.
+        """
+        apart = self.holds_apart(mcp_grant_kas.kas_saved_sign_in_names(mcp_url))
+        if apart or self._over_seen_only:
+            return False
+        if await mcp_grant_kas.kas_grant_observed(mcp_url) is not True:
+            return False
+        root = Path(self._shared_root)
+        saved = await asyncio.to_thread(
+            mcp_grant_kas.kas_grant_fingerprint, mcp_url, store_root=root
+        )
+        names = mcp_grant_kas.kas_tokens_entry_names(mcp_url)
+        return saved is not None and saved not in {self._seen.get(name) for name in names}
 
     def _writing(self, key: str) -> bool:
         """Whether *key* is a sign-in whose store is being written: it holds its lock.

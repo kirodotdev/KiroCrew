@@ -882,7 +882,9 @@ class AcpSessionHandle:
         # Where each waiting server's re-attempt stands since it last connected:
         # ``"connecting"`` (the host's own connect listed), ``"sent"`` (sent after a
         # ``failed`` entry), ``"acting"`` (its connect listed) or ``"failed"`` (that
-        # connect timed out). Only names in ``_mcp_reattempt_waiting``.
+        # connect timed out). ``"saved"`` and ``"saved-acting"`` are the same for the
+        # one try of a sign-in saved elsewhere (``_try_saved_sign_in``). Only names
+        # in ``_mcp_reattempt_waiting``.
         self._mcp_reattempt_phase: dict[str, str] = {}
         # Failed servers whose error is the SSE fallback's non-200 answer or a start
         # timeout, each probed once for whether it wants a sign-in

@@ -233,7 +233,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_write_response_bounded": ("function", True, "325c14124282", "runtime_wire"),
     "acp_backend": ("property", False, "bb418bb7ece8", "runtime_class"),
     "agent_version": ("property", False, "bb418bb7ece8", "runtime_class"),
-    "begin_mcp_reattempt": ("function", False, "dc7c165669b1", "runtime_host_requests"),
+    "begin_mcp_reattempt": ("function", False, "a583b92295c4", "runtime_host_requests"),
     "begin_mcp_sign_in": ("function", False, "dc7c165669b1", "runtime_host_requests"),
     "create_session": ("function", True, "e29899ad80c8", "runtime_session_create"),
     "death_summary": ("function", False, "f21e39ec5ffb", "runtime_liveness"),
