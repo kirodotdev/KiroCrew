@@ -43,7 +43,7 @@ from kiro_crew.dashboard.title_paired_marks import keep_paired_marks
 from kiro_crew.execution_context import canonical_memory_mode, stricter_memory_mode
 from kiro_crew.history import HUMAN_TURN_META_KEY, is_incognito_transcript
 from kiro_crew.history_schema import is_retracted_steer_row
-from kiro_crew.imessage.plaintext import _grapheme_end
+from kiro_crew.imessage.plaintext import _grapheme_boundary, _grapheme_end
 from kiro_crew.label_guard import (
     TITLE_WRAP_CHARS,
     ends_like_sentence,
@@ -909,7 +909,9 @@ def _validate_title_reply(
         # title rather than persisting a sentence as the session name.
         logger.info("Title generation returned prose, discarding: %r", title[:120])
         return ""
-    return title[:TITLE_MAX_CHARS]
+    # A first cluster longer than the limit gives 0: no title, so the caller
+    # uses its fallback rather than a cut inside the cluster.
+    return title[: _grapheme_boundary(title, TITLE_MAX_CHARS)]
 
 
 async def _generate_title_via_kiro(
