@@ -284,7 +284,7 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
         inbox = inboxes.get(pending.stub_uuid)
         if inbox is None:
             continue
-        if fid in kept:
+        if fid in kept or pending.answered:
             continue
         err = {
             "jsonrpc": "2.0",

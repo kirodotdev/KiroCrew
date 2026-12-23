@@ -722,6 +722,12 @@ async def _settle(
     # out-of-band resources/read fetches the app payload. When it
     # returns True the (marked) response is delivered asynchronously by
     # a background task, so DO NOT deliver here.
+    if pending.answered:
+        # The gateway's own cancel already answered the stub: only the reply's
+        # state effects (a closed tab) still apply.
+        _scope_hooks.scope_reply(self, pending, msg)
+        self.touch()
+        return
     if await self._maybe_intercept_ui_result(pending, msg):
         self.touch()
         return
@@ -766,6 +772,7 @@ async def _route_backend_message(
         try:
             if (
                 pending.retry_frame is not None
+                and not pending.answered  # its caller was told it was cancelled
                 and _is_lost_session_error(msg)
                 and _scope_hooks.note_refused(self, str(msg_id))
                 and await self._retry_after_rehandshake(pending)

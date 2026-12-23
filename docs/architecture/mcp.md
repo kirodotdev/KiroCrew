@@ -8271,7 +8271,14 @@ rule still counts it. Notification attribution and the last-stub recycle
 (`has_recyclable_in_flight`) still see the entry, so a late progress frame or
 log for it routes or drops exactly as for any pending request, and the last
 stub leaving after a cancel still recycles a backend whose synchronous tool kept
-running. A subscribe or unsubscribe is not marked, because its verdict settles
+running. The gateway's own cancel (`cancel_in_flight_for_stub`, run on a stub
+disconnect and for an `abort` frame) marks the entry the same way, and answers
+the stub at once with a `-32800` "Request cancelled" error
+(`_PendingRequest.answered`), so a late server answer or a later `backend gone`
+error is not delivered a second time. An abort can reach a stub that stays
+attached on a shared chat runtime, and without the mark that stub's cancelled
+call aged the shared backend into its ceiling. A subscribe or
+unsubscribe is not marked, because its verdict settles
 the shared lease tables: its cancel is not forwarded at all, so the server
 answers it and the verdict settles the lease under the stub that sent it, as on
 main when a server answers a request it was asked to cancel. The client side is

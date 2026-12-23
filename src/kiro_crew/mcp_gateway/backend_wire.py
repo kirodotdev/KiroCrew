@@ -89,8 +89,12 @@ class _PendingRequest:
     # A stub forwarded ``notifications/cancelled`` for this request. The
     # backend answers a cancelled call with no response, so the wedge detector
     # skips it; it stays in the table for notification attribution and for the
-    # last-stub recycle check.
+    # last-stub recycle check. The gateway's own cancel
+    # (``cancel_in_flight_for_stub``) marks it too.
     cancelled: bool = False
+    # The gateway already answered the stub for this request (its own cancel),
+    # so a late server answer or a backend-gone error is not delivered again.
+    answered: bool = False
     # The request's ``params._meta.progressToken`` if it set one, so a
     # server-emitted ``notifications/progress`` can be routed back to the
     # owning stub instead of broadcast across co-pooled tenants.

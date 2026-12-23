@@ -349,7 +349,8 @@ async def _answer_locally(
         {"content": content, "isError": True} if error else {"content": content}
     )
     try:
-        await self._reply_locally(pending.stub_uuid, pending.original_id, result=result)
+        if not pending.answered:  # a gateway cancel may already have answered it
+            await self._reply_locally(pending.stub_uuid, pending.original_id, result=result)
     finally:
         gate = state(self).call_gate
         if gate is not None:
