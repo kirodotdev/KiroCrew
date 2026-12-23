@@ -9,7 +9,7 @@
  * "Working transcript" switch, which shows the Bot's own chat read only (a debug
  * view) in place of the stream.
  */
-import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ScrollText } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -280,8 +280,11 @@ export function WorkingTranscriptOpener({ bot, inBar }: { bot: string; inBar: bo
  *  approval card's fade-in, with room for a slow load. */
 const ANSWER_FOCUS_WAIT_MS = 5000
 
-function focusAnswerCards(): boolean {
-  const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-answer-cards]'))
+function focusAnswerCards(from: HTMLElement | null): boolean {
+  // Only this transcript's own pane: another chat on the page (a session in the
+  // side panel) marks its question cards the same way.
+  const scope: ParentNode = from?.closest('[data-pane-slot]') ?? document
+  const cards = Array.from(scope.querySelectorAll<HTMLElement>('[data-answer-cards]'))
   // A card's own control: not a notice's (a restored question notice's Dismiss
   // sits in the same column) and not one still held by its fade-in (`inert`).
   const control = cards
@@ -300,6 +303,7 @@ function focusAnswerCards(): boolean {
 export function TranscriptReadOnlyBar() {
   const { t } = useTranslation()
   const { answer } = useBotMessagingView()
+  const barRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!answer) return
     // The cards draw with the pane, and a card fades in before it takes
@@ -308,14 +312,14 @@ export function TranscriptReadOnlyBar() {
     const until = performance.now() + ANSWER_FOCUS_WAIT_MS
     let frame = 0
     const step = () => {
-      if (focusAnswerCards() || performance.now() > until) { botMessagingView.answered(); return }
+      if (focusAnswerCards(barRef.current) || performance.now() > until) { botMessagingView.answered(); return }
       frame = requestAnimationFrame(step)
     }
     frame = requestAnimationFrame(step)
     return () => cancelAnimationFrame(frame)
   }, [answer])
   return (
-    <div className="pointer-events-auto mx-auto flex w-fit items-center gap-2 rounded-full border border-border bg-bg-elevated px-3 py-1.5 mb-3 text-[12.5px] text-muted shadow-sm" data-testid="bot-home-transcript-bar">
+    <div ref={barRef} className="pointer-events-auto mx-auto flex w-fit items-center gap-2 rounded-full border border-border bg-bg-elevated px-3 py-1.5 mb-3 text-[12.5px] text-muted shadow-sm" data-testid="bot-home-transcript-bar">
       <ScrollText className="lucide-inline" aria-hidden="true" />
       <span>{t('pages.botMessaging.working_transcript')}</span>
       <Clickable onClick={() => botMessagingView.setTranscript(null)} className="text-accent hover:underline cursor-pointer" data-testid="bot-home-transcript-back">

@@ -225,6 +225,21 @@ describe('Bot home stream', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Allow once' })))
   })
 
+  it('the answer jump stays in its own pane: another session\'s question card is never focused', async () => {
+    render(
+      <>
+        <div data-pane-slot="dashboard_worker-1"><div data-answer-cards="question"><button type="button">Other session</button></div></div>
+        <div data-pane-slot="member-momo">
+          <div data-answer-cards="approval"><button type="button">Allow once</button></div>
+          <TranscriptReadOnlyBar />
+        </div>
+      </>,
+      { wrapper: wrap },
+    )
+    await act(async () => { botMessagingView.answerInTranscript('momo') })
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Allow once' })))
+  })
+
   it('skips a notice\'s Dismiss and a card still fading in, and lands on the card once it settles', async () => {
     const view = render(
       <>
