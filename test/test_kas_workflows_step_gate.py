@@ -14,9 +14,17 @@ import json
 from typing import Any
 
 import pytest
-from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session, stop_step
+from denied_builtins_on import keystone_with_builtins_on
+from kas_workflow_helpers import (
+    FakeRuntime,
+    framed_identity,
+    make_router,
+    name_chat_session,
+    stop_step,
+)
 
-from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows import policy, router_gate, wire
+from kiro_crew.kas_workflows.router_base import RunOrigin
 from kiro_crew.testing.wait import async_wait_until
 
 PERM = "session/request_permission"
@@ -378,6 +386,50 @@ async def test_a_rule_on_the_tools_identity_stops_a_trusted_step(monkeypatch, ca
             ctx_mod.reset_context()
 
 
+def _redacted_identity(params, *, plan: bool = False):
+    """The step's identity event as built from a command whose bytes were redacted."""
+    import dataclasses
+
+    event, why = framed_identity(params, plan=plan)
+    return dataclasses.replace(event, tool_input_redacted=True), why
+
+
+@pytest.mark.parametrize(
+    ("call", "answer"), [("shell", "yes"), ("redacted-shell", "no"), ("mcp", "no")]
+)
+@pytest.mark.asyncio
+async def test_yolo_passes_a_deny_rule_only_on_a_shell_command_it_can_read(
+    monkeypatch, call, answer
+):
+    """As on the chat's own turn (``deny_override.call_may_override``)."""
+    rules = [
+        {"id": "user-1", "pattern": "probe_echo", "enabled": True},
+        {"id": "user-2", "pattern": "made-up-command", "enabled": True},
+    ]
+    keystone_with_builtins_on(monkeypatch, user_added=rules)
+    router, rt, sink, _, audits = await _router(
+        "trust",
+        name_grant=_no_name_refusal,
+        screen=policy.deny_reason,
+        identity=_redacted_identity if call == "redacted-shell" else None,
+    )
+    router.note_chat_session(
+        "chat-1",
+        None,
+        mode=lambda _: ("trust", "yolo"),
+        identity=lambda: ("", "", "dashboard:chat-1"),
+    )
+    router_gate._note_run_origin(router, "w0", RunOrigin.CHAT)
+    if call == "mcp":
+        await _ask_framed(sink, 1, _MCP_FRAME, _MCP_REQ)
+    else:
+        req = _shell("made-up-command")
+        frame = {**_SHELL_FRAME, "rawInput": {"command": "made-up-command"}}
+        await _ask_framed(sink, 1, {**frame, "toolCallId": req["toolCall"]["toolCallId"]}, req)
+    await async_wait_until(lambda: rt.responses or router.approvals())
+    assert _sent(rt) == [answer], audits
+
+
 @pytest.mark.parametrize(
     "frame,req", ((_EDIT_FRAME, _EDIT_REQ), (_SHELL_FRAME, _SHELL_REQ), (_MCP_FRAME, _MCP_REQ))
 )
@@ -487,8 +539,6 @@ async def test_an_allow_that_cannot_be_logged_is_not_sent():
 
 @pytest.mark.asyncio
 async def test_a_held_step_keeps_only_a_bounded_snapshot():
-    from kiro_crew.kas_workflows import policy
-
     router, rt, sink, _, _ = await _router("normal")
     big = dict(_shell(), content="x" * (policy.MAX_SNAPSHOT_CHARS * 4))
     sink.on_step_request(1, "s0", PERM, big)

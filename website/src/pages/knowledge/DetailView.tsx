@@ -9,7 +9,8 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { errMessage } from '../../utils/thunkError'
 import { knowledgeApi } from './api'
 import { typeBadgeVariant, formatDate, useCopy, itemTypeLabel, itemStatusLabel, itemTags, tagsToField, tagsFromField } from './helpers'
-import type { KnowledgeItem, Entity } from './types'
+import type { KnowledgeItem, Entity, SourceLocation } from './types'
+import { pathBasename } from '../../utils/pathBasename'
 import { fmtNumber } from '../../i18n/format'
 
 import { i18nT } from '../../i18n/t'
@@ -25,6 +26,14 @@ function highlightEntities(text: string, entities: Entity[], onEntityClick?: (na
   return parts.map((part, i) => nameSet.has(part)
     ? <Clickable key={i} className="inline bg-accent/20 text-accent rounded px-0.5 cursor-pointer hover:bg-accent/30" onClick={() => onEntityClick?.(part)}>{part}</Clickable>
     : part)
+}
+
+/** A citation's text: the artifact or file (else the source's name), its section, its line range. */
+function citationText(loc: SourceLocation): string {
+  const doc = loc.artifact_name || (loc.file_path && (pathBasename(loc.file_path) || loc.file_path)) || loc.source_name || loc.section_title || loc.source_id
+  const parts = [loc.section_title && loc.section_title !== doc ? `${doc} · ${loc.section_title}` : doc]
+  if (loc.chunk_range) parts.push(`(${loc.chunk_range})`)
+  return parts.join(' ')
 }
 
 /** The server's reason for a failed request, or a plain line when it gave none. */
@@ -340,8 +349,8 @@ export default function DetailView({ itemId, onBack, onEntityClick, audience = '
           <div className="text-[13px] font-semibold text-text-strong mb-1">{i18nT('pages.knowledge.detailView.summary')}</div>
           <div className="text-sm text-text whitespace-pre-wrap">{item.summary}</div>
           {item.source_locations?.map((loc, i) => (
-            <div key={i} className="text-[11px] text-accent mt-1 flex items-center gap-0.5">
-              <ArrowUpRight size={10} className="inline text-accent" /> {loc.section_title || loc.source_id} {loc.chunk_range && `(${loc.chunk_range})`}
+            <div key={i} className="text-[11px] text-accent mt-1 flex items-center gap-0.5" title={loc.file_path || undefined} data-testid="knowledge-citation">
+              <ArrowUpRight size={10} className="inline text-accent" /> {citationText(loc)}
             </div>
           ))}
         </Card>

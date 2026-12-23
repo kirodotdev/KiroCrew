@@ -35,6 +35,7 @@ def test_the_pod_listing_health_is_the_identity_gated_probe(monkeypatch, capsys)
     )
     monkeypatch.setattr(pod_cli_host.read_json, "identity", lambda cfg, name: {})
     monkeypatch.setattr(pod_cli_host.read_json, "provisioned", lambda cfg, name: None)
+    monkeypatch.setattr(pod_cli_host.read_json, "sign_in", lambda cfg, name: {})
     pod_cli_host._ls(SimpleNamespace(), argparse.Namespace(json=True, orphans=False))
 
     assert seen == [("repo-wt-x", 7811)]

@@ -778,8 +778,8 @@ async def test_app_reads_a_skill_from_its_own_projectless_slot(tmp_path, monkeyp
     loader._usage._last_flush = time.time()
     scopes = []
 
-    def globs(session_key, agent, *, project_dir, provider_type):
-        scopes.append(project_dir)
+    def globs(session_key, agent, *, project_dir, provider_type, skills=None):
+        scopes.append((project_dir, skills))
         return None
 
     monkeypatch.setattr(prompts, "_get_skills", lambda state: loader)
@@ -808,14 +808,14 @@ async def test_app_reads_a_skill_from_its_own_projectless_slot(tmp_path, monkeyp
         )
         assert own.status == 200
         assert _BODY_MARKER in (await own.json())["matches"][0]["content"]
-        assert scopes == [None]
+        assert scopes == [(None, loader)]
 
         foreign = await client.post(
             "/api/skills/-/discover", json=read, headers={"X-Session-Key": "foreign"}
         )
         assert foreign.status == 404
         assert (await foreign.json())["code"] == "slot_not_found"
-        assert scopes == [None]
+        assert scopes == [(None, loader)]
 
 
 def test_external_provider_target_keeps_global_budget_and_admitted_root(

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import sandbox_argv
+from kiro_crew import sandbox, sandbox_argv
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 try:
@@ -41,7 +41,7 @@ def _wrap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, level: str, tmux_dir:
     helper was asked for.
     """
     calls: list[int] = []
-    monkeypatch.setattr(sandbox_argv, "_ensure_run_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(sandbox, "_ensure_run_dir", lambda: str(tmp_path))
     if sandbox_tmux is not None:
         monkeypatch.setattr(
             sandbox_tmux, "_tmux_socket_dir", lambda uid, base="/tmp": calls.append(uid) or tmux_dir

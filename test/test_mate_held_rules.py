@@ -2,7 +2,7 @@
 
 Pins that such a limit is never written in a form that stops the worker (it is
 held instead, with a KAS ``ask`` rule in its place); that a held limit is found
-for the calls it covers and only those; and that no gate approves such a call
+for the calls it covers and only those; and that no gate but YOLO approves such a call
 without a person: an ``auto`` cron's approver asks, a surface with no approver
 refuses, and a trusting dashboard thread shows the card. A call no held limit
 covers is approved as before (each case has that control).
@@ -1358,7 +1358,9 @@ async def test_a_held_subagent_limit_sends_every_auto_rung_spawn_to_a_person(
 ):
     """YOLO, a spawn's ``approval_mode="auto"``, the parent's Trust and the hook grant
     each start a sub-agent on their own; under the Bot's held ``subagent`` limit the
-    spawn goes to the approval callback instead, and nothing starts."""
+    spawn goes to the approval callback instead, marked held, and nothing starts before
+    it answers. The gateway's callback is where a live YOLO answers the limit
+    (``test_kas_plan_held_context.py``)."""
     from kiro_crew.testing.wait import async_wait_until
 
     _hold_for_member(bot_parent, "subagent")

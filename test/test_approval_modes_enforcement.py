@@ -1506,6 +1506,13 @@ class TestOnlyOneSurfaceWritesGrantDerivedTrust:
     #: ``<path under src/kiro_crew>`` -> why its grant-derived write is safe.
     WRITERS = {
         "dashboard/chat_api/slot_approval.py": (
+            "apply_approval_mode arms yolo, then ends in finish_approval_change, which "
+            "runs sync_session_policies, which writes each slot's approval_policy from "
+            "the grants as they read live then, not from the ActivationResult, so a deny "
+            "that landed after the arm leaves no 'auto' from this arm and standing trust "
+            "stays."
+        ),
+        "dashboard/chat_api/slot_approve.py": (
             "api_chat_slot_approve's action=yolo branch writes approval_policy='auto' "
             "onto every slot from the ActivationResult, then re-reads the verdict and "
             "clears what it just set if policy now denies -- preserving standing trust "

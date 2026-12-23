@@ -530,6 +530,14 @@ def settle_cancelled_requeue(
     _mark_retracted(state, slot, record)
 
 
+def forget_refused_steer(slot: "_ChatSlot") -> None:
+    """A queued message was cancelled: with none left, the client ends no turn for the
+    steer it refused. Only a client whose turn can end for one has the method."""
+    forget = getattr(slot._acp_client, "forget_refused_steer", None)
+    if forget is not None and not slot._queue and not slot._pending_steers:
+        forget()
+
+
 def _withdraw_offer(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) -> None:
     """The backend refused the clear: the row stops offering a take-back."""
     _patch_row_meta(state, slot, record.mid, {STEER_RETRACTABLE_META: False})

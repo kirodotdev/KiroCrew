@@ -25,16 +25,13 @@ from kiro_crew.constants import (
     KIROCREW_SPAWNED_ENV,
     KIROCREW_SPAWNED_VALUE,
 )
-from kiro_crew.sandbox_argv import (
-    _LAUNCHER_INTERPRETER_FLAGS,
-    _SANDBOX_ARTIFACT_PREFIX,
-    _unset_env_argv,
-    session_services_kept,
-)
+from kiro_crew.sandbox_argv import _LAUNCHER_INTERPRETER_FLAGS, _unset_env_argv
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
 from kiro_crew.sandbox_delegation import kiro_internal_sandbox_enabled
 from kiro_crew.sandbox_probe import enclosing_sandbox_tier
 from kiro_crew.sandbox_rlimit import run_limited
+from kiro_crew.sandbox_run_dir import _SANDBOX_ARTIFACT_PREFIX
+from kiro_crew.sandbox_session_services import session_services_kept
 from kiro_crew.sandbox_slice import cgroup_scope_argv
 from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
@@ -773,7 +770,7 @@ def sandboxed_spawn_argv(
             pods as user units (Dev Fleet's ``kirocrew pod up|down|restart|status|ls``)
             or the gateway's own unit (``gateway_cutover.host_tools.run_tool``'s
             ``systemctl --user`` / ``systemd-run --user`` calls): its plan leaves the user service manager and the session buses reachable
-            and keeps the bus address it was handed (``sandbox_argv.session_services_kept``).
+            and keeps the bus address it was handed (``sandbox_session_services.session_services_kept``).
             A call site names it; nothing about the argv grants it. Inside a sandbox the
             spawn passes through the enclosing one, so it reaches nothing more there.
         first_party_fixed_argv: Threaded to :func:`wrap_argv`. True ONLY for

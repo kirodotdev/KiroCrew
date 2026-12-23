@@ -38,12 +38,14 @@ from kiro_crew.dashboard.chat_utils import (
     _sync_dashboard_slots,
 )
 from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
+from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 from kiro_crew.dashboard.kiro_readiness import (
     KAS_TURN_REFUSED_CODE,
     reject_if_kiro_unverified,
     rerun_signs_in_via_kiro_cli,
     turn_gate_target,
 )
+from kiro_crew.dashboard.outside_text import sender_is_outside
 from kiro_crew.dashboard.relay_archive import (
     CRON_RUN_READ_ONLY_CODE,
     CRON_RUN_READ_ONLY_ERROR,
@@ -432,6 +434,8 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     sandboxed = await _sandboxed.is_sandboxed_internal_caller(request)
     if sandboxed and await _sandboxed.chat_send_refusal(request) is not None:
         return _session_required_response()
+    # What such an agent sends is no more the owner's crew's than the turn it runs in.
+    outside = sandboxed and sender_is_outside(state, await _sandboxed.attested_session(request))
     normalized_slot_id = _normalize_slot_key(slot_id) if slot_id else ""
     if request.get("app", "") and normalized_slot_id.casefold().startswith(
         members_mod.DM_SLOT_KEY_PREFIX
@@ -923,6 +927,12 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     slot,
                     prompt,
                     _directive_user_origin=is_dashboard_caller and not sandboxed,
+                    # The owner's own request, never a teammate's or a bare secret's: the
+                    # chat's Trust or YOLO answers no other person's turn.
+                    _directive_owner_origin=(
+                        persons_request and is_host_owner_dashboard_request(request)
+                    ),
+                    _outside_text=outside,
                     # The prompt is the flattened conversation, not one typed
                     # message: it never starts a KAS MCP sign-in.
                     _message_is_typed=False,

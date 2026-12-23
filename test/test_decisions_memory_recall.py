@@ -358,7 +358,7 @@ class TestEgress:
         assert len(out) <= mr.MAX_SNIPPET_CHARS
 
     def test_a_snippet_is_clipped_to_the_bound(self):
-        assert len(mr.scrubbed("y" * 5000, mr.MAX_SNIPPET_CHARS)) == mr.MAX_SNIPPET_CHARS
+        assert len(mr.scrubbed("y " * 2500, mr.MAX_SNIPPET_CHARS)) == mr.MAX_SNIPPET_CHARS
 
     def test_a_failing_redactor_drops_the_snippet_rather_than_sending_it(self, monkeypatch):
         """A scan that did not complete cannot clear text for the wire."""
@@ -450,6 +450,20 @@ class TestEgress:
         rows = [_episode(""), _episode("a")]
         kept = _kept(rows, loop=bg_loop, monkeypatch=monkeypatch, answers=_answers(("keep", 0.9)))
         assert [row["id"] for row in kept] == ["", "a"]
+
+    def test_a_memory_with_a_key_at_its_snippet_clip_is_offered_without_the_key(
+        self, home, bg_loop, enabled, monkeypatch
+    ):
+        """A key the redactors leave sits across the snippet clip: the snippet ends
+        before it, so the memory is still offered and the answer still decides it."""
+        key = "sk-" + "a1B2c3D4e5" * 3
+        rows = [_episode("a", "w " * 95 + key + " tail"), _episode("b")]
+        answers = _answers(("drop", 0.9), ("keep", 0.9))
+        kept = _kept(rows, loop=bg_loop, monkeypatch=monkeypatch, answers=answers)
+        (_point, state, questions), _kwargs = mr.core.decide.call_args
+        assert state["candidates"][0] == {"key": "a", "snippet": "w " * 95 + "\u2026"}
+        assert len(questions) == 2
+        assert [row["id"] for row in kept] == ["b"]
 
     def test_a_candidate_past_the_cap_is_never_dropped(self, home, bg_loop, enabled, monkeypatch):
         """The realistic shape of the same defect: more rows than the menu holds.

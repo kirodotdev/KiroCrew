@@ -73,6 +73,8 @@ export interface PendingApproval {
   /** Set on a sub-agent's deny-rule override card, which only the session's own
    *  override choices answer (a plain approve is refused). */
   deny_override_rule?: string
+  /** What a yes covers for the rest of the session (`sessionAllowLabel`). */
+  session_allow?: string
 }
 export interface AttentionItem {
   id: string
@@ -312,12 +314,14 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
   for (const s of slots) {
     const approval = s.pending_approval_info
     if (s.pending_approval && approval?.request_id) {
-      if (approval.origin === 'native' && approval.request_mid) {
+      // An override card is answered only in its session, so it is listed as one with
+      // no buttons, as the coordinator's is below.
+      if (approval.origin === 'native' && approval.request_mid && approval.deny_override !== '1') {
         // Registry IDs can collide. Native provenance never comes from the
         // absence of a coordinator record, and each origin keeps its own card.
         addAttention({ id: `native-approval:${s.key}:${approval.request_id}:${approval.request_mid}`, slot: s.key, kind: 'approval', native: true,
           approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', s),
-          approval: { id: approval.request_id, request_mid: approval.request_mid, slot: s.key, tool: approval.tool, tool_input: approval.tool_input, tool_purpose: approval.tool_purpose } })
+          approval: { id: approval.request_id, request_mid: approval.request_mid, slot: s.key, tool: approval.tool, tool_input: approval.tool_input, tool_purpose: approval.tool_purpose, ...(approval.session_allow ? { session_allow: approval.session_allow } : {}) } })
       } else if (approval.origin !== 'coordinator' || !source.approvals.some(a => a.id === approval.request_id && slotKey(a.slot || '') === s.key)) {
         // Only a proven coordinator mirror is deduplicated by the inventory
         // loop below, which retains its exact raw routing slot. Otherwise the

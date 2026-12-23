@@ -7,8 +7,20 @@ import json
 import types
 
 import pytest
+from body_stream_helpers import BodyStreamPayload
 from instances_helpers import _body, _enable, _FakeReq, _State
 from redaction_structured_cases import ALNUM, synth
+
+_ROOM_POST = "api/channels/ch-1/messages"
+
+# UTF-7 spells `t` as `+AHQ-`, so a crew decoding this with the declared charset
+# reads a `thread_id` that `json.loads` on the raw bytes never sees.
+_UTF7_JSON = "application/json; charset=utf-7"
+_UTF7_THREAD_REPLY = b'{"content":"hi","+AHQ-hread_id":"m1"}'
+
+
+def _json_bytes(obj) -> bytes:
+    return json.dumps(obj).encode()
 
 
 class TestProxyHandlerPolicy:
@@ -204,14 +216,14 @@ class TestProxyHandlerPolicy:
             _proxy_canonical_path,
         )
 
-        path, reason = _proxy_canonical_path(raw)
+        path, reason = _proxy_canonical_path(raw, "GET")
         assert path == ""
         assert reason == _PROXY_PATH_DENIED_REASON
 
     def test_a_segment_with_a_trailing_newline_is_refused(self):
         from kiro_crew.dashboard.handlers_instances import _proxy_canonical_path
 
-        path, reason = _proxy_canonical_path("api/chat/abc%0a")
+        path, reason = _proxy_canonical_path("api/chat/abc%0a", "GET")
         assert path == ""
         assert reason == "illegal character in path segment"
 
@@ -220,8 +232,8 @@ class TestProxyHandlerPolicy:
         the prefix itself must pass, not only paths strictly beneath it."""
         from kiro_crew.dashboard.handlers_instances import _proxy_canonical_path
 
-        assert _proxy_canonical_path("api/chat") == ("api/chat", "")
-        assert _proxy_canonical_path("/api/chat/") == ("api/chat", "")
+        assert _proxy_canonical_path("api/chat", "GET") == ("api/chat", "")
+        assert _proxy_canonical_path("/api/chat/", "GET") == ("api/chat", "")
 
     def test_event_stream_prefix_is_forwarded(self):
         """`GET /api/stream` is the out-of-turn half of the chat view: the peer's
@@ -230,8 +242,8 @@ class TestProxyHandlerPolicy:
         the bare prefix is the whole surface this row grants."""
         from kiro_crew.dashboard.handlers_instances import _proxy_canonical_path
 
-        assert _proxy_canonical_path("api/stream") == ("api/stream", "")
-        assert _proxy_canonical_path("/api/stream/") == ("api/stream", "")
+        assert _proxy_canonical_path("api/stream", "GET") == ("api/stream", "")
+        assert _proxy_canonical_path("/api/stream/", "GET") == ("api/stream", "")
 
     @pytest.mark.parametrize(
         "raw",
@@ -256,7 +268,7 @@ class TestProxyHandlerPolicy:
             _proxy_canonical_path,
         )
 
-        path, reason = _proxy_canonical_path(raw)
+        path, reason = _proxy_canonical_path(raw, "GET")
         assert path == ""
         assert reason == _PROXY_PATH_DENIED_REASON
 
@@ -276,6 +288,20 @@ class TestProxyHandlerPolicy:
             assert len(prefix) >= 2
             assert prefix[0] == "api"
             assert all(isinstance(seg, str) and seg for seg in prefix)
+        # The rooms are three exact (method, shape) rows, never a prefix grant
+        # under `api/channels`: list, read and post, nothing else.
+        from kiro_crew.dashboard.handlers_instances import (
+            _PROXY_ALLOWED_ROUTES,
+            _PROXY_ROUTE_RESERVED_SEGMENTS,
+        )
+
+        assert _PROXY_ALLOWED_ROUTES == (
+            ("GET", ("api", "channels")),
+            ("GET", ("api", "channels", "*")),
+            ("POST", ("api", "channels", "*", "messages")),
+        )
+        # The crew's fixed siblings of the room id, which `*` never stands for.
+        assert _PROXY_ROUTE_RESERVED_SEGMENTS == ("presets",)
 
     def test_malformed_allowlist_row_fails_closed(self, monkeypatch):
         """Even if a bad edit ships an empty or one-segment row, the vet must
@@ -284,7 +310,7 @@ class TestProxyHandlerPolicy:
         from kiro_crew.dashboard import handlers_instances as hi
 
         monkeypatch.setattr(hi, "_PROXY_ALLOWED_PREFIXES", ((), ("api",)))
-        path, reason = hi._proxy_canonical_path("api/token/local")
+        path, reason = hi._proxy_canonical_path("api/token/local", "GET")
         assert path == ""
         assert reason
 
@@ -306,7 +332,7 @@ class TestProxyHandlerPolicy:
         """
         from kiro_crew.dashboard.handlers_instances import _proxy_canonical_path
 
-        path, reason = _proxy_canonical_path(raw)
+        path, reason = _proxy_canonical_path(raw, "GET")
         assert path == ""
         assert reason
 
@@ -316,11 +342,11 @@ class TestProxyHandlerPolicy:
         wire."""
         from kiro_crew.dashboard.handlers_instances import _proxy_canonical_path
 
-        assert _proxy_canonical_path("/api/chat/slots/") == ("api/chat/slots", "")
-        assert _proxy_canonical_path("api/%63hat/slots") == ("api/chat/slots", "")
+        assert _proxy_canonical_path("/api/chat/slots/", "GET") == ("api/chat/slots", "")
+        assert _proxy_canonical_path("api/%63hat/slots", "GET") == ("api/chat/slots", "")
         # `instances` only matters as the FIRST segment under api/ — a session
         # or resource that merely contains the word is still reachable.
-        assert _proxy_canonical_path("api/chat/instances") == ("api/chat/instances", "")
+        assert _proxy_canonical_path("api/chat/instances", "GET") == ("api/chat/instances", "")
 
     @pytest.mark.parametrize(
         "raw,expect",
@@ -335,7 +361,7 @@ class TestProxyHandlerPolicy:
     def test_only_plainly_named_segments_are_forwarded(self, raw, expect):
         from kiro_crew.dashboard.handlers_instances import _proxy_canonical_path
 
-        path, reason = _proxy_canonical_path(raw)
+        path, reason = _proxy_canonical_path(raw, "GET")
         assert path == ""
         assert reason == expect
 
@@ -391,6 +417,204 @@ class TestProxyHandlerPolicy:
         assert _body(await api_instances_proxy(req))["code"] == "proxy_method_not_allowed"
         req = self._req(tmp_path, monkeypatch, path="api/chat/slots", manager=None)
         assert _body(await api_instances_proxy(req))["code"] == "instances_manager_unavailable"
+
+    # The hub's view of a crew's rooms: the three exact rows admit their own
+    # method on their own shape and nothing else. A request that passes the path
+    # fence reaches the manager check, so with no manager it answers 503; one the
+    # fence refuses answers 400 `proxy_path_denied` before that.
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "method,raw,admitted",
+        [
+            ("GET", "api/channels", True),
+            ("GET", "api/channels/ch-1", True),
+            ("POST", "api/channels/ch-1/messages", True),
+            ("DELETE", "api/channels/ch-1", False),
+            ("POST", "api/channels", False),
+            ("PUT", "api/channels/ch-1/messages", False),
+            ("GET", "api/channels/ch-1/messages", False),
+            ("PATCH", "api/channels/ch-1", False),
+            ("POST", "api/channels/ch-1", False),
+            # The existing prefix rows keep admitting every method they admit today.
+            *(
+                (m, p, True)
+                for p in ("api/chat", "api/chat/slots", "api/stream")
+                for m in ("GET", "POST", "PUT", "PATCH", "DELETE")
+            ),
+        ],
+    )
+    async def test_room_rows_admit_their_own_method_only(
+        self, tmp_path, monkeypatch, method, raw, admitted
+    ):
+        from kiro_crew.dashboard.handlers_instances import api_instances_proxy
+
+        req = self._req(tmp_path, monkeypatch, path=raw, method=method, manager=None)
+        resp = await api_instances_proxy(req)
+        if admitted:
+            assert resp.status == 503, _body(resp)
+        else:
+            assert resp.status == 400
+            assert _body(resp)["code"] == "proxy_path_denied"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "method,raw",
+        [
+            ("POST", "api/channels"),
+            ("DELETE", "api/channels/ch-1"),
+            ("POST", "api/channels/ch-1/clear-context"),
+            ("POST", "api/channels/ch-1/agents"),
+            ("PATCH", "api/channels/ch-1/agents/a-1"),
+            ("DELETE", "api/channels/ch-1/agents/a-1"),
+            ("POST", "api/channels/ch-1/agents/a-1/wake"),
+            ("POST", "api/channels/ch-1/agents/a-1/approve"),
+            ("POST", "api/channels/weixin/qr/start"),
+            ("POST", "api/channels/whatsapp/qr/start"),
+            ("GET", "api/channels/weixin/qr/status"),
+            ("GET", "api/channels/whatsapp/qr/status"),
+            ("POST", "api/channels/whatsapp/unlink"),
+            # A fixed sibling of the room id, not a room read.
+            ("GET", "api/channels/presets"),
+            # An encoded separator decodes into an extra segment, so the shape no
+            # longer matches: `*` is one vetted segment, never several.
+            ("POST", "api/channels/x%2Fagents"),
+            ("POST", "api/channels/x%2Fagents/messages"),
+        ],
+    )
+    async def test_every_other_room_route_stays_on_the_crew(
+        self, tmp_path, monkeypatch, method, raw
+    ):
+        """Closing a room, member changes, a room approval and the WhatsApp and
+        Weixin setup routes are refused, with the reason naming every row."""
+        from kiro_crew.dashboard.handlers_instances import (
+            _PROXY_PATH_DENIED_REASON,
+            api_instances_proxy,
+        )
+
+        req = self._req(tmp_path, monkeypatch, path=raw, method=method, manager=None)
+        resp = await api_instances_proxy(req)
+        assert resp.status == 400
+        body = _body(resp)
+        assert body["code"] == "proxy_path_denied"
+        assert body["error"] == _PROXY_PATH_DENIED_REASON
+        for row in ("GET api/channels", "GET api/channels/*", "POST api/channels/*/messages"):
+            assert row in body["error"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "raw,content_type,body,forwarded",
+        [
+            (_ROOM_POST, "", _json_bytes({"content": "hi", "thread_id": "m1"}), None),
+            (_ROOM_POST, "", _json_bytes(["hi"]), None),
+            (
+                _ROOM_POST,
+                "",
+                _json_bytes({"content": "hi"}),
+                (_json_bytes({"content": "hi"}), "application/json"),
+            ),
+            (
+                _ROOM_POST,
+                "",
+                _json_bytes({"content": "hi", "thread_id": None}),
+                (_json_bytes({"content": "hi", "thread_id": None}), "application/json"),
+            ),
+            # A UTF-7 thread reply goes on only as the object the hub vetted.
+            (
+                _ROOM_POST,
+                _UTF7_JSON,
+                _UTF7_THREAD_REPLY,
+                (_json_bytes({"content": "hi", "+AHQ-hread_id": "m1"}), "application/json"),
+            ),
+            # Only the room post is vetted: a chat body and its content type are
+            # forwarded as they are.
+            (
+                "api/chat/slots",
+                "",
+                _json_bytes({"content": "hi", "thread_id": "m1"}),
+                (_json_bytes({"content": "hi", "thread_id": "m1"}), ""),
+            ),
+            (
+                "api/chat/slots",
+                _UTF7_JSON,
+                _UTF7_THREAD_REPLY,
+                (_UTF7_THREAD_REPLY, _UTF7_JSON),
+            ),
+        ],
+    )
+    async def test_a_room_post_through_the_proxy_is_top_level_only(
+        self, tmp_path, monkeypatch, raw, content_type, body, forwarded
+    ):
+        """A thread reply is outside the hub's room scope, so a room post whose
+        body names a ``thread_id`` (or cannot be read for one) never reaches the
+        crew; a top-level post is forwarded as the object the hub vetted, as
+        ``application/json``, never as the client's bytes under its charset."""
+        from kiro_crew.dashboard.handlers_instances import api_instances_proxy
+
+        sent: list = []
+
+        class _Mgr:
+            @contextlib.asynccontextmanager
+            async def proxy_request(self, iid, method, path, **kwargs):
+                sent.append((method, path, kwargs["data"], kwargs["content_type"]))
+                # Refused content type short-circuits before StreamResponse.prepare.
+                yield types.SimpleNamespace(status=200, headers={"Content-Type": "text/html"})
+
+        req = self._req(tmp_path, monkeypatch, path=raw, method="POST", manager=_Mgr())
+        if content_type:
+            req.headers = {"Content-Type": content_type}
+        req.body_exists = True
+        req.content = BodyStreamPayload(body)
+        resp = await api_instances_proxy(req)
+        if forwarded is not None:
+            assert sent == [("POST", raw, *forwarded)]
+        else:
+            assert sent == []
+            assert resp.status == 400
+            assert _body(resp)["code"] == "proxy_thread_reply_denied"
+
+    @pytest.mark.asyncio
+    async def test_room_rows_reach_only_the_room_list_read_and_post_handlers(
+        self, tmp_path, monkeypatch
+    ):
+        """Walk the LIVE dashboard router: every registered route whose method and
+        path the exact rows admit is one of the three room read/post handlers, so a
+        route added later under one of the shapes fails here until it is decided."""
+        # The router build the pane-route-class pins walk (`_live_routes` there).
+        from test_dashboard_server_startup_coverage import _dashboard
+
+        from kiro_crew.dashboard import server
+        from kiro_crew.dashboard.handlers_instances import api_instances_proxy
+
+        live_tmp = tmp_path / "live"
+        live_tmp.mkdir()
+        monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
+        monkeypatch.setattr(server, "_DIST_DIR", live_tmp / "no-dist")
+        handlers: dict[tuple[str, str], str] = {}
+        async with _dashboard(live_tmp, monkeypatch) as (runner, _state, _spies):
+            for route in runner.app.router.routes():
+                if route.resource is None or route.method in ("HEAD", "OPTIONS", "*"):
+                    continue
+                handlers[(route.method, route.resource.canonical)] = getattr(
+                    route.handler, "__name__", ""
+                )
+        proxy_tmp = tmp_path / "proxy"
+        proxy_tmp.mkdir()
+        admitted: dict[str, str] = {}
+        for (method, canonical), name in sorted(handlers.items()):
+            # One sample segment per path variable: the shape a browser call takes.
+            sample = "/".join(
+                "x1" if seg.startswith("{") else seg for seg in canonical.strip("/").split("/")
+            )
+            if sample.split("/")[:2] in (["api", "chat"], ["api", "stream"]):
+                continue  # the prefix rows, pinned above
+            req = self._req(proxy_tmp, monkeypatch, path=sample, method=method, manager=None)
+            if (await api_instances_proxy(req)).status != 400:
+                admitted[f"{method} {canonical}"] = name
+        assert set(admitted.values()) == {
+            "api_channels_list",
+            "api_channel_get",
+            "api_channel_post",
+        }, admitted
 
 
 class TestProxyRedactsPeerReplies:

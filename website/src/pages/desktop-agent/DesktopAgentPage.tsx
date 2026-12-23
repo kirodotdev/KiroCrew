@@ -6,6 +6,8 @@ import ErrorNotice from '../../components/ErrorNotice'
 import PendingQuestionCard from '../../components/PendingQuestionCard'
 import DenyOverrideDropdown, { DenyOverrideWarning } from '../../components/DenyOverrideDropdown'
 import { approvalBtnClass, useToolApproval } from '../../components/chat-input/approval'
+import { coversIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
+import { SessionRiskLine } from '../../components/HighRiskLine'
 import { api } from '../../api/client'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
@@ -36,7 +38,7 @@ type Approval = ReturnType<typeof useToolApproval>
 
 /** A permission the run waits on, answered here as in any chat. A card that
  *  would override a security rule keeps the chat's override presentation and
- *  its two scopes; every other card is Deny or Allow. From the person's Stop
+ *  its scopes; every other card is Deny or Allow. From the person's Stop
  *  on, the card is locked (`DesktopAgentPanel.cardsOpen`): the Stop refuses it
  *  at the gateway, and an Allow sent before that lands would let the run act. */
 function ApprovalRow({ approval, panel }: { approval: Approval; panel: DesktopAgentPanel }) {
@@ -48,20 +50,24 @@ function ApprovalRow({ approval, panel }: { approval: Approval; panel: DesktopAg
     <>
       {approval.pendingApproval && (
         <div className="mx-3 mb-2 shrink-0 rounded-lg border border-border bg-bg" data-testid="desktop-agent-approval" data-deny-override={denyRule ? 'true' : 'false'}>
-          <div className="flex items-center gap-2 py-1 pr-1 pl-2.5">
-            <span className="min-w-0 flex-1 truncate text-[13px] text-text">{approval.approvalLabel}</span>
-            <Btn onClick={() => decide('rejected')} disabled={locked} className="py-0.5" data-testid="desktop-agent-deny">
-              {i18nT('desktopAgent.panel.deny')}
-            </Btn>
-            {denyRule ? (
-              <DenyOverrideDropdown disabled={locked} className={approvalBtnClass} family={approval.approvalDenyFamily} onAction={decide} />
-            ) : (
-              <Btn primary onClick={() => decide('approved')} disabled={locked} className="py-0.5" data-testid="desktop-agent-allow">
-                {i18nT('desktopAgent.panel.allow')}
+          {/* The answers share one line below the label when they leave it no room. */}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1 pr-1 pl-2.5">
+            <span className="min-w-56 flex-1 truncate text-[13px] text-text">{approval.approvalLabel}</span>
+            <div className="ml-auto flex items-center gap-2">
+              <Btn onClick={() => decide('rejected')} disabled={locked} className="py-0.5" data-testid="desktop-agent-deny">
+                {i18nT('desktopAgent.panel.deny')}
               </Btn>
-            )}
+              {denyRule ? (
+                <DenyOverrideDropdown disabled={locked} className={approvalBtnClass} family={approval.approvalDenyFamily} only={approval.approvalDenyOnly} covers={approval.approvalDenySession} onAction={decide} />
+              ) : (
+                <Btn primary={!coversIrreversible(approval.approvalSessionAllow)} onClick={() => decide('approved')} disabled={locked} className="py-0.5" data-testid="desktop-agent-allow">
+                  {sessionAllowLabel(approval.approvalSessionAllow) || i18nT('desktopAgent.panel.allow')}
+                </Btn>
+              )}
+            </div>
           </div>
-          {denyRule && <DenyOverrideWarning rule={denyRule} family={approval.approvalDenyFamily} detail={approval.approvalDenyDetail} command={approval.approvalDenyCommand} />}
+          {!denyRule && <SessionRiskLine sessionAllow={approval.approvalSessionAllow} className="px-2.5 pb-1.5 text-[12px]" />}
+          {denyRule && <DenyOverrideWarning rule={denyRule} family={approval.approvalDenyFamily} detail={approval.approvalDenyDetail} command={approval.approvalDenyCommand} irreversible={approval.approvalDenyIrreversible} />}
         </div>
       )}
       {/* No hand-off: the request field's unsent words (`panel.text`); the hand-off

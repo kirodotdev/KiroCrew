@@ -113,7 +113,7 @@ def _turn(tmp_path, monkeypatch, *, agent, trigger_skills, scope=None, invoke_se
     reader answers: ``None`` is the whole catalog, an exception refuses.
     """
 
-    def fake_scope(session_key, agent, *, project_dir=None, provider_type=None):
+    def fake_scope(session_key, agent, *, project_dir=None, provider_type=None, skills=None):
         if isinstance(scope, Exception):
             raise scope
         return scope

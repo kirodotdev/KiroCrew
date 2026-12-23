@@ -68,11 +68,12 @@ describe('SecurityPanel - safety switches', () => {
     expect(screen.getByText('Stop the agent from editing its own permission rules')).toBeTruthy()
     expect(screen.getByText("Ask me before running tools set to auto-approve in a tool server's settings")).toBeTruthy()
     expect(screen.getByText('Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking.')).toBeTruthy()
-    // The protect help leads with what On does; the terminal caveat is its own line.
+    // The protect help leads with what On does; the caveat naming the commands outside
+    // the sandbox is its own line.
     const protectRow = screen.getByTestId('safety-switch-protect')
     expect(within(protectRow).getByText("On: the agent's file-editing tools can't change the rules that let tools run without asking you. Off: they can.")).toBeTruthy()
     expect(within(protectRow).getByTestId('safety-switch-terminal-note').textContent)
-      .toBe('This does not cover commands the agent runs in a terminal: they can change these rules whether this is on or off.')
+      .toBe("Commands that run outside Kiro Crew's sandbox (sandbox off, macOS sessions delegated to kiro-cli's own sandbox, Windows), or in a chat whose agent started before this was turned on, can still change these rules.")
     expect(protectSwitch()).toHaveAttribute('aria-checked', 'true')
     // The ask toggle is the INVERSE of mcp.honour_auto_approve, so on is safer for both.
     expect(honourSwitch()).toHaveAttribute('aria-checked', 'true')

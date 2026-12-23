@@ -33,8 +33,10 @@ from kas_workflow_helpers import (
 import kiro_crew.dashboard.handlers.kas_workflows as kas_handlers
 from kiro_crew.dashboard import server
 from kiro_crew.dashboard.chat_utils import _dequeue_next_message
+from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
 from kiro_crew.kas_workflows import router as router_mod
-from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows import router_gate, wire
+from kiro_crew.kas_workflows.router_base import RunOrigin
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, until_parked
 
 pytestmark = pytest.mark.asyncio
@@ -59,8 +61,16 @@ def kas(monkeypatch):
     return SimpleNamespace(router=router, refusals=refusals, audits=audits)
 
 
-def _app() -> web.Application:
-    app = web.Application()
+def _app(user: str = "") -> web.Application:
+    """The real route table; every request is *user*'s, when one is named."""
+
+    @web.middleware
+    async def _signed_in(request, handler):
+        if user:
+            request["app"], request["user"] = "", user
+        return await handler(request)
+
+    app = web.Application(middlewares=[_signed_in])
     app["state"] = SimpleNamespace(get_slot=lambda _k: None)
     server._register_mcp_routes(app)
     return app
@@ -298,6 +308,78 @@ async def test_step_transcript_route_answers_404_for_a_step_that_never_started(k
 
     # Then: the answer is 404 step_unknown
     assert resp.status == 404 and body["code"] == "step_unknown"
+
+
+#: Each route that says what a run does next: its path, its body and the state of run ``w1``.
+_DIRECTS = {
+    "reply": ("runs/w1/steps/a/reply", {"text": "Wipe it."}, parallel_state),
+    "resume": ("runs/w1/resume", {}, parallel_state),
+    "restart": ("runs/w1/restart", {}, failed_state),
+    "retry": ("runs/w1/retry", {}, failed_state),
+    "grant": ("runs/w1/steps/loop/grant", {"iterations": 1}, loop_state),
+    "complete": ("runs/w1/steps/loop/complete", {"status": "completed"}, loop_state),
+    "question": ("questions/{key}", {"answers": {"tc-9": "Postgres"}}, parallel_state),
+    # These two say nothing of it.
+    "pause": ("runs/w1/pause", {}, parallel_state),
+    "dismiss": ("questions/{key}", {"dismiss": True}, parallel_state),
+}
+
+
+@pytest.mark.parametrize("user", ["local-app", "p_made_up"], ids=["owner", "teammate"])
+@pytest.mark.parametrize("route", list(_DIRECTS))
+async def test_a_teammate_who_directs_a_run_takes_it_out_of_the_chats_mode(kas, route, user):
+    """Before Kiro Agent gets the frame, since the step may ask at once; the owner's request
+    leaves the run as it was."""
+    path, body, state = _DIRECTS[route]
+    rt = driven(kas.router, state(), LOOP_PLAN)
+    seen: list[RunOrigin] = []
+
+    def _taken(_params):
+        seen.append(router_gate._run_origin(kas.router, "w1"))
+        return {"updated": True}
+
+    rt.answers = dict.fromkeys(
+        (
+            wire.METHOD_SESSION_PROMPT,
+            wire.METHOD_RESUME,
+            wire.METHOD_INVOKE,
+            wire.METHOD_RETRY,
+            wire.METHOD_UPDATE,
+            wire.METHOD_PAUSE,
+        ),
+        _taken,
+    )
+    if route == "reply":
+        _park_step_a(kas, rt)
+    if "{key}" in path:
+        name_chat_session(kas.router, "chat-1", "acp-parent")
+        kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+        kas.router.sink_for(rt).on_step_request(
+            5, "sa", "session/request_permission", question_request()
+        )
+        await async_wait_until(lambda: kas.router.questions(), timeout=FALLBACK_TIMEOUT_SECS)
+        path = path.format(key=kas.router.questions()[0]["key"])
+    router_gate._note_run_origin(kas.router, "w1", RunOrigin.CHAT)
+    async with TestClient(TestServer(_app(user))) as client:
+        resp = await client.post(f"/api/workflows/kas/{path}", json=body)
+        assert resp.status == 200, await resp.text()
+
+    keeps = user == "local-app" or route in ("pause", "dismiss")
+    expected = RunOrigin.CHAT if keeps else RunOrigin.OUTSIDE
+    assert router_gate._run_origin(kas.router, "w1") is expected
+    assert seen == ([] if "{key}" in _DIRECTS[route][0] else [expected])
+
+
+@pytest.mark.parametrize("relayed", [False, True], ids=["dashboard", "relayed_pane"])
+async def test_the_approval_route_says_whether_a_yes_may_last(kas, relayed):
+    kas.router.answer = AsyncMock()
+    headers = {PANE_RELAY_MARKER: "1"} if relayed else {}
+    async with TestClient(TestServer(_app("local-app"))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/approvals/k", json={"optionId": "yes"}, headers=headers
+        )
+        assert resp.status == 200, await resp.text()
+    kas.router.answer.assert_awaited_once_with("k", "yes", standing=not relayed)
 
 
 def _permission_request() -> dict:

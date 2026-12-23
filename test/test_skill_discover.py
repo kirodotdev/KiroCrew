@@ -969,6 +969,8 @@ _SAME_FILES_REORDERED = (_download(_V1[:1] + _V2[1:] + _V1[1:]), _download(_V1 +
 @pytest.mark.asyncio
 class TestInstallMatchesPreview:
     async def _preview_then_install(self, fake_home, provider):
+        from kiro_crew.dashboard.handlers.discover import _install_slug
+
         state, skills_dir = _state_with_skills_loader(fake_home)
         client = TestClient(TestServer(_make_app(state, provider)))
         await client.start_server()
@@ -984,7 +986,7 @@ class TestInstallMatchesPreview:
                 preview,
                 resp.status,
                 await resp.json(),
-                skills_dir / provider.name / "fake-skill",
+                skills_dir / provider.name / _install_slug(provider, "fake-skill", "fake-skill"),
             )
         finally:
             await client.close()

@@ -72,6 +72,12 @@ export interface DeniedCommandRule {
   /** The lowest stop the organization's policy lets the rule sit at while it is
    *  on ('normal' when the policy sets none); Off stays open. */
   scope_min?: DenyScopeStop
+  /** The highest stop the rule can sit at. Optional: an older gateway omits it,
+   *  and every stop is then open. */
+  scope_max?: DenyScopeStop
+  /** True for a rule held for a person (a disk or home wipe, a protected push, a
+   *  reverse shell): it asks on every call in every mode, so it is only on or off. */
+  scope_held?: boolean
   /** For each stop, the `scope` this row shows once "Set all rules" moved every
    *  rule there: a rule sharing a pattern shows the strictest of them. Optional:
    *  an older gateway omits it. */
@@ -101,6 +107,8 @@ export interface DeniedUserRule {
   scope?: DenyScopeStop
   scope_fixed?: boolean
   scope_min?: DenyScopeStop
+  scope_max?: DenyScopeStop
+  scope_held?: boolean
   scope_after?: Partial<Record<DenyScopeStop, DenyScopeStop>>
   scope_after_held?: Partial<Record<DenyScopeStop, boolean>>
 }

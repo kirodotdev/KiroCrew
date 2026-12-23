@@ -1342,6 +1342,21 @@ only while the port's gateway is this app's own child; an adopted gateway is not
 the app's to stop. If the gateway does not stop, nothing is saved and the app
 keeps using it. The way back is the failure dialog's Start Local Gateway, below.
 
+### A slow gateway is not ended
+
+Two watchers can end a gateway whose event loop is silent: the gateway's own
+stall watchdog (`dashboard/loop_watchdog.py`, 25 s) and the app's liveness
+monitor (`gateway-liveness.js`, six missed probes, about a minute). Both follow
+one deadline, and the gateway sets it. While a silent loop still works
+(`dashboard/loop_progress.py`: its callbacks move on, or the running one gets
+little CPU), the watchdog moves its alarm, up to 145 s of silence, and writes
+the new deadline into the header of its crash-dump file. At six missed probes
+the app reads that header for the child it spawned
+(`gateway-stall-deadline.js`) and waits until the deadline has passed by 15 s.
+Only a probe that timed out waits: a refused connection or a 5xx does not. After
+thirty missed probes, about five minutes, the app restarts the gateway anyway.
+Without a readable deadline for that child the six probes decide alone.
+
 ### Restart gateway in Settings → About
 
 The desktop app's About card has its own **Restart gateway** row for the
@@ -1484,6 +1499,11 @@ closes the popup and collapses the labels back to the hamburger. The menu surfac
 uses the dashboard theme because native Windows popups capture window input and
 cannot support hover switching; a narrow IPC bridge keeps command execution and
 standard Electron roles in the main process.
+File > Exit (Quit on Linux) carries `CommandOrControl+Q` itself
+(`app-menu.js`): Electron's `quit` role gives that chord on every platform but
+Windows, so Ctrl+Q quits on both and the titlebar menu shows it beside Exit. The
+key goes through Electron's native accelerator dispatch, not the `app-menu:*`
+IPC, and runs the same `quit` role as a click; macOS keeps the role's own Cmd+Q.
 The View submenu's **Toggle Focus Mode** flips focus mode from the native menu,
 which is the way out that stays visible once focus mode has hidden the
 dashboard's own top-bar toggle; it is a plain item (no check mark, no

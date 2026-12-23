@@ -895,3 +895,40 @@ class TestTheWiring:
         with pytest.raises(_Reached) as reached:
             rt.boot(cfg, "wt")
         assert reached.value.args == ("/host/home",)
+
+
+def test_a_sign_in_whose_refresh_was_refused_is_not_lendable(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.auth.bridge.data_home", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.auth.login.endpoints.stored_sign_in_registered", lambda: False)
+    store = TokenStore(tmp_path)
+    store.save(_token(expires_at=datetime.now(timezone.utc) - timedelta(minutes=5)))
+    # Lapsed with a refresh token: the host renews it when a pod asks.
+    assert phs.host_can_lend() is True
+    store.mark_refresh_rejected("social", "host-refresh-token")
+    assert phs.host_can_lend() is False
+
+
+def test_a_lapsed_sign_in_missing_what_its_refresh_needs_is_not_lendable(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.auth.bridge.data_home", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.auth.login.endpoints.stored_sign_in_registered", lambda: False)
+    builder = dict(provider="BuilderId", identity="builder_id", refresh_token="r")
+    store = TokenStore(tmp_path)
+    # A fresh access token serves without a refresh, whatever the refresh would need.
+    store.save(_token(**builder))
+    assert phs.host_can_lend() is True
+    # Due for a refresh, with no client credentials to make it: nothing to lend.
+    store.save(_token(expires_at=datetime.now(timezone.utc) - timedelta(minutes=5), **builder))
+    assert phs.host_can_lend() is False
+    # With its client registration, but one that has lapsed: no refresh either.
+    lapsed = int((datetime.now(timezone.utc) - timedelta(days=1)).timestamp())
+    for secret_expiry, lendable in ((lapsed, False), (lapsed + 3 * 86400, True)):
+        store.save(
+            _token(
+                expires_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+                client_id="c",
+                client_secret="s",
+                client_secret_expires_at=secret_expiry,
+                **builder,
+            )
+        )
+        assert phs.host_can_lend() is lendable

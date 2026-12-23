@@ -699,7 +699,10 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   the turn reads the chat's mode at each tool call, as a turn the owner typed
   does. The turn takes plain tool approval from the grant and nothing more: a
   deny-rule override card, a confirm-only ask and Approve-for-me are not
-  answered on it, the owner's own Slack message included. The owner is told
+  answered on it, the owner's own Slack message included (`Origin.outside_text`,
+  the turn's `_outside_text`, which a queued delivery and a retry keep:
+  `deny_override.note_turn_opener` records such a turn as one that does not follow
+  the chat's mode). The owner is told
   where the mode is set: for a Bot with a channel connection, the Permissions
   page of its Settings says that the listed senders get the Bot's permission too
   (`pages/members/CrewProfileSettings.tsx`).
@@ -886,8 +889,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   restart). One case still holds an untrusted chat message under either grant:
   while Kiro Workflows can run at all (`kas_workflows_enabled`:
   `agent.kas_workflows` on a Kiro Agent gateway; off by default, its switch
-  hidden). A workflow step follows its chat's Trust or YOLO whatever turn started
-  the run, so the host passes `hold_under_grants` for chat messages then
+  hidden). A run such a message starts takes nothing from the chat's mode, but after
+  a gateway restart its start is not on record and its ordinary steps follow the
+  chat's Trust or YOLO, so the host passes `hold_under_grants` for chat messages then
   (`boot.workflows_on`, read per message from the live config; Kiro bot
   messaging's delivery in `bot_messaging_boot` passes it too), and
   `deliver_to_session` holds an untrusted one. The same hold applies in a chat
@@ -1381,7 +1385,7 @@ the base on.
   whatever the channels policy then allowed), so a reload after an unapplied flip
   still shows the restart pill and a policy refusal never asks for a restart.
   The routes agree: a start the policy refused answers 503 "bot messaging is
-  blocked by the channels policy" (`bot_messaging.not_running_message`), and
+  turned off by the channels policy" (`bot_messaging.not_running_message`), and
   only a gateway that never started it says a restart applies it.
 
 ## Settings

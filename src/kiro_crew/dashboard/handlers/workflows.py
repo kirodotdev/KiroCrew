@@ -41,6 +41,7 @@ from kiro_crew.dashboard.handlers._shared import internal_memory_scope, read_bou
 from kiro_crew.dashboard.handlers.workflow_start_ask import model_start_refusal, read_arrival
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.workflow_step_mode import launch_on_arrival
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.workflows.library import APPS_ALLOWED_KEY
 from kiro_crew.workflows.preview import plan_from_source
@@ -705,6 +706,7 @@ async def api_workflow_definition_apps(request: web.Request) -> web.Response:
     return web.json_response(_redact_obj({"ok": True, "definition": definition}))
 
 
+@launch_on_arrival
 async def api_workflow_definition_run(request: web.Request) -> web.Response:
     """POST /api/workflows/definitions/{ref}/run — execute the exact saved source."""
     arrival = read_arrival(request)  # before any await, as the spawn route
@@ -953,6 +955,7 @@ async def _start_admitted(
     return out
 
 
+@launch_on_arrival
 async def api_workflow_run(request: web.Request) -> web.Response:
     """POST /api/workflows/run — launch a background run, return its run_id."""
     arrival = read_arrival(request)  # before any await, as the spawn route
@@ -1059,6 +1062,7 @@ def _kas_chat_redirect(request: web.Request) -> web.Response | None:
     )
 
 
+@launch_on_arrival
 async def api_workflow_run_intent(request: web.Request) -> web.Response:
     """POST /api/workflows/run_intent — launch a run that authors itself.
 
@@ -1468,6 +1472,7 @@ async def api_workflow_run_cancel(request: web.Request) -> web.Response:
     return web.json_response({"run_id": run_id, "cancelled": cancelled})
 
 
+@launch_on_arrival
 async def api_workflow_run_rerun(request: web.Request) -> web.Response:
     """POST /api/workflows/runs/{id}/rerun — restart, replaying the prefix."""
     arrival = read_arrival(request)  # before any await, as the spawn route

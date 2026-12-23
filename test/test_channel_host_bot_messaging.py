@@ -210,6 +210,17 @@ class TestSetting:
         )
         assert bot_messaging.not_started() is None
 
+    def test_the_dashboard_knows_the_policy_refusal_by_these_words(self) -> None:
+        # The dashboard tells a policy refusal from a failed read by its message,
+        # so the two copies of the sentence must stay the same.
+        hook = (
+            Path(__file__).resolve().parents[1]
+            / "website/src/pages/members/botMessaging/useBotMessaging.ts"
+        )
+        assert f"export const POLICY_REFUSED = '{bot_messaging.POLICY_REFUSED}'" in hook.read_text(
+            encoding="utf-8"
+        )
+
     @pytest.mark.asyncio
     async def test_a_policy_that_denies_it_starts_nothing(self) -> None:
         cfg = KiroCrewConfig()

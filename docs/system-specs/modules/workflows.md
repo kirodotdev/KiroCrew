@@ -509,9 +509,9 @@ untouched. On top of those verbs the port adds only:
   `mode_raise_refused` for a mode above the target session's current mode or
   above the launching session's own posture (`_trust` → `trust`, `_trust_reads`
   → `trust_reads`, else `normal`; a launching slot that closed or was replaced
-  reads as `normal`, and a conductor mode card trust (`_trust_card_scoped`), which
-  `approval_posture.trust_carries` keeps from passing to the sessions it
-  starts though it reaches its subagents, counts as no `_trust`). So a session the person lowered stays lowered, and the
+  reads as `normal`, a conductor mode card trust (`_trust_card_scoped`) counts as
+  any `_trust`, and a `_trust` that `approval_posture.trust_carries` withholds, on a
+  job's wake that takes no grant, counts as none). So a session the person lowered stays lowered, and the
   mode write's `trust` arm, which also approves the session's pending tool calls,
   is never reached from a workflow: a request for the mode a session already has
   returns `unchanged` without running the write. A session holding a scoped
@@ -1778,6 +1778,43 @@ never spawns `kiro-cli` in tests. Two production adapters:
   one wide try around import plus context read plus persist would let a single
   import failure silently drop every row from the workflow surface.
 
+  **Whose approval mode answers a step** (`dashboard/workflow_step_mode.py`). A step
+  has nobody to ask, so what `AUTO_APPROVE` leaves to a person is refused unless a mode
+  answers it. A run that a chat's turn started follows that chat, by the rule its
+  sub-agents follow (`deny_override.spawned_child_follows_chat_mode`, `dashboard/answering_mode.py`;
+  [security](security.md), "What Trust and YOLO ask"):
+
+  | Call | The chat on Trust | The chat on YOLO, its own or the gateway's |
+  |---|---|---|
+  | First use of an AWS account and role; the browser's `js`, `cdp`, `http_get` and `upload` (`browser_card_ask.trusts_all_tools`) | passes | passes |
+  | A command an unlocked deny rule refuses; a held Bot limit | passes for a rule that asks only below Trust, and for a kind the owner allowed in that chat (`session_approvals`), else refused | passes |
+  | A rule held for a person (`deny_scope.held_for_a_person`) | refused | refused |
+  | A rule a policy keeps at the YOLO stop | passes once the owner allowed that rule in the chat, else refused | the same |
+
+  In any other mode all of these are refused. A mode's confirm of an AWS identity covers the
+  step's own session. A run that a card's, an app's, a channel's or a teammate's turn
+  started follows nothing, the gateway's YOLO included, and nor does a run or a rerun a
+  Shared Crew teammate starts from the dashboard, whatever session its `X-Session-Key`
+  names (`workflow_step_mode.launch_on_arrival` believes that header from an internal
+  caller and the machine's owner alone). A sub-agent's run follows as the
+  sub-agent does, a run that another run's step starts follows as that run does, and so
+  does a sub-agent a step spawns (`answering_mode.followed_session`), whose denied command shows
+  its card in the chat under Trust. A
+  run no chat started is answered as the session that started it: a scheduled job's run,
+  or for one from a dashboard page the gateway's YOLO alone; and a channel conversation's takes none
+  (`RunLaunch.lender`, `answering_mode.of_session`, `llm_helpers_parts.tool_approval._answer_for`). Whether a run follows is read once,
+  when the start request arrives (`launch_on_arrival`, on each route that starts a run) or
+  `WorkflowService` is asked to start it, before either awaits anything, and
+  `RunLaunches` keeps it in memory; the mode is read on each call, whatever turn the chat
+  runs then. What a request read on arrival counts only while it is served: the run it
+  starts, and each turn that run's end starts, go on in a copy of its context
+  (`_Arrival.served`), and a run started there is read from the turn that asks. The owner's rerun
+  follows as the run it repeats did, and another session's rerun as that session does. A
+  restart forgets every launch, so a rerun of a chat's run from before it follows nothing. The service puts
+  the launch on each step's `opts`, and both executors stream the step's turn under it
+  (`under_launch`), so nothing else in the gateway reads it. Pinned by
+  `test/test_workflow_step_mode.py`.
+
   **Person-only directives are refused out loud.** A step is never a person's
   turn and no session applier reads its stream, so a `USER_ORIGIN_DIRECTIVES`
   call (`set_project`, `reset_conversation`, `chat_tag`, `chat_rename`,
@@ -1972,13 +2009,15 @@ caller class:
   (`dashboard/handlers/workflow_start_ask.model_start_refusal`). It runs after the
   route's body, memory-scope and folder checks and before admission reserves
   capacity. The rungs are `subagent_manager/admission/start_rungs.admitting_rung`,
-  the ones `spawn_impl` climbs, read on the caller's own `X-Session-Key` with
-  `deny_override.SPAWN_FOLLOWS_CHAT_MODE` set and the owner's-grants mark read as
-  `POST /api/spawn` reads them (when the request arrives,
+  the ones `spawn_impl` climbs, read on the caller's own `X-Session-Key` with the
+  launch the start makes (`workflow_step_mode.launch_read`: the session it follows and
+  whether the asking turn follows that session's mode) and the owner's-grants mark read
+  as `POST /api/spawn` reads it (both when the request arrives,
   `workflow_start_ask.read_arrival`), and the lineage root `spawn_impl` derives
   (`start_rungs.lineage_root`: a `subagent:` caller's line starts at its live
   record's root): YOLO, a trusted session (an `auto` approval policy, which a cron
-  job set to `auto` gives its session), `hooks.auto_approve_subagent_spawn`. A start
+  job set to `auto` gives its session, or the live Trust of the scheduled job that asks,
+  one its Bot lends it included), `hooks.auto_approve_subagent_spawn`. A start
   a non-owner's channel turn asks for (`messaging.owner_grants.dispatch_withheld`)
   climbs none of the three, and its prompt is asked under that mark
   (`owner_grants.asked_about`), so the approver's YOLO and Trust answers skip it, as
@@ -1996,8 +2035,9 @@ caller class:
   CRLF in that text as a line break before it calls the helper, and a lone carriage
   return still hides the text. A step session (`wf:`, `wf-pool:`,
   `wf-unpooled:`, `wf-worker:`) asks under its run's origin session, so the card
-  shows in the chat that started the run, and that
-  chat's Trust answers it, as its spawns' cards do. The prompt stays open as long as a spawn's does (the callback's
+  shows in the chat that started the run. The approver answers for the session the start
+  follows (`deny_override.asking_for_session`, `""` for none), so that chat's Trust or
+  YOLO answers a step's start with no card, as its spawns'. The prompt stays open as long as a spawn's does (the callback's
   own window). The wait holds no MCP worker: the start is parked in
   `workflow_start_ask._PARKED` under its request id, and the route answers
   `202 {"code": "workflow_start_pending", "approval": <id>}` as soon as the prompt has
@@ -2054,7 +2094,8 @@ whose Trust the new run's spawns borrow (`slack.gateway._spawn_parent_slot`). Th
 dashboard owner's rerun keeps the prior run's origin. Every other caller's rerun,
 edited or not, is bound to the caller's own `X-Session-Key` (blank when it sends
 none), exactly as a fresh run from that session would be. So another session cannot
-launch a script under a trusted chat's identity.
+launch a script under a trusted chat's identity. Which chat's approval mode the new run's
+steps answer under is decided apart from both ("Whose approval mode answers a step").
 
 | Route | Body / params | Response |
 |-------|---------------|----------|

@@ -13,9 +13,11 @@ prompt's credits" entry in ``docs/decisions/``).
 :func:`keep_streamed_partial` keeps the text a run's other cut endings (its deadline,
 a reap, a cancel, a give-up) streamed the way a limit's is kept.
 
-Before the turn limit, :func:`warn_near_turn_limit` tells the model once, inside the
-running turn, how few tool calls it has left, so a model that writes its answer last
-can write it before the limit ends the run.
+The turn limit counts the run's own tool calls that need approval (:class:`OwnCalls`),
+once per call however many permission requests the call raises. Before the limit,
+:func:`warn_near_turn_limit` tells the model once, inside the running turn, how few tool
+calls it has left, so a model that writes its answer last can write it before the limit
+ends the run.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
+from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED, InFlightIdSet
 from kiro_crew.context_management import apply_completion_keep
 from kiro_crew.deny_notice import steer_notice_into_refused_turn
 from kiro_crew.llm_helpers import usage_has_billing
@@ -171,6 +173,70 @@ async def warn_near_turn_limit(
         return False
     log.info("Subagent %s: told it has %d tool calls left", run_id, turn_limit - turns)
     return True
+
+
+class OwnCalls:
+    """The run's own calls that need approval, counted by its turn limit and not finished.
+
+    An auto-approved call raises no request, so it is not counted here (it bumps
+    ``info.tool_count``). One call that needs approval is one turn, however many
+    requests it raises: KAS asks for an ``execute_bash`` call that passes ``cwd``
+    twice on the call's one id, for the command and then for the directory ("List
+    Directory"). Only that one repeat is free: each request past the second on one
+    id counts again. An id is kept from its first counted request until the call's
+    terminal result (:meth:`finished`) or the next prompt (:meth:`clear`), so a later
+    call that reuses a finished call's id counts again. The ids are held in two
+    :class:`InFlightIdSet` instances, the bounded set of one turn's open calls: an id
+    the counted set evicted counts again at its next request, as a request with no id
+    always does; an id the spent set evicted gets one more free repeat. The first
+    eviction in a prompt logs one WARNING naming the run.
+    """
+
+    def __init__(self) -> None:
+        self._ids = InFlightIdSet()  # counted calls
+        self._repeated = InFlightIdSet()  # counted calls whose free repeat is spent
+
+    async def count(self, client: Any, info: Any, turns: int, turn_limit: int, event: Any) -> int:
+        """The run's tool-call count after its own permission request *event*.
+
+        The second request for a kept id leaves *turns* as it is; any other counts and
+        may carry the near-limit notice (:func:`warn_near_turn_limit`).
+        """
+        from kiro_crew import subagent as ns
+
+        call_id = event.tool_call_id or ""
+        if call_id and call_id in self._ids and call_id not in self._repeated:
+            self._keep(self._repeated, call_id, info.id)
+            return turns
+        if call_id and call_id not in self._ids:
+            self._keep(self._ids, call_id, info.id)
+        info.turns = turns = turns + 1
+        await warn_near_turn_limit(client, turns, turn_limit, log=ns.logger, run_id=info.id)
+        return turns
+
+    def _keep(self, held: InFlightIdSet, call_id: str, run_id: str) -> None:
+        from kiro_crew import subagent as ns
+
+        first_eviction = not (self._ids.evicted_count or self._repeated.evicted_count)
+        held.add(call_id)
+        if first_eviction and held.evicted_count:
+            # Once per prompt: :meth:`clear` resets the sets' eviction counts.
+            ns.logger.warning(
+                "Subagent %s: too many calls that need approval are open in this "
+                "prompt to keep them all; a repeat approval for an older one may "
+                "now cost another turn",
+                run_id,
+            )
+
+    def finished(self, tool_call_id: str) -> None:
+        """Forget a call its terminal result ended."""
+        self._ids.discard(tool_call_id)
+        self._repeated.discard(tool_call_id)
+
+    def clear(self) -> None:
+        """Forget every call at a new prompt: an id names a call within one prompt."""
+        self._ids.clear()
+        self._repeated.clear()
 
 
 def keep_limit_partial(info: Any, text: str, mode: str, max_chars: int) -> None:

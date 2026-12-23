@@ -215,7 +215,9 @@ async def _dispatch_events(
     # Whether this is the dashboard turn that draws the session's background work.
     # The readers take the per-chat client; they read the fields this handle names alike.
     _raw_reader: Any = self
-    _draws_background = raw_sdk_tasks.begin_draw(_raw_reader)
+    _draws_background = raw_sdk_tasks.begin_draw(
+        _raw_reader, prompted=req_id != AGENT_STARTED_REQUEST_ID
+    )
     try:
         while time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
@@ -407,6 +409,7 @@ async def _dispatch_events(
                     lambda wait: asyncio.wait_for(self._queue.get(), timeout=wait),
                     _get_wait,
                     none_is_silence=False,
+                    agent_turn_id=req_id if req_id == AGENT_STARTED_REQUEST_ID else None,
                 )
             except asyncio.TimeoutError:
                 if (

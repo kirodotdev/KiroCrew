@@ -558,7 +558,7 @@ async def test_an_answer_with_no_result_to_wait_for_is_delivered(
     client, stdout = _watching(tmp_path)
     looks: list[float] = []
 
-    def find(_dir: Path, _wanted: Any, offsets: Any, _known: Any) -> Any:
+    def find(_dir: Path, _wanted: Any, offsets: Any, _known: Any, _seen: Any) -> Any:
         looks.append(time.monotonic())
         if failing:
             raise RuntimeError("unreadable")
@@ -718,3 +718,44 @@ def test_a_frame_put_back_is_read_first_and_tells_the_handle_nothing() -> None:
 
     assert [queue.get_nowait() for _ in range(queue.qsize())] == [first, *behind]
     assert told == []
+
+
+@pytest.mark.asyncio
+async def test_what_the_bounds_leave_out_is_counted_and_said(tmp_path, monkeypatch, caplog) -> None:
+    caplog.set_level("WARNING", logger=wac.logger.name)
+    client, _stdout = _watching(tmp_path)
+    calls = client._raw_sdk.agent_calls
+    look = wac._LeftOut(results=1, files=3, rows=1)
+
+    def find(_dir: Path, _wanted: Any, offsets: Any, _known: Any, seen: Any) -> Any:
+        seen.left_out = look
+        return [], offsets, {}
+
+    def said_so_far() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.name == wac.logger.name]
+
+    monkeypatch.setattr(wac, "find_results", find)
+    for _ in range(2):
+        await wac._look(client, calls)
+    # The files are the same ones in each look; what was dropped adds up.
+    assert calls.left_out == wac._LeftOut(results=2, files=3, rows=2)
+    [said] = said_so_far()
+    assert "1 result(s) over" in said and "3 transcript(s) beyond" in said
+    look = wac._LeftOut(results=wac._OVERFLOW_LOG_EVERY)
+    await wac._look(client, calls)
+    assert len(said_so_far()) == 2
+
+
+def test_one_look_counts_what_each_bound_left_out(tmp_path, monkeypatch) -> None:
+    session_dir = tmp_path / "s"
+    run = session_dir / "subagents" / "workflows" / "wf_1"
+    _append(run / "agent-a1.jsonl", *(_result_row("x", call_id=f"toolu_{n}") for n in range(3)))
+    _append(run / "agent-a2.jsonl", _result_row("x", call_id="toolu_3"))
+    monkeypatch.setattr(wac, "MAX_UNMATCHED", 1)
+    seen = wac._Seen()
+    wac.find_results(session_dir, set(), {}, None, seen)
+    assert seen.left_out == wac._LeftOut(results=3)
+    monkeypatch.setattr(wac, "MAX_FILES", 1)
+    monkeypatch.setattr(wac, "MAX_LOOK_BYTES", 8)
+    wac.find_results(session_dir, set(), {}, None, seen)
+    assert seen.left_out == wac._LeftOut(files=1, rows=1)

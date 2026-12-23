@@ -393,7 +393,11 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
     rememberKey && !rawTab && remembered && tabs.some(t => t.key === remembered) ? remembered : null,
   )
 
-  const tab = rawTab && tabs.some(t => t.key === rawTab) ? rawTab : (fallbackTab || first)
+  // The remembered tab is checked against the current list too: a tab can leave
+  // while the page stays open (its Feature Preview turned off in another tab).
+  const tab = rawTab && tabs.some(t => t.key === rawTab)
+    ? rawTab
+    : (fallbackTab && tabs.some(t => t.key === fallbackTab) ? fallbackTab : first)
   // Keep the open tab's row inside the list. A page opened on a tab below the
   // fold (a deep link such as /settings/security/docs) otherwise leaves the
   // highlighted row clipped at the bottom of the scroller. The rail mounts only

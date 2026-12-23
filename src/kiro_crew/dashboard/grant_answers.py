@@ -1,46 +1,44 @@
-"""The asks past Crew's own tool gate that a live YOLO or "Trust all tools" answers.
+"""What a live YOLO or Trust answers on a dashboard turn, and what it leaves to a person.
 
-Two kinds of card would otherwise wait for a person with YOLO on or the chat
-trusted for all tools, stalling long unattended work on a question the person
-already answered by turning the grant on:
+The owner's rule (``docs/decisions/``, "what Trust and YOLO answer"), read here for a
+turn of any chat of theirs: one they typed in, a conductor's worker, a Bot's thread or
+worker, a job's wake, a loop or nudge, a cron delivery, a sub-agent's completion:
 
-* a deny-rules **override card** (``deny_override``): no card is drawn and the
-  grant allows the call once, every time a call is refused
-  (``chat_turn/grant_override.py``). Nothing else changes: the call is judged
-  again with only that rule's key waived, the transport floor judges it once
-  more, and the waiver writes its ``deny_exception`` audit event or refuses. Every rule the card is
-  never offered for (self-guard, governance-pinned, edition overlay) still has
-  no card, so no grant reaches it either.
+* YOLO answers everything but a rule held for a person (``deny_scope``: a disk or home
+  wipe, a protected push, a reverse shell), whose card shows on every call.
+* Trust answers the same, and shows a card for a denied command, a dangerous cloud
+  command and a held Bot limit. One yes covers that kind for the session
+  (``session_approvals``).
+
+:func:`turn_grant` names the mode in force for the turn's calls. Two asks would
+otherwise wait for a person whatever the mode:
+
+* a deny-rules **override card** (``deny_override``): where the mode is above the
+  rule's scope stop, or the kind was allowed for the session, no card is drawn and the
+  call is allowed once (``chat_turn/grant_override.py``). Nothing else changes: the call
+  is judged again with only that rule's key waived, the transport floor judges it once
+  more, and the waiver writes its ``deny_exception`` audit event or refuses. Every rule
+  the card is never offered for (self-guard, governance-pinned, edition overlay) still
+  has no card, so no mode reaches it either.
 * a **confirm-only MCP elicitation** (a form with no fields, the server asking
-  "approve?"): the grant accepts it with empty content and no card, but only for a tool call
-  of the agent's own (never a sub-agent's) that a live YOLO or Trust approved on this
-  turn (:func:`note_grant_approved_call`). An ask tied to no call, to a call the
-  grant did not approve, or to a backend that does not mark sub-agent calls still
-  goes to a person, as do a form that asks for values and a URL ask (a sign-in),
-  because no grant knows the answer to them.
+  "approve?"): the mode accepts it with empty content and no card, but only for a call
+  it approved on this turn (:func:`note_grant_approved_call`). An ask tied to no call,
+  or to a call the mode did not approve, still goes to a person, as do a form that asks
+  for values and a URL ask (a sign-in), because no mode knows the answer to them.
 
-Both are answered only in a chat a person created and drives from the dashboard
-(``deny_override.slot_is_owners``), on a turn the owner sent there
-(``turn_is_owners``; for an override card under YOLO, any turn that follows the
-chat's mode, ``turn_follows_chat_mode``, and a sub-agent's call too), never on a
-card's own turn or under a held Bot limit or an organisation's web ``ask`` (``_no_auto_approve``), and only while the grant
-reaches the chat (``yolo_reaches`` for YOLO; ``slot._trust`` with ``slot._trust_owner_set``
-for the chat's own "Trust all tools" that the owner set from their own dashboard,
-never one an app, a cron, a teammate or inheritance set, and
-never an app's scoped grant).
+Never on a turn whose text an outside page or sender chose (a Dashboard card's reply, an
+app's turn, an untrusted channel sender's: ``_card_origin``), on a turn a messaging
+channel opened or steered, or on one that reads the end of a workflow run channel content
+started. A card that may be answered neither way still shows: an organisation's web
+``ask`` (``_no_auto_approve``).
 
 Which mode answers an override card is the rule's own scope stop
 (:mod:`kiro_crew.security.deny_scope`): the rule applies, and its card shows, in
-every mode from Normal up to its stop; a mode above the stop answers it. A rule
-turned on with no stop of its own stops at Trust, so only a live YOLO answers it
-(the rules held for a person, :data:`HELD_FOR_A_PERSON_RULE_IDS`, have their own
-default constant, also Trust). A rule with no override card (a self-guard key, a
-governance pin) is answered by no mode. The rulings are recorded under
-``docs/decisions/`` (each deny rule has a scope stop).
+every mode from Normal up to its stop; a mode above the stop answers it.
 
-A soft-confirm or override card drawn while YOLO was off, where a live YOLO would
-have drawn none, carries :data:`YOLO_ANSWERS_META_KEY`; turning YOLO on answers it
-as YOLO would have (:func:`yolo_would_answer`).
+A card drawn while the mode was off, where a live YOLO (or Trust) would have drawn none,
+carries :data:`YOLO_ANSWERS_META_KEY` (:data:`TRUST_ANSWERS_META_KEY`); turning that mode
+on answers it as the mode would have (:func:`yolo_would_answer`).
 """
 
 from __future__ import annotations
@@ -48,9 +46,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from kiro_crew.aws_vend import hold as aws_hold
+from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.deny_override import (
     call_is_agents_own,
-    slot_is_owners,
+    slot_is_apps,
+    slot_takes_chat_mode,
     turn_follows_chat_mode,
     turn_is_owners,
 )
@@ -62,47 +63,81 @@ from kiro_crew.security.deny_scope import (  # noqa: F401  re-exported names
 )
 
 #: The grant answering an ask: a live YOLO that reaches the chat.
-ANSWERED_BY_YOLO = "yolo"
+ANSWERED_BY_YOLO = answering_mode.YOLO
 #: The grant answering an ask: the chat's own "Trust all tools".
-ANSWERED_BY_TRUST = "trust"
+ANSWERED_BY_TRUST = answering_mode.TRUST
+#: The answer an override card gets from an earlier yes in the session.
+ANSWERED_BY_SESSION = answering_mode.SESSION
 
 
-def grant_answering(
-    state: Any, slot: Any, turn: Any, *, per_request: bool = True, chat_mode: bool = False
-) -> str:
-    """The grant that answers an ask on *slot*'s running *turn*, or ``""``.
+def turn_grant(state: Any, slot: Any, turn: Any) -> str:
+    """The mode that answers *turn*'s tool calls now: ``"yolo"``, ``"trust"`` or ``""``.
 
-    ``"yolo"`` when a live YOLO reaches the chat, else ``"trust"`` when the chat's
-    own "Trust all tools" is on, else ``""``. Always ``""`` off a chat the owner
-    drives from the dashboard, off a turn the owner did not send there (with
-    *chat_mode*, off a turn that does not follow the chat's mode:
-    ``deny_override.turn_follows_chat_mode``), and on a turn no auto-approve
-    answers (a card's turn, a held Bot limit, a web ``ask``). *per_request* is
-    ``False`` for an ask that is not the current permission request, which then
-    reads only the turn's card origin.
-    Also ``""`` on a turn that reads the end of a workflow run channel content
-    started or whose origin was not kept (``_turn_run_from_channel``), and on a turn
-    that asks nobody: a background job's wake in a Bot's chat, or a typed turn there
-    that reads one (``background_tasks.wake_asks_nobody``).
+    ``""`` on a card's, an app's or an untrusted sender's turn (``_card_origin``) and on
+    a job's wake such a turn may stand behind (``background_tasks.wake_takes_no_grant``).
     """
-    if getattr(turn, "_card_origin", False) or _wake_asks_nobody(turn, slot):
+    from kiro_crew.dashboard import background_tasks
+
+    if getattr(turn, "_card_origin", False) or background_tasks.wake_takes_no_grant(turn, slot):
+        return ""
+    return _mode_of(state, slot, turn)
+
+
+def _mode_of(state: Any, slot: Any, turn: Any) -> str:
+    """The mode *slot*'s chat is on, as its running *turn* reads it."""
+    channel_origin = getattr(turn, "_directive_channel_origin", False) is True
+    return answering_mode.chat_mode(state, slot, channel_origin=channel_origin)
+
+
+def on_trust(slot: Any) -> bool:
+    """Whether *slot*'s chat is on Trust: its own, a hub conductor's carried to it, or a
+    scheduled job's on the turn that hands the job a result (``run_mode.lends_tab``).
+
+    Never an app's expiring grant (``_trust_scope``), which approves ordinary calls alone.
+    """
+    from kiro_crew.cron_service import run_mode
+    from kiro_crew.dashboard.approval_posture import REMOTE_TRUST_SCOPE_PREFIX
+
+    if getattr(slot, "_trust", False) is True or run_mode.lends_tab(slot):
+        return True
+    return str(getattr(slot, "_trust_scope", "") or "").startswith(REMOTE_TRUST_SCOPE_PREFIX)
+
+
+def takes_answers(slot: Any, turn: Any) -> bool:
+    """Whether a mode, or an earlier yes in the session, may answer *turn*'s person-only calls.
+
+    That is a denied command, a dangerous cloud command, a held Bot limit, a first use of
+    an AWS identity and a confirm-only ask: on a turn that follows the chat's mode
+    (``deny_override.turn_follows_chat_mode``), and on none of those this module's
+    docstring leaves out.
+    """
+    from kiro_crew.dashboard import background_tasks
+
+    return not (
+        getattr(turn, "_card_origin", False)
+        or background_tasks.wake_takes_no_grant(turn, slot)
+        or slot_is_apps(slot)
+        # Channel content reached this turn through the end of a workflow run it reads.
+        or getattr(slot, "_turn_run_from_channel", False) is True
+        or not turn_follows_chat_mode(slot)
+    )
+
+
+def grant_answering(state: Any, slot: Any, turn: Any, *, per_request: bool = True) -> str:
+    """The mode that answers an ask on *slot*'s running *turn*, or ``""``.
+
+    ``"yolo"`` when a live YOLO reaches the chat, else ``"trust"`` when the chat is on
+    Trust, whoever turned it on (the owner's press, a creator's, a Bot's Profile), else
+    ``""``. Always ``""`` on a turn that does not follow the chat's mode
+    (:func:`takes_answers`), and on one no auto-approve answers (an organisation's web
+    ``ask``). *per_request* is ``False`` for an ask that is not the current permission
+    request, which then does not read that request's marks.
+    """
+    if not takes_answers(slot, turn):
         return ""
     if per_request and getattr(turn, "_no_auto_approve", False):
         return ""
-    turn_qualifies = turn_follows_chat_mode(slot) if chat_mode else turn_is_owners(slot)
-    if not (slot_is_owners(slot) and turn_qualifies):
-        return ""
-    # Channel content reached this turn through the end of a workflow run it reads.
-    if getattr(slot, "_turn_run_from_channel", False) is True:
-        return ""
-    channel_origin = getattr(turn, "_directive_channel_origin", False) is True
-    if state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=channel_origin):
-        return ANSWERED_BY_YOLO
-    # Only the owner's own Trust stands in for the owner's click: one an app, a
-    # cron, a teammate or inheritance set does not.
-    if getattr(slot, "_trust", False) is True and getattr(slot, "_trust_owner_set", False) is True:
-        return ANSWERED_BY_TRUST
-    return ""
+    return _mode_of(state, slot, turn)
 
 
 #: The grant answering an ask: the chat's own "Approve for me" (a deny rule whose
@@ -110,47 +145,19 @@ def grant_answering(
 ANSWERED_BY_APPROVE_FOR_ME = "approve_for_me"
 
 
-def _wake_asks_nobody(turn: Any, slot: Any) -> bool:
-    # circular import: background_tasks reaches the chat runner, which imports this.
-    from kiro_crew.dashboard import background_tasks
-
-    return background_tasks.wake_asks_nobody(turn, slot)
-
-
-def _chat_mode(state: Any, slot: Any, turn: Any) -> str:
-    """The chat's mode, with no owner or turn gate, from the one mode resolver
-    (``effective_mode.effective_chat_mode``). A Trust the owner did not set (an
-    app's, a cron's, a teammate's) reads as Normal: it never stands in for the
-    owner's click.
-    """
-    from kiro_crew.dashboard.effective_mode import MODE_TRUST, effective_chat_mode
-
-    resolved = effective_chat_mode(state, slot, turn)
-    if resolved.mode == MODE_TRUST and not resolved.owner_set:
-        return deny_scope.STOP_NORMAL
-    return resolved.mode
-
-
 def deny_rule_mode(state: Any, slot: Any, turn: Any) -> str:
     """The mode a deny-rule refusal on *slot*'s running *turn* is judged in.
 
-    The chat's mode (:func:`_chat_mode`) on a turn :func:`grant_answering` would
-    read with the chat's mode; YOLO also on a turn that only follows the chat's
-    mode (a background turn), every other mode only on the owner's own turn.
-    ``"normal"`` everywhere else: a card's turn, a held Bot limit, a web ask, a
-    chat no person drives, a turn the owner did not send, a turn reading the end
-    of a run channel content started.
+    The chat's mode (``effective_mode.effective_chat_mode``) on a turn that follows it
+    (:func:`takes_answers`), except that Approve for me counts only on the owner's own
+    turn. ``"normal"`` everywhere else.
     """
-    if getattr(turn, "_card_origin", False) or getattr(turn, "_no_auto_approve", False):
+    from kiro_crew.dashboard.effective_mode import effective_chat_mode
+
+    if not takes_answers(slot, turn):
         return deny_scope.STOP_NORMAL
-    if _wake_asks_nobody(turn, slot):
-        return deny_scope.STOP_NORMAL  # a Bot's job turn, or a typed turn that reads one
-    if not (slot_is_owners(slot) and turn_follows_chat_mode(slot)):
-        return deny_scope.STOP_NORMAL
-    if getattr(slot, "_turn_run_from_channel", False) is True:
-        return deny_scope.STOP_NORMAL
-    mode = _chat_mode(state, slot, turn)
-    if mode != ANSWERED_BY_YOLO and not turn_is_owners(slot):
+    mode = effective_chat_mode(state, slot, turn).mode
+    if mode == ANSWERED_BY_APPROVE_FOR_ME and not turn_is_owners(slot):
         return deny_scope.STOP_NORMAL
     return mode
 
@@ -158,29 +165,36 @@ def deny_rule_mode(state: Any, slot: Any, turn: Any) -> str:
 def override_answered_by(
     state: Any, slot: Any, turn: Any, key: str, event: Any, *, stop: str = deny_scope.STOP_YOLO
 ) -> str:
-    """The mode that allows *event*, refused on *key*, once with no card, or ``""``.
+    """What allows *event*, refused on *key*, once with no card, or ``""``.
 
     The rule's scope *stop* (``deny_scope.rule_stop``) decides: a mode at or
-    below the stop shows the card; a mode above it answers. A live YOLO answers
-    for every call whose refusal follows the chat's mode: a sub-agent's call and
-    a background turn's too. "Trust all tools" and "Approve for me" answer only
-    the agent's own call on the owner's own turn; every other call under them
-    gets the card. A missing *stop* reads as YOLO, so no mode answers.
+    below the stop shows the card; a mode above it answers, a sub-agent's call and a
+    background turn's too (Approve for me only the agent's own). At or below the stop,
+    while Trust or YOLO is on, an earlier yes to the same kind of rule in the session
+    answers (``session_approvals``), and never for a rule held for a person. ``""`` while the
+    call is also one only a person may approve (``_no_auto_approve``): one card then
+    asks for both. A missing *stop* reads as YOLO, so no mode answers.
     """
-    if not key:
+    if not key or not takes_answers(slot, turn) or getattr(turn, "_no_auto_approve", False):
         return ""
     mode = deny_rule_mode(state, slot, turn)
-    if deny_scope.applies_in(stop, mode):
-        return ""
-    if mode != ANSWERED_BY_YOLO and not call_is_agents_own(event):
-        return ""
-    return mode
+    if not deny_scope.applies_in(stop, mode):
+        if mode == ANSWERED_BY_APPROVE_FOR_ME and not call_is_agents_own(event):
+            return ""
+        return mode
+    kept = mode in (ANSWERED_BY_YOLO, ANSWERED_BY_TRUST)
+    if kept and session_approvals.covers(slot, session_approvals.deny_kind(key)):
+        return ANSWERED_BY_SESSION
+    return ""
 
 
 #: The card field marking a waiting card a live YOLO would not have drawn: a
-#: soft-confirm card, or an override card :func:`override_answered_by` would
-#: have answered. Turning YOLO on answers it (``slot_approval``'s sweep).
+#: dangerous cloud command's, a first-use AWS card, a held Bot limit's, or an override
+#: card :func:`override_answered_by` would have answered. Turning YOLO on answers it
+#: (``slot_approval``'s sweep).
 YOLO_ANSWERS_META_KEY = "yolo_answers"
+#: The same for Trust, which answers only a first-use AWS card of those.
+TRUST_ANSWERS_META_KEY = "trust_answers"
 #: The card field that sweep writes on a card it answered: no person clicked, so
 #: the card's own path pins no program identity and audits the call as YOLO's.
 YOLO_SWEPT_META_KEY = "answered_by_yolo"
@@ -189,6 +203,9 @@ YOLO_SWEPT_META_KEY = "answered_by_yolo"
 #: server message's untrusted turn). A later switch of the chat to Trust or YOLO
 #: does not answer it either: ``slot_approval``'s sweep leaves the card open.
 CARD_TURN_META_KEY = "card_turn"
+#: The ``resolved`` values a card gets when a mode was turned on, by its own Trust
+#: control or by the mode picker's sweep.
+_MODE_RESOLUTIONS = frozenset({ANSWERED_BY_YOLO, ANSWERED_BY_TRUST, "trust_reads"})
 
 
 def note_yolo_swept(messages: list[Any], request_id: str) -> None:
@@ -215,44 +232,53 @@ def swept_by_yolo(row: Any) -> bool:
     return isinstance(meta, dict) and meta.get(YOLO_SWEPT_META_KEY) == "1"
 
 
-def yolo_would_answer(slot: Any, turn: Any, event: Any, *, override_card: bool) -> bool:
-    """Whether a live YOLO would have drawn no card for this soft-confirm or override card.
+def answered_by_a_mode(row: Any) -> bool:
+    """Whether the permission *row* was settled by a mode turned on, not by its own yes."""
+    try:
+        meta = json.loads((row or {}).get("cls") or "{}")
+    except (json.JSONDecodeError, TypeError, AttributeError):
+        return False
+    return isinstance(meta, dict) and meta.get("resolved") in _MODE_RESOLUTIONS
 
-    Read when the card is drawn, with YOLO off. Never on a card's turn or under a
-    held Bot limit, which keep their card under YOLO. An override card also needs
-    the turn :func:`grant_answering` reads and no person-only term but the soft
-    one, which YOLO turns off; its rule's scope stop is not read here, since it can
-    move while the card waits: the sweep reads it as saved when YOLO is turned on
-    (``slot_approval._sweep_pending_approvals``). A soft-confirm card needs a call
-    the YOLO rung takes.
+
+def yolo_would_answer(slot: Any, turn: Any, *, override_card: bool) -> bool:
+    """Whether a live YOLO would have drawn no card for this person-only or override card.
+
+    Read when the card is drawn, with YOLO off. Never on a card's turn, nor for an
+    organisation's web ``ask``, which keep their card under YOLO. All but an
+    ordinary call and a plain dangerous cloud command also need a turn a mode may answer (:func:`takes_answers`).
+    An override card's rule stop is not read here, since it can move while the card
+    waits: the sweep reads it as saved when YOLO is turned on
+    (``slot_approval._sweep_pending_approvals``).
     """
-    if getattr(turn, "_card_origin", False) or getattr(turn, "_bot_limit_held", True):
+    if getattr(turn, "_card_origin", False):
+        return False
+    term = getattr(turn, "_web_ask", "x")
+    if term not in ("", soft_confirm.TERM, aws_hold.TERM):
         return False
     if override_card:
-        return (
-            getattr(turn, "_web_ask", "x") in ("", soft_confirm.TERM)
-            and slot_is_owners(slot)
-            and turn_is_owners(slot)
-            # Nor on a turn that reads the end of a run channel content started.
-            and getattr(slot, "_turn_run_from_channel", False) is not True
-        )
-    return getattr(event, "child_unconditional_grant_eligible", False) is True
+        return slot_takes_chat_mode(slot) and takes_answers(slot, turn)
+    if term in ("", soft_confirm.TERM) and not getattr(turn, "_bot_limit_held", True):
+        return True
+    return takes_answers(slot, turn)
+
+
+def trust_would_answer(slot: Any, turn: Any) -> bool:
+    """Whether Trust would have drawn no card for this person-only card: a first use of
+    an AWS identity under no held Bot limit, on a turn Trust answers."""
+    return (
+        getattr(turn, "_web_ask", "") == aws_hold.TERM
+        and not getattr(turn, "_bot_limit_held", True)
+        and takes_answers(slot, turn)
+    )
 
 
 def note_grant_approved_call(turn: Any, event: Any) -> None:
-    """Record that a live grant approved *event*, the agent's own call, on *turn*.
-
-    A call from a sub-agent is never recorded: its ask must not borrow the
-    parent's grant. Only a backend whose transport marks sub-agent calls
-    (``child_calls_marked``) is trusted to have set those marks.
-    """
+    """Record that a live grant approved *event* on *turn*, a sub-agent's call included,
+    so the grant also accepts the confirm-only ask that call raises."""
     tool_call_id = getattr(event, "tool_call_id", "") or ""
-    if not tool_call_id or getattr(event, "child_calls_marked", False) is not True:
-        return
-    if getattr(event, "sub_session_id", "") or getattr(event, "native_child_call", False):
-        return
     calls = getattr(turn, "_grant_approved_calls", None)
-    if isinstance(calls, set):
+    if tool_call_id and isinstance(calls, set):
         calls.add(tool_call_id)
 
 

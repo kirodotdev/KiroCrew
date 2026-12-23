@@ -219,7 +219,7 @@ export function useWebSocket() {
             slot, role: 'permission',
             content: `[${a.source || 'agent'}] ${a.tool || 'Unknown'}`,
             ts: String(a.ts || Date.now() / 1000),
-            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}), ...(a.aws_first_use ? { aws_first_use: '1' } : {}), ...(a.soft_confirm ? { soft_confirm: a.soft_confirm, soft_confirm_why: a.soft_confirm_why || '' } : {}), ...coordinatorDenyOverrideMeta(a) },
+            meta: { tool_input: a.tool_input || '', approval_id: a.id, source: a.source, registry: 'coordinator', approval_target: target, ...(a.tool_call_id ? { tool_call_id: a.tool_call_id } : {}), ...(a.aws_first_use ? { aws_first_use: '1' } : {}), ...(a.soft_confirm ? { soft_confirm: a.soft_confirm, soft_confirm_why: a.soft_confirm_why || '' } : {}), ...(a.session_allow ? { session_allow: a.session_allow } : {}), ...coordinatorDenyOverrideMeta(a) },
           }))
         }
       })
@@ -565,7 +565,7 @@ export function useWebSocket() {
                 role: 'permission',
                 content: `[${data.source || 'agent'}] ${data.tool || 'Unknown'}`,
                 ts: String(data.ts || Date.now() / 1000),
-                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}), ...(data.aws_first_use ? { aws_first_use: '1' } : {}), ...(data.soft_confirm ? { soft_confirm: data.soft_confirm, soft_confirm_why: data.soft_confirm_why || '' } : {}), ...coordinatorDenyOverrideMeta(data) },
+                meta: { tool_input: data.tool_input || '', approval_id: data.id, source: data.source, registry: 'coordinator', approval_target: target, ...(data.tool_call_id ? { tool_call_id: data.tool_call_id } : {}), ...(data.aws_first_use ? { aws_first_use: '1' } : {}), ...(data.soft_confirm ? { soft_confirm: data.soft_confirm, soft_confirm_why: data.soft_confirm_why || '' } : {}), ...(data.session_allow ? { session_allow: data.session_allow } : {}), ...coordinatorDenyOverrideMeta(data) },
               }))
               // For spawn approvals, create a pending subagent entry instead of a toolLog approval.
               // Require an explicit slot from the event: falling back to activeSlot would

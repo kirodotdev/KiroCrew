@@ -163,6 +163,6 @@ async def test_a_failed_start_names_the_missing_cwd(tmp_path: Path) -> None:
 def test_a_spawn_ebadf_failure_gets_a_way_forward_and_others_do_not() -> None:
     from kiro_crew.acp.session_handle_mcp import _spawn_ebadf_hint
 
-    assert _spawn_ebadf_hint("kirocrew-core: failed (spawn EBADF)")
-    assert _spawn_ebadf_hint(SPAWN_FAILURE) == ""
-    assert _spawn_ebadf_hint("kirocrew-core: failed (read EBADF)") == ""
+    assert _spawn_ebadf_hint("kirocrew-core: failed (spawn EBADF)", [])
+    assert _spawn_ebadf_hint(SPAWN_FAILURE, []) == ""
+    assert _spawn_ebadf_hint("kirocrew-core: failed (read EBADF)", []) == ""

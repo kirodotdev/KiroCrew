@@ -875,7 +875,8 @@ def test_an_adopted_record_stays_first_party_once_the_copy_is_deleted(tmp_path, 
 
     monkeypatch.setattr(manager, "get_app", counted_get_app)
     record = json.loads((manager.app_dir(NAME) / "app.json").read_text(encoding="utf-8"))
-    assert not app_agent_tools.is_third_party(NAME)
+    # Only tools beyond the frozen ceiling would need approval, and it declares none.
+    assert app_agent_tools.ceiling_entries(NAME)
     assert agent_tools_grant_row(NAME, record) == {}
     # Provenance reads no app row, so building the row below enters get_app once.
     assert calls == []

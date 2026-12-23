@@ -136,6 +136,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_registered_agent,
         _declared_agents,
         _owner_json,
+        _record_absent,
         _screened_spec_path,
         app_agent_backend_refusal,
         app_agent_launch_refusal,

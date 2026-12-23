@@ -652,6 +652,23 @@ def register_pod_parser(sub: _Commands) -> None:
         ),
     )
     pod_up.add_argument(
+        "--sign-in",
+        dest="sign_in",
+        # Literal mirrors kiro_crew.pod.sign_in.CLI_CHOICES; this parser imports no
+        # pod module at startup.
+        choices=["host", "api-key", "host-login", "none"],
+        default=None,
+        help=(
+            "How this pod signs in to Kiro, over the saved pods.sign_in. host: as "
+            "before. api-key: with the Kiro API key saved for pods (POST "
+            "/api/pods/sign-in); with none saved, as before. host-login: this "
+            "computer's Kiro Crew sign-in, once the owner allowed it; none from this "
+            "computer when it cannot be lent. none: no sign-in from this computer. "
+            "Persisted per pod until a later --sign-in changes it; applies at boot, "
+            "and every boot reads the saved key again."
+        ),
+    )
+    pod_up.add_argument(
         "--env",
         dest="env",
         action="append",

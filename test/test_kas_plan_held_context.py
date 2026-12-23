@@ -7,11 +7,12 @@ approver applies reads those limits past that phrase (``person_ask.held_past_tru
 so it answers a plan held for nothing else exactly as it answers any other request.
 Two approvers do this: the Slack gateway's background approver (a Slack AutoNudge
 turn continuing a dashboard chat, under the live YOLO or ``--approval yolo``) and a
-cron job's ``auto`` approver; a real Bot limit held beside the plan still leaves it
-to a person there. A sub-agent's YOLO pass of an unlocked deny rule
-(``tool_permission._deny_rule_pass``) reads the held limits past that phrase too,
-but with a Bot limit beside the plan the deny rule still refuses the call, and
-nobody is asked.
+cron job's ``auto`` approver. A real Bot limit held beside the plan leaves it to a
+person under ``auto``; YOLO answers the limit too, but not a sub-agent start's backend
+guard, which is no limit of the Bot. A sub-agent's pass of an unlocked deny rule
+(``tool_permission._deny_rule_pass``) reads the held limits the same way: with a Bot
+limit beside the plan it passes under YOLO, and otherwise the deny rule refuses the
+call and nobody is asked.
 """
 
 from __future__ import annotations
@@ -89,6 +90,15 @@ def _no_floor(_floor_monkeypatch):
 
 
 @pytest.fixture()
+def guard_hold(monkeypatch):
+    """A backend guard's hold, which no approval mode answers, held beside the plan."""
+    from kiro_crew.subagent_backend_guards import GUARD_HOOK, BackendGuardHold
+
+    hold = BackendGuardHold("reviewer", "codex", (GUARD_HOOK,))
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [hold])
+
+
+@pytest.fixture()
 def bot_limit(monkeypatch):
     """A moved Bot's limit that covers every call, held beside the plan."""
     monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [_BOT_LIMIT])
@@ -152,10 +162,24 @@ async def test_the_gateway_approver_answers_a_plan_by_its_yolo(monkeypatch, mode
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", _MODES)
-async def test_the_gateway_approver_leaves_a_plan_under_a_bot_limit_to_a_person(
+async def test_the_gateway_approver_answers_a_plan_under_a_bot_limit_by_its_yolo(
     monkeypatch, mode, bot_limit
 ):
     # Given: the same YOLO, and a Bot limit that also covers the call
+    gateway = _gateway(monkeypatch, mode)
+    # When: the turn asks to approve a workflow plan, or for any other call
+    # Then: both go ahead, and nobody is asked
+    assert await _autonudge_turn(gateway, _plan()) == ["approve"]
+    assert await _autonudge_turn(gateway, _ordinary()) == ["approve"]
+    gateway.dashboard_state.request_approval.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", _MODES)
+async def test_the_gateway_approver_leaves_a_plan_under_a_guard_hold_to_a_person(
+    monkeypatch, mode, guard_hold
+):
+    # Given: the same YOLO, and a backend guard's hold that also covers the call
     gateway = _gateway(monkeypatch, mode)
     # When: the turn asks to approve a workflow plan
     calls = await _autonudge_turn(gateway, _plan())
@@ -243,13 +267,15 @@ async def _yolo_pass(ask, refusal) -> frozenset[str]:
     return frozenset({"deny-rule-1"})
 
 
-def _settle(event) -> list[str]:
+def _settle(event, mode: str) -> list[str]:
+    """What a sub-agent's wire is told when its chat is on *mode*."""
     wire = _Wire()
     policy = Policy(
         gate=_DenyRuleGate(),
         audit=_Audit(),
         otherwise=Refusal.host("headless", "nothing here can answer", DENY_CAUSE_SURFACE_POLICY),
         deny_pass=_yolo_pass,
+        mode=lambda: mode,
     )
     asyncio.run(settle(Ask(event, wire, "subagent:a1"), policy))
     return wire.answers
@@ -257,14 +283,30 @@ def _settle(event) -> list[str]:
 
 def test_the_yolo_deny_pass_answers_a_plan_as_any_other_request():
     # Given: a sub-agent whose chat's live YOLO passes an unlocked deny rule
-    assert _settle(_ordinary()) == ["allow"]
+    assert _settle(_ordinary(), "yolo") == ["allow"]
     # When: a plan approval meets the same deny rule
     # Then: the pass lets it go ahead
-    assert _settle(_plan()) == ["allow"]
+    assert _settle(_plan(), "yolo") == ["allow"]
 
 
-def test_the_yolo_deny_pass_leaves_a_plan_under_a_bot_limit_refused(bot_limit):
+def test_the_yolo_deny_pass_answers_a_plan_under_a_bot_limit_too(bot_limit):
     # Given: the same pass, and a Bot limit that also covers the call
+    # When: a plan approval, or any other call, meets the deny rule
+    # Then: the pass lets it go ahead, as YOLO answers the limit
+    assert _settle(_plan(), "yolo") == ["allow"]
+    assert _settle(_ordinary(), "yolo") == ["allow"]
+
+
+@pytest.mark.parametrize("mode", ["trust", ""], ids=["trust", "normal"])
+def test_a_deny_pass_leaves_a_plan_under_a_bot_limit_refused_without_yolo(bot_limit, mode):
+    # Given: a chat on Trust, or on no mode, and a Bot limit that also covers the call
     # When: a plan approval meets the deny rule
     # Then: the deny rule refuses it
-    assert _settle(_plan()) == ["reject"]
+    assert _settle(_plan(), mode) == ["reject"]
+
+
+def test_the_yolo_deny_pass_leaves_a_plan_under_a_guard_hold_refused(guard_hold):
+    # Given: a live YOLO, and a backend guard's hold that also covers the call
+    # When: a plan approval meets the deny rule
+    # Then: the deny rule refuses it
+    assert _settle(_plan(), "yolo") == ["reject"]

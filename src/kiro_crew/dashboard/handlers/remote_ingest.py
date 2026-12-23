@@ -140,9 +140,8 @@ async def settled_item(board: str, item_id: str) -> work_ledger.WorkItem | None:
 def conductor_trusts(state: "DashboardState", board: str) -> bool:
     """Whether *board*'s conductor slot is in Trust or YOLO right now.
 
-    The rule a local child follows: a Trust a person set on the slot carries
-    (``trust_carries``; a Crew Mode card trust does not), and a YOLO grant that
-    reaches the slot does. A scoped grant the slot holds is never passed on.
+    The rule a local child follows: a Trust on the slot carries (``trust_carries``, a
+    Crew Mode card trust included), and a YOLO grant that reaches the slot does. A scoped grant the slot holds is never passed on.
     """
     from kiro_crew.dashboard.approval_posture import trust_carries
 

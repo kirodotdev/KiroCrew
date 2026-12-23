@@ -28,6 +28,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mediated_request_capability, released_sessions, sandbox_launch_mark
+from kiro_crew.acp import workflow_steer
 from kiro_crew.acp.client import (
     AcpProcessDied,
     AcpTimeoutError,
@@ -133,6 +134,8 @@ async def cancel(
     self._cancel_hook_tasks()
     self._cancel_ts = time.monotonic()
     self._cancel_grace_secs = max(_CANCEL_GRACE_SECS, grace_secs)
+    if not _stale_probe:
+        workflow_steer.note_stop(self)
     # cancel is a JSON-RPC notification (no id, no response) — use
     # send_notification so we don't register an unanswerable routing entry.
     await self._runtime.send_notification(

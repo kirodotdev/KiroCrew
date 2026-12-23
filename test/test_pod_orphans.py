@@ -24,7 +24,7 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
 
 from kiro_crew import gateway_lock, platform_compat
 from kiro_crew.pod import cli as pod_cli
-from kiro_crew.pod import home_liveness, read_json
+from kiro_crew.pod import cli_prune, home_liveness, read_json
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
 from kiro_crew.testing.clock import ManualClock
@@ -347,7 +347,7 @@ class TestPrune:
     ) -> None:
         c = self._plane(tmp_path, monkeypatch, ("old", "young"))
         clock = ManualClock()
-        clock.install(monkeypatch, pod_cli)
+        clock.install(monkeypatch, cli_prune)
         now = clock.time()
         five_days = now - 5 * 86400
         os.utime(c.pod_root / "old", (five_days, five_days))
@@ -658,7 +658,7 @@ class TestPrune:
         (home / "logs").mkdir()
         (home / "logs" / "gateway.log").write_text("boom")
         clock = ManualClock()
-        clock.install(monkeypatch, pod_cli)
+        clock.install(monkeypatch, cli_prune)
         now = clock.time()
         os.utime(home / "logs" / "gateway.log", (now, now))  # fresh mtime (now)
         five_days = now - 5 * 86400

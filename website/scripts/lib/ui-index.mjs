@@ -268,12 +268,19 @@ export function buildUiIndex(inputs) {
   }
   const navPaths = new Set(inputs.navPaths ?? [])
   const pinnableTabs = new Set()
+  // A Customize tab the page shows only behind a Feature Preview carries that
+  // flag on its pinnable surface (`CAPABILITY_SUB_ITEM_NAV`); its placement
+  // requires the same switch, so find_ui names it instead of a tab that is not there.
+  const tabPreviewFlags = new Map()
   const surfaceIds = new Set()
   for (const s of inputs.surfaces) {
     if (s.pinnable) {
       const m = /^\/capabilities\?tab=([a-z-]+)$/.exec(s.route)
       if (!m) errors.push(`pinnable surface '${s.navId}' is not a Customize tab route`)
-      else pinnableTabs.add(m[1])
+      else {
+        pinnableTabs.add(m[1])
+        if (s.previewFlag) tabPreviewFlags.set(m[1], s.previewFlag)
+      }
       continue
     }
     if (s.navId === SHELL_SURFACE) errors.push(`surface '${s.navId}' collides with the reserved shell surface id`)
@@ -380,7 +387,7 @@ export function buildUiIndex(inputs) {
       ...(pinnableTabs.has(t.id) ? { pinnable: true } : {}),
       placements: [{
         surface_id: 'capabilities', route: `/capabilities?tab=${t.id}`, parent_ids: ['page.capabilities'],
-        entry_kind: 'tab', requires: [],
+        entry_kind: 'tab', requires: previewRequires(tabPreviewFlags.get(t.id), `Customize tab '${t.id}'`),
       }],
     }, 'Customize tab')
   }

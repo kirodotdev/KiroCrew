@@ -1,5 +1,5 @@
-"""Per-test resets of the agents streaming cron turns note for the spawn gate, and of
-the cron runs whose output pipes are still held.
+"""Per-test resets of what running cron turns note: their agents for the spawn gate, their
+mode for the asks a mode answers, and the runs whose output pipes are still held.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -20,7 +20,8 @@ def _forget_cron_turn_agents():
     ``cron_turn_agents._AGENTS`` maps a cron session key to the agent its streaming
     turn is judged as, process-wide. Tests reuse keys, so a note one test left would
     judge the next test's spawn under that key by the wrong profile. A tab's report
-    turn note (``_SLOT_NOTES``, by slot key) goes with it.
+    turn note (``_SLOT_NOTES``, by slot key) goes with it, and so does the mode a run
+    registers (``cron_service.run_mode``).
     """
 
     def clear():
@@ -29,6 +30,10 @@ def _forget_cron_turn_agents():
             module._AGENTS.clear()
             # By name: prove.py runs these resets on a tree whose module lacks the table.
             getattr(module, "_SLOT_NOTES", {}).clear()
+        module = sys.modules.get("kiro_crew.cron_service.run_mode")
+        if module is not None:
+            module._RUNS.clear()
+            getattr(module, "_JOBS", {}).clear()
 
     clear()
     try:

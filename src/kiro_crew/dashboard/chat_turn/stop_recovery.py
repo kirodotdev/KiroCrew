@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         save_slot_off_loop,
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _flush_file_changes_off_loop
+    from kiro_crew.dashboard.chat_turn.host_refusals import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.queue_drain import _next_queued_is_recovery_continuation
     from kiro_crew.dashboard.chat_turn.recovery import (
         _COMPACTION_FAILED_RETRIES,
@@ -53,7 +54,6 @@ if TYPE_CHECKING:
         _turn_retry_outcomes,
     )
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
-    from kiro_crew.dashboard.chat_turn.tool_approval import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.turn_context import _record_consumed_merge_contexts
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (

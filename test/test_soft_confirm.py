@@ -201,7 +201,7 @@ async def test_person_ask_holds_only_when_the_caller_asks_for_it() -> None:
         phrases = await person_ask.held_phrases(event, soft_confirm=True)
     assert phrases == [soft_confirm.HELD_PHRASE]
     assert person_ask.headless_reason(phrases) == "soft_confirm_headless"
-    assert person_ask.card_notice(soft_confirm.TERM) == soft_confirm.CARD_NOTICE
+    assert person_ask.card_notice(soft_confirm.TERM) == ""
     with patch.object(soft_confirm, "off_state", return_value=_off()):
         mark = await person_ask.soft_card_mark(soft_confirm.TERM, event)
     assert mark["soft_confirm"] == "aws-s3-rm-rb"

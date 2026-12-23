@@ -9,6 +9,7 @@ their sink.
 
 from __future__ import annotations
 
+import enum
 import json
 import re
 import weakref
@@ -248,9 +249,9 @@ class PendingApproval:
     #: answer judge it again (``router_gate._recheck_refusal``). Never sent to a client.
     raw_params: Mapping[str, Any] | None = None
     gate_event: Any = None
-    #: The tool gate held it (a moved Bot's held rule): no approval mode or grant
-    #: answers it, only a person.
-    gate_held: bool = False
+    #: The held Bot limits an allow covers for the owning chat's session, which the card
+    #: names on each allow it offers (``router_gate._session_limits``).
+    session_limits: tuple[str, ...] = ()
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 
@@ -259,14 +260,24 @@ class PendingApproval:
 
         ``once`` for every option of a request whose command is unreadable, and
         for an "always" allow with no :attr:`grant_key` to match on; otherwise
-        :func:`_option_grant`.
+        :func:`_option_grant`. An allow that also covers held Bot limits for the chat's
+        session (:attr:`session_limits`) is not ``once``: it names each in
+        ``sessionLimits``.
         """
         if self.is_plan:
             return None
         kind = option.get("kind")
         if self.command_unreadable or (self.grant_key is None and kind == "allow_always"):
-            return {"scope": "once", "match": None}
-        return _option_grant(kind, (self.grant_key or "").startswith("cmd:"))
+            grant: dict[str, Any] = {"scope": "once", "match": None}
+        else:
+            grant = _option_grant(kind, (self.grant_key or "").startswith("cmd:"))
+        if self.session_limits and kind in ("allow_once", "allow_always"):
+            from kiro_crew.dashboard.session_approvals import limit_text
+
+            if grant["scope"] == "once":
+                grant["scope"] = "session"
+            grant["sessionLimits"] = [limit_text(limit) for limit in self.session_limits]
+        return grant
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -377,13 +388,43 @@ MODE_TRUST_READS = "trust_reads"
 
 
 #: ``(from_channel) -> (mode, reason)``: the owning chat's mode NOW for a step of a
-#: run channel content started (*from_channel*) or not, and the SEL provenance an
-#: auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
+#: :attr:`RunOrigin.CHANNEL` run (*from_channel*) or of the chat's own, and the SEL provenance
+#: an auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
 ModeReader = Callable[[bool], tuple[str, str]]
 
-#: ``() -> bool``: whether channel content reached the owning chat's running turn
-#: NOW, True when no turn runs; read when a run is first seen (``note_chat_session``).
-TurnChannelReader = Callable[[], bool]
+
+@dataclass(frozen=True)
+class ChatModeReader:
+    """A :data:`ModeReader` with the owning *chat*, whose session keeps the kinds its owner
+    already allowed (``dashboard.session_approvals``)."""
+
+    read: ModeReader
+    chat: Any
+
+    def __call__(self, from_channel: bool) -> tuple[str, str]:
+        return self.read(from_channel)
+
+
+class RunOrigin(enum.IntEnum):
+    """Whose work a run does, so what its chat's mode answers for its steps.
+
+    Kept with the run for its whole life (``router_gate._note_run_origin``). Falsy for the
+    chat's own.
+    """
+
+    #: The chat's own: the mode answers its steps as it answers the chat's own turn.
+    CHAT = 0
+    #: A messaging channel's, or one whose start this gateway did not see: the mode answers
+    #: an ordinary call, but not under ``--approval yolo``'s grant, and nothing that holds one.
+    CHANNEL = 1
+    #: A Dashboard card's, a teammate's, or an app's in a chat that is not its own: no mode
+    #: answers, so every call waits for a person.
+    OUTSIDE = 2
+
+
+#: ``() -> RunOrigin``: whose work the owning chat's running turn does NOW; read when a run
+#: is first seen (``note_chat_session``).
+TurnChannelReader = Callable[[], RunOrigin]
 
 #: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
 #: session key its turns run on NOW, as its turn passes them to the tool gate, the

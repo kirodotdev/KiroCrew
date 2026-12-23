@@ -297,7 +297,7 @@ def _record_listings(monkeypatch):
 
 def _refuse_links(path):
     # A link fails here as a link to an untrusted share fails the check on Windows.
-    return None if os.path.islink(path) else os.path.realpath(path)
+    return None if platform_compat.is_link_or_junction(path) else os.path.realpath(path)
 
 
 def _outside_with_a_record(tmp_path):
@@ -402,7 +402,7 @@ def test_a_refused_cli_directory_link_is_not_listed(tmp_path, monkeypatch):
     root.mkdir()
     outside, targets = _outside_with_a_record(tmp_path)
     cli = root / "cli"
-    cli.symlink_to(outside, target_is_directory=True)
+    make_dir_link(cli, outside)
     listed = _record_listings(monkeypatch)
 
     with (

@@ -572,7 +572,7 @@ describe("first-download installer design contract", () => {
     );
     assert.ok(boot, "the gateway boot block was not found");
     const { gatewayBytecodeEnvironment } = require("../gateway-env");
-    const shipped = gatewayBytecodeEnvironment("win32", "C:\\unused\\cache", true);
+    const shipped = gatewayBytecodeEnvironment("win32", true);
     for (const [name, value] of Object.entries(shipped)) {
       // PowerShell cannot hold an empty environment variable: removing it is how
       // the script hands CPython the "adjacent caches" meaning of an empty prefix.

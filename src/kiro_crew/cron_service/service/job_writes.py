@@ -531,17 +531,24 @@ def enable_job(
 
 
 async def enable_job_async(
-    self: CronService, job_id: str, enabled: bool = True, *, expected_owner: str | None = None
+    self: CronService,
+    job_id: str,
+    enabled: bool = True,
+    *,
+    expected_owner: str | None = None,
+    edits: dict[str, Any] | None = None,
 ) -> bool:
     """Event-loop-safe :meth:`enable_job`: the lock+save runs off the loop.
 
-    Raises :class:`CronStoreBusy` (retryable) on sustained contention.
+    *edits* (``name``, ``message``, ``every_secs``, ``cron_expr`` or ``timezone``
+    only) are saved in the same write as the pause or resume. Raises
+    :class:`CronStoreBusy` (retryable) on sustained contention.
     """
     ok = (
         await asyncio.to_thread(
-            self._enable_job_locked, job_id, enabled, expected_owner=expected_owner
+            self._enable_job_locked, job_id, enabled, expected_owner=expected_owner, edits=edits
         )
-        if expected_owner is not None
+        if expected_owner is not None or edits is not None
         else await asyncio.to_thread(self._enable_job_locked, job_id, enabled)
     )
     if ok:

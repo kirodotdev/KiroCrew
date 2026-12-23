@@ -734,6 +734,7 @@ async def _run_turn(
             auto_approve_tool=(
                 build_auto_approve(self.ctx_builder) if self._is_owner(user_id) else None
             ),
+            owners_turn=self._is_owner(user_id),
             # /yolo: read the grant per request, not once at boot, so turning
             # it on (or letting it expire) takes effect on the very next tool
             # instead of after a gateway restart. TurnDriver runs the

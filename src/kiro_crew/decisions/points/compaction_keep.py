@@ -120,6 +120,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import MARK, cut_head, cut_tail
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.points import as_text
 from kiro_crew.decisions.pool import off_loop
@@ -343,7 +344,9 @@ def redacted(text: object, limit: int | None) -> str:
     except Exception:
         logger.debug("compaction.keep: redaction failed; dropping the field", exc_info=True)
         return ""
-    return cleaned if limit is None else cleaned[:limit]
+    # ``cut_head``, since the redaction leaves keys only the gate's scan reads (a short
+    # vendor key).
+    return cleaned if limit is None else cut_head(cleaned, limit)
 
 
 def head_tail(text: str, share: float) -> str:
@@ -363,7 +366,7 @@ def head_tail(text: str, share: float) -> str:
     if keep == 0:
         return ""
     half = max(1, keep // 2)
-    return text[:half] + " … " + text[-half:]
+    return cut_head(text, half + 1).removesuffix(MARK) + " … " + cut_tail(text, half)
 
 
 def result_placeholder(chars: int) -> str:

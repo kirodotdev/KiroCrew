@@ -1,8 +1,10 @@
 import { useState } from 'react'
-import { AlertTriangle, CheckCircle, ChevronDown, ShieldCheck } from 'lucide-react'
+import { CheckCircle, ChevronDown, ShieldCheck } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, type SoftConfirmAllowScope, type SoftConfirmData } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { allowLabel, sessionAllowLabel } from './sessionAllow'
+import { HighRiskLine } from '../HighRiskLine'
 import { Btn } from '../ui'
 import { MORE_BELOW_MASK } from '../ModelEffortDropdown'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
@@ -15,16 +17,12 @@ import {
 export const SOFT_CONFIRM_SETTINGS_URL = '/settings/security/soft_confirm'
 
 /** The lines under a soft-confirm card's buttons: the command cannot be undone,
- *  the allow covers this one call, the catalog's own reason, and the Settings
- *  link. `role="alert"` so a screen reader announces it with the card. */
-export function SoftConfirmWarning({ why }: { why?: string }) {
+ *  what the allow covers when that is this one call, the catalog's own reason, and
+ *  the Settings link. `role="alert"` so a screen reader announces it with the card. */
+export function SoftConfirmWarning({ why, sessionAllow }: { why?: string; sessionAllow?: string }) {
   return (
     <div role="alert" data-testid="soft-confirm-warning" className="px-3.5 pb-2.5 -mt-1 text-[12px] text-text select-text">
-      <div className="flex items-start gap-1.5 font-medium text-danger">
-        <AlertTriangle size={12} className="shrink-0 mt-[3px]" />
-        <span className="min-w-0 break-words">{i18nT('components.softConfirm.high_risk')}</span>
-      </div>
-      {why && <p className="mt-0.5 break-words text-muted" data-testid="soft-confirm-why">{why}</p>}
+      <HighRiskLine why={why} session={!!sessionAllowLabel(sessionAllow)} />
       <a href={SOFT_CONFIRM_SETTINGS_URL} className="mt-0.5 inline-block text-accent hover:underline">{i18nT('components.softConfirm.manage_link')}</a>
     </div>
   )
@@ -55,7 +53,7 @@ function TierItem({ tier, label, detail, onSelect }: { tier: Tier; label: string
  *  write lands; if the write fails, nothing is approved. The two narrower tiers
  *  send the card's own words, which the server parses or checks again, so the
  *  stored words are the parser's. */
-export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disabled, className, onAllowOnce, onAlwaysSaved, onError, modal }: {
+export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessionAllow, disabled, className, onAllowOnce, onAlwaysSaved, onError, modal }: {
   rule: string
   always: boolean
   /** How the exact and root tiers read (`soft_confirm_exact`, `soft_confirm_root`); empty hides them. */
@@ -63,6 +61,8 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disab
   root?: string
   /** Every command the whole-rule tier covers (`soft_confirm_rule`). */
   ruleLabel?: string
+  /** What a yes covers for the rest of the session (`allowLabel`); empty for one call. */
+  sessionAllow?: string
   disabled: boolean
   className: string
   onAllowOnce: () => void
@@ -98,8 +98,8 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disab
   }
   return (
     <>
-      <Btn type="button" disabled={disabled || saving} className={className} onClick={onAllowOnce} data-testid="soft-confirm-allow-once">
-        <CheckCircle size={12} className="shrink-0" />{i18nT('components.chatInput.allow_once')}
+      <Btn type="button" disabled={disabled || saving} className={`text-left ${className}`} onClick={onAllowOnce} data-testid="soft-confirm-allow-once">
+        <CheckCircle size={12} className="shrink-0" />{allowLabel(sessionAllow)}
       </Btn>
       {always && (
         <DropdownMenu modal={modal}>

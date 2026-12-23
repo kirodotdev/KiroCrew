@@ -75,6 +75,46 @@
     }
     return out;
   }
+  // Text sent after each cut, and what is left of the size one call may send so. The
+  // gateway cuts the head where no credential is parted (`credential_cut.cut_field`),
+  // which takes the text after it; none of that text goes further. CUT_AFTER is the
+  // detector's `stream.CONTEXT`, and the size keeps the reply under REPLY_CAP_BYTES.
+  var CUT_AFTER = 1024;
+  var cutLeft = 1500000;
+  // The bytes char code *c* takes in the worker's reply (see READ_JSON_BUDGET).
+  function jsonSize(c) { return (c > 0x7e || c < 0x20) ? 6 : (c === 0x22 || c === 0x5c) ? 2 : 1; }
+  // *s*, or, where it is longer than *n* characters (NAME_CAP when *n* is not given),
+  // its first *n* and the text after them; where that text does not fit the size, the
+  // first *n* alone, which the gateway leaves out of a request. Called only for a text
+  // the reply holds, since each long one takes from the size.
+  function cut(s, n) {
+    n = n || NAME_CAP;
+    if (s.length <= n) return s;
+    var after = s.slice(n, n + CUT_AFTER), size = 0;
+    for (var i = 0; i < after.length; i++) size += jsonSize(after.charCodeAt(i));
+    if (size > cutLeft) after = undefined;
+    else cutLeft -= size;
+    return { cutHead: s.slice(0, n), cutAfter: after };
+  }
+  // How many elements *sel* finds that *keep* keeps, in the top document, its open
+  // shadow roots and same-origin frames, 8 deep: a root too deep to look in counts
+  // as one, so the screenshot it guards is refused, not let through.
+  function countFields(sel, keep) {
+    var n = 0;
+    function walkRoot(root, d) {
+      var found = root.querySelectorAll(sel), all = root.querySelectorAll("*");
+      for (var i = 0; i < found.length; i++) if (keep(found[i])) n++;
+      for (var j = 0; j < all.length; j++) {
+        var inner = frameDoc(all[j]);
+        if (!all[j].shadowRoot && !inner) continue;
+        if (d >= 8) { n++; return; }
+        if (all[j].shadowRoot) walkRoot(all[j].shadowRoot, d + 1);
+        if (inner) walkRoot(inner, d + 1);
+      }
+    }
+    walkRoot(document, 0);
+    return n;
+  }
   // The words of *s*, split at runs of white space, with no empty word.
   function spaceWords(s) {
     var words = [], word = "";
@@ -401,9 +441,7 @@
   }
 
   function accName(el) {
-    var n = labelText(el);
-    if (n.length > NAME_CAP) n = n.slice(0, NAME_CAP) + "\u2026";
-    return n;
+    return cut(labelText(el));
   }
 
   function stateOf(el, role) {
@@ -680,7 +718,7 @@
   function fieldValue(el, role) {
     if (secretish(el)) return "";
     if ("value" in el && el.tagName.toLowerCase() !== "button") return String(el.value == null ? "" : el.value);
-    if (el.isContentEditable || role === "combobox") return (el.innerText || "").trim().slice(0, NAME_CAP);
+    if (el.isContentEditable || role === "combobox") return (el.innerText || "").trim();
     var now = el.getAttribute && el.getAttribute("aria-valuenow");
     return now === null || now === undefined ? "" : String(now);
   }
@@ -690,7 +728,7 @@
   function guardOf(el, role) {
     var scope = (el.closest && el.closest("form,dialog,[role=\"dialog\"],article,li,tr,[role=\"row\"]")) || el.parentElement;
     return hash(JSON.stringify([
-      el.__kcRef || "", role, accName(el), fieldValue(el, role), !!el.checked, el.selectedIndex == null ? -1 : el.selectedIndex,
+      el.__kcRef || "", role, labelText(el), fieldValue(el, role), !!el.checked, el.selectedIndex == null ? -1 : el.selectedIndex,
       disabledEl(el), el.getAttribute("aria-expanded"), el.getAttribute("aria-checked"),
       el.getAttribute("aria-selected"), el.getAttribute("href"),
       scope && scope.innerText ? scope.innerText.slice(0, 2000) : ""
@@ -700,7 +738,7 @@
   function tableRow(el, role) {
     var row = { ref: assignRef(el), role: role, name: accName(el) || role, ops: [] };
     var value = fieldValue(el, role);
-    if (value) row.value = value.slice(0, NAME_CAP);
+    if (value) row.value = cut(value);
     ["checked", "selected", "expanded"].forEach(function (key) {
       var v = el.getAttribute("aria-" + key);
       if (v !== null) row[key] = v;
@@ -712,12 +750,14 @@
       for (var i = 0; i < el.options.length && row.options.length < 50; i++) {
         var o = el.options[i];
         if (o.selected || o.disabled || (o.closest && o.closest("optgroup[disabled]"))) continue;
-        row.options.push({ i: i, label: (o.label || o.textContent || "").trim().slice(0, NAME_CAP), value: o.value });
+        row.options.push({ i: i, label: cut((o.label || o.textContent || "").trim()), value: o.value });
       }
     } else {
       row.ops.push("click", "hover");
       if (editable(el, role)) row.ops.push("type");
     }
+    // The row before the gateway cuts it: a risk answer is kept while this is the same.
+    row.w = hash(JSON.stringify(row));
     row.g = guardOf(el, role);
     return row;
   }
@@ -732,7 +772,7 @@
     var words = [], length = 0, range = document.createRange();
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     var node;
-    while ((node = walker.nextNode()) && length < TABLE_TEXT_CAP) {
+    while ((node = walker.nextNode()) && length < TABLE_TEXT_CAP + CUT_AFTER) {
       var value = (node.textContent || "").trim();
       var parent = node.parentElement;
       if (!value || !parent || parent.closest("script,style,noscript,template") || !shown(parent)) continue;
@@ -744,7 +784,7 @@
         length += value.length;
       }
     }
-    return words.join("\n").slice(0, TABLE_TEXT_CAP);
+    return cut(words.join("\n"), TABLE_TEXT_CAP);
   }
 
   // Declarative reads the agent names: never script. A field the outline would
@@ -760,8 +800,8 @@
     if (!el) return null;
     // A secret field reads as null whatever is asked of it.
     if (inputType(el) === "password" || secretish(el)) return null;
-    if (prop === "text") return (el.innerText || el.textContent || "").trim().slice(0, 200);
-    if (prop === "value") return String(el.value == null ? "" : el.value).slice(0, 200);
+    if (prop === "text") return cut((el.innerText || el.textContent || "").trim(), 200);
+    if (prop === "value") return cut(String(el.value == null ? "" : el.value), 200);
     if (prop === "checked") return !!el.checked;
     if (prop === "box") {
       var b = el.getBoundingClientRect();
@@ -769,7 +809,7 @@
     }
     if (prop.indexOf("attr:") === 0) {
       var v = el.getAttribute(prop.slice(5));
-      return v === null ? null : String(v).slice(0, 200);
+      return v === null ? null : cut(v, 200);
     }
     return null;
   }
@@ -837,7 +877,7 @@
     var used = 0;
     for (var i = 0; i < s.length; i++) {
       var c = s.charCodeAt(i);
-      used += (c > 0x7e || c < 0x20) ? 6 : (c === 0x22 || c === 0x5c) ? 2 : 1;
+      used += jsonSize(c);
       if (used > budget) {
         if (i > 0 && c >= 0xdc00 && c <= 0xdfff) i--;
         return s.slice(0, i);
@@ -1077,9 +1117,10 @@
       window.__kcFrameSlots = slots;
       var out = [];
       function emit(el, depth) {
-        var role = roleFor(el);
+        var role = roleFor(el), listed = interactive(el, role);
+        if (!listed && role !== "heading") return depth;
         var name = accName(el);
-        if (interactive(el, role)) {
+        if (listed) {
           var st = stateOf(el, role);
           var why = st.password ? unaskable(el) : "";
           // A text box something lies over (a cookie or consent dialog) keeps its
@@ -1093,13 +1134,11 @@
             // Listed with no ref, and why: "covered" is a dialog or banner the
             // agent can close; "hidden"/"disabled" a later step of the sign-in.
             st.unusable = why;
-            out.push({ depth: depth, role: role || "generic", name: name, state: st });
-            return depth + 1;
           }
-          out.push({ depth: depth, role: role || "generic", name: name, ref: assignRef(el), state: st });
+          out.push({ depth: depth, role: role || "generic", name: name, ref: why ? undefined : assignRef(el), state: st });
           return depth + 1;
         }
-        if (role === "heading" && name) {
+        if (name) {
           out.push({ depth: depth, role: "heading", name: name });
           return depth + 1;
         }
@@ -1132,13 +1171,13 @@
             continue;
           }
           if (isFrame(el)) {
-            var title = (el.getAttribute("title") || el.getAttribute("name") || "").trim().slice(0, NAME_CAP);
+            var title = (el.getAttribute("title") || el.getAttribute("name") || "").trim();
             var inner = frameDoc(el);
             if (inner && inner.body && frames < 8) {
-              out.push({ depth: depth, role: "iframe", name: title });
+              out.push({ depth: depth, role: "iframe", name: cut(title) });
               walk(inner.body, depth + 1, frames + 1);
             } else if (!inner && slots.length < FRAME_SLOT_CAP) {
-              out.push({ depth: depth, role: "iframe", name: title, slot: slots.length });
+              out.push({ depth: depth, role: "iframe", name: cut(title), slot: slots.length });
               slots.push(el);
             }
             continue;
@@ -1409,51 +1448,20 @@
     // the top document, open shadow roots included (an ask may bind a field in
     // one): the agent's `screenshot` is refused while this is not 0.
     askedValues: function () {
-      var n = 0;
-      function walkRoot(root, d) {
-        var found = root.querySelectorAll("[data-kc-asked]");
-        for (var i = 0; i < found.length; i++) if (found[i].value) n++;
-        var all = root.querySelectorAll("*");
-        for (var j = 0; j < all.length; j++) {
-          var inner = frameDoc(all[j]);
-          if (!all[j].shadowRoot && !inner) continue;
-          // Too deep to look: count it, so the screenshot is refused, not let through.
-          if (d >= 8) { n++; return; }
-          if (all[j].shadowRoot) walkRoot(all[j].shadowRoot, d + 1);
-          if (inner) walkRoot(inner, d + 1);
-        }
-      }
-      walkRoot(document, 0);
-      return n;
+      return countFields("[data-kc-asked]", function (el) { return !!el.value; });
     },
 
     // How many filled fields `secretish` names hold a value the pixels would show:
     // an OTP, card code or token typed into a text field during a takeover, which
     // carries no quick-ask marker. A password input is left out (it renders as
-    // dots) and so is `type=hidden` (it never renders). Open shadow roots and
-    // same-origin frames are walked as `askedValues` walks them, and too deep to
-    // look counts as one. The agent's `screenshot` is refused while this is not 0.
+    // dots) and so is `type=hidden` (it never renders). `countFields` walks the
+    // same roots as for `askedValues`. The agent's `screenshot` is refused while
+    // this is not 0.
     secretValues: function () {
-      var n = 0;
-      function walkRoot(root, d) {
-        var found = root.querySelectorAll("input, textarea");
-        for (var i = 0; i < found.length; i++) {
-          var el = found[i];
-          var type = inputType(el);
-          if (type === "password" || type === "hidden") continue;
-          if (secretish(el) && !!el.value) n++;
-        }
-        var all = root.querySelectorAll("*");
-        for (var j = 0; j < all.length; j++) {
-          var inner = frameDoc(all[j]);
-          if (!all[j].shadowRoot && !inner) continue;
-          if (d >= 8) { n++; return; }
-          if (all[j].shadowRoot) walkRoot(all[j].shadowRoot, d + 1);
-          if (inner) walkRoot(inner, d + 1);
-        }
-      }
-      walkRoot(document, 0);
-      return n;
+      return countFields("input, textarea", function (el) {
+        var type = inputType(el);
+        return type !== "password" && type !== "hidden" && secretish(el) && !!el.value;
+      });
     },
 
     // How many frames in the top document (open shadow roots and same-origin
@@ -1599,7 +1607,7 @@
         var read = {}, size = 0;
         for (var j = 0; j < opts.read.length && j < 16; j++) {
           var value = readProbe(opts.read[j]);
-          size += JSON.stringify(value === undefined ? null : value).length;
+          size += JSON.stringify(value === undefined ? null : value && value.cutHead || value).length;
           if (size > READ_CAP) { read.truncated = true; break; }
           read[String(opts.read[j].name || ("r" + j))] = value;
         }

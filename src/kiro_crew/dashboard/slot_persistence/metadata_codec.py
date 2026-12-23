@@ -644,9 +644,9 @@ def _read_participants(r: _Read) -> None:
     from kiro_crew.shared_crew import participants as shared_crew_participants
 
     shared_crew_participants.restore_from_metadata(r.slot, r.meta)
-    # Who wrote before the restore is unknown, so its background turns keep the
-    # deny-rule refusal (``deny_override.note_turn_opener``) and its job wakes take
-    # no Trust (``background_tasks.wake_follows_chat_mode``). Never read from the file:
+    # Who wrote before the restore is unknown, so under the Shared Crew preview its
+    # sub-agents' deny refusals stand (``deny_override.others_may_steer``) and its job
+    # wakes take no grant (``background_tasks.wake_withholds_grants``). Never read from the file:
     # the session file is agent-editable, so a stored "clean" would be forgeable.
     r.slot._others_wrote = r.slot._wake_foreign_wrote = True
     # Until a writer marks it, a kept clean mark in the signed kept-grant record may

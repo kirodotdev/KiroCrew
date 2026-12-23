@@ -29,12 +29,15 @@ from typing import Any
 
 import pytest
 import test_browser_reflex as _reflex
+from credential_cut_cases import cut_places, led, part_sent
 from test_browser_reflex import Game, Provider, _ctx
 
 from conftest import requires_symlinks
 from kiro_crew.browser_harness import decide as decide_mod
 from kiro_crew.browser_harness import judge, ops
+from kiro_crew.decisions import gate
 from kiro_crew.decisions.types import Answer, Choice, Noul
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
 #: The real gate over a consented keystone and a recording provider.
@@ -308,6 +311,62 @@ def test_a_credential_past_the_text_cut_refuses_the_judge(seam, notes, tmp_path)
     result = _run(GOAL, _ctx(game, tmp_path)[0])
     assert result["stop"] == "done" and "judge" not in result
     assert _judge_calls(seam.provider) == []
+
+
+def test_a_key_the_step_cut_would_halve_is_not_sent_to_the_judge(seam, notes, tmp_path):
+    seam.provider = Provider(answers())
+    # A step label a plain 160-character cut would end inside a key.
+    key = github_classic(seed=7)
+    label = 'Click link "' + "w " * 70 + key + '"'
+    assert len(label) > judge.STEP_CAP > len('Click link "' + "w " * 70)
+    step = judge.Step(label, "ok", "example.com")
+    ctx = _ctx(Site(), tmp_path)[0]
+    hint = asyncio.run(
+        judge.judge_loop(ctx, _reflex.SESSION, "g", "done", [step], image=False, wait_s=None)
+    )
+    (call,) = _judge_calls(seam.provider)
+    assert hint is not None
+    assert call["state"]["steps"] == {"s0": 'Click link "' + "w " * 70 + "\u2026 -> ok"}
+    assert key[:4] not in json.dumps(call["state"])
+
+
+def test_a_long_step_label_with_no_key_is_judged(seam, notes, tmp_path):
+    """A long label with no key is cut to the cap and sent, not refused unread."""
+    seam.provider = Provider(answers())
+    label = 'Click link "' + "word " * 2000 + '"'
+    assert len(label) > gate.MAX_UNCLIPPED_SCAN_CHARS
+    step = judge.Step(label, "ok", "example.com")
+    ctx = _ctx(Site(), tmp_path)[0]
+    hint = asyncio.run(
+        judge.judge_loop(ctx, _reflex.SESSION, "g", "done", [step], image=False, wait_s=None)
+    )
+    (call,) = _judge_calls(seam.provider)
+    assert hint is not None
+    # The cut backs up out of the word it would end inside.
+    assert call["state"]["steps"]["s0"] == label[: judge.STEP_CAP - 3] + "\u2026 -> ok"
+
+
+def test_a_note_keeps_no_part_of_a_key_its_first_cut_would_halve():
+    """A line is cut at four times the note's length first, and what the scrub takes out
+    of it after that (a link) brings a key at that cut into the note."""
+    key = "sk-" + "a1B2c3D4e5" * 3
+    link = "https://example.com/" + "a/" * 215
+    line = f"see {link} with {key} ran"
+    assert line.index(key) < 4 * judge.NOTE_CAP < line.index(key) + len(key)
+    assert judge.scrub(line) == "see [link] with \u2026"
+
+
+def test_a_step_label_cut_inside_any_key_sends_no_part_of_it():
+    from kiro_crew.credential_cut import cut_head
+
+    sent = []
+    for case, text, start, place in cut_places(judge.STEP_CAP, 4):
+        whole = led(text, place, judge.STEP_CAP)
+        label = cut_head(whole, judge.STEP_CAP)
+        if part_sent(label, whole, len(whole) - len(text) + start):
+            if gate.scrub_reason({"steps": {"s0": f"{label} -> ok"}}, []) is None:
+                sent.append((case, place))
+    assert sent == [], f"{len(sent)} cuts send part of a key the gate lets through: {sent[:5]}"
 
 
 def test_a_long_run_sends_only_its_last_steps(seam, notes, tmp_path):
@@ -593,7 +652,17 @@ def test_a_note_holding_a_credential_is_redacted_and_cut():
     token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
     line = judge.scrub(f'Click button "{token}" ran')
     assert token not in line and "ghp_" not in line
-    assert len(judge.scrub("Click " + "word " * 100)) == judge.NOTE_CAP
+    cut = judge.scrub("Click " + "word " * 100)
+    assert len(cut) <= judge.NOTE_CAP and cut.endswith("\u2026")
+
+
+def test_a_note_keeps_no_part_of_a_short_key_its_cut_halves():
+    # 23 characters: the token rule takes 24 or more, and the gate reads this one.
+    key = "sk-" + "a1B2c3D4e5" * 2
+    assert gate.scrub_reason("", [], unclipped=key) == gate.ERROR_SCRUBBED_CREDENTIAL
+    line = judge.scrub("Click " + "w " * 50 + key + " ran")
+    assert "sk-" not in line and line.endswith("\u2026")
+    assert len(line) <= judge.NOTE_CAP
 
 
 def test_a_note_built_from_a_step_keeps_no_field_value():

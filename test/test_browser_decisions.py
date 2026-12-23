@@ -24,11 +24,13 @@ import asyncio
 import json
 import re
 import struct
+import threading
 import zlib
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from credential_cut_cases import cut_places, led, part_sent
 
 from kiro_crew.browser_harness import decide as decide_mod
 from kiro_crew.browser_harness import ops
@@ -40,6 +42,7 @@ from kiro_crew.config.sections import (
 from kiro_crew.decisions import gate, local_models
 from kiro_crew.decisions import provider as provider_mod
 from kiro_crew.decisions.types import Answer, Box, Choice, ImageAsset, Noul
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 SESSION = "dashboard:chat-1"
 
@@ -432,6 +435,71 @@ def test_a_clear_pick_clicks_the_chosen_ref_and_says_which(seam, tmp_path):
     assert not choice.criteria
     assert "Add to cart" not in choice.prompt
     assert pick["assets"] is None
+
+
+@pytest.mark.parametrize("role", ["link", "heading"])
+def test_no_request_holds_a_key_that_quotes_around_a_name_hide(seam, tmp_path, role):
+    """The gate reads this command's password in the name alone, not inside ``link "..."``."""
+    password = github_classic()[4:24]
+    name = f"docker login -u me -p {password} registry.example.com"
+    assert gate.scrub_reason("", [], unclipped=name) is not None
+
+    class Page(FakePage):
+        def _walker(self, method: str, args: list) -> Any:
+            out = super()._walker(method, args)
+            if method == "snapshot":
+                link = {"depth": 0, "role": "link", "name": "Docs", "ref": "e9"}
+                named = {**link, "name": name}
+                if role == "heading":
+                    named = {"depth": 0, "role": role, "name": name}
+                return {
+                    **out,
+                    "nodes": [named, *([link] if role == "heading" else []), *NODES_BEFORE],
+                }
+            return out
+
+    _run("click", {"target": "add the red kettle"}, _ctx(Page(), tmp=tmp_path))
+    pick = seam.provider.calls[0]["state"]
+    assert "docker login -u me -p \u2026" in pick["page"]
+    assert "-p \u2026" in pick["pick_options"]["e9"]
+    assert all(password not in json.dumps(call["state"]) for call in seam.provider.calls)
+
+
+def test_a_pick_scans_no_name_on_the_event_loop(seam, tmp_path, monkeypatch):
+    """A page can hold 1,500 names, and the detector reads each when one holds a key."""
+    from kiro_crew import credential_cut
+
+    ran: list[bool] = []
+    scan = credential_cut._found
+
+    def recorded(text: str) -> list[tuple[int, int]]:
+        ran.append(threading.current_thread() is threading.main_thread())
+        return scan(text)
+
+    monkeypatch.setattr(credential_cut, "_found", recorded)
+    result = _run("click", {"target": "add the red kettle"}, _ctx(FakePage(), tmp=tmp_path))
+    assert result["picked"]["ref"] == "e2"
+    assert ran and not any(ran)
+
+
+def test_a_picked_link_is_named_by_its_first_characters(seam, tmp_path):
+    """The request holds the cut name; two links that start alike differ by ``ref``."""
+    shown = "https://shop.example/" + "a" * 99
+    name = {"cutHead": shown, "cutAfter": "a" * 40}
+
+    class LongLinks(FakePage):
+        def _walker(self, method: str, args: list) -> Any:
+            out = super()._walker(method, args)
+            if method == "snapshot":
+                links = [{"depth": 0, "role": "link", "name": name, "ref": r} for r in ("e1", "e2")]
+                return {**out, "nodes": links}
+            return out
+
+    result = _run("click", {"target": "the second link"}, _ctx(LongLinks(), tmp=tmp_path))
+    assert result["picked"] == {"ref": "e2", "element": f'link "{shown}\u2026"', "by": "outline"}
+    state = seam.provider.calls[0]["state"]
+    assert state["pick_options"] == {"e1": 'link "\u2026"', "e2": 'link "\u2026"'}
+    assert "shop.example" not in state["page"]
 
 
 class _LongPage(FakePage):
@@ -995,3 +1063,24 @@ def test_a_fifo_in_the_screenshot_place_does_not_hold_the_read(tmp_path):
     shot = tmp_path / "shot.png"
     os.mkfifo(shot)
     assert decide_mod._read_png(shot) is None
+
+
+def test_an_outline_cut_inside_any_key_sends_no_part_of_it(monkeypatch):
+    cap = ops.TEXT_CAP
+    page = {"text": ""}
+
+    async def snapshot(_ctx, _what, **_kw):
+        return {"nodes": [], "title": "t"}
+
+    monkeypatch.setattr(ops, "_page", snapshot)
+    monkeypatch.setattr(ops, "format_outline", lambda _nodes: page["text"])
+    sent = []
+    for case, text, start, place in cut_places(cap, 4):
+        whole = page["text"] = led(text, place, cap)
+        snap = asyncio.run(decide_mod._snapshot(None))
+        assert snap is not None
+        outline = snap[0]
+        if part_sent(outline, whole, len(whole) - len(text) + start):
+            if gate.scrub_reason({"page": outline}, []) is None:
+                sent.append((case, place))
+    assert sent == [], f"{len(sent)} cuts send part of a key the gate lets through: {sent[:5]}"

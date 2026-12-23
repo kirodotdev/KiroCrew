@@ -360,6 +360,7 @@ class TestRootDiscovery:
         root = tmp_path / ".openclaw-rev"
         (root / "workspace").mkdir(parents=True)
         (root / "workspace-main").mkdir()
+        (tmp_path / ".openclaw" / "workspace-rev").mkdir(parents=True)
         override = tmp_path / "explicit-workspace"
 
         _config_paths, workspaces = openclaw_source._openclaw_context(

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,6 +21,7 @@ from chat_test_helpers import _make_app as _chat_app
 from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard import sandboxed_internal_caller as sic
+from kiro_crew.dashboard.deny_override import note_turn_opener, opener_is_outside
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -148,6 +150,30 @@ async def test_sandboxed_caller_with_an_attested_session_sends_as_an_agent(tmp_p
     row = _user_row(slot)
     assert HUMAN_TURN_META_KEY not in (row.get("meta") or {})
     assert _SECRET not in row["content"] and _SECRET not in seen["_msg"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outside", [True, False], ids=["another_persons", "the_owners"])
+@pytest.mark.parametrize("busy", [True, False], ids=["queued", "started"])
+async def test_what_the_agent_sends_takes_a_mode_only_when_its_own_turn_does(
+    tmp_path, monkeypatch, busy, outside
+):
+    """The agent sends from a turn of ``other``, which the owner or another person opened."""
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    state = _make_state(tmp_path)
+    slot = _seed(state)
+    sender = state.get_or_create_slot("other")
+    sender.task = asyncio.get_running_loop().create_future()
+    note_turn_opener(sender, "user", not outside, outside_text=outside)
+    if busy:
+        slot.task = asyncio.get_running_loop().create_future()
+    with _placed(False):
+        seen, _ = await _send(
+            state, _app(state, mode="internal"), {"X-Session-Key": "dashboard:other"}
+        )
+    turn = {"_queued_entries": tuple(slot._queue)} if busy else seen
+    assert opener_is_outside(SimpleNamespace(**turn)) is outside
+    assert bool(slot._queue) is busy
 
 
 @pytest.mark.asyncio

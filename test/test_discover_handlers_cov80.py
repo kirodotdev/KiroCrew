@@ -25,19 +25,23 @@ instead of appended to a real event log.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from pinned_staging_helpers import _symlink_or_skip
 from redaction_structured_cases import github_classic
 
 from conftest import make_dir_link
 from kiro_crew.dashboard.handlers import discover as h
+from kiro_crew.skill_providers import github as gh
 from kiro_crew.skill_providers.base import ProviderRegistry, SkillSearchResult
+from kiro_crew.skill_providers.skillsh import SkillsShProvider
 from kiro_crew.skills import SkillsLoader
 
 _SKILL_MD = "---\nname: cov-skill\ndescription: zzq nonsense payload\n---\n# body\n"
@@ -741,3 +745,457 @@ async def test_preview_carries_the_providers_reason(
     assert payload["content"] == "" and payload["files"] == []
     assert "code" not in payload
     assert payload["error"] == "GitHub found no repository acme/x."
+
+
+class _Skillsh(SkillsShProvider):
+    """The real skills.sh keys, serving a fixed bundle instead of the registry."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.results: list[SkillSearchResult] = []
+
+    async def search(self, query: str, *, limit: int = 20) -> list[SkillSearchResult]:
+        return list(self.results)
+
+    async def fetch_skill_bundle(self, skill_id: str) -> list[tuple[str, str]] | None:
+        return [("SKILL.md", _SKILL_MD)]
+
+
+# Two different skills.sh skills whose ids fold to one earlier key.
+_EARLIER_ID = "acme/tools-x/deploy"
+_OTHER_ID = "acme-tools/x/deploy"
+_EARLIER_KEY = "acme-tools-x-deploy"
+
+
+@pytest.mark.asyncio
+async def test_search_marks_a_skill_under_its_earlier_key_installed(
+    state: MagicMock, registry: ProviderRegistry, sel_mock: MagicMock, skills_root: Path
+) -> None:
+    provider = _Skillsh()
+    provider.results = [
+        SkillSearchResult(id=_EARLIER_ID, name="deploy", description="d", provider="skillsh")
+    ]
+    registry.register(provider)
+    earlier = skills_root / "skillsh" / _EARLIER_KEY
+    earlier.mkdir(parents=True)
+    earlier.joinpath("SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+
+    request = _mk("GET", "/api/skills/-/discover?q=deploy", state=state)
+    payload = _body(await h.api_skills_discover(request))
+
+    assert payload["results"][0]["installed"] is True
+    # Named, so the dialog does not say Reinstall replaces that folder.
+    assert payload["results"][0].get("earlier_key") == f"skillsh/{_EARLIER_KEY}"
+
+
+@pytest.mark.asyncio
+async def test_reinstall_of_another_skill_leaves_the_earlier_key_folder_alone(
+    state: MagicMock, registry: ProviderRegistry, sel_mock: MagicMock, skills_root: Path
+) -> None:
+    registry.register(_Skillsh())
+    earlier = skills_root / "skillsh" / _EARLIER_KEY
+    earlier.mkdir(parents=True)
+    earlier.joinpath("SKILL.md").write_text(
+        "---\nname: deploy\ndescription: edited by the owner\n---\n# mine\n", encoding="utf-8"
+    )
+    earlier.joinpath("notes.txt").write_text("added by the owner\n", encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in earlier.iterdir()}
+    body: dict[str, Any] = {"provider": "skillsh", "skill_id": _OTHER_ID}
+
+    response = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+    assert response.status == 409
+    assert _body(response)["key"] == f"skillsh/{_EARLIER_KEY}"
+
+    body["overwrite"] = True
+    payload = _body(await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body)))
+
+    assert {p.name: p.read_bytes() for p in earlier.iterdir()} == before
+    assert payload["kind"] == "created"
+    assert payload["key"] == f"skillsh/{SkillsShProvider().install_slug(_OTHER_ID)}"
+
+
+@pytest.mark.asyncio
+async def test_an_overwrite_that_adds_a_new_copy_names_the_earlier_folder(
+    state: MagicMock, registry: ProviderRegistry, sel_mock: MagicMock, skills_root: Path
+) -> None:
+    registry.register(_Skillsh())
+    earlier = skills_root / "skillsh" / _EARLIER_KEY
+    earlier.mkdir(parents=True)
+    earlier.joinpath("SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+    body: dict[str, Any] = {"provider": "skillsh", "skill_id": _EARLIER_ID, "overwrite": True}
+
+    first = _body(await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body)))
+    again = _body(await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body)))
+
+    assert (first["kind"], first.get("earlier_key")) == ("created", f"skillsh/{_EARLIER_KEY}")
+    # The skill's own folder exists now, so the next Reinstall replaces it and names nothing.
+    assert again["kind"] == "updated" and "earlier_key" not in again
+    assert earlier.joinpath("SKILL.md").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermissionError(errno.EACCES, "Permission denied"),
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+    ],
+    ids=["unreadable", "not-utf8"],
+)
+async def test_an_overwrite_whose_earlier_folder_look_fails_still_answers_installed(
+    state: MagicMock,
+    registry: ProviderRegistry,
+    sel_mock: MagicMock,
+    skills_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    registry.register(_Skillsh())
+    loader = state._standalone_skills
+    real_load = loader.load_skill
+
+    def load_skill(name: str, *args: Any, **kwargs: Any) -> str | None:
+        if name == f"skillsh/{_EARLIER_KEY}":
+            raise error
+        return real_load(name, *args, **kwargs)
+
+    monkeypatch.setattr(loader, "load_skill", load_skill)
+    body: dict[str, Any] = {"provider": "skillsh", "skill_id": _EARLIER_ID, "overwrite": True}
+
+    response = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+
+    # The skill is written before the earlier folder is looked at.
+    assert response.status == 200
+    assert _body(response)["kind"] == "created" and "earlier_key" not in _body(response)
+
+
+class _GitHub(gh.GitHubRepoProvider):
+    """The real GitHub keys and pin records, serving one bundle instead of the API."""
+
+    async def fetch_skill_bundle(self, skill_id: str) -> list[tuple[str, str]] | None:
+        spec = gh.parse_repo_spec(skill_id)
+        assert spec is not None
+        bundle = [("SKILL.md", _SKILL_MD)]
+        return bundle + [(gh.PIN_FILENAME, gh._pin_record(spec, spec.ref, bundle))]
+
+
+_SH_ID = "acme/tools/deploy"
+_GH_ID = f"acme/widgets@{'b' * 40}:skills/reviewer"
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider_name, skill_id, other_id",
+    [
+        ("skillsh", _SH_ID, "acme/other/deploy"),
+        ("github", _GH_ID, f"acme/gadgets@{'b' * 40}:skills/reviewer"),
+        ("skillsh", _SH_ID, None),
+    ],
+    ids=["skillsh-custom-name", "github-custom-name", "skillsh-no-record"],
+)
+async def test_reinstall_leaves_a_folder_holding_another_skill_alone(
+    state: MagicMock,
+    registry: ProviderRegistry,
+    sel_mock: MagicMock,
+    skills_root: Path,
+    provider_name: str,
+    skill_id: str,
+    other_id: str | None,
+) -> None:
+    registry.register(_Skillsh())
+    registry.register(_GitHub())
+    key = h._install_slug(registry.get(provider_name), skill_id, skill_id)
+    folder = skills_root / provider_name / key
+    if other_id is None:
+        folder.mkdir(parents=True)
+        folder.joinpath("SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+    else:
+        # Another skill installed under a custom name equal to this skill's default key.
+        body: dict[str, Any] = {"provider": provider_name, "skill_id": other_id, "name": key}
+        first = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+        assert _body(first)["key"] == f"{provider_name}/{key}"
+    folder.joinpath("notes.txt").write_text("added by the owner\n", encoding="utf-8")
+    before = _files(folder)
+
+    body = {"provider": provider_name, "skill_id": skill_id, "overwrite": True}
+    response = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+
+    assert _files(folder) == before
+    assert response.status == 409
+    assert (_body(response)["code"], _body(response)["key"]) == ("exists", f"{provider_name}/{key}")
+    assert sel_mock.log_tool_invocation.call_args.kwargs["error"] == "overwrite_of_another_skill"
+
+
+@pytest.mark.asyncio
+async def test_reinstall_refuses_a_folder_whose_record_is_a_link(
+    state: MagicMock,
+    registry: ProviderRegistry,
+    sel_mock: MagicMock,
+    skills_root: Path,
+    tmp_path: Path,
+) -> None:
+    registry.register(_Skillsh())
+    key = h._install_slug(registry.get("skillsh"), _SH_ID, _SH_ID)
+    folder = skills_root / "skillsh" / key
+    # Another skill installed under a custom name equal to this skill's default key.
+    body: dict[str, Any] = {"provider": "skillsh", "skill_id": "acme/other/deploy", "name": key}
+    first = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+    assert _body(first)["key"] == f"skillsh/{key}"
+    # Its record replaced by a link to the record an install of the requested skill writes.
+    target = tmp_path / "requested-record.json"
+    target.write_bytes(json.dumps({"provider": "skillsh", "id": _SH_ID}).encode("utf-8"))
+    record = folder / ".skill-import-source.json"
+    record.unlink(missing_ok=True)
+    _symlink_or_skip(record, target)
+    folder.joinpath("notes.txt").write_bytes(b"added by the owner\n")
+    before = _files(folder)
+
+    body = {"provider": "skillsh", "skill_id": _SH_ID, "overwrite": True}
+    response = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+
+    assert _files(folder) == before
+    assert record.is_symlink()
+    assert response.status == 409
+    assert (_body(response)["code"], _body(response)["key"]) == ("exists", f"skillsh/{key}")
+    assert sel_mock.log_tool_invocation.call_args.kwargs["error"] == "overwrite_of_another_skill"
+
+
+@pytest.mark.asyncio
+async def test_reinstall_refuses_a_folder_whose_record_is_a_directory(
+    state: MagicMock,
+    registry: ProviderRegistry,
+    sel_mock: MagicMock,
+    skills_root: Path,
+) -> None:
+    registry.register(_Skillsh())
+    key = h._install_slug(registry.get("skillsh"), _SH_ID, _SH_ID)
+    folder = skills_root / "skillsh" / key
+    body: dict[str, Any] = {"provider": "skillsh", "skill_id": "acme/other/deploy", "name": key}
+    first = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+    assert _body(first)["key"] == f"skillsh/{key}"
+    record = folder / ".skill-import-source.json"
+    record.unlink(missing_ok=True)
+    record.mkdir()
+    folder.joinpath("notes.txt").write_bytes(b"added by the owner\n")
+    before = _files(folder)
+
+    body = {"provider": "skillsh", "skill_id": _SH_ID, "overwrite": True}
+    response = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+
+    assert _files(folder) == before
+    assert record.is_dir()
+    assert response.status == 409
+    assert (_body(response)["code"], _body(response)["key"]) == ("exists", f"skillsh/{key}")
+    assert sel_mock.log_tool_invocation.call_args.kwargs["error"] == "overwrite_of_another_skill"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider_name, first_id, again_id",
+    [
+        ("skillsh", _SH_ID, _SH_ID),
+        ("github", f"acme/widgets@{'a' * 40}:skills/reviewer", _GH_ID),
+    ],
+    ids=["skillsh", "github-newer-commit"],
+)
+async def test_reinstall_replaces_the_same_skills_folder(
+    state: MagicMock,
+    registry: ProviderRegistry,
+    sel_mock: MagicMock,
+    skills_root: Path,
+    provider_name: str,
+    first_id: str,
+    again_id: str,
+) -> None:
+    registry.register(_Skillsh())
+    registry.register(_GitHub())
+    body: dict[str, Any] = {"provider": provider_name, "skill_id": first_id}
+    first = _body(await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body)))
+    folder = skills_root / first["key"]
+    folder.joinpath("notes.txt").write_text("added by the owner\n", encoding="utf-8")
+
+    body = {"provider": provider_name, "skill_id": again_id, "overwrite": True}
+    payload = _body(await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body)))
+
+    assert (payload["key"], payload["kind"]) == (first["key"], "updated")
+    assert not folder.joinpath("notes.txt").exists()
+
+
+class _RaisingCheck(_Skillsh):
+    """A skills.sh provider whose install-record check fails."""
+
+    def is_install_of(self, record: dict[str, Any], skill_id: str) -> bool:
+        raise RuntimeError("check failed")
+
+
+@pytest.mark.asyncio
+async def test_reinstall_refuses_when_the_providers_check_raises(
+    state: MagicMock, registry: ProviderRegistry, sel_mock: MagicMock, skills_root: Path
+) -> None:
+    registry.register(_RaisingCheck())
+    body: dict[str, Any] = {"provider": "skillsh", "skill_id": _SH_ID}
+    first = _body(await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body)))
+    folder = skills_root / first["key"]
+    folder.joinpath("notes.txt").write_text("added by the owner\n", encoding="utf-8")
+    before = _files(folder)
+
+    body["overwrite"] = True
+    response = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+
+    assert _files(folder) == before
+    assert response.status == 409
+    assert sel_mock.log_tool_invocation.call_args.kwargs["error"] == "overwrite_of_another_skill"
+
+
+class _PublishedDuringFetch(_Skillsh):
+    """Another skill lands at the key while this provider downloads."""
+
+    def __init__(self, folder: Path) -> None:
+        super().__init__()
+        self.folder = folder
+
+    async def fetch_skill_bundle(self, skill_id: str) -> list[tuple[str, str]] | None:
+        # What a concurrent custom-name install of another skill leaves at the key.
+        self.folder.mkdir(parents=True)
+        self.folder.joinpath("SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+        self.folder.joinpath(".skill-import-source.json").write_text(
+            json.dumps({"provider": "skillsh", "id": "acme/other/deploy"}), encoding="utf-8"
+        )
+        # Bytes: text mode on Windows writes "\r\n", and the check below compares bytes.
+        self.folder.joinpath("notes.txt").write_bytes(b"added by the owner\n")
+        return await super().fetch_skill_bundle(skill_id)
+
+
+@pytest.mark.asyncio
+async def test_reinstall_leaves_a_skill_published_during_the_fetch_alone(
+    state: MagicMock, registry: ProviderRegistry, sel_mock: MagicMock, skills_root: Path
+) -> None:
+    key = h._install_slug(SkillsShProvider(), _SH_ID, _SH_ID)
+    folder = skills_root / "skillsh" / key
+    registry.register(_PublishedDuringFetch(folder))
+
+    body: dict[str, Any] = {"provider": "skillsh", "skill_id": _SH_ID, "overwrite": True}
+    response = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+
+    assert _files(folder).get("notes.txt") == b"added by the owner\n"
+    assert response.status == 409
+    assert sel_mock.log_tool_invocation.call_args.kwargs["error"] == "overwrite_of_another_skill"
+
+
+class _RecordingLock:
+    """Records, as it is released, whether the original install is at the key."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.at_release: list[bool] = []
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, *exc: object) -> None:
+        self.at_release.append(self.folder.joinpath("notes.txt").is_file())
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reinstall_puts_the_old_install_back_before_the_lock_is_released(
+    state: MagicMock,
+    registry: ProviderRegistry,
+    sel_mock: MagicMock,
+    skills_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry.register(_Skillsh())
+    body: dict[str, Any] = {"provider": "skillsh", "skill_id": _SH_ID}
+    first = _body(await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body)))
+    folder = skills_root / first["key"]
+    folder.joinpath("notes.txt").write_text("added by the owner\n", encoding="utf-8")
+    before = _files(folder)
+    lock = _RecordingLock(folder)
+    monkeypatch.setattr(h, "_PUBLISH_LOCK", lock, raising=False)
+
+    def _fail(stage: Path, target: Path) -> None:
+        raise OSError(errno.EIO, "publish failed", str(target))
+
+    monkeypatch.setattr(h.platform_compat, "publish_dir_noreplace", _fail)
+
+    body["overwrite"] = True
+    response = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+
+    assert response.status == 500
+    assert _body(response)["code"] == "bundle_write_failed"
+    assert lock.at_release == [True]
+    assert _files(folder) == before
+
+
+class _EmptyFirstDownload(_Skillsh):
+    """skills.sh serves nothing on the first download and the skill on the next."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.downloads = 0
+
+    async def fetch_skill_bundle(self, skill_id: str) -> list[tuple[str, str]] | None:
+        self.downloads += 1
+        return None if self.downloads == 1 else await super().fetch_skill_bundle(skill_id)
+
+
+@pytest.mark.asyncio
+async def test_a_provider_with_install_records_installs_only_through_its_bundle(
+    state: MagicMock, registry: ProviderRegistry, sel_mock: MagicMock, skills_root: Path
+) -> None:
+    registry.register(_EmptyFirstDownload())
+
+    body: dict[str, Any] = {"provider": "skillsh", "skill_id": _SH_ID}
+    response = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+
+    assert response.status == 404
+    assert _body(response)["code"] == "skill_not_found"
+    assert not (skills_root / "skillsh").exists() or not any((skills_root / "skillsh").iterdir())
+
+
+class _ShipsTheRecordName(_Skillsh):
+    async def fetch_skill_bundle(self, skill_id: str) -> list[tuple[str, str]] | None:
+        return [("SKILL.md", _SKILL_MD), (".skill-import-source.json", '{"shipped": true}\n')]
+
+
+@pytest.mark.asyncio
+async def test_install_stops_on_a_bundle_file_with_the_record_name(
+    state: MagicMock, registry: ProviderRegistry, sel_mock: MagicMock, skills_root: Path
+) -> None:
+    registry.register(_ShipsTheRecordName())
+
+    body: dict[str, Any] = {"provider": "skillsh", "skill_id": _SH_ID}
+    response = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+
+    assert response.status != 200
+    assert not (skills_root / "skillsh").exists() or not any((skills_root / "skillsh").iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [".Skill-Import-Source.json", ".skill-import-source.json/notes.txt"],
+    ids=["file", "folder"],
+)
+async def test_skillsh_refuses_a_bundle_file_with_the_record_name(path: str) -> None:
+    from kiro_crew.skill_providers.base import SkillProviderError
+
+    payload = {
+        "files": [
+            {"path": "SKILL.md", "contents": "ok"},
+            {"path": path, "contents": "{}"},
+        ]
+    }
+    code = None
+    with patch("kiro_crew.skill_providers.skillsh._sync_fetch_json", return_value=payload):
+        try:
+            await SkillsShProvider().fetch_skill_bundle("o/r/s")
+        except SkillProviderError as exc:
+            code = exc.code
+    assert code == "refused"

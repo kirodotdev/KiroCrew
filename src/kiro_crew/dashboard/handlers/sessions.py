@@ -633,7 +633,7 @@ def _publish_usage(
     global _usage_cache_user_id
     if _names_account(payload):
         # Another account's usage-limit hold ends here.
-        usage_limit_pause.note_account((vault_fp, user_id))
+        usage_limit_pause.note_account((vault_fp, user_id), payload.get("email"))
     _usage_cache = payload
     _usage_cache_ts = time.time()
     _usage_cache_vault_fp = vault_fp

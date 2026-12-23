@@ -1,11 +1,14 @@
-"""The first call of the AWS access tool for an identity reaches a person, and only a person.
+"""The first call of the AWS access tool for an identity asks a person, unless a mode answers.
 
 Every caller that could answer a permission request on its own asks
 ``person_ask`` first, and ``person_ask`` asks :func:`first_use`. For a call of
 the access tool it answers :data:`TERM` until a person has confirmed the account
-and role the call resolves to: no approval mode, grant or trusted pattern
-answers such a call, a surface with nobody to ask refuses it, and its waiting
-card is left open by a later Trust or YOLO sweep.
+and role the call resolves to. A live YOLO and a chat's Trust answer such a call
+with no card, in every kind of session (``person_ask.held_past_trust``), and the
+confirm is then recorded as the mode's, for that session alone
+(:func:`answered_by`). Nothing else does: no grant, hook rule or trusted pattern, no
+channel sender's own Trust, which is not the owner's, and a surface with nobody to ask
+and neither mode refuses it.
 
 Once a person has confirmed that identity in any chat of this gateway, a call
 that resolves to it is not held: it is an ordinary tool call, answered as the
@@ -107,3 +110,11 @@ async def first_use(event: Any) -> str:
         except Exception:  # noqa: BLE001
             pass
     return TERM
+
+
+def answered_by(event: Any, mode: str) -> None:
+    """Record that approval *mode* (``yolo``, ``trust``) answers *event*, when it is a call
+    of the access tool, so the audit row of its confirm names the mode; ``""`` for a
+    person's answer."""
+    if state.is_access_call(event):
+        state.note_answered_by(getattr(event, "tool_call_id", "") or "", mode)

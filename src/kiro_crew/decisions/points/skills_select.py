@@ -68,6 +68,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import cut_head, without_unread_keys
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.local_models import is_loopback_endpoint
@@ -446,6 +447,11 @@ def screen_candidates(candidates: Sequence[dict[str, str]]) -> list[dict[str, st
     are truncated because they are prose. Keys are not, for the reason
     :data:`~kiro_crew.decisions.points.MAX_KEY_CHARS` exists: an over-long key is
     dropped by the enumerator instead.
+
+    A description is a skill file's own text, not redacted, so it is cut with
+    ``credential_cut.cut_head``: a key in it is sent whole, and the gate refuses
+    the request, or not at all. One it would not read behind the quotes of a JSON field
+    is replaced (``without_unread_keys``).
     """
     local = is_loopback_endpoint(_gate.configured_endpoint())
     cap = LOCAL_MAX_CANDIDATES if local else MAX_CANDIDATES
@@ -454,12 +460,8 @@ def screen_candidates(candidates: Sequence[dict[str, str]]) -> list[dict[str, st
         key = str(candidate.get("key", ""))
         if not key or len(key) > MAX_KEY_CHARS:
             continue
-        rows.append(
-            {
-                "key": key,
-                "description": str(candidate.get("description", ""))[:MAX_DESCRIPTION_CHARS],
-            }
-        )
+        description = cut_head(str(candidate.get("description", "")), MAX_DESCRIPTION_CHARS)
+        rows.append({"key": key, "description": without_unread_keys(description)})
     return rows
 
 
@@ -628,8 +630,9 @@ def candidates_from_loader(
     # Score descending, then key, so the cap keeps the same menu on every run for
     # the same tree and message.
     scored.sort(key=lambda row: (-row[0], row[1]))
+    # Descriptions go whole: screen_candidates cuts each one where no key is halved.
     return [
-        {"key": key, "description": description[:MAX_DESCRIPTION_CHARS]}
+        {"key": key, "description": description}
         for _score, key, description in scored[:MAX_CANDIDATES]
     ]
 

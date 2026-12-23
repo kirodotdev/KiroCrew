@@ -710,6 +710,7 @@ async def test_start_definition_starts_an_app_run_only_when_the_revision_is_allo
     svc = WorkflowService.__new__(WorkflowService)
     svc._context_builder = None
     svc._task_runner = None
+    svc._session_port = None
     definition = {
         "id": "wfd_1",
         "slug": "nightly",

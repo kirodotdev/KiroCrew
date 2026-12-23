@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.approval_posture import trust_carries
+from kiro_crew.dashboard.workflow_step_mode import RunLaunches
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState
@@ -78,14 +79,15 @@ class WorkflowSessionPort:
 
     def __init__(self, state: "DashboardState") -> None:
         self._state = state
+        #: Whether each run's steps follow the mode of the chat that started it.
+        self.launches = RunLaunches(state)
 
     # --- shared guards ---
     def _ceiling(self, launching: Any) -> int:
         """The posture the launching session can pass on NOW; ``normal`` once it is gone.
 
-        A Crew Mode card trust (``_trust_card_scoped``) covers that session and the
-        subagents it spawns, not the sessions it starts (``trust_carries``), so it
-        sets no ``trust`` ceiling for a workflow it launched.
+        A trust that does not carry now (``trust_carries``: a job's wake that takes no
+        grant) sets no ``trust`` ceiling for a workflow it launched.
         """
         live = self._state.get_slot(launching.key)
         if live is not launching:
@@ -313,6 +315,8 @@ class WorkflowSessionPort:
                 message=str(message),
                 caller_fenced=True,
                 via=WORKFLOW_SEND_VIA,
+                # The run's words are as much the owner's crew's as the turn that started it.
+                outside_text=self.launches.of_run(run_id, caller_session_key).lender is None,
             )
         except sc.SessionControlError as exc:
             raise self._refuse(

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest'
 import { screen, waitFor, fireEvent } from '@testing-library/react'
-import ChannelPage from '../pages/ChannelPage'
+import ChannelPage, { MentionInput, mapChannel } from '../pages/ChannelPage'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 
@@ -89,5 +89,32 @@ describe('ChannelPage — IME composition Enter guard', () => {
     // Enter selects the highlighted agent (does not send the message).
     await waitFor(() => expect(ta.value).toContain('Researcher'))
     expect(vi.mocked(api).channelPost).not.toHaveBeenCalled()
+  })
+})
+
+// A room poll can mark the highlighted member done while another stays listed:
+// the highlight follows the shorter list, so Enter picks a row that exists.
+describe('MentionInput — a roster that shrinks under the highlight', () => {
+  it('picks the member still listed on Enter', async () => {
+    const roster = (secondState: string) => mapChannel({
+      id: 'ch1', topic: 'Test Channel', messages: [],
+      members: {
+        a1: { id: 'a1', role: 'Researcher', state: 'listening' },
+        a2: { id: 'a2', role: 'Reviewer', state: secondState },
+      },
+    }).agents
+    const onChange = vi.fn()
+    const input = (value: string, secondState: string) => (
+      <MentionInput agents={roster(secondState)} value={value} onChange={onChange} onSend={() => {}} />
+    )
+    const { rerender } = renderWithProviders(input('', 'listening'))
+    fireEvent.change(screen.getByPlaceholderText(PLACEHOLDER), { target: { value: '@' } })
+    rerender(input('@', 'listening'))
+    const ta = screen.getByPlaceholderText(PLACEHOLDER)
+    await waitFor(() => expect(screen.getByRole('listbox', { name: 'Mention suggestions' })).toBeInTheDocument())
+    fireEvent.keyDown(ta, { key: 'ArrowDown' })
+    rerender(input('@', 'done'))
+    fireEvent.keyDown(ta, { key: 'Enter' })
+    expect(onChange).toHaveBeenLastCalledWith('@Researcher ')
   })
 })

@@ -539,8 +539,8 @@ class TestPriorTurns:
             session_key="chat-1",
             advertised=["model-c"],
             history_source=lambda: [
-                {"role": "user", "content": "a" * 300},
-                {"role": "assistant", "content": "b" * 400},
+                {"role": "user", "content": "a " * 150},
+                {"role": "assistant", "content": "b " * 200},
             ],
         )
         assert routed is not None

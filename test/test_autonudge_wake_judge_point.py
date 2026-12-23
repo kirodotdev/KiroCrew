@@ -10,20 +10,61 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import pathlib
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from autonudge_wake_judge_helpers import _restore_judge_process_globals  # noqa: F401 - fixture
 from autonudge_wake_judge_helpers import answers
-from redaction_structured_cases import jwt
+from credential_cut_cases import CUT_CORPUS, spans_of
+from redaction_structured_cases import PEM_BEGIN_PLAIN, jwt, session_token
 
 from kiro_crew import autonudge_judge as judge
+from kiro_crew import irq
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
+from kiro_crew.decisions import gate
 from kiro_crew.decisions.points import nudge_wake as point
 from kiro_crew.irq import Outcome
+from kiro_crew.probes import gh_pr
 from kiro_crew.testing.synthetic_credentials import github_classic
+
+
+def _observation(**fields: Any) -> gh_pr.PrObservation:
+    base: dict[str, Any] = {
+        "repo": "acme/widgets",
+        "pr": 42,
+        "host": "github.com",
+        "status": gh_pr.STATUS_OK,
+        "observed_at": 1_800_000_000.0,
+        "state": "OPEN",
+        "head": "a" * 40,
+    }
+    return gh_pr.PrObservation(**{**base, **fields})
+
+
+def _pr_rows(*bodies: str, first_seen: bool = True) -> list[dict[str, Any]]:
+    """The evidence one tick reads from a pull request with these comments, newest first,
+    through the fetcher's own remarks and the judge's own rendering."""
+    clock = 1_800_000_000.0
+    comments = [
+        {
+            "id": f"c{n}",
+            "createdAt": datetime.fromtimestamp(clock - 60 * (n + 1), timezone.utc).isoformat(),
+            "author": {"login": "a-reviewer"},
+            "body": body,
+        }
+        for n, body in enumerate(bodies)
+    ]
+    remarks, total = gh_pr._remarks({"comments": comments}, clock)
+    observation = _observation(remarks=remarks, remarks_total=total)
+    facts = observation.as_facts()
+    for row in facts["remarks"]:
+        row["first_seen_this_tick"] = first_seen
+    payload = judge.with_remark_bodies(facts, observation.bodies())
+    return judge.pr_evidence(payload, "acme/widgets#42", now_ts=clock)
 
 
 def _refused_row(first_seen: bool | None) -> dict[str, object]:
@@ -772,14 +813,14 @@ class TestStateBounds:
                     "source": "s",
                     "kind": point.KIND_TRANSCRIPT_TAIL,
                     "age_s": 1.0,
-                    "text": "y" * 9_000,
+                    "text": "y " * 4_500,
                 }
             ],
         )
         assert len(state["since_last_tick"][0]["text"]) == point.MAX_ITEM_CHARS
 
     def test_instruction_is_clipped(self) -> None:
-        state = point.build_state("i" * 9_000)
+        state = point.build_state("i " * 4_500)
         assert len(state["loop"]["instruction"]) == point.MAX_INSTRUCTION_CHARS
 
     def test_last_verdict_is_carried(self) -> None:
@@ -1037,7 +1078,7 @@ class TestStateBounds:
 
     def test_a_body_longer_than_the_item_bound_is_clipped(self) -> None:
         item = point.evidence_item(
-            "pr:o/r#1 by a-reviewer", point.KIND_PR_COMMENT, 10.0, "x" * 5_000
+            "pr:o/r#1 by a-reviewer", point.KIND_PR_COMMENT, 10.0, "x " * 2_500
         )
         assert item is not None
         assert len(item["text"]) == point.MAX_ITEM_CHARS
@@ -1134,6 +1175,76 @@ class TestEmptyDelta:
         verdict = asyncio.run(point.judge_tick("watch", evidence=rows, dropped=0))
         assert verdict.outcome is Outcome.FALLBACK
         assert "could not send every evidence item" in verdict.body
+
+    @pytest.mark.parametrize("kind", ["private-key-block", "vendor-key"])
+    def test_a_fresh_remark_whose_cut_crosses_a_key_fires_the_tick(self, kind: str) -> None:
+        """A key starts inside a remark's cap and runs past it. The cut leaves it out, and the
+        scrub finds nothing in the words before it, so the loss itself is counted."""
+        body = "Please rotate this:\n" + PEM_BEGIN_PLAIN + "\n" + ("QUJD" * 16 + "\n") * 20
+        if kind == "vendor-key":
+            body = "w " * 335 + "sk-" + "a1B2c3D4e5" * 3 + " in the log"
+        verdict = asyncio.run(point.judge_tick("watch", evidence=_pr_rows(body), dropped=0))
+        assert verdict.outcome is Outcome.FALLBACK
+        assert "could not send every evidence item" in verdict.body
+
+    @pytest.mark.parametrize("first_seen", [True, False])
+    def test_a_key_the_total_budget_leaves_out_is_counted_once_while_new(self, first_seen) -> None:
+        """The second cut, against all bodies together, and the tick after the remark was seen."""
+        key = "sk-" + "a1B2c3D4e5" * 3
+        bodies = [("w " * 700)[:699] + "w"] * 3 + [("w " * 700)[:399] + "w"]
+        last = "w " * 140 + key + " and more words after it"
+        trace: dict[str, Any] = {}
+        point.build_state("w", evidence=_pr_rows(*bodies, last, first_seen=first_seen), trace=trace)
+        assert trace["scrubbed"] == 1 and trace["scrubbed_fresh"] == int(first_seen)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "the key is ghp_\x1b[0m" + github_classic()[4:],
+            "+AWS_SESSION_TOKEN=" + session_token() + "\nis in the diff",
+        ],
+        ids=["control-code-in-the-key", "key-read-at-a-line-start"],
+    )
+    def test_a_remark_whose_key_the_rendering_hides_is_a_refusal(self, body: str) -> None:
+        trace: dict[str, Any] = {}
+        assert gate.scrub_reason("", [], unclipped=body) is not None
+        state = point.build_state("watch", evidence=_pr_rows(body), trace=trace)
+        assert trace["scrubbed_fresh"] == 1
+        assert point.KIND_PR_COMMENT not in [row["kind"] for row in state["since_last_tick"]]
+
+    def test_text_the_cut_keeps_nothing_of_is_a_refusal(self) -> None:
+        """One run with no space past the cap: the item would say nothing but the mark."""
+        run = "https://example.com/" + "a" * point.MAX_ITEM_CHARS
+        refusals: dict[str, int] = {}
+        assert point.evidence_item("s", point.KIND_TRANSCRIPT_TAIL, 1.0, run, refusals) is None
+        assert refusals == {"scrubbed": 1, "scrubbed_fresh": 1}
+        assert point.evidence_item("s", point.KIND_TRANSCRIPT_TAIL, 1.0, f"see {run}", refusals)
+        verdict = asyncio.run(point.judge_tick("watch", evidence=_pr_rows(run), dropped=0))
+        assert verdict.outcome is Outcome.FALLBACK
+        assert "could not send every evidence item" in verdict.body
+
+    def test_a_remark_the_budget_leaves_no_room_for_is_not_a_refusal(self) -> None:
+        """Three characters are left for it: its length is why it goes, not a key."""
+        bodies = [("w " * 700)[:699] + "w"] * 3 + [("w " * 700)[:696] + "w"]
+        trace: dict[str, Any] = {}
+        rows = _pr_rows(*bodies, "Please rename this field")
+        point.build_state("watch", evidence=rows, trace=trace)
+        assert trace["scrubbed"] == 0
+        assert rows[-1]["text"].endswith("(body clipped), no body text")
+
+    def test_an_ordinary_long_remark_is_not_counted_as_a_refusal(self) -> None:
+        trace: dict[str, Any] = {}
+        rows = _pr_rows("It is needed. " * 100)
+        assert any("(body clipped)" in row["text"] for row in rows)
+        point.build_state("watch", evidence=rows, trace=trace)
+        assert trace["scrubbed"] == 0 and trace["scrubbed_fresh"] == 0
+
+    def test_an_item_whose_own_cut_leaves_a_key_out_is_a_refusal(self) -> None:
+        key = "sk-" + "a1B2c3D4e5" * 3
+        text = ("w " * point.MAX_ITEM_CHARS)[: point.MAX_ITEM_CHARS - 20] + key + " tail"
+        refusals: dict[str, int] = {}
+        assert point.evidence_item("s", point.KIND_TRANSCRIPT_TAIL, 1.0, text, refusals) is None
+        assert refusals == {"scrubbed": 1, "scrubbed_fresh": 1}
 
     def test_a_repeated_scrub_refusal_does_not_fire_the_tick(self) -> None:
         """A repeated refusal does not fire, pinned at the verdict rather than the counter.
@@ -1264,6 +1375,91 @@ class TestNothingNewIsLostAndJudgedCalm:
         rows.append(_session_row(1.0, "WORKING"))
         verdict = asyncio.run(point.judge_tick("watch", evidence=rows, dropped=0))
         assert "could not send every evidence item" not in verdict.body
+
+
+#: Where a check run's name can hold a key, as ``(workflow name, check name)``: at its
+#: start, after words, and across each cap the name meets on its way to the judge.
+_NAME_PLACES = {
+    "start": lambda key: ("CI", key),
+    "after-words": lambda key: ("CI", f"deploy (linux) | {key}"),
+    "across-the-name-cap": lambda key: ("CI", "w " * 50 + key),
+    "across-the-lane-cap": lambda key: ("build " * 19, "w " * 45 + key),
+    "workflow": lambda key: (f"run {key}", "test"),
+}
+
+
+def _asked_about(*items: dict[str, Any]) -> str:
+    """The judge's request for a board of *items*, from the forge's rows to the wire."""
+    asked: list[str] = []
+
+    async def spy(_point: str, state: Any, questions: Any, **_kwargs: Any) -> None:
+        asked.append(json.dumps([state, [q.prompt for q in questions]], ensure_ascii=False))
+
+    checks, _seen, _chosen = gh_pr._collapse(list(items))
+    facts = _observation(checks=checks, checks_complete=True).as_facts()
+    rows = judge.pr_evidence(facts, "acme/widgets#42", now_ts=1_800_000_000.0)
+    with patch("kiro_crew.decisions.decide", spy):
+        asyncio.run(point.judge_tick("watch", evidence=rows, dropped=0))
+    assert len(asked) == 1, "the board alone is asked about"
+    return asked[0]
+
+
+@pytest.mark.parametrize("place", _NAME_PLACES)
+def test_no_request_holds_part_of_a_key_from_a_check_run(place: str) -> None:
+    """A label's fold rewrites quotes, "=", "&", "@" and line breaks, which most keys are
+    read by, so the gate finds nothing in the folded name. Every key the detector knows."""
+    fold = irq._SAFE_LABEL_RE
+    held, tried = [], 0
+    for case, text in CUT_CORPUS:
+        workflow, name = _NAME_PLACES[place](text)
+        item = {"name": name, "workflowName": workflow, "conclusion": "FAILURE"}
+        raw = workflow + "\n" + name
+        spans = spans_of(raw)
+        if not spans:
+            continue  # words before it leave nothing the detector reads
+        tried += 1
+        outside, at = "", 0
+        for start, end in spans:
+            outside, at = outside + raw[at:start] + "\n", end
+        outside = fold.sub("_", outside + raw[at:])
+        request = _asked_about(item)
+        for start, end in spans:
+            value = fold.sub("_", raw[start:end])
+            parts = {value[i : i + 6] for i in range(max(1, len(value) - 5))}
+            if [part for part in parts if part in request and part not in outside]:
+                held.append(case)
+    assert tried > 150
+    assert held == [], f"{len(held)} of {tried} requests hold part of a key: {held[:5]}"
+
+
+def test_check_names_that_differ_only_in_a_key_stay_two_lanes() -> None:
+    def run(key: str, conclusion: str, started: str) -> dict[str, Any]:
+        name = f"deploy --password '{key}' to staging"
+        return {"name": name, "conclusion": conclusion, "startedAt": started}
+
+    one, two = "correct horse battery1", "correct horse battery2"
+    board = [
+        run(one, "FAILURE", "2026-01-01T00:00:00Z"),
+        run(two, "SUCCESS", "2026-01-02T00:00:00Z"),
+    ]
+    checks, _seen, _chosen = gh_pr._collapse(board)
+    assert sorted(row.bucket for row in checks) == ["failing", "passing"]
+    assert len({row.name for row in checks}) == 1, "the label itself says nothing of the key"
+    # A re-run of one of them is still that lane.
+    again, _seen, _chosen = gh_pr._collapse([*board, run(one, "SUCCESS", "2026-01-03T00:00:00Z")])
+    assert [row.bucket for row in again] == ["passing", "passing"]
+
+
+def test_the_digest_of_a_long_label_does_not_depend_on_its_key() -> None:
+    """So no guess at a short key can be checked against it, while the rest of the name can
+    still tell two lanes apart."""
+
+    def label(key: str, tail: str) -> str:
+        return irq.sanitize_label(f"deploy password={key} " + "step " * 30 + tail)
+
+    assert label("hunter2222", "linux") == label("Zq8Lm3Xv7R", "linux")
+    assert label("hunter2222", "linux") != label("hunter2222", "windows")
+    assert label("hunter2222", "linux")[-9] == "#"
 
 
 class TestJudgeTickFallsOpen:

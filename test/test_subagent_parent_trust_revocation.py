@@ -8,6 +8,7 @@ tool request, for its own parent and for every ancestor its parent run recorded.
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -271,6 +272,43 @@ async def test_a_continuation_rests_on_its_founders_trust(founder, expected) -> 
     store.set_approval_policy(founder, "")
 
     assert (policy, ask_key, before, revoked is not None and revoked()) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", ["operators_setting", "spawns_own"])
+@pytest.mark.parametrize("parent_on_trust", [True, False])
+async def test_a_grant_beside_the_parents_trust_does_not_hide_it(grant, parent_on_trust) -> None:
+    """``auto_approve_subagent_tools``, or the spawn's own ``"auto"``, approves without the
+    parent, so it empties the lineage and is no mode. A job on Trust is still one: its
+    sub-agent's first AWS use is answered, until the job is taken off Trust."""
+    from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
+    from kiro_crew.subagent_manager import turn_session
+
+    job = "cron:job-1"
+    store = _store(job)
+    if not parent_on_trust:
+        store.set_approval_policy(job, "")
+    manager, info, _ = _child(store, job, lambda: None)
+    if grant == "operators_setting":
+        manager._ctx_builder.hooks.auto_approve_subagent_tools = True
+    else:
+        info.approval_mode = "auto"
+    with patch("kiro_crew.subagent.sel"):
+        policy, ask_key = await turn_session.resolve_parent_policy(manager._run_events, info)
+    assert (policy, info._approval_lineage) == ("auto", ())
+    ladder = manager._run_events._permission_policy(
+        info,
+        spec=TurnSpecHooks([], None, False, False),
+        parent_policy=policy,
+        ask_key=ask_key,
+        consult=MagicMock(),
+        sel=MagicMock(),
+        log=logging.getLogger("kiro_crew.subagent"),
+        parent_revoked=turn_session.parent_trust_revoked(store, info._approval_lineage),
+    )
+    assert ladder.mode() == ("trust" if parent_on_trust else "")
+    store.set_approval_policy(job, "")
+    assert ladder.mode() == ""
 
 
 def test_a_revocation_is_kept_while_evicted_under_either_slack_spelling() -> None:

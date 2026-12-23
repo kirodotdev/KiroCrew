@@ -365,6 +365,7 @@ def test_prerelease_record_waits_for_test_gate_and_all_publish_lanes() -> None:
         "publish-linux-rpm-x64",
         "publish-linux-rpm-arm64",
         "publish-docker",
+        "publish-helm",
         "sign-and-notarize",
         "sign-and-notarize-arm64",
         "sign-and-notarize-x64",
@@ -380,6 +381,7 @@ def test_prerelease_record_waits_for_test_gate_and_all_publish_lanes() -> None:
         "publish-linux-rpm-x64",
         "publish-linux-rpm-arm64",
         "publish-docker",
+        "publish-helm",
         "sign-and-notarize",
         "sign-and-notarize-arm64",
         "sign-and-notarize-x64",
@@ -476,6 +478,7 @@ REQUIRED_PUBLICATION_LANES = (
     "publish-cli",
     *LINUX_LANES,
     "publish-docker",
+    "publish-helm",
     *MAC_LANES,
 )
 

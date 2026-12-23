@@ -287,3 +287,20 @@ async def test_a_registry_registration_waits_for_a_contended_consent_lock(
     assert await asyncio.wait_for(task, 30) == ""
     thread.join(30)
     assert consent.read_grants() == []
+
+
+@pytest.mark.asyncio
+async def test_a_registry_registration_keeps_consent_behind_a_record_that_does_not_read(
+    app_home,
+) -> None:
+    """A record that is there but does not read is refused by the registration before
+    anything changes, so the registry path does not clear its memory consent first."""
+    from kiro_crew.apps import manager as apps_manager
+    from kiro_crew.apps.registry_pipeline import install as registry_install
+
+    _write_grants({"provider_id": PID, "app_version": "1.0.0", "egress": True, "granted_at": 1.0})
+    root = apps_manager.app_dir("acme-mem")
+    root.mkdir(parents=True, exist_ok=True)
+    (root / apps_manager.INSTALLED_META_FILENAME).write_text("{not json", encoding="utf-8")
+    assert await registry_install._clear_earlier_memory_consent("acme-mem") == ""
+    assert len(consent.read_grants()) == 1

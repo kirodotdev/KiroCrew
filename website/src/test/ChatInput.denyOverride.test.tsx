@@ -11,7 +11,7 @@ vi.mock('../pierre', async () => {
   return { ...actual, PierreCode: ({ file }: { file: { contents: string } }) => <PlainCodeFallback text={file.contents} /> }
 })
 
-import { act, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
@@ -155,6 +155,38 @@ describe('ChatInput security-rule override card', () => {
     fireEvent.click(screen.getByTestId('deny-override-trigger'))
     const session = screen.getAllByRole('menuitem').find(b => b.textContent?.startsWith('Allow for this session'))!
     expect(session.textContent).toBe(label)
+  })
+
+  it.each([
+    ['cloud', '1', 'Allow for this session: cloud resource changes'],
+    ['permissions', '1', 'Allow for this session: file permission changes'],
+    ['', '1', 'Allow for this session: what this rule blocks'],
+    ['cloud', '1\naws ec2', 'Allow for this session: cloud resource changes and all aws ec2 commands'],
+    ['', '1\naws ec2\nlimit:git push', 'Allow for this session: what this rule blocks, all aws ec2 commands, and git push'],
+  ])('under Trust offers one button that names every scope a yes covers (%s, %j), with no menu', async (family, covers, name) => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ deny_override_session_only: covers, deny_override_family: family })) })
+    expect(screen.queryByTestId('deny-override-trigger')).toBeNull()
+    expect(screen.queryByTestId('deny-override-once')).toBeNull()
+    // Reject, then the allow, as on every other card.
+    const allow = screen.getByRole('button', { name })
+    expect(screen.getByRole('button', { name: 'Reject' }).compareDocumentPosition(allow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.approveChatSlot).toHaveBeenCalledExactlyOnceWith('slot-1', 'deny_override_session', expect.objectContaining({ origin: 'native', request_mid: 'mid-1' })))
+  })
+
+  it('says when the refused command cannot be undone', () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ deny_override_irreversible: 'Terminated instances cannot be recovered.' })) })
+    const warning = within(screen.getByTestId('deny-override-warning'))
+    expect(warning.getByTestId('high-risk-line')).toHaveTextContent('this cloud command cannot be undone.')
+    expect(warning.getByTestId('soft-confirm-why')).toHaveTextContent('Terminated instances cannot be recovered.')
+  })
+
+  it('offers Allow once alone for a rule held for a person', async () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ deny_override_once_only: '1' })) })
+    expect(screen.queryByTestId('deny-override-trigger')).toBeNull()
+    expect(screen.queryByTestId('deny-override-session')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    await waitFor(() => expect(api.approveChatSlot).toHaveBeenCalledExactlyOnceWith('slot-1', 'deny_override_once', expect.objectContaining({ origin: 'native', request_mid: 'mid-1' })))
   })
 
   it('names every family the warning line knows on the session row too', async () => {

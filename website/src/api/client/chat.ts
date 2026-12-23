@@ -375,11 +375,11 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       }).then(j).then(receipt => { noteCrewSteerReceipt(worker, receipt); return receipt })
     },
     /** Decide one of a root's workers' pending tool approvals from the root's
-     *  approval card: Approve or Reject once, or Trust this worker
-     *  (`POST .../crew-workers/{worker}/approve`, the per-slot approve route on the
-     *  worker's own slot). */
-    crewWorkerApprove: (root: string, worker: string, action: 'approve' | 'reject' | 'trust', requestId: string, requestMid: string, requestInstance = ''): Promise<{ ok?: boolean }> =>
-      post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/' + encodeURIComponent(worker) + '/approve', { action, request_id: requestId, request_mid: requestMid, request_instance: requestInstance }).then(j),
+     *  approval card: Approve or Reject once, Trust this worker, or a deny-rule override
+     *  card's own allows (`POST .../crew-workers/{worker}/approve`, the per-slot approve
+     *  route on the worker's own slot). `scope` as on `decideApproval`. */
+    crewWorkerApprove: (root: string, worker: string, action: 'approve' | 'reject' | 'trust' | 'deny_override_once' | 'deny_override_session', requestId: string, requestMid: string, requestInstance = '', scope?: 'session'): Promise<{ ok?: boolean }> =>
+      post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/' + encodeURIComponent(worker) + '/approve', { action, request_id: requestId, request_mid: requestMid, request_instance: requestInstance, ...(scope ? { scope } : {}) }).then(j),
     /** How many tabs this gateway's startup restore listed but could not show.
      *
      *  `reported: false` means the restore has not answered yet, which is not the

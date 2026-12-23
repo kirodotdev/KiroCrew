@@ -244,6 +244,16 @@ describe('command center projection', () => {
     expect(model.attention.map(a => a.id)).toEqual(['native-approval:root:same:row-same', 'native-approval:child:same:row-same'])
     expect(model.attention.map(a => a.approvalMode)).toEqual(['normal', 'trust_reads'])
   })
+  it('keeps what a yes covers for the session on a native approval', () => {
+    const approval = { origin: 'native' as const, request_mid: 'row', request_id: 'req', tool: 'shell', tool_input: 'aws ec2 x', tool_kind: 'execute', session_allow: 'aws ec2' }
+    const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval })] }))
+    expect(model.attention[0].approval?.session_allow).toBe('aws ec2')
+  })
+  it('lists a security-rule override with no buttons, whichever registry holds it', () => {
+    const approval = { origin: 'native' as const, request_mid: 'row', request_id: 'req', tool: 'shell', tool_input: 'x', tool_kind: 'execute', deny_override: '1' }
+    const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval })] }))
+    expect(model.attention.map(a => [a.id, a.approval])).toEqual([['session-approval:root', undefined]])
+  })
   it('counts only explicit failed and stalled runs as blocked', () => {
     const model = buildCommandCenter(sources({ subagents: { root: {
       running: agent('running'), error: agent('error', { status: 'error', error: 'failed' }),

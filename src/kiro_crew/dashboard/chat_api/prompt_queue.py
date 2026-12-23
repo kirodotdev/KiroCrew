@@ -69,6 +69,7 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
     from kiro_crew.dashboard import steer_retract
 
     steer_retract.settle_cancelled_requeue(state, slot, _entry)
+    steer_retract.forget_refused_steer(slot)
     slot.invalidate_source_links()
     # A cross-session delivery has a sender holding a "queued, will run later"
     # receipt, and the retracted card below is on this session, which the sender
@@ -147,6 +148,7 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
             },
             status=409,
         )
+    from kiro_crew.dashboard import outside_text
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
     if not slot.queue_edit_by_id(
@@ -161,6 +163,7 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
     # renumbered when the edit dropped one), so the row and the broadcast echo
     # the ENTRY, not the request body.
     entry = next((i for i in slot._queue if i["id"] == queue_id), None)
+    outside_text.note_queue_edit(slot, queue_id, by_app=bool(request.get("app", "")))
     stored = entry.get("content") if entry is not None else None
     if isinstance(stored, str):
         content = stored

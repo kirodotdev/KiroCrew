@@ -100,7 +100,8 @@ function BuiltinDenyRow({ rule, dimmed, onToggle, onScope, scopeBusy, error, err
         ) : scoped && rule.scope ? (
           <span className={dimmed ? 'opacity-50' : ''}><ScopeChip stop={rule.scope} /></span>
         ) : (
-          <span className={`shrink-0 ${dimmed ? 'opacity-50' : ''}`}>
+          <span className={`flex items-center gap-1.5 shrink-0 ${dimmed ? 'opacity-50' : ''}`}>
+            {rule.scope_held && rule.enabled && <ScopeChip stop="yolo" />}
             <Toggle checked={rule.enabled} onChange={onToggle} label={rule.description} />
           </span>
         )}
@@ -125,7 +126,7 @@ function BuiltinDenyRow({ rule, dimmed, onToggle, onScope, scopeBusy, error, err
           )}
           {scoped && rule.scope && (
             <div className="mt-2 ml-6">
-              <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} minStop={rule.scope_min} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.description })} />
+              <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} minStop={rule.scope_min} maxStop={rule.scope_max} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.description })} />
             </div>
           )}
           <pre className="mt-1.5 ml-6 overflow-x-auto rounded-md bg-bg-elevated border border-border px-2.5 py-1.5 text-[12px] font-mono text-muted whitespace-pre-wrap break-all">{rule.pattern}</pre>
@@ -271,7 +272,10 @@ function CustomDenyRow({ rule, onToggle, onScope, scopeBusy, onEdit, onDelete, m
             <ScopeChip stop={rule.scope} />
           </Btn>
         ) : (
-          <Toggle checked={rule.enabled} onChange={onToggle} label={rule.pattern} />
+          <span className="flex items-center gap-1.5 shrink-0">
+            {rule.scope_held && rule.enabled && <ScopeChip stop="yolo" />}
+            <Toggle checked={rule.enabled} onChange={onToggle} label={rule.pattern} />
+          </span>
         )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -306,7 +310,7 @@ function CustomDenyRow({ rule, onToggle, onScope, scopeBusy, onEdit, onDelete, m
       <ErrorNotice variant="inline" className="mt-1" message={error} askAgent={!!errorHandoff} testId={error ? `denied-rule-error-${rule.id}` : undefined} />
       {open && scoped && rule.scope && (
         <div className="mt-2">
-          <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} minStop={rule.scope_min} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.pattern })} />
+          <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} minStop={rule.scope_min} maxStop={rule.scope_max} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.pattern })} />
         </div>
       )}
     </motion.div>

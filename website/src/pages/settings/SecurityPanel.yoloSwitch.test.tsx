@@ -135,14 +135,14 @@ describe('YoloDurationCard Turn on / Turn off', () => {
     expect(screen.queryByTestId('yolo-type-confirm')).toBeNull()
   })
 
-  it('the card and its confirmation say plainly what YOLO still refuses, in the danger color', async () => {
+  it('the card and its confirmation say plainly what still stops a command in YOLO, in the danger color', async () => {
     renderCard(httpStatus())
-    const note = /rules you set to the YOLO stop, and the hard floors/
+    const note = /rules marked “Asks even in YOLO” that you turned on, and the hard floors/
 
     const onCard = await screen.findAllByText(note)
     expect(onCard).toHaveLength(1)
     expect(onCard[0].className).toContain('text-danger')
-    expect(screen.getAllByText('YOLO approves everything with no card, including deny rules you turned on.')).toHaveLength(1)
+    expect(screen.getAllByText('YOLO approves with no card, including most deny rules you turned on.')).toHaveLength(1)
 
     fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
 

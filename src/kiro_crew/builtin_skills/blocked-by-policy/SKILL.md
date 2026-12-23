@@ -81,20 +81,21 @@ turned on (built-in rules ship off) or one policy pins.
 #### If the owner's AWS files are hidden: ask Kiro Crew for access
 
 Kiro Crew's own route then is its `aws_access` tool. Call it once, with a
-profile name the owner gave you or with nothing for the default setup. A person
-confirms the account and role, and the tool's answer gives the words to put in
-front of each `aws` command in this chat. If the tool refuses, or nobody
-confirms, say once which command you ran and what the tool said. A refusal
-gives no AWS access through that call; it does not mean the host has no AWS
-access.
+profile name the owner gave you or with nothing for the default setup. A person,
+or this chat's Trust or YOLO, confirms the account and role, and the tool's
+answer gives the words to put in front of each `aws` command in this chat. If
+the tool refuses, or nobody confirms, say once which command you ran and what
+the tool said. A refusal gives no AWS access through that call; it does not mean
+the host has no AWS access.
 
 Four things about it routinely mislead:
 
-- **A person answers the first ask for each account and role.** No approval
-  mode answers for them, so until a person has said yes a chat nobody is
-  watching gets no AWS access. That yes covers every chat until Kiro Crew
-  restarts: a later ask for the same account and role is an ordinary tool
-  call. Do not look for another way to get the call approved.
+- **A person, or this chat's Trust or YOLO, answers the first ask for each
+  account and role.** With neither mode on, a chat nobody is watching gets no
+  AWS access until a person has said yes. A person's yes covers every chat until
+  Kiro Crew restarts: a later ask for the same account and role is an ordinary
+  tool call. A mode's yes covers this chat alone. Do not look for another way to
+  get the call approved.
 - **The answer holds names, never a credential.** Credentials are handed to
   each `aws` command as it runs. Do not run the hand-out helper yourself, and
   do not print or copy what it returns.

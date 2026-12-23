@@ -310,6 +310,7 @@
       "linux-frame.js",
       "global-hotkey.js",
       "gateway-liveness.js",
+      "gateway-stall-deadline.js",
       "gateway-recovery.js",
       "renderer-recovery.js",
       "renderer-exhausted-notice.js",

@@ -544,7 +544,8 @@ async def finish_writes_before_exit(state: Any, wait_secs: float | None, occasio
 #: serves: which job asked, the task run, the card marks, and the request's own id,
 #: instance and time. The tool, its input, its purpose and the session are left out:
 #: the approval row already carries them (``tool``, ``arguments``, ``reason``,
-#: ``conversation``). ``person_only`` is left out too: only a trust grant's sweep reads it.
+#: ``conversation``). ``person_only`` and ``yolo_answers`` are left out too: only a trust
+#: grant's sweep reads them.
 BACKGROUND_REQUEST_FIELDS = (
     "id",
     "instance",
@@ -554,11 +555,15 @@ BACKGROUND_REQUEST_FIELDS = (
     "aws_first_use",
     "soft_confirm",
     "soft_confirm_why",
+    "session_allow",
     "deny_override_rule",
     "deny_override_reason",
     "deny_override_family",
     "deny_override_detail",
     "deny_override_command",
+    "deny_override_irreversible",
+    "deny_override_session_only",
+    "deny_override_once_only",
     "run_task_id",
     "task_index",
 )

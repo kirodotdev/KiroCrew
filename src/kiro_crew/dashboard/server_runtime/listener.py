@@ -573,7 +573,7 @@ async def _start_unix_site(runner: web.AppRunner, port: int) -> Path | None:
     # failure. Without it no spawn is wired for a hand-out.
     from kiro_crew.aws_vend import listener as aws_listener
 
-    await aws_listener.start(port)
+    await aws_listener.start(port, runner.app.get("state") if runner.app is not None else None)
     return path
 
 

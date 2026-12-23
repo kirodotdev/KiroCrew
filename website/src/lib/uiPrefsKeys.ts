@@ -171,6 +171,7 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'mc-cloud-size',
   // Per-app preferences.
   'kc-cron-folders-collapsed',
+  'kc-automations-tab',
   'kc:file-explorer:state:v2',
   'kc:issue-radar:ui-state',
   'telemetry:tab',

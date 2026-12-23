@@ -183,12 +183,12 @@ class TestStateShape:
         assert "pinned" not in state["calls"][3]
 
     def test_conversation_text_is_verbatim_until_a_stage_cuts_it(self):
-        rows = [{"role": "user", "content": "q" * 400}, tool_row(0)]
+        rows = [{"role": "user", "content": "q " * 200}, tool_row(0)]
         built = point.build_transcript(rows)
-        assert point.build_state(built, point.STAGES[0])["messages"][0]["text"] == "q" * 400
+        assert point.build_state(built, point.STAGES[0])["messages"][0]["text"] == "q " * 200
         halved = point.build_state(built, point.STAGES[3])["messages"][0]["text"]
         assert len(halved) < 400
-        assert halved.startswith("q") and halved.endswith("q")
+        assert halved.startswith("q q ") and halved.endswith(" q ")
 
     def test_one_line_stage_leaves_no_newline_in_an_input(self):
         built = point.build_transcript(transcript(calls=1, inp="a\nb\nc"))
@@ -376,6 +376,25 @@ class TestRun:
         # Every non-pinned call is asked about exactly once across the batches.
         asked = [qid for _state, ids in seen for qid in ids]
         assert len(asked) == len(set(asked))
+
+    def test_a_call_whose_input_is_cut_before_a_key_is_sent_without_it_and_asked(self, monkeypatch):
+        """A key the redactors leave sits across the clip that bounds a retained input."""
+        monkeypatch.setattr(point, "MAX_FIELD_CHARS", 60)
+        rows = transcript(calls=9)
+        rows[3] = tool_row(1, inp="w " * 20 + "sk-" + "a1B2c3D4e5" * 3 + " tail")
+        cut = point.build_transcript(rows).calls[1]
+        assert cut.raw_input == "w " * 20 + "\u2026" and not cut.pinned
+        self._enable(monkeypatch)
+        self._rows(monkeypatch, rows)
+        self._appended(monkeypatch)
+        seen: list = []
+        self._answer_all(monkeypatch, point.OPTION_DROP, seen=seen)
+        record = asyncio.run(point.score_compaction("sess"))
+        assert record is not None
+        assert any(cut.question_id in ids for _state, ids in seen)
+        sent = [call for state, _ids in seen for call in state["calls"]]
+        assert {c["input"] for c in sent if c["id"] == cut.question_id} == {cut.raw_input}
+        assert record["dropped"] == record["total_calls"] - record["pinned_calls"]
 
     def test_a_partial_answer_is_recorded_and_never_published(self, monkeypatch):
         monkeypatch.setattr(point, "QUESTIONS_PER_REQUEST", 2)
@@ -915,19 +934,19 @@ class TestRetentionIsBounded:
 
     def test_a_huge_message_is_retained_clipped_and_counted_whole(self, monkeypatch):
         monkeypatch.setattr(point, "MAX_FIELD_CHARS", 50)
-        content = "x" * 5000
+        content = "x " * 2500
         transcript = point.build_transcript([{"role": "user", "content": content}])
-        assert transcript.messages[0]["text"] == "x" * 50
+        assert transcript.messages[0]["text"] == "x " * 24 + "x\u2026"
         # The denominator is the transcript's own size, not what was kept of it.
         assert transcript.chars_all == 5000
         assert transcript.chars_today_eligible == 5000
 
     def test_a_huge_tool_input_is_retained_clipped_and_counted_whole(self, monkeypatch):
         monkeypatch.setattr(point, "MAX_FIELD_CHARS", 50)
-        rows = [tool_row(0, inp="y" * 9000, out="z" * 7000)]
+        rows = [tool_row(0, inp="y " * 4500, out="z" * 7000)]
         transcript = point.build_transcript(rows)
         call = transcript.calls[0]
-        assert call.raw_input == "y" * 50
+        assert call.raw_input == "y " * 24 + "y\u2026"
         # Both lengths are the real ones, which is what the arms and the placeholder use.
         assert call.input_chars == 9000
         assert call.result_chars == 7000
@@ -991,10 +1010,10 @@ class TestRetentionIsBounded:
         # real length behind the clipped copy.
         monkeypatch.setattr(point, "MAX_FIELD_CHARS", 10)
         first = tool_row(0, inp="", out="")
-        second = tool_row(0, inp="a" * 800, out="b" * 400)
+        second = tool_row(0, inp="a " * 400, out="b" * 400)
         transcript = point.build_transcript([first, second])
         assert len(transcript.calls) == 1
-        assert transcript.calls[0].raw_input == "a" * 10
+        assert transcript.calls[0].raw_input == "a " * 4 + "a\u2026"
         assert transcript.calls[0].input_chars == 800
         assert transcript.calls[0].result_chars == 400
 

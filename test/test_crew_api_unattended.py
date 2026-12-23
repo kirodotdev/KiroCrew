@@ -523,6 +523,35 @@ def test_a_stop_after_the_last_read_still_stops_that_call(store, app, stop) -> N
     assert rows[-1] == ("auto_approve_declined", True)
 
 
+def test_a_pause_still_being_written_stops_that_call_and_leaves_no_stop_when_it_fails(
+    store, app
+) -> None:
+    """A pause whose record is still replacing the file when the transport reads
+    ``withdraw_if`` withdraws the approval; that write then fails, so the grant stays
+    active and no stop is left in memory."""
+    grant_id = _grant(store)
+
+    class _Pausing(_Client):
+        async def approve_tool(self, request_id, *, withdraw_if=None, deny_waivers=frozenset()):
+            from kiro_crew.permission_floor import raise_if_withdrawn
+
+            def replace(path, serialized, **kwargs):
+                raise_if_withdrawn(withdraw_if)
+                raise OSError("disk")
+
+            with patch.object(la, "atomic_write", replace):
+                store.update(grant_id, pause=True, bots=None, caller="U_HOST_OWNER")
+            self.sent += 1
+            return True
+
+    client = _Pausing()
+    answer, rows = _direct(store, grant_id, client)
+    assert (answer, client.sent) == ("", 0)
+    assert rows[-1] == ("auto_approve_declined", True)
+    assert _record(store, grant_id)["status"] == la.ACTIVE
+    assert store.stopped_in_memory(grant_id) is False
+
+
 @pytest.mark.parametrize("when", ["before_the_reread", "before_the_write_lock"])
 def test_a_writer_still_holding_the_app_record_lock_stops_that_call(store, app, when) -> None:
     """A disable has taken the App's record lock and removed its execution grant, but not

@@ -17,12 +17,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew.config.paths import config_dir
-from kiro_crew.sandbox_argv import (
-    _SANDBOX_ARTIFACT_PREFIX,
-    _pinned_env_bin,
-    _sandbox_env_unset_args,
-)
+from kiro_crew.sandbox_argv import _pinned_env_bin, _sandbox_env_unset_args
 from kiro_crew.sandbox_precreate import _DELEGATED_OVERLAP_LEAF_REASONS
+from kiro_crew.sandbox_run_dir import _SANDBOX_ARTIFACT_PREFIX
 from kiro_crew.sandbox_tiers import (
     _IN_SANDBOX_MARKER,
     _floor_mandates_sandbox,

@@ -1198,12 +1198,14 @@ class AgentConfig:
         default=True,
         metadata=_meta(
             "Deny Rule Override Card",
-            "When a deny rule refuses the agent's shell command in a dashboard "
-            "session you drive, show a card that lets you allow it once or for the "
-            "session. Turn this off to refuse every such command at once, with no "
-            "card and no wait for an answer; session overrides granted earlier "
-            "stop applying while it is off and apply again if it is turned back on, "
-            "until that session ends. Read on each request, so no restart is needed.",
+            "When a deny rule refuses the agent's shell command in one of your "
+            "dashboard sessions, show a card that lets you allow it once or for the "
+            "session. On Trust, one yes covers that kind of command for the session; "
+            "a rule held for you asks each time. Turn this off to refuse every such "
+            "command at once, with no card and no wait for an answer; session "
+            "overrides granted earlier stop applying while it is off and apply again "
+            "if it is turned back on, until that session ends. Read on each request, "
+            "so no restart is needed.",
         ),
     )
     session_control: bool = field(

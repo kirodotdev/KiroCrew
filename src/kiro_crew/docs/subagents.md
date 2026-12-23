@@ -155,9 +155,14 @@ When a backend does not run an agent's own guards and the chat the work came fro
    one on the chat's own agent included. A helper already running keeps what
    it started with. When a helper's shell command hits a denied-command rule
    that offers an override card, it follows the mode of the chat that started
-   it: under YOLO the call runs once and is written to the audit log, and under
-   Normal or Trust the card shows in that chat for you to answer (see
-   [Security model](security-model.md#denied-command-rules))
+   it. Under YOLO the call runs and is written to the audit log. Under Trust the
+   card shows in that chat, and one yes covers commands of that kind for the
+   chat and all its helpers until the chat ends. Under Normal the card shows in that
+   chat, where you allow the call once or that rule for the session. A rule held for
+   you asks on every call, under Trust and YOLO too. A cloud command that cannot be
+   undone asks once per service under Trust and never under YOLO. Every other call a
+   helper makes under Trust or YOLO, browser scripts included, shows no card (see
+   [What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask))
 3. Results are automatically injected back as `[Subagent completion event]`
 4. Kiro Crew synthesizes the results into a final response
 

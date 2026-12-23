@@ -228,13 +228,16 @@ async def _answer_permission_request(
     from kiro_crew import mate_held_rules, person_ask
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
-    # or a call only a person may approve (``person_ask``): no rung
-    # below approves a call it covers on its own; it reaches the prompt.
-    _held = list(
-        await asyncio.to_thread(
-            mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
-        )
-    ) + await person_ask.held_phrases(event, soft_confirm=not _yolo_for(turn, session_key))
+    # or a call no rule may approve (``person_ask``): only YOLO answers the first, and a
+    # mode the AWS and plan ones (``held_past_trust``); else it reaches the prompt.
+    _limits = await asyncio.to_thread(
+        mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
+    )
+    if _yolo_for(turn, session_key):
+        _limits = mate_held_rules.past_yolo(_limits)
+    _held = list(_limits) + await person_ask.held_phrases(
+        event, soft_confirm=not _yolo_for(turn, session_key)
+    )
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
@@ -381,9 +384,19 @@ async def _answer_permission_request(
         )
         return False
 
-    # ``auto``, Trust and YOLO answer a plan handoff alone (``held_past_trust``).
-    _trust_held = person_ask.held_past_trust(_held)
+    # What a mode leaves to a person here, as on the transport path (``person_holds``).
+    from kiro_crew.messaging.person_holds import left_to_person
+
+    _yolo_now = _yolo_for(turn, session_key)
+    _trust_held = left_to_person(
+        _held,
+        owners_mode=bool(_held)
+        and not is_shared_listed(turn.user_id)
+        and (_yolo_now or is_session_trusted(session_key)),
+    )
     if approval_mode == APPROVAL_AUTO and not _trust_held:
+        # The dispatcher folds a live YOLO into ``auto``, so ask which one answers.
+        person_ask.answered_by_mode(event, "yolo" if _yolo_now else "trust")
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -413,7 +426,6 @@ async def _answer_permission_request(
     # Session Trust is the owner's grant: a shared user's turn still asks, unless
     # that sender holds a grant of their own on this session and the call is the
     # turn's own, not a helper agent's.
-    _yolo_now = _yolo_for(turn, session_key)
     if is_shared_listed(turn.user_id):
         from kiro_crew.slack import thread_trust
 
@@ -423,6 +435,7 @@ async def _answer_permission_request(
     else:
         _session_trusted = is_session_trusted(session_key)
     if not _trust_held and (_yolo_now or _session_trusted):
+        person_ask.answered_by_mode(event, "yolo" if _yolo_now else "trust")
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)

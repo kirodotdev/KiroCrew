@@ -1062,6 +1062,33 @@ def scrub_reason(
     return ERROR_SCRUBBED_URL if flagged else None
 
 
+def _encodable(state: dict | str, questions: list[Question]) -> tuple[dict | str, list[Question]]:
+    """The request with no half of a surrogate pair in it (``credential_cut.well_formed``).
+
+    A request body is UTF-8, which cannot hold one, so one such character in a page's
+    text, a turn or a skill's name would fail the whole decision. A request with none,
+    which is nearly every one, is returned as it is."""
+    import json
+
+    from kiro_crew.credential_cut import each_string, well_formed
+
+    texts = [json.dumps(state, ensure_ascii=False, default=str)]
+    texts += [text for question in questions for text in question_texts(question)]
+    if all(well_formed(text) is text for text in texts):
+        return state, questions
+
+    def fixed(value: Any) -> Any:
+        # A question's option and its rubric keep one name, so no alias here.
+        if isinstance(value, dict):
+            return {fixed(k): fixed(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [fixed(v) for v in value]
+        return well_formed(value) if isinstance(value, str) else value
+
+    rebuilt = [replace(q, **{k: fixed(v) for k, v in vars(q).items()}) for q in questions]
+    return each_string(state, well_formed), rebuilt
+
+
 def _request_needs(
     questions: Sequence[Question], images: Mapping[str, ImageAsset] | None = None
 ) -> frozenset[str]:
@@ -1438,6 +1465,8 @@ async def decide(
     # For every lane but the judge's LLM one this is ``provider.model`` with the
     # same fallback the System One client applies, unchanged.
     model = lane_model(cfg, lane=lane)
+    # Before the scrub, so what is scanned is what is sent.
+    state, questions = _encodable(state, questions)
     # The scrub runs first: the list check below writes the model id to the SEL,
     # so an id the scrub refuses (a pasted credential) never reaches that row.
     refusal = scrub_reason(state, questions, model=model, unclipped=unclipped)

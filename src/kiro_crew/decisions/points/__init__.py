@@ -38,6 +38,7 @@ import logging
 from typing import Any, Callable, Mapping, Sequence
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import cut_head, without_unread_keys
 
 logger = logging.getLogger(__name__)
 
@@ -138,9 +139,14 @@ def build_history(
 
     *trace* receives ``history_chars`` (the characters actually admitted) and
     ``truncated`` (how many entries were clipped to fit -- at most one, since the
-    budget stops the walk). Both are filled even when nothing is admitted, which
+    clip stops the walk). Both are filled even when nothing is admitted, which
     is what makes "no history was reachable" a row that says ``history_chars=0``
     rather than a row missing a field.
+
+    The clip is ``credential_cut.cut_head``: a user turn is stored unredacted, so a key
+    in it is sent whole, and the gate refuses the request, or not at all. One the gate
+    would not read behind the quotes of a JSON field (a command that starts the turn) is
+    replaced (``without_unread_keys``).
     """
     budget = history_budget() if history_budget_chars is None else max(0, int(history_budget_chars))
     rows: list[dict[str, str]] = []
@@ -161,10 +167,14 @@ def build_history(
             continue
         room = budget - spent
         if len(content) > room:
-            content = content[:room]
+            # The cut can end short of the budget (before a key), and the walk still
+            # stops here, so no older turn is cut as well.
+            rows.append({"role": role, "text": without_unread_keys(cut_head(content, room))})
+            spent += len(rows[-1]["text"])
             truncated += 1
-        rows.append({"role": role, "text": content})
-        spent += len(content)
+            break
+        rows.append({"role": role, "text": without_unread_keys(content)})
+        spent += len(rows[-1]["text"])
     if trace is not None:
         trace["history_chars"] = spent
         trace["truncated"] = truncated

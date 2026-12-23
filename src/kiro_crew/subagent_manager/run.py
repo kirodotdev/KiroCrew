@@ -20,6 +20,7 @@ from ..subagent_persistence import (
     write_run_agent,
 )
 from ..subagent_wait_reasons import DEFERRED_QUEUED_REASONS
+from ..tool_permission import ParentPolicyAuto  # noqa: F401 -- a base public name of this module
 from ..tool_permission import (
     GATE_GRANT,
     Ask,
@@ -27,7 +28,6 @@ from ..tool_permission import (
     ChildRule,
     HookGate,
     Narrator,
-    ParentPolicyAuto,
     Policy,
     Refusal,
     SelAudit,
@@ -1025,7 +1025,8 @@ class RunEventCoordinator(ManagerComponent):
 
         In order: the agent spec's PreToolUse hooks; the hook gate (*consult*);
         ``parent_policy=auto`` (BEFORE the gate's grant for a low-fidelity child,
-        AFTER it otherwise; withheld while *parent_revoked* answers true); then the
+        AFTER it otherwise; withheld while *parent_revoked* answers true), or the mode of
+        the scheduled job behind the run (``turn_session.ParentMode``); then the
         per-subagent approval factory, the gateway's approver (asked under *ask_key*),
         and with neither the headless refusal. A low-fidelity child request -- a backend
         child whose security context is absent, so any auto-approve would rest on the
@@ -1039,6 +1040,7 @@ class RunEventCoordinator(ManagerComponent):
         The facade's deny reasons are imported inside the body on purpose. This
         method does NOT end in ``_impl``, so it keeps this module's own globals.
         """
+        from kiro_crew.dashboard import answering_mode
         from kiro_crew.dashboard.child_deny_override import (
             auto_rests_on_chat_yolo,
             spawned_child_chat_yolo,
@@ -1046,9 +1048,10 @@ class RunEventCoordinator(ManagerComponent):
         )
         from kiro_crew.dashboard.deny_override import (
             SPAWN_DASHBOARD_STATE,
-            SPAWN_FOLLOWS_CHAT_MODE,
+            asking_for_run,
             spawned_child_deny_pass,
         )
+        from kiro_crew.dashboard.session_approvals import kinds_of
         from kiro_crew.messaging import owner_grants
         from kiro_crew.security.soft_confirm import person_drives as soft_confirm_person_drives
         from kiro_crew.subagent import (  # circular import: the facade imports this module
@@ -1056,13 +1059,34 @@ class RunEventCoordinator(ManagerComponent):
             _LOW_FIDELITY_DENY_REASON,
         )
 
+        from .turn_session import (
+            ParentMode,
+            mode_answers_with_no_chat,
+            parent_trust_revoked,
+            yolo_session_of,
+        )
+
         manager = self._manager
-        if info._deny_follows_chat_mode is None:
-            # Read once, in the run's own task, which copied the spawn's value. A
-            # member started from the queue was set False when it was admitted.
-            info._deny_follows_chat_mode = SPAWN_FOLLOWS_CHAT_MODE.get()
         # A non-owner's steer ends an "auto" that rests on the owner's grants.
         parent_revoked = owner_grants.revoked_unless_owner(info, parent_revoked)
+        # Copied from the spawn's context; a queued member's was carried.
+        _state = SPAWN_DASHBOARD_STATE.get() or getattr(manager, "spawn_dashboard_state", None)
+        _followed = answering_mode.followed_session(info, _state)
+        _root = _followed or ""
+        # The parent's stored "auto", also where a grant of the spawn's or the operator's
+        # own stands beside it: that grant is no Trust, the parent's is.
+        _inherited = info._approval_lineage or info._parent_auto_lineage
+        _inherited_revoked = (
+            parent_revoked
+            if info._approval_lineage
+            else parent_trust_revoked(manager._sessions, _inherited)
+        )
+
+        def _answer() -> answering_mode.Answer:
+            revoked = _inherited_revoked is not None and _inherited_revoked()
+            inherits = parent_policy == "auto" and bool(_inherited) and not revoked
+            return answering_mode.of_run(_state, info, _followed, auto=inherits)
+
         rows = SubagentRows(info.id)
         prompt = _ApprovalPrompt(self, info)
 
@@ -1077,10 +1101,13 @@ class RunEventCoordinator(ManagerComponent):
                 owner_grants.withheld_of(info), approve(event)
             )
 
-        def _ask_parent(event: LLMEvent) -> Awaitable[object]:
+        async def _ask_parent(event: LLMEvent) -> object:
             approve = cast("ToolApprovalCallback", manager._on_tool_approval)
-            # The approver reads this run's mark (``owner_grants.asking_run_withheld``).
-            return owner_grants.asked_about(owner_grants.withheld_of(info), approve(event, ask_key))
+            # The approver reads this run's marks (``deny_override.RUN_FOLLOWS``,
+            # ``owner_grants.asking_run_withheld``).
+            asks = asking_for_run(info, _state)
+            with asks, owner_grants.asking_for(owner_grants.withheld_of(info)):
+                return await approve(event, ask_key)
 
         def _ask_for_child(event: LLMEvent) -> Awaitable[object]:
             if manager._on_tool_approval_factory:
@@ -1092,20 +1119,30 @@ class RunEventCoordinator(ManagerComponent):
         _hooks = manager._ctx_builder.hooks if manager._ctx_builder else None
         _trust_gated = not (_hooks is not None and _hooks.auto_approve_subagent_tools is True)
         # The chat whose own YOLO keeps the inherited "auto": the lineage's root.
-        from .turn_session import yolo_session_of
-
         _parent_key = yolo_session_of(info._approval_lineage, info.parent_session_key or "")
         # The live YOLO of the chat the spawn tree started from, read per request.
         _chat_yolo = functools.partial(
             spawned_child_chat_yolo,
-            info.root_session_key or info.parent_session_key or "",
+            _followed,
             info,
-            state=SPAWN_DASHBOARD_STATE.get(),
+            state=_state,
         )
         _chat_yolo_only = functools.partial(
             auto_rests_on_chat_yolo,
-            info.root_session_key or info.parent_session_key or "",
-            state=SPAWN_DASHBOARD_STATE.get(),
+            _root,
+            state=_state,
+        )
+        # A job's own sub-agent reads the job's live mode, never the "auto" its session
+        # stored when the run started: the owner may have changed the job since.
+        _jobs = _root.startswith("cron:") and info._deny_follows_chat_mode is True
+        _parent_mode = ParentMode(
+            "" if _jobs and info._approval_lineage else parent_policy,
+            functools.partial(mode_answers_with_no_chat, _state, info),
+            revoked=parent_revoked,
+            trust_gated=_trust_gated,
+            session=_parent_key,
+            chat_yolo=_chat_yolo,
+            chat_yolo_only=_chat_yolo_only,
         )
         return Policy(
             gate=HookGate(consult),
@@ -1124,17 +1161,7 @@ class RunEventCoordinator(ManagerComponent):
                     session_key=info.conversation_key or f"subagent:{info.id}",
                 ),
             ),
-            grants=(
-                GATE_GRANT,
-                ParentPolicyAuto(
-                    parent_policy,
-                    parent_revoked,
-                    trust_gated=_trust_gated,
-                    session=_parent_key,
-                    chat_yolo=_chat_yolo,
-                    chat_yolo_only=_chat_yolo_only,
-                ),
-            ),
+            grants=(GATE_GRANT, _parent_mode),
             responders=(
                 CallbackResponder(
                     _factory_approver,
@@ -1152,17 +1179,7 @@ class RunEventCoordinator(ManagerComponent):
             child=ChildRule.enforce(
                 # For such a child the unconditional grant is tried BEFORE the
                 # gate's (identity-keyed) one.
-                grants=(
-                    ParentPolicyAuto(
-                        parent_policy,
-                        parent_revoked,
-                        trust_gated=_trust_gated,
-                        session=_parent_key,
-                        chat_yolo=_chat_yolo,
-                        chat_yolo_only=_chat_yolo_only,
-                    ),
-                    GATE_GRANT,
-                ),
+                grants=(_parent_mode, GATE_GRANT),
                 unattended=Refusal.host(
                     "child_unattended", _LOW_FIDELITY_DENY_REASON, DENY_CAUSE_SURFACE_POLICY
                 ),
@@ -1182,27 +1199,26 @@ class RunEventCoordinator(ManagerComponent):
             # A sub-agent whose spawn tree started from a dashboard chat holds an
             # irreversible cloud command for that chat's person, as the chat itself
             # does; one under a cron or another unattended root runs it as before.
-            soft_confirm=soft_confirm_person_drives(
-                info.root_session_key or info.parent_session_key or ""
-            ),
+            soft_confirm=soft_confirm_person_drives(_root),
+            mode=lambda: _answer().mode,
+            session_kinds=lambda: kinds_of(_answer().chat),
             chat_yolo=_chat_yolo,
             # Under a live YOLO of the chat the spawn tree started from, an unlocked
             # deny rule is passed once (``tool_permission._deny_rule_pass``).
             deny_pass=functools.partial(
                 spawned_child_deny_pass,
-                info.root_session_key or info.parent_session_key or "",
+                _followed,
                 info,
                 # Its override card's wait is a person's prompt like any other.
                 watch=prompt,
-                # Copied from the spawn, as the flag above is.
-                state=SPAWN_DASHBOARD_STATE.get(),
+                state=_state,
             ),
             # The chat's "Allow for this session" rules, waived from the first
             # judgement on, as the chat's own calls are.
             session_waivers=functools.partial(
                 spawned_child_session_waivers,
-                info.root_session_key or info.parent_session_key or "",
+                _followed,
                 info,
-                state=SPAWN_DASHBOARD_STATE.get(),
+                state=_state,
             ),
         )

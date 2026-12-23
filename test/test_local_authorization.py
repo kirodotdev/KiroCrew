@@ -217,6 +217,7 @@ def test_record_directory_sync_follows_write(
     assert synced == expected
     if tokens is not None:
         assert store.verify(tokens["access_token"]) is None
+        assert store.stopped_in_memory(tokens["grant_id"]) is True
 
 
 def test_expired_tokens_codes_and_requests_are_refused(store, clock):

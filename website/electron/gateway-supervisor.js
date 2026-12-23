@@ -58,6 +58,7 @@ const { readBakedEdition } = require("./edition");
 // Read once: the edition is part of the build, not of any one launch.
 const BAKED_EDITION = readBakedEdition();
 const { createLivenessMonitor, createBackendProbe } = require("./gateway-liveness");
+const { createStallDeadlineReader } = require("./gateway-stall-deadline");
 const {
   chooseRecoveryStrategy,
   revealWindowForConnect,
@@ -903,9 +904,9 @@ function createGatewaySupervisor({
       resolve(false);
       return;
     }
-    // The gateway owns its data root. Create it before deriving the redirected
-    // bytecode cache, honoring an explicit KIROCREW_HOME without touching the
-    // deprecated legacy directory on a clean install.
+    // The gateway owns its data root. Create it, honoring an explicit
+    // KIROCREW_HOME without touching the deprecated legacy directory on a clean
+    // install.
     const kirocrewDir = processObj.env.KIROCREW_HOME || canonicalHome();
     try {
       fs.mkdirSync(kirocrewDir, { recursive: true, mode: 0o700 });
@@ -1071,11 +1072,7 @@ function createGatewaySupervisor({
         ...bundledKasEnvironment(fs, path, processObj.resourcesPath, {
           log: glog,
         }),
-        ...gatewayBytecodeEnvironment(
-          processObj.platform,
-          path.join(kirocrewDir, "cache", "pycache"),
-          app.isPackaged,
-        ),
+        ...gatewayBytecodeEnvironment(processObj.platform, app.isPackaged),
       }, { bundled, platform: processObj.platform, discoverProxyEnv: discoverGatewayProxyEnv }),
     });
     setOwnedChild(child);
@@ -1278,6 +1275,8 @@ function createGatewaySupervisor({
       // Not checkBackend(): that is the boot poll's 2s probe. The post-handoff
       // probe has its own, wider budget — see LIVENESS_PROBE_TIMEOUT_MS.
       probe: createBackendProbe({ httpMod: http, url: HEALTH_URL }),
+      gatewayHasTime: createStallDeadlineReader({ fs, path, home: KIROCREW_HOME, log: (message) => glog(`liveness: ${message}`),
+        childPid: () => (gatewayOwnership === "spawned" && gatewayProcess ? gatewayProcess.pid : null) }),
       isWindowAlive: () => !!window && !window.isDestroyed(),
       onUnresponsive: () => {
         if (livenessMonitor) {

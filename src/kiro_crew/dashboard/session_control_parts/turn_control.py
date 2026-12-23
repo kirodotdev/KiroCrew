@@ -228,6 +228,10 @@ async def _continue_turn_of_target(
     (``"resumed"`` or ``"continued"``). *operation* names the verb on every audit
     line and on the gate's refusals.
     """
+    from kiro_crew.dashboard.outside_text import sender_is_outside
+
+    # Read before the first await, so no later turn of the caller's answers for this one.
+    outside = sender_is_outside(state, caller_session_key)
     # Both verbs re-read the target's last turn: a target restored as a
     # sidebar row loads its window first, ahead of the prewarm below.
     await load_target_window(state, target)
@@ -293,6 +297,8 @@ async def _continue_turn_of_target(
                 # An agent asked for this, not the person at the keyboard: the
                 # turn must not gain the authenticated-human flag.
                 directive_user_origin=False,
+                # A turn that takes no chat mode cannot have the target's take one.
+                directive_owner_origin=False if outside else None,
                 via="session_control",
                 require_interrupted=require_interrupted,
                 before_dispatch=_reassert_reachable,

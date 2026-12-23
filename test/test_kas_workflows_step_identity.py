@@ -140,7 +140,8 @@ async def test_a_bots_held_rule_holds_the_step_on_the_chats_agent_or_a_bound_ste
         profiles("step", ("task", STEP_AGENT), [])
     event = _edit_event()
     assert mate_held_rules.held_for(event, session_key=KEY, agent=bot), "a turn of it is held"
-    assert await _judge(event) == policy.StepGate(held=held)
+    verdict = await _judge(event)
+    assert (verdict.refusal, verdict.held, bool(verdict.limits)) == (None, held, held)
 
 
 def _started(router) -> tuple[FakeRuntime, Any]:

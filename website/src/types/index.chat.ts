@@ -939,6 +939,8 @@ export interface Notification {
   /** A sub-agent's deny-rule override card: only the session's own override
    *  choices answer it, so the note offers no Approve or Reject. Client-made. */
   deny_override?: boolean
+  /** What approving covers for the rest of the session (`sessionAllowLabel`). Client-made. */
+  session_allow?: string
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
@@ -984,12 +986,14 @@ export interface NotificationChannel {
  *  matched by types/approvalTarget. A coordinator target is bound by the
  *  server-issued `instance` and its owning `slot` ('' when slotless), a native
  *  target by the slot that holds the request and its permission row's `mid`.
- *  `id` is carried for the route and for display only. */
+ *  `id` is carried for the route and for display only. `scope` is on the target a
+ *  button decides when it named what a yes covers for the session (`asNamed`). */
 export interface CoordinatorApprovalTarget {
   readonly origin: 'coordinator'
   readonly id: string
   readonly slot: string
   readonly instance: string
+  readonly scope?: 'session'
 }
 
 export interface NativeApprovalTarget {
@@ -997,13 +1001,25 @@ export interface NativeApprovalTarget {
   readonly id: string
   readonly slot: string
   readonly mid: string
+  readonly scope?: 'session'
 }
 
 export type ApprovalTarget = CoordinatorApprovalTarget | NativeApprovalTarget
 
 export interface PendingApproval {
-  /** "1" on a native deny-rule override, which only its own chat card decides. */
+  /** "1" on a deny-rule override, which a plain approve never answers: a form that
+   *  cannot send its two allows (`DenyOverrideAction`) offers Reject alone. The
+   *  fields below are what the override card draws (`DenyOverrideWarning`). */
   deny_override?: string
+  deny_override_rule?: string
+  deny_override_family?: string
+  deny_override_detail?: string
+  deny_override_command?: string
+  deny_override_irreversible?: string
+  /** The one answer the server takes: every scope a yes covers for the session, or
+   *  "1" when a yes covers this one call. Neither set offers both. */
+  deny_override_session_only?: string
+  deny_override_once_only?: string
   origin?: 'native' | 'coordinator'
   request_mid?: string
   /** A coordinator request's server-issued instance (see types/approvalTarget). */
@@ -1022,6 +1038,9 @@ export interface PendingApproval {
   /** A held irreversible cloud command's catalog row and reason (soft confirm). */
   soft_confirm?: string
   soft_confirm_why?: string
+  /** Set when a yes covers more than this call: the CLI and service it covers for the
+   *  session (`aws ec2`), or "1" for a kind with no short name. */
+  session_allow?: string
 }
 
 export interface SubagentInfo {

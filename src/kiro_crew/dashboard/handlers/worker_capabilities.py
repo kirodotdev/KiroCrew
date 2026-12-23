@@ -181,7 +181,7 @@ def _worker_skill_keys(skills: Any, worker: _Worker) -> tuple[set[str], set[str]
                 backend = crewmate_worker_backend(KiroCrewConfig.load(), worker.member)
         label = provider_label_for_backend(backend or "")
         globs = child_skill_globs(
-            worker.agent, member_id, project_dir=worker.project, provider_type=label
+            worker.agent, member_id, project_dir=worker.project, provider_type=label, skills=skills
         )
         catalog = rows(None)
         installed = {row["key"] for row in catalog}

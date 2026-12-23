@@ -390,6 +390,8 @@ class TestAntiDrift:
             "released_app_origin",
             # Set only by the run, from the raised error's transport tags.
             "last_error_kind",
+            # Set only by a run that met a Kiro limit: a digest the gateway computes.
+            "usage_hold_account",
         }
     )
 

@@ -3,6 +3,7 @@ import { api } from '../api/client'
 import { ApiError, isTerminalApprovalRefusal } from '../api/apiError'
 import type { CoordinatorApprovalTarget, Notification } from '../types'
 import { coordinatorTarget, approvalTargetKey, sameApprovalTarget } from '../types/approvalTarget'
+import { asNamed } from '../components/chat-input/sessionAllow'
 import { jsonEqual } from '../utils/structuralEqual'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
@@ -889,7 +890,7 @@ export const decideApprovalRow = createAsyncThunk<
       return { kind: 'refused' }
     }
     try {
-      await api.decideApproval(target, action)
+      await api.decideApproval(asNamed(target, n.session_allow), action)
     } catch (e) {
       if (isTerminalApprovalRefusal(e)) {
         dispatch(approvalDecisionSettled({ ts: n.ts, outcome: 'refused' }))

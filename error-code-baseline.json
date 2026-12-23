@@ -75,7 +75,10 @@
       "missing_code": 3
     },
     "dashboard/chat_api/slot_approval.py": {
-      "missing_code": 6
+      "missing_code": 3
+    },
+    "dashboard/chat_api/slot_approve.py": {
+      "missing_code": 3
     },
     "dashboard/chat_api/slot_create.py": {
       "missing_code": 2

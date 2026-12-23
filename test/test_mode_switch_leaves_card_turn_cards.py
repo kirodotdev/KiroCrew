@@ -195,7 +195,7 @@ async def test_a_switch_still_answers_the_owners_own_waiting_card(tmp_path, gran
 
 @pytest.mark.asyncio
 async def test_a_chats_own_yolo_leaves_a_card_turns_waiting_card_open(tmp_path, grants):
-    """The chat's own YOLO reaches no turn the owner did not send, so the card stays."""
+    """The chat's own YOLO reaches no turn a page's words opened, so the card stays."""
     state, slot, client, task = await _asking_turn(tmp_path, **_CARDS)
     waiting = slot._approval_futures[REQUEST]
     await _pick_chat_yolo(state, slot)
