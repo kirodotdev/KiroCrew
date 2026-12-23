@@ -388,7 +388,7 @@ def test_a_file_that_is_gone_at_the_read_back_is_not_reported_as_keeping_its_mod
             # Renamed over while both exist, so the new file cannot reuse the inode.
             successor = tmp_path / "audit.log.next"
             successor.write_text("y", encoding="utf-8")
-            os.replace(successor, planted)
+            os.replace(successor, planted)  # rename-ok: the rename is the event under test
         else:
             planted.unlink()
 
