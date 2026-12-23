@@ -6,6 +6,8 @@ inherited loader or interpreter key, and never enters an env that holds one.
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 import base64
 import json
 import logging
@@ -40,7 +42,7 @@ class _Launch:
         self.monkeypatch, self.tmp_path = monkeypatch, tmp_path
         self.judged: list[dict[str, str]] = []
         self.trials: list[tuple[list[str], dict[str, str]]] = []
-        self.outcome: int | Exception = 0
+        self.outcome: int | None = 0
         for key in list(os.environ):
             if key.upper().startswith(LOADER_PREFIXES):
                 monkeypatch.delenv(key)
@@ -55,13 +57,11 @@ class _Launch:
         return not any(v and k.upper().startswith(LOADER_PREFIXES) for k, v in env.items())
 
     def fake_trial(self) -> None:
-        def _run(argv: list[str], *, env: dict[str, str], **_kw: Any) -> Any:
+        async def _run(argv: list[str], env: dict[str, str], _stop: Any) -> int | None:
             self.trials.append((list(argv), dict(env)))
-            if isinstance(self.outcome, Exception):
-                raise self.outcome
-            return subprocess.CompletedProcess(argv, self.outcome)
+            return self.outcome
 
-        self.monkeypatch.setattr(stub_fallback_fabric.subprocess, "run", _run)
+        self.monkeypatch.setattr(stub_fallback_fabric, "_trial_status", _run)
 
     def run(
         self,
@@ -87,8 +87,13 @@ class _Launch:
             raise SystemExit(0)
 
         self.monkeypatch.setattr(stub.os, "execvpe", _exec)
-        with pytest.raises(SystemExit):
+
+        async def _amain() -> int:
             stub.fallback_exec(args)
+            return 1
+
+        with pytest.raises(SystemExit):
+            asyncio.run(stub_fallback_fabric.serve(_amain, stub.fallback_exec))
         [env] = started
         return env
 
@@ -106,8 +111,9 @@ def test_an_inherited_loader_key_no_longer_costs_the_token(launch: _Launch) -> N
     assert not INHERITED.keys() & env.keys()
     assert env["PYTHONIOENCODING"] == platform_compat._UTF8_PROCESS_ENV["PYTHONIOENCODING"]
     assert env["OTHER"] == "x"
-    [verdict_env] = launch.judged
-    assert not [k for k in verdict_env if k.startswith(LOADER_PREFIXES)]
+    assert launch.judged and not [
+        k for judged in launch.judged for k in judged if k.startswith(LOADER_PREFIXES)
+    ]
     [(argv, trial_env)] = launch.trials
     assert argv == ["/opt/kc/bin/kirocrew", "mcp-core", "--help"]
     assert {**trial_env, STUB_SESSION_TOKEN_ENV: TOKEN} == env, "the trial is that start, tokenless"
@@ -141,18 +147,9 @@ def test_a_start_that_needs_the_key_keeps_it_and_loses_the_token(
     assert TOKEN not in caplog.text and INHERITED["LD_LIBRARY_PATH"] not in caplog.text
 
 
-@pytest.mark.parametrize(
-    "outcome",
-    [
-        subprocess.TimeoutExpired("kirocrew", stub_fallback_fabric._TRIAL_START_SECS),
-        FileNotFoundError(2, "gone"),
-    ],
-)
-def test_a_trial_that_shows_no_failed_start_keeps_the_token(
-    launch: _Launch, outcome: Exception
-) -> None:
+def test_a_trial_that_shows_no_failed_start_keeps_the_token(launch: _Launch) -> None:
     launch.fake_trial()
-    launch.outcome = outcome
+    launch.outcome = None
     env = launch.run(INHERITED)
     assert env[STUB_SESSION_TOKEN_ENV] == TOKEN
     assert not INHERITED.keys() & env.keys()
@@ -199,6 +196,32 @@ def test_the_trial_reads_a_real_start(launch: _Launch, tmp_path: Path, needs_the
     env = launch.run({"PYTHONUSERBASE": "/opt/python/userbase"}, command=str(server))
     assert (STUB_SESSION_TOKEN_ENV in env) is not needs_the_key
     assert ("PYTHONUSERBASE" in env) is needs_the_key
+
+
+@pytest.mark.asyncio
+async def test_a_trial_that_cannot_start_or_is_slow_has_no_status(monkeypatch) -> None:
+    run = stub_fallback_fabric._trial_status
+    assert await run(["/no/such/kirocrew", "--help"], {}, asyncio.Event()) is None
+    monkeypatch.setattr(stub_fallback_fabric, "_TRIAL_START_SECS", 0.0)
+    stays = [sys.executable, "-c", "import sys; sys.stdin.read(); import time; time.sleep(600)"]
+    assert await run(stays, dict(os.environ), asyncio.Event()) is None
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_trial_starts_no_server() -> None:
+    """The trial runs with the loop free: the stop is served, the trial ended and reaped."""
+    stop = asyncio.Event()
+    args = argparse.Namespace(stop_event=stop)
+    stays = [sys.executable, "-c", "import time; time.sleep(600)"]
+    started: list[Any] = []
+
+    async def amain() -> int:
+        asyncio.get_running_loop().call_soon(stop.set)
+        raise stub_fallback_fabric.TrialDue(args, stays, dict(os.environ))
+
+    served = stub_fallback_fabric.serve(amain, started.append)
+    assert await asyncio.wait_for(served, wait.default_timeout()) == 0
+    assert started == []
 
 
 def test_the_real_servers_help_loads_the_cli_and_writes_nothing(tmp_path: Path) -> None:

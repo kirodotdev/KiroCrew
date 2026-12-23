@@ -2954,7 +2954,8 @@ the token, and the token never enters an env that holds an inherited one. Some
 installs start only with such a key, for example a shared `libpython` found through
 `LD_LIBRARY_PATH`. So when a key other than `PYTHONUNBUFFERED` was dropped, the stub
 first runs the vetted command with `--help`, without the token, for at most 10 s
-(`startable_env`). `--help` imports the whole CLI, which holds what the servers
+(`startable_env`). The stub's loop runs meanwhile, so a stop during the trial ends it and
+starts no server (`serve`). `--help` imports the whole CLI, which holds what the servers
 import, and writes nothing. If it fails, the server starts with its inherited env
 and no token, as with the switch off, and a warning names the keys. If it is still
 running at 10 s, the host is slow, and the clean start goes ahead. A session left
@@ -3399,7 +3400,8 @@ is handed to the client under an id of the session's own, which names that run o
 server (`http_front_events.OpenAsks`): when the server is lost the client is told its
 questions are void, and a late answer to one never reaches the server that replaced it. A
 close answers every question still open, read by the client or not, and the daemon hands a
-server's cancel of its own request to the stub it asked (`connection_fabric.note_ask`).
+server's cancel of its own request to the stub it asked (`connection_fabric.note_ask`; the
+client's answer drops that route, `note_answered`).
 A daemon stop closes a request that waits for its verdict unanswered, as every other
 (`test_mcp_http_front_ownership.py`).
 Responses return on the POST that asked; notifications
@@ -8954,7 +8956,7 @@ queue and grants nothing. With the Runtime Fabric on, a session that owns a work
 ledger is `conductor` too (`turn_class`), and a session resumed with `session/load`
 is stamped as a new one is (`call_origin.stamp_session_origin`). Off, as on main,
 only a new session's stubs carry its start priority, and a resumed one is not
-stamped.
+stamped. A stub keeps its origin for the Register frame it sends after a reconnect.
 
 **The in-flight report.** A backend whose long calls are all deferred can prove
 they are healthy. When the client's `initialize` declared
@@ -8978,7 +8980,10 @@ call, where main holds those servers to the hard ceiling. On `kirocrew-core`, wh
 offloads with the fabric on, a whole call still waiting for a pool thread is the
 queue's wait, as a call queued behind main's worker is, and stays named
 (`LoopFabric.service_deferred`); a call holding its thread past the bound is dropped,
-so a call that never ends still recycles the backend, as on main. A server that
+so a call that never ends still recycles the backend, as on main. The gateway keeps no
+age for a call its client cancelled, so once such a call is stuck, its session's calls
+held back behind it are not named either and recycle the backend
+(`LoopFabric.progressing_ids`). A server that
 did not opt in neither advertises the key nor sends the frame, even to a client
 that declared it. An opted-in loop advertises the key in its
 `initialize` result on every platform; the relayed one (`mcp_listing_gateway`) reads the same `StdioServer.reports_inflight`. The gateway asks for the report on every `initialize`

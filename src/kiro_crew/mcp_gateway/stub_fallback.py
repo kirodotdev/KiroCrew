@@ -655,7 +655,7 @@ def fallback_exec(args: argparse.Namespace) -> None:
         if runtime_fabric_on():
             from kiro_crew.mcp_gateway.stub_fallback_fabric import startable_env
 
-            exec_env = startable_env(argv, exec_env, inherited_env, logger)
+            exec_env = startable_env(args, argv, exec_env, inherited_env, logger)
     granted_tools = StubSession.read_granted_tools(
         getattr(args, "granted_tools", None), server=getattr(args, "server", "")
     )

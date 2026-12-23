@@ -14,13 +14,14 @@ main does: the token never enters an env that holds an inherited one.
 
 from __future__ import annotations
 
+import argparse
+import asyncio
+import contextlib
 import logging
 import subprocess
-from typing import Mapping, Sequence
+from typing import Awaitable, Callable, Mapping, Sequence
 
 from kiro_crew import platform_compat
-from kiro_crew.env import _SPEC_ENV_DENIED_PREFIXES
-from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
 #: How long the trial start may take. One that is still running then has loaded its
@@ -37,6 +38,10 @@ def pooled_launch_env(
     Crew's UTF-8 pinning holds its pinned value, as the gateway sets it on every
     backend. A server that is not Kiro Crew's own keeps *env* unchanged.
     """
+    # Deferred: every stub loads this module, and few of them launch their server.
+    from kiro_crew.env import _SPEC_ENV_DENIED_PREFIXES
+    from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+
     if server not in KIROCREW_BIN_MCP_SERVERS:
         return dict(env)
     pinned = platform_compat._UTF8_PROCESS_ENV
@@ -47,7 +52,60 @@ def pooled_launch_env(
     }
 
 
+class TrialDue(Exception):
+    """``fallback_exec`` needs a trial start first (:func:`startable_env`)."""
+
+    def __init__(self, args: argparse.Namespace, argv: list[str], env: dict[str, str]) -> None:
+        super().__init__(argv[0])
+        self.stub_args, self.argv, self.env = args, argv, env
+
+
+async def serve(
+    amain: Callable[[], Awaitable[int]], fallback_exec: Callable[[argparse.Namespace], None]
+) -> int:
+    """Run the stub (*amain*); a fallback whose launch needs a trial is tried here, on the
+    running loop, and then started, unless the stub was told to stop meanwhile."""
+    try:
+        return await amain()
+    except TrialDue as raised:
+        due = raised
+    stop_event = getattr(due.stub_args, "stop_event", None) or asyncio.Event()
+    due.stub_args.trial_status = await _trial_status(due.argv, due.env, stop_event)
+    if stop_event.is_set():
+        return 0
+    fallback_exec(due.stub_args)
+    return 1  # unreachable
+
+
+async def _trial_status(
+    argv: list[str], env: dict[str, str], stop_event: asyncio.Event
+) -> int | None:
+    """The exit status of the trial *argv*. ``None``: not run at all (no such file), which
+    no dropped key changes, or still running at the bound or when *stop_event* is set."""
+    try:
+        trial = await asyncio.create_subprocess_exec(  # nosemgrep: python.lang.security.audit.dangerous-asyncio-create-exec-audit.dangerous-asyncio-create-exec-audit
+            *argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=platform_compat._SUBPROCESS_NO_WINDOW,
+        )
+    except OSError:
+        return None
+    ends = [asyncio.ensure_future(trial.wait()), asyncio.ensure_future(stop_event.wait())]
+    await asyncio.wait(ends, timeout=_TRIAL_START_SECS, return_when=asyncio.FIRST_COMPLETED)
+    ends[1].cancel()
+    if ends[0].done():
+        return trial.returncode
+    with contextlib.suppress(ProcessLookupError):
+        trial.kill()
+    await ends[0]
+    return None
+
+
 def startable_env(
+    args: argparse.Namespace,
     argv: Sequence[str],
     clean: dict[str, str],
     inherited: dict[str, str],
@@ -59,27 +117,18 @@ def startable_env(
     the vetting accepted. The trial runs the server's own command with ``--help``,
     which loads the interpreter and every module the servers need and serves nothing;
     it gets no token. ``PYTHONUNBUFFERED`` alone starts no trial: no start needs it.
-    *logger* is the stub's, whose name follows how the stub was started.
+    It takes seconds, so it is not run here, on the stub's event loop: the first call
+    raises :class:`TrialDue`, and :func:`serve` runs it and calls again with its status
+    on *args*. *logger* is the stub's, whose name follows how the stub was started.
     """
     dropped = sorted(inherited.keys() - clean.keys() - {"PYTHONUNBUFFERED"})
     if not dropped:
         return clean
-    trial_env = {k: v for k, v in clean.items() if k != STUB_SESSION_TOKEN_ENV}
-    try:
-        status = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-            [*argv, "--help"],
-            env=trial_env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=_TRIAL_START_SECS,
-            check=False,
-            creationflags=platform_compat._SUBPROCESS_NO_WINDOW,
-        ).returncode
-    except (OSError, subprocess.TimeoutExpired):
-        # Not run at all (no such file), which no dropped key changes, or slow.
-        return clean
-    if status == 0:
+    if not hasattr(args, "trial_status"):
+        trial_env = {k: v for k, v in clean.items() if k != STUB_SESSION_TOKEN_ENV}
+        raise TrialDue(args, [*argv, "--help"], trial_env)
+    status = args.trial_status
+    if not status:
         return clean
     logger.warning(
         "fallback: %r does not start without the inherited %s (status %s), so it keeps "
