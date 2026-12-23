@@ -116,9 +116,17 @@ def _write(path: Path, body: str) -> Path:
     return path
 
 
-def _link(link: Path, target: Path) -> None:
+def _link(link: Path, target: Path | str) -> None:
     link.parent.mkdir(parents=True, exist_ok=True)
     _symlink_or_skip(link, target)
+
+
+def _link_as_written(link: Path, target: str) -> None:
+    """A link that holds the text *target*. Windows can clean the text as it makes one."""
+    _link(link, target)
+    held = platform_compat.strip_extended_length_prefix(os.readlink(link))
+    if held.replace("\\", "/") != target.replace("\\", "/"):
+        pytest.skip("this host cleans the text of a link")
 
 
 def _linked_rule(home: Path, body: str = BODY) -> Path:
@@ -244,15 +252,16 @@ def _a_step_up_inside_the_link(home, monkeypatch):
     target = _write(home / "dotfiles/team.md", BODY)
     (home / ".docker").mkdir()
     _link(home / ".kiro/steering/team.md", target)
-    _link(home / ".claude/rules/team.md", Path(f"{home}/.docker/../dotfiles/team.md"))
+    _link_as_written(home / ".claude/rules/team.md", f"{home}/.docker/../dotfiles/team.md")
 
 
 def _a_link_no_program_can_open(ending):
     def build(home, monkeypatch):
         target = _write(home / ".kiro/steering/team.md", BODY)
         rule = home / ".claude/rules/team.md"
-        rule.parent.mkdir(parents=True)
-        os.symlink(f"{target}{ending}", rule)
+        _link_as_written(rule, f"{target}{ending}")
+        if rule.exists():
+            pytest.skip("this host opens the link")
 
     return build
 
@@ -1150,7 +1159,17 @@ def test_no_thread_for_the_read_keeps_crews_copy(home, tmp_path, monkeypatch):
 def test_a_link_to_a_network_path_is_never_looked_up(home, monkeypatch):
     """On Windows a look at one contacts the server it names."""
     kept = _linked_rule(home).resolve()
-    _link(home / ".claude/rules/share.md", Path("//server/share/team.md"))
+    # Windows looks up the target of a link it makes, so only the reading names the share.
+    share = home / ".claude/rules/share.md"
+    _link(share, _write(home / "dotfiles/share.md", BODY))
+    read = os.readlink
+    monkeypatch.setattr(
+        os,
+        "readlink",
+        lambda path, **kw: (
+            "//server/share/team.md" if Path(path).name == share.name else read(path, **kw)
+        ),
+    )
     gate, asked = plan.validate_file_path, []
     monkeypatch.setattr(
         plan, "validate_file_path", lambda raw, **kw: asked.append(raw) or gate(raw, **kw)
