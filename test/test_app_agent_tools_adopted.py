@@ -315,7 +315,6 @@ async def test_a_call_reaches_the_adopted_apps_declared_route(adopted, monkeypat
 async def test_a_call_to_a_third_party_record_with_the_same_name_waits_for_approval(
     tmp_path, monkeypatch
 ):
-    """The record is third party, so its tool is served only once the owner approves it."""
     _wheel(tmp_path, monkeypatch)
     _record(source_url=OTHER_REPOSITORY)
     _trust(repository=OTHER_REPOSITORY)

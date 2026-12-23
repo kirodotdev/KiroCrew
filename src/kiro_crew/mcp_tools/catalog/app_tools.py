@@ -89,16 +89,13 @@ def _third_party_tools() -> list[app_agent_tools.DeclaredTool]:
 def held_names() -> frozenset[str]:
     """The names of third-party tools that wait for the owner's approval, minus core names.
 
-    Only names: a call of one is sent to the gateway, which words the answer for the
-    calling session. Any failure holds none.
+    Only names: the gateway words a held tool's status for the calling session
+    (``GET /api/app-tools/held``). Any failure holds none.
     """
     names = _listing(held=True).get("held")
-    core = _core_tool_names()
-    return (
-        frozenset(n for n in names if isinstance(n, str) and n not in core)
-        if isinstance(names, list)
-        else frozenset()
-    )
+    if not isinstance(names, list):
+        return frozenset()
+    return frozenset(n for n in names if isinstance(n, str) and n not in _core_tool_names())
 
 
 def _universe() -> list[app_agent_tools.DeclaredTool]:

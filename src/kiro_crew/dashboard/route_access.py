@@ -126,6 +126,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/cards/agent/request-hook"): RouteAccess("cards.request_hook", UNSTABLE),
     # Internal secret only (strict internal; dashboard/handlers/app_agent_tools.py).
     ("GET", "/api/app-tools/list"): RouteAccess("apps.agent_tools.list", UNSTABLE),
+    ("GET", "/api/app-tools/held"): RouteAccess("apps.agent_tools.held", UNSTABLE),
     # Strict internal path: the ``pinned_memory`` tool's gateway leg, called with
     # the internal secret for an attested session (handlers/pinned_memory.py). It
     # reads and changes only that session's pinned memory.

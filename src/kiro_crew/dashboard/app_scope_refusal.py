@@ -86,17 +86,17 @@ def held_tool_refusal(app_name: str, label: str, tool: str, *, enabled: bool = T
     """What an agent is told when it calls app *app_name*'s *tool* before the owner approved it.
 
     An update that adds or changes an agent tool holds it back. The agent cannot
-    approve it, so the second sentence names who can and the page's own steps. The
-    page offers approval only on a running app, so a turned-off one is turned on first.
+    approve it, so the second sentence names who can and where. It names no button:
+    the approve button's label depends on whether this is the app's first approval,
+    and the page's permissions notice is there in every state. A turned-off app is
+    turned on first, in the notice's own words (``grants_*_notice_disabled``).
     """
-    steps = (
-        f'"{_ENABLE_BUTTON}", then "{_APPROVE_BUTTON}"' if not enabled else f'"{_APPROVE_BUTTON}"'
-    )
+    steps = "turn the app on, then approve it" if not enabled else "approve it"
     return (
         f'The tool {tool!r} of app "{label}" is new or changed, and it waits for the '
-        f"dashboard owner's approval. Only the owner can approve it: they open the "
-        f"app's page (Apps, Library, then Details on {label}, or /apps/detail/{app_name}) "
-        f"and click {steps}."
+        f"dashboard owner's approval. Only the owner can approve it: on the app's page "
+        f"(Apps, Library, then Details on {label}, or /apps/detail/{app_name}) they "
+        f"{steps} in the permissions notice."
     )
 
 

@@ -43,10 +43,11 @@ approved: told only to a session no other app owns), 404 ``unknown_tool``, 400
 ``invalid_json`` and ``invalid_arguments``.
 
 ``GET /api/app-tools/list`` answers the approved third-party tools and the names of the
-held ones (``{"tools": [row], "held": [name]}``, ``app_agent_tools.tool_row``), so the
-``kirocrew-core`` server can list them, and send a call of a held name here to be
-answered, without reading the owner's approvals, which the session sandbox masks. Same
-trust class: strict internal, and the handler re-asserts ``internal_auth``.
+held ones (``{"tools": [row], "held": [name]}``, ``app_agent_tools.tool_row``), and
+``GET /api/app-tools/held?tool=<name>`` the 403 or 404 a call of that name would get,
+running nothing, so the ``kirocrew-core`` server needs no read of the owner's
+approvals, which the session sandbox masks. Same trust class: strict internal, and
+each handler re-asserts ``internal_auth``.
 """
 
 from __future__ import annotations
@@ -181,6 +182,13 @@ async def _unknown_or_held(request: web.Request, name: str) -> web.Response:
         held_tool_refusal(app, label, name, enabled=enabled),
         f"{app}:{name}",
     )
+
+
+async def api_app_agent_tool_held(request: web.Request) -> web.StreamResponse:
+    """GET /api/app-tools/held?tool=<name> -- a held tool's status, read; see the module docstring."""
+    if request.get("internal_auth") is not True:
+        return _refuse(403, "loopback_only", "internal-secret authentication required", "")
+    return await _unknown_or_held(request, request.query.get("tool", ""))
 
 
 async def api_app_agent_tool_call(request: web.Request) -> web.StreamResponse:

@@ -27,12 +27,12 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.parse
 from collections.abc import Iterator, Mapping
 from typing import Any
 
 from kiro_crew import mcp_core
 from kiro_crew.apps import app_agent_tools
-from kiro_crew.apps.manifest_agent_tools import DEFAULT_RESULT_CHARS
 from kiro_crew.mcp_tools.catalog.app_tools import (  # noqa: F401
     _DOMAIN,
     _core_tool_names,
@@ -49,6 +49,8 @@ from kiro_crew.platform import redact_via_context as redact
 #: The gateway route every forwarded call reaches: strict internal, so only a process
 #: holding the internal secret may call it (``dashboard/handlers/app_agent_tools.py``).
 _CALL_PATH = "/api/app-tools/call"
+#: Its read-only twin: whether a held tool waits for approval, for this session.
+_HELD_PATH = "/api/app-tools/held"
 #: A credential a text answer keeps verbatim: one printable token, never prose, and long
 #: enough that cutting the text at it cannot split an ordinary word or a short secret.
 _CREDENTIAL_RE = re.compile(r"[!-~]{16,4096}")
@@ -137,23 +139,20 @@ def _text_answer(name: str, resp: dict[str, Any], *, credential_passthrough: boo
     return f"Error: {name} returned no result: {redact(json.dumps(resp, default=str))}"
 
 
-def _not_declared(name: str, args: dict[str, Any]) -> str:
-    """The answer for *name* when no app tool this server lists has it.
+def _held_refusal(name: str) -> str | None:
+    """The refusal for held *name* when it still waits for the owner's approval, else ``None``.
 
-    A name that waits for the owner's approval (an update added or changed it) is sent
-    to the gateway, which knows the calling session and says so only to a session no
-    other app owns. Every other answer is the one a name no app declares gets, except
-    when the owner approved the tool meanwhile: the gateway then ran it, and its answer
-    is relayed, redacted and cut at the default cap, so the agent does not run it again.
+    Only the status is read, and nothing runs: the gateway knows the calling session and
+    says it only to a session no other app owns (``GET /api/app-tools/held``).
     """
-    if name in held_names():
-        resp = mcp_core._post(_CALL_PATH, {"tool": name, "arguments": args})
-        code = resp.get("code") if isinstance(resp, dict) else None
-        if code == "awaiting_approval":
-            return f"Error: {redact(str(resp.get('error', '')))}"
-        if code != "unknown_tool":
-            text = redact(_answer_text(resp))
-            return text[:DEFAULT_RESULT_CHARS]
+    resp = mcp_core._get(f"{_HELD_PATH}?{urllib.parse.urlencode({'tool': name})}")
+    if isinstance(resp, dict) and resp.get("code") == "awaiting_approval":
+        return f"Error: {redact(str(resp.get('error', '')))}"
+    return None
+
+
+def _not_declared(name: str) -> str:
+    """The answer for *name* when no app tool this server lists has it."""
     if name in HANDLERS:
         return f"Error: no installed app declares the tool {name!r}."
     return f"Unknown tool: {name}"
@@ -175,8 +174,14 @@ def app_agent_tool(name: str, args: dict[str, Any]) -> str:
     model, which is redacted and capped the same way (:func:`_text_answer`).
     """
     tool = declared(name)
+    if tool is None and name in held_names():
+        refusal = _held_refusal(name)
+        if refusal is not None:
+            return refusal
+        # The owner may have approved it since the first look: then it runs here, once.
+        tool = declared(name)
     if tool is None:
-        return _not_declared(name, args)
+        return _not_declared(name)
     body = {"tool": name, "arguments": args}
     if tool.decl.strict_session:
         # The key the gate returned is the key on the wire: re-resolving at the post
