@@ -10903,9 +10903,13 @@ deduplicates through provenance instead of overwriting the destination. A packag
 gain automatic prompt activation.
 
 OpenClaw scans only documented workspace provenance: explicit
-`OPENCLAW_WORKSPACE_DIR`, `agents.entries.<agentId>.workspace`,
-`agents.defaults.workspace/<agentId>`, the profile workspace under
-`~/.openclaw/workspace-<profile>`, and documented state/agent defaults. From
+`OPENCLAW_WORKSPACE_DIR`, `agents.entries.<agentId>.workspace`, each
+`agents.list` entry's `workspace` (else, for an agent named only there,
+`workspace-<id>` under the state root, read only when its real path stays
+inside that root),
+`agents.defaults.workspace/<agentId>`, the profile workspace
+`.openclaw/workspace-<profile>` under `$OPENCLAW_HOME`, else `~`, and
+documented state/agent defaults. From
 those roots only `MEMORY.md`, `USER.md`, `memory/*.md`, and `skills` are eligible;
 instruction, identity, and persona files remain excluded. Hermes subtracts
 bundled names from `.bundled_manifest` and hub-installed names/install paths

@@ -33,13 +33,13 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import sandbox_windows_launcher as launcher
 from kiro_crew.config.paths import config_dir
-from kiro_crew.sandbox_argv import (
-    _LAUNCHER_INTERPRETER_FLAGS,
+from kiro_crew.sandbox_argv import _LAUNCHER_INTERPRETER_FLAGS
+from kiro_crew.sandbox_probe import _inside_kirocrew_sandbox
+from kiro_crew.sandbox_run_dir import (
     _SANDBOX_ARTIFACT_PREFIX,
     _WINDOWS_MASK_PLAN_SUFFIX,
     _ensure_run_dir,
 )
-from kiro_crew.sandbox_probe import _inside_kirocrew_sandbox
 from kiro_crew.sandbox_tiers import (
     _IN_SANDBOX_LEVEL_VAR,
     _IN_SANDBOX_MARKER,
