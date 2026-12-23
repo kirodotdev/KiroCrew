@@ -50,16 +50,16 @@ describe('DashboardRefreshBar', () => {
     })
     const press = vi.spyOn(api, 'memberDashboardRefresh').mockResolvedValue({ sources: [source('ci')], wait_s: 30, started: 1 })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
-    const lines = await screen.findAllByTestId('dashboard-refresh-source')
-    expect(lines.map((l) => l.textContent)).toEqual([
+    // The owner's rows and button come only once the owner query has answered.
+    const button = await screen.findByTestId('dashboard-refresh-button')
+    await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-source').map((l) => l.textContent)).toEqual([
       expect.stringMatching(/^ci · updated /),
       'tickets · no data yet',
       'alarms · off',
       'deploys · no data yet',
-    ])
+    ]))
     // A failing script is an error notice, with its error and the agent hand-off.
     expect(screen.getByTestId('dashboard-refresh-script-failed')).toHaveTextContent('deploys refresh failed: upstream 503')
-    const button = screen.getByTestId('dashboard-refresh-button')
     // Named apart from the page's own hover Refresh, which reloads the view.
     expect(button).toHaveTextContent('Refresh data')
     expect(button).not.toBeDisabled()
@@ -106,7 +106,8 @@ describe('DashboardRefreshBar', () => {
     })
     const staged: string[] = []
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" onStage={(text) => staged.push(text)} />)
-    expect(await screen.findByTestId('dashboard-refresh-source')).toHaveTextContent(/^deploys · off · updated /)
+    // The owner's wording shows once the owner query has answered.
+    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-source')).toHaveTextContent(/^deploys · off · updated /))
     fireEvent.click(within(screen.getByTestId('dashboard-refresh-script-failed')).getByRole('button'))
     expect(staged).toEqual([expect.stringContaining('upstream 503')])
   })
