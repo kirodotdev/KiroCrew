@@ -675,41 +675,29 @@ def _bundled_codex_version(argv: list[str]) -> tuple[int, int, int] | None:
     for directory in [start, *start.parents][:_BUNDLED_CODEX_MAX_LEVELS]:
         if directory.name == "node_modules":
             continue
-        manifest = _read_manifest(
-            directory / "node_modules" / CODEX_NPM_PKG / "package.json", CODEX_NPM_PKG
-        )
-        if manifest is not None:
-            return _manifest_version(manifest)
+        manifest = directory / "node_modules" / CODEX_NPM_PKG / "package.json"
+        try:
+            if manifest.stat().st_size > _MANIFEST_MAX_BYTES:
+                continue
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(data, dict) or data.get("name") != CODEX_NPM_PKG:
+            continue
+        version = data.get("version")
+        return _parse_codex_version(version) if isinstance(version, str) else None
     return None
-
-
-def _read_manifest(path: Path, name: str) -> dict[str, Any] | None:
-    """The ``package.json`` at *path* when it is a readable one of package *name*. Blocking."""
-    try:
-        if path.stat().st_size > _MANIFEST_MAX_BYTES:
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None
-    return data if isinstance(data, dict) and data.get("name") == name else None
-
-
-def _manifest_version(manifest: dict[str, Any]) -> tuple[int, int, int] | None:
-    version = manifest.get("version")
-    return _parse_codex_version(version) if isinstance(version, str) else None
 
 
 def _has_external_sandbox(argv: list[str]) -> bool:
     """Whether the codex-acp at *argv* is new enough for ``external-sandbox``. Blocking.
 
-    False when its version cannot be read: it then keeps ``read-only``, as an older one.
+    Reads the version as ``kirocrew doctor`` does. False when it cannot be read: such an
+    adapter keeps ``read-only``, as an older one.
     """
-    try:
-        package = Path(os.path.realpath(argv[-1])).parent.parent
-    except (IndexError, OSError, ValueError):
-        return False
-    manifest = _read_manifest(package / "package.json", CODEX_ACP_NPM_PKG)
-    version = _manifest_version(manifest) if manifest is not None else None
+    version = _parse_codex_version(
+        launch_mod._node_adapter_manifest_version(argv[-1:], CODEX_ACP_NPM_PKG)
+    )
     return version is not None and version >= CODEX_ACP_EXTERNAL_SANDBOX_MIN_VERSION
 
 

@@ -105,6 +105,19 @@ class TestTheOfferAndTheTerminalSwitch:
         assert config["tools"] == {"update_plan": {"enabled": True}}
 
     @pytest.mark.asyncio
+    async def test_a_volta_install_gets_both(self, tmp_path, monkeypatch):
+        """Volta's shim links to its own program; the package sits elsewhere."""
+        name = "@agentclientprotocol/codex-acp"
+        _install(tmp_path / f"volta/tools/image/packages/{name}/lib", "2.17.0")
+        (tmp_path / "volta-shim").write_text("", encoding="utf-8")
+        shim = tmp_path / "volta" / "bin" / "codex-acp"
+        shim.parent.mkdir()
+        shim.symlink_to(tmp_path / "volta-shim")
+        env = await _spawn_env(monkeypatch, str(shim), {})
+        assert env[_FLAG] == "true"
+        assert json.loads(env["CODEX_CONFIG"])["features"] == {"unified_exec_tty": False}
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("version", ["2.16.1", "2.17.0-preview.1", "", None])
     async def test_an_older_or_unknown_adapter_gets_neither(self, tmp_path, monkeypatch, version):
         env = await _spawn_env(monkeypatch, _install(tmp_path, version), {})

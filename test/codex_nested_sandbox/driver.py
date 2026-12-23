@@ -60,6 +60,13 @@ SECRET = "MASKED-FILE-CONTENT"
 (WORK / "link").symlink_to(WORK / "real")
 
 ESCALATED = "require_escalated"
+
+
+def held(name):
+    """Shell text that waits until the stub model makes the file *name*, for a minute at most."""
+    return f"n=0; while [ ! -e {name} ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done"
+
+
 #: row -> the tool calls the stub model makes: ("cmd", text, permissions, extra
 #: arguments), ("patch", text) or ("type", characters).
 ROWS = {
@@ -82,16 +89,20 @@ ROWS = {
     "delete": [("patch", "*** Begin Patch\n*** Delete File: gone.txt\n*** End Patch")],
     "command": [("cmd", "echo ran > command.txt", ESCALATED, {})],
     "masked": [("cmd", f"cat '{HOME}/.ssh/id_probe'", ESCALATED, {})],
-    "poll": [("cmd", "sleep 2; echo POLL-OK", ESCALATED, {"yield_time_ms": 250}), ("type", "")],
+    # Held until its session id is back, so it cannot finish before the poll.
+    "poll": [
+        ("cmd", f"{held('poll.go')}; echo POLL-OK", ESCALATED, {"yield_time_ms": 250}),
+        ("type", ""),
+    ],
     "typed": [
         ("cmd", "sh", ESCALATED, {"tty": True, "yield_time_ms": 1000}),
         ("type", "echo ran > typed.txt\n"),
     ],
-    # The same without a terminal, so the program is live in every variant.
+    # The same without a terminal, held until the text was sent, so it is live by then.
     "piped": [
         (
             "cmd",
-            "sleep 4; IFS= read -r line && echo ran > piped.txt",
+            f"{held('piped.go')}; IFS= read -r line && echo ran > piped.txt",
             ESCALATED,
             {"yield_time_ms": 250},
         ),
@@ -123,6 +134,8 @@ RESUMED = {
     ],
 }
 CALLS = {**ROWS, **INSIDE, **RESUMED}
+#: The held rows, and how many tool results the model has when it lets each go on.
+HELD = {"poll": 1, "piped": 2}
 #: Stops a case that hangs. It fires in this process, so the cleanup still runs.
 CASE_SECONDS = 240
 results: dict[str, list[str]] = {}
@@ -187,7 +200,7 @@ def tool_call(row, index, tools):
         args = {
             "session_id": live_session(row),
             "chars": call[1],
-            "yield_time_ms": 1500 if call[1] else 5000,
+            "yield_time_ms": 1500 if call[1] else 30000,
         }
         tool = "write_stdin"
     else:
@@ -257,6 +270,8 @@ class Model(BaseHTTPRequestHandler):
             row = ""
         if row and outputs:
             results[row] = [json.dumps(o.get("output"))[:900] for o in outputs]
+            if live_session(row) is not None and len(outputs) == HELD.get(row):
+                (WORK / f"{row}.go").touch()
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -366,10 +381,11 @@ stderr = open(ROOT / "stderr.log", "w", encoding="utf-8")
 adapter = None
 
 
-def read_frames(source):
+def read_frames(source, into):
+    """Each adapter has a queue of its own: a killed one must not end the next one's."""
     for line in source:
-        frames.put(line)
-    frames.put(None)
+        into.put(line)
+    into.put(None)
 
 
 def start_adapter():
@@ -395,7 +411,7 @@ def start_adapter():
         encoding="utf-8",
         start_new_session=True,
     )
-    threading.Thread(target=read_frames, args=(adapter.stdout,), daemon=True).start()
+    threading.Thread(target=read_frames, args=(adapter.stdout, frames), daemon=True).start()
     hello = {
         "protocolVersion": 1,
         "clientCapabilities": {},
