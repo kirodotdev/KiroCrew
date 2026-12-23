@@ -287,6 +287,18 @@ async def test_rf_row_62_the_chat_starts_on_the_engine_that_claimed_its_run(engi
     assert not recovery._aimed
 
 
+@pytest.mark.asyncio
+async def test_rf_row_62_a_claiming_engine_with_a_full_heap_takes_no_chat(engines, monkeypatch):
+    """One more session would end every chat on it; the reconnect is tried again later."""
+    first = await engines.start(_chat(1))
+    claimer = await _second_engine(engines, first)
+    monkeypatch.setattr(
+        ro.table().heap, "admits", lambda entry, _key="": entry.runtime is not claimer
+    )
+    recovery.aim(_chat(7), frozenset({claimer.pid}))
+    assert await engines.start(_chat(7)) is not claimer
+
+
 async def _second_engine(engines, first: _Runtime) -> _Runtime:
     first._turn_active_sessions.update(f"busy-{i}" for i in range(rof.BUSY_TURNS))
     second = await engines.start(_chat(2))

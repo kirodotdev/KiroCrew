@@ -177,6 +177,7 @@ def place(
             entry.runtime.pid in aimed
             and entry.key == key
             and entry.admits(session_key, cap=cap)
+            and table.heap.admits(entry, session_key)
             and table._alive(entry)
         ):
             return entry

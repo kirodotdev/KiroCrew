@@ -316,6 +316,11 @@ def test_rf_row_114_text_outside_ascii_takes_two_heap_bytes_a_character(tmp_path
     assert history.mib == pytest.approx(3, abs=0.01)
 
 
+def test_a_character_outside_the_bmp_takes_four_heap_bytes():
+    assert engine_heap_fabric._heap_bytes("\U0001f600" * 10) == 40
+    assert engine_heap_fabric._heap_bytes("\ud83d" * 10) == 20
+
+
 def test_a_row_nested_too_deep_to_walk_is_estimated_by_its_size(tmp_path):
     """The parser takes a row the walk cannot; an estimate never fails a start."""
     depth = sys.getrecursionlimit() * 3 // 4
