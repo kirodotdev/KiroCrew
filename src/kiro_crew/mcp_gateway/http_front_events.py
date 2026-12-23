@@ -25,8 +25,8 @@ from typing import Any, Iterable, Optional
 
 #: How many server-initiated messages wait for a GET stream; the oldest go first.
 MAX_QUEUED_EVENTS = 256
-#: JSON bytes those messages hold together. One frame is always taken, whatever its
-#: size (the transport bounds it), so a queue holds at most this and one frame more.
+#: JSON bytes those messages hold together, with those a stream took and has not written.
+#: Past it only a frame that is alone is taken, whatever its size (the transport bounds it).
 MAX_QUEUED_BYTES = 16 * 1024 * 1024
 #: Requests one server may have open at once: past it a new one is answered with an
 #: error, and those already with the client keep their answers' way back.
@@ -98,14 +98,20 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
         self.held_bytes += self._sizes[0]
         self._wakeup_next(self._getters)  # type: ignore[attr-defined]
 
-    def make_room(self, frame: Any) -> list[Any]:
-        """Take off the oldest frames until *frame* fits; those taken, for refusal."""
-        size, evicted = frame_bytes(frame) + self.taken_bytes, []
+    def admit(self, frame: Any) -> list[Any]:
+        """Queue *frame*, taking off the oldest until it fits; the frames that lost their
+        place, for refusal. *frame* is one of them when what streams took and have not
+        written leaves it no room: no frame taken off the queue would make any."""
+        size = frame_bytes(frame) + self.taken_bytes
+        if self.taken and (self.taken >= self.maxsize or size > MAX_QUEUED_BYTES):
+            return [frame]
+        dropped = []
         while self.qsize() and (
             self.qsize() + self.taken >= self.maxsize or self.held_bytes + size > MAX_QUEUED_BYTES
         ):
-            evicted.append(self.get_nowait())
-        return evicted
+            dropped.append(self.get_nowait())
+        self.put_nowait(frame)
+        return dropped
 
 
 def is_ask(frame: Any) -> bool:

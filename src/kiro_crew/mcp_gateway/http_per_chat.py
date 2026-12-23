@@ -1115,9 +1115,7 @@ class PerChatSession:
         """Queue *msg*; the server requests a full queue dropped for it, for the caller to refuse."""
         if self.closed:
             return []
-        dropped = self.events.make_room(msg)
-        self.events.put_nowait(msg)
-        return [frame for frame in dropped if is_ask(frame)]
+        return [frame for frame in self.events.admit(msg) if is_ask(frame)]
 
     def _refuse_dropped(self, dropped: dict[str, Any], why: str) -> None:
         """Answer *dropped* when it is a server request, which this session's client never saw."""
