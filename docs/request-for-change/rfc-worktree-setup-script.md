@@ -192,7 +192,8 @@ digest of what ran.
 `worktree-setup` is a new crew-home leaf, and a leaf the sandbox lists in none of
 `_CREW_HIDDEN_LEAVES`, `_CREW_READONLY_LEAVES` and `_CREW_SANDBOX_VISIBLE_LEAVES`
 (`src/kiro_crew/sandbox_leaves.py`) is writable from a sandboxed shell. So PR 2 adds
-it to `_CREW_READONLY_LEAVES`: the script can still run its own copy, and neither the
+it to `_CREW_READONLY_LEAVES`, and to `_CREW_CHILD_WITHHELD_LEAVES` (a foreign harness has
+no need to read it), the pairing `test_sandbox_governance_mask` checks: the script can still run its own copy, and neither the
 agent nor the script can change the copy, the log or the status record. A test pins
 that a sandboxed process cannot write under it. Files the script itself calls (`package.json` scripts, a
 `Makefile`) are read from the worktree and are not in the digest. Section 7 says why
@@ -216,9 +217,9 @@ record that setup ran to an end (an exit code or a timeout) for that digest. A s
 (not approved, no sandbox, refused by policy) and an `interrupted` run are not such a
 record. So a tree whose first setup was lost to a crash or a failed bind gets its
 setup on the next reuse, a skipped tree runs once the reason is gone, and a tree set
-up once is not set up again. A code channel that adopts a worktree the owner made by
-hand (`adopt_confirmed_worktree` in `git_ops.py`) does not call `schedule`: that
-tree is the owner's, as in section 2. The follow-up card sends its prompt and the first turn starts while setup
+up once is not set up again. A code channel that adopts its own earlier worktree whose HEAD moved
+(`adopt_confirmed_worktree` in `git_ops.py`) does not call `schedule`: that tree was
+made by an earlier bind, which already scheduled its setup. The follow-up card sends its prompt and the first turn starts while setup
 runs.
 
 ### 4.4 Platforms
@@ -259,7 +260,7 @@ refused when the worktree path or the copy's path holds `&`, `^`, `%`, `|`, `<` 
 - **Governance.** The runner asks `capabilities.script_hooks` the way
   `run_script_hook` does, with no session key (policy-only resolution): the
   capability check, then `event_refusal` with event `WorktreeSetup`, then
-  `hook_refusal` with hook id `worktree-setup` and the copy's path as the command. A
+  `hook_refusal` with a synthetic hook named `worktree-setup` and the copy's path as the command. A
   policy that lists only other events, hooks or commands therefore refuses it, which
   fails closed. A policy with no `capabilities.script_hooks` key leaves it
   ungoverned, as it leaves script hooks. A refusal records "skipped: refused by
@@ -369,7 +370,7 @@ defence, and the card shows the bytes in full for that reason.
 - No sandbox backend and no opt-in: "skipped: no sandbox".
 - A card answer without a live nonce is refused.
 - A sandboxed process cannot write under `<data_home>/worktree-setup/`.
-- A skipped tree runs after approval; an adopted hand-made tree never runs.
+- A skipped tree runs after approval; a tree `adopt_confirmed_worktree` adopts is not scheduled again.
 
 ## 9. Alternatives
 
