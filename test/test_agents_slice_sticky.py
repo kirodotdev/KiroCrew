@@ -182,6 +182,11 @@ def _main_max(ram_gib: int) -> str:
     return f"{int(ram_gib * _GIB * 0.80) // _MIB}M"
 
 
+def _said(caplog) -> list[logging.LogRecord]:
+    """What the slice code logged; another thread's record is none of it."""
+    return [r for r in caplog.records if r.name == sandbox_slice.logger.name]
+
+
 # -- a. on, lifted --
 
 
@@ -194,7 +199,7 @@ def test_a_lifted_gateway_puts_infinity_back_once(monkeypatch, tmp_path, caplog)
         assert _tick(manager) == [_high_call("infinity")]
     assert (manager.dir / "memory.high").read_text(encoding="utf-8").strip() == "max"
     assert _tick(manager) == []
-    [notice] = [r for r in caplog.records if "set elsewhere: re-applying" in r.getMessage()]
+    [notice] = [r for r in _said(caplog) if "set elsewhere: re-applying" in r.getMessage()]
     assert notice.levelno == logging.WARNING
     assert str(int(_main_high(32).rstrip("M")) * _MIB) in notice.getMessage()
 
@@ -208,7 +213,7 @@ def test_a_second_restore_logs_at_info(monkeypatch, tmp_path, caplog):
         for _ in range(3):
             _write(manager, "memory.high", _main_high(32))
             assert _tick(manager) == [_high_call("infinity")]
-    levels = [r.levelno for r in caplog.records if "set elsewhere: re-applying" in r.getMessage()]
+    levels = [r.levelno for r in _said(caplog) if "set elsewhere: re-applying" in r.getMessage()]
     assert levels == [logging.WARNING, logging.INFO, logging.INFO]
 
 
@@ -224,7 +229,7 @@ def test_b_a_small_host_puts_its_lower_max_back_once(monkeypatch, tmp_path, capl
     with caplog.at_level(logging.INFO, logger="kiro_crew.sandbox"):
         assert _tick(manager) == [_max_call("5120M")]
     assert _tick(manager) == []
-    [record] = [r for r in caplog.records if "aggregate cgroup ceiling on" in r.getMessage()]
+    [record] = [r for r in _said(caplog) if "aggregate cgroup ceiling on" in r.getMessage()]
     assert record.levelno == logging.WARNING
     assert f"memory.max={int(_main_max(8).rstrip('M')) * _MIB}" in record.getMessage()
 
@@ -487,7 +492,7 @@ def test_g_a_failed_max_restore_warns_once_and_is_tried_again(monkeypatch, tmp_p
     with caplog.at_level(logging.INFO, logger="kiro_crew.sandbox"):
         assert _tick(manager) == [_max_call("5120M")]
         assert _tick(manager) == [_max_call("5120M")]
-    failed = [r.levelno for r in caplog.records if "could not put MemoryMax" in r.getMessage()]
+    failed = [r.levelno for r in _said(caplog) if "could not put MemoryMax" in r.getMessage()]
     assert failed == [logging.WARNING, logging.INFO]
     manager.fails = ""
     assert _tick(manager) == [_max_call("5120M")]
@@ -539,7 +544,7 @@ def test_a_disarmed_gateway_restores_nothing(monkeypatch, tmp_path, caplog):
     with caplog.at_level(logging.INFO, logger="kiro_crew.sandbox"):
         for _ in range(3):
             assert _tick(manager) == []
-    assert not [r for r in caplog.records if "set elsewhere" in r.getMessage()]
+    assert not [r for r in _said(caplog) if "set elsewhere" in r.getMessage()]
 
 
 _KINDS = {  # kind -> (backend, lifted)
@@ -640,7 +645,7 @@ def test_the_log_names_the_half_that_was_past(monkeypatch, tmp_path, caplog, lif
     _write(manager, "memory.max", _main_max(8))
     with caplog.at_level(logging.INFO, logger="kiro_crew.sandbox"):
         _tick(manager)
-    [line] = [r.getMessage() for r in caplog.records if "set elsewhere" in r.getMessage()]
+    [line] = [r.getMessage() for r in _said(caplog) if "set elsewhere" in r.getMessage()]
     assert "memory.max" in line and "memory.high" not in line
 
 
@@ -732,7 +737,7 @@ def test_a_restores_ceiling_log_names_only_what_it_wrote(monkeypatch, tmp_path, 
     with caplog.at_level(logging.INFO, logger="kiro_crew.sandbox"):
         assert _tick(manager) == [_max_call("5120M")]
     [line] = [
-        r.getMessage() for r in caplog.records if "aggregate cgroup ceiling on" in r.getMessage()
+        r.getMessage() for r in _said(caplog) if "aggregate cgroup ceiling on" in r.getMessage()
     ]
     assert "MemoryMax=5120M MemorySwapMax=0," in line and "TasksMax" not in line
 
@@ -749,7 +754,7 @@ def test_a_starts_ceiling_log_is_mains_line_for_what_it_wrote(
         [call] = _gwstart(manager)
     assert call[:5] == _SET and call[6:] == ["MemorySwapMax=0", f"TasksMax={_TASKS}"]
     lines = [
-        r.getMessage() for r in caplog.records if "aggregate cgroup ceiling on" in r.getMessage()
+        r.getMessage() for r in _said(caplog) if "aggregate cgroup ceiling on" in r.getMessage()
     ]
     assert lines == [
         f"aggregate cgroup ceiling on kirocrew-agents.slice: {call[5]} MemorySwapMax=0 "

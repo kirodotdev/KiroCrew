@@ -61,7 +61,9 @@ def test_the_overflow_line_names_the_bound_that_refused(members, monkeypatch, ca
             execution.bind_session_execution(
                 f"dashboard:{field}-{label}", replace(alice, **{field: names}), vouch=True
             )
-        lines[label] = " ".join(r.getMessage() for r in caplog.records)
+        lines[label] = " ".join(
+            r.getMessage() for r in caplog.records if r.name == execution.__name__
+        )
     assert f"{field} holds more than {execution.MAX_RETAINED_SERVERS} entries" in lines["count"]
     assert "chars" not in lines["count"]
     assert f"{field} exceeds {MAX_SHORT_STRING} chars was not vouched" in lines["long"]
@@ -100,7 +102,8 @@ def test_off_an_oversized_id_logs_mains_line(members, monkeypatch, caplog):
     long = replace(alice, selection_name="s" * (MAX_SHORT_STRING + 1))
     with caplog.at_level(logging.WARNING, logger=execution.__name__):
         execution.bind_session_execution("dashboard:long", long, vouch=True)
-    (row,) = [r for r in caplog.records if "was not vouched" in r.getMessage()]
+    said = [r for r in caplog.records if r.name == execution.__name__]
+    (row,) = [r for r in said if "was not vouched" in r.getMessage()]
     assert row.args[-2:] == ("selection_name", MAX_SHORT_STRING)
 
 
