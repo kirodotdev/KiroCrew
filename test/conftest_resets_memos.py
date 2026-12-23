@@ -86,6 +86,7 @@ _CONTAINERS = (
     ("kiro_crew.runtime_recovery_fabric", "_streak_key"),
     ("kiro_crew.runtime_recovery_fabric", "_wave_of"),
     ("kiro_crew.runtime_recovery_fabric", "_waves"),
+    ("kiro_crew.session_scratch_fabric", "_EARLIER"),
     ("kiro_crew.session_scratch_fabric", "_FOLDERS"),
     ("kiro_crew.session_scratch_fabric", "_PARENTS"),
     ("kiro_crew.turn_timing_probe", "_samples"),
