@@ -401,10 +401,12 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _drop_abandoned_load_barriers_of_closed_loops,
     _end_skill_projections_a_test_left,
     _forget_acp_plain_caches,
+    _forget_shared_mcp_clients,
     _isolate_advertised_models_listener,
     _isolate_kas_approve_for_me,
     _isolate_kas_model_catalog_recording,
     _kas_projection_relays_no_runner_auth_env,
+    _reset_harnesses_seen_below_their_floor,
     _reset_kas_agent_config_error_reports,
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
@@ -483,6 +485,9 @@ from conftest_resets_crew_log_caches import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_capability_reads,
     _fresh_crew_mode_conductor,
+)
+from conftest_resets_crew_oauth_dcr import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_unanswered_crew_oauth_sign_ins,
 )
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_runtime_fabric_prompt_cache,

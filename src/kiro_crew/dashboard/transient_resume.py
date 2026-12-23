@@ -5,7 +5,7 @@ throttle or a non-connection 5xx after the in-turn ladder resumes on
 ``worker_recovery``'s schedule, cap and switch, through ``continue_slot_turn``. The
 streak is the pending rows each wait appends (``TRY_META_KEY``), read through one row
 predicate (:func:`_turn_row`); a person's act wins (:func:`_why_not`), and every way a
-wait ends without a dispatch settles it (:func:`_settle`). Spec:
+wait ends without a dispatch settles it, on disk before it says so (:func:`_settle`). Spec:
 learn-cron-dashboard.md, "An unbound chat resumes by itself".
 """
 
@@ -31,6 +31,9 @@ PERSON_META_KEY = "auto_resume_person"
 #: On the pending row: a channel's message opened the turn (:func:`_channel_marks`), so
 #: the resumed one meets the agent check that turn met.
 CHANNEL_META_KEY, SOURCES_META_KEY = "auto_resume_channel", "auto_resume_source_channels"
+#: On the pending row: its wait is over, and why ("held" or "unattended"). Saved before the
+#: give-up row is shown, so no start resumes a chat that was told it gave up.
+END_META_KEY = "auto_resume_end"
 #: (throttled, give_up) -> the in-turn ladder's own row: no new string.
 _ROWS = {
     (True, False): (cu.TRANSIENT_NOTICE_THROTTLE_RETRYING, cu.TRANSIENT_THROTTLE_RETRYING_TEXT),
@@ -91,12 +94,13 @@ def _turn_row(row: dict) -> str:
     return "answer" if role == "assistant" and not is_system_notice(role, meta) else ""
 
 
-def _pending_row(messages: list[dict]) -> dict | None:
+def _pending_row(messages: list[dict], *, over: bool = False) -> dict | None:
     """The pending row the transcript still waits on: the newest one, unless a turn
-    row or a settling row (a give-up row, a Stop) came after it."""
+    row or a settling row (a give-up row, a Stop) came after it. One whose wait is over
+    (``END_META_KEY``) only with *over*: it still owes its give-up row."""
     for row in reversed(messages):
         if _try_of(row):
-            return row
+            return row if over or not _meta(row).get(END_META_KEY) else None
         if _turn_row(row) or _meta(row).get(cu.TRANSIENT_NOTICE_META_KEY) in _GIVE_UPS:
             return None
         if is_stop_event_row(row):
@@ -266,32 +270,72 @@ def _why_not(rec: Any, name: str, slot: Any, wait: Wait) -> str:
 
 def _settle(rec: Any, name: str, slot: Any, wait: Wait, why: str) -> asyncio.Task[bool] | None:
     """End a wait that does not dispatch: the give-up row unless a person's turn or a
-    Stop already ended it, and the bell when no person acted."""
+    Stop already ended it, and the bell when no person acted.
+
+    The end is saved on the pending row first (:func:`_save_end`, the task returned), and
+    the wait stays registered until it is."""
+    row = _pending_row(slot.messages, over=True)  # this wait's, or a person's turn replaced it
+    ours = row is not None and _try_of(row) == wait.tries
+    if row is None or not ours or (why == "moved" and not _meta(row).get(END_META_KEY)):
+        if rec.chat_waits.get(name) is wait:
+            del rec.chat_waits[name]
+        return None
+    if why != "moved":  # else its end is on the row already, and may not be saved yet
+        row["meta"][END_META_KEY] = why
+        slot._dirty = True  # an edited row: a clean slot's save skips it
+    saving = rec.chat_ends.get(name)
+    if saving is not None and saving[0] is wait:
+        return saving[1]
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:  # a sync caller: the next flush writes it
+        del rec.chat_waits[name]
+        _tell_end(rec.state, slot, row)
+        return None
+    from kiro_crew.dashboard import worker_recovery as wr
+
+    task = loop.create_task(_save_end(rec, name, slot, wait, row))
+    rec.chat_ends[name] = (wait, task)
+    wr._track(rec.state, task)
+    return task
+
+
+async def _save_end(rec: Any, name: str, slot: Any, wait: Wait, row: dict) -> bool:
+    """Save the end :func:`_settle` marked, then say it; whether it landed. One that did
+    not is saved again later: only the save, since a marked row starts nothing."""
+    from kiro_crew.dashboard import worker_recovery as wr
+
+    try:
+        landed = await wr.save_now(rec.state, slot)
+    finally:
+        rec.chat_ends.pop(name, None)
+    if rec.chat_waits.get(name) is not wait:
+        return landed  # a newer death's wait, or the chat closed: said there
+    if not landed:
+        rec.schedule(name, REASON, "", wr.backoff_secs(0))
+        return False
+    del rec.chat_waits[name]
+    _tell_end(rec.state, slot, row)
+    return True
+
+
+def _tell_end(state: Any, slot: Any, row: dict) -> None:
+    """Show the give-up row of the ended wait *row* names, once, and ring for one nobody
+    ended. Its own save follows: a start that finds the end with no give-up row says it."""
     from types import SimpleNamespace
 
     from kiro_crew.dashboard import worker_recovery as wr
     from kiro_crew.dashboard.chat_runner import _ring_turn_died
 
-    if rec.chat_waits.get(name) is wait:
-        del rec.chat_waits[name]
-    if why == "moved":
-        return None
-    row = _pending_row(slot.messages)  # this wait's row, or a person's turn replaced it
-    if row is None or _try_of(row) != wait.tries:
-        return None
-    _row(slot, wait.throttled, True)
-    # On disk now, not at the next 5 s flush: a start read from disk must see the wait end.
-    saved = None
-    with contextlib.suppress(RuntimeError):  # no loop (a sync caller): the next flush writes it
-        saved = asyncio.get_running_loop().create_task(wr.save_now(rec.state, slot))
-        wr._track(rec.state, saved)
-    if why == "unattended":
-        bell = SimpleNamespace(
-            state=rec.state, slot=slot, session_key=cu.effective_session_key(slot)
-        )
+    if _pending_row(slot.messages, over=True) is not row:
+        return  # a person's turn or a Stop card came during the save
+    _row(slot, _meta(row).get(cu.TRANSIENT_NOTICE_META_KEY) == _ROWS[(True, False)][0], True)
+    with contextlib.suppress(RuntimeError):  # no loop: the next flush writes it
+        wr._track(state, asyncio.get_running_loop().create_task(wr.save_now(state, slot)))
+    if _meta(row).get(END_META_KEY) == "unattended":
+        bell = SimpleNamespace(state=state, slot=slot, session_key=cu.effective_session_key(slot))
         _ring_turn_died(bell, "chat_stopped_error")  # type: ignore[arg-type]
-    rec.state.push_slots_update()
-    return saved
+    state.push_slots_update()
 
 
 def resume_body(attempt: int) -> str:
@@ -308,6 +352,11 @@ def resume_body(attempt: int) -> str:
     )
 
 
+def _ended(slot: Any) -> bool:
+    row = _pending_row(slot.messages, over=True)
+    return row is not None and bool(_meta(row).get(END_META_KEY))
+
+
 async def fire(rec: Any, name: str) -> None:
     """The wait ended: continue the chat once, unless a person's act came first.
 
@@ -319,6 +368,10 @@ async def fire(rec: Any, name: str) -> None:
     if wait is None or slot is None or wait.slot() is not slot:
         rec.chat_waits.pop(name, None)
         return
+    if _ended(slot):  # its save did not land: saved again, never sent
+        if saving := _settle(rec, name, slot, wait, "moved"):
+            await saving
+        return
     try:
         why = await _continue(rec, name, slot, wait)
     except Exception:
@@ -327,7 +380,8 @@ async def fire(rec: Any, name: str) -> None:
     if why == "again":  # its children still work: look again later, no try spent
         rec.schedule(name, REASON, "", wr.backoff_secs(0))
     elif why:
-        _settle(rec, name, slot, wait, why)
+        if saving := _settle(rec, name, slot, wait, why):
+            await saving
     elif rec.chat_waits.get(name) is wait:
         del rec.chat_waits[name]
 
@@ -376,10 +430,18 @@ async def _continue(rec: Any, name: str, slot: Any, wait: Wait) -> str:
 
 
 def close(state: Any, slot: Any) -> None:
-    """Closing the chat is a person's act: its pending resume ends now (give-up row, no bell)."""
+    """Closing the chat is a person's act: its pending resume ends now (give-up row, no bell).
+
+    Said at once: the close's own archive save, past which it is closed, holds the row."""
     rec = getattr(state, "_worker_recovery", None)
-    if rec is not None:
-        stop(rec, slot)
+    wait = rec.chat_waits.pop(slot.key, None) if rec is not None else None
+    if rec is None or wait is None:
+        return
+    rec.due.pop(slot.key, None)
+    row = _pending_row(slot.messages, over=True)
+    if row is not None and _try_of(row) == wait.tries:
+        row["meta"][END_META_KEY] = "held"
+        _tell_end(state, slot, row)
 
 
 def stop(rec: Any, slot: Any) -> asyncio.Task[bool] | bool:
@@ -409,7 +471,9 @@ async def reschedule_after_start(state: Any, names: list[tuple[str, str]]) -> No
         except Exception:  # noqa: BLE001 - this one is skipped; the others are read
             logger.warning("transient resume: window of %s unreadable", name, exc_info=True)
             continue
-        if (row := _pending_row(slot.messages)) is not None:
+        if _ended(slot):  # the stop came between the end's save and its give-up row
+            _tell_end(state, slot, _pending_row(slot.messages, over=True) or {})
+        elif (row := _pending_row(slot.messages)) is not None:
             throttled = _meta(row).get(cu.TRANSIENT_NOTICE_META_KEY) == _ROWS[(True, False)][0]
             person = _meta(row).get(PERSON_META_KEY) is True
             _schedule(wr.recovery(state), slot, _try_of(row), throttled, person)

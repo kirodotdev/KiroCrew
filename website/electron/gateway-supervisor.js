@@ -58,6 +58,7 @@ const { readBakedEdition } = require("./edition");
 // Read once: the edition is part of the build, not of any one launch.
 const BAKED_EDITION = readBakedEdition();
 const { createLivenessMonitor, createBackendProbe } = require("./gateway-liveness");
+const { createStallDeadlineReader } = require("./gateway-stall-deadline");
 const {
   chooseRecoveryStrategy,
   revealWindowForConnect,
@@ -1278,6 +1279,8 @@ function createGatewaySupervisor({
       // Not checkBackend(): that is the boot poll's 2s probe. The post-handoff
       // probe has its own, wider budget — see LIVENESS_PROBE_TIMEOUT_MS.
       probe: createBackendProbe({ httpMod: http, url: HEALTH_URL }),
+      gatewayHasTime: createStallDeadlineReader({ fs, path, home: KIROCREW_HOME, log: (message) => glog(`liveness: ${message}`),
+        childPid: () => (gatewayOwnership === "spawned" && gatewayProcess ? gatewayProcess.pid : null) }),
       isWindowAlive: () => !!window && !window.isDestroyed(),
       onUnresponsive: () => {
         if (livenessMonitor) {

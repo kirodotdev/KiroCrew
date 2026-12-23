@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import work_ledger_helpers
+from test_transient_resume import saves  # noqa: F401 - an autouse fixture
 from test_transient_resume import PERSON, _die, _died_slot, _rows, _start_settled, _state
 
 from kiro_crew.dashboard import transient_resume as tr

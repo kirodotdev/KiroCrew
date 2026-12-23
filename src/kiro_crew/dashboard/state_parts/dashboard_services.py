@@ -475,24 +475,27 @@ def is_yolo_active(self: DashboardState) -> bool:
     return safety_override().is_active() or chat_yolo.any_live()
 
 
-def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = False) -> bool:
+def yolo_reaches(
+    self: DashboardState, slot: Any, *, channel_origin: bool = False, any_turn: bool = False
+) -> bool:
     """Whether a live YOLO grant (``is_yolo_active``) reaches a dashboard turn in *slot*.
 
     ``gateway --approval yolo``'s grant (``is_cli_launch``) is the dashboard's only: a
     turn a channel message started or steered, or a slot linked to a channel, keeps
     asking as it did before the flag armed a grant. Callers AND it with
     ``is_yolo_active``. With no gateway grant, a chat's own YOLO reaches its slot
-    only (``effective_mode.chat_yolo_reaches``). Never a Bot's running turn that asks
-    nobody (``background_tasks.running_asks_nobody``).
+    only (``effective_mode.chat_yolo_reaches``). Never a job's wake that takes no
+    grant (``background_tasks.running_wake_takes_no_grant``). *any_turn* asks for work the
+    chat started earlier (``chat_yolo_reaches``), so the turn running now is not read.
     """
-    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+    from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
 
-    if running_asks_nobody(slot):
+    if not any_turn and running_wake_takes_no_grant(slot):
         return False
     if not safety_override().has_grant():
         from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
-        return chat_yolo_reaches(slot, channel_origin=channel_origin)
+        return chat_yolo_reaches(slot, channel_origin=channel_origin, any_turn=any_turn)
     if safety_override().is_cli_launch is not True:
         return True
     linked_key = getattr(slot, "linked_session_key", "") or ""
@@ -503,6 +506,7 @@ def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = Fals
     from_channel = channel_origin or any(
         getattr(slot, name, False) is True
         for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
+        if not any_turn
     )
     return not (from_channel or linked)
 
@@ -521,9 +525,11 @@ async def request_approval(
     task_index: int | None = None,
     on_host_decision: Callable[[str], object] | None = None,
     person_only: bool = False,
+    yolo_answers: bool = False,
     aws_first_use: str = "",
     soft_confirm: str = "",
     soft_confirm_why: str = "",
+    session_allow: str = "",
     deny_override: dict[str, str] | None = None,
     requester: str = "",
 ) -> bool:
@@ -532,8 +538,9 @@ async def request_approval(
     A task runner gate passes ``run_task_id`` and ``task_index``; the
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
-    see ``ApprovalCoordinator.request``, which also reads *person_only*,
-    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *deny_override* and *requester*.
+    see ``ApprovalCoordinator.request``, which also reads *person_only*, *yolo_answers*,
+    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *session_allow*, *deny_override*
+    and *requester*.
     """
     return await _approvals_for(self).request(
         self,
@@ -550,9 +557,11 @@ async def request_approval(
         task_index=task_index,
         on_host_decision=on_host_decision,
         person_only=person_only,
+        yolo_answers=yolo_answers,
         aws_first_use=aws_first_use,
         soft_confirm=soft_confirm,
         soft_confirm_why=soft_confirm_why,
+        session_allow=session_allow,
         deny_override=deny_override,
         requester=requester,
     )
@@ -683,11 +692,13 @@ def resolve_slot_approval(
     *,
     rejected_once: bool = False,
     expected_future: asyncio.Future[str] | None = None,
+    by_session: bool = False,
 ) -> bool:
     """Resolve one approval on *slot*'s own future, skipping state-level approvals.
 
     *expected_future* pins the one request the caller judged: the call fails
-    when the slot now holds a different future under the same id.
+    when the slot now holds a different future under the same id. *by_session*: the
+    owner's yes on another card answers this one.
     """
     return _approvals_for(self).resolve_on_slot(
         self,
@@ -697,6 +708,7 @@ def resolve_slot_approval(
         rejected_once=rejected_once,
         permission_marker=_permission_marker(),
         expected_future=expected_future,
+        by_session=by_session,
     )
 
 

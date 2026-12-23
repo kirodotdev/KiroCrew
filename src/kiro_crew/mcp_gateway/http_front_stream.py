@@ -76,7 +76,7 @@ async def _next_event(session: Any) -> Optional[dict[str, Any]]:
     """
     from kiro_crew.mcp_gateway import http_front as front
 
-    get = session.getter = asyncio.ensure_future(session.events.get())
+    get = session.getter = asyncio.ensure_future(session.events.take())
     ended = asyncio.ensure_future(session.ended.wait())
     try:
         await asyncio.wait(
@@ -100,6 +100,7 @@ async def _next_event(session: Any) -> Optional[dict[str, Any]]:
 def _give_back(session: Any, msg: dict[str, Any]) -> None:
     """*msg* was taken off *session*'s queue and never written: the next stream's, first."""
     if session.closed:
+        session.events.written(msg)
         session._refuse_dropped(msg, "its GET stream ended")
     else:
         session.events.put_back(msg)
@@ -146,9 +147,11 @@ async def _handle_get(request: Any) -> Any:
             # Judged again for each event: the verdict can change under an open stream.
             refusal = await http_rule.held_back(grant, server)
             if refusal is not None:
+                session.events.written(msg)
                 session._refuse_dropped(msg, refusal)
                 break
             await response.write(b"event: message\ndata: " + json.dumps(msg).encode() + b"\n\n")
+            session.events.written(msg)
         except (ConnectionError, asyncio.CancelledError):
             _give_back(session, msg)
             raise

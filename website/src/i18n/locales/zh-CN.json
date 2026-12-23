@@ -2439,8 +2439,8 @@
       "trust_label": "信任",
       "chat_mode_hint": "对话模式",
       "trust_scope_tooltip": "此对话由应用授权信任；授权会自行过期。在此菜单中选择“常规”可立即结束；在该应用中关闭之前，应用可能会再次授权。",
-      "yolo_desc": "在此对话中批准一切操作，不显示卡片，包括你开启的拦截规则。",
-      "yolo_unlocked_deny_rules": "只有两类仍会拒绝：你设为 YOLO 档位的规则，以及硬性底线（删除 / 或你的主目录，以及 {{productName}} 自身保护）。",
+      "yolo_desc": "在此对话中直接批准，不显示卡片，包括你开启的大多数拦截规则。",
+      "yolo_unlocked_deny_rules": "只有两类仍会拦下命令：你已开启且标有“即使在 YOLO 中也询问”的规则，以及硬性底线（删除 / 或你的主目录，以及 {{productName}} 自身保护）。",
       "yolo_expiration_timed": "Turns itself off after {{duration}}, then asks again.",
       "yolo_expiration_until_shutdown": "在你停止 {{productName}} 之前保持开启 — 不会按时间过期。重启后仍保持开启。",
       "yolo_label": "YOLO",
@@ -2470,7 +2470,7 @@
       "mode_not_saved": "无法保存该模式，因此模式未改变，请重试。",
       "pick_superseded": "此对话中更新的一次模式选择取代了这次选择。",
       "yolo_confirm_title": "开启 YOLO？",
-      "yolo_approves_everything": "YOLO 会批准一切操作，不显示卡片，包括你开启的拦截规则。"
+      "yolo_approves_everything": "YOLO 会直接批准，不显示卡片，包括你开启的大多数拦截规则。"
     },
     "appstore": {
       "appListRow": {
@@ -2974,6 +2974,9 @@
       "add_files_options": "添加文件与选项",
       "agent": "代理：{{name}}",
       "allow_once": "允许一次",
+      "allow_session": "在本会话中允许",
+      "scope_commands": "所有 {{command}} 命令",
+      "allow_session_for": "在本会话中允许：{{scopes}}",
       "approve": "批准",
       "approve_all": "全部批准",
       "approve_sub_agent": "批准子代理：{{name}}",
@@ -6245,6 +6248,7 @@
       "trust_this_command": "信任<mono/>",
       "trust_this_command_channel": "信任<mono/>，仅对 @{{role}} — {{productName}} 重启前有效",
       "trust_unavailable": "此请求无法使用信任，只能允许一次或拒绝。",
+      "trust_not_needed": "无需信任：允许后已覆盖整个会话。",
       "duration_label": "多久",
       "duration_hour": "一小时",
       "duration_hour_until": "至 {{time}}",
@@ -8044,6 +8048,16 @@
       "rule_label": "规则：{{rule}}",
       "override": "选择允许方式",
       "allow_once": "允许一次 — 只运行这一次",
+      "scope": {
+        "cloud": "更改云资源",
+        "permissions": "更改文件权限",
+        "wipe": "擦除文件",
+        "download_run": "下载并运行脚本",
+        "database": "删除数据库数据",
+        "file_upload": "把文件发送到这台电脑之外",
+        "discard_changes": "丢弃代码改动",
+        "rule": "这条规则阻止的命令"
+      },
       "session": {
         "git_publish": "在此会话中允许：这条规则不再阻止可能直接推送到你主分支的操作，直到你关闭这个聊天（会话选项 → 关闭会话）或 {{productName}} 重启",
         "self_protection": "在此会话中允许：这条规则不再阻止可能控制 {{productName}} 本身的命令，例如停止、重启或更新它，直到你关闭这个聊天（会话选项 → 关闭会话）或 {{productName}} 重启",
@@ -8509,6 +8523,7 @@
     },
     "softConfirm": {
       "high_risk": "高风险：此云命令无法撤销。“允许一次”只放行这一次调用。",
+      "high_risk_session": "高风险：此云命令无法撤销。",
       "manage_link": "在设置中选择哪些云命令需要先询问",
       "always_allow": "始终允许",
       "always_failed": "无法保存此允许。未批准任何操作。",
@@ -8555,7 +8570,7 @@
       "reason_other": "已暂停"
     },
     "yoloMigrationNotice": {
-      "message": "你之前的 YOLO 现在是所有对话上的信任模式，且不再有 6 小时计时器。信任模式仍会在保留规则、云端删除、子代理卡片和你开启的拦截规则上询问。新 YOLO 位于“设置 > 安全”，会批准一切操作。",
+      "message": "你之前的 YOLO 现在是所有对话上的信任模式，且不再有 6 小时计时器。信任模式对云端删除和大多数拦截规则在每个会话中只询问一次。新 YOLO 位于“设置 > 安全”，只对少数拦截规则询问。",
       "message_normal": "YOLO 已移到“设置 > 安全”，目前关闭。你所在组织的策略不允许信任模式，所以你的对话保持常规模式，每个工具运行前都会询问。",
       "dismiss_failed": "无法保存你关闭此通知这一操作，它可能会再次显示。"
     },
@@ -9750,7 +9765,8 @@
       "group_automation": "自动化",
       "group_knowledge_instructions": "知识与指令",
       "templates_label": "自定义代理",
-      "templates_description": "Bot 的构建基础。添加 Bot 时选一个。"
+      "templates_description": "Bot 的构建基础。添加 Bot 时选一个。",
+      "automations_label": "自动化"
     },
     "channelPage": {
       "active": "活跃",
@@ -10255,7 +10271,8 @@
         "superseded": "的登录已失效——新的请求已将其替换。请使用最新的“授权”按钮登录。",
         "expired": "的登录已失效——启动它的会话已结束。发送一条消息即可获取新的“授权”链接。",
         "timed_out": "的登录在完成前已超时。在消息中提到此服务器即可获取新的“授权”链接。",
-        "failed_next_step": "如需重新登录，请打开 MCP 服务器。"
+        "failed_next_step": "如需重新登录，请打开 MCP 服务器。",
+        "failed_new_chat": "请开始一个新聊天重新登录。这次登录没有完成。"
       },
       "notificationItem": {
         "acknowledged": "已确认",
@@ -10704,6 +10721,7 @@
         "tool_stalled_give_up": "工具似乎已停滞，请重试。",
         "session_stuck": "会话已卡住{{detail}}，请开始新的聊天。",
         "shared_runtime_restarting": "此聊天共用的智能体进程反复重启{{detail}}，请重试。",
+        "shared_runtime_retrying": "此聊天共用的智能体进程已重启{{detail}}，正在重试…",
         "empty_turn_give_up": "模型本轮未返回任何内容。重新发送你的消息即可继续。",
         "empty_turn_after_recovery": "模型本轮未返回任何内容（已尝试自动恢复）。重新发送你的消息即可继续。",
         "empty_turn_after_work": "本轮结束时没有给出最终回复。发送一条消息即可从中断处继续，已完成的步骤不会重新运行。",
@@ -10770,6 +10788,10 @@
         "mcp_organization_sign_in_needed_several": "你添加的这些 MCP 服务器未连接：{{names}}。它们使用你所在组织的登录，而 {{productName}} 聊天无法发起这种登录。要在这里使用它们，请从 MCP 配置中各服务器的条目里删除 oauth.mode，改为直接登录各服务器。",
         "mcp_organization_sign_in_needed_several_idp": "你添加的这些 MCP 服务器未连接：{{names}}。它们使用你所在组织的登录（{{idp}}），而 {{productName}} 聊天无法发起这种登录。要在这里使用它们，请从 MCP 配置中各服务器的条目里删除 oauth.mode，改为直接登录各服务器。",
         "mcp_client_secret_open": "添加客户端密钥",
+        "mcp_sign_in_elsewhere": "{{server}} 需要登录，登录卡片在聊天“{{chat}}”里。登录完成前，此聊天对 {{server}} 的调用会一直等待。",
+        "mcp_sign_in_in_line": "聊天“{{chat}}”中 {{other}} 的登录结束后，{{server}} 的登录会自动开始。",
+        "mcp_sign_in_queued": "另一个 MCP 服务器的登录或重新连接结束后，{{server}} 的登录会自动开始。",
+        "mcp_sign_in_worker": "工作聊天“{{chat}}”需要登录 {{server}}。请打开该聊天登录。",
         "harness_mode_changed": "此会话已切换到 {{mode}} 模式。",
         "harness_task_completed": "后台任务已完成：{{task}}{{detail}}",
         "harness_task_failed": "后台任务失败：{{task}}{{detail}}",
@@ -11908,7 +11930,7 @@
         "send": "发送回复",
         "sent": "已发送。",
         "queued": "已排队，会在助手完成当前这一步后发送。",
-        "reply_not_approval": "回复会发到聊天里。审批请用上面的批准或拒绝。",
+        "reply_not_approval": "回复会发到聊天里。要做决定，请用上面的按钮。",
         "reply_keys": "Enter 发送 · Shift+Enter 换行 · Esc 关闭",
         "send_failed": "无法发送回复。",
         "decide_on_conductor": "请在指挥者的审批卡片上处理。",
@@ -13139,7 +13161,9 @@
         "conductor_worker_guidance_desc": "conductor 聊天遵循 {{rulesGlobal}}（默认）或工作区 {{rulesProject}} 下的 conductor.md，并能把 {{global}}（默认）或工作区 {{project}} 下文件里的说明交给 worker，按描述为每个任务挑选。文件只添加说明，不给工具或权限。",
         "conductor_worker_guidance_doc": "conductor.md 和 workers/ 文件夹如何工作",
         "bot_messaging": "Bot 消息",
-        "bot_messaging_desc": "你的 Bot 和成员交谈的频道与私信。开关后请重启 {{productName}}。"
+        "bot_messaging_desc": "你的 Bot 和成员交谈的频道与私信。开关后请重启 {{productName}}。",
+        "automations": "自动化标签页",
+        "automations_desc": "在“自定义”中添加“自动化”标签页：只读列出所有会自行开始工作的内容，每项都带有指向其控制位置的链接。"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -18486,7 +18510,7 @@
         },
         "softConfirm": {
           "section_title": "不可撤销的云命令",
-          "desc": "在普通和信任模式下，无法撤销的云 CLI 命令运行前，{{productName}} 会先询问一次。YOLO 模式从不询问。定时任务、任务运行器和工作流会直接运行这些命令，并逐条记入安全日志。",
+          "desc": "在常规模式下，每条无法撤销的云 CLI 命令运行前，{{productName}} 都会先询问。在信任模式下，同意一次即可在本会话中放行此服务（如 aws ec2）。YOLO、定时任务、任务运行器和工作流从不询问。",
           "more_verbs": "另有 {{number}} 个",
           "off_title": "你已关闭的",
           "all_title": "所有命令",
@@ -20526,7 +20550,7 @@
       "no_crewmate_match": "没有匹配的 Bot",
       "profile_about": "简介",
       "held_limits_heading": "先问你",
-      "held_limits_lead": "这些限制是 {{productName}} 将此 Bot 迁移到新格式时其设置中已有的，但在新格式中无法按原样应用。因此，它改为在执行这些限制涵盖的任何操作前先问你，即使它原本会自行继续。",
+      "held_limits_lead": "这些限制是 {{productName}} 将此 Bot 迁移到新格式时其设置中已有的，但在新格式中无法按原样应用。因此，它改为在执行这些限制涵盖的任何操作前先问你：信任模式下每个会话问一次，YOLO 下从不询问。",
       "held_limits_kiro_cli": "它运行在 Kiro CLI 上，所以读取自己文件夹内的文件时仍然不会问你。",
       "held_limits_cap_shell": "运行命令前询问",
       "held_limits_cap_fs_read": "读取文件前询问",
@@ -21166,6 +21190,63 @@
       "system_added": "{{by}} 将 {{member}} 加入了 #{{channel}}",
       "system_removed": "{{by}} 将 {{member}} 移出了 #{{channel}}",
       "add_reaction": "回应"
+    },
+    "automationsPage": {
+      "group_time": "时间",
+      "group_watches": "监视",
+      "group_events": "事件",
+      "section_schedules": "日程",
+      "section_check_ins": "签到",
+      "section_heartbeat": "HEARTBEAT.md 任务",
+      "section_loops": "循环",
+      "section_monitors": "监视器",
+      "section_patrols": "巡查",
+      "section_webhook_source": "Webhook 来源",
+      "section_register_hook": "Webhook 回调",
+      "section_resource_subscription": "资源订阅",
+      "managed": "托管",
+      "col_kind": "类型",
+      "col_owner": "所有者",
+      "col_target": "目标",
+      "col_next": "下次运行",
+      "col_last": "上次运行",
+      "col_state": "状态",
+      "open": "打开",
+      "open_schedule": "在计划中打开",
+      "open_bot": "打开 Bot",
+      "open_chat": "打开聊天",
+      "open_webhooks": "在 Webhooks 中打开",
+      "none": "无",
+      "store_fix": "修复 {{file}} 后重新加载此页面。",
+      "store_access": "允许 {{productName}} 读取 {{file}} 后重新加载此页面。",
+      "store_fix_unknown": "{{productName}} 找不到此列表。请检查数据文件夹，然后重新加载此页面。",
+      "load_failed": "无法加载自动化。请重新加载页面；如果仍然失败，请查看网关日志。",
+      "total": "共 {{n}} 项",
+      "next_when": "下次 {{when}}",
+      "last_when": "上次 {{when}}",
+      "partial_files": "计数不包括无法读取的文件。",
+      "incomplete": "不完整",
+      "state_on": "活动",
+      "state_waiting": "等待中",
+      "state_paused": "已暂停",
+      "state_auto_paused": "已自动暂停",
+      "state_held": "已挂起",
+      "state_off": "关闭",
+      "state_not_running": "未运行",
+      "state_stopped": "已停止",
+      "state_failing": "失败中",
+      "kind_agent": "智能体",
+      "kind_reminder": "提醒",
+      "kind_script": "脚本",
+      "kind_command": "命令",
+      "kind_check_in": "签到",
+      "kind_loop": "循环",
+      "kind_monitor": "监视器",
+      "kind_patrol": "巡查",
+      "kind_heartbeat_task": "HEARTBEAT.md 任务",
+      "kind_webhook_source": "Webhook 来源",
+      "kind_webhook_callback": "Webhook 回调",
+      "kind_resource_subscription": "资源订阅"
     }
   },
   "privacyDisclosure": {

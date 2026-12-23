@@ -143,6 +143,16 @@ async def _cron_run_sequence(
     _seq_released_key: str | None = None
     # The deny-rule refusals this run has not told the owner about yet.
     _deny_hits: list[tuple[str, str, bool]] = []
+    # The scheduler's current record of the job, so a switch off Trust asks at the next
+    # call, here and in what a step starts.
+    from kiro_crew.cron_service import run_mode as _run_mode
+
+    _run_mode_now = _run_mode.JobMode(
+        self.cron_svc,
+        job,
+        lambda of: effective_job_approval_mode(getattr(of, "approval_mode", "")),
+    )
+
     try:
         # Resolve once per fire so the pre-loop comparison and dispatch
         # use one runtime identity. Keep a list parallel to ``agents``:
@@ -529,6 +539,8 @@ async def _cron_run_sequence(
                         require_live_engine(client)
                     _seq_dispatched = True
                     _seq_directives: set[str] = set()
+                    # The browser tool's own card and what this step starts ask the mode.
+                    _run_mode.begin(agent_session_key, _run_mode_now)
                     result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
                         client,
                         full_message,
@@ -565,14 +577,7 @@ async def _cron_run_sequence(
                                         requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
                                         on_host_decision=cancelled_wait_raises,
                                     ),
-                                    # The scheduler's current record of the job, so
-                                    # a switch off Trust asks at the next call.
-                                    holds=lambda: effective_job_approval_mode(
-                                        getattr(
-                                            current_job(self.cron_svc, job), "approval_mode", ""
-                                        )
-                                    )
-                                    == "auto",
+                                    holds=lambda: _run_mode_now() == "auto",
                                 )
                                 if effective_job_approval_mode(job.approval_mode) == "auto"
                                 else self._interactive_approval(
@@ -751,6 +756,8 @@ async def _cron_run_sequence(
                             ) from _seq_exc
                         raise _seq_reported_exc
                 finally:
+                    # Before the release below: the next turn on the key is another's.
+                    _run_mode.end(agent_session_key, _run_mode_now)
                     # Before the reset below: a turn that consumed the
                     # post-compaction flag but never landed, or whose backend
                     # compacted the session, sets the flag so a session that

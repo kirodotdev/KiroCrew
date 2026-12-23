@@ -338,7 +338,7 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # Each value is sha256 of `git show MAIN_BASE:src/kiro_crew/<path>`. In CI's merge into
 # main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "8b6a4748ad0bc09be40d5917b7d9ad214e556f5891915019c6196e3adb895670",
+    "config/prompt.md": "d0e98b4d770dd45a9cbe1df8d41940227a9fa0196857455be40777343409bcd7",
     "builtin_skills/goal-conductor/SKILL.md": "57b2803d2e494c5a5af027a0263268d22dfd5821d67ae87e5f1ea25f0a58628d",
     "builtin_skills/goal-conductor/references/dispatch.md": "20e532b207550cd754d80f56f2a3773bc9ca0d077285954de8ab56586b62d630",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "078f44e2ce1f4c013e40ca42bf6f667ba6798002c0eb5462a74736dbb8a5bd01",
@@ -346,11 +346,11 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "e302fd616f728f346eb208c6a6b2137febbfd2db2ee262d873d967aceeab54a4",
-    "docs/configuration.md": "61883b3d67064c32273b257c7a18f7b6b6485636c71dcac0eff39769d9929ed8",
+    "docs/configuration.md": "23c05c2cd1b20c52acd661ed3a67c343fd02932c67a3e4a46b94ce395ae8b600",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "713aab531aef588201ca30006fab27441627898304d8cf78bbd4e2bd65ab252c",
     "docs/session-control.md": "be7a7d540b7eb510fee617b051dc122eb75e8362e25c8f0b80664094163b5d79",
-    "docs/subagents.md": "05008cb93f100dcdccb5a24d7dacfed7c3360ecb58f31682b414a9f4333d879b",
+    "docs/subagents.md": "7270ae50bda41ed3ae796ef5443777e3269674765d9eeb0f848fc4bf566175a8",
     "docs/work-ledger.md": "03a538640fe6e146a9209706a3dd5b94ae751fe3541b1f5e74b124d057733345",
 }
 

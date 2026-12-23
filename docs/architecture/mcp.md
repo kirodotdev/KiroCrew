@@ -991,7 +991,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   legitimately serve results up to their TTL, and an undated "Online" reads as
   "now". A remote result may additionally carry **`authChallenge`** and, when
   the grant lookup produced a verdict, **`authGrantPresent`**. Both ride the
-  same cache and are described with `needs_auth` below.
+  same cache and are described with `needs_auth` below. With the Runtime Fabric
+  preview on, a remote handshake also tells `mcp_remote_session_fabric` whether the
+  server issued an `Mcp-Session-Id`: chats on one KAS engine share a connection only to
+  a server that issued none ([acp-client](../system-specs/modules/acp-client.md), "A
+  remote server that keeps a session keeps one per chat").
 - Timeout is `dashboard.mcp_probe_timeout_secs` (default 15s;
   `_PROBE_TIMEOUT_SECS` is the fallback if config is not loaded yet), widened
   for a local server as described above. Results
@@ -1522,9 +1526,9 @@ An MCP server the agent calls may gate a tool on a human answer -- a confirmatio
 a short form, a link to visit -- by sending its agent an `elicitation/create`. Kiro
 Crew is the ACP CLIENT of that agent, so the ask reaches it as a server->client
 request (`elicitation/create` on a standard harness, `_kiro/mcp/elicitation` on
-KAS) and is put to the person as a card. A live YOLO or the chat's "Trust all
-tools" accepts a confirm-only ask (a form with no fields) with no card, for a call
-of the agent's own it approved on a turn the owner sent;
+KAS) and is put to the person as a card. A live YOLO or the chat's Trust
+accepts a confirm-only ask (a form with no fields) with no card, for a call it
+approved on a turn that follows the chat's mode;
 every other ask waits for a person, and a session with no person reachable
 declines. The wire shapes, the fail-closed parse, the
 consumer opt-in and the dashboard route are in
@@ -2101,7 +2105,7 @@ MCP Management; that choice is stored as an override and survives later
 ### With the Runtime Fabric off
 
 Kiro Crew's own servers are stubbed by default, served over the loopback HTTP front
-on KAS, and a person's stdio servers are scoped per session and launched lazily only
+on KAS, and a person's servers are scoped per session, the stdio ones launched lazily, only
 with the Runtime Fabric feature preview on (`edition_locks.runtime_fabric_on`, frozen at
 gateway start). With it off each is main's:
 
@@ -3075,7 +3079,7 @@ virtual session's in-process socket never fails a write, and closes their sessio
 One grant keeps at most the larger of 32 and twice its servers open MCP sessions,
 closing the oldest past that.
 The front is five modules. `http_front.py` is the import path and owns the grants, the
-state, the virtual session and the request handlers. `http_front_probes.py` holds what a
+state, the virtual session and the request handlers. `http_front_handshakes.py` holds which sessions a grant keeps. `http_front_probes.py` holds what a
 grant asks and opens before any request (is a server's backend up, is it kept one copy
 per chat, the sessions opened ahead). `http_front_budget.py` holds the descriptors its
 connections and sessions share. `http_front_stop.py` holds what ends things (a
@@ -3292,14 +3296,20 @@ subscribes again (`_compact`, `test_mcp_http_ended_sessions.py`).
 Left over: when nothing was carried, until an engine process sends
 the restarted daemon one `initialize` (a new chat, a session load, or the first such
 reset), each of its sessions' first request per server still meets the `404` once.
-Every shared server's session belongs to its grant from the start of its open until a
-request keeps it or it closes (`_Grant.opening`), whoever waits for it: the first
+Every shared server's session belongs to its grant from the start of its open, and a chat
+copy's from its handshake, until the server answered that handshake or it closes
+(`_Grant.opening`, `http_front_handshakes`), whoever waits for it: the first
 `initialize` that took one opened ahead, a request opening one of its own, or a rebuild.
+Only an answered session takes one of the places a grant keeps (`_session_cap`); one that
+is refused, or whose client hung up, is closed. Past those places the oldest session of
+the server that holds most is closed, so a server opened over and over costs another
+server's only session nothing.
 So it closes with the grant, at once: one still opening hangs up, and the per-key spawn
 lock and the gate place its handler waited in are freed for another chat's stub of that
 server. The same holds for a frame taken off a session's queue: before the front waits
 for anything, a new frame is queued and each dropped server request's refusal is written,
-and an event a dropped stream took and never wrote goes back to the head of the queue.
+and an event a dropped stream took and never wrote goes back to the head of the queue,
+whose bounds count it from the take to the write (`EventQueue.take`).
 A request of a session is its grant's from its arrival until it is sent (`_Grant.arriving`,
 keyed by server, session and request id; a handshake names no session, and every server's
 is numbered 0 on the one grant, so none is held there): a cancel,

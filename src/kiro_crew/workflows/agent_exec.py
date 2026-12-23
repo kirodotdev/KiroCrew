@@ -52,6 +52,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 )
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.channel_spec_hooks import SessionSpecGate
+from kiro_crew.dashboard.workflow_step_mode import under_launch
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.llm_helpers import (
@@ -718,7 +719,7 @@ def build_agent_fn(
                 agent=opts.get("agent") or default_agent or "",
                 turn_t0=_turn_t0,
             ):
-                text = await stream_and_collect(
+                turn = stream_and_collect(
                     provider,
                     prompt,
                     approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
@@ -732,6 +733,7 @@ def build_agent_fn(
                     **step_gate_app_kwargs(app),
                     **(await unattended_kwargs()),
                 )
+                text = await under_launch(opts, turn)
             text = step_text(refusals, text, opts)
             stop.raise_if_interrupted()
             # Apply canonical output redaction to prevent credential or

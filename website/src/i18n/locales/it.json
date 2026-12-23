@@ -2541,8 +2541,8 @@
       "trust_label": "Fiducia",
       "chat_mode_hint": "modalità chat",
       "trust_scope_tooltip": "Attendibile grazie a un'autorizzazione dell'app per questa chat; scade da sola. Scegli Normale in questo menu per terminarla ora; l'app può concederla di nuovo finché non la disattivi nell'app.",
-      "yolo_desc": "Approva tutto in questa chat senza scheda, comprese le regole di blocco che hai attivato.",
-      "yolo_unlocked_deny_rules": "Solo due cose rifiutano ancora: le regole che hai messo sul livello YOLO e i limiti fissi (eliminare / o la tua cartella home, e l’autoprotezione di {{productName}}).",
+      "yolo_desc": "Approva in questa chat senza scheda, compresa la maggior parte delle regole di blocco che hai attivato.",
+      "yolo_unlocked_deny_rules": "Solo due cose fermano ancora un comando: le regole contrassegnate con “Chiede anche in YOLO” che hai attivato e i limiti fissi (eliminare / o la tua cartella home, e l’autoprotezione di {{productName}}).",
       "yolo_expiration_timed": "Turns itself off after {{duration}}, then asks again.",
       "yolo_expiration_until_shutdown": "Resta attivo finché non arresti {{productName}} — nessuna scadenza a tempo. Un riavvio lo mantiene.",
       "yolo_label": "YOLO",
@@ -2572,7 +2572,7 @@
       "mode_not_saved": "Non è stato possibile salvare la modalità, quindi non è cambiata. Riprova.",
       "pick_superseded": "Una scelta di modalità più recente in questa chat ha sostituito questa.",
       "yolo_confirm_title": "Attivare YOLO?",
-      "yolo_approves_everything": "YOLO approva tutto senza scheda, comprese le regole di blocco che hai attivato."
+      "yolo_approves_everything": "YOLO approva senza scheda, compresa la maggior parte delle regole di blocco che hai attivato."
     },
     "appstore": {
       "appListRow": {
@@ -3092,6 +3092,9 @@
       "add_files_options": "Aggiungi file e opzioni",
       "agent": "Agente: {{name}}",
       "allow_once": "Consenti una volta",
+      "allow_session": "Consenti in questa sessione",
+      "scope_commands": "tutti i comandi {{command}}",
+      "allow_session_for": "Consenti in questa sessione: {{scopes}}",
       "approve": "Approva",
       "approve_all": "Approva tutto",
       "approve_sub_agent": "Approva il sotto-agente: {{name}}",
@@ -6471,6 +6474,7 @@
       "trust_this_command": "Fidati di <mono/>",
       "trust_this_command_channel": "Fidati di <mono/> per @{{role}} — fino al riavvio di {{productName}}",
       "trust_unavailable": "L’opzione Considera attendibile non è disponibile per questa richiesta. Consentila una volta o rifiutala.",
+      "trust_not_needed": "Non serve: consentirlo copre già la sessione.",
       "duration_label": "Per quanto",
       "duration_hour": "1 ora",
       "duration_hour_until": "Fino alle {{time}}",
@@ -8340,6 +8344,16 @@
       "rule_label": "Regola: {{rule}}",
       "override": "Scegli come consentire",
       "allow_once": "Consenti una volta — esegui questo comando una sola volta",
+      "scope": {
+        "cloud": "modifiche alle risorse cloud",
+        "permissions": "modifiche ai permessi dei file",
+        "wipe": "cancellazione di file",
+        "download_run": "scaricare ed eseguire script",
+        "database": "eliminazioni nei database",
+        "file_upload": "invio di file fuori da questo computer",
+        "discard_changes": "scartare modifiche al codice",
+        "rule": "ciò che questa regola blocca"
+      },
       "session": {
         "git_publish": "Consenti in questa sessione: questa regola smette di bloccare i push che potrebbero finire direttamente sul tuo branch principale, finché non chiudi questa chat (Opzioni della sessione → Chiudi la sessione) o {{productName}} si riavvia",
         "self_protection": "Consenti in questa sessione: questa regola smette di bloccare i comandi che potrebbero prendere il controllo di {{productName}} stesso, per esempio arrestarlo, riavviarlo o aggiornarlo, finché non chiudi questa chat (Opzioni della sessione → Chiudi la sessione) o {{productName}} si riavvia",
@@ -8835,6 +8849,7 @@
     },
     "softConfirm": {
       "high_risk": "Rischio alto: questo comando cloud non si può annullare. Consenti una volta lascia passare solo questa chiamata.",
+      "high_risk_session": "Rischio alto: questo comando cloud non si può annullare.",
       "manage_link": "Scegli nelle Impostazioni quali comandi cloud chiedono prima",
       "always_allow": "Consenti sempre",
       "always_failed": "Impossibile salvare questo consenso. Non è stato approvato nulla.",
@@ -8881,7 +8896,7 @@
       "reason_other": "In pausa"
     },
     "yoloMigrationNotice": {
-      "message": "Il tuo vecchio YOLO ora è Fiducia su tutte le chat, senza il timer di 6 ore. Fiducia chiede ancora per regole trattenute, eliminazioni nel cloud, schede dei sub-agenti e regole di blocco che hai attivato. Il nuovo YOLO si trova in Impostazioni > Sicurezza e approva tutto.",
+      "message": "Il tuo vecchio YOLO ora è Fiducia su tutte le chat, senza il timer di 6 ore. Fiducia chiede una volta per sessione per le eliminazioni nel cloud e la maggior parte delle regole di blocco. Il nuovo YOLO si trova in Impostazioni > Sicurezza e chiede solo per poche regole di blocco.",
       "message_normal": "YOLO è stato spostato in Impostazioni > Sicurezza, dove è disattivato. Il criterio della tua organizzazione non consente Fiducia, quindi le tue chat restano su Normale e chiedono prima di ogni strumento.",
       "dismiss_failed": "Impossibile salvare che hai chiuso questo avviso, quindi potrebbe ricomparire."
     },
@@ -10130,7 +10145,8 @@
       "group_automation": "Automazione",
       "group_knowledge_instructions": "Conoscenza e istruzioni",
       "templates_label": "Agenti personalizzati",
-      "templates_description": "La base da cui è costruito un Bot. Scegline uno quando aggiungi un Bot."
+      "templates_description": "La base da cui è costruito un Bot. Scegline uno quando aggiungi un Bot.",
+      "automations_label": "Automazioni"
     },
     "channelPage": {
       "active": "attivo",
@@ -10659,7 +10675,8 @@
         "superseded": "non ha più un accesso attivo: una richiesta più recente lo ha sostituito. Usa il pulsante «Autorizza» più recente per accedere.",
         "expired": "non ha più un accesso attivo: la sessione che lo ha avviato è terminata. Invia un messaggio per ottenere un nuovo link «Autorizza».",
         "timed_out": "non ha completato l'accesso in tempo: il tempo è scaduto. Nomina questo server in un messaggio per ottenere un nuovo link «Autorizza».",
-        "failed_next_step": "Per accedere di nuovo, apri Server MCP."
+        "failed_next_step": "Per accedere di nuovo, apri Server MCP.",
+        "failed_new_chat": "Avvia una nuova chat per accedere di nuovo. Questo accesso non è stato completato."
       },
       "notificationItem": {
         "acknowledged": "Confermato",
@@ -11192,6 +11209,7 @@
         "tool_stalled_give_up": "Uno strumento sembra bloccato — riprova.",
         "session_stuck": "Sessione bloccata{{detail}} — avvia una nuova chat.",
         "shared_runtime_restarting": "Il processo dell’agente condiviso da questa chat si è riavviato più volte{{detail}} — riprova.",
+        "shared_runtime_retrying": "Il processo dell’agente condiviso da questa chat si è riavviato{{detail}} — nuovo tentativo…",
         "empty_turn_give_up": "Il modello non ha restituito nulla in questo turno. Invia di nuovo il messaggio per continuare.",
         "empty_turn_after_recovery": "Il modello non ha restituito nulla in questo turno (è stato tentato un ripristino automatico). Invia di nuovo il messaggio per continuare.",
         "empty_turn_after_work": "Il turno è terminato senza una risposta finale. Invia un messaggio per continuare da dove si è fermato — i passaggi completati non verranno ripetuti.",
@@ -11260,6 +11278,10 @@
         "mcp_organization_sign_in_needed_several": "Questi server MCP che hai aggiunto non sono connessi: {{names}}. Usano l'accesso della tua organizzazione, che una chat di {{productName}} non può avviare. Per usarli qui, rimuovi oauth.mode dalla voce di ogni server nella tua configurazione MCP e accedi invece direttamente a ogni server.",
         "mcp_organization_sign_in_needed_several_idp": "Questi server MCP che hai aggiunto non sono connessi: {{names}}. Usano l'accesso della tua organizzazione ({{idp}}), che una chat di {{productName}} non può avviare. Per usarli qui, rimuovi oauth.mode dalla voce di ogni server nella tua configurazione MCP e accedi invece direttamente a ogni server.",
         "mcp_client_secret_open": "Aggiungi il client secret",
+        "mcp_sign_in_elsewhere": "{{server}} richiede l'accesso e la scheda per accedere è nella chat “{{chat}}”. Le chiamate a {{server}} da questa chat attendono che l'accesso sia completato.",
+        "mcp_sign_in_in_line": "L'accesso a {{server}} parte da solo quando termina l'accesso a {{other}} nella chat “{{chat}}”.",
+        "mcp_sign_in_queued": "L'accesso a {{server}} parte da solo quando termina l'accesso o la riconnessione di un altro server MCP.",
+        "mcp_sign_in_worker": "La chat di lavoro “{{chat}}” richiede l'accesso a {{server}}. Apri quella chat per accedere.",
         "harness_mode_changed": "Questa sessione è passata alla modalità {{mode}}.",
         "harness_task_completed": "Attività in background completata: {{task}}{{detail}}",
         "harness_task_failed": "Attività in background non riuscita: {{task}}{{detail}}",
@@ -12454,7 +12476,7 @@
         "send": "Invia risposta",
         "sent": "Inviato.",
         "queued": "In coda. Viene inviato quando l’agente finisce il passo attuale.",
-        "reply_not_approval": "Le risposte vanno nella chat. Usa Approva o Rifiuta qui sopra.",
+        "reply_not_approval": "Le risposte vanno nella chat. Per decidere, usa i pulsanti qui sopra.",
         "reply_keys": "Invio per inviare · Maiusc+Invio per andare a capo · Esc per chiudere",
         "send_failed": "Impossibile inviare la risposta.",
         "decide_on_conductor": "Decidi sulla scheda di approvazione del direttore.",
@@ -13819,7 +13841,9 @@
         "conductor_worker_guidance_desc": "Una chat conductor segue conductor.md in {{rulesGlobal}} (per impostazione predefinita) o {{rulesProject}} del workspace, e può dare a un worker note da {{global}} (per impostazione predefinita) o {{project}} del workspace, scelte per attività in base alla descrizione. I file aggiungono solo note, mai strumenti o accessi.",
         "conductor_worker_guidance_doc": "Come funzionano conductor.md e la cartella workers/",
         "bot_messaging": "Messaggi dei Bot",
-        "bot_messaging_desc": "Canali e messaggi diretti dove parlano i tuoi Bot e le persone. Riavvia {{productName}} dopo averlo attivato o disattivato."
+        "bot_messaging_desc": "Canali e messaggi diretti dove parlano i tuoi Bot e le persone. Riavvia {{productName}} dopo averlo attivato o disattivato.",
+        "automations": "Scheda Automazioni",
+        "automations_desc": "Aggiunge una scheda Automazioni a Personalizza: tutto ciò che avvia lavoro da solo, in sola lettura, ciascuno con un link a dove si controlla."
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",
@@ -19422,7 +19446,7 @@
         },
         "softConfirm": {
           "section_title": "Comandi cloud irreversibili",
-          "desc": "Nelle modalità Normale e Fiducia, {{productName}} chiede una volta prima di eseguire un comando CLI cloud che non si può annullare. YOLO non chiede mai. I job cron, l'esecutore di attività e i flussi di lavoro li eseguono senza chiedere e registrano ognuno.",
+          "desc": "In modalità Normale, {{productName}} chiede prima di ogni comando CLI cloud che non si può annullare. In Fiducia, un sì vale per quel servizio (ad esempio aws ec2) per tutta la sessione. YOLO, i job cron, l’esecutore di attività e i flussi di lavoro non chiedono mai.",
           "more_verbs": "+{{number}} altri",
           "off_title": "Disattivati da te",
           "all_title": "Tutti i comandi",
@@ -21508,7 +21532,7 @@
       "no_crewmate_match": "Nessun Bot corrisponde",
       "profile_about": "Informazioni",
       "held_limits_heading": "Prima chiede a te",
-      "held_limits_lead": "Questi limiti erano nelle impostazioni di questo Bot quando {{productName}} lo ha portato al nuovo formato, e lì non si possono applicare così come sono scritti. Al loro posto, ti chiede prima di qualsiasi azione che coprono, anche quando altrimenti andrebbe avanti da solo.",
+      "held_limits_lead": "Questi limiti erano nelle impostazioni di questo Bot quando {{productName}} lo ha portato al nuovo formato, e lì non si possono applicare così come sono scritti. Al loro posto, ti chiede prima di qualsiasi azione che coprono: una volta per sessione in Fiducia, mai in YOLO.",
       "held_limits_kiro_cli": "Gira su Kiro CLI, quindi legge ancora i file nella propria cartella senza chiedertelo.",
       "held_limits_cap_shell": "Chiede prima di eseguire comandi",
       "held_limits_cap_fs_read": "Chiede prima di leggere i file",
@@ -22202,6 +22226,63 @@
       "system_added": "{{by}} ha aggiunto {{member}} a #{{channel}}",
       "system_removed": "{{by}} ha rimosso {{member}} da #{{channel}}",
       "add_reaction": "Reagisci"
+    },
+    "automationsPage": {
+      "group_time": "Tempo",
+      "group_watches": "Sorveglianze",
+      "group_events": "Eventi",
+      "section_schedules": "Pianificazioni",
+      "section_check_ins": "Check-in",
+      "section_heartbeat": "Attività di HEARTBEAT.md",
+      "section_loops": "Cicli",
+      "section_monitors": "Monitor",
+      "section_patrols": "Pattuglie",
+      "section_webhook_source": "Origini webhook",
+      "section_register_hook": "Callback webhook",
+      "section_resource_subscription": "Iscrizioni alle risorse",
+      "managed": "Gestito",
+      "col_kind": "Tipo",
+      "col_owner": "Proprietario",
+      "col_target": "Destinazione",
+      "col_next": "Prossima esecuzione",
+      "col_last": "Ultima esecuzione",
+      "col_state": "Stato",
+      "open": "Apri",
+      "open_schedule": "Apri in Pianificazione",
+      "open_bot": "Apri Bot",
+      "open_chat": "Apri chat",
+      "open_webhooks": "Apri in Webhooks",
+      "none": "Nessuno",
+      "store_fix": "Correggi {{file}}, poi ricarica la pagina.",
+      "store_access": "Consenti a {{productName}} di leggere {{file}}, poi ricarica la pagina.",
+      "store_fix_unknown": "{{productName}} non ha trovato questo elenco. Controlla la cartella dei dati, poi ricarica la pagina.",
+      "load_failed": "Impossibile caricare le automazioni. Ricarica la pagina; se non funziona ancora, controlla il log del gateway.",
+      "total": "Totale: {{n}}",
+      "next_when": "Prossima {{when}}",
+      "last_when": "Ultima {{when}}",
+      "partial_files": "I conteggi escludono i file illeggibili.",
+      "incomplete": "incompleto",
+      "state_on": "Attivo",
+      "state_waiting": "In attesa",
+      "state_paused": "In pausa",
+      "state_auto_paused": "In pausa automatica",
+      "state_held": "Trattenuto",
+      "state_off": "Disattivato",
+      "state_not_running": "Non in esecuzione",
+      "state_stopped": "Fermato",
+      "state_failing": "In errore",
+      "kind_agent": "Agente",
+      "kind_reminder": "Promemoria",
+      "kind_script": "Script",
+      "kind_command": "Comando",
+      "kind_check_in": "Check-in",
+      "kind_loop": "Ciclo",
+      "kind_monitor": "Monitor",
+      "kind_patrol": "Pattuglia",
+      "kind_heartbeat_task": "Attività di HEARTBEAT.md",
+      "kind_webhook_source": "Origine webhook",
+      "kind_webhook_callback": "Callback webhook",
+      "kind_resource_subscription": "Iscrizione a risorsa"
     }
   },
   "privacyDisclosure": {

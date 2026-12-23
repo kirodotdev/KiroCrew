@@ -22,7 +22,7 @@ from typing import Any
 
 from kiro_crew import cron_wake_fabric
 from kiro_crew import runtime_ownership_leases as _main
-from kiro_crew import runtime_spread
+from kiro_crew import runtime_recovery_fabric, runtime_spread
 from kiro_crew.runtime_ownership_leases import (
     CHAT_RUNTIME_CAP,
     Acquisition,
@@ -72,6 +72,14 @@ START_BURST_WINDOW_SECS = 600.0
 
 #: How long a start parked for a place sleeps before it looks again unprompted.
 PLACE_RECHECK_SECS = 30.0
+
+
+#: How long a start waits on the launch another start began before it opens an engine of
+#: its own: a person's, and a background one's. A launch takes 1-5 s and fails by itself
+#: only after 90 s (``INITIALIZE_TIMEOUT_SECS``). A background launch also queues for its
+#: turn to start in a burst of hundreds, so its joiners wait longer.
+LAUNCH_WAIT_SECS = 20.0
+BACKGROUND_LAUNCH_WAIT_SECS = 120.0
 
 
 #: How long a dead runtime's reap may take, and its sessions' next placement wait.
@@ -250,6 +258,8 @@ class _Founding(_main._Founding):
     person: bool = False
     #: Its charge on the agent budget's room (:meth:`RuntimeOwnership._price_founding`).
     priced: tuple[float, float] | None = None
+    #: A start gave up waiting on it (:data:`LAUNCH_WAIT_SECS`): no other one joins it.
+    stuck: bool = False
 
 
 def _person_start(session_key: str = "") -> bool:
@@ -360,6 +370,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         try:
             return await self._acquire(key, session_key, spawn, cap=cap, clock=clock, parked=parked)
         finally:
+            runtime_recovery_fabric.placed(session_key)
             _log_place_waits(parked)
 
     async def _acquire(
@@ -385,7 +396,11 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         held: float | None = None  # the reading a founding was first held past the room at
         while True:
             self._drop_dead()
-            entry = self._pick(key, cap=cap, session_key=session_key, person=person)
+            back = runtime_recovery_fabric.place(self, key, session_key, cap, person)
+            if back is runtime_recovery_fabric.WAIT:
+                await self._park(PLACE_RECHECK_SECS, clock, parked)
+                continue
+            entry = back or self._pick(key, cap=cap, session_key=session_key, person=person)
             if entry is not None:
                 return self._mint(entry, session_key, cap=cap, joined=True, held=held)
             founding = next(
@@ -395,6 +410,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                     # A founding takes at most a start burst (START_BURST).
                     if f.key == key
                     and f.person == person
+                    and not f.stuck
                     and len(f.sessions) < min(cap, start_burst())
                     # Same rule as _Entry.admits, one step earlier: this session
                     # could not join the runtime being launched, so it founds its
@@ -421,6 +437,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                     for f in self._foundings
                     if f.key == key
                     and f.person == person
+                    and not f.stuck
                     and len(f.sessions) < cap
                     and session_key not in f.sessions
                 ]
@@ -451,7 +468,11 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             try:
                 # Shielded: a waiter's cancellation must not cancel the shared
                 # signal every other waiter is parked on.
-                await asyncio.shield(founding.done)
+                bound = LAUNCH_WAIT_SECS if person else BACKGROUND_LAUNCH_WAIT_SECS
+                await asyncio.wait_for(asyncio.shield(founding.done), bound)
+            except asyncio.TimeoutError:
+                # The first of its waiters opens an engine and the others join that one.
+                founding.stuck = True
             finally:
                 if not founding.done.done():
                     founding.sessions.remove(session_key)
@@ -473,6 +494,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             priced=priced,
         )
         self._foundings.append(founding)
+        runtime_recovery_fabric.launching(session_key, founding)
         # A launch with room is a place a waiting start may now join.
         self._wake_place_waiters()
         try:

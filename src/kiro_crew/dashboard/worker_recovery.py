@@ -444,6 +444,8 @@ class _Recovery:
         self.inflight: set[asyncio.Task[Any]] = set()
         #: slot name -> an unbound chat's pending resume
         self.chat_waits: dict[str, Any] = {}
+        #: slot name -> (that wait, the save of its end) while it is written
+        self.chat_ends: dict[str, tuple[Any, asyncio.Task[bool]]] = {}
         #: slot name -> its session's Stop count when the turn its wait resumes began. By
         #: name, as the wait is: both outlast a close and a reopen of the chat, and the
         #: count goes when the wait does (``_wait_over``).
@@ -686,7 +688,7 @@ class _Recovery:
             if slot is None:
                 return
             if on_stop is not None and _stopped_since_hold(lambda: on_stop(False), slot):
-                self.state.push_slots_update()
+                self.stop_waits(slot, True)  # a channel's Stop: saved and told as the button's
             if slot.running or not slot._queue:
                 return
             logger.info("worker recovery: throttle hold on %s ended; starting its retry", name)

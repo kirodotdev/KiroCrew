@@ -2382,8 +2382,8 @@
       "trust_label": "信頼",
       "chat_mode_hint": "チャットモード",
       "trust_scope_tooltip": "このチャットはアプリの許可で信頼されています。許可は自動で期限切れになります。今すぐ終了するにはこのメニューで標準を選んでください。アプリ側でオフにするまで、アプリが再び許可することがあります。",
-      "yolo_desc": "このチャットで、カードを表示せずにすべてを承認します。あなたがオンにしたブロックルールも含みます。",
-      "yolo_unlocked_deny_rules": "拒否するのは次の 2 つだけです。YOLO の段階に設定したルールと、絶対的な下限（/ やホームフォルダーの削除、{{productName}} の自己保護）です。",
+      "yolo_desc": "このチャットで、カードを表示せずに承認します。あなたがオンにしたブロックルールのほとんども含みます。",
+      "yolo_unlocked_deny_rules": "コマンドを止めるのは次の 2 つだけです。オンにした「YOLO でも確認」のルールと、絶対的な下限（/ やホームフォルダーの削除、{{productName}} の自己保護）です。",
       "yolo_expiration_timed": "{{duration}} 後に自動的にオフになり、その後再び確認します。",
       "yolo_expiration_until_shutdown": "{{productName}} を停止するまでオンのままです—タイムアウト有効期限はありません。再起動しても維持されます。",
       "yolo_label": "YOLO",
@@ -2413,7 +2413,7 @@
       "mode_not_saved": "モードを保存できなかったため、変更されていません。もう一度お試しください。",
       "pick_superseded": "このチャットでの新しいモード選択がこの選択に置き換わりました。",
       "yolo_confirm_title": "YOLO をオンにしますか？",
-      "yolo_approves_everything": "YOLO はカードを表示せずにすべてを承認します。あなたがオンにしたブロックルールも含みます。"
+      "yolo_approves_everything": "YOLO はカードを表示せずに承認します。あなたがオンにしたブロックルールのほとんども含みます。"
     },
     "appstore": {
       "appListRow": {
@@ -2974,6 +2974,9 @@
       "add_files_options": "ファイルとオプションを追加",
       "agent": "エージェント：{{name}}",
       "allow_once": "1 回のみ許可",
+      "allow_session": "このセッションで許可",
+      "scope_commands": "すべての {{command}} コマンド",
+      "allow_session_for": "このセッションで許可: {{scopes}}",
       "approve": "承認",
       "approve_all": "すべて承認",
       "approve_sub_agent": "サブエージェントを承認：{{name}}",
@@ -6245,6 +6248,7 @@
       "trust_this_command": "<mono/>を信頼",
       "trust_this_command_channel": "<mono/>を @{{role}} に対して信頼 — {{productName}} の再起動まで",
       "trust_unavailable": "このリクエストでは信頼を利用できません。1 回のみ許可または却下を選択できます。",
+      "trust_not_needed": "不要です。許可するとこのセッション全体に適用されます。",
       "duration_label": "どのくらい",
       "duration_hour": "1時間",
       "duration_hour_until": "{{time}} まで",
@@ -8044,6 +8048,16 @@
       "rule_label": "ルール: {{rule}}",
       "override": "許可の方法を選ぶ",
       "allow_once": "1 回だけ許可 — このコマンドを 1 回だけ実行",
+      "scope": {
+        "cloud": "クラウドリソースの変更",
+        "permissions": "ファイル権限の変更",
+        "wipe": "ファイルの消去",
+        "download_run": "スクリプトのダウンロードと実行",
+        "database": "データベースの削除",
+        "file_upload": "このコンピューターの外へのファイル送信",
+        "discard_changes": "コード変更の破棄",
+        "rule": "このルールがブロックする操作"
+      },
       "session": {
         "git_publish": "このセッションで許可：このチャットを閉じる（セッションのオプション → セッションを閉じる）か {{productName}} が再起動するまで、このルールはメインブランチに直接届く可能性のあるプッシュを止めなくなります",
         "self_protection": "このセッションで許可：このチャットを閉じる（セッションのオプション → セッションを閉じる）か {{productName}} が再起動するまで、このルールは {{productName}} 自体を操作する可能性のあるコマンド（停止、再起動、更新など）を止めなくなります",
@@ -8509,6 +8523,7 @@
     },
     "softConfirm": {
       "high_risk": "高リスク：このクラウドコマンドは元に戻せません。「1 回だけ許可」はこの呼び出しのみ実行します。",
+      "high_risk_session": "高リスク：このクラウドコマンドは元に戻せません。",
       "manage_link": "設定で、先に確認するクラウドコマンドを選ぶ",
       "always_allow": "常に許可",
       "always_failed": "この許可を保存できませんでした。何も承認されていません。",
@@ -8555,7 +8570,7 @@
       "reason_other": "一時停止"
     },
     "yoloMigrationNotice": {
-      "message": "以前の YOLO は、すべてのチャットでの信頼になりました。6 時間のタイマーはありません。信頼でも、保留ルール、クラウドの削除、サブエージェントのカード、オンにしたブロックルールでは確認します。新しい YOLO は「設定 > セキュリティ」にあり、すべてを承認します。",
+      "message": "以前の YOLO は、すべてのチャットでの信頼になりました。6 時間のタイマーはありません。信頼では、クラウドの削除とほとんどのブロックルールについて、セッションごとに 1 回確認します。新しい YOLO は「設定 > セキュリティ」にあり、確認するのは一部のブロックルールだけです。",
       "message_normal": "YOLO は「設定 > セキュリティ」に移動し、オフになっています。組織のポリシーで信頼が許可されていないため、チャットは標準のままで、ツールごとに確認します。",
       "dismiss_failed": "この通知を閉じたことを保存できませんでした。再び表示される場合があります。"
     },
@@ -9750,7 +9765,8 @@
       "group_automation": "自動化",
       "group_knowledge_instructions": "ナレッジと指示",
       "templates_label": "カスタムエージェント",
-      "templates_description": "Bot の土台になるもの。Bot を追加するときに 1 つ選びます。"
+      "templates_description": "Bot の土台になるもの。Bot を追加するときに 1 つ選びます。",
+      "automations_label": "オートメーション"
     },
     "channelPage": {
       "active": "アクティブ",
@@ -10255,7 +10271,8 @@
         "superseded": "のサインインは無効になりました。新しいリクエストによって置き換えられました。最新の「認証」ボタンからサインインしてください。",
         "expired": "のサインインは無効になりました。開始したセッションが終了しました。メッセージを送信すると、新しい「認証」リンクが表示されます。",
         "timed_out": "のサインインは完了前にタイムアウトしました。メッセージでこのサーバー名を挙げると、新しい「認証」リンクが表示されます。",
-        "failed_next_step": "再度サインインするには、MCP サーバー を開いてください。"
+        "failed_next_step": "再度サインインするには、MCP サーバー を開いてください。",
+        "failed_new_chat": "もう一度サインインするには、新しいチャットを開始してください。このサインインは完了しませんでした。"
       },
       "notificationItem": {
         "acknowledged": "確認済み",
@@ -10704,6 +10721,7 @@
         "tool_stalled_give_up": "ツールが停止したようです — もう一度お試しください。",
         "session_stuck": "セッションが動かなくなりました{{detail}} — 新しいチャットを開始してください。",
         "shared_runtime_restarting": "このチャットが共有するエージェントプロセスが再起動を繰り返しました{{detail}} — もう一度お試しください。",
+        "shared_runtime_retrying": "このチャットが共有するエージェントプロセスが再起動しました{{detail}} — 再試行中…",
         "empty_turn_give_up": "このターンでモデルから何も返されませんでした。続けるには、メッセージをもう一度送信してください。",
         "empty_turn_after_recovery": "このターンでモデルから何も返されませんでした（自動復旧を試みました）。続けるには、メッセージをもう一度送信してください。",
         "empty_turn_after_work": "ターンは最終的な返答なしで終了しました。メッセージを送信すると停止した箇所から続きます — 完了したステップは再実行されません。",
@@ -10770,6 +10788,10 @@
         "mcp_organization_sign_in_needed_several": "追加した次の MCP サーバーは接続されていません: {{names}}。これらは組織のサインインを使いますが、{{productName}} のチャットからはそのサインインを開始できません。ここで使うには、MCP 設定の各サーバーのエントリーから oauth.mode を削除し、代わりに各サーバーへ直接サインインしてください。",
         "mcp_organization_sign_in_needed_several_idp": "追加した次の MCP サーバーは接続されていません: {{names}}。これらは組織のサインイン（{{idp}}）を使いますが、{{productName}} のチャットからはそのサインインを開始できません。ここで使うには、MCP 設定の各サーバーのエントリーから oauth.mode を削除し、代わりに各サーバーへ直接サインインしてください。",
         "mcp_client_secret_open": "クライアントシークレットを追加",
+        "mcp_sign_in_elsewhere": "{{server}} にはサインインが必要です。サインインカードはチャット「{{chat}}」にあります。サインインが完了するまで、このチャットから {{server}} への呼び出しは待機します。",
+        "mcp_sign_in_in_line": "チャット「{{chat}}」での {{other}} へのサインインが終わると、{{server}} へのサインインが自動的に始まります。",
+        "mcp_sign_in_queued": "別の MCP サーバーのサインインまたは再接続が終わると、{{server}} へのサインインが自動的に始まります。",
+        "mcp_sign_in_worker": "ワーカーのチャット「{{chat}}」で {{server}} へのサインインが必要です。そのチャットを開いてサインインしてください。",
         "harness_mode_changed": "このセッションは {{mode}} モードに切り替わりました。",
         "harness_task_completed": "バックグラウンドタスクが完了しました：{{task}}{{detail}}",
         "harness_task_failed": "バックグラウンドタスクが失敗しました：{{task}}{{detail}}",
@@ -11908,7 +11930,7 @@
         "send": "返信を送信",
         "sent": "送信しました。",
         "queued": "キューに追加しました。エージェントが今の作業を終えたら送信されます。",
-        "reply_not_approval": "返信はチャットに送られます。承認は上の「承認」か「拒否」で。",
+        "reply_not_approval": "返信はチャットに送られます。判断は上のボタンで。",
         "reply_keys": "Enter で送信 · Shift+Enter で改行 · Esc で閉じる",
         "send_failed": "返信を送信できませんでした。",
         "decide_on_conductor": "これはコンダクターの承認カードで判断してください。",
@@ -13139,7 +13161,9 @@
         "conductor_worker_guidance_desc": "conductor チャットは {{rulesGlobal}}（既定）またはワークスペースの {{rulesProject}} にある conductor.md に従い、{{global}}（既定）またはワークスペースの {{project}} のメモを、説明を見てタスクごとに選んでワーカーに渡せます。ファイルはメモを足すだけで、ツールやアクセスは与えません。",
         "conductor_worker_guidance_doc": "conductor.md と workers/ フォルダーのしくみ",
         "bot_messaging": "Bot メッセージ",
-        "bot_messaging_desc": "Bot と人が話すチャンネルとダイレクトメッセージ。オン・オフのあとは {{productName}} を再起動してください。"
+        "bot_messaging_desc": "Bot と人が話すチャンネルとダイレクトメッセージ。オン・オフのあとは {{productName}} を再起動してください。",
+        "automations": "オートメーションタブ",
+        "automations_desc": "カスタマイズに「オートメーション」タブを追加します: 自動で作業を始めるものすべてを読み取り専用で表示し、それぞれを管理する場所へのリンクを付けます。"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",
@@ -18486,7 +18510,7 @@
         },
         "softConfirm": {
           "section_title": "元に戻せないクラウドコマンド",
-          "desc": "通常モードと信頼モードでは、元に戻せないクラウド CLI コマンドの実行前に {{productName}} が 1 回確認します。YOLO では確認しません。cron ジョブ、タスクランナー、ワークフローは確認なしで実行し、毎回セキュリティログに記録します。",
+          "desc": "標準モードでは、元に戻せないクラウド CLI コマンドのたびに {{productName}} が確認します。信頼モードでは、一度許可するとそのサービス（aws ec2 など）がセッション中ずっと許可されます。YOLO、cron ジョブ、タスクランナー、ワークフローは確認しません。",
           "more_verbs": "他 {{number}} 件",
           "off_title": "あなたがオフにしたもの",
           "all_title": "すべてのコマンド",
@@ -20526,7 +20550,7 @@
       "no_crewmate_match": "一致する Bot はありません",
       "profile_about": "概要",
       "held_limits_heading": "先にあなたに確認します",
-      "held_limits_lead": "これらの制限は、{{productName}} がこの Bot を新しい形式に移行したときにその設定にあったもので、新しい形式では書かれたとおりに適用できません。代わりに、本来なら自分で進める場合でも、これらが対象とする操作の前にはあなたに確認します。",
+      "held_limits_lead": "これらの制限は、{{productName}} がこの Bot を新しい形式に移行したときにその設定にあったもので、新しい形式では書かれたとおりに適用できません。代わりに、これらが対象とする操作の前にはあなたに確認します。信頼ではセッションごとに 1 回だけ確認し、YOLO では確認しません。",
       "held_limits_kiro_cli": "Kiro CLI で動いているため、自分のフォルダー内のファイルは引き続き確認なしで読み取ります。",
       "held_limits_cap_shell": "コマンドを実行する前に確認します",
       "held_limits_cap_fs_read": "ファイルを読み取る前に確認します",
@@ -21166,6 +21190,63 @@
       "system_added": "{{by}} が {{member}} を #{{channel}} に追加しました",
       "system_removed": "{{by}} が {{member}} を #{{channel}} から外しました",
       "add_reaction": "リアクション"
+    },
+    "automationsPage": {
+      "group_time": "時間",
+      "group_watches": "監視",
+      "group_events": "イベント",
+      "section_schedules": "スケジュール",
+      "section_check_ins": "チェックイン",
+      "section_heartbeat": "HEARTBEAT.md のタスク",
+      "section_loops": "ループ",
+      "section_monitors": "モニター",
+      "section_patrols": "パトロール",
+      "section_webhook_source": "Webhook ソース",
+      "section_register_hook": "Webhook コールバック",
+      "section_resource_subscription": "リソースのサブスクリプション",
+      "managed": "管理対象",
+      "col_kind": "種類",
+      "col_owner": "所有者",
+      "col_target": "対象",
+      "col_next": "次回の実行",
+      "col_last": "前回の実行",
+      "col_state": "状態",
+      "open": "開く",
+      "open_schedule": "スケジュールで開く",
+      "open_bot": "Bot を開く",
+      "open_chat": "チャットを開く",
+      "open_webhooks": "Webhooks で開く",
+      "none": "なし",
+      "store_fix": "{{file}} を直してから、ページを再読み込みしてください。",
+      "store_access": "{{productName}} が {{file}} を読めるようにしてから、ページを再読み込みしてください。",
+      "store_fix_unknown": "{{productName}} はこの一覧を見つけられませんでした。データフォルダーを確認してから、ページを再読み込みしてください。",
+      "load_failed": "オートメーションを読み込めませんでした。ページを再読み込みしてください。再び失敗する場合はゲートウェイのログを確認してください。",
+      "total": "合計 {{n}} 件",
+      "next_when": "次回 {{when}}",
+      "last_when": "前回 {{when}}",
+      "partial_files": "読み込めないファイルは件数に含まれません。",
+      "incomplete": "不完全",
+      "state_on": "有効",
+      "state_waiting": "待機中",
+      "state_paused": "一時停止中",
+      "state_auto_paused": "自動で一時停止",
+      "state_held": "保留中",
+      "state_off": "オフ",
+      "state_not_running": "実行されていません",
+      "state_stopped": "停止",
+      "state_failing": "失敗中",
+      "kind_agent": "エージェント",
+      "kind_reminder": "リマインダー",
+      "kind_script": "スクリプト",
+      "kind_command": "コマンド",
+      "kind_check_in": "チェックイン",
+      "kind_loop": "ループ",
+      "kind_monitor": "モニター",
+      "kind_patrol": "パトロール",
+      "kind_heartbeat_task": "HEARTBEAT.md のタスク",
+      "kind_webhook_source": "Webhook ソース",
+      "kind_webhook_callback": "Webhook コールバック",
+      "kind_resource_subscription": "リソースのサブスクリプション"
     }
   },
   "privacyDisclosure": {

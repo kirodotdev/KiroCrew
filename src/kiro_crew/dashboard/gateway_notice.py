@@ -42,6 +42,8 @@ GATEWAY_NOTICE_TOOL_STALLED_RECOVERING = "tool_stalled_recovering"
 GATEWAY_NOTICE_TOOL_STALLED_GIVE_UP = "tool_stalled_give_up"
 GATEWAY_NOTICE_SESSION_STUCK = "session_stuck"
 GATEWAY_NOTICE_SHARED_RUNTIME_RESTARTING = "shared_runtime_restarting"
+# Only the runtime fabric writes it (``runtime_recovery_fabric.append_retry_row``).
+GATEWAY_NOTICE_SHARED_RUNTIME_RETRYING = "shared_runtime_retrying"
 
 # Empty-response ``notice`` rows. Their English text is
 # ``messaging.empty_turn_copy``, shared with the channel driver.
@@ -145,6 +147,14 @@ GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SEVERAL = (
 )
 GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SINGLE = "mcp_organization_sign_in_needed_single"
 GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SEVERAL = "mcp_organization_sign_in_needed_several"
+# An MCP sign-in that waits in another chat of the same engine
+# (``mcp_sign_in_elsewhere_fabric``, runtime fabric on). ``notice_args``:
+# ``server``, ``chat`` (the title of the chat to go to, or "") and ``other`` (the server
+# whose sign-in runs first, or "").
+GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE = "mcp_sign_in_elsewhere"
+GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE = "mcp_sign_in_in_line"
+GATEWAY_NOTICE_MCP_SIGN_IN_QUEUED = "mcp_sign_in_queued"
+GATEWAY_NOTICE_MCP_SIGN_IN_WORKER = "mcp_sign_in_worker"
 
 # Rows whose text is COMPOSED outside the dashboard: the token localizes only
 # the fixed frame, and the variable part the gateway interpolated (a reason, a
@@ -285,6 +295,7 @@ GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_FULL_TEXT = (
 GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_SECRET_TEXT = (
     "Paste the output yourself if the agent needs it. It looked like a password or key."
 )
+GATEWAY_SHARED_RUNTIME_RETRYING_TEXT = "⟳ The agent process this chat shares restarted — retrying…"
 
 
 def gateway_notice_meta(token: str, **args: str | int | float) -> dict[str, object]:

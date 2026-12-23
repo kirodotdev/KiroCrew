@@ -140,9 +140,16 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The held Claude settings row's text and command rows, redacted before the row
         # is handed to `append_and_surface`; the transcript broadcast is the registered sink.
         "dashboard/claude_project_settings_notice.py",
+        # The server and chat names of the runtime fabric's sign-in rows, redacted before the
+        # row is handed to `append_and_surface`; the transcript broadcast is the registered sink.
+        "dashboard/mcp_sign_in_elsewhere_fabric.py",
         # `kirocrew project-settings status`: values and hook commands, redacted before
         # they are printed to the owner's own terminal.
         "project_settings_cli.py",
+        # Pure derivation: `collect` redacts each trigger row's name, owner and
+        # target as it builds the inventory and emits nothing; the
+        # `GET /api/automations` route that serves the rows is the egress.
+        "automations_inventory.py",
         # Pure derivation: `shape_snapshot` runs the page's `page_safe_for` on each
         # bound field value before a widget block reads it, `redact_via_context` on
         # each string before the sanitizer seam, and `page_safe_for` again on the
@@ -948,6 +955,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A grant's Allow once on an override offer: the rule key in its SEL row,
         # redacted as the permission card's own row redacts it.
         "dashboard/chat_turn/grant_override.py",
+        # A host refusal's notice and an override offer's card fields: the title, reason
+        # and rule text redacted before the runner appends the row that shows them.
+        "dashboard/chat_turn/host_refusals.py",
+        "dashboard/chat_turn/override_card.py",
+        # A held Bot limit's text, as an approval card's allow button names it.
+        "dashboard/session_approvals.py",
         "dashboard/chat_turn/mcp_oauth_notice.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/model_fallback.py",
