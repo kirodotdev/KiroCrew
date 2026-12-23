@@ -997,6 +997,12 @@ def on_work_recorded(session_id: str, data: dict[str, Any], *, timeout: float = 
         if not outcome["handed_on"]:
             landed.set()
 
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.crew_log.waited_units_fabric import note_waited  # noqa: PLC0415 -- on only
+
+        note_waited(session_id, timeout)
     _submit(
         functools.partial(_land, session_id),
         "appending work/recorded",

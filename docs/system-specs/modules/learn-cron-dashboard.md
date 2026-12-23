@@ -1012,7 +1012,7 @@ behind once nothing is held, and a Stop already handled never drops a later entr
 meanwhile has nothing left to run and ends quietly. Past the bound
 the item gets a `blocked` report, `Cause: <WHY>. Automatic resume gave up after <cap>
 tries; sending the step again resumes it. Last error: <the error>`
-(`apply_setup_failure_report`), which wakes the conductor, after the worker's own `blocked`
+(`apply_setup_failure_report`; tried again over about two and a half minutes while the host has no descriptor or disk space for it, `setup_failure_report._RETRY_WAITS`), which wakes the conductor, after the worker's own `blocked`
 too (`ledger_wake_fabric.is_death_report`): the cause comes first and the
 provider's own words last. That summary (or an earlier build's, which started with
 `GAVE_UP_PREFIX`) counts as every try spent (`tries_spent`) on a `blocked` item, as that report leaves
@@ -1806,6 +1806,10 @@ channel-first ladder above and keep Slack as the fallback:
   runtime after a process death or a lost session; an error frame or an error its
   raise site ruled not transient is no process death, whatever its text says) and `_cron_turn_backs_off` (a
   transient error before the prompt, within the run's `_CRON_TRANSIENT_RETRIES`).
+  With the runtime fabric on, an engine that died while the turn's context was built is
+  such a process death before the prompt (`claims_fabric.require_live_engine`, asked right
+  before the prompt is sent), so the run is made once more on a new engine
+  (`test/test_cron_engine_died_before_prompt.py`).
   Neither re-runs a run that the reaper or a Schedule-page cancel took
   (`CronService.run_teardown`): their kill is what made the turn raise, so the
   run, or the sequence step, ends as theirs and the failure handler records it so
