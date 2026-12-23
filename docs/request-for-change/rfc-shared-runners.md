@@ -428,11 +428,19 @@ starts the real agent in the lease and passes its messages back and forth.
 - **Memory.** The lease's gateway starts empty, so the memory tools act on the lease's
   own memory. A message sent from the person's computer is still built there, so
   whatever their Crew adds to a prompt goes to the runner with it.
-- **Approvals.** The harness's permission requests go to the person's chat while it is
-  connected. Otherwise the lease's gateway decides under the person's own security and
-  admission policies, denied commands and profiles, copied in when it starts. It does
-  not start if one of them cannot be read. The chat's Trust carries over. A gateway-wide
-  YOLO does not. In a shared folder, the request waits until the person returns.
+- **Approvals.** A chat follows the same approval rules on a runner as on the person's
+  computer. Its Trust and YOLO carry over, whether YOLO is set for the chat or for the
+  whole gateway. As everywhere in Kiro Crew, Trust asks once a session for the calls it
+  still asks about, and YOLO asks only for the class held for a person. The sessions and
+  sub-agents the chat starts in the lease follow it. In a shared folder, each turn
+  follows its sender's settings. Neither mode widens what the lease can reach (§5.5).
+- **Who applies them.** The harness's permission requests go to the person's chat while
+  it is connected. Otherwise the lease's gateway decides, under the same mode and the
+  person's own security and admission policies, denied commands and profiles, copied in
+  when it starts. It does not start if one of them cannot be read. A request that still
+  needs the person waits until they return. A shared folder's lease has no gateway
+  (§5.11), so there only the sender's computer decides, and a request waits while it is
+  off (question 9).
 - **Sandbox.** The lease's gateway runs commands without a sandbox of its own, because
   the lease is its boundary and a container has no nested sandbox. A policy that
   requires a sandbox still refuses.
@@ -702,6 +710,8 @@ that a real harness picks up its own conversation.
   other than Claude Code, Kiro and DeepSeek (§5.6). A Kiro or DeepSeek chat's are
   answered, except those only that computer can decide, such as a tool with one of the
   person's own hooks.
+- YOLO in the lease's own gateway. It applies while the person's computer is connected.
+  With the computer off, and in sessions opened inside a lease, only Trust applies.
 - Reading or writing the person's memory from a runner chat while their computer is off.
 - Keeping an unread result longer than a read one (§2.3).
 - A time limit on shared transcripts.
@@ -784,3 +794,6 @@ Phases 1 to 3 are the smallest useful set. 4 and 5 build on 3, 6 on 5, 7 on 3, a
    alternative. It separates people but still shows each agent its own sign-in, and
    needs a second way to share the files. Strands is not covered yet, so it cannot run
    in shared folders.
+9. **May a request in a shared folder wait while its sender's computer is off**, even
+   under Trust or YOLO (§5.6)? Deciding it in the lease would mean keeping several
+   people's policies there. Recommended: yes at first.
