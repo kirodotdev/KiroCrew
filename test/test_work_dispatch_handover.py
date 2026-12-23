@@ -139,6 +139,43 @@ async def test_a_closed_item_and_one_with_another_worker_get_nothing(cut: _Cut) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [False, True], ids=["cut-before-bind", "cut-before-seed"])
+async def test_the_restart_passes_carry_it_on_when_the_gateway_died_too(
+    cut: _Cut, bound: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The watch is in memory; the stored batch of one is what the next start reads."""
+    item_id, worker = await cut.open()
+    monkeypatch.setattr(batch, "spawn", lambda coro: coro.close())  # the watch dies here
+    body = {
+        "title": "w",
+        "agent": "kirocrew-worker",
+        "ledger_item_id": item_id,
+        "dispatch_seed": SEED,
+    }
+    await handover.watch(cut.state, cut.key, body, {"target": worker}, fence=None, attested="")
+    monkeypatch.undo()
+    monkeypatch.setattr(session_deliver, "deliver", cut._deliver)
+    if bound:
+        await cut.record("bind", item_id=item_id, worker_session_key=worker)
+        assert await batch.carry_on(cut.state, worker, CONDUCTOR, item_id) == ""
+    else:
+        assert await batch.restart_unstarted(cut.state) == 1
+        await asyncio.gather(*list(batch._TASKS))
+    assert cut.delivered == [(worker, SEED)]  # the session it had opened, once
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item is not None and item.worker_session_key == session_ledger.ledger_key(worker)
+
+
+@pytest.mark.asyncio
+async def test_an_id_that_names_no_item_is_not_stored(cut: _Cut) -> None:
+    await cut.open()
+    handover._keep(CONDUCTOR, "it_00000000", "chat-1", SEED, {"title": "w"})
+    with pytest.raises(wl.WorkLedgerError):
+        handover._keep(CONDUCTOR, "../../escape", "chat-1", SEED, {"title": "w"})
+    assert not (wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR).exists()
+
+
+@pytest.mark.asyncio
 async def test_only_a_create_that_carries_an_item_and_its_seed_is_looked_after(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -156,6 +193,6 @@ async def test_only_a_create_that_carries_an_item_and_its_seed_is_looked_after(
         ({"ledger_item_id": "it_1", "dispatch_seed": SEED}, {}),
         ({"ledger_item_id": "it_1", "dispatch_seed": SEED}, {"target": "chat-1"}),
     ):
-        handover.watch(object(), "chat-lead", body, result, fence=None, attested="")
+        await handover.watch(object(), "chat-lead", body, result, fence=None, attested="")
     await asyncio.gather(*list(batch._TASKS))
     assert looked == [("it_1", "chat-1", SEED)]

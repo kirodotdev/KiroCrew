@@ -638,7 +638,7 @@ async def _create(request: web.Request) -> web.Response:
         if runtime_fabric_on():
             from kiro_crew.dashboard import dispatch_handover_fabric
 
-            dispatch_handover_fabric.watch(
+            await dispatch_handover_fabric.watch(
                 state,
                 _read_session_key(request),
                 body,

@@ -9,8 +9,10 @@ executed". The session create therefore carries the seed, and the gateway looks 
 :data:`HANDOVER_SECS` later: a worker that still holds no message is bound (when it was
 not) and sent its seed here, as a batch start sends it.
 
-In memory only, and no ledger field: after a gateway restart the orphan sweep reports
-the item, as on main. Fabric-only.
+The dispatch is also kept as a batch of one (``work_dispatch_batch.store_specs``), so
+when the gateway dies in that window the restart's passes carry it on as they do a batch
+item's start: a bound worker is seeded, an unbound item starts on the session it made.
+No ledger field is added. Fabric-only.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ logger = logging.getLogger(__name__)
 HANDOVER_SECS = 120.0
 
 
-def watch(
+async def watch(
     state: Any,
     caller: str,
     body: dict[str, Any],
@@ -42,7 +44,34 @@ def watch(
         return
     from kiro_crew.dashboard import work_dispatch_batch as batch
 
+    try:
+        await asyncio.to_thread(_keep, caller, item_id, worker, seed, body)
+    except Exception:  # noqa: BLE001 - only a gateway death inside the window needs it
+        logger.warning("work_dispatch: item %r was not kept for a restart", item_id, exc_info=True)
     batch.spawn(_look(state, caller, item_id, worker, seed, fence, attested))
+
+
+def _keep(caller: str, item_id: str, worker: str, seed: str, body: dict[str, Any]) -> None:
+    """Store the dispatch as a batch of one, with the session it opened. BLOCKING.
+
+    Only for an item the caller's board holds: that read also checks the id, which names
+    the file.
+    """
+    from kiro_crew import session_ledger
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+
+    key = session_ledger.ledger_key(caller)
+    item = fabric.work_ledger.read_work_item(key, item_id, strict=True)
+    if item is None or item.is_terminal:
+        return
+    spec = {"title": item.title, "session_title": str(body.get("title") or ""), "seed": seed}
+    template = {k: body[k] for k in batch.SESSION_FIELDS if body.get(k) not in (None, "")}
+    (kept,) = batch.redacted([spec])
+    assert isinstance(kept, dict)
+    board = fabric.work_ledger.conductor_dir(key)
+    batch.store_specs(board, f"one-{item_id}", template, {item_id: kept})
+    fabric.batch_note_made(key, item_id, worker)
 
 
 async def _look(
