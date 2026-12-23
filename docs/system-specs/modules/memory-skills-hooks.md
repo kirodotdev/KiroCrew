@@ -1596,7 +1596,7 @@ nothing reads either. New code for a member goes to the module that owns it. In
 | `bulk_ingest` | The writer loops of `migrate_from_markdown`, `import_memory` and `promote_episodic_patterns` |
 | `store_bookkeeping` | Record revisions and eligibility (`_record_mutation`, `with_record_metadata`, `_eligible_rows`), the `memory_events` audit trail (`_log_event`, `get_events`, `rotate_events`, `get_rejection_stats`) and the `memory_meta` helpers |
 | `derived_state` | Vector-space currency (the embedding token and the config guard a managed vector is published under) and the invalidation of both resident scoring sets (the semantic one is patched for a keyed write) |
-| `count_cache` | The row counts `memory_stats`, `count_lessons` and `embedding_repair_state` report, kept per store under a change token and recounted only when it moves (see *Row counts* below) |
+| `count_cache` | The row counts `memory_stats`, `count_lessons` and `embedding_repair_state` report, and the fact rows V2 recall scans, kept per store under a change token and read again only when it moves (see *Row counts* below) |
 | `consolidation_relevance` | What a consolidation pass reads about the rows its bounded semantic table cannot show whole: each row's relevance to the span (`score_consolidation_rows`: one embed of the span's user text against the stored vectors, the chat path's hybrid score, keywords alone without a vector) and the cursor its rotating slice resumes from, the `memory_meta` key `consolidation.semantic_rotation_after` (`consolidation_rotation_cursor`, and the compare-and-set `advance_consolidation_rotation`) |
 
 Beside the facade, and bound the same way, live the owners a runtime module may not
@@ -1627,12 +1627,32 @@ counts per call, on the reader pool as before. A new connection's counters start
 again, so the token also carries `_connection_generation`, which `close` and a
 repeated `init` both move when they replace the connection, and both empty the
 cache. No token from one connection can match another's, a reopened or restored file
-is counted afresh, and a count that ran across a swap is not stored. The `/api/memory/stores` picker counts open their
+is counted afresh, and a count is stored only while its token is still the live one, so one that ran across a swap or a write is not. The `/api/memory/stores` picker counts open their
 own read-only connection per call and are not cached. A recall's `lessons_count` is not
 `count_lessons`: it is `lessons.count_session_lessons`, the lessons the session may
 be shown (eligible now, decoding to text, in scope for its project), the same
 total as the lesson block's `Showing N of M lessons` line. Eligibility is judged at
 recall time, so that count is not cached.
+
+**Fact rows.** With no answering memory index, V2 fact recall
+(`recall_rows.fact_rows`) scores every live fact, embedding included. That read is
+kept in the same cache under the entry `fact_rows`, so recalls on an unchanged store
+share one scan. Its token also leaves out the rows a lesson tier change writes
+(`_fact_rows_ignored`, added by `count_cache.note_fact_neutral_write` while
+`update_lesson_applies` holds `_db_lock` across its write and commit): that write
+touches no fact row, so a run of re-tiers keeps the rows. Every other write moves the
+token as for the counts. A read larger than `_semantic_scoring_max_bytes()` is
+answered and not kept (`keep=`); the outer tuple is charged once, then
+`sys.getsizeof` charges each row object, a SQLite row's backing tuple and every
+value, so text Python stores at four bytes a character counts at four. The refusal
+drops a held entry only when its token is no longer the live one; rows another recall kept for the live token stay. That
+budget is separate from the resident semantic scoring set's, so one store can hold up
+to twice it. The fill is single-flight (`single_flight=True`): a recall reads the token
+by waiting for `_db_lock`, and one that misses while a fill for the same token is
+running (`_count_cache_fills`) waits for it and returns its rows, so a burst of recalls
+on a cold token does one full read. A caller on an event loop thread, or one that
+already holds `_db_lock`, does not wait and takes the non-blocking path; when that path
+misses the lock it reads the facts itself.
 
 A runtime function that works on a store takes it as its first argument. Every
 statement it runs, its commits and its `memory_meta` and `memory_events` writes
@@ -4703,7 +4723,9 @@ essential reader also retains its managed-memory source refusal. Absolute
 does: `systemPrompt` when `prompt` is absent (`acp/kas_prompt.py` `spec_prompt`),
 `$VAR` and `~` expanded in a `file://` ref (`expand_prompt_ref`), and the
 resolved path, relative or absolute, refused where KAS refuses it
-(`acp/kas_prompt_paths.py` `is_unsafe_prompt_path`). For a project checkout's
+(`acp/kas_prompt_paths.py` `is_unsafe_prompt_path`, which also judges the
+spelling the ref named while a Windows profile folder is held as written).
+For a project checkout's
 spec an expanded or absolute path is held to the project root as a relative one
 is: resolved (symlinks followed), read only when it stays inside that root, and
 otherwise skipped. A user or global spec keeps the absolute-path rule above. A
@@ -4834,7 +4856,11 @@ harness loads that tree itself
 `SessionCapabilities.loads_steering_natively`, the field the folder-steering
 dedup reads): KAS, while its Kiro home (`KIRO_HOME`) is the host `~/.kiro` the
 snapshot reads; under a relocated Kiro home the snapshot keeps its copy. kiro-cli, Claude Code and every other harness
-keep them, and so does a profile validation pass. The native skill
+keep them, and so does a profile validation pass. On Claude Code a guide the
+session loads whole from `~/.claude/rules`
+(`context_assembly.agent_spec.claude_loaded_user_files`, the answer the steering
+load takes, read on every turn) is left out; the persona, `SOUL.md` and every other
+core document stay even when a user rule links to them. The native skill
 projection keeps each template's declared resources unchanged. The verdict is
 computed once per normal turn, where the harness is known, and handed to the
 snapshot and the folder-steering dedup; no consumer reads the setting itself, and
@@ -12625,9 +12651,9 @@ importable from `kiro_crew.context`:
 | Owner | Responsibility; new work of this kind goes here |
 |---|---|
 | `markers.py` | marker and fence neutralization of untrusted text (`_neutralize_structural_markers` and `_member_marker_spans` stay on the facade) |
-| `budget.py` | character caps, model windows, the embedding deadline, whole-block background admission (`_resolve_caps` stays on the facade) |
+| `budget.py` | character caps, model windows, the embedding deadline, whole-block background admission, the startup-context ceiling a rotation compaction projects from (`_resolve_caps` stays on the facade) |
 | `sections.py` | stable conduct sections: runtime identity and refresh, the `[ACTIVE MODEL]` served-model line, user profile, reply-style preferences, workspace identity, the widget pointer |
-| `replay.py` | replay and recall projection of transcript rows: row quotas, delivery-identity merge, replay budget, thread-history fallback, turn restores |
+| `replay.py` | replay and recall projection of transcript rows: row quotas, delivery-identity merge, replay budget (`replay_budget_chars`, which a rotation compaction projects from), the rotation-notice skip, thread-history fallback, turn restores |
 | `cancelled_turn_rows.py` | the transcript rows a cancelled-turn restore reads: where the stopped turn starts, and the rows left out of it (`_newest_turn_rows` stays bound on the facade) |
 | `inclusion.py` | context-group scope, the folder-steering renderer, the skills loader call session start and re-injection share |
 | `member.py` | the member identity section and the V2 essentials envelope; delivery stays at the `member_turn_context` chokepoint |
@@ -12835,6 +12861,8 @@ A spawning parent decides which of three groups its sub-agent inherits, via `inc
 The steering row carries a backend caveat: the steering block is injected only on the Claude Code, Codex, OpenCode and Pi backends (`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`, asked by provider label through `crew_loads_spec_steering`), because on the ACP/kiro backend `kiro-cli --agent` loads the agent's own `resources` natively. `include_project=false` therefore suppresses steering on CC, Codex, OpenCode and Pi only. An ACP sub-agent still receives it, and nothing in Kiro Crew can prevent that from this call site.
 
 On CC, Codex, OpenCode and Pi the block mirrors what kiro-cli would load for the same project: `_load_steering_resources(project)` anchors each `file://` entry as kiro-cli does (relative at the project, else `$HOME`; `~/` at `$HOME`; absolute at its glob-free prefix), adds kiro-cli's inherited defaults (global steering under the host `~/.kiro`, the same root `_double_load_roots` skips as delivered, so a relocated `KIRO_HOME` cannot leave a folder-selected global document on neither path; the project's steering and `AGENTS.md` when a project is bound), admits each hit against its own entry's anchor, reads a document two entries match once, and skips only an entry it cannot glob. On Codex, OpenCode and Pi the load leaves out `<project>/AGENTS.md`, also when the spec lists it, because each reads that file from its working directory (`ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD`). On Claude Code it leaves the file out only when both hold (`context_assembly.agent_spec.harness_reads_agents_md`): the live provider reports that this session loads the project's memory files (`LLMProvider.loads_project_memory`, True only when the claude client's last `session/new` or `session/load` envelope carried no `settingSources`), and `<project>/CLAUDE.md` or `<project>/.claude/CLAUDE.md` is a link to it or directly `@`-imports it, read from disk each time (`steering_plan.claude_memory_imports_agents_md`, the same import scan as the steering list's, which skips fenced blocks and inline code spans). A chain of imports, a parent folder's memory file, `CLAUDE.local.md` and the user's `~/.claude/CLAUDE.md` are not counted, so a miss only keeps Crew's copy. An `@` target this scan or the steering list's skips writes one DEBUG line, `claude import skipped: reason=<gate_refused|not_a_file>`, with no path in it. Session start, the post-compaction re-injection and the dashboard steering list all take that one answer. That is what keeps the `crew_loads_spec_steering` disjunct of `_project_steering_delivered` true for the project root the folder dedup skips.
+
+On Claude Code the load also leaves out each file that is also directly in `~/.claude/rules` and that the session loads whole from there, so a rule linked in both folders arrives once (`context_assembly.agent_spec.claude_loaded_user_files`). Claude Code reads those files when a session starts and after a compaction, so two facts must hold: the live provider names the file among those its session started with (`LLMProvider.user_memory_loaded`, empty when the envelope left the `user` setting source out), and `steering_plan.claude_user_memory_stamps`, read from disk each time, still gives it the same stamp: its path and a digest of its bytes and of the times and sizes of the file, the link in `rules/`, the `rules/` folder, the file's own folder (unless that is the home folder or `~/.claude`) and the user's `settings.json` (the link and the file). So a rule taken out and put back around a compaction keeps Crew's copy. A resume starts a new process, which reads the files again, while a held resume re-sends no steering: the files a full send left out are kept beside the conversation's receipts once that turn lands (`EssentialDelivery.note_left_out`), and a held resume whose session no longer loads one of them re-sends the steering, on each turn until one lands with it (`steering_owed`). A held resume that owes nothing keeps the files its own session loads (`EssentialDelivery.resume_loading`), so a rule linked after the chat started comes back too when a later resume no longer loads it. A member's chat does the same for the project memory files Crew carries, which its essentials do not hold. A conversation keeps at most `LEFT_OUT_MAX_BYTES` of these names, a longer list counts as not known, and a live session records as many stamps as fit in that size and gets Crew's copy of the rest. That record is in-process, so the first held resume after a gateway restart, or after a turn that failed, re-sends the steering too. A file sent twice costs tokens and one sent never is lost, so the rule is narrow and every doubt keeps Crew's copy (`steering_plan._shared_claude_rules`). The file is a `.md` name directly in `~/.claude/rules` and directly in `~/.kiro/steering`. On each side it is the file itself or one link straight to it, and no folder on the way is a link, the home folder aside, so the path as written is the path the disk takes (`steering_plan._plain_file`). So these arrive twice: a rule in a subfolder, one reached through a linked folder (all of `~/.claude/rules` as a link too) or through two links, one that only `CLAUDE.md` links to or imports, and every rule while `CLAUDE_CONFIG_DIR` is set. Crew keeps its copy as well for a rule with `paths:` or a backslash (which can spell that key) in its front matter, one past 256 KiB, a file that changes while it is read, a read that takes over 5 seconds (it runs on a thread of its own, one at a time, and nobody waits behind a late one), a home folder that is not an absolute path, a file on a network path, a file under a folder Crew's sandbox can hide in any tier or under Crew's data home (`steering_plan._sandbox_masks`), a settings file that is unreadable or sets `claudeMdExcludes`, `managed-only`, a config directory or home folder of its own, or one of the variables below (`acp.claude_settings_sources.a_source_withholds_user_memory`, which also reads Claude Code's global config, `~/.claude.json` or the older `~/.claude/.config.json`, whose `env` Claude Code applies too, and takes a variable's name in any letter case on Windows), and a process launched with one of those variables: `CLAUDE_CODE_DISABLE_CLAUDE_MDS`, `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE` or `CLAUDE_CODE_RESTRICTED` with a value, or `CLAUDE_CODE_ENTRYPOINT=local-agent`. It keeps it too when `CLAUDE_CODE_EXECUTABLE` names the program, or the `claude` Crew finds is not a program file (a shell script, a batch file), because such a launcher can add `--bare`, under which Claude Code loads no rule (`acp.claude_settings_sources.note_found_claude`). A `claude` that is a program and adds `--bare` itself is not seen. A process the edition hides folders from, and one whose adapter is below the `settingSources` floor or reports no version, keep it as well (`AcpProvider.user_memory_loaded`). The launch environment is recorded at spawn (`acp.claude_settings_sources.environment_loads_user_memory`), so a process that serves a later conversation or another session answers for its own environment, not for an `agent.env` edited since; only the steering list of a chat with no session yet reads the current one, and what the latest launch found as `claude`. A policy an organization delivers is read the same way: the managed settings folder, the macOS `com.anthropic.claudecode` managed preferences for the device and for the account Crew runs as, and the `Settings` value under `SOFTWARE\Policies\ClaudeCode` in the Windows registry. One that names a `policyHelper` counts too, because Crew does not see what that program returns. WSL always keeps Crew's copy, because the Windows side's policy can reach it and is not read. Identity is the resolved path, so a hard link and a second file with the same text still arrive twice. Session start, the post-compaction re-injection, a member's essentials and the steering list take that one answer. A rule linked or edited while a session runs is sent by Crew until the next session starts, so a compaction in between can bring it twice.
 
 conduct is not switchable because it supplies the output contract and capability
 entry points. Default skill discovery is a small name/purpose list plus

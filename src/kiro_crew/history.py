@@ -792,7 +792,7 @@ class ConversationLog:
         limit: int = 50,
         *,
         keys: Container[str] | None = None,
-        snippets: bool = True,
+        snippets: bool | str = True,
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
         folders: FolderScope | None = None,
@@ -825,9 +825,9 @@ class ConversationLog:
         return self._catalog_projection._build_folded(key, identity, gen)
 
     def _iter_message_texts(
-        self, key: str, *, roles: AbstractSet[str] | None = None
+        self, key: str, *, roles: AbstractSet[str] | None = None, raw: bool = False
     ) -> Iterator[str]:
-        return self._catalog_projection._iter_message_texts(key, roles=roles)
+        return self._catalog_projection._iter_message_texts(key, roles=roles, raw=raw)
 
     _SNIPPET_LEAD = SessionCatalogProjection._SNIPPET_LEAD
     _SNIPPET_TRAIL = SessionCatalogProjection._SNIPPET_TRAIL

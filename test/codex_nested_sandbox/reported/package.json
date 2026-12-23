@@ -1,0 +1,9 @@
+{
+  "name": "codex-nested-sandbox-reported",
+  "private": true,
+  "description": "The codex-acp and codex the report in issue 47736 names.",
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.13.0",
+    "@openai/codex": "0.174.0"
+  }
+}

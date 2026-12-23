@@ -41,7 +41,8 @@ function harness({
   quitting = false,
   installing = false,
   secret = "s3cret",
-  answers = [{ status: 200, body: { idle: true, turns: 0, background: 0 } }],
+  // A current gateway's answer: its commit answer counts cron runs, here none.
+  answers = [{ status: 200, body: { idle: true, turns: 0, background: 0, cron_claims: 0 } }],
   restartResult = "restarting",
   canRestart = true,
   onAsk = () => {},
@@ -200,6 +201,29 @@ test("condition 3 false: a commit that took the hold but names held-off work rel
   await h.owner.check(h.window);
   assert.equal(await stopGoesAhead(h), false);
   assert.deepEqual(bodies(h.asks), ["{}", '{"commit":true}', '{"release":true}']);
+});
+
+test("condition 3 false: an idle commit over a claimed cron run withdraws the stop and is released", async () => {
+  // A run waiting out its jitter is counted only in `cron_claims`; the stop would cancel it.
+  const h = harness({
+    answers: [
+      { status: 200, body: { idle: true, turns: 0, background: 0 } },
+      { status: 200, body: { idle: true, turns: 0, background: 0, cron_claims: 2 } },
+    ],
+  });
+  await h.owner.check(h.window);
+  assert.equal(await stopGoesAhead(h), false);
+  assert.deepEqual(bodies(h.asks), ["{}", '{"commit":true}', '{"release":true}']);
+  assert.ok(h.logs.some((line) => line.includes("2 cron run(s)")), h.logs.join("\n"));
+});
+
+test("condition 3 false: an idle commit with no cron count proves nothing and withdraws the stop", async () => {
+  // An older gateway's commit answer leaves `cron_claims` out; this stop asks nobody.
+  const h = harness({ answers: [{ status: 200, body: { idle: true, turns: 0, background: 0 } }] });
+  await h.owner.check(h.window);
+  assert.equal(await stopGoesAhead(h), false);
+  assert.deepEqual(bodies(h.asks), ["{}", '{"commit":true}', '{"release":true}']);
+  assert.ok(h.logs.some((line) => line.includes("does not count cron runs")), h.logs.join("\n"));
 });
 
 test("condition 3 false: a commit that timed out or failed withdraws the stop and is released", async () => {

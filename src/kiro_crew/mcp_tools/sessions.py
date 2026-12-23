@@ -41,6 +41,7 @@ from kiro_crew.mcp_tools.catalog.sessions import (  # noqa: F401
     TOOL_CALL_OUTPUT_MAX_CHARS,
     schemas,
 )
+from kiro_crew.search_shown_text import installed_text
 from kiro_crew.validation import (
     GET_CHAT_SESSION_SCHEMA,
     LIST_SESSIONS_SCHEMA,
@@ -464,7 +465,7 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
             results.append(
                 {
                     "session_key": key,
-                    "title": meta.get("title") or key,
+                    "title": installed_text(str(meta.get("title") or key)),
                     "date": meta.get("created") or "",
                     "snippet": snippet,
                     "match": meta.get("match"),
