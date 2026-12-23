@@ -639,6 +639,28 @@ def test_a_worker_minted_here_is_known_at_once(tmp_path) -> None:
         bot_worker_cap._BOT_SESSIONS.pop(_slot_part(key), None)
 
 
+def test_a_session_a_bot_opened_on_another_template_is_not_a_teammates(tmp_path) -> None:
+    """A child a Bot's worker opens on any template runs as the Bot (``_BOT_SESSIONS``)."""
+    from types import SimpleNamespace as _NS
+
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+    from kiro_crew.dashboard.state_parts import bot_worker_cap
+    from kiro_crew.members_parts.member_sessions import _slot_part
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("child-1")
+    slot.agent = "kirocrew-worker"
+    key = slot_history_key(slot)
+    assert is_teammate_session(slot) is True
+    bot_worker_cap.note_new_worker(key, _NS(selection_kind="", member_id="bot-a", template_id=""))
+    try:
+        assert is_teammate_session(slot) is False
+    finally:
+        bot_worker_cap._RECORDS_READ.discard(_slot_part(key))
+        bot_worker_cap._BOT_SESSIONS.pop(_slot_part(key), None)
+
+
 @pytest.mark.asyncio
 async def test_a_teammates_card_trust_is_audited_under_their_own_name(
     tmp_path, monkeypatch

@@ -547,9 +547,10 @@ def is_teammate_session(slot: Any, *, is_bot: Callable[[Any], bool] | None = Non
             and not is_relay_archive(slot)
             and not is_cron_run_read_only(slot)
             and not (is_bot or is_bot_slot)(slot)
-            # A restored slot that may be a Bot's worker is not a session until its
-            # saved record is read (``count_restored_workers``).
-            and not _state.worker_identity_unresolved(slot)
+            # A slot a Bot opened on any template runs as the Bot, and a restored slot
+            # that may be a Bot's worker is not a session until its saved record is
+            # read (``count_restored_workers``).
+            and not _state.runs_as_bot_or_unresolved(slot)
         )
     except Exception:  # noqa: BLE001 -- unreadable keeps today's teammate refusal
         return False

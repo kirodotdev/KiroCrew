@@ -77,6 +77,29 @@ def worker_identity_unresolved(slot: Any) -> bool:
         return True
 
 
+def runs_as_bot_or_unresolved(slot: Any) -> bool:
+    """Whether *slot* runs as a Bot, or may and this process has not read its record yet.
+
+    A slot runs as a Bot when a session-control verb opened it under a record that
+    carries the Bot's member id (:data:`_BOT_SESSIONS`), on any template: such a slot
+    is never a teammate's session. Unresolved is :func:`worker_identity_unresolved`.
+    Never raises; an unreadable slot reads as one.
+    """
+    try:
+        if worker_identity_unresolved(slot):
+            return True
+        # shortcut: two facade reads per slot once any Bot session is open (a slots
+        # flush pays them); key the map by slot key if a flush budget needs them gone.
+        if not _BOT_SESSIONS:
+            return False
+        from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+        from kiro_crew.members import _slot_part
+
+        return _slot_part(slot_history_key(slot)) in _BOT_SESSIONS
+    except Exception:  # noqa: BLE001 -- unknown keeps a session's rights refused
+        return True
+
+
 def own_worker_member(execution: Any) -> str:
     """The Bot's ``member_id`` when *execution* is one of its own workers, else ``""``."""
     from kiro_crew.mate_worker import is_own_worker_execution

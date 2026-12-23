@@ -878,7 +878,8 @@ mark (`_directive_teammate_origin`, from `teammate_passes_owner_gate`, read back
 and steer paths, the queue edit, regenerate, rewind, the steer take-back and
 requeue, the drain (every consumed entry the owner's or a teammate's) and the
 recovery requeue; never persisted. The turn's entry adopts it only for a user-sent
-turn in a session, never in a Bot's chat (`background_tasks.is_bot_slot`), and
+turn in a session, never in a Bot's chat (`background_tasks.is_bot_slot`) nor a
+session a Bot opened on any template (`bot_worker_cap.runs_as_bot_or_unresolved`), and
 `deny_override.turn_is_owners` reads either mark (and `opener_is_outside` reads a
 teammate's text in a session as the owner's), so in a session a teammate's turn
 gets the deny-rule override card, the YOLO and Trust answers, "Always allow" on a

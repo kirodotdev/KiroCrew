@@ -159,6 +159,7 @@ from kiro_crew.dashboard.state_parts.bot_worker_cap import (  # noqa: E402,F401 
     own_worker_member,
     read_worker_execution,
     refresh_bot_session,
+    runs_as_bot_or_unresolved,
     worker_cap_refusal,
     worker_identity_unresolved,
 )
