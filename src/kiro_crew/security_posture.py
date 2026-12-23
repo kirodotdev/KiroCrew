@@ -82,6 +82,16 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # on a coalesced line only to see whether it would be rewritten, and emits
         # nothing; the SEL writer is the egress.
         "decisions/audit_batch.py",
+        # The cut the decision points share: it reads the credential plan only to learn
+        # WHERE credentials are, so that no cut parts one, and puts an ellipsis in place
+        # of a key the gate would not read in the request. It sends nothing. The text
+        # leaves through its callers. decisions/points/message_steer.py,
+        # compaction_keep.py, memory_recall.py and browser_harness/judge.py are
+        # registered sinks, whose rows say which scanners run. The others (chat history,
+        # skills_select.py, nudge_wake.py, irq.py, probes/gh_pr.py and the browser's
+        # decide.py, reflex.py and frames.py) run no redactor of their own for a request:
+        # decisions/gate.py (below) refuses one with a key it reads.
+        "credential_cut.py",
         # Gate-side: the .crewmate reader runs `needs_redaction` on bundle text
         # only to REFUSE a file whose rules, crons or carried files hold a
         # credential-shaped string. It returns no redacted text.
