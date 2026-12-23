@@ -51,7 +51,7 @@ from kiro_crew.label_guard import (
     looks_like_prose,
     unspaced_script_chars,
 )
-from kiro_crew.llm_helpers import run_bg_oneliner
+from kiro_crew.llm_helpers import BackgroundAdmissionRefused, run_bg_oneliner
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging.outbound_files import angle_destination_close
@@ -1462,6 +1462,10 @@ async def _maybe_auto_title(state: DashboardState, slot: _ChatSlot) -> None:
                 title = await _generate_title_via_kiro(
                     state, messages, session_key=effective_session_key(slot)
                 )
+        except BackgroundAdmissionRefused as exc:
+            # Planned, so no traceback; WARNING because gateway.log drops INFO by default.
+            logger.warning("Auto-title: postponed for slot %s: %s", slot.key, exc)
+            title, failed = "", True
         except Exception:
             logger.warning("Auto-title: generation failed for slot %s", slot.key, exc_info=True)
             title, failed = "", True
@@ -1767,6 +1771,8 @@ async def maybe_refresh_title(state: DashboardState, slot: _ChatSlot) -> None:
         state.push_slot_title(slot.key, slot.title)
     except asyncio.CancelledError:
         raise
+    except BackgroundAdmissionRefused as exc:
+        logger.warning("Title refresh: skipped for slot %s: %s", slot.key, exc)
     except Exception:
         logger.warning("Title refresh failed for slot %s", slot.key, exc_info=True)
     finally:
@@ -1897,6 +1903,8 @@ async def refresh_forked_title(state: DashboardState, slot: _ChatSlot) -> None:
             return
     except asyncio.CancelledError:
         raise
+    except BackgroundAdmissionRefused as exc:
+        logger.warning("Fork title: skipped for slot %s: %s", slot.key, exc)
     except Exception:
         logger.warning("Fork title refresh failed for slot %s", slot.key, exc_info=True)
     finally:
