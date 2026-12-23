@@ -29,6 +29,7 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
     _restart_settle_without_waiting,
 )
 
+from kiro_crew.platform.tree_liveness import TREE_MARKER
 from kiro_crew.platform_compat import IS_POSIX
 from kiro_crew.service.common import (
     RESTART_NOT_UP,
@@ -1188,6 +1189,7 @@ class TestLinuxStatusNamesAUnitStartingTheInstallerVenv:
         for tree in (legacy, update):
             (tree / "bin").mkdir(parents=True)
             (tree / "bin" / "kirocrew").write_text("", encoding="utf-8")
+        (update / TREE_MARKER).write_text(f"{legacy}\n", encoding="utf-8")
         link = tmp_path / "crew-venv-current"
         link.symlink_to(legacy)
         _floor_monkeypatch.setenv("KIROCREW_VENV", str(legacy))
@@ -1213,6 +1215,7 @@ class TestLinuxStatusNamesAUnitStartingTheInstallerVenv:
         for tree in (legacy, update):
             (tree / "bin").mkdir(parents=True)
             (tree / "bin" / "kirocrew").write_text("", encoding="utf-8")
+        (update / TREE_MARKER).write_text(f"{legacy}\n", encoding="utf-8")
         link = home / "crew-venv-current"
         link.symlink_to(update)
         _floor_monkeypatch.setenv("KIROCREW_VENV", str(legacy))
@@ -1233,6 +1236,7 @@ class TestLinuxStatusNamesAUnitStartingTheInstallerVenv:
         for tree in (legacy, update):
             (tree / "bin").mkdir(parents=True)
             (tree / "bin" / "kirocrew").write_text("", encoding="utf-8")
+        (update / TREE_MARKER).write_text(f"{legacy}\n", encoding="utf-8")
         link = home / "crew-venv-current"
         link.symlink_to(update)
         _floor_monkeypatch.setenv("KIROCREW_VENV", str(legacy))

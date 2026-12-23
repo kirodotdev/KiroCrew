@@ -84,8 +84,12 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
+
+if TYPE_CHECKING:
+    from kiro_crew.platform.wheel_engine_layout import ManagedVenvLayout
 
 logger = logging.getLogger(__name__)
 
@@ -843,7 +847,7 @@ def validate_exec_path(raw: str, expected_uid: int | None = None) -> tuple[Path 
         return (None, f"{candidate} is not an absolute path")
     try:
         resolved = candidate.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop, up to Python 3.12
         return (None, f"{candidate} could not be resolved ({exc})")
     if not resolved.is_file():
         return (None, f"{resolved} is not a regular file")
@@ -915,18 +919,38 @@ def service_attachment(resolved: Path, expected_uid: int | None = None) -> str:
     back at that venv, and a unit installed from it starts its launcher through
     the link (``linux_unit._unit_program``). Either way the profile follows every
     tree the link can name. Otherwise the installer's venv keeps its exact
-    resolved path, as does any launcher outside the layout.
+    resolved path, as does any launcher outside the layout. The layout is the
+    service account's (:func:`kiro_crew.service.common.service_venv_layout`), so
+    an install run under ``sudo -H`` attaches what the account's own would, except
+    that it keeps the exact path when its unit cannot follow the link
+    (:func:`kiro_crew.service.common.profile_follows_link`).
     """
+    from kiro_crew.service import common
+
+    exact = str(resolved)
+    if resolved.name != "kirocrew" or resolved.parent.name != "bin":
+        return exact
+    managed = _managed_update_attachment(resolved, expected_uid)
+    if managed is not None:
+        return managed
+    layout = common.service_venv_layout()
+    stable = str(layout.stable_link / "bin" / "kirocrew")
+    if not common.profile_follows_link(stable, exact, common._service_account_layout()):
+        return exact
+    return layout_attachment(resolved, layout, expected_uid)
+
+
+def layout_attachment(
+    resolved: Path, layout: ManagedVenvLayout, expected_uid: int | None = None
+) -> str:
+    """The widest attachment *layout* allows for *resolved*, by the ownership rules in
+    :func:`service_attachment`, whichever program the unit names."""
     from kiro_crew.platform import wheel_engine
 
     exact = str(resolved)
     tree = resolved.parent.parent
     if resolved.name != "kirocrew" or resolved.parent.name != "bin":
         return exact
-    managed = _managed_update_attachment(resolved, expected_uid)
-    if managed is not None:
-        return managed
-    layout = wheel_engine.managed_venv_layout()
     prefix = f"{layout.legacy.name}-"
     in_installer_venv = Path(os.path.realpath(layout.legacy)) == tree
     if not in_installer_venv:

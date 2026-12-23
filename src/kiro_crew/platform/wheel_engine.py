@@ -1581,6 +1581,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.platform.wheel_engine_layout import (  # noqa: F401
         _PIPX_METADATA_NAME,
+        _is_marked_version,
         _legacy_nested_venv,
         _respawn_fallback,
         _respawn_tree_is_managed,
