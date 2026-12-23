@@ -408,6 +408,46 @@ async def test_a_steer_waits_until_the_records_removal_is_on_disk(
 
 
 @pytest.mark.asyncio
+async def test_a_steer_is_not_sent_into_a_turn_that_started_during_the_records_sync(
+    home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    from kiro_crew.dashboard import chat_delivery
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    state = await _boot(home)
+    slot = state.get_slot(KEY)
+    slot._wake_foreign_wrote = False
+    state._flush_dirty_slots()
+    assert _entries(home)[KEY]["wake_clean"] is True
+    client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+    client.steer = AsyncMock(return_value=None)
+    slot._acp_client = client
+    aimed_at = slot.task
+    next_turn = asyncio.get_running_loop().create_future()
+
+    async def turn_ends_and_the_next_starts() -> bool:
+        # The steer was aimed at the running turn; the next queued one replaces it while
+        # the directory sync runs, and that turn has no audience fence of this steer's.
+        slot.task = next_turn
+        return True
+
+    try:
+        monkeypatch.setattr(kept_grants, "settle", turn_ends_and_the_next_starts)
+        outcome = await chat_delivery.steer_into_running_turn(
+            state, slot, "rebase first", channel_origin=True
+        )
+        # The caller's queue path admits it to the new turn instead.
+        assert outcome == chat_delivery.STEER_UNAVAILABLE
+        client.steer.assert_not_awaited()
+        assert "rebase first" not in slot._pending_steers
+        assert "rebase first" not in slot._steer_delivery_ids
+    finally:
+        slot.task = aimed_at
+        next_turn.cancel()
+        await _settle(state)
+
+
+@pytest.mark.asyncio
 async def test_a_workflow_run_of_unknown_origin_waits_while_the_record_holds_its_chat_clean(
     home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
