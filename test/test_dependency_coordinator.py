@@ -663,7 +663,11 @@ class TestTerminalSignals:
     ) -> None:
         """When the last task on a scope terminates, drop the empty schedule so
         its stale ``since`` and ``retry_at`` cannot poison a future unrelated task."""
-        coord = _coord(store, clock, wait_deadline_secs=60.0)
+        coord = _coord(
+            store,
+            clock,
+            wait_deadline_secs=60.0,  # flake-ok: injected Clock, never a real wait
+        )
         g1 = _running(store, "t1")
         coord.report("t1", _signal(retry_at=T0 + 300.0), generation=g1)
         assert coord.scopes() == [GH]
