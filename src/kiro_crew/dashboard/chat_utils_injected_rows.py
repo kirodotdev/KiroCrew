@@ -332,8 +332,10 @@ MCP_SIGN_IN_UNSUPPORTED_NOTICE_KIND = "mcp_sign_in_unsupported"
 
 #: ``meta.kind`` of the session-start notice when one of its lines says a tool, or a
 #: setting a tool server needs, was refused or withheld from the agent
-#: (``AcpProvider.withheld_notice_names_refusal``). Kept out of the collapsed steps
-#: the same way; without such a line the row has no kind and folds.
+#: (``AcpProvider.withheld_notice_names_refusal``), and of the notice that the session
+#: lacks Kiro Crew's own servers (``mcp_session._notice_unresolved_control_plane``).
+#: Kept out of the collapsed steps the same way; a session-start notice without such a
+#: line has no kind and folds.
 TOOLS_WITHHELD_NOTICE_KIND = "tools_withheld"
 
 
