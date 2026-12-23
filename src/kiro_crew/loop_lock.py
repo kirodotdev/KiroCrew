@@ -142,15 +142,6 @@ class LoopBoundLock:
             lock = self._locks.get(loop)
         return lock is not None and lock.locked()
 
-    def idle(self) -> bool:
-        """True when no loop's lock is held or has a waiter queued.
-
-        Stricter than ``not locked()``: a lock just released to a waiter that has
-        not resumed yet reads unlocked, but it is still in use.
-        """
-        with self._guard:
-            return not any(lock.locked() or lock._waiters for lock in self._locks.values())
-
     async def __aenter__(self) -> None:
         await self.acquire()
 
