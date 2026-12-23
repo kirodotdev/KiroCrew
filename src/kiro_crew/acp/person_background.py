@@ -26,6 +26,7 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import share_principal_of
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.runtime_ownership import table
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
+from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
 from kiro_crew.start_priority import StartPriority
 
 logger = logging.getLogger(__name__)
@@ -152,6 +153,8 @@ async def _open_on_owner_process(
             and bool(scope)
             and scope[0] == principal
             and getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS
+            # As ``_bg`` asks of its own process: one started looser than the setting is left.
+            and not sandbox_tier_tightened(runtime.sandbox_mode, config.agent.sandbox)
         )
 
     placed = cast(FabricRuntimeOwnership, table()).join_holder_runtime(

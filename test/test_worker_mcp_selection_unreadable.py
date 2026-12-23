@@ -121,9 +121,10 @@ def test_every_scope_reader_raises_for_a_record_that_cannot_be_read(broken, capl
             assert isinstance(raised.value, sel.SelectionRefused)
         with pytest.raises(sel.SelectionUnreadable):
             sel.narrowed_for_session(dict(_SPEC), KEY)
+        # Claude's strict flag is read off it: no selection would drop the restriction.
+        with pytest.raises(sel.SelectionUnreadable):
+            sel.guard_scope(KEY)
     assert any("unreadable for its MCP selection" in r.getMessage() for r in caplog.records)
-    # The unresolved-ref guard is a diagnostic: it judges the disk spec, as it always did.
-    assert sel.guard_scope(KEY) == (None, False)
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")

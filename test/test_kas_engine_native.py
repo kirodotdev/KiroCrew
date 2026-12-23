@@ -175,7 +175,9 @@ def test_an_unreadable_target_is_unknown(agents):
     assert _ask() is Tri.UNKNOWN
 
 
-@pytest.mark.parametrize("tools", [["*"], ["@builtin"], ["subagent"], ["subagent/target"]])
+@pytest.mark.parametrize(
+    "tools", [["*"], ["@builtin"], ["subagent"], ["subagent/target"], ["subagent_target"]]
+)
 def test_an_agent_the_engine_loads_itself_counts_whatever_its_file_states(agents, tools):
     """No list: the engine's own roster answers, and it holds the files not written for
     kiro-cli. Such an agent carries no settings stamp."""

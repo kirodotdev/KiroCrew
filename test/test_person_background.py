@@ -26,10 +26,16 @@ POOL = sharing_fabric.POOL_PRINCIPAL
 ALONE = "gen-alone-1"
 
 
+def _settings(sandbox: str = "standard") -> SimpleNamespace:
+    """A manager's config: the tier a process starts at now."""
+    return SimpleNamespace(agent=SimpleNamespace(sandbox=sandbox))
+
+
 class _Runtime:
     def __init__(self, backend: str = ACP_BACKEND_KAS, fail: bool = False) -> None:
         self.pid = UNALLOCATABLE_PID
         self.acp_backend = backend
+        self.sandbox_mode = "standard"
         self.handle = SimpleNamespace(session_id="bg-1", destroy=AsyncMock(), served_model="m")
         self.create_session = AsyncMock(
             side_effect=RuntimeError("refused") if fail else None, return_value=self.handle
@@ -67,7 +73,7 @@ def _scenario(
                 OWNER,
                 agent="kirocrew-lite",
                 background_backend=backend,
-                config=config,
+                config=config or _settings(),
                 **open_kwargs,
             )
             return table, placed, session
@@ -122,7 +128,7 @@ def test_anything_but_the_owner_s_own_open_kas_process_takes_the_bg_runtime(case
         try:
             # No owning chat: no pool, so nothing is joined.
             opened = pb.open_person_background(
-                "", agent="kirocrew-lite", background_backend=ACP_BACKEND_KAS, config=None
+                "", agent="kirocrew-lite", background_backend=ACP_BACKEND_KAS, config=_settings()
             )
             assert asyncio.run(opened) is None
         finally:
@@ -138,6 +144,20 @@ def test_anything_but_the_owner_s_own_open_kas_process_takes_the_bg_runtime(case
 
 
 @pytest.mark.usefixtures("shared_crew")
+@pytest.mark.parametrize(
+    ("now", "joins"),
+    [
+        (_settings("standard"), True),
+        (_settings("off"), True),
+        (_settings("strict"), False),
+    ],
+)
+def test_a_task_joins_no_engine_looser_than_the_setting_now(now, joins):
+    """As ``_bg`` leaves its own process once ``agent.sandbox`` is tightened."""
+    _table, _placed, session = _scenario(_Runtime(), config=now)
+    assert (session is not None) is joins
+
+
 def test_an_owner_chat_s_task_joins_its_pool_process_with_shared_crew_on_or_off():
     """The placement keys the owner's chat in the one pool, teammates admitted or not, and
     the chat's background task joins the process that chat holds."""
@@ -170,7 +190,7 @@ def test_the_last_holder_s_task_ends_the_process():
 
             placed = await table.acquire(key, OWNER, spawn, cap=10)
             session = await pb.open_person_background(
-                OWNER, agent="kirocrew-lite", background_backend=ACP_BACKEND_KAS, config=None
+                OWNER, agent="kirocrew-lite", background_backend=ACP_BACKEND_KAS, config=_settings()
             )
             await table.release(placed.lease)  # the chat leaves mid-task
             runtime.kill.assert_not_awaited()
@@ -465,6 +485,7 @@ class _ManagerCfg:
 
     def __init__(self) -> None:
         self.asked: list[tuple] = []
+        self.agent = _settings().agent
 
     def acp_effective_model(self, agent, override, namespace=None):
         self.asked.append((agent, override))
