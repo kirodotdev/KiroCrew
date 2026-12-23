@@ -52,30 +52,43 @@ describe('windowToWaitFor', () => {
     expect(windowToWaitFor(read({ windows: [SPENT_5H] }), NOW + 3 * HOUR * 1000)).toBeUndefined()
   })
 
-  it('names none while bonus or add-on credits are left', () => {
+  it('names none while extra credits can pay, and the spent one from the moment they expire', () => {
     const windows = [SPENT_5H, WEEK]
-    expect(windowToWaitFor(read({ windows, add_on_credits: { left: 1, total: 10 } }), NOW)).toBeUndefined()
-    expect(windowToWaitFor(read({ windows, bonus_credits: [{ name: 'Bonus', used: 1, total: 10 }] }), NOW)).toBeUndefined()
-    expect(windowToWaitFor(read({
-      windows,
-      add_on_credits: { left: 0, total: 10 },
-      bonus_credits: [{ name: 'Bonus', used: 10, total: 10 }],
-    }), NOW)?.name).toBe('5-hour limit')
+    expect(windowToWaitFor(read({ windows, extra_credits: [{ kind: 'add_on' }] }), NOW)).toBeUndefined()
+    const usage = read({ windows, extra_credits: [{ kind: 'bonus', until: at(1) }] })
+    expect(windowToWaitFor(usage, at(1) * 1000 - 1)).toBeUndefined()
+    expect(windowToWaitFor(usage, at(1) * 1000)?.name).toBe('5-hour limit')
+  })
+
+  it('takes the gateway\'s word over the rows, which leave out what they cannot name or fit', () => {
+    const windows = [SPENT_5H, WEEK]
+    const rows = { add_on_credits: { left: 1, total: 10 }, bonus_credits: [{ name: 'Bonus', used: 1, total: 10 }] }
+    expect(windowToWaitFor(read({ windows, ...rows }), NOW)?.name).toBe('5-hour limit')
+    expect(windowToWaitFor(read({ windows, bonus_credits: [], extra_credits: [{ kind: 'bonus' }] }), NOW)).toBeUndefined()
   })
 })
 
 describe('extraCreditsInUse', () => {
-  it('counts a bonus whose name is as long as the gateway allows, emoji included', () => {
-    const bonus = (length: number) => ({ name: 'x'.repeat(length - 1) + '\u{1F381}', used: 0, total: 5 })
-    expect(extraCreditsInUse(read({ windows: [SPENT_5H], bonus_credits: [bonus(100)] }))).toBe('bonus')
-    expect(extraCreditsInUse(read({ windows: [SPENT_5H], bonus_credits: [bonus(101)] }))).toBeUndefined()
+  it('is the first kind the gateway names that has not expired', () => {
+    const usage = read({ windows: [SPENT_5H], extra_credits: [{ kind: 'bonus', until: at(1) }, { kind: 'add_on', until: at(3) }] })
+    expect(extraCreditsInUse(usage, NOW)).toBe('bonus')
+    expect(extraCreditsInUse(usage, at(1) * 1000)).toBe('add_on')
+    expect(extraCreditsInUse(usage, at(3) * 1000)).toBeUndefined()
+    expect(extraCreditsInUse(read({ windows: [WEEK] }), NOW)).toBeUndefined()
   })
 
-  it('uses bonus credits before add-on credits', () => {
-    const add_on_credits = { left: 5, total: 10 }
-    expect(extraCreditsInUse(read({ windows: [WEEK], add_on_credits, bonus_credits: [{ name: 'B', used: 0, total: 5 }] }))).toBe('bonus')
-    expect(extraCreditsInUse(read({ windows: [WEEK], add_on_credits, bonus_credits: [{ name: 'B', used: 5, total: 5 }] }))).toBe('add_on')
-    expect(extraCreditsInUse(read({ windows: [WEEK] }))).toBeUndefined()
+  it('drops a kind it does not know', () => {
+    const extra_credits = [null, { kind: 'loan' }, { kind: 'add_on', until: 'soon' }] as never
+    expect(read({ windows: [WEEK], extra_credits }).extraCredits).toEqual([{ kind: 'add_on' }])
+  })
+})
+
+describe('the bonus rows of a reading', () => {
+  it('keep a name as long as the gateway allows, emoji included', () => {
+    const rows = (length: number) =>
+      read({ windows: [WEEK], bonus_credits: [{ name: 'x'.repeat(length - 1) + '\u{1F381}', used: 0, total: 5 }] }).bonusCredits
+    expect(rows(100)).toHaveLength(1)
+    expect(rows(101)).toHaveLength(0)
   })
 })
 
@@ -169,12 +182,19 @@ describe('a reached limit in the account popup', () => {
   })
 
   it('says what pays on the spent bar, and shows no notice, while add-on credits are left', async () => {
-    open({ windows: [SPENT_5H, WEEK], add_on_credits: { left: 5, total: 10 }, ...ALLOWED })
+    open({ windows: [SPENT_5H, WEEK], extra_credits: [{ kind: 'add_on' }], ...ALLOWED })
     const [spent, running] = await screen.findAllByTestId('kiro-usage-window')
     expect(spent).toHaveTextContent('Using additional credits')
     expect(running).not.toHaveTextContent('Using')
     expect(screen.getByRole('progressbar', { name: '5-hour limit' }).firstElementChild).toHaveClass('bg-accent')
     expect(screen.queryByTestId('kiro-usage-limit-reached')).toBeNull()
+  })
+
+  it('says the wait on a page whose last extra credits have expired since the reading', async () => {
+    open({ windows: [SPENT_5H, WEEK], extra_credits: [{ kind: 'bonus', until: at(-1) }] })
+    expect(await screen.findByTestId('kiro-usage-limit-reached')).toHaveTextContent('5-hour limit reached.')
+    expect(screen.getByRole('progressbar', { name: '5-hour limit' }).firstElementChild).toHaveClass('bg-warn')
+    expect(screen.queryByText(/^Using /)).toBeNull()
   })
 
   it('shows what one pack has used only when the sum above does not already say it', async () => {

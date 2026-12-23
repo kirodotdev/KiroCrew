@@ -18,6 +18,7 @@ from session_usage_helpers import _IDENTITY_A, _IDENTITY_B
 
 import kiro_crew.dashboard.handlers.kiro_usage_api as api
 import kiro_crew.dashboard.handlers.kiro_usage_fields as fields
+import kiro_crew.dashboard.handlers.kiro_usage_grants as grants
 import kiro_crew.dashboard.handlers.sessions as sessions_mod
 import kiro_crew.usage_limit_contract as contract
 from kiro_crew import usage_limit_pause
@@ -395,8 +396,18 @@ class TestChatUsageNamesTheWindows:
         assert (text, kind) == ("Credits: 10 of 100 used.", "shown")
 
 
+def _grant(used, total, *, name=None, at=None):
+    """A bonus or pack entry with these amounts, and a name and an expiry when given."""
+    entry = {"currentUsage": used, "usageLimit": total}
+    if name is not None:
+        entry["displayName"] = name
+    if at is not None:
+        entry["expiresAt"] = at
+    return entry
+
+
 class TestMoneyAmounts:
-    """Bonus and add-on money (``kiro_usage_api._amounts``) in the pool's ``currency``."""
+    """Bonus and add-on money (``kiro_usage_grants._amounts``) in the pool's ``currency``."""
 
     @staticmethod
     def _body(*, currency: object = "USD", meta: object = None, bonus: object = None) -> dict:
@@ -473,7 +484,7 @@ class TestMoneyAmounts:
         assert usage["add_on_credits"]["used_amount"] == 6.0
 
     def test_the_listed_packs_ride_beside_the_totals(self, monkeypatch):
-        ManualClock(start=_NOW).install(monkeypatch, api)
+        ManualClock(start=_NOW).install(monkeypatch, grants)
         body = self._body()
         body["usageBreakdownList"][0][contract.ADD_ON_METADATA_KEY][contract.ADD_ONS_KEY] = [
             {
@@ -536,7 +547,7 @@ class TestMoneyAmounts:
         ]
 
     def test_packs_are_listed_in_the_order_they_are_used(self, monkeypatch):
-        ManualClock(start=_NOW).install(monkeypatch, api)
+        ManualClock(start=_NOW).install(monkeypatch, grants)
         body = self._body(meta="nope")
         body["usageBreakdownList"][0]["overageCredits"] = [
             {
@@ -570,23 +581,24 @@ class TestMoneyAmounts:
         return body
 
     def test_expired_credits_are_not_left_to_use(self, monkeypatch):
-        ManualClock(start=_NOW).install(monkeypatch, api)
+        ManualClock(start=_NOW).install(monkeypatch, grants)
         usage = _read(monkeypatch, self._with_expired(live=False)).usage
         assert "windows" in usage
         assert "add_on_credits" not in usage
         assert "bonus_credits" not in usage
+        assert "extra_credits" not in usage
 
     def test_every_balance_of_a_windows_reading_is_its_own(self, monkeypatch):
         body = self._body()
         entry = body["usageBreakdownList"][0]
         body["usageBreakdownList"].append({**entry, "dimensionType": "POOLED"})
-        balances = api._balance_fields(body["usageBreakdownList"], entry, windows=False)
+        balances = api._balance_fields(body["usageBreakdownList"], entry, windows=True)
         assert set(balances) == set(fields._BALANCE_FIELDS)
         reading = fields.with_windows({**balances, "source": "api"}, body, entry, {})
         assert set(reading) == {"source", "windows"}
 
     def test_the_sum_counts_the_packs_that_have_not_expired(self, monkeypatch):
-        ManualClock(start=_NOW).install(monkeypatch, api)
+        ManualClock(start=_NOW).install(monkeypatch, grants)
         usage = _read(monkeypatch, self._with_expired(live=True)).usage
         assert usage["add_on_credits"] == {
             "left": 11.0,
@@ -597,14 +609,78 @@ class TestMoneyAmounts:
             ],
         }
 
+    def _extra(self, monkeypatch, *, bonuses=(), packs=(), meta="nope"):
+        """``extra_credits`` of a windows reading with these grants."""
+        ManualClock(start=_NOW).install(monkeypatch, grants)
+        body = self._body(meta=meta)
+        body["usageBreakdownList"][0]["bonuses"] = list(bonuses)
+        body["usageBreakdownList"][0]["overageCredits"] = list(packs)
+        return _read(monkeypatch, body).usage.get("extra_credits")
+
+    @pytest.mark.parametrize(
+        "bonuses",
+        [
+            pytest.param([_grant(1, 5)], id="one with no name to show"),
+            pytest.param(
+                [_grant(5, 5, name="Used")] * 40 + [_grant(1, 5, name="Late")],
+                id="past the row cap",
+            ),
+        ],
+    )
+    def test_a_bonus_pays_whether_or_not_it_has_a_row(self, monkeypatch, bonuses):
+        assert self._extra(monkeypatch, bonuses=bonuses) == [{"kind": "bonus"}]
+
+    def test_a_bonus_pool_beside_the_plan_pays_without_a_row(self, monkeypatch):
+        pool = {**_grant(1, 5), "resourceType": "BONUS", "title": "two\nlines"}
+        body = self._body(meta="nope", bonus={"status": "EXPIRED"})
+        body["usageBreakdownList"].append(pool)
+        usage = _read(monkeypatch, body).usage
+        assert "bonus_credits" not in usage
+        assert usage["extra_credits"] == [{"kind": "bonus"}]
+
+    def test_bonus_credits_pay_before_add_on_credits(self, monkeypatch):
+        extra = self._extra(monkeypatch, bonuses=[_grant(0, 5)], packs=[_grant(0, 5)])
+        assert extra == [{"kind": "bonus"}, {"kind": "add_on"}]
+
+    def test_used_up_credits_do_not_pay(self, monkeypatch):
+        assert self._extra(monkeypatch, bonuses=[_grant(5, 5)], packs=[_grant(6, 5)]) is None
+
+    @pytest.mark.parametrize(
+        ("more", "until"),
+        [
+            pytest.param([], {"until": int(_NOW + 3600)}, id="the last unused one"),
+            # One that does not say when it expires is not known to stop.
+            pytest.param([_grant(1, 5, at="soon")], {}, id="one does not say"),
+        ],
+    )
+    def test_a_kind_pays_until_the_last_of_its_unused_credits_expires(
+        self, monkeypatch, more, until
+    ):
+        packs = [_grant(0, 5, at=_NOW + 60), _grant(1, 5, at=_NOW + 3600)]
+        packs += [_grant(5, 5, at=_NOW + 7200), *more]
+        assert self._extra(monkeypatch, packs=packs) == [{"kind": "add_on", **until}]
+
+    @pytest.mark.parametrize(("total", "until"), [(10, True), (20, False)])
+    def test_the_services_total_pays_until_its_packs_expire_when_it_lists_them_all(
+        self, monkeypatch, total, until
+    ):
+        meta = {
+            contract.ADD_ON_TOTAL_USED_KEY: 1,
+            contract.ADD_ON_TOTAL_LIMIT_KEY: total,
+            contract.ADD_ONS_KEY: [_grant(1, 10, at=_NOW + 60)],
+        }
+        extra = self._extra(monkeypatch, meta=meta)
+        assert extra == [{"kind": "add_on", **({"until": int(_NOW + 60)} if until else {})}]
+
     def test_a_monthly_reading_still_counts_every_grant_the_service_lists(self, monkeypatch):
-        ManualClock(start=_NOW).install(monkeypatch, api)
+        ManualClock(start=_NOW).install(monkeypatch, grants)
         usage = _read(monkeypatch, self._with_expired(live=True, windows=False)).usage
         assert usage["add_on_credits"] == {"left": 81.0, "total": 85.0}
+        assert "extra_credits" not in usage
         assert [grant["name"] for grant in usage["bonus_credits"]] == ["Welcome bonus"]
 
     def test_the_soonest_to_expire_is_listed_when_packs_expire_on_one_day(self, monkeypatch):
-        ManualClock(start=_NOW).install(monkeypatch, api)
+        ManualClock(start=_NOW).install(monkeypatch, grants)
         body = self._body(meta="nope")
         body["usageBreakdownList"][0]["overageCredits"] = [
             {"currentUsage": 0, "usageLimit": 10, "expiresAt": _NOW + hours * 3600}

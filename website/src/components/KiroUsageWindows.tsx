@@ -115,7 +115,7 @@ function UsageWindowBars({ usage, windows }: { usage: KiroCreditUsage; windows: 
   // Which windows have reset, re-read each second; the bars change only when one does.
   const passed = useSecondClock(nowMs => windows.map(w => (w.resetsAt !== undefined && w.resetsAt <= nowMs ? '1' : '0')).join(''))
   const shown = windows.map((w, i) => (passed[i] === '1' ? { name: w.name, percent: 0 } : w))
-  const inUse = extraCreditsInUse(usage)
+  const inUse = useSecondClock(nowMs => extraCreditsInUse(usage, nowMs))
   const paidBy = inUse && i18nT(inUse === 'bonus'
     ? 'components.kiroAccountModal.using_bonus_credits'
     : 'components.kiroAccountModal.using_add_on_credits')

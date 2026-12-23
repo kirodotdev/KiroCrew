@@ -53,6 +53,7 @@ _BALANCE_FIELDS = (
     "add_on_credits",
     "credit_pool",
     "currency",
+    "extra_credits",
 )
 #: The longest plan name published, as for the credit pool's own fields.
 _MAX_PLAN_CHARS = 100
@@ -147,7 +148,7 @@ def with_windows(
     plan pool), ``None`` when the answer has none. With no windows, *mapped* is
     returned unchanged. With windows, the reading keeps everything but the monthly
     numbers and the monthly balances, takes *balances* instead (the bonuses, the packs
-    with each one listed, the shared pool and the currency read beside the plan pool)
+    with each one listed, the credits that can pay, the shared pool and the currency)
     and gains ``windows`` and :func:`plan_options`; with windows and no credit reading,
     those ARE the reading. No side effect: the pause rule learns the windows only once
     the reading is published (``sessions._publish_usage``).

@@ -7,7 +7,7 @@
  * One parser means the reading the modal shows after a click can never be
  * normalized differently from the reading the pill polls thirty seconds later.
  */
-import type { KiroAddOnPack } from './kiroUsageTypes'
+import type { KiroAddOnPack, KiroExtraCredits } from './kiroUsageTypes'
 import type { KiroAddOnCredits, KiroAmounts, KiroAmountsPayload, KiroCreditPool, KiroCreditUsage, KiroUsagePayload, KiroUsageWindow } from './client'
 
 const MAX_KIRO_BONUS_GRANT_NAME_CHARS = 100
@@ -99,6 +99,16 @@ function parseAddOnCredits(raw: unknown): KiroAddOnCredits | undefined {
   }
 }
 
+/** The kinds of credits that can pay once a window is spent, validated; an unknown kind is dropped. */
+function parseExtraCredits(raw: unknown): KiroExtraCredits[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((entry: unknown) => {
+    const { kind, until } = (entry ?? {}) as { kind?: unknown; until?: unknown }
+    if (kind !== 'bonus' && kind !== 'add_on') return []
+    return [{ kind, ...(typeof until === 'number' && Number.isFinite(until) ? { until: until * 1000 } : {}) }]
+  })
+}
+
 /** The organization's shared credit pool, validated; `undefined` when the gateway sent none. */
 function parseCreditPool(raw: unknown): KiroCreditPool | undefined {
   if (!raw || typeof raw !== 'object') return undefined
@@ -157,8 +167,10 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
     startUrl: str(u.start_url),
     userId: str(u.user_id),
   }
+  const extraCredits = parseExtraCredits(u.extra_credits)
   const bars = {
     ...(windows.length > 0 ? { windows } : {}),
+    ...(extraCredits.length > 0 ? { extraCredits } : {}),
     ...(currency ? { currency } : {}),
     ...(u.can_upgrade === true ? { canUpgrade: true } : {}),
     ...(u.can_buy_add_ons === true ? { canBuyAddOns: true } : {}),

@@ -9,21 +9,20 @@ import type { KiroAddOnCredits, KiroAddOnPack } from './kiroUsageTypes'
 /** Whether *window* has reached its limit, as of the reading. */
 export const isSpent = (window: KiroUsageWindow): boolean => window.percent >= 100
 
-/** The credits Kiro serves requests from once a window is spent: bonus credits are used
- *  first, then the add-on packs. `undefined` when none are left. */
-export function extraCreditsInUse(usage: KiroCreditUsage): 'bonus' | 'add_on' | undefined {
-  if (usage.bonusCredits.some(grant => grant.total > grant.used)) return 'bonus'
-  return (usage.addOnCredits?.left ?? 0) > 0 ? 'add_on' : undefined
+/** The credits Kiro serves requests from once a window is spent, at *nowMs*: the first the gateway
+ *  names that has not expired since the reading. `undefined` when none can pay. */
+export function extraCreditsInUse(usage: KiroCreditUsage, nowMs: number): 'bonus' | 'add_on' | undefined {
+  return usage.extraCredits?.find(credits => credits.until === undefined || credits.until > nowMs)?.kind
 }
 
 /**
  * The spent window work waits for at *nowMs*: the one that resets last, since every
  * spent window must reset first. `undefined` when no window is spent, when its reset
- * has passed, or when extra credits are left. Display only: the service's refusal is
+ * has passed, or while extra credits can pay. Display only: the service's refusal is
  * what stops a request.
  */
 export function windowToWaitFor(usage: KiroCreditUsage, nowMs: number): KiroUsageWindow | undefined {
-  if (extraCreditsInUse(usage)) return undefined
+  if (extraCreditsInUse(usage, nowMs)) return undefined
   return (usage.windows ?? [])
     .filter(w => isSpent(w) && w.resetsAt !== undefined && w.resetsAt > nowMs)
     .reduce<KiroUsageWindow | undefined>((last, w) => (last && last.resetsAt! >= w.resetsAt! ? last : w), undefined)
