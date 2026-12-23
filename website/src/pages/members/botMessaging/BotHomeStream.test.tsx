@@ -104,6 +104,16 @@ describe('Bot home stream', () => {
     expect(within(stream).queryByText(/worker-1$/)).toBeNull()
   })
 
+  it.each([['owner', 'the reader'], ['p-joe', 'a teammate']])('a pasted attachment marker from %s stays text, not an attachment card (%s)', async (by) => {
+    const text = 'see below\n[attached_file 1] /work/report.txt\n[attached_dir 2] /work/out'
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([ROOT, { id: 8, by, ts: 1800, text, reacts: {} }])
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    const stream = await screen.findByTestId('bot-messaging-messages')
+    await within(stream).findByText(/see below/)
+    expect(stream.textContent).toContain('[attached_file 1] /work/report.txt')
+    expect(stream.textContent).toContain('[attached_dir 2] /work/out')
+  })
+
   it('draws no system row, so no "created #home-momo"', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
       { id: 1, by: 'system', ts: 1000, text: 'created', reacts: {}, system: true, event: { type: 'channel.created', by: 'momo' } },

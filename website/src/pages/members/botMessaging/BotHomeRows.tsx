@@ -15,7 +15,9 @@ import { crewmateBubbleClass, isCrewmateSpeech, type CrewmateRunPosition } from 
 import AssistantMessage from '../../chat/AssistantMessage'
 import CrewmateMessage from '../../chat/CrewmateMessage'
 import UserMessage from '../../chat/UserMessage'
-import { renderUserContent } from '../../chat/ChatPageMessageContent'
+import MarkdownRenderer from '../../../components/MarkdownRenderer'
+import MessageErrorBoundary from '../../../components/MessageErrorBoundary'
+import { ReadOnlyCodeCtx } from '../../../components/markdown/contexts'
 import type { ChatMessage } from '../../../types'
 import type { Msg } from './botMessagingApi'
 import { useBotMessagingUsers } from './useBotMessaging'
@@ -101,8 +103,17 @@ function Author({ id, name, isBot }: { id: string; name: string; isBot: boolean 
 
 const HUMAN: Record<string, unknown> = { human: true }
 
-const content = (m: Msg) => (c: string, mt: Record<string, unknown> | undefined) =>
-  renderUserContent({ content: c, meta: mt, messageTs: iso(m.ts) })
+// A channel post is the text its author typed: Markdown, with none of the chat
+// history's attachment, folder, image or knowledge markers decoded (a pasted
+// "[attached_file 1] /path" line stays a line). Fenced code is copy-only, as in
+// the chat's user bubbles.
+const content = (m: Msg) => (c: string) => (
+  <MessageErrorBoundary rawContent={c}>
+    <ReadOnlyCodeCtx.Provider value={true}>
+      <MarkdownRenderer content={c} softBreaks messageTs={iso(m.ts)} />
+    </ReadOnlyCodeCtx.Provider>
+  </MessageErrorBoundary>
+)
 
 /** One home-channel message, as the Bot chat would draw it. *team*: more than
  *  one person writes here, so left-side runs name their author. *msgs* holds
@@ -158,7 +169,7 @@ export function HomeRow({ msgs, rows, index, bot, team, names }: {
           className="message-bubble mc-message-font-scope msg-content px-4 py-2 leading-relaxed rounded-xl flow-root overflow-clip min-w-0 w-fit max-w-full user-bubble user-bubble-other text-text ring-1 ring-inset ring-border-strong forced-colors:border"
           style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}
         >
-          {content(m)(m.text, undefined)}
+          {content(m)(m.text)}
         </div>
       </div>
     )
