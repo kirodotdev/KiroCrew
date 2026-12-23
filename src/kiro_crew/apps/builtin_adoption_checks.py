@@ -99,8 +99,9 @@ _LEFT_TO_ANOTHER_READING: dict[str, str] = {
 #: adoption swap (``manager_install.update_app``) both carry as they stand. Each is held
 #: to the copy by a check of its own, and its approval is read where it is used:
 #:
-#: - ``agentTools``: held to the copy's block by the listing
-#:   (``app_agent_tools._within_wheel_copy``), never to an approved set;
+#: - ``agentTools``: the tools equal to the copy's block list with no grant
+#:   (``app_agent_tools._within_wheel_copy``); every other tool waits, carried held,
+#:   for the owner's approval on the app's page (``app_agent_tools.ceiling_entries``);
 #: - ``workflows``: held to the copy's list by :func:`widening_refusal`, its approval
 #:   read at each start (``workflows_sdk``);
 #: - ``members``, ``slack`` and ``pullRequests``: the flag held to the copy's, the

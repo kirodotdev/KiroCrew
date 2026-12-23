@@ -200,7 +200,7 @@ async def test_a_cron_sets_trust_on_the_slot_it_created(state, override, audit, 
     assert (status, body) == (200, {"ok": True, "mode": "trust"})
     assert slot._trust is True
     assert slot._trust_reads is False
-    # A cron's Trust never stands in for the owner's override click.
+    # The mark says whose press it was: the cron's, not the owner's own.
     assert slot._trust_owner_set is False
     state.sessions.set_approval_policy.assert_any_call(f"dashboard:{slot.key}", "auto")
     (event,) = _mode_changes(audit)

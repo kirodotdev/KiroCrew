@@ -2439,8 +2439,8 @@
       "trust_label": "信任",
       "chat_mode_hint": "对话模式",
       "trust_scope_tooltip": "此对话由应用授权信任；授权会自行过期。在此菜单中选择“常规”可立即结束；在该应用中关闭之前，应用可能会再次授权。",
-      "yolo_desc": "在此对话中批准一切操作，不显示卡片，包括你开启的拦截规则。",
-      "yolo_unlocked_deny_rules": "只有两类仍会拒绝：你设为 YOLO 档位的规则，以及硬性底线（删除 / 或你的主目录，以及 {{productName}} 自身保护）。",
+      "yolo_desc": "在此对话中直接批准，不显示卡片，包括你开启的大多数拦截规则。",
+      "yolo_unlocked_deny_rules": "只有两类仍会拦下命令：你已开启且标有“即使在 YOLO 中也询问”的规则，以及硬性底线（删除 / 或你的主目录，以及 {{productName}} 自身保护）。",
       "yolo_expiration_timed": "Turns itself off after {{duration}}, then asks again.",
       "yolo_expiration_until_shutdown": "在你停止 {{productName}} 之前保持开启 — 不会按时间过期。重启后仍保持开启。",
       "yolo_label": "YOLO",
@@ -2470,7 +2470,7 @@
       "mode_not_saved": "无法保存该模式，因此模式未改变，请重试。",
       "pick_superseded": "此对话中更新的一次模式选择取代了这次选择。",
       "yolo_confirm_title": "开启 YOLO？",
-      "yolo_approves_everything": "YOLO 会批准一切操作，不显示卡片，包括你开启的拦截规则。"
+      "yolo_approves_everything": "YOLO 会直接批准，不显示卡片，包括你开启的大多数拦截规则。"
     },
     "appstore": {
       "appListRow": {
@@ -2974,6 +2974,9 @@
       "add_files_options": "添加文件与选项",
       "agent": "代理：{{name}}",
       "allow_once": "允许一次",
+      "allow_session": "在本会话中允许",
+      "scope_commands": "所有 {{command}} 命令",
+      "allow_session_for": "在本会话中允许：{{scopes}}",
       "approve": "批准",
       "approve_all": "全部批准",
       "approve_sub_agent": "批准子代理：{{name}}",
@@ -6242,6 +6245,7 @@
       "trust_this_command": "信任<mono/>",
       "trust_this_command_channel": "信任<mono/>，仅对 @{{role}} — {{productName}} 重启前有效",
       "trust_unavailable": "此请求无法使用信任，只能允许一次或拒绝。",
+      "trust_not_needed": "无需信任：允许后已覆盖整个会话。",
       "duration_label": "多久",
       "duration_hour": "一小时",
       "duration_hour_until": "至 {{time}}",
@@ -8041,6 +8045,16 @@
       "rule_label": "规则：{{rule}}",
       "override": "选择允许方式",
       "allow_once": "允许一次 — 只运行这一次",
+      "scope": {
+        "cloud": "更改云资源",
+        "permissions": "更改文件权限",
+        "wipe": "擦除文件",
+        "download_run": "下载并运行脚本",
+        "database": "删除数据库数据",
+        "file_upload": "把文件发送到这台电脑之外",
+        "discard_changes": "丢弃代码改动",
+        "rule": "这条规则阻止的命令"
+      },
       "session": {
         "git_publish": "在此会话中允许：这条规则不再阻止可能直接推送到你主分支的操作，直到你关闭这个聊天（会话选项 → 关闭会话）或 {{productName}} 重启",
         "self_protection": "在此会话中允许：这条规则不再阻止可能控制 {{productName}} 本身的命令，例如停止、重启或更新它，直到你关闭这个聊天（会话选项 → 关闭会话）或 {{productName}} 重启",
@@ -8506,6 +8520,7 @@
     },
     "softConfirm": {
       "high_risk": "高风险：此云命令无法撤销。“允许一次”只放行这一次调用。",
+      "high_risk_session": "高风险：此云命令无法撤销。",
       "manage_link": "在设置中选择哪些云命令需要先询问",
       "always_allow": "始终允许",
       "always_failed": "无法保存此允许。未批准任何操作。",
@@ -8552,7 +8567,7 @@
       "reason_other": "已暂停"
     },
     "yoloMigrationNotice": {
-      "message": "你之前的 YOLO 现在是所有对话上的信任模式，且不再有 6 小时计时器。信任模式仍会在保留规则、云端删除、子代理卡片和你开启的拦截规则上询问。新 YOLO 位于“设置 > 安全”，会批准一切操作。",
+      "message": "你之前的 YOLO 现在是所有对话上的信任模式，且不再有 6 小时计时器。信任模式对云端删除和大多数拦截规则在每个会话中只询问一次。新 YOLO 位于“设置 > 安全”，只对少数拦截规则询问。",
       "message_normal": "YOLO 已移到“设置 > 安全”，目前关闭。你所在组织的策略不允许信任模式，所以你的对话保持常规模式，每个工具运行前都会询问。",
       "dismiss_failed": "无法保存你关闭此通知这一操作，它可能会再次显示。"
     },
@@ -11905,7 +11920,7 @@
         "send": "发送回复",
         "sent": "已发送。",
         "queued": "已排队，会在助手完成当前这一步后发送。",
-        "reply_not_approval": "回复会发到聊天里。审批请用上面的批准或拒绝。",
+        "reply_not_approval": "回复会发到聊天里。要做决定，请用上面的按钮。",
         "reply_keys": "Enter 发送 · Shift+Enter 换行 · Esc 关闭",
         "send_failed": "无法发送回复。",
         "decide_on_conductor": "请在指挥者的审批卡片上处理。",
@@ -18482,7 +18497,7 @@
         },
         "softConfirm": {
           "section_title": "不可撤销的云命令",
-          "desc": "在普通和信任模式下，无法撤销的云 CLI 命令运行前，{{productName}} 会先询问一次。YOLO 模式从不询问。定时任务、任务运行器和工作流会直接运行这些命令，并逐条记入安全日志。",
+          "desc": "在常规模式下，每条无法撤销的云 CLI 命令运行前，{{productName}} 都会先询问。在信任模式下，同意一次即可在本会话中放行此服务（如 aws ec2）。YOLO、定时任务、任务运行器和工作流从不询问。",
           "more_verbs": "另有 {{number}} 个",
           "off_title": "你已关闭的",
           "all_title": "所有命令",
@@ -20522,7 +20537,7 @@
       "no_crewmate_match": "没有匹配的 Bot",
       "profile_about": "简介",
       "held_limits_heading": "先问你",
-      "held_limits_lead": "这些限制是 {{productName}} 将此 Bot 迁移到新格式时其设置中已有的，但在新格式中无法按原样应用。因此，它改为在执行这些限制涵盖的任何操作前先问你，即使它原本会自行继续。",
+      "held_limits_lead": "这些限制是 {{productName}} 将此 Bot 迁移到新格式时其设置中已有的，但在新格式中无法按原样应用。因此，它改为在执行这些限制涵盖的任何操作前先问你：信任模式下每个会话问一次，YOLO 下从不询问。",
       "held_limits_kiro_cli": "它运行在 Kiro CLI 上，所以读取自己文件夹内的文件时仍然不会问你。",
       "held_limits_cap_shell": "运行命令前询问",
       "held_limits_cap_fs_read": "读取文件前询问",

@@ -20,6 +20,7 @@ import { Glass } from '../Glass'
 import { Btn } from '../ui'
 import { AskedBySubagent, ApprovalSpawnReason, ApprovalSubagentTask } from './ApprovalSubagent'
 import { SoftConfirmActions, SoftConfirmWarning } from './SoftConfirmCard'
+import { allowLabel } from './sessionAllow'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMetrics'
 
 /* The pending tool approval as a card above the composer, and the one-line
@@ -229,7 +230,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason,
     approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
     approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
     approvalToolCallId, approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
   } = approval
@@ -331,6 +332,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // the menus that open over this region print it themselves.
   // A call with no command is named by its kind and tool chips, also under the menu.
   const pendingCall = { command: shownCommand ?? '', input: payload, tool: { kind: kindLabel, name: approvalToolName } }
+  // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
+  const denyAllow = <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || cramped} className={approvalBtnClass} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
 
   return (
     // `DOCK_CARD_ATTR`: the dock's measurement subtracts the card from the rest
@@ -432,10 +435,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           Each menu here is `modal`: it opens over the request, so on touch an
           outside tap only closes it and never also lands on Allow once. */}
       <div ref={approvalActionsRef} data-approval-actions data-testid="approval-actions-row" className="flex gap-1.5 flex-wrap items-center justify-end px-3.5 pb-2.5 select-none shrink-0">
-        {approvalDenyRule ? (
-          // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
-          <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || cramped} className={approvalBtnClass} family={approvalDenyFamily} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
-        ) : null}
+        {approvalDenyRule && !approvalDenyOnly && denyAllow}
         {/* Keyed per card row: a typed reason never reaches another card. */}
         <RejectDropdown
           key={`${activeSlot}:${approvalKey}`}
@@ -443,11 +443,13 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           className={`${approvalBtnClass} hover:!text-danger hover:!bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]`}
           onAction={(action, reason) => { handleApprovalAction(action, undefined, undefined, reason) }}
         />
+        {/* A card with one allow keeps the other cards' order: Reject, then the allow. */}
+        {approvalDenyRule && approvalDenyOnly && denyAllow}
         {/* A soft-confirm card's Allow once is outlined, not the filled
             primary, and so not where the focus-approval chord lands: a command
             that cannot be undone is never one keystroke from running. */}
         {softConfirm && (
-          <SoftConfirmActions modal rule={approvalSoftConfirm} always={approvalSoftConfirmAlways} exact={approvalSoftConfirmExact} root={approvalSoftConfirmRoot} ruleLabel={approvalSoftConfirmRule} disabled={approvalSubmitting || cramped} className={approvalBtnClass} onAllowOnce={() => handleApprovalAction('approved')} onAlwaysSaved={() => handleApprovalAction('approved', undefined, undefined, undefined, false)} onError={showApprovalError} />
+          <SoftConfirmActions modal rule={approvalSoftConfirm} always={approvalSoftConfirmAlways} exact={approvalSoftConfirmExact} root={approvalSoftConfirmRoot} ruleLabel={approvalSoftConfirmRule} sessionAllow={approvalSessionAllow} disabled={approvalSubmitting || cramped} className={approvalBtnClass} onAllowOnce={() => handleApprovalAction('approved')} onAlwaysSaved={() => handleApprovalAction('approved', undefined, undefined, undefined, false)} onError={showApprovalError} />
         )}
         {!approvalDenyRule && !softConfirm && <>
           {/* One dropdown carries every standing grant (trust-reads is a tier in it), and a card with none
@@ -479,17 +481,17 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               commandNoun={approvalIsShell ? 'command' : 'call'}
               onAction={(action, pattern, ttlSeconds) => { handleApprovalAction(action, pattern, ttlSeconds) }}
             />
-          ) : <TrustUnavailable className={approvalBtnClass} />}
+          ) : <TrustUnavailable className={approvalBtnClass} coversSession={!!approvalSessionAllow} />}
           {/* The one filled control, last in the row and so nearest the
               composer. `data-approval-primary` is where the focus-approval
               chord lands; a trust grant is never one keystroke from it. */}
-          <Btn data-approval-primary disabled={approvalSubmitting || cramped} aria-describedby={cramped ? crampedId : undefined} className={approvalPrimaryBtnClass} onClick={() => handleApprovalAction('approved')}>{i18nT('components.chatInput.allow_once')}</Btn>
+          <Btn data-approval-primary disabled={approvalSubmitting || cramped} aria-describedby={cramped ? crampedId : undefined} className={approvalPrimaryBtnClass} onClick={() => handleApprovalAction('approved')}>{allowLabel(approvalSessionAllow)}</Btn>
         </>}
       </div>
       {/* A held sub-agent start's reason (which guard does not run there), whole, under the controls (#53238). */}
       <ApprovalSpawnReason reason={approvalSpawnReason} />
-      {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} />}
-      {softConfirm && <SoftConfirmWarning why={approvalSoftConfirmWhy} />}
+      {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} irreversible={approvalDenyIrreversible} />}
+      {softConfirm && <SoftConfirmWarning why={approvalSoftConfirmWhy} sessionAllow={approvalSessionAllow} />}
       {/* A1 hint: points at the footer mode picker. Withheld for unattended
           sources (the picker governs THIS slot), the ghost state (picker
           unmounted), an override or soft-confirm card, the B2 nudge, a spawn
