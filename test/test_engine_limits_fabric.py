@@ -233,6 +233,17 @@ async def test_rf_row_114_a_heavy_worker_founds_where_a_light_one_could_join(
     assert heavy.runtime is not first.runtime
 
 
+@pytest.mark.asyncio
+async def test_rf_row_114_starts_with_no_session_yet_count_beside_the_open_ones(table, start):
+    """Sub-agents are sessions with no lease, so they hid as many starts from the estimate."""
+    first = await start("a", person=False)
+    entry = table._entries[0]
+    first.runtime._session_queues.update({f"sess_sub-{i}": object() for i in range(9)})
+    before = table.heap.estimate_mib(entry)
+    table._mint(entry, "dashboard:chat-b-1", cap=64, joined=True)
+    chat = engine_heap_fabric.SESSION_MIB + engine_heap_fabric.TURN_MIB
+    assert table.heap.estimate_mib(entry) == pytest.approx(before + chat)
+
 
 @pytest.mark.asyncio
 async def test_rf_row_114_history_an_open_chat_adds_counts(table, start, record):

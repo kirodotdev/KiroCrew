@@ -252,10 +252,13 @@ class EngineHeap:
         """What *entry*'s engine may need with every chat on it running.
 
         Counts the sessions the engine holds (sub-agents and one whose close went
-        unanswered included) and the starts placed on it that have no session yet."""
+        unanswered included) and the starts placed on it that have no session yet. One whose
+        session just opened counts twice until its start ends: too much, never too little."""
         sessions = _sessions_on(entry.runtime)
         sessions |= {sid for key in entry.leases.values() if (sid := self._loads(key))}
-        count = max(len(sessions), len(entry.leases))
+        entry.starting(time.monotonic())  # drops the starts past their window
+        new = sum(1 for lease in entry.minted_at if not self._loads(entry.leases[lease]))
+        count = max(len(sessions) + new, len(entry.leases))
         carried = sum(self._carried(sid) for sid in sessions)
         return BASE_MIB + count * (SESSION_MIB + TURN_MIB) + carried
 
