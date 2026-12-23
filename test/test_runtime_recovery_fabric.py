@@ -88,11 +88,12 @@ def engines(runtime_fabric_on, room, streaks, monkeypatch):
             made.append(_Runtime(next(offsets)))
             return made[-1]
 
-        token = cpu_lane.PERSON_PLACEMENT.set(True)
+        before = cpu_lane.PERSON_PLACEMENT.get()
+        cpu_lane.PERSON_PLACEMENT.set(True)
         try:
             got = await finished(ro.table().acquire("k", key, spawn, cap=64), f"{key} placed")
         finally:
-            cpu_lane.PERSON_PLACEMENT.reset(token)
+            cpu_lane.PERSON_PLACEMENT.set(before)
         if turn:  # its turn runs from here on, as a re-queued one does
             got.runtime._turn_active_sessions.add(key)
         await asyncio.sleep(0)
@@ -229,11 +230,12 @@ async def test_rf_row_61_a_start_leaves_a_launch_that_hangs(engines, monkeypatch
         return _Runtime(800)
 
     async def launch():
-        token = cpu_lane.PERSON_PLACEMENT.set(True)
+        before = cpu_lane.PERSON_PLACEMENT.get()
+        cpu_lane.PERSON_PLACEMENT.set(True)
         try:
             return await ro.table().acquire("k", _chat(0), never, cap=64)
         finally:
-            cpu_lane.PERSON_PLACEMENT.reset(token)
+            cpu_lane.PERSON_PLACEMENT.set(before)
 
     stuck = asyncio.ensure_future(launch())
     await async_wait_until(lambda: ro.table()._foundings)

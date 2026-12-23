@@ -50,6 +50,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_CHAT_RUNTIME_SHARING,
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
 )
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
 
@@ -299,7 +300,7 @@ def test_rf_row_64_the_shared_process_runs_on_a_goose_home_crew_builds(
     if moved:
         root = tmp_path / "moved"
         root.mkdir()
-        theirs.rename(root / "config")
+        rename_with_retry(theirs, root / "config")
         theirs = root / "config"
         env["GOOSE_PATH_ROOT"] = str(root)
     private = tmp_path / "private"
