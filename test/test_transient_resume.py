@@ -34,6 +34,16 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 PERSON = "dashboard:a-person"
 
 
+@pytest.fixture(autouse=True)
+def saves(monkeypatch) -> AsyncMock:
+    """A disk that takes every strict save: these states have no transcript of their own."""
+    from kiro_crew.dashboard import chat_persistence
+
+    save = AsyncMock(return_value=True)
+    monkeypatch.setattr(chat_persistence, "save_slot_off_loop", save)
+    return save
+
+
 def _state(*slots: _ChatSlot) -> Any:
     state = MagicMock(spec=DashboardState)
     state._slots = {s.key: s for s in slots}
@@ -523,5 +533,64 @@ def test_a_stop_during_the_wait_answers_after_the_give_up_row_is_saved(fails) ->
     with patch.object(chat_persistence, "save_slot_off_loop", save):
         answered = asyncio.run(main())
     assert answered is (not fails)
-    assert slot.key not in rec.due and slot.key not in rec.chat_waits
+    assert _rows(slot, TRANSIENT_NOTICE_THROTTLE_GIVE_UP) == (not fails), "said once saved"
+    assert (slot.key in rec.due) is fails and (slot.key in rec.chat_waits) is fails
     assert slot._dirty or not fails  # a failed save leaves it to the periodic flush
+
+
+@pytest.mark.parametrize("why", ["held", "unattended"])
+def test_an_end_that_is_not_saved_is_saved_again_and_never_sent(
+    monkeypatch, started, rung, saves, why
+) -> None:
+    """The give-up row, the bell and the wait's end follow the save; a retry only saves."""
+    slot = _died_slot()
+    state = _state(slot)
+    rec = _die(state, slot)
+    monkeypatch.setattr(tr, "_why_not", lambda *_a: why)
+    saves.side_effect = OSError("disk full")
+    _fire(state, slot)
+    assert _rows(slot, TRANSIENT_NOTICE_THROTTLE_GIVE_UP) == 0 and rung == []
+    assert slot.key in rec.chat_waits and slot.key in rec.due
+    monkeypatch.setattr(tr, "_why_not", lambda *_a: "")  # asked again, it would go on
+    rec.due.clear()
+    _fire(state, slot)
+    assert saves.await_count == 2 and slot.key in rec.due
+    saves.side_effect = None
+    rec.due.clear()
+    _fire(state, slot)
+    assert _rows(slot, TRANSIENT_NOTICE_THROTTLE_GIVE_UP) == 1
+    assert rung == (["chat_stopped_error"] if why == "unattended" else [])
+    assert slot.key not in rec.chat_waits and slot.key not in rec.due
+    assert started.await_count == 0
+
+
+@pytest.mark.parametrize("why", ["held", "unattended"])
+def test_a_stop_before_the_give_up_row_is_shown_sends_nothing_at_the_start(
+    monkeypatch, started, rung, saves, why
+) -> None:
+    slot = _died_slot()
+    state = _state(slot)
+    _die(state, slot)
+    monkeypatch.setattr(tr, "_why_not", lambda *_a: why)
+    on_disk: list[dict] = []
+
+    async def save(_state, one, *_a, **_kw) -> bool:
+        on_disk[:] = [dict(m, meta=dict(m.get("meta") or {})) for m in one.messages]
+        raise SystemExit  # the gateway goes with the write done and nothing said
+
+    saves.side_effect = save
+    with pytest.raises(SystemExit):
+        _fire(state, slot)
+    assert rung == [] and on_disk
+    twin = _ChatSlot(slot.key)
+    twin.messages.extend(on_disk)
+    again, saves.side_effect = _state(twin), None
+
+    async def start() -> wr._Recovery:
+        await tr.reschedule_after_start(again, [(twin.key, PERSON)])
+        await tr.reschedule_after_start(again, [(twin.key, PERSON)])
+        return wr.recovery(again)
+
+    assert twin.key not in asyncio.run(start()).due and started.await_count == 0
+    assert _rows(twin, TRANSIENT_NOTICE_THROTTLE_GIVE_UP) == 1, "said, once"
+    assert rung == (["chat_stopped_error"] if why == "unattended" else [])
