@@ -519,6 +519,11 @@ class SessionExtras:
     prompt the session runs without (``kas_prompt.prompt_unread_notice``).
     """
 
+    shell_refused_notice: str = ""
+    """The part of that notice saying the agent's own file refuses every shell
+    command (``kas_shell_refused``), for a sub-agent run, which carries no other
+    part. ``""`` on every other host and when no such rule was found."""
+
 
 # ── Seam 5: notification aliases ──
 
