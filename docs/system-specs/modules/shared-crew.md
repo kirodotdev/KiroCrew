@@ -2034,7 +2034,7 @@ the owner, and so by every Shared Crew teammate, who passes the owner gate (§2 
 teammate may do): approve, reject, the trust verbs, YOLO and a deny-rule override,
 and `POST /api/chat/mode`. A teammate's decide names the live card it was clicked on
 (`origin: "native"` with its `request_mid`); a decide by request id alone answers
-them 404 `approval_target_required` (`approval_gates._shared_crew_teammate`). The
+them 404 `approval_target_required` (`slot_approval._shared_crew_teammate`). The
 decision names the teammate as its responder. Any other non-owner dashboard session
 keeps the owner gate's 403.
 

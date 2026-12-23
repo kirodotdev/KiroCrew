@@ -368,7 +368,7 @@ def grant_site(state: Any, session_key: str, host: str) -> bool:
     """Store the Trust menu's "act" site grant for *host* on the caller's slot.
 
     The same pattern and store the Trust menu writes
-    (``slot_approval``'s ``trust_command``): ``browser_host_trust.grant_pattern`` of
+    (``slot_approve``'s ``trust_command``): ``browser_host_trust.grant_pattern`` of
     the host's act key, for the chat's session, with no lifetime.
     """
     from kiro_crew import browser_host_trust as trust

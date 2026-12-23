@@ -3398,8 +3398,10 @@ specified compatibility change.
   - `session_relaunch` — reload (`reload_slot_session`), workspace and project;
   - `slot_approval` — the approval-mode change (`api_chat_mode` and its core
     `apply_approval_mode`, which re-decides held Kiro Workflows step approvals
-    after a successful change) and the approve route;
-  - `approval_gates` — the caller gates both of them run;
+    after a successful change), and the caller gates and card readers it shares
+    with the approve route;
+  - `slot_approve`: the approve route (`api_chat_slot_approve`) and the target,
+    override and timed-grant checks only it runs;
   - `followup_card` — the follow-up card route;
   - `project_lists` — the recent and favourite project lists;
   - `pending_context` — the pending-context route, with the validators and the
@@ -3463,8 +3465,8 @@ specified compatibility change.
   Every other guarded construct lives in the owner its guard reads -- the turn
   dispatch and the app-actor kwargs in `chat_send`, the queue-clear and the stop
   path's permission-resolution site in `turn_stop`, the fence opt-out in
-  `handover_drain`, the approval-mode writers in `slot_approval` -- and the
-  contract test maps each one to the file that holds it.
+  `handover_drain`, the approval-mode writers in `slot_approval` and
+  `slot_approve` -- and the contract test maps each one to the file that holds it.
 
   **Where new code goes**: new work for a family an owner holds goes in that owner;
   new work for a family that stays goes in `chat_handlers.py`, beside it. Every name
