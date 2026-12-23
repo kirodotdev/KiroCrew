@@ -12,11 +12,13 @@ not read it. Driven through the real builder and a real Claude Code provider.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import json
 import os
 import plistlib
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -28,6 +30,7 @@ from pinned_staging_helpers import _symlink_or_skip
 from kiro_crew import platform_compat
 from kiro_crew import steering_plan as plan
 from kiro_crew.acp import agent_env, claude_settings_sources, client, client_claude_session
+from kiro_crew.acp.claude_start_memory import user_memory_at_start
 from kiro_crew.acp.harness import claude as claude_harness
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
@@ -515,6 +518,32 @@ def test_a_resume_that_still_loads_the_rule_sends_no_steering(home, tmp_path):
     assert RULE not in message and "Only Crew has this one." not in message
 
 
+def test_a_members_resume_brings_the_project_memory_nothing_loads_now(env):
+    """The essentials do not hold the project's ``CLAUDE.md``, only the session start did."""
+    home = Path.home()
+    rule = _write(home / "notes/team.md", BODY)
+    _link(home / ".claude/rules/team.md", rule)
+    _link(env.project / "CLAUDE.md", rule)
+
+    def session():
+        provider = _provider(env.project, "excluded")
+        provider._client._session_id = "native-1"
+        return provider
+
+    provider = session()
+    started = _member_turn(env, provider, fresh=True)
+    assert "[V2 ESSENTIAL CONTEXT" in started and RULE not in started
+    _deliver(provider, started)
+    assert RULE not in _member_turn(env, session(), fresh=True, resumed=True)
+
+    _unlink_the_rule(home)
+    provider = session()
+    message = _member_turn(env, provider, fresh=True, resumed=True)
+    assert message.count(RULE) == 1
+    _deliver(provider, message)
+    assert RULE not in _member_turn(env, session(), fresh=True, resumed=True)
+
+
 def test_the_steering_is_sent_until_a_turn_lands_with_it(home, tmp_path):
     """The first turn of a resume can fail, or never go out before another prompt does."""
     _linked_rule(home)
@@ -887,6 +916,73 @@ def test_a_named_agents_project_memory_leaves_out_a_loaded_rule(home, tmp_path, 
     assert _turn(tmp_path, provider, fresh=fresh, agent="reviewer").count(RULE) == 1
 
 
+def test_a_link_to_a_folder_above_ends_the_walk(home):
+    kept = _write(home / ".claude/rules/a/own.md", "rule\n")
+    _link(home / ".claude/rules/a/up", home / ".claude/rules")
+    assert plan.claude_user_memory_files(None) == {kept.resolve()}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_named_pipe_is_never_waited_on(home):
+    """As a rule, as an import and as the settings file: no writer ever opens them."""
+    kept = _write(home / ".claude/rules/own.md", f"@{home}/pipe\n")
+    os.mkfifo(home / ".claude/rules/rule.md")
+    os.mkfifo(home / "pipe")
+    assert plan.claude_user_memory_files(None) == {kept.resolve()}
+    os.mkfifo(home / ".claude/settings.json")
+    assert plan.claude_user_memory_files(None) == frozenset()
+    assert not plan._late_reads
+
+
+def test_a_large_folder_is_not_read_whole(home, monkeypatch):
+    """Names that are no rule count too."""
+    rules = home / ".claude/rules"
+    for number in range(8):
+        _write(rules / f"{number}.txt", "not a rule\n")
+    looked, scandir = [], os.scandir
+
+    @contextlib.contextmanager
+    def counted(path):
+        with scandir(path) as entries:
+            yield (looked.append(entry.name) or entry for entry in entries)
+
+    def scan(path="."):
+        return counted(path) if str(path) == str(rules.resolve()) else scandir(path)
+
+    monkeypatch.setattr(plan.os, "scandir", scan)
+    monkeypatch.setattr(plan, "_CLAUDE_RULES_ENTRIES", 3)
+    assert plan.claude_user_memory_files(None) == frozenset()
+    assert len(looked) == 4
+
+
+def test_a_disk_that_does_not_answer_holds_one_read_and_keeps_crews_copy(
+    home, tmp_path, monkeypatch
+):
+    _linked_rule(home)
+    provider = _provider(tmp_path / "project")
+    answers, reads, stalled = threading.Event(), [], plan._claude_whole_text
+
+    def wait(path, masks):
+        reads.append(path)
+        assert answers.wait(30)
+        return stalled(path, masks)
+
+    monkeypatch.setattr(plan, "_claude_whole_text", wait)
+    monkeypatch.setattr(plan, "_USER_MEMORY_READ_S", 0.01)
+    try:
+        assert _turn(tmp_path, provider).count(RULE) == 1
+        assert len(plan._late_reads) == 1
+        assert _turn(tmp_path, provider).count(RULE) == 1
+        assert not asyncio.run(user_memory_at_start(tmp_path / "project"))
+        assert len(plan._late_reads) == 1 and len(reads) <= 1
+    finally:
+        answers.set()
+        for late in plan._late_reads:
+            late.join(30)
+    monkeypatch.setattr(plan, "_USER_MEMORY_READ_S", 30)
+    assert plan.claude_user_memory_stamps(str(tmp_path / "project"))
+
+
 def test_the_scan_takes_no_more_names_or_imports_than_its_bound(home, monkeypatch):
     """Both sources never end here, so a scan that collected one first would not return."""
     team = _write(home / ".kiro/steering/team.md", BODY)
@@ -1004,7 +1100,7 @@ def test_the_panel_of_a_member_chat_says_claude_code_loads_the_file(home, tmp_pa
     assert rows["other.md"][0] == plan.REACHES_BRIEFING
 
 
-def _member_turn(env, provider, *, fresh: bool) -> str:
+def _member_turn(env, provider, *, fresh: bool, resumed: bool = False) -> str:
     message, _ = env.builder.build_message(
         "hello",
         fresh,
@@ -1013,6 +1109,8 @@ def _member_turn(env, provider, *, fresh: bool) -> str:
         member=env.member,
         agent="writer-template",
         project=str(env.project),
+        resumed=resumed,
+        needs_reinjection=False,
         context_provider=provider,
     )
     return message

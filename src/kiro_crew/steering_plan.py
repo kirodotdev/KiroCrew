@@ -35,10 +35,12 @@ which documents the bounded section kept. A member chat's folder guides are
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import re
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+import threading
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from itertools import chain, islice
 from pathlib import Path
 from typing import Any, Final, TypeGuard
@@ -99,6 +101,13 @@ _CLAUDE_LONE_IMPORT: Final = re.compile(r"@[^\s\\`]+")
 _BACKTICK_RUN: Final = re.compile(r"`+")
 #: Bytes of each memory or imported file scanned, the steering listing's per-file cap.
 _CLAUDE_MEMORY_READ_BYTES: Final = 262_144
+#: Names of every kind one scan of the user's ``rules/`` looks at. A link there can lead
+#: to a tree of any size, which is read again on each turn.
+_CLAUDE_RULES_ENTRIES: Final = 5_000
+#: Seconds one read of the user's memory files may hold a session start or a turn.
+_USER_MEMORY_READ_S: Final = 5.0
+#: Reads that ran past that and have not ended: a disk that does not answer.
+_late_reads: list[threading.Thread] = []
 
 
 def declared_steering_targets(agent: str | None, project: str | None) -> frozenset[Path] | None:
@@ -424,9 +433,11 @@ def _claude_user_rules(
     """Each ``.md`` file under *rules*, found as the caller asks for it, links followed,
     with the newest of *since* and the changes of each folder and folder link on the way.
 
-    A folder is opened only at the path :func:`_local_canonical` answers. The bound keeps
-    a link to a large tree from being walked whole.
+    A folder is opened only at the path :func:`_local_canonical` answers, and once. The
+    two bounds, on folders and on names, keep a link to a large tree from being walked
+    whole.
     """
+    room = _CLAUDE_RULES_ENTRIES
     pending = [(rules, since)]
     walked: set[str] = set()
     while pending:
@@ -439,6 +450,9 @@ def _claude_user_rules(
             changed = max(changed, _changed_ns(folder_path), os.stat(canonical).st_ctime_ns)
             with os.scandir(canonical) as entries:
                 for entry in entries:
+                    if room <= 0:
+                        return
+                    room -= 1
                     if entry.is_dir(follow_symlinks=False):
                         folder = True
                     elif entry.name.endswith(".md"):
@@ -547,6 +561,36 @@ def _claude_user_memory(project: str | None, *, launched: bool) -> dict[Path, in
     return found
 
 
+def _read_in_time(read: Callable[[], dict[Any, Any]]) -> dict[Any, Any]:
+    """What *read* answers, or nothing when it fails or takes too long.
+
+    The files can be links to a disk that no longer answers, and nothing ends a system
+    call that waits for one. So the read has a thread of its own, which never holds the
+    process open, and while a late one still waits no other is started.
+    """
+    _late_reads[:] = [late for late in _late_reads if late.is_alive()]
+    if _late_reads:
+        return {}
+    answers: list[dict[Any, Any]] = []
+
+    def run() -> None:
+        try:
+            answers.append(read())
+        except Exception as exc:  # noqa: BLE001 - a steering read must never fail a turn
+            logger.debug("claude user memory not read: %s", type(exc).__name__)
+
+    reader = threading.Thread(
+        target=contextvars.copy_context().run, args=(run,), name="claude-user-memory", daemon=True
+    )
+    reader.start()
+    reader.join(_USER_MEMORY_READ_S)
+    if reader.is_alive():
+        logger.debug("claude user memory not read in time")
+        _late_reads.append(reader)
+        return {}
+    return answers[0] if answers else {}
+
+
 def claude_user_memory_files(project: str | None) -> frozenset[Path]:
     """Resolved files Claude Code is certain to load whole from the user's config directory.
 
@@ -556,11 +600,7 @@ def claude_user_memory_files(project: str | None) -> frozenset[Path]:
     from disk on every call. A file left out here is only sent twice; one wrongly listed
     would reach the chat never, so every doubt leaves the file out.
     """
-    try:
-        return frozenset(_claude_user_memory(project, launched=False))
-    except Exception as exc:  # noqa: BLE001 - a steering read must never fail a turn
-        logger.debug("claude user memory not read: %s", type(exc).__name__)
-        return frozenset()
+    return frozenset(_read_in_time(lambda: _claude_user_memory(project, launched=False)))
 
 
 def claude_user_memory_stamps(project: str | None) -> dict[str, Path]:
@@ -571,16 +611,16 @@ def claude_user_memory_stamps(project: str | None) -> dict[str, Path]:
     changed. So a file that was edited, or taken out and put back, gets a new stamp:
     Claude Code may have read its folder in between.
     """
-    stamps: dict[str, Path] = {}
-    try:
+
+    def read() -> dict[str, Path]:
+        stamps: dict[str, Path] = {}
         for path, changed in _claude_user_memory(project, launched=True).items():
             state = path.stat()
             changed = max(changed, state.st_ctime_ns)
             stamps[f"{state.st_mtime_ns}:{changed}:{state.st_size}:{path}"] = path
-    except Exception as exc:  # noqa: BLE001 - a steering read must never fail a turn
-        logger.debug("claude user memory not read: %s", type(exc).__name__)
-        return {}
-    return stamps
+        return stamps
+
+    return _read_in_time(read)
 
 
 def stamped_paths(stamps: Iterable[str]) -> frozenset[str]:

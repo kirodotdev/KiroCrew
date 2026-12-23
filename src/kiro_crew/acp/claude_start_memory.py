@@ -14,24 +14,17 @@ import os
 
 logger = logging.getLogger(__name__)
 
-#: A stalled disk must not hold a session start: past this, Crew sends its own copies.
-_READ_TIMEOUT_S = 5.0
-
 
 async def user_memory_at_start(work_dir: str | os.PathLike[str] | None) -> frozenset[str]:
     """The stamps of the user memory files a session about to start in *work_dir* loads.
 
-    Read off the loop. Empty when they cannot be read in time.
+    Read off the loop. Empty when they cannot be read in time: Crew then sends its copies.
     """
     from kiro_crew.steering_plan import claude_user_memory_stamps
 
     project = os.fspath(work_dir) if work_dir else None
     try:
-        return frozenset(
-            await asyncio.wait_for(
-                asyncio.to_thread(claude_user_memory_stamps, project), timeout=_READ_TIMEOUT_S
-            )
-        )
-    except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        return frozenset(await asyncio.to_thread(claude_user_memory_stamps, project))
+    except (OSError, RuntimeError) as exc:
         logger.debug("claude user memory not read before the start: %s", type(exc).__name__)
         return frozenset()
