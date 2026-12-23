@@ -20726,6 +20726,8 @@
         "memory_snapshot_source": "Usar o snapshot de memória mais recente de",
         "memory_snapshot_none": "Iniciar sem snapshot",
         "memory_snapshot_unavailable": "Não foi possível listar os snapshots de memória desta conta Kiro. Você pode iniciar sem um snapshot.",
+        "memory_snapshot_sync_off": "A sincronização de memória com a conta do Kiro está desativada nesta crew, por isso ela não consegue listar snapshots. Ative-a em Configurações → Memória ou inicie sem um snapshot.",
+        "memory_snapshot_once": "A nova crew carrega este snapshot uma vez. A sincronização de memória dela continua desativada até você ativá-la lá.",
         "add_choice_setup": "Configurar uma nova Crew",
         "add_choice_setup_desc": "Inicie uma Crew na nuvem na sua própria conta AWS. Verifica o acesso à AWS primeiro.",
         "add_choice_connect": "Conectar uma máquina que você tem",

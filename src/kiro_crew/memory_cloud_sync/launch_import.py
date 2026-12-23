@@ -130,9 +130,12 @@ def _publish(home: Path, restored: Path, base: dict, receipt: dict) -> None:
 
 async def _stage(home: Path, source: str, owner: str, config: Any) -> None:
     audit = "memory_cloud_restore_launch"
-    if launch_sources._account_refusal(audit):
+    # The selection came from the launch (:func:`_selection`): the owner's choice in
+    # the creation wizard is the opt-in for this one load. This home's own sync
+    # setting is not asked and is not changed; the security policy still decides.
+    if launch_sources._destination_refusal(audit):
         raise ValueError("Import not permitted")
-    generation, remote = await launch_sources._pinned_login(audit)
+    generation, remote = await launch_sources._pinned_login(audit, chosen_load=True)
     if await remote.registered_owner(source) != owner:
         raise cloud.CloudError("Restore", cloud.KIND_ACCOUNT_UNVERIFIED)
     with tempfile.TemporaryDirectory(dir=home.parent, prefix=".crew-import-") as directory:
@@ -146,7 +149,7 @@ async def _stage(home: Path, source: str, owner: str, config: Any) -> None:
         receipt = dict(source_id=source, owner=owner, destination=own.id, count=count)
 
         def publish() -> None:
-            if launch_sources._account_refusal(audit):
+            if launch_sources._destination_refusal(audit):
                 raise ValueError("Import not permitted")
             _publish(home, restored, base, receipt)
 

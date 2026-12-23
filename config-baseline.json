@@ -3397,7 +3397,7 @@
         "history_max_days": 365,
         "backup_enabled": true,
         "backup_keep": 7,
-        "cloud_sync_enabled": true,
+        "cloud_sync_enabled": false,
         "persistence_enabled": true,
         "writes_enabled": true,
         "lesson_extraction_enabled": true,
@@ -4024,10 +4024,10 @@
       "sensitive": false,
       "tags": [],
       "label": "Sync Memory to the Kiro Account",
-      "help": "Copy this Crew's saved memory to the signed-in Kiro account, where Kiro Files shows it and a new Crew can load it. Off: nothing is sent to the account's memory or fetched from it, and what is already there stays until it is deleted in Kiro Files. The account and its organization have a memory sync switch of their own, in Kiro.",
+      "help": "Copy this Crew's saved memory to the signed-in Kiro account, where Kiro Files shows it and a new Crew can load it. Off, the default: nothing is sent to the account's memory or fetched from it, and what is already there stays until it is deleted in Kiro Files. The account and its organization have a memory sync switch of their own, in Kiro.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "memory.persistence_enabled",

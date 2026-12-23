@@ -19788,6 +19788,8 @@
         "memory_snapshot_source": "使用以下 Crew 的最新记忆快照",
         "memory_snapshot_none": "不使用快照启动",
         "memory_snapshot_unavailable": "无法列出此 Kiro 账户的记忆快照。你仍可在不使用快照的情况下启动。",
+        "memory_snapshot_sync_off": "此 Crew 已关闭与 Kiro 账户的记忆同步，因此无法列出快照。请在“设置 → 记忆”中开启，或不使用快照直接启动。",
+        "memory_snapshot_once": "新 Crew 只加载一次此快照。它自己的记忆同步保持关闭，直到你在那里开启。",
         "add_choice_setup": "设置新的 Crew",
         "add_choice_setup_desc": "在你自己的 AWS 账户中启动云端 Crew。会先检查 AWS 访问权限。",
         "add_choice_connect": "连接你已有的机器",

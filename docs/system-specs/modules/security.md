@@ -8508,7 +8508,8 @@ pairs a local item with a cloud record, a pass deletes the item of a record the 
 deleted in Kiro Files and the record of an item with a confirmed local tombstone, so a writable state would let
 an agent pick memory for a pass to delete, on this machine or in the owner's account. What
 leaves the machine goes to the signed-in person's own Kiro account, redacted of credentials,
-and only when three controls allow it: the owner's setting `memory.cloud_sync_enabled`, the
+and only when three controls allow it: the owner's setting `memory.cloud_sync_enabled` (off
+until the owner turns it on), the
 security policy's `capabilities.memory_cloud_sync` (read before any request is signed, so a
 Crew that turned it off or was forbidden sends nothing), and the Kiro service's own memory
 sync switch for the account and its organization.

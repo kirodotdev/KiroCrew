@@ -20726,6 +20726,8 @@
         "memory_snapshot_source": "Usar la última instantánea de memoria de",
         "memory_snapshot_none": "Iniciar sin instantánea",
         "memory_snapshot_unavailable": "No se pudieron listar las instantáneas de memoria de esta cuenta de Kiro. Puedes iniciar sin una.",
+        "memory_snapshot_sync_off": "La sincronización de memoria con la cuenta de Kiro está desactivada en este crew, así que no puede listar instantáneas. Actívala en Configuración → Memoria o inicia sin instantánea.",
+        "memory_snapshot_once": "El nuevo crew carga esta instantánea una vez. Su propia sincronización de memoria sigue desactivada hasta que la actives allí.",
         "add_choice_setup": "Configurar una Crew nueva",
         "add_choice_setup_desc": "Lanza una Crew en la nube en tu propia cuenta de AWS. Primero comprueba el acceso a AWS.",
         "add_choice_connect": "Conectar una máquina que ya tienes",

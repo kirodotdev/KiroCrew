@@ -4423,7 +4423,7 @@ class MemoryConfig:
     embed_model_legacy_ids: list[str] = field(default_factory=list)  # managed compatibility labels retained across restarts; explicit model apply clears them and rebuilds inherited vectors
     history_idle_hours: float = 3.0  # consolidate history after N hours idle
     history_max_days: int = 365      # prune daily history files older than this
-    cloud_sync_enabled: bool = True  # off = nothing is sent to the signed-in Kiro account's memory or fetched from it (memory_cloud_sync/control.py); the security policy's capabilities.memory_cloud_sync can forbid it whatever this holds
+    cloud_sync_enabled: bool = False # off (the default) = nothing is sent to the signed-in Kiro account's memory or fetched from it (memory_cloud_sync/control.py); the security policy's capabilities.memory_cloud_sync can forbid it whatever this holds
     persistence_enabled: bool = True # global switch: off = no automatic memory writes (lessons, consolidation, task-runner) AND no stored memory/lessons injected
     writes_enabled: bool = True      # off = the same automatic writers persistence_enabled stops, while injection and memory_recall continue (read-only memory)
     lesson_extraction_enabled: bool = True  # off = consolidation (default and member stores) and the task runner save no extracted lessons; other writes and learn_add continue

@@ -227,8 +227,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     "capabilities.memory_writes": ScopeSpec(CAPABILITY, capability_default=True),
     # Copying Crew's saved memory to the signed-in Kiro account, and loading it from
     # there into a new home (``memory_cloud_sync``): memory text leaves the machine.
-    # Default True: naming the row without ``enabled`` keeps the documented default
-    # for a signed-in account whose own memory sync is on. A policy sets
+    # Default True: the policy permits it unless it says otherwise; the owner's own
+    # setting, off by default, is what turns sync on. A policy sets
     # ``{"capabilities": {"memory_cloud_sync": {"enabled": false}}}`` to forbid it,
     # and then no request of the feature is made: no registration, upload, listing
     # or download. Asked by ``memory_cloud_sync.control.refusal`` at every entry

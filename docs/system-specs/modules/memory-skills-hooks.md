@@ -8433,12 +8433,13 @@ without it: no prompt builder, recall route or writer reads the cloud. One chang
 comes down: a memory the person deleted in Kiro Files is deleted here. `memory.provider`
 is a separate choice (which memory answers); a store a provider replaces is not sent.
 
-**Three controls, two of them on this machine** (`control.py`). Sync is on by default for
-a signed-in account whose own Kiro memory sync is on. It stops when any of these says so:
+**Three controls, two of them on this machine** (`control.py`). Sync is off by default:
+memory text leaves the machine, so the owner turns it on. It runs only while all three
+allow it:
 
 | Control | Who sets it | Where it is read |
 |---|---|---|
-| `memory.cloud_sync_enabled` (default `true`) | the owner: the **Sync memory to the Kiro account** switch on Settings → Memory (its Settings tab), `kirocrew config set`, or `config.json` | `control.refusal`, before any request |
+| `memory.cloud_sync_enabled` (default `false`) | the owner: the **Sync memory to the Kiro account** switch on Settings → Memory (its Settings tab), `kirocrew config set`, or `config.json` | `control.refusal`, before any request |
 | `capabilities.memory_cloud_sync` in `security_policy.json` | an administrator; nothing in the data home lifts it. An LTS build keeps it off until a policy names it (`BASELINE_CONTROLS`) | `control.policy_forbids` (policy layer only), before any request |
 | the account's and organization's memory sync | the person or their organization, in Kiro | the Kiro service, when a request arrives (`disabled`) |
 
@@ -8787,13 +8788,22 @@ launching Crew if registered. Launch sends only the optional source ID
 (`memory_source_instance_id`); starting without a snapshot omits the field. The wizard does not
 submit a restore to the launching Crew.
 
-The parent rechecks the selection and resolves its registered owner. After sign-in on the fresh instance, SSM stops the gateway and runs the worker as the service user. The worker checks the local policy, sync setting, personal-home status and the source registration using the destination’s own sign-in. No credentials travel over SSM.
+The parent rechecks the selection and resolves its registered owner. After sign-in on the fresh instance, SSM stops the gateway and runs the worker as the service user. The worker checks the local policy, personal-home status and the source registration using the destination’s own sign-in. No credentials travel over SSM.
+
+**Which setting decides.** Nothing is sent or fetched unless the owner turned `memory.cloud_sync_enabled` on or chose a source in this wizard:
+
+| Step | Asks |
+|---|---|
+| the wizard's source list and the launch's recheck, on the launching Crew | the launching Crew's own setting and policy (`control.refusal`). With the setting off the list is empty with reason `sync_off`, and the wizard says sync is off for this Crew |
+| the one load, on the new Crew | the security policy only (`launch_sources._destination_refusal`, `RestoreRemote.chosen_load`). The selection reaches the worker from the launch over the root-owned SSM pipe, and that choice is the owner's opt-in for this load. The new home's own setting is off, is not asked and is not changed |
+| afterwards, on the new Crew | its own setting, as any Crew. It stays off, so the new Crew registers nothing and sends nothing until its owner turns sync on there |
+| `kirocrew setup --restore-memory` | the setting and the policy of the home that runs it; it is refused while the setting is off |
 
 The worker holds the POSIX gateway directory lock. It refuses saved memory, private stores, unrecognized backups, pending restores and roster conflicts. It validates the snapshot in private sibling storage before replacing the empty stores, removes derived indexes and old sync checkpoints, and merges the roster through the config endorsement writer. The provisioned engine, admission policy and vault stay in place. The last write is a private receipt. The worker checks its contents and the installed stores; the launch card requires the worker’s marker and an active service. A failed install is not retried or rolled back: delete the Crew and launch again.
 
 A refusal during eligibility or snapshot validation does not publish memory, config or a receipt. A real policy denial still appends the normal security audit event. The first eligible gateway heartbeat can back up even an empty store, so eligibility checks the database and seeded documents inside a hot backup; its presence alone does not prove somebody saved memory. A member store that is still present always refuses import.
 
-The first sync registers a new identity and verifies the source owner again. If the gateway registered between provisioning and import, that separate empty registration remains in the account. The import neither forces registration nor deletes an existing registration. Launches without a selection follow the ordinary startup path.
+Once the owner turns sync on in the new Crew, its first sync registers a new identity and verifies the source owner again. If the gateway registered between provisioning and import, that separate empty registration remains in the account. The import neither forces registration nor deletes an existing registration. Launches without a selection follow the ordinary startup path.
 
 **Offline acceptance (repository root; no login, socket or cloud service).**
 

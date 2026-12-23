@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +30,12 @@ EPISODE = "Moved the billing job to the nightly queue after the Friday outage."
 @pytest.fixture
 def home(env, monkeypatch):  # noqa: F811 -- the imported fixture
     """A home with the global store and two crewmates' private stores, signed in."""
+    from pathlib import Path as _Path
+
+    from memory_cloud_sync_helpers import turn_sync_setting
+
+    # The owner's choice; account memory sync is off by default.
+    turn_sync_setting(_Path(os.environ["KIROCREW_HOME"]), True)
     bff = FakeBff()
     fake_login(monkeypatch, bff)
     monkeypatch.setattr(service, "_sign_in", lambda: "gen-1")

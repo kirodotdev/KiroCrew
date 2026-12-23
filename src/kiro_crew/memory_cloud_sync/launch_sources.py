@@ -51,6 +51,23 @@ def _account_refusal(audit_tool: str) -> str:
     return _controls(audit_tool)
 
 
+def _destination_refusal(audit_tool: str) -> str:
+    """Why the new Crew may not take the one load its owner chose at creation, or ``""``.
+
+    The choice of a source in the creation wizard is the owner's opt-in for that load,
+    so the destination's own ``memory.cloud_sync_enabled`` is not asked: it is off in a
+    new home and stays off afterwards. A Shared Crew, a workload identity and the
+    security policy refuse as they do everywhere else.
+    """
+    from kiro_crew import workload_identity
+
+    if service._shared_crew():
+        return SHARED_CREW
+    if workload_identity.active():
+        return NOT_SIGNED_IN
+    return SYNC_FORBIDDEN if control.policy_forbids(audit_tool=audit_tool) else ""
+
+
 def _as_owner(action: Callable[[], _T], expected: str | None = None) -> tuple[str, _T]:
     """Run *action* under the vault's sign-out lock, for a completed, usable sign-in.
 
@@ -72,17 +89,22 @@ def _as_owner(action: Callable[[], _T], expected: str | None = None) -> tuple[st
         raise LoadRefused(UNAVAILABLE) from None
 
 
-async def _pinned_login(audit_tool: str = "") -> tuple[str, RestoreRemote]:
+async def _pinned_login(
+    audit_tool: str = "", *, chosen_load: bool = False
+) -> tuple[str, RestoreRemote]:
     """One captured credential, and the sign-in generation it belongs to.
 
     Each request the credential then sends asks this Crew's own controls again
     (:func:`.cloud.still_allowed`); *audit_tool* names the caller in a refusal's record.
+    *chosen_load* is the destination of a load its owner chose at creation: its
+    requests ask the security policy alone (:attr:`.RestoreRemote.chosen_load`).
     """
     from kiro_crew.memory_cloud_sync.restore import _login
 
     generation, _ = await asyncio.to_thread(_as_owner, lambda: None)
     remote = await _login()
     remote.audit_tool = audit_tool
+    remote.chosen_load = chosen_load
     # A sign-out or another sign-in during the capture is another person's credential.
     await asyncio.to_thread(_as_owner, lambda: None, generation)
     return generation, remote

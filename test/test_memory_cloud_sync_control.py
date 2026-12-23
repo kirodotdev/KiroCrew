@@ -1,6 +1,6 @@
 """The two controls on this machine over memory sync with the Kiro account.
 
-``memory.cloud_sync_enabled`` is the owner's setting, on by default.
+``memory.cloud_sync_enabled`` is the owner's setting, off by default.
 ``capabilities.memory_cloud_sync`` is the row an administrator sets in the security
 policy, which the running app cannot lift. ``memory_cloud_sync.control.refusal`` is
 the one answer both feed, and every entry point of the feature asks it before it
@@ -63,10 +63,12 @@ def test_an_lts_build_keeps_account_sync_off_until_a_policy_names_it() -> None:
     assert control.SCOPE not in BASELINE_UNGATED
 
 
-def test_the_setting_is_a_boolean_that_is_on_by_default(home) -> None:
+def test_the_setting_is_a_boolean_that_is_off_by_default(home) -> None:
     from kiro_crew.config.loader import KiroCrewConfig
 
     assert control.SETTING == "memory.cloud_sync_enabled"
+    assert KiroCrewConfig.load().memory.cloud_sync_enabled is False
+    turn_sync_setting(home, True)
     assert KiroCrewConfig.load().memory.cloud_sync_enabled is True
     turn_sync_setting(home, False)
     assert KiroCrewConfig.load().memory.cloud_sync_enabled is False
@@ -78,7 +80,8 @@ def test_the_setting_is_a_boolean_that_is_on_by_default(home) -> None:
 @pytest.mark.parametrize(
     "setting, policy, answer",
     [
-        (None, None, ""),  # nothing names either: on
+        (None, None, control.OFF_SETTING),  # nothing names either: off, the default
+        (None, True, control.OFF_SETTING),  # a policy that permits it turns nothing on
         (True, None, ""),
         (True, True, ""),
         (False, None, control.OFF_SETTING),
@@ -88,7 +91,7 @@ def test_the_setting_is_a_boolean_that_is_on_by_default(home) -> None:
         (False, False, control.OFF_POLICY),  # the policy is named first
     ],
 )
-def test_sync_is_on_unless_the_owner_or_the_policy_turns_it_off(
+def test_sync_is_on_only_when_the_owner_turned_it_on_and_no_policy_forbids_it(
     home, monkeypatch, setting, policy, answer
 ) -> None:
     if setting is not None:
@@ -99,7 +102,7 @@ def test_sync_is_on_unless_the_owner_or_the_policy_turns_it_off(
     assert control.policy_forbids() is (policy is False)
 
 
-def test_a_policy_that_names_other_rows_only_leaves_sync_on(home, monkeypatch) -> None:
+def test_a_policy_that_names_other_rows_only_leaves_sync_to_the_owner(home, monkeypatch) -> None:
     from kiro_crew.platform import context
     from kiro_crew.platform.governance import parse_policy
 
@@ -110,6 +113,8 @@ def test_a_policy_that_names_other_rows_only_leaves_sync_on(home, monkeypatch) -
     monkeypatch.setattr(context, "current_context", lambda: ctx)
     monkeypatch.setattr(context, "installed_context", lambda: ctx)
 
+    assert control.refusal() == control.OFF_SETTING
+    turn_sync_setting(home, True)
     assert control.refusal() == ""
 
 

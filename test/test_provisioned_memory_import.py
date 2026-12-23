@@ -172,7 +172,10 @@ def _child_provision(request: dict) -> dict:
 
     def settle(data: dict) -> dict:
         data.setdefault("memory", {})["migrated"] = True
-        data["memory"]["cloud_sync_enabled"] = True
+        # Account memory sync is off in a new home. Only the home whose gateway ran a
+        # round before the import had its owner turn it on.
+        if request.get("register"):
+            data["memory"]["cloud_sync_enabled"] = True
         data.setdefault("memory_stores", {}).setdefault("default", {})[
             "description"
         ] = "Provisioned store"
@@ -493,10 +496,9 @@ class Box:
 
         monkeypatch.setattr(restore, "_login", AsyncMock(return_value=self.remote))
         # On the box the worker is a new process, and it reads whether this home is a
-        # personal one at its own start. This process keeps the answer an earlier test
-        # of the same pytest worker took of another home; it is never reset between tests.
-        monkeypatch.setattr(preview, "_boot_stored", None)
-        monkeypatch.setattr(preview, "_boot_personal", False)
+        # personal one at its own start. A test may have read it for another home
+        # before it built this one (the launching Crew's, in the creation test).
+        preview.reset_for_tests()
         launch_import._import(SOURCE, OWNER)
         return json.loads((self.home / "memory_cloud_sync/launch-import.json").read_bytes())
 
@@ -725,6 +727,28 @@ def test_the_imported_config_loads_from_a_home_sealed_read_only(tmp_path, monkey
     assert json.loads(probe.stdout) == [facts["config_path"], facts["config"]["agents"]]
 
 
+def test_a_new_home_with_sync_off_takes_the_chosen_load_and_then_sends_nothing(
+    tmp_path, monkeypatch
+):
+    """The wizard's choice is the opt-in for one load; it turns no ongoing sync on."""
+
+    def setting() -> object:
+        document = json.loads((box.home / "config.json").read_text(encoding="utf-8"))
+        return document.get("memory", {}).get("cloud_sync_enabled", "not stored")
+
+    box = Box(tmp_path, monkeypatch, register=False)
+    assert setting() == "not stored", "a new home never chose: sync is off by default"
+
+    receipt = box.install(monkeypatch)
+
+    assert receipt["count"] == len(ROWS) and box.remote.downloads == 1
+    assert setting() == "not stored", "the load does not turn sync on"
+    facts = box.verify(rows=False)
+    _assert_imported(facts)
+    (only,) = box.child("sync", {"cloud": str(box.cloud), "rounds": 1})["rounds"]
+    assert only["stopped"] == "sync_off" and only["sent"] == [] and not only["instance"]
+
+
 @pytest.mark.parametrize(
     "reason",
     [
@@ -740,7 +764,6 @@ def test_the_imported_config_loads_from_a_home_sealed_read_only(tmp_path, monkey
         "receipt",
         "source_owner",
         "policy",
-        "sync_off",
         "bad_snapshot",
     ],
 )
@@ -810,20 +833,12 @@ def test_refusal_preserves_provisioned_home(tmp_path, monkeypatch, reason):
         box.remote.registrations[SOURCE] = "b" * 64
     elif reason == "policy":
         monkeypatch.setattr(control, "policy_forbids", lambda **_: True)
-    elif reason == "sync_off":
-
-        def off(data):
-            data["memory"]["cloud_sync_enabled"] = False
-            return data
-
-        update_config_locked(mutate=off)
     else:
         box.remote.data = b'{"invalid":true}\n'
     before = _manifest(home)
     expected = {
         "source_owner": cloud.CloudError,
         "policy": ValueError,
-        "sync_off": ValueError,
         "bad_snapshot": InvalidSnapshot,
     }.get(reason, launch_sources.LoadRefused)
     with pytest.raises(expected):

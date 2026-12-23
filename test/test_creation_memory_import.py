@@ -184,6 +184,14 @@ def test_create_route_through_provisioner_to_readable_destination(
     from launch_import_snapshot import ROWS, _fact, _jsonl
 
     box.remote.data = _jsonl([*ROWS, _fact("member:mate")])
+    # Two homes: the launching Crew, whose owner turned account memory sync on, and the
+    # new one, where it is off as in every new home. The handler runs in the first.
+    from memory_cloud_sync_helpers import turn_sync_setting
+
+    parent = tmp_path / "launching-home"
+    parent.mkdir(mode=0o700)
+    monkeypatch.setenv("KIROCREW_HOME", str(parent))
+    turn_sync_setting(parent, True)
     state = _state(tmp_path)
     engine = state.cloud_launch_engine = launch_engine.RealLaunchEngine()
     monkeypatch.setattr(engine, "preflight", lambda *_: None)
@@ -208,9 +216,10 @@ def test_create_route_through_provisioner_to_readable_destination(
         called.append(instance_id)
         assert instance_id == TARGET["instance_id"] and f"{SOURCE}:{OWNER}" in script
         # A separate destination worker has its own event loop and its own gateway lock.
-        with ThreadPoolExecutor(1) as remote:
+        with monkeypatch.context() as on_the_box, ThreadPoolExecutor(1) as remote:
+            on_the_box.setenv("KIROCREW_HOME", str(box.home))
             try:
-                remote.submit(box.install, monkeypatch).result()
+                remote.submit(box.install, on_the_box).result()
             except Exception as exc:
                 refusals.append(f"{type(exc).__name__}: {exc}")
                 raise

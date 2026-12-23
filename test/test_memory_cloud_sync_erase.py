@@ -20,6 +20,7 @@ from memory_cloud_sync_helpers import (
     bff_error,
     refuse_sync,
     signed_login,
+    turn_sync_setting,
 )
 
 from kiro_crew.memory_cloud_sync import cloud, control, engine, erase, records, service
@@ -81,6 +82,7 @@ class Account:
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     write_member_home(tmp_path, "alice", "bob")
+    turn_sync_setting(tmp_path, True)  # the owner's choice; it is off by default
     forget_declared_stores(monkeypatch)
     return tmp_path
 

@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.mocked(api.memoryCloudRestoreInstances).mockResolvedValue(catalog)
 })
 
-it.each(['skip', 'select', 'clear', 'empty', 'failure', 'registered'])('launch memory source: %s', async mode => {
+it.each(['skip', 'select', 'clear', 'empty', 'sync-off', 'failure', 'registered'])('launch memory source: %s', async mode => {
   if (mode === 'registered') {
     registerRemoteProvisionerRenderer({ kind: 'test-memory-launch', component: ({ launch }) => (
       <button onClick={() => launch({ size_key: 'test-size' })}>Launch</button>
@@ -35,6 +35,7 @@ it.each(['skip', 'select', 'clear', 'empty', 'failure', 'registered'])('launch m
     vi.mocked(api.cloudProvisioners).mockResolvedValueOnce({ provisioners: [{ id: 'test-provider', kind: 'test-memory-launch', label: 'Test provider', steps: [], posix_only: false }] })
   }
   if (mode === 'empty') vi.mocked(api.memoryCloudRestoreInstances).mockResolvedValue({ ...catalog, instances: [], reason: 'no_instances' })
+  if (mode === 'sync-off') vi.mocked(api.memoryCloudRestoreInstances).mockResolvedValue({ instances: [], reason: 'sync_off' })
   if (mode === 'failure') vi.mocked(api.memoryCloudRestoreInstances).mockRejectedValueOnce(new Error('offline'))
   const u = userEvent.setup()
   renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
@@ -54,14 +55,23 @@ it.each(['skip', 'select', 'clear', 'empty', 'failure', 'registered'])('launch m
       await screen.findByRole('combobox', { name: /latest memory snapshot/ })
     }
     else if (mode === 'empty') await screen.findByText(/No other Crew instance has synced/)
+    else if (mode === 'sync-off') {
+      // This Crew's own sync is off, the default: no source is offered and nothing is retried.
+      await screen.findByText(/Memory sync to the Kiro account is off on this Crew/)
+      expect(screen.queryByRole('combobox', { name: /latest memory snapshot/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    }
     else {
       const picker = await screen.findByRole('combobox', { name: /latest memory snapshot/ })
       expect(picker).toHaveTextContent('Start without a snapshot')
       fireEvent.click(picker)
       fireEvent.click(await screen.findByRole('option', { name: /Previous Crew/ }))
+      const once = 'The new Crew loads this snapshot once. Its own memory sync stays off until you turn it on there.'
+      expect(await screen.findByText(once)).toBeInTheDocument()
       if (mode === 'clear') {
         fireEvent.click(picker)
         fireEvent.click(await screen.findByRole('option', { name: 'Start without a snapshot' }))
+        await waitFor(() => expect(screen.queryByText(once)).not.toBeInTheDocument())
       }
     }
   }

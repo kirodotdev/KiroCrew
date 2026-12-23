@@ -16,12 +16,19 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from memory_cloud_sync_helpers import sync_on_home  # noqa: F401 -- fixture
 
 from kiro_crew.apps import kiro_calls
 from kiro_crew.apps.rpc_cbor import cbor_decode, cbor_encode
 from kiro_crew.auth.provider import NotAuthenticated
 from kiro_crew.memory_cloud_sync import cloud
 from kiro_crew.testing.synthetic_credentials import synth
+
+
+@pytest.fixture(autouse=True)
+def _the_owner_turned_sync_on(sync_on_home):  # noqa: F811 -- the imported fixture
+    """Account memory sync is off by default; these tests are of a home that has it on."""
+
 
 TOKEN = synth(48, seed=11)
 RENEWED = synth(48, seed=12)
