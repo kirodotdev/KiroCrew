@@ -32,13 +32,15 @@ def home(tmp_path, monkeypatch):
     return h
 
 
-def _bundle(tmp_path: Path) -> Path:
+def _bundle(tmp_path: Path, extra: dict[str, str] | None = None) -> Path:
     payload = tmp_path / "kirocrew-snapshot-20260101T000000Z"
     payload.mkdir(parents=True, exist_ok=True)
     (payload / "config.json").write_text(json.dumps(MARKER), encoding="utf-8")
     (payload / "config.local.json").write_text(json.dumps({"x": "archive"}), encoding="utf-8")
     (payload / "hooks.json").write_text(json.dumps({"hooks": []}), encoding="utf-8")
     (payload / "notifications.jsonl").write_text('{"title": "from archive"}\n', encoding="utf-8")
+    for name, text in (extra or {}).items():
+        (payload / name).write_text(text, encoding="utf-8")
     (payload / "MANIFEST.json").write_text(
         json.dumps(
             {"version": 3, "components": {"config": "unresolved", "notifications": "unresolved"}}
@@ -248,3 +250,22 @@ def test_the_replace_helpers_keep_the_live_settings_by_default(name):
 
     param = inspect.signature(getattr(snap, name)).parameters["include_settings"]
     assert param.default is False
+
+
+def test_merge_asks_for_the_pick_only_for_the_documents_replace_holds_back(home, tmp_path, capsys):
+    _live_settings(home)
+    (home / "ui-prefs.json").write_text('{"theme": "live"}', encoding="utf-8")
+    bundle = _bundle(tmp_path, {"ui-prefs.json": '{"theme": "archive"}'})
+
+    rc = snap.restore_main(
+        [str(bundle), "--mode", "merge", "--force", "--components", "config"] + unpinnable_argv()
+    )
+
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    lines = {
+        name: next(line for line in out.splitlines() if f"{name}: kept the existing file" in line)
+        for name in ("hooks.json", "ui-prefs.json")
+    }
+    assert "--include-config" in lines["hooks.json"], out
+    assert "--include-config" not in lines["ui-prefs.json"], out

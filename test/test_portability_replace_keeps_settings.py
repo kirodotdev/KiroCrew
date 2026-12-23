@@ -129,3 +129,34 @@ def test_nothing_is_reported_installed_when_every_live_document_is_kept(tmp_path
     summary = _import(_archive(tmp_path / "a.zip"), home)
 
     assert "settings_installed" not in summary, summary
+
+
+HOOK_DOC = {
+    "hooks": [{"id": "h1", "name": "shell-hook", "event": "userPromptSubmit", "command": "echo x"}]
+}
+
+
+@pytest.mark.parametrize(
+    ("live_hooks", "pick", "named"),
+    [(True, False, False), (True, True, True), (False, False, True)],
+)
+def test_replace_names_disabled_hooks_only_when_it_installs_hooks_json(
+    tmp_path, live_hooks, pick, named
+):
+    """The disabled hooks belong to the archive's hooks.json, so a Replace that kept the
+    live file has disabled nothing and must not report it."""
+    home = tmp_path / "live_home"
+    home.mkdir()
+    if live_hooks:
+        (home / "hooks.json").write_text(json.dumps({"hooks": []}), encoding="utf-8")
+    zip_path = tmp_path / "h.zip"
+    with zipfile.ZipFile(str(zip_path), "w") as zf:
+        zf.writestr("snap/MANIFEST.json", json.dumps({"version": 2}))
+        zf.writestr("snap/hooks.json", json.dumps(HOOK_DOC))
+
+    summary = _import(zip_path, home, include_settings=pick)
+
+    assert (summary.get("disabled_hooks") == ["shell-hook"]) is named, summary
+    if not named:
+        assert "disabled_hooks" not in summary
+        assert json.loads((home / "hooks.json").read_text(encoding="utf-8")) == {"hooks": []}

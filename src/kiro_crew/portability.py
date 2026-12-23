@@ -1030,8 +1030,8 @@ def apply_import_zip(
         # Script hooks get the same treatment as command/script crons: they run a
         # shell command on their own when their event fires, so they arrive off.
         disabled_hooks = _disable_imported_script_hooks(snap / "hooks.json")
-        if disabled_hooks:
-            summary["disabled_hooks"] = disabled_hooks
+        # Published below, once a branch has said whether this import installed the file.
+        hooks_installed = False
 
         # Before EITHER branch, for the same reason the cron re-vet is: both branches copy
         # the tree below. No export writes these entries, so an archive carrying one was
@@ -1138,9 +1138,13 @@ def apply_import_zip(
             # may not come from this install: a picked file, or one this install lacked.
             if installed_settings:
                 summary["settings_installed"] = installed_settings
-            # Replace installs each config document that passed the vetting.
+            hooks_installed = "hooks.json" in installed_settings
+            # Replace installs each config document that passed the vetting, except the
+            # ones it kept: a kept config.json names no folder this install now uses.
             unmoved_installed.update(
-                folder for name, folder in unmoved_saved.items() if name in vetted_settings
+                folder
+                for name, folder in unmoved_saved.items()
+                if name in vetted_settings and name not in kept_settings
             )
             if "ui-prefs.json" in vetted_settings:
                 summary["ui_prefs_restored"] = True
@@ -1285,6 +1289,9 @@ def apply_import_zip(
         # names, and chats are not one of them, so an archive -- with chats or
         # without -- never deletes or overwrites a chat this install already has.
         # The chat folders follow the same rule (`dashboard.folder_portability`).
+        # A hook the import did not install changed nothing, so it is not reported.
+        if disabled_hooks and (hooks_installed or "hooks (copied)" in summary["items"]):
+            summary["disabled_hooks"] = disabled_hooks
         if not memory_only:
             import_folders(snap, summary, folder_merge or merge_folders_on_disk(mc))
         chats = _merge_sessions(

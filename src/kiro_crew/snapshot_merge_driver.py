@@ -31,6 +31,7 @@ from kiro_crew.snapshot_components import (
     COMPONENTS,
     CORE_FILES,
     CRONS_HOME_FILE,
+    SETTINGS_PICK_FILES,
     ComponentRefused,
     UnsafeComponentRoot,
     _facade,
@@ -247,10 +248,13 @@ def _do_merge(
                 # replace would install the source host's paths, which need not exist.
                 continue
             kept_config.append(f)
+            # Only the documents a Replace holds back need the pick; a plain Replace
+            # installs the rest.
+            pick = " --include-config" if f in SETTINGS_PICK_FILES else ""
             print(
                 f"  ↩️  {f}: kept the existing file; the bundle's copy was NOT merged "
                 "into it. To take the bundle's settings instead, re-run with "
-                "--mode replace --components config --include-config."
+                f"--mode replace --components config{pick}."
             )
         if not kept_config:
             print("  ✅ config")

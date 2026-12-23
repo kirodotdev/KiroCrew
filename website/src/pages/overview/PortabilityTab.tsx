@@ -226,6 +226,9 @@ function distinctNames(raw: unknown): string[] {
   return [...new Set(raw.filter((n): n is string => typeof n === 'string' && n !== ''))]
 }
 
+/** The kept files that only the Replace settings box brings over (`SETTINGS_PICK_FILES`). */
+const SETTINGS_BOX_FILES = ['config.json', 'config.local.json', 'hooks.json']
+
 /**
  * The summary's `settings_kept`: the archive's settings documents a Merge left
  * alone because this install keeps its own. The server only ever names its five
@@ -559,7 +562,15 @@ export default function PortabilityTab() {
         }
         const keptFiles = keptSettingsFiles(summary.settings_kept)
         if (keptFiles.length) {
-          warnings.push(i18nT('pages.overview.portabilityTab.import_settings_kept', { files: fmtList(keptFiles.map(settingsFileLabel)) }))
+          // The settings box only controls the files a Replace holds back; the other kept
+          // files come back with a plain Replace, so naming the box for them would
+          // overwrite the live config as well.
+          const files = fmtList(keptFiles.map(settingsFileLabel))
+          warnings.push(
+            keptFiles.some(file => SETTINGS_BOX_FILES.includes(file))
+              ? i18nT('pages.overview.portabilityTab.import_settings_kept', { files })
+              : i18nT('pages.overview.portabilityTab.import_settings_kept_replace', { files }),
+          )
         }
         // An install whose home is unknown (Windows) moves no saved folder.
         const unmoved = summaryCount(summary.home_paths_unmoved)

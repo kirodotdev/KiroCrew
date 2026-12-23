@@ -361,6 +361,21 @@ describe('PortabilityTab restoring browser settings', () => {
     expect(resumeUiPrefsSync).not.toHaveBeenCalled()
   })
 
+  it('names the settings box for a kept file only that box brings over', async () => {
+    await importWith({ items: ['config (merged)'], settings_kept: ['hooks.json'] })
+
+    const line = await screen.findByTestId('portability-import-warning')
+    expect(line.textContent).toContain("tick \"Also replace this install's agent, approval, channel and automation settings")
+  })
+
+  it('does not name the settings box when only files a plain Replace installs were kept', async () => {
+    await importWith({ items: ['config (merged)'], settings_kept: ['ui-prefs.json', 'notification_settings.json'] })
+
+    const line = await screen.findByTestId('portability-import-warning')
+    expect(line.textContent).toContain('change Merge to Replace next to Choose file')
+    expect(line.textContent).not.toContain('tick')
+  })
+
   it('keeps the success line and warnings visible without carrying or reloading when adoption fails', async () => {
     localStorage.setItem('mc-ui-prefs-synced', '{}')
     const setItem = Storage.prototype.setItem
@@ -749,7 +764,9 @@ describe('PortabilityTab replace-import confirmation', () => {
 
     it('sends no settings field when the box is not ticked, and says the files are kept', async () => {
       const { fetchMock, dialog } = await askToReplace()
-      expect(within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_keeps_settings'), { selector: 'p' })).toBeTruthy()
+      const keeps = within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_keeps_settings'), { selector: 'p' })
+      // Only files this install already has are kept; a missing one still installs.
+      expect(keeps.textContent).toContain('A settings file this install does not have is installed from the archive')
       expect(within(dialog).queryByText(i18nT('pages.overview.portabilityTab.replace_settings_foreign_archive'), { selector: 'p' })).toBeNull()
       // The "kept" line must not be followed by a line saying a settings file is installed.
       expect(within(dialog).queryByText(/no settings file/)).toBeNull()
