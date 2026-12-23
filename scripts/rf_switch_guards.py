@@ -251,12 +251,14 @@ _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
 def _scope_chain(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> list[ast.AST]:
+    """The defs and classes *node* runs in, outermost first. A default, a decorator or a
+    base class runs where the definition does, not in its body."""
     chain: list[ast.AST] = []
-    cur = parents.get(node)
+    child, cur = node, parents.get(node)
     while cur is not None:
-        if isinstance(cur, _SCOPES):
+        if isinstance(cur, _SCOPES) and isinstance(child, ast.stmt):
             chain.append(cur)
-        cur = parents.get(cur)
+        child, cur = cur, parents.get(cur)
     return list(reversed(chain))
 
 
@@ -446,15 +448,20 @@ def _is_type_checking(test: ast.AST) -> bool:
 
 
 def _on_locals(fn: ast.AST | None, tree: ast.Module, names: _Names) -> set[str]:
-    """Names assigned straight from a switch read in this function (``fabric = ...``)."""
+    """Names assigned straight from a switch read in this function (``fabric = ...``) and
+    from nothing else: a name that may hold another value guards nothing."""
     scope = fn if fn is not None else tree
-    out: set[str] = set()
+    reads: list[ast.AST] = []
     for node in ast.walk(scope):
         if isinstance(node, ast.Assign) and names.is_switch_call(node.value):
-            out.update(t.id for t in node.targets if isinstance(t, ast.Name))
+            reads += [t for t in node.targets if isinstance(t, ast.Name)]
         if isinstance(node, ast.NamedExpr) and names.is_switch_call(node.value):
-            out.add(node.target.id)
-    return out
+            reads.append(node.target)
+    stores = [
+        n for n in ast.walk(scope) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+    ]
+    other = {n.id for n in stores if not any(n is r for r in reads)}
+    return {_dotted(r) for r in reads} - other
 
 
 def _exits(body: list[ast.stmt]) -> bool:
@@ -865,7 +872,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     cut = raw.index("--") if "--" in raw else len(raw)
     args = parser.parse_args(raw[:cut])
     args.pytest_args = [*args.pytest_args, *raw[cut + 1 :]]
-    data = load_data()
+    pins_root = args.root and args.guard in {"off-projection", "pin"}
+    data = load_data(Path(args.root).resolve() / _rows.DATA_FILE) if pins_root else load_data()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import rf_switch_guards_settings as gs
 

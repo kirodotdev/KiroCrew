@@ -38,7 +38,11 @@ def _functions(source: str) -> dict[str, str]:
                 qual = prefix + node.name
                 if not isinstance(node, ast.ClassDef):
                     inner = node.body[1:] if ast.get_docstring(node) is not None else node.body
-                    out[qual] = ast.dump(node.args) + "".join(ast.dump(s) for s in inner)
+                    out[qual] = (
+                        type(node).__name__
+                        + ast.dump(node.args)
+                        + "".join(ast.dump(s) for s in inner)
+                    )
                     out[qual] += "".join(ast.dump(d) for d in node.decorator_list)
                     out[qual] += ast.dump(node.returns) if node.returns else ""
                 walk(node.body, qual + ".")

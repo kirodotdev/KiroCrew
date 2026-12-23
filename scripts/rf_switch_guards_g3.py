@@ -462,7 +462,7 @@ def write_artifact(out: Path, record: dict[str, object]) -> Path:
 
 
 def note_head(out: Path, tree: Path) -> None:
-    """Note the commit *tree* is at and whether its tracked files differ from it: read
-    from the private checkout, so a commit made meanwhile is never the one credited."""
-    dirty = bool(_git(tree, "status", "--porcelain", "-z", "-uno"))
+    """Note the commit *tree* is at and whether its files, untracked ones too, differ from
+    it: read from the private checkout, so a commit made meanwhile is never the one credited."""
+    dirty = bool(_git(tree, "status", "--porcelain", "-z", "-unormal"))
     write_artifact(out, {"head": _git(tree, "rev-parse", "HEAD").strip(), "head_dirty": dirty})

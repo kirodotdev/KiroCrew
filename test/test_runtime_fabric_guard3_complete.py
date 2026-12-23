@@ -450,3 +450,14 @@ def test_a_guard_stopped_by_sigterm_mid_run_keeps_its_main_line_and_no_copy(tmp_
         except (ProcessLookupError, PermissionError):  # macOS: only a zombie is left
             pass
         proc.wait(timeout=FALLBACK_TIMEOUT_SECS)
+
+
+def test_an_untracked_module_of_the_run_makes_the_head_dirty(tmp_path: Path) -> None:
+    """The commit alone does not hold it, so a fresh checkout would not pass."""
+    repo = tmp_path / "tree"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "r0")
+    (repo / "helper.py").write_text("", encoding="utf-8")
+    g._g3.note_head(tmp_path / "out", repo)
+    assert json.loads((tmp_path / "out/run.json").read_text("utf-8"))["head_dirty"] is True

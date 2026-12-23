@@ -383,6 +383,18 @@ def test_a_read_in_a_class_body_is_import_time(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    "head", ["def f(on=runtime_fabric_on()):", "@keep(runtime_fabric_on())\n    def f():"]
+)
+def test_a_read_in_a_seams_default_or_decorator_is_import_time(tmp_path: Path, head: str) -> None:
+    src = f"""
+    from kiro_crew.edition_locks import runtime_fabric_on
+    {head}
+        return on
+    """
+    assert _rules(_reads(src, tmp_path)) == [(3, "G1-import-time")]
+
+
+@pytest.mark.parametrize(
     "decorator", ["functools.lru_cache(maxsize=1)", "functools.cache", "lru_cache"]
 )
 def test_a_cached_read_is_refused_even_at_a_seam(tmp_path: Path, decorator: str) -> None:
@@ -1350,6 +1362,30 @@ def _load_ungated() -> ModuleType:
 
 
 gu = _load_ungated()
+
+
+def test_a_switch_name_that_may_hold_another_value_guards_no_import(tmp_path: Path) -> None:
+    src = """
+    from kiro_crew.edition_locks import runtime_fabric_on
+    def f(fallback):
+        on = runtime_fabric_on()
+        if fallback:
+            on = True
+        if on:
+            import kiro_crew.MODULE
+    """
+    module = "channel_fabric"
+    found = g.scan_fabric_imports(
+        REL,
+        textwrap.dedent(src).replace("MODULE", module),
+        lambda name: name.endswith(module),
+    )
+    assert [f.line for f in found] == [8]
+
+
+def test_a_def_made_async_is_an_edit() -> None:
+    ours, theirs = (gu._functions(f"{kind}def f(a):\n    return a\n") for kind in ("async ", ""))
+    assert ours["f"] != theirs["f"]
 
 
 def test_every_ungated_row_carries_a_reason() -> None:
