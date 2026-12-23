@@ -13,15 +13,21 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from session_control_helpers import _enabled_fixture, _key, _slot  # noqa: F401 -- a fixture
 
 from kiro_crew import history
+from kiro_crew.cron import CronJob
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.dashboard import chat_persistence as cp
+from kiro_crew.dashboard import cron_inject
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 from kiro_crew.dashboard.chat_handlers import resume_slot_from_history
+from kiro_crew.dashboard.handlers.cron import api_cron_to_chat
+from kiro_crew.dashboard.session_control_parts import session_status
 from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_archive_text import RECORD_DIR, rotated_segment_paths
@@ -535,8 +541,6 @@ async def test_a_clean_channel_tab_rotates_its_unstamped_file(home, monkeypatch)
 @pytest.mark.parametrize("floor", [False, True])
 def test_a_reopened_cron_tab_counts_the_rows_its_transcript_archived(home, monkeypatch, floor):
     """With and without rows its display floor hides from the reopened tab."""
-    from kiro_crew.dashboard import cron_inject
-
     state = _boot(home)
     log = state.conversation_log
     key = "cron:nightly"
@@ -558,3 +562,100 @@ def test_a_reopened_cron_tab_counts_the_rows_its_transcript_archived(home, monke
     assert slot._disk_older_count == hidden[0]
     _assert_adds_up(slot)
     assert _ordinal(slot) == 402
+
+
+CRON_JOB = "nightly"
+
+
+async def _next_run(state):
+    """The job's next run mints its closed tab again."""
+    job = CronJob(id=CRON_JOB, name="nightly", message="summarize the day")
+    await cron_inject.ensure_cron_slot(state, job)
+
+
+async def _to_chat_of_a_deleted_job(state):
+    """The job is gone; its History row opens the tab."""
+    state.crons.list_jobs = MagicMock(return_value=[])
+    app = web.Application()
+    app["state"] = state
+    app.router.add_post("/api/crons/{job_id}/to-chat", api_cron_to_chat)
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.post(f"/api/crons/{CRON_JOB}/to-chat")).status == 200
+
+
+def _closed_cron_tab(home, monkeypatch, archived: int, live: int):
+    """A cron transcript of *live* rows, after *archived* ones a rotation took."""
+    monkeypatch.setattr(cron_inject, "cron_tab_workspace", lambda _job: "")
+    state = _boot(home)
+    log = state.conversation_log
+    key = f"cron:{CRON_JOB}"
+    for i in range(archived + live):
+        log.append(key, "assistant" if i % 2 else "user", f"row {i}", mid=f"m{i}")
+    if archived:
+        log.update_metadata(key, {"last_consolidated": archived})
+        with monkeypatch.context() as patch:
+            patch.setattr(history, "_SESSION_MAX_BYTES", 1000)
+            with log._locked(key):
+                log._maybe_rotate(log._path(key), key, drop_at_most=archived)
+    assert len(log.read_messages(key)) == live
+    return state, key
+
+
+def _read_cron(state, monkeypatch, **kwargs):
+    """A cursor read of the tab. No session may target a cron tab, so only the
+    position arithmetic runs here, past the refusal."""
+    slot = state._slots[f"cron-{CRON_JOB}"]
+    with monkeypatch.context() as patch:
+        patch.setattr(session_status, "authorize_target", lambda *_args, **_kwargs: slot)
+        return sc.read_messages(state, caller_session_key="", target=slot.key, **kwargs)
+
+
+@pytest.mark.parametrize("reopen", [_next_run, _to_chat_of_a_deleted_job])
+@pytest.mark.parametrize("archived", [300, 0])
+@pytest.mark.asyncio
+async def test_a_reopened_cron_tab_counts_the_live_rows_its_window_leaves_out(
+    home, monkeypatch, archived, reopen
+):
+    """The tab loads the newest 50 rows; a cursor still names the row it named before."""
+    state, key = _closed_cron_tab(home, monkeypatch, archived, live=200)
+    total = archived + 200
+
+    await reopen(state)
+
+    slot = state._slots[f"cron-{CRON_JOB}"]
+    assert [m["content"] for m in slot.messages] == [f"row {i}" for i in range(total - 50, total)]
+    assert (slot._disk_older_count, slot._disk_older_rotated_rows) == (150, archived)
+    _assert_adds_up(slot)
+    assert _read_cron(state, monkeypatch)["total"] == total
+    tail = _read_cron(state, monkeypatch, since=total - 10)["messages"]
+    assert [m["content"] for m in tail] == [f"row {i}" for i in range(total - 10, total)]
+    # A row the window left out is refused, never answered with a later row.
+    for cursor in (total - 51, archived + 10):
+        with pytest.raises(sc.SessionControlError) as refused:
+            _read_cron(state, monkeypatch, since=cursor)
+        assert refused.value.code == "cursor_unavailable"
+
+    slot.append("assistant", "new")
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    on_disk = [m["content"] for m in state.conversation_log.read_messages(key)]
+    assert on_disk == [f"row {i}" for i in range(archived, total)] + ["new"]
+    assert [m["content"] for m in _read_cron(state, monkeypatch, since=total)["messages"]] == [
+        "new"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_cron_tabs_position_base_counts_only_durable_rows_left_out(home, monkeypatch):
+    """A transient row on disk takes a line of the prefix, and no position."""
+    state, key = _closed_cron_tab(home, monkeypatch, archived=0, live=60)
+    path = state.conversation_log._path(key)
+    head, *rows = path.read_text().splitlines(keepends=True)
+    path.write_text(
+        head + json.dumps({"role": "queued", "content": "waiting"}) + "\n" + "".join(rows)
+    )
+
+    await _next_run(state)
+
+    slot = state._slots[f"cron-{CRON_JOB}"]
+    assert (slot._disk_older_count, slot._disk_older_durable_count) == (11, 10)
+    assert _read_cron(state, monkeypatch)["total"] == 60

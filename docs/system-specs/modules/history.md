@@ -427,8 +427,9 @@ turns false once a page meets the floor: it holds a hidden row, or, on the resum
 starts after the floor still offers the rows between. `total` keeps counting the whole
 corpus. The rows stay on disk, so a cold-start replay and the agent's own session
 reads are unchanged. A cron tab hydrated without them (`read_cron_tab_rows`) counts
-them as its frozen prefix (`_disk_older_count`, `_disk_older_durable_count`), so a
-save keeps them even when it rewrites the window, as a rewind does. Only a cron
+them, and the older rows its 50-row window leaves out, as its frozen prefix
+(`_disk_older_count`, `_disk_older_durable_count`), so a save keeps them even when it
+rewrites the window, as a rewind does, and a session-control cursor still names its row. Only a cron
 job's `on_tab_close="fresh"` reopen writes one, and it first copies the rows the floor
 newly hides to a closed History chat of their own ([learn-cron-dashboard](learn-cron-dashboard.md), *Fresh Tab
 After a Close*).

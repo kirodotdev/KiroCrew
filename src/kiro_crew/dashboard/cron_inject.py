@@ -1696,7 +1696,8 @@ def hydrate_slot_from_history(
     """Load the newest ``CRON_TAB_HYDRATE_ROWS`` pre-loaded rows into a new slot.
 
     *hidden* is :data:`CronTabRows`'s count of the on-disk rows before *messages*
-    that a display floor hides: the slot's frozen prefix, so a save keeps them.
+    that a display floor hides. Those and the rows of *messages* the cap leaves out
+    are the slot's frozen prefix: a save keeps them, and the positions count them.
 
     Each row's ``meta`` rides along so a persisted ``meta.mid`` survives the
     round trip (``_ChatSlot.append`` preserves a supplied id and mints one only
@@ -1707,9 +1708,12 @@ def hydrate_slot_from_history(
     whole hydrated history is served twice until the next flush rewrites it.
     """
     archived = messages.archived if isinstance(messages, restored_rows.RestoredRows) else 0
-    if hidden[0] or (archived and not slot.messages):
-        slot._disk_older_count = hidden[0]
-        restored_rows.set_position_base(slot, hidden[1], archived)
+    capped = max(0, len(messages) - CRON_TAB_HYDRATE_ROWS)
+    if hidden[0] or ((capped or archived) and not slot.messages):
+        slot._disk_older_count = hidden[0] + capped
+        restored_rows.set_position_base(
+            slot, hidden[1] + durable_row_count(messages[:capped]), archived
+        )
     # Only rows a reused slot held BEFORE this replay are skipped. Checking the
     # growing window would drop a replayed row that repeats an earlier one (a
     # second "yes"), and the next save would then write it ahead of the window.
