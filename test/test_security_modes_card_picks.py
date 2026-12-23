@@ -491,7 +491,7 @@ async def test_all_chats_works_again_once_the_restore_is_over(tmp_path, play, en
     if ends == "restored":
         await chat_trust_restart.restore_or_report(state, ())
     else:
-        state.owed_slot_keys_known.set()  # the restore's own finally does this
+        chat_trust_restart.end_restore(state)  # the restore's own finally does this
     assert await _press_normal(state) == (200, "")
     assert slot._trust is False
 

@@ -180,6 +180,9 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # Every pass that can rebuild an owed tab has run (or the restore raised).
         state.restoring_open_slot_keys = frozenset()
         state.owed_slot_keys_known.set()
+        from kiro_crew.dashboard.chat_trust_restart import end_restore
+
+        end_restore(state)
         if not reconciler_started:
             state.replace_channel_slot_holds((), hold_channels=False)
             state.finish_slot_list_rebuild()

@@ -12,7 +12,7 @@ import pytest
 from chat_test_helpers import _make_state
 from open_slots_persistence_helpers import _seed_session
 
-from kiro_crew.dashboard import channel_slots, chat_persistence
+from kiro_crew.dashboard import channel_slots, chat_persistence, chat_trust_restart, mode_scope
 from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.testing.wait import async_wait_until, await_until
@@ -323,6 +323,41 @@ async def test_a_restore_that_raises_ends_the_restore(boot_state, monkeypatch):
     with pytest.raises(RuntimeError):
         await srv._restore_dashboard_sessions(boot_state, _boot_cfg())
     assert boot_state.restore_progress is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_all_chats_is_refused_from_the_first_listed_chat_to_the_end_of_the_restore(
+    tmp_path, monkeypatch, fails
+):
+    state = _restoring_state(tmp_path, monkeypatch)
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr(srv.cautious_boot, "pause_before", AsyncMock(return_value=None))
+    chats_and_running: list[tuple[int, bool]] = []
+    answers: list[tuple[int, str]] = []
+
+    def _publish() -> bool:
+        chats_and_running.append((len(state._slots), chat_trust_restart.restore_running(state)))
+        return False  # tried again at the next chat, so every chat is seen
+
+    async def _recent(st, *_a, **_k) -> int:
+        answer = await mode_scope._press_all_chats(st, "trust", None, None)
+        answers.append((answer.status, json.loads(answer.text).get("code", "")))
+        if fails:
+            raise RuntimeError("died")
+        return 0
+
+    monkeypatch.setattr(state, "publish_restored_slots", _publish)
+    monkeypatch.setattr(srv.chat, "restore_recent_sessions_async", _recent)
+    chat_trust_restart.expect_record(state)
+    state.begin_slot_list_rebuild()
+    with pytest.raises(RuntimeError) if fails else contextlib.nullcontext():
+        await srv._restore_dashboard_sessions(state, _boot_cfg(surface_channel_sessions=False))
+
+    assert chats_and_running == [(1, True), (2, True), (3, True)]
+    assert answers == [(409, "chats_loading")]
+    assert not any(slot._trust for slot in state._slots.values())
+    assert chat_trust_restart.restore_running(state) is False
 
 
 def test_a_call_outside_the_restore_names_no_restore(tmp_path, monkeypatch):

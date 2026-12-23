@@ -94,6 +94,8 @@ _ALL_SESSIONS = "*"
 _HELD_ATTR = "_chat_trust_held"
 #: Set once this boot's restore has run (:func:`restore_or_report`).
 _RESTORED_ATTR = "_chat_trust_restored"
+#: Set once this boot's session restore is through, failed or stopped (:func:`end_restore`).
+_ENDED_ATTR = "_chat_trust_restore_ended"
 #: The report task this boot's restore started (:func:`report_task`).
 _REPORT_ATTR = "_chat_trust_report"
 
@@ -451,6 +453,11 @@ def expect_record(state: Any) -> None:
     setattr(state, _EXPECTED_ATTR, True)
 
 
+def end_restore(state: Any) -> None:
+    """Mark this boot's session restore as over, however it ended."""
+    setattr(state, _ENDED_ATTR, True)
+
+
 def restore_running(state: Any) -> bool:
     """Whether this boot's kept modes are still to come back (:func:`restore_or_report`).
 
@@ -460,7 +467,7 @@ def restore_running(state: Any) -> bool:
     return (
         getattr(state, _EXPECTED_ATTR, False) is True
         and not getattr(state, _RESTORED_ATTR, False)
-        and not state.owed_slot_keys_known.is_set()
+        and not getattr(state, _ENDED_ATTR, False)
         and time.monotonic() - state._slot_list_rebuild_began < _SLOT_LIST_PARTIAL_DEADLINE_S
     )
 
