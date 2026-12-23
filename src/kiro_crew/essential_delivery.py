@@ -153,16 +153,18 @@ class EssentialDelivery:
         #: The ``_RETAINED`` key of the native conversation this delivery serves.
         self._conversation: tuple[str, str] | None = None
         #: The next send's :meth:`note_left_out`, until its stream starts.
-        self._left_out: frozenset[str] | None = None
+        self._left_out: tuple[frozenset[str], str] | None = None
+        #: A resumed conversation may lack steering that no message since has landed with.
+        self.steering_owed = False
 
-    def note_left_out(self, files: frozenset[str]) -> None:
-        """Say which *files* the message being built counts on the harness to load.
+    def note_left_out(self, files: frozenset[str], context: str) -> None:
+        """Say which *files* the message that carries *context* counts on the harness to load.
 
-        Kept for the conversation once the next stream lands. A stream that does not
-        land, or that a compaction interrupts, keeps nothing.
+        Kept for the conversation once the next stream lands, if it sent that message. A
+        stream that does not land, or that a compaction interrupts, keeps nothing.
         """
         with self._lock:
-            self._left_out = files
+            self._left_out = (files, context)
 
     def kept_left_out(self) -> frozenset[str] | None:
         """The files this conversation's history went without, ``None`` when not known."""
@@ -176,6 +178,7 @@ class EssentialDelivery:
         with self._lock:
             if self._epoch == epoch:
                 self._retain(LEFT_OUT_SLOT, "\0".join(sorted(files)), "")
+                self.steering_owed = False
 
     def name_conversation(self, session_key: str | None, native_session_id: object) -> None:
         """Name the native conversation whose receipts this delivery keeps in ``_RETAINED``.
@@ -379,6 +382,8 @@ class EssentialDelivery:
             acknowledged = dict(self._acknowledged)
             report, self._report = self._report, None
             left_out, self._left_out = self._left_out, None
+        if left_out is not None and left_out[1] not in message:
+            left_out = None
         if report is not None and report[0] is not message:
             report = None
         # The candidates this message carries; only these are acknowledged or voided.
@@ -448,7 +453,7 @@ class EssentialDelivery:
                         if attempt and landed and productive and incarnation() == identity:
                             self._acknowledge(attempt, identity, epoch)
                         if left_out is not None and landed and productive:
-                            self._keep_left_out(left_out, epoch)
+                            self._keep_left_out(left_out[0], epoch)
                     yield event
         except GeneratorExit:
             # Collectors may close immediately after consuming a raw terminal.

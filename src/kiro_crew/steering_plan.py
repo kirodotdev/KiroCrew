@@ -476,8 +476,6 @@ def _standalone_claude_imports(holder: Path, text: str) -> Iterator[Path]:
     """
     if "@" not in text:
         return
-    # Claude Code takes ``..`` off the path as text, the disk after following links.
-    linked = holder.parent.resolve() != holder.parent
     lines = [
         (line if role == FENCE_OUTSIDE else "```").rstrip() for line, role in iter_fence_lines(text)
     ]
@@ -491,11 +489,12 @@ def _standalone_claude_imports(holder: Path, text: str) -> Iterator[Path]:
         if all(_CLAUDE_LONE_IMPORT.fullmatch(entry) for entry in block):
             for entry in block:
                 name = entry[1:]
+                if ".." in Path(name).parts:
+                    # Taken off the text by Claude Code, but after any link by the disk.
+                    continue
                 if name.startswith("~/"):
                     yield Path.home() / name[2:]
-                elif os.path.isabs(name) or not (
-                    holder.is_symlink() or (linked and ".." in Path(name).parts)
-                ):
+                elif os.path.isabs(name) or not holder.is_symlink():
                     yield holder.parent / name
         block = []
 

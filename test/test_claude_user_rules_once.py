@@ -154,7 +154,13 @@ def _provider(project: Path, envelope: str = "default") -> AcpProvider:
 
 
 def _turn(
-    tmp_path: Path, provider, *, fresh: bool = True, resumed=False, label=PROVIDER_CLAUDE_CODE
+    tmp_path: Path,
+    provider,
+    *,
+    fresh: bool = True,
+    resumed: bool = False,
+    reinject: bool | None = None,
+    label=PROVIDER_CLAUDE_CODE,
 ) -> str:
     builder = ContextBuilder(
         MemoryStore(tmp_path / "memory"), SkillsLoader(tmp_path / "skills"), bot_name="t"
@@ -165,7 +171,7 @@ def _turn(
         "dashboard:claude",
         provider_type=label,
         project=str(tmp_path / "project"),
-        needs_reinjection=not fresh,
+        needs_reinjection=not fresh if reinject is None else reinject,
         resumed=resumed,
         context_provider=provider,
     )
@@ -464,6 +470,10 @@ def _resumed(tmp_path: Path, provider: AcpProvider) -> str:
     return _turn(tmp_path, provider, resumed=True)
 
 
+def _warm(tmp_path: Path, provider: AcpProvider) -> str:
+    return _turn(tmp_path, provider, fresh=False, reinject=False)
+
+
 def _unlink_the_rule(home: Path) -> None:
     (home / ".claude/rules/team.md").unlink()
 
@@ -501,6 +511,26 @@ def test_a_resume_that_still_loads_the_rule_sends_no_steering(home, tmp_path):
     _deliver(provider, started)
     message = _resumed(tmp_path, _native_session(tmp_path / "project"))
     assert RULE not in message and "Only Crew has this one." not in message
+
+
+def test_the_steering_is_sent_until_a_turn_lands_with_it(home, tmp_path):
+    """The first turn of a resume can fail, or never go out before another prompt does."""
+    _linked_rule(home)
+    provider = _native_session(tmp_path / "project")
+    _deliver(provider, _turn(tmp_path, provider))
+    _unlink_the_rule(home)
+
+    provider = _native_session(tmp_path / "project")
+    assert _resumed(tmp_path, provider).count(RULE) == 1
+    _deliver(provider, "/context")
+    message = _warm(tmp_path, provider)
+    assert message.count(RULE) == 1
+    _deliver(provider, message, lands=False)
+    message = _warm(tmp_path, provider)
+    assert message.count(RULE) == 1
+    _deliver(provider, f"[Hook context]\n\n{message}")
+    assert RULE not in _warm(tmp_path, provider)
+    assert RULE not in _resumed(tmp_path, _native_session(tmp_path / "project"))
 
 
 @pytest.mark.parametrize("turn", [None, {"lands": False}, {"compacts": True}])
@@ -803,14 +833,16 @@ def test_a_relative_import_counts_only_where_its_folder_is_certain(home):
     assert not {team.resolve(), beside.resolve()} & plan.claude_user_memory_files(None)
 
 
-def test_a_parent_import_through_a_linked_folder_keeps_crews_copy(home):
-    """Claude Code takes ``..`` off the path as written, so it may reach another folder."""
-    _link(home / ".claude", _write(home / "dotfiles/claude/CLAUDE.md", "@../team.md\n").parent)
-    team = _write(home / "dotfiles/team.md", BODY)
-    assert team.resolve() not in plan.claude_user_memory_files(None)
-    _write(home / ".claude/CLAUDE.md", "@team.md\n")
-    beside = _write(home / "dotfiles/claude/team.md", BODY)
-    assert beside.resolve() in plan.claude_user_memory_files(None)
+@pytest.mark.parametrize("name", ["../team.md", "shared/../team.md", "~/x/../team.md"])
+def test_an_import_with_a_parent_step_keeps_crews_copy(home, name):
+    """Claude Code takes ``..`` off the path as written, so past a link it may reach
+    another file than the disk does."""
+    for folder in (home, home / ".claude"):
+        _write(folder / "team.md", BODY)
+    for folder in (home / "x", home / ".claude/shared"):
+        folder.mkdir()
+    memory = _write(home / ".claude/CLAUDE.md", f"@{name}\n")
+    assert plan.claude_user_memory_files(None) == {memory.resolve()}
 
 
 def test_a_rule_past_a_bound_keeps_crews_copy(home, monkeypatch):
