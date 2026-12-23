@@ -371,9 +371,11 @@ them within seconds (`agent.approval_mode`, `agent.jail` and
 `agent.dangerously_skip_permissions` need a restart). The command prints which of the
 three it kept; `--dry-run` prints the same notice. A file that does not exist yet is
 still installed from the bundle, and the notice names it, except `config.local.json`
-while `config.json` is kept: that overlay outranks `config.json`, so it is kept too. With `--include-config` the
+while `config.json` is kept: that overlay outranks `config.json`, so the notice names it
+as not installed. With `--include-config` the
 three files are overwritten after the old ones are saved. Whenever any of the three is
-installed, picked or not, hooks and cron commands come back disabled or paused, and the
+installed, picked or not, hooks that run commands and command or script cron jobs come
+back disabled or paused, and the
 command warns that the bundle may not come from this install and that its config can
 change sandbox, approval and channel settings. The dashboard import says the same in its
 result.

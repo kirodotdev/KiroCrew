@@ -766,23 +766,20 @@ export default function PortabilityTab() {
           <>
             {/* Off by default: a Replace keeps this install's config.json, config.local.json
                 and hooks.json unless this is ticked. */}
-            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
-              <input
-                type="checkbox"
-                aria-label={i18nT('pages.overview.portabilityTab.import_include_settings')}
-                className="h-4 w-4 shrink-0 accent-accent"
-                checked={includeSettings}
-                disabled={importStatus.type === 'loading'}
-                aria-describedby="portability-import-settings-hint"
-                onChange={event => setIncludeSettings(event.target.checked)}
-              />
-              {i18nT('pages.overview.portabilityTab.import_include_settings')}
-            </label>
-            <p id="portability-import-settings-hint" className="text-text text-[12px] mb-3">
-              {includeSettings
-                ? i18nT('pages.overview.portabilityTab.replace_overwrites_settings')
-                : i18nT('pages.overview.portabilityTab.replace_keeps_settings')}
-            </p>
+            <div className="flex items-center gap-1.5 mb-3">
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
+                <input
+                  type="checkbox"
+                  aria-label={i18nT('pages.overview.portabilityTab.import_include_settings')}
+                  className="h-4 w-4 shrink-0 accent-accent"
+                  checked={includeSettings}
+                  disabled={importStatus.type === 'loading'}
+                  onChange={event => setIncludeSettings(event.target.checked)}
+                />
+                {i18nT('pages.overview.portabilityTab.import_include_settings')}
+              </label>
+              <InfoTip text={i18nT('pages.overview.portabilityTab.import_include_settings_tip')} />
+            </div>
             {includeSettings && preview && (
               <p className="text-text text-[12px] mb-3">{i18nT('pages.overview.portabilityTab.replace_settings_foreign_archive')}</p>
             )}

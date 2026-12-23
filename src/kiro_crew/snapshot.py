@@ -1318,12 +1318,14 @@ def _print_replace_settings_notice(
     if include_config:
         print(
             f"Settings: --include-config overwrites {', '.join(installing)} with the "
-            "archive's. Restored hooks and cron commands come back disabled or paused."
+            "archive's. Hooks that run commands, and cron jobs that run commands or scripts, "
+            "come back disabled or paused."
         )
     else:
         print(
             f"Settings: this install has no {', '.join(installing)}, so the archive's "
-            "will be installed. Restored hooks and cron commands come back disabled or paused."
+            "will be installed. Hooks that run commands, and cron jobs that run commands or "
+            "scripts, come back disabled or paused."
         )
     print(
         "Warning: This archive may not come from this install. Its config can change sandbox, "

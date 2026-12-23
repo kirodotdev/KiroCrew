@@ -18,7 +18,7 @@ const PREFIX = ['pages', 'overview', 'portabilityTab']
 const KEYS = [
   'import_include_settings',
   'replace_keeps_settings',
-  'replace_overwrites_settings',
+  'import_include_settings_tip',
   'replace_overwrites_settings_dialog',
   'replace_confirm_lead',
   'replace_settings_foreign_archive',
@@ -68,8 +68,15 @@ describe('portability settings-document copy', () => {
     const en = JSON.parse(readFileSync(path.join(LOCALES_DIR, 'en.manual.json'), 'utf-8'))
     expect(lookup(en, 'replace_keeps_settings')).toContain('config.json')
     expect(lookup(en, 'replace_keeps_settings')).toContain('hooks.json')
-    expect(lookup(en, 'replace_overwrites_settings')).toContain('config.json')
-    expect(lookup(en, 'replace_overwrites_settings')).toContain('hooks.json')
-    expect(lookup(en, 'replace_overwrites_settings')).toContain('disabled or paused')
+    expect(lookup(en, 'replace_overwrites_settings_dialog')).toContain('config.json')
+    expect(lookup(en, 'replace_overwrites_settings_dialog')).toContain('hooks.json')
+  })
+
+  it('words the box tip by what the settings hold, and says only command hooks are disabled', () => {
+    const en = JSON.parse(readFileSync(path.join(LOCALES_DIR, 'en.manual.json'), 'utf-8'))
+    const tip = lookup(en, 'import_include_settings_tip') as string
+    expect(tip).not.toMatch(/\.json/)
+    expect(tip).toContain('agent, approval, channel and automation settings')
+    expect(tip).toContain('Hooks and cron jobs that run commands come back disabled or paused')
   })
 })

@@ -775,6 +775,18 @@ describe('PortabilityTab replace-import confirmation', () => {
       await waitForMenuFocusRestore()
     })
 
+    it('shows no file names beside the box; the tip says what the settings hold', async () => {
+      const { dialog } = await askToReplace()
+      await confirmAction('Cancel')
+      await waitForMenuFocusRestore()
+      expect(dialog).not.toBeInTheDocument()
+      expect(screen.queryByText(/config\.json|hooks\.json/)).toBeNull()
+      expect(screen.queryByText(i18nT('pages.overview.portabilityTab.replace_keeps_settings'))).toBeNull()
+      const tip = i18nT('pages.overview.portabilityTab.import_include_settings_tip')
+      expect(tip).toContain('agent, approval, channel and automation settings')
+      expect(tip).not.toMatch(/\.json/)
+    })
+
     it('sends no settings field when the box is not ticked, and says the files are kept', async () => {
       const { fetchMock, dialog } = await askToReplace()
       const keeps = within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_keeps_settings'), { selector: 'p' })

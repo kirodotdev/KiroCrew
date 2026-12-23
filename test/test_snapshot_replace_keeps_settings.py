@@ -148,6 +148,7 @@ def test_the_replace_text_names_the_files_it_overwrites_when_picked(home, tmp_pa
     out = capsys.readouterr().out
     assert "config.json" in out and "hooks.json" in out, out
     assert "disabled or paused" in out, out
+    assert "Hooks that run commands" in out, "only hooks that run commands are disabled"
     assert SECOND_LINE in out, out
 
 
