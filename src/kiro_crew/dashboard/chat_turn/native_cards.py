@@ -271,7 +271,7 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
         stype = str(status.get("type") or "").lower()
         smsg = str(status.get("message") or "")
         if isinstance(sub, AgentCardRow):
-            if sub.running and tracker.get(sid, {}).get("done"):
+            if sub.works_now and tracker.get(sid, {}).get("done"):
                 # Claude gave an Agent that had ended new work: its card opens again.
                 del tracker[sid]
             elif sid not in tracker and stype not in _running:

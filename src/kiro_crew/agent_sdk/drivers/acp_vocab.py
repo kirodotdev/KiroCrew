@@ -28,7 +28,6 @@ the import this module replaces.
 from __future__ import annotations
 
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import InFlightIdSet
-from kiro_crew.acp.client_native_children import AgentCardRow
 from kiro_crew.acp.engine_fallback import (
     EngineFallbackWalk,
     ModelFallbackNotice,
@@ -66,7 +65,7 @@ from kiro_crew.acp.raw_sdk_tasks import on_cards_lost as on_background_cards_los
 from kiro_crew.acp.raw_sdk_tasks import (
     running_agent_ids,
 )
-from kiro_crew.acp.raw_sdk_workflow_cards import BackgroundCardRow
+from kiro_crew.acp.raw_sdk_workflow_cards import AgentCardRow, BackgroundCardRow
 from kiro_crew.acp.session_handle_native_children import (
     AUTO_REJECT_MISSING_SECURITY_CONTEXT,
     AUTO_REJECT_STRANDED_BETWEEN_TURNS,

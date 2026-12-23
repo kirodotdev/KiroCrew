@@ -241,25 +241,14 @@ def _start_native_child_turn(client: Any) -> None:
         client._native_child_overflow = 0
 
 
-class AgentCardRow(dict):
-    """A claude Agent's roster row. No row read off the wire is of this type.
-
-    The harness keeps one id for all the work an Agent is given, so *running* says what
-    its status alone does not: it works now, and a Stop can name it
-    (:func:`native_child_cancellable`). The native cards open an ended card again by it.
-    """
-
-    def __init__(self, row: dict[str, Any], *, running: bool) -> None:
-        super().__init__(row)
-        self.running = running
-
-
 def roster_row(client: Any, child_sid: str) -> dict[str, Any]:
     """The row of *child_sid* as a roster lists it, on ``AcpClient`` and the handle alike."""
+    from kiro_crew.acp.raw_sdk_workflow_cards import AgentCardRow
+
     row = client._native_child_rows[child_sid]
     if client.backend not in ACP_BACKENDS_RAW_SDK_TASKS:
         return dict(row)
-    return AgentCardRow(row, running=native_child_cancellable(client, child_sid))
+    return AgentCardRow(row, works_now=native_child_cancellable(client, child_sid))
 
 
 def _native_child_roster(self: AcpClient) -> list[AcpEvent]:
