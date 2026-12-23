@@ -548,6 +548,7 @@ def test_no_startup_restore_read_runs_on_the_event_loop() -> None:
         _src_root() / "dashboard" / "chat_persistence_parts" / "slot_builders.py",
         _src_root() / "dashboard" / "handlers" / "sessions.py",
         _src_root() / "dashboard" / "handlers" / "sessions_parts" / "usage_scrape.py",
+        _src_root() / "dashboard" / "handlers" / "sessions_parts" / "usage_refresh.py",
         _src_root() / "dashboard" / "handlers" / "sessions_parts" / "app_scope.py",
         _src_root() / "dashboard" / "handlers" / "sessions_parts" / "history_reads.py",
         _src_root() / "dashboard" / "handlers" / "sessions_parts" / "summaries.py",
