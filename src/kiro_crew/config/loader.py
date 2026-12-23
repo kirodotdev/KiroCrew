@@ -970,6 +970,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         strip_undeclared_resolved_defaults,
         try_config_write_lock,
         unsandboxed_exec_declared,
+        unsandboxed_exec_declared_in,
         unsandboxed_exec_platform_default,
         update_config_locked,
         write_config_atomically,

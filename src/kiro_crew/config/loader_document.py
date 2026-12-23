@@ -103,6 +103,20 @@ def unsandboxed_exec_declared() -> bool:
     return _agent_key_declared("sandbox_allow_unsandboxed_exec")
 
 
+def unsandboxed_exec_declared_in() -> str:
+    """The file name whose ``agent.sandbox_allow_unsandboxed_exec`` a load reads, or ``""``.
+
+    ``"config.local.json"`` when the overlay names the key, since its value wins,
+    else ``"config.json"`` when the base does. Diagnostic only, like
+    :func:`unsandboxed_exec_declared`: it lets a refusal name the file to edit.
+    """
+    for path in (config_local_path(), config_path()):
+        node = _raw_agent_section(path)
+        if node is not None and "sandbox_allow_unsandboxed_exec" in node:
+            return path.name
+    return ""
+
+
 def acp_backend_declared() -> bool:
     """Whether the config documents hold a harness CHOICE in ``agent.acp_backend``.
 
