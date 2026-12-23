@@ -19,7 +19,7 @@ def sessions_on(home: Path) -> int:
 
     Counted over the runtimes the gateways recorded whose program file is under *home*.
     Only Windows refuses to rename a running engine's folder, and only there is that file
-    read; 0 elsewhere and when nothing can be read.
+    read; 0 elsewhere, when nothing can be read, and when one of them has no count.
     """
     root = str(home.resolve()).lower()
     count = 0
@@ -27,7 +27,10 @@ def sessions_on(home: Path) -> int:
         start = platform_compat.get_process_start_id(pid)
         image = platform_compat.windows_process_image_path(pid, start) if start else None
         if image and root in (str(parent).lower() for parent in Path(image).parents):
-            count += max(1, read_session_pid_mapping(pid).tenant_count)
+            tenants = read_session_pid_mapping(pid).tenant_count
+            if not tenants:
+                return 0  # starting, or not recorded: no total can be named
+            count += tenants
     return count
 
 

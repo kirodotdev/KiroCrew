@@ -177,9 +177,9 @@ def slot_freed(self: AcpRuntime, ended: SignIn | None = None, *, signed_in: bool
                 del open_now[ended[1]]
             if signed_in and not self._dead:
                 granted = _GRANTED.setdefault(self, {})
-                for entry in [e for e in line if _same_server(self, e, ended)]:
-                    offers.pop(entry, None)
-                    granted[entry] = line.pop(entry)
+                for place in [e for e in line if _same_server(self, e, ended)]:
+                    offers.pop(place, None)
+                    granted[place] = line.pop(place)
             offers.pop(ended, None)
     _reconnect_granted(self)
     if not line:
