@@ -122,6 +122,19 @@ def test_a_passing_host_problem_in_the_check_is_left_to_the_exec(
 
 
 @requires_posix_pod_lifecycle
+def test_the_check_gives_the_interpreter_no_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The venv's startup files are worktree code, and the pod's environment is not built yet."""
+    _, bin_path = _pod(tmp_path, monkeypatch, b"#!/bin/sh\n")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "synthetic-value-of-this-test")
+    given: list[object] = []
+    monkeypatch.setattr(prov.subprocess, "run", lambda *a, **k: given.append(k.get("env")))
+    assert prov.venv_script_problem(bin_path) is None
+    assert given == [{}]
+
+
+@requires_posix_pod_lifecycle
 def test_a_program_in_place_of_the_script_is_left_to_the_exec(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

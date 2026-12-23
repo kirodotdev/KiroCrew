@@ -368,6 +368,7 @@ def venv_script_problem(bin_path: Path) -> str | None:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env={},  # the venv's startup files are worktree code: they get none of the boot's
             timeout=_INTERPRETER_START_SECS,
         )
     except subprocess.TimeoutExpired:
