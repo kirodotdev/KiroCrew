@@ -221,7 +221,7 @@ async def test_loop_bound_lock_idle_is_false_while_held_or_waited_on() -> None:
     lock.release()  # hands the lock to the waiter, which has not resumed
     assert lock.locked() is False
     assert lock.idle() is False  # waiter still queued
-    await waiter
+    await asyncio.wait_for(waiter, timeout=30)  # a missed handoff fails, not hangs
     lock.release()
     assert lock.idle() is True
 

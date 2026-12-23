@@ -1447,7 +1447,7 @@ class TestResumeChoice:
         await ix._handle_resume_choice(
             _payload(), _choice(key="other"), "C1", "m1", "U1", mode="carrier"
         )
-        await task
+        await asyncio.wait_for(task, timeout=30)  # a missed handoff fails, not hangs
         assert ix._resume_locks.get("busy") is busy
 
     @pytest.mark.asyncio
