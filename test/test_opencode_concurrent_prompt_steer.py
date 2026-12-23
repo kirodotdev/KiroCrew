@@ -563,6 +563,9 @@ async def test_an_approval_a_steer_loop_asks_for_is_audited_then_cancelled(
 ) -> None:
     """A cancelled approval is a denial Crew made, so it gets its SEL record first."""
     h = _Harness(tmp_path, monkeypatch)
+    # The cancel bound is read on this clock, so the runner's own speed never
+    # decides whether the answer that is already buffered arrives in time.
+    ManualClock().install(monkeypatch, client_turn_control)
     order: list[str] = []
     records: list[dict[str, Any]] = []
 
