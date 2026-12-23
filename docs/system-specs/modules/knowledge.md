@@ -510,6 +510,12 @@ every sweep. Paused and `pending_confirmation` rows are skipped before the scan 
 keep their place. A `paused` column is also kept when a scan, ingest or dashboard
 sync (local file, web page, agent-submitted text) succeeds after the pause: its
 `synced` stamp leaves the row alone, so finishing the work does not end the pause.
+An ingest or a connector sync that fails does not end it either: the `error` stamp
+`revise_source_properties` writes leaves a `paused` or `pending_confirmation` row
+alone, for every source type, and the row shows its pause. The two failure records
+are separate and both are kept: a failed ingest leaves its ingestion job `failed`,
+and a connector sync that raises adds one to the scheduler's
+`consecutive_failures` count, whether or not a job was created.
 A key later than the sweep's start (a bundle imported from another clock) counts
 as never attempted, so it cannot hold a row at the back for good.
 
@@ -522,7 +528,11 @@ deduped, oversized, or failed) stamps `sweep_attempted_at` into its properties a
 rotates to the back, with `last_synced` as the fallback key for never-served rows —
 so under sustained contention every source makes progress and a persistently
 failing row cannot hold the front of the order while its charged attempts consume
-the budget. It checks the remaining
+the budget. A `paused` or `pending_confirmation` row is skipped as a folder is,
+before its file is looked at, so it is neither read nor marked 'missing'; a row
+paused after the sweep started is skipped by the re-read under the ingestion gate,
+and the `error` stamp for an oversized file leaves a row paused after that re-read.
+It checks the remaining
 `sweep_chunk_budget` allowance per row and charges back the
 **attempted** chunk total the pipeline's `on_progress` callback reports for the
 `extracting` phase — the calls the budget meters are extraction calls, and they are
