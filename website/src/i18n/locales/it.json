@@ -22381,7 +22381,6 @@
         "applied_not_saved_other": "Applicato a {{count}} chat aperte, ma {{productName}} non è riuscito a salvare la modalità predefinita.",
         "saved_not_synced": "L'impostazione predefinita è cambiata, ma un'interruzione di corrente potrebbe annullarla.",
         "apply_changed": "Un’altra finestra ha cambiato la predefinita. Questa pagina ora la mostra.",
-        "apply_loading": "Disponibile quando le tue chat saranno caricate.",
         "policy_fallback": "La policy della tua organizzazione blocca {{mode}}, quindi le nuove chat partono in Normale.",
         "gateway_yolo": "YOLO è attivo per tutto il gateway, quindi le chat aperte restano su YOLO."
       }

@@ -354,6 +354,10 @@ def _materialise_slot_from_history(
     # from before the close is dropped, as a restart drops it, and a revive marks it
     # again from the creator it verifies (``members.note_worker_lineage``).
     members_mod.note_worker_lineage(slot.key, "")
+    from kiro_crew.dashboard.chat_trust_restart import give_back
+
+    # Reopened while the startup restore runs: the chat's kept mode comes with it.
+    give_back(state, slot)
     # DELIBERATELY does NOT end construction on success -- the caller ends it at
     # its own tail, after its finalization (import awaits Layer B write/join + a
     # durable save with the slot RETRACTED from ``_slots``). This asymmetry is

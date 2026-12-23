@@ -36,9 +36,9 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
     in batches instead (``publish_restored_slots``, paced by ``restore_batches``), so
     a slow restore shows its chats as they come back. Each batch moves the mint
     counter first, past the tabs still owed too, so clients never see slots under a
-    counter that could still re-mint a colliding index. A chat in a batch asks for
-    approval until the kept modes come back, all at once after the last chat
-    (``chat_trust_restart.restore_or_report``).
+    counter that could still re-mint a colliding index. Each chat gets its kept
+    approval mode in the step that builds it (``chat_trust_restart.give_back``), so a
+    listed chat is already in it.
 
     Slot lists are labelled partial while this runs (see
     ``DashboardState.begin_slot_list_rebuild``). The channel conversations belong
@@ -68,6 +68,9 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # from here on a mode change is recorded as it happens.
         held_modes = await asyncio.to_thread(chat_trust_restart.arm, state)
         chat_trust_restart.start_prompt_writer(state)
+        for slot in list(state._slots.values()):
+            # Reopened before the record was read.
+            chat_trust_restart.give_back(state, slot)
         from kiro_crew.dashboard import chat_yolo
 
         # Each chat's own YOLO comes back before the chats do, so a restored turn

@@ -256,11 +256,6 @@ def _grant_linked_trust(linked_entry: _LinkedApproval, sessions: SessionManager 
         # ``strict`` is what keeps this fail-closed: the policy write is the
         # fallible half, and the default grant swallows its failure, which would
         # report a partial grant to the clicker as "Trusted".
-        from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
-
-        # First: it may store every session's policy again from the slots, which do
-        # not hold this Trust yet. A grant that then fails leaves the chat asking.
-        note_mode_pick(_dashboard_state, slots[0])
         add_trusted_session(linked_entry.session_key, sessions, strict=True)
         for slot in slots:
             slot._trust = True

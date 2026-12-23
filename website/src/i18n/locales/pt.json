@@ -22381,7 +22381,6 @@
         "applied_not_saved_other": "Aplicado a {{count}} chats abertos, mas o {{productName}} não conseguiu salvar o padrão.",
         "saved_not_synced": "O padrão foi alterado, mas uma queda de energia pode desfazer isso.",
         "apply_changed": "Outra janela mudou o padrão. Esta página agora o mostra.",
-        "apply_loading": "Disponível quando seus chats terminarem de carregar.",
         "policy_fallback": "A política da sua organização bloqueia {{mode}}, então chats novos começam em Normal.",
         "gateway_yolo": "O YOLO está ativado para todo o gateway, então os chats abertos continuam nele."
       }

@@ -47,7 +47,6 @@ if TYPE_CHECKING:
         Stats,
         ToolHookResult,
         _build_approval_blocks,
-        _dashboard_state,
         _grant_late_trust,
         _linked_approvals,
         _orphan_rejects,
@@ -872,12 +871,7 @@ async def handle_interaction(
     # session, and only a widening that actually took counts as an approval.
     linked_entry = _linked_approvals.get(key)
     if linked_entry is not None:
-        from kiro_crew.dashboard.chat_trust_restart import overridden_record_removed
-
-        action = _resolve_linked_click(linked_entry, key, action_id, user_id, sessions)
-        # A Trust press is a pick: what it overrode is off the disk before the card says so.
-        await overridden_record_removed(_dashboard_state)
-        return action
+        return _resolve_linked_click(linked_entry, key, action_id, user_id, sessions)
 
     # Claim-before-await, symmetric with the timeout arm: popping here (not
     # at the end) means a timeout firing while this click awaits the wire

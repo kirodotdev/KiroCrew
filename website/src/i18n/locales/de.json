@@ -21863,7 +21863,6 @@
         "applied_not_saved_other": "Auf {{count}} offene Chats angewendet, aber {{productName}} konnte die Voreinstellung nicht speichern.",
         "saved_not_synced": "Die Voreinstellung wurde geändert, aber ein Stromausfall kann das rückgängig machen.",
         "apply_changed": "Ein anderes Fenster hat den Standard geändert. Diese Seite zeigt ihn jetzt.",
-        "apply_loading": "Verfügbar, sobald deine Chats geladen sind.",
         "policy_fallback": "Die Richtlinie deiner Organisation sperrt {{mode}}, daher starten neue Chats mit Normal.",
         "gateway_yolo": "YOLO ist für das ganze Gateway an, daher bleiben offene Chats darauf."
       }

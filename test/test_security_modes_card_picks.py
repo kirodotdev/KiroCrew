@@ -11,9 +11,9 @@ card's Reads when the chat's turn takes the card's answer
 (``mode_scope.record_or_notify``).
 
 A mode picked while the chats come back never ends wider than the same pick made later.
-The session list shows the chats before their kept approval modes are back, so a person
-or an app can pick a mode in that window. The cases with ``play`` play the picks twice:
-in the window, and after the restore has ended.
+The session list shows the chats as they come back, each in its kept mode, so a person or
+an app can pick a mode while other chats are still to come. The cases with ``play`` play
+the picks twice: in that window, and after the restore has ended.
 """
 
 from __future__ import annotations
@@ -21,8 +21,6 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
-import threading
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -32,7 +30,6 @@ from chat_test_helpers import _make_state
 
 from kiro_crew.crew_log import session_tree_projection
 from kiro_crew.dashboard import chat_handlers, chat_trust_restart, mode_scope
-from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard import yolo_migration
 from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
 from kiro_crew.dashboard.chat_handlers import apply_approval_mode
@@ -40,7 +37,6 @@ from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.messaging.session_trust import clear_trusted_sessions
 from kiro_crew.slack import handler as slack_handler
-from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 def _make_app(state) -> web.Application:
@@ -108,169 +104,6 @@ async def test_a_card_pick_that_took_effect_leaves_no_provisional_share(
     assert await _press(state, action) == 200
     assert slot._mode_own_pick is True
     assert mode_scope._provisional_picks(state) == {}
-
-
-def _kept_before_the_restart(slot) -> chat_trust_restart.HeldMode:
-    return chat_trust_restart.HeldMode(slot.key, "trust_reads", mode_scope._session_of(slot), True)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["trust", "trust_reads"])
-async def test_a_card_pick_during_the_boot_restore_wins_over_the_kept_mode(
-    tmp_path, action: str
-) -> None:
-    state, slot, _fut = _chat_with_a_card(tmp_path)
-    assert await _press(state, action) == 200
-    # The restore reaches this chat, or another one of its session, after the press.
-    assert chat_trust_restart._restore_kept(state, slot, _kept_before_the_restart(slot)) is False
-    assert slot._trust is (action == "trust")
-
-
-@pytest.mark.asyncio
-async def test_a_slack_card_trust_during_the_boot_restore_wins_over_the_kept_mode(tmp_path) -> None:
-    from kiro_crew.messaging.session_trust import clear_trusted_sessions
-    from kiro_crew.slack import handler
-
-    state, slot, _fut = _chat_with_a_card(tmp_path)
-    card = handler._LinkedApproval(
-        request_id="req-1",
-        session_key=mode_scope._session_of(slot),
-        trust_grantable=True,
-        slot_key=slot.key,
-    )
-    try:
-        with patch.object(handler, "_dashboard_state", state):
-            assert handler._grant_linked_trust(card, MagicMock()) is True
-    finally:
-        clear_trusted_sessions()
-    assert chat_trust_restart._restore_kept(state, slot, _kept_before_the_restart(slot)) is False
-    assert slot._trust is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("place", ["trust", "trust_reads", "slack"])
-async def test_a_card_pick_is_answered_after_the_record_it_overrides_is_gone(
-    tmp_path, monkeypatch, place: str
-) -> None:
-    from kiro_crew.messaging.session_trust import clear_trusted_sessions
-    from kiro_crew.slack import handler
-
-    state, slot, _fut = _chat_with_a_card(tmp_path)
-    record = frozenset({_kept_before_the_restart(slot)})
-    state._chat_trust_record = chat_trust_restart._Writer(written=record, pending=record)
-    begun, go = threading.Event(), threading.Event()
-    threads: list[threading.Thread] = []
-
-    def _slow_remove(_name) -> bool:
-        threads.append(threading.current_thread())
-        begun.set()
-        return threading.current_thread() is threading.main_thread() or go.wait(30)
-
-    monkeypatch.setattr(chat_trust_restart.kept_grants, "remove_record", _slow_remove)
-    monkeypatch.setattr(chat_trust_restart, "record_acknowledged", lambda _state: True)
-    monkeypatch.setattr(handler, "_dashboard_state", state)
-    monkeypatch.setattr(handler, "is_allowed_user", lambda _user: True)
-    card = handler._LinkedApproval(
-        request_id="req-1",
-        session_key=mode_scope._session_of(slot),
-        trust_grantable=True,
-        slot_key=slot.key,
-    )
-    monkeypatch.setitem(handler._linked_approvals, "D1:TS1", card)
-    press = asyncio.create_task(
-        handler.handle_interaction(
-            "D1", "TS1", handler._ACTION_TRUST, user_id="U1", sessions=MagicMock()
-        )
-        if place == "slack"
-        else _press(state, place)
-    )
-    try:
-        await async_wait_until(begun.is_set)
-        assert threading.main_thread() not in threads
-        # The loop turns while the disk waits; the pick already keeps the old mode away.
-        assert chat_trust_restart._restore_kept(state, slot, *record) is False
-        assert not press.done()
-        go.set()
-        assert await press == (handler._ACTION_TRUST if place == "slack" else 200)
-    finally:
-        go.set()
-        clear_trusted_sessions()
-    assert state._chat_trust_record.written == frozenset()
-
-
-@pytest.mark.parametrize("disk_ok", [True, False])
-@pytest.mark.parametrize("place", ["on again", "still to come", "not read yet", "kept trust"])
-def test_approve_for_me_turned_off_stays_off_after_the_boot_restore(monkeypatch, place, disk_ok):
-    """An off the owner was told about holds, also when the chat still showed as off."""
-    from test_kas_approve_for_me import _route_app
-
-    from kiro_crew.dashboard.chat_api import slot_effort
-
-    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
-    monkeypatch.setattr(
-        slot_effort,
-        "_configured_backend_for_slot",
-        AsyncMock(return_value=next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))),
-    )
-    monkeypatch.setattr(chat_handlers, "_switch_target_busy", lambda *_a: False)
-    monkeypatch.setattr(chat_trust_restart.kept_grants, "remove_record", lambda _name: disk_ok)
-    monkeypatch.setattr(
-        chat_trust_restart,
-        "record_acknowledged",
-        lambda state: not state._chat_trust_record.written,
-    )
-    slot = _ChatSlot("test")
-    session = chat_handlers.effective_session_key(slot)
-    app = _route_app(slot)
-    state = app["state"]
-    state._approve_for_me_keys = {session} if place == "on again" else set()
-    mode = "trust" if place == "kept trust" else "approve_for_me"
-    kept = chat_trust_restart.HeldMode("test", mode, session, True)
-    record = frozenset({kept})
-    state._chat_trust_record = chat_trust_restart._Writer(written=record, pending=record)
-    state._chat_trust_held = None if place == "not read yet" else (kept,)
-    state._chat_trust_restored = False
-    state.notify = MagicMock()
-
-    async def _run() -> int:
-        async with TestClient(TestServer(app)) as client:
-            resp = await client.post("/api/chat/slots/test/approve-for-me", json={"enabled": False})
-            return resp.status
-
-    assert asyncio.run(_run()) == 200
-    back = place == "kept trust"  # another mode, which this off does not end
-    assert chat_trust_restart._restore_kept(state, slot, kept) is back
-    assert slot._trust is back and state._approve_for_me_keys == set()
-    assert state._chat_trust_record.written == (frozenset() if disk_ok and not back else record)
-    saved = disk_ok or back
-    assert _not_saved(state) == ([] if saved else [chat_trust_restart.kept_grants.NOT_SAVED])
-
-
-@pytest.mark.asyncio
-async def test_yolo_ends_a_kept_approve_for_me_the_boot_has_yet_to_give_back(tmp_path) -> None:
-    """As it ends one already on (``end_approve_for_me``); a kept Trust stays."""
-    from kiro_crew.dashboard.chat_api.slot_effort import end_approve_for_me
-
-    for one_chat in (True, False):
-        state = _make_state(tmp_path)
-        state._slots["one"] = _ChatSlot("one")
-        held = {
-            key: chat_trust_restart.HeldMode(key, mode, f"dashboard:{key}", True)
-            for key, mode in (("one", "approve_for_me"), ("two", "approve_for_me"), ("3", "trust"))
-        }
-        state._chat_trust_held = tuple(held.values())
-        if one_chat:
-            await end_approve_for_me(state, [state._slots["one"]])
-        else:
-            chat_trust_restart.end_kept_approve_for_me(state)
-        # "two" and "3" are not back yet when it ends.
-        came_back = {
-            key: chat_trust_restart._restore_kept(
-                state, state._slots.setdefault(key, _ChatSlot(key)), entry
-            )
-            for key, entry in held.items()
-        }
-        assert came_back == {"one": False, "two": one_chat, "3": True}
 
 
 @pytest.mark.asyncio
@@ -397,7 +230,8 @@ PICKS = (
     *itertools.product(("person",), CHAIN, ("slack trust", "approve for me off")),
 )
 #: The ones the gateway takes before it has read the kept modes (``save_widening``).
-EARLY_PICKS = tuple(p for p in PICKS if p[2] not in ("trust", "trust_reads"))
+#: Approve for me shows as off then, so there is nothing to turn off.
+EARLY_PICKS = tuple(p for p in PICKS if p[2] not in ("trust", "trust_reads", "approve for me off"))
 #: Kept modes for the cases with an All chats press.
 MIXED = (
     ("trust", "", ""),
@@ -426,6 +260,8 @@ def play(tmp_path, monkeypatch):
 
     monkeypatch.setattr(mode_scope, "_write_default", _default_written)
     monkeypatch.setattr(yolo_migration, "cancel", lambda: True)
+    monkeypatch.setattr(chat_trust_restart, "propose", lambda *_a, **_k: lambda: None)
+    monkeypatch.setattr(mode_scope, "approve_for_me_eligible", AsyncMock(return_value=True))
     monkeypatch.setattr(chat_trust_restart, "_profile_modes", lambda _slots: {})
     monkeypatch.setattr(slack_handler, "_dashboard_state", state)
     monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
@@ -455,7 +291,7 @@ def play(tmp_path, monkeypatch):
     async def _pick(who: str, key: str, mode: str) -> None:
         if key == "all chats":
             answer = await mode_scope._press_all_chats(state, mode, None, None)
-            assert answer.status == 409
+            assert answer.status == 200, answer.text
             return
         slot = state._slots[key]
         if mode == "slack trust":
@@ -528,10 +364,13 @@ def play(tmp_path, monkeypatch):
         order = [entry.key for entry in held]
         return tuple(sorted(read, key=lambda entry: order.index(entry.key)))
 
-    async def _play(modes, order, picks, *, built=None, read="") -> list[dict[str, str]]:
-        """The modes after each pick and at the end. *built*: how many chats are back when
-        each pick comes; None: all come after the restore. *read*: the picks at the lowest
-        count come "before" or "during" the boot's read of the kept modes."""
+    async def _play(
+        modes, order, picks, *, built=None, read="", arrive=CHAIN
+    ) -> list[dict[str, str]]:
+        """The modes after each pick and at the end. *order* is the record's, *arrive* the
+        one the chats come back in. *built*: how many chats are back when each pick comes;
+        None: all come after the restore. *read*: the picks at the lowest count come
+        "before" or "during" the boot's read of the kept modes."""
         for name in [n for n in vars(state) if n.startswith("_chat_trust_")]:
             delattr(state, name)
         state._slots.clear()
@@ -558,7 +397,7 @@ def play(tmp_path, monkeypatch):
                     seen.append(_shown())
 
         early = min(built) if read else 0
-        for count, key in enumerate(CHAIN, 1):
+        for count, key in enumerate(arrive, 1):
             slot = state._slots[key] = _ChatSlot(key)
             if key in CREATOR:
                 slot._created_by = CREATOR[key]
@@ -566,6 +405,8 @@ def play(tmp_path, monkeypatch):
             if count == early:
                 first = [pick for pick, when in zip(picks, built) if when == early]
                 held = await _read(held, first, read, seen)
+            chat_trust_restart.give_back(state, slot)
+            await mode_scope.reach_late_chats(state)
             await _make_picks(count)
         await chat_trust_restart._restore(state, held)
         setattr(state, chat_trust_restart._RESTORED_ATTR, True)
@@ -595,6 +436,10 @@ async def test_kept_modes_come_back_the_same_in_every_record_order(play) -> None
         first = await play(case, CHAIN, ())
         for order in itertools.permutations(CHAIN):
             assert await play(case, order, ()) == first, (case, order)
+            assert await play(case, CHAIN, (), arrive=order) == first, (case, order)
+        # A mode of its own, Normal too, is the chat's: its creator's never goes over it.
+        for key, mode in case.items():
+            assert first[0][key] == mode or not mode, case
 
 
 @pytest.mark.asyncio
@@ -603,9 +448,9 @@ async def test_kept_modes_come_back_the_same_in_every_record_order(play) -> None
 async def test_one_pick_in_the_window_ends_no_wider_than_after_it(play, who, built) -> None:
     for modes in itertools.product(("", "trust_reads", "trust"), repeat=3):
         case = dict(zip(CHAIN, modes))
-        for pick in PICKS:
-            if pick[0] == who and CHAIN.index(pick[1]) < built:
-                window = await play(case, CHAIN, (pick,), built=(built,))
+        for pick, arrive in itertools.product(PICKS, (CHAIN, CHAIN[::-1])):
+            if pick[0] == who and arrive.index(pick[1]) < built:
+                window = await play(case, CHAIN, (pick,), built=(built,), arrive=arrive)
                 assert _wider(window, await play(case, CHAIN, (pick,))) == [], (case, pick)
 
 
@@ -661,94 +506,16 @@ async def test_approve_for_me_off_in_the_window_ends_only_approve_for_me(play) -
 
 
 @pytest.mark.asyncio
-async def test_an_all_chats_press_in_the_window_is_refused_and_changes_nothing(play) -> None:
+async def test_an_all_chats_press_in_the_window_ends_as_one_made_after_it(play) -> None:
     for modes in MIXED:
         case = dict(zip(CHAIN, modes))
-        [unpressed] = await play(case, CHAIN, ())
-        for mode, built in itertools.product(mode_scope.ALL_CHATS_MODES, (1, 3)):
-            window = await play(case, CHAIN, (("person", "all chats", mode),), built=(built,))
-            assert set(window[0].values()) == {"normal"}, (case, mode)
-            assert window[-1] == unpressed, (case, mode)
-
-
-def _restoring(tmp_path, *kept_trust: str):
-    """A boot whose kept modes are not back yet, and the record it took."""
-    state = _make_state(tmp_path)
-    state.push_slots_update = lambda *_a, **_k: None
-    state.begin_slot_list_rebuild()
-    chat_trust_restart.expect_record(state)
-    state._chat_trust_held = tuple(
-        chat_trust_restart.HeldMode(key, "trust", f"dashboard:{key}", keep=True, own_pick=True)
-        for key in kept_trust
-    )
-    slot = state._slots["lead"] = _ChatSlot("lead")
-    slot._trust = True
-    return state, slot
-
-
-async def _press_normal(state) -> tuple[int, str]:
-    answer = await mode_scope._press_all_chats(state, "normal", None, None)
-    return answer.status, json.loads(answer.text).get("code", "")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("ends", ["restored", "fails at its first step", "cancelled midway"])
-async def test_all_chats_works_again_once_the_restore_is_over(
-    tmp_path, play, monkeypatch, ends
-) -> None:
-    state, slot = _restoring(tmp_path)
-    midway = asyncio.Event()
-
-    async def _open_tabs(*_a, **_k) -> int:
-        midway.set()
-        if ends == "cancelled midway":
-            await asyncio.Event().wait()
-        return 0
-
-    monkeypatch.setattr(srv.cautious_boot, "pause_before", AsyncMock(return_value=None))
-    monkeypatch.setattr(srv.chat, "restore_open_slots_async", _open_tabs)
-    monkeypatch.setattr(srv.chat, "restore_recent_sessions_async", AsyncMock(return_value=0))
-    if ends == "fails at its first step":
-        monkeypatch.setattr(chat_trust_restart, "arm", MagicMock(side_effect=RuntimeError("died")))
-    dashboard = SimpleNamespace(
-        restore_window_minutes=30,
-        restore_sessions=True,
-        idle_slot_sweep_days=0,
-        surface_channel_sessions=False,
-    )
-    assert await _press_normal(state) == (409, "chats_loading")
-    boot = asyncio.create_task(
-        srv._restore_dashboard_sessions(state, SimpleNamespace(dashboard=dashboard))
-    )
-    if ends == "cancelled midway":
-        await await_until(midway, what="the open-tab pass")
-        assert await _press_normal(state) == (409, "chats_loading")
-        boot.cancel()
-    [error] = await asyncio.gather(boot, return_exceptions=True)
-    expected = {"fails at its first step": RuntimeError, "cancelled midway": asyncio.CancelledError}
-    assert type(error) is expected.get(ends, type(None))
-    assert midway.is_set() is (ends != "fails at its first step")
-    assert slot._trust is True
-
-    assert await _press_normal(state) == (200, "")
-    assert slot._trust is False
-
-
-@pytest.mark.asyncio
-async def test_a_restore_that_hangs_holds_all_chats_for_ten_minutes_only(
-    tmp_path, play, monkeypatch
-) -> None:
-    state, slot = _restoring(tmp_path, "late")
-    began = state._slot_list_rebuild_began
-    clock = MagicMock(wraps=chat_trust_restart.time)
-    monkeypatch.setattr(chat_trust_restart, "time", clock)
-    clock.monotonic = lambda: began + 599
-    assert await _press_normal(state) == (409, "chats_loading")
-    assert slot._trust is True
-    clock.monotonic = lambda: began + 601
-    assert await _press_normal(state) == (200, "")
-    assert slot._trust is False
-    # A chat that comes back after the press still takes its own kept mode.
-    late = state._slots["late"] = _ChatSlot("late")
-    await chat_trust_restart.restore_or_report(state, state._chat_trust_held)
-    assert late._trust is True
+        for mode, built in itertools.product(mode_scope.ALL_CHATS_MODES, (1, 2, 3)):
+            press = (("person", "all chats", mode),)
+            window = await play(case, CHAIN, press, built=(built,))
+            later = await play(case, CHAIN, press)
+            assert _wider(window, later) == [], (case, mode, built)
+            # Every chat All chats reaches. One that follows its creator, and comes back
+            # after the press, asks until the creator's next pick.
+            for key in CHAIN:
+                if case[key] or built == 3:
+                    assert window[-1][key] == later[-1][key], (case, mode, built, key)

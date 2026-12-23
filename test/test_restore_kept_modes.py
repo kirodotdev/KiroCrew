@@ -1,0 +1,301 @@
+"""A chat the boot restore lists is already in its kept approval mode.
+
+Each case stops the real restore at its last chat, so the chats before it are listed and
+usable while the boot still runs, and looks at them, or uses them, right there.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from chat_runner_coverage_helpers import (
+    _answer_card,
+    _complete,
+    _drive,
+    _permission,
+    _runner_state,
+    _set_stream,
+)
+from chat_test_helpers import _make_state
+from open_slots_persistence_helpers import _seed_session
+
+from kiro_crew import kept_grants
+from kiro_crew.dashboard import chat_persistence, chat_trust_restart, chat_yolo, mode_scope
+from kiro_crew.dashboard import server as srv
+from kiro_crew.dashboard import token_secret
+from kiro_crew.dashboard.chat_api import resume
+from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+from kiro_crew.dashboard.chat_utils import _history_key_for
+from kiro_crew.testing.wait import async_wait_until
+
+EARLY, LATE = "chat-1-early", "chat-2-late"
+CFG = SimpleNamespace(
+    dashboard=SimpleNamespace(
+        restore_window_minutes=30,
+        restore_sessions=True,
+        idle_slot_sweep_days=0,
+        surface_channel_sessions=False,
+    )
+)
+
+
+@pytest.fixture
+def boot(tmp_path, monkeypatch):
+    """``boot({chat: kept mode})``: a boot held before it reads its last chat."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr(token_secret, "_SECRET", None)
+    monkeypatch.setattr(token_secret, "_EPHEMERAL_SECRET", None)
+    monkeypatch.setattr(srv.cautious_boot, "pause_before", AsyncMock(return_value=None))
+    monkeypatch.setattr(kept_grants, "boot_verdict", lambda: kept_grants.VERDICT_KEPT)
+    seed = _make_state(tmp_path / "sessions")
+    for key in (EARLY, LATE):
+        _seed_session(seed, key)
+    (tmp_path / "open_slots.json").write_text(
+        json.dumps({"keys": [EARLY, LATE], "focus": EARLY, "ts": 0.0}), encoding="utf-8"
+    )
+    go = threading.Event()
+    real = chat_persistence._prefetch_open_slot_inputs
+
+    def _read(log, history_key, **kwargs):
+        if history_key == _history_key_for(LATE):
+            assert go.wait(60)
+        return real(log, history_key, **kwargs)
+
+    monkeypatch.setattr(chat_persistence, "_prefetch_open_slot_inputs", _read)
+
+    @contextlib.asynccontextmanager
+    async def _boot(kept: dict[str, str]):
+        chats = [
+            {
+                "key": key,
+                "mode": mode,
+                "session": _history_key_for(key),
+                "keep": True,
+                "owner_set": mode == "trust",
+                "own_pick": True,
+            }
+            for key, mode in kept.items()
+        ]
+        kept_grants.write_record(kept_grants.CHATS_RECORD, "chats", {"chats": chats})
+        state, client = _runner_state(tmp_path)
+        state.conversation_log = seed.conversation_log
+        state.sessions.get_provider = MagicMock(return_value=None)
+        state.begin_slot_list_rebuild()
+        chat_trust_restart.expect_record(state)
+        restore = asyncio.create_task(srv._restore_dashboard_sessions(state, CFG))
+        try:
+            await async_wait_until(lambda: EARLY in state._slots or restore.done())
+            assert LATE not in state._slots and not restore.done()
+
+            async def _finish() -> None:
+                go.set()
+                await restore
+
+            yield SimpleNamespace(state=state, client=client, finish=_finish)
+        finally:
+            go.set()
+            await asyncio.gather(restore, return_exceptions=True)
+            kept_grants._reset_for_tests()
+            chat_trust_restart._reset_for_tests()
+
+    return _boot
+
+
+def _mode(state, key: str) -> str:
+    slot = state._slots[key]
+    if mode_scope._session_of(slot) in approve_for_me_keys(state):
+        return "approve_for_me"
+    return chat_trust_restart._held_mode(slot) or "normal"
+
+
+async def _cards_of_a_tool_call(run, key: str) -> int:
+    """Run one turn whose tool needs approval; answer how many cards it drew."""
+    slot = run.state._slots[key]
+    _set_stream(run.client, [_permission(), _complete()])
+    run.state.push_slots_update = MagicMock(side_effect=lambda: _answer_card(slot, "approved"))
+    await _drive(run.state, slot)
+    run.client.approve_tool.assert_awaited_once_with("req-cov-1")
+    return sum(1 for row in slot.messages if row.get("role") == "permission")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept, cards", [("trust", 0), ("normal", 1), (None, 1), ("unknown", 1)])
+async def test_a_chat_opened_in_the_middle_of_the_restore_runs_in_its_kept_mode(
+    boot, kept, cards
+) -> None:
+    async with boot({EARLY: kept} if kept else {}) as run:
+        assert await _cards_of_a_tool_call(run, EARLY) == cards
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["trust", "trust_reads", "approve_for_me"])
+async def test_a_listed_chat_is_in_its_kept_mode(boot, mode) -> None:
+    async with boot({EARLY: mode, LATE: mode}) as run:
+        assert _mode(run.state, EARLY) == mode
+        await run.finish()
+        assert _mode(run.state, EARLY) == _mode(run.state, LATE) == mode
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pressed", [False, True])
+@pytest.mark.parametrize("how", ["delivery", "reopen"])
+async def test_a_chat_built_by_something_else_meanwhile_comes_in_its_kept_mode(
+    boot, press, monkeypatch, how, pressed
+) -> None:
+    async with boot({LATE: "trust"}) as run:
+        if pressed:
+            await press(run.state, "trust_reads")
+        if how == "delivery":
+            await chat_persistence.rehydrate_slot_from_history_async(run.state, LATE)
+        else:
+            resume._materialise_slot_from_history(
+                run.state,
+                name=LATE,
+                meta=run.state.conversation_log.get_metadata(_history_key_for(LATE)),
+                all_messages=[],
+                history_key=_history_key_for(LATE),
+            )
+            run.state.end_slot_construction(LATE)
+        # Never in the mode the press replaced; the press reaches it with the restore.
+        assert _mode(run.state, LATE) == ("normal" if pressed else "trust")
+        await run.finish()
+        assert _mode(run.state, LATE) == ("trust_reads" if pressed else "trust")
+
+
+@pytest.mark.asyncio
+async def test_a_newer_pick_in_a_late_chat_wins_over_the_press(boot, press) -> None:
+    async with boot({LATE: "trust"}) as run:
+        await press(run.state, "trust")
+        slot = await chat_persistence.rehydrate_slot_from_history_async(run.state, LATE)
+        chat_trust_restart.note_mode_pick(run.state, slot)
+        await run.finish()
+        assert _mode(run.state, LATE) == "normal"
+
+
+@pytest.mark.asyncio
+async def test_a_press_after_a_mode_for_every_chat_still_reaches_a_late_chat(boot, press) -> None:
+    async with boot({LATE: "trust"}) as run:
+        chat_trust_restart.note_mode_pick(run.state, None)
+        await press(run.state, "trust_reads")
+        await run.finish()
+        assert _mode(run.state, LATE) == "trust_reads"
+
+
+@pytest.mark.asyncio
+async def test_a_record_somebody_changed_gives_no_mode(boot, tmp_path) -> None:
+    kept = {EARLY: "trust_reads", LATE: "trust"}
+    real = kept_grants.write_record
+
+    def _changed(name, kind, body):
+        real(name, kind, body)
+        path = tmp_path / kept_grants.KEPT_GRANTS_LEAF / name
+        path.write_text(path.read_text().replace("trust_reads", "trust"))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(kept_grants, "write_record", _changed)
+        async with boot(kept) as run:
+            assert _mode(run.state, EARLY) == "normal"
+            await run.finish()
+            assert _mode(run.state, LATE) == "normal"
+
+
+@pytest.fixture
+def press(monkeypatch):
+    """An All chats press, with the settings file left alone."""
+    monkeypatch.setattr(mode_scope, "_write_default", AsyncMock(return_value=True))
+    monkeypatch.setattr("kiro_crew.dashboard.yolo_migration.cancel", lambda: True)
+    monkeypatch.setattr(mode_scope, "approve_for_me_eligible", AsyncMock(return_value=True))
+
+    async def _press(state, mode: str) -> None:
+        answer = await mode_scope._press_all_chats(state, mode, None, None)
+        assert answer.status == 200, answer.text
+
+    return _press
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept", ["trust", "trust_reads", "approve_for_me", "normal", None])
+@pytest.mark.parametrize("mode", mode_scope.ALL_CHATS_MODES)
+async def test_a_press_for_all_chats_holds_for_the_chat_that_comes_back_later(
+    boot, press, mode, kept
+) -> None:
+    async with boot({LATE: kept} if kept else {}) as run:
+        await press(run.state, mode)
+        assert _mode(run.state, EARLY) == mode
+        await run.finish()
+        assert _mode(run.state, LATE) == mode
+
+
+@pytest.mark.asyncio
+async def test_a_late_chat_is_never_in_its_old_mode_after_the_press(
+    boot, press, monkeypatch
+) -> None:
+    seen: list[str] = []
+    real = mode_scope.reach_late_chats
+
+    async def _reach(state) -> None:
+        if LATE in state._slots:
+            seen.append(_mode(state, LATE))
+        await real(state)
+
+    monkeypatch.setattr(mode_scope, "reach_late_chats", _reach)
+    async with boot({LATE: "trust"}) as run:
+        await press(run.state, "trust_reads")
+        await run.finish()
+        assert seen[0] == "normal"
+        assert _mode(run.state, LATE) == "trust_reads"
+
+
+@pytest.mark.asyncio
+async def test_a_press_ends_the_own_yolo_of_a_chat_that_is_not_back(
+    boot, press, monkeypatch
+) -> None:
+    ended: list[str] = []
+    grants = [chat_yolo.ChatGrant(_history_key_for(k), k, 0.0, 0.0) for k in (EARLY, LATE)]
+    monkeypatch.setattr(chat_yolo, "grants", lambda: grants)
+    monkeypatch.setattr(chat_yolo, "end", lambda session, **_k: ended.append(session))
+    async with boot({}) as run:
+        await press(run.state, "normal")
+        assert sorted(ended) == [_history_key_for(EARLY), _history_key_for(LATE)]
+
+
+@pytest.mark.asyncio
+async def test_a_press_the_disk_refuses_leaves_a_late_chat_its_kept_mode(
+    boot, press, monkeypatch
+) -> None:
+    async with boot({LATE: "trust_reads"}) as run:
+        monkeypatch.setattr(mode_scope, "_write_default", AsyncMock(side_effect=OSError("full")))
+        answer = await mode_scope._press_all_chats(run.state, "normal", None, None)
+        assert answer.status == 500
+        await run.finish()
+        assert _mode(run.state, LATE) == "trust_reads"
+
+
+@pytest.mark.asyncio
+async def test_a_chat_all_chats_leaves_alone_keeps_its_own_mode(boot, press, monkeypatch) -> None:
+    """A crewmate's chat: its Profile decides, so a press reaches it neither now nor late."""
+    crewmates = {EARLY: "normal", LATE: "normal"}
+    monkeypatch.setattr(
+        chat_trust_restart,
+        "_profile_modes",
+        lambda slots: {s.key: crewmates[s.key] for s in slots if s.key in crewmates},
+    )
+    async with boot({EARLY: "trust", LATE: "trust"}) as run:
+        await press(run.state, "normal")
+        await run.finish()
+        assert _mode(run.state, EARLY) == _mode(run.state, LATE) == "trust"
+
+
+@pytest.mark.asyncio
+async def test_a_crash_after_a_press_brings_no_old_mode_back(boot, press, tmp_path) -> None:
+    async with boot({LATE: "trust"}) as run:
+        await press(run.state, "normal")
+        body = kept_grants.read_record(kept_grants.CHATS_RECORD, "chats") or {"chats": []}
+        assert "trust" not in [chat["mode"] for chat in body["chats"]]

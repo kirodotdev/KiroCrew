@@ -958,6 +958,10 @@ async def _rehydrate_slot_from_history_noted(
         # read from disk there, its flags are already in memory, and messaging's
         # cache hit would pay a spool scan per lookup.
         _reconcile_mcp_app_claims(_restored, _claims)
+        from kiro_crew.dashboard.chat_trust_restart import give_back
+
+        # Built while the startup restore runs: the chat's kept mode comes with it.
+        give_back(state, _restored)
     return _restored
 
 

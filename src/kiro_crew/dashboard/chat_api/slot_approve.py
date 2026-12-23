@@ -531,10 +531,8 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             return _deny_trust_pattern(name, request_id, original_action, "pattern_underivable")
         else:
             from kiro_crew.dashboard import mode_scope
-            from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
 
             mode_scope.begin_pick(state, owner, own=card_owner_set)
-            note_mode_pick(state, owner)
             if card_owner_set:
                 # The card's Trust takes effect here: its own-pick mark is final.
                 mode_scope.note_own_pick(state, owner, True)
@@ -798,11 +796,6 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     else:
         fut.set_result(resolved)
         resolution = None
-    if card_pick is not None:
-        from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
-
-        # The card's Reads settled the card; its turn sets the mode next.
-        note_mode_pick(state, owner)
     if card_pick is not None and card_owner_set:
         from kiro_crew.dashboard import mode_scope
 
@@ -848,10 +841,6 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
 
         # On disk before the press is answered, as a picker pick is.
         await mode_scope.record_or_notify(state)
-    elif card_pick is not None:
-        from kiro_crew.dashboard.chat_trust_restart import overridden_record_removed
-
-        await overridden_record_removed(state)
     if original_action in ("trust", "yolo"):
         # A Kiro Workflows step that asked under this chat's previous mode is
         # judged again. The press answered one request and approves no other

@@ -114,6 +114,10 @@ async def _booted_with_mode(home: Path, mode: str):
 
 async def _restore_and_report(state, held) -> None:
     """The boot's restore, and the report it starts, both run to the end."""
+    for name in (chat_trust_restart._RESTORED_ATTR, chat_trust_restart._ENDED_ATTR):
+        setattr(state, name, False)
+    setattr(state, chat_trust_restart._HELD_ATTR, held)
+    setattr(state, chat_trust_restart._BACK_ATTR, None)
     await chat_trust_restart.restore_or_report(state, held)
     report = chat_trust_restart.report_task(state)
     if report is not None:
@@ -405,9 +409,9 @@ class TestARecordItCannotTrustKeepsNothing:
     ) -> None:
         before = await _booted_with_mode(home, "trust")
         await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
-        real_boot_state = chat_trust_restart.restore_or_report
+        real_give_back = chat_trust_restart.give_back
 
-        async def _deny_on_the_policy_write(state, held):
+        def _deny_on_the_policy_write(state, slot):
             def _write(key, policy):
                 if policy == "auto":
                     # The ceiling denies Trust right as the restore publishes it.
@@ -417,9 +421,9 @@ class TestARecordItCannotTrustKeepsNothing:
                     )
 
             state.sessions.set_approval_policy.side_effect = _write
-            await real_boot_state(state, held)
+            real_give_back(state, slot)
 
-        monkeypatch.setattr(chat_trust_restart, "restore_or_report", _deny_on_the_policy_write)
+        monkeypatch.setattr(chat_trust_restart, "give_back", _deny_on_the_policy_write)
         after = await _boot(home)
         try:
             slot = after.get_slot(KEY)
@@ -437,8 +441,7 @@ class TestARecordItCannotTrustKeepsNothing:
         await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         async def _pick_then_crash(state, held):
-            chat_trust_restart.note_mode_pick(state, state.get_slot(KEY))
-            await chat_trust_restart.overridden_record_removed(state)
+            await _pick(state, KEY, "normal")
 
         with monkeypatch.context() as crash:
             crash.setattr(chat_trust_restart, "restore_or_report", _pick_then_crash)
@@ -480,8 +483,7 @@ class TestARecordItCannotTrustKeepsNothing:
         await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         async def _pick_flush_then_crash(state, held):
-            chat_trust_restart.note_mode_pick(state, state.get_slot(KEY))
-            await chat_trust_restart.overridden_record_removed(state)
+            await _pick(state, KEY, "normal")
             state._flush_dirty_slots()
 
         with monkeypatch.context() as crash:
@@ -494,15 +496,14 @@ class TestARecordItCannotTrustKeepsNothing:
     async def test_a_pick_made_while_the_boot_restores_wins(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The owner picks Normal on the chat after it came back but before the kept
-        # restore reached it: the restore must not put Trust back over that pick.
+        # The owner picks Normal on the chat after it came back but before the restore
+        # ended: the restore must not put Trust back over that pick.
         before = await _booted_with_mode(home, "trust")
         await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         real = chat_trust_restart.restore_or_report
 
         async def _owner_picks_first(state, held):
-            chat_trust_restart.note_mode_pick(state, state.get_slot(KEY))
-            await chat_trust_restart.overridden_record_removed(state)
+            await _pick(state, KEY, "normal")
             await real(state, held)
 
         monkeypatch.setattr(chat_trust_restart, "restore_or_report", _owner_picks_first)
@@ -922,9 +923,8 @@ class TestARemovalThatIsSlowOrFails:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("restore_first", [True, False])
-    @pytest.mark.parametrize("mode", ["normal", "trust_reads"])
     async def test_the_pick_wins_and_the_loop_goes_on(
-        self, home: Path, monkeypatch, slow_removal, mode: str, restore_first: bool
+        self, home: Path, monkeypatch, slow_removal, restore_first: bool
     ) -> None:
         before = await _booted_with_mode(home, "trust")
         await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
@@ -932,14 +932,16 @@ class TestARemovalThatIsSlowOrFails:
         real = chat_trust_restart.restore_or_report
 
         async def _pick_while_restoring(state, held) -> None:
-            pick = asyncio.create_task(_pick(state, KEY, mode))
+            # Another chat's mode is still to come back, so the record holds it.
+            other = chat_trust_restart.HeldMode("chat-9", "trust", "dashboard:chat-9", keep=True)
+            getattr(state, chat_trust_restart._WRITER_ATTR).pending = frozenset({other})
+            pick = asyncio.create_task(_pick(state, KEY, "normal"))
             # The loop turns here while the removal waits.
             await async_wait_until(slow_removal.begun.is_set)
             assert slow_removal.thread is not threading.main_thread()
             if restore_first:
                 await real(state, held)
-                # Reads is saved first, so it is applied after the restore, over the old Trust.
-                assert state.get_slot(KEY)._trust is (mode == "trust_reads")
+                assert state.get_slot(KEY)._trust is False
             assert not pick.done(), "answered while the old record was still on disk"
             slow_removal.go.set()
             await pick
@@ -956,7 +958,6 @@ class TestARemovalThatIsSlowOrFails:
         # A crash right after the answer brings no Trust back.
         again = await _boot(home)
         assert again.get_slot(KEY)._trust is False
-        assert again.get_slot(KEY)._trust_reads is (mode == "trust_reads")
         await _settle(again)
 
     @pytest.mark.asyncio

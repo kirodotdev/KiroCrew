@@ -94,11 +94,6 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const status = useAppSelector(s => s.dashboard.status)
   const [refusedFrame, setRefusedFrame] = useState<typeof status | undefined>(undefined)
   const yoloRefused = refusedFrame !== undefined
-  // The route takes no press until every chat is back. The list's label says so before
-  // the press; a press that beat the label waits the same way, until the next frame.
-  const chatsRestoring = useAppSelector(s => s.dashboard.slotsListPartial && s.dashboard.slotsRestoring != null)
-  const [loadingFrame, setLoadingFrame] = useState<typeof status | undefined>(undefined)
-  const chatsLoading = chatsRestoring || (loadingFrame !== undefined && loadingFrame === status)
   const pressPending = useAllChatsPressInFlight()
   // The stored value a save landed but the disk did not confirm would survive a
   // power loss. A refused save keeps it; a confirmed one ends it.
@@ -155,7 +150,6 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
         }
         setApplyFailed(i18nT('settings.chat.defaultApprovalMode.apply_changed'))
       }
-      else if (code === 'chats_loading') setLoadingFrame(status)
       else if (code === 'mode_disabled_by_policy') setApplyFailed(i18nT('components.approvalModePicker.mode_disabled_by_policy'))
       else if (code === 'gateway_yolo_on') setRefusedFrame(status)
       else setApplyFailed(saveFailureText(e, i18nT('settings.chat.defaultApprovalMode.apply_failed')))
@@ -184,7 +178,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       return
     }
     // Until the first status frame the policy is unknown: the switch could send a blocked mode.
-    if (!loaded || !statusKnown || save.isPending || blocked || gatewayYolo || chatsLoading || !claimAllChatsPress()) return
+    if (!loaded || !statusKnown || save.isPending || blocked || gatewayYolo || !claimAllChatsPress()) return
     setApplyFailed('')
     setRefusedFrame(undefined)
     // Only this answer may write a receipt: an older one must not stand beside its failure.
@@ -196,9 +190,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   // The answer to the switch, while it is on.
   const done = applyOn && applied !== null && applied.mode === current
   // The row shows only the field and the switch: the (i) says what each reaches. A
-  // note is left only for a stored mode the policy blocks, or a switch that waits.
-  const note = blocked ? i18nT('settings.chat.defaultApprovalMode.policy_fallback', { mode: modeLabel(current) })
-    : chatsLoading && !gatewayYolo ? i18nT('settings.chat.defaultApprovalMode.apply_loading') : ''
+  // note is left only for a stored mode the policy blocks.
+  const note = blocked ? i18nT('settings.chat.defaultApprovalMode.policy_fallback', { mode: modeLabel(current) }) : ''
 
   return (
     // The row is the card's own child, so it keeps the card's row padding.
@@ -248,7 +241,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
                 id={switchId}
                 checked={applyOn}
                 onChange={setApplyToOpenChats}
-                disabled={disabled || !statusKnown || save.isPending || gatewayYolo || chatsLoading}
+                disabled={disabled || !statusKnown || save.isPending || gatewayYolo}
                 busy={pressPending}
                 label={i18nT('settings.chat.defaultApprovalMode.apply_to_open_chats')}
               />

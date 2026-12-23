@@ -721,6 +721,8 @@ async def restore_open_slots_async(
     and the finally sets it back to ``(0, 0)``: the passes after this one still add
     chats. Any other call leaves it alone.
     """
+    from kiro_crew.dashboard import chat_trust_restart, mode_scope
+
     restored = 0
     counting = getattr(state, "restore_progress", None) is not None
     state.restoring_open_slots = True
@@ -865,9 +867,13 @@ async def restore_open_slots_async(
                     logger.debug("restore_open_slots: rehydrate failed for %s", key, exc_info=True)
                     unrestored.add(key)
                     dropped.add(key)
+                _recovered_slot = state._slots.get(key)
+                if _recovered_slot is not None:
+                    # In the step that built the chat: nobody sees it in another mode.
+                    chat_trust_restart.give_back(state, _recovered_slot)
+                    await mode_scope.reach_late_chats(state)
                 # Same recovery as the inline driver, with the spool read awaited:
                 # this driver runs on the loop, where a scan would stall the gateway.
-                _recovered_slot = state._slots.get(key)
                 # A sidebar row recovers its claims when its window loads.
                 if _recovered_slot is not None and not _recovered_slot.window_pending:
                     await _recover_mcp_app_claims_async(_recovered_slot)
@@ -1036,6 +1042,8 @@ async def restore_recent_sessions_async(
     Yielding per session is kept alongside the offload: the apply half still runs
     here, so the loop must get a turn between sessions.
     """
+    from kiro_crew.dashboard import chat_trust_restart, mode_scope
+
     if not state.conversation_log:
         return 0
     restored = 0
@@ -1144,10 +1152,14 @@ async def restore_recent_sessions_async(
                 logger.debug("restore_recent_sessions: restore failed for %s", key, exc_info=True)
                 continue
             restored += 1
+            _recovered_slot = state._slots.get(slot_name)
+            if _recovered_slot is not None:
+                # As in the open-tab driver: its mode comes in the step that built it.
+                chat_trust_restart.give_back(state, _recovered_slot)
+                await mode_scope.reach_late_chats(state)
             # Same recovery, with the spool read awaited: this driver is
             # loop-affine, so a scan here would stall the gateway. A sidebar row
             # recovers its claims when its window loads.
-            _recovered_slot = state._slots.get(slot_name)
             if _recovered_slot is not None and not _recovered_slot.window_pending:
                 await _recover_mcp_app_claims_async(_recovered_slot)
             if on_restored is not None and _recovered_slot is not None:
