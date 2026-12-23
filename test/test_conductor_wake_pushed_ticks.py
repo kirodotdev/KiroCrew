@@ -629,3 +629,16 @@ def test_a_capped_items_pair_clears_once_its_window_empties():
     now = 5.0 + window + 1.0
     assert conductor_wake._admit(svc, "L", item, now) is True
     assert ("L", item) not in svc._pull_forward_capped
+
+
+def test_a_push_a_backing_off_loop_refuses_costs_the_item_nothing():
+    """The loop's own tick reads those writes; once it recovers the item may wake it."""
+    svc = _admit_svc()
+    svc._firing = set()
+    svc._ledger_backoff_paid = {"L": 0}
+    for n in range(conductor_wake.ITEM_PULLS_PER_HOUR + 1):
+        assert conductor_wake._admit(svc, "L", "it_a", float(n)) is True
+    assert svc._pull_forward_counts == {}
+    svc._firing = {"L"}  # its recovery cycle remembers a push, so that one is counted
+    assert conductor_wake._admit(svc, "L", "it_a", 99.0) is True
+    assert svc._pull_forward_counts == {"L": {"it_a": [99.0]}}

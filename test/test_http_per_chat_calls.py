@@ -629,3 +629,62 @@ async def test_a_list_another_session_asked_meanwhile_does_not_hide_the_change(s
     server.script["tools/list"] = ask_live
     await await_until(_call(chat, 1, "navigate"), what="the call")
     assert chat.events.get_nowait()["method"] == "notifications/tools/list_changed"
+
+
+async def test_a_closed_session_starts_registers_and_sends_nothing(servers):
+    copy = _copy(servers)
+    gone, chat = _session(copy), _session(copy)
+    gone.close()
+    # Its DELETE was answered while this request still waited on the front.
+    for msg in (_resource("subscribe", "page://1"), _resource("read", "page://1")):
+        assert "error" in await gone.request(msg)
+    assert not servers[0].opening.is_set()
+    assert "result" in await chat.request(_resource("subscribe", "page://1"))
+    assert "error" in await gone.request(_resource("subscribe", "page://1"))
+    with pytest.raises(ConnectionError):
+        await gone.send({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
+    assert copy._subscribers == {"page://1": {chat: None}} and not gone.outstanding
+    assert "result" in await chat.request(_resource("unsubscribe", "page://1"))
+    assert len(servers[0].calls("resources/unsubscribe")) == 1
+
+
+async def test_a_session_that_closes_before_its_resend_is_not_run_again(servers):
+    server = _Scripted()
+    copy = _copy([server])
+    chat = _session(copy)
+
+    async def replaced(msg: dict[str, Any], _reply: Any) -> dict[str, Any]:
+        chat.close()
+        message = http_per_chat.NOT_RUN_PREFIX + "exit rc=-9"
+        return {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": message}}
+
+    server.script["tools/call"] = replaced
+    assert "error" in await await_until(_call(chat, 1, "navigate"), what="the call")
+    assert len(server.calls()) == 1
+
+
+@pytest.mark.parametrize("how", ["cancelled", "hung up"])
+async def test_a_call_its_client_left_still_settles_what_it_did(servers, how):
+    """The daemon finishes an unsubscribe, and a tool may have run, whoever left."""
+    server = _Scripted()
+    copy = _copy([server])
+    chat = _session(copy)
+    told: list[bool] = []
+    assert "result" in await chat.request(_resource("subscribe", "page://1"))
+    chat.stateful = False
+    chat.on_state_changed = lambda: told.append(chat.stateful)
+    asked = asyncio.Event()
+
+    async def left(msg: dict[str, Any], _reply: Any) -> dict[str, Any]:
+        asked.set()
+        if how == "hung up":
+            await asyncio.Event().wait()
+        return {"jsonrpc": "2.0", "id": msg["id"], "error": http_front_events.CANCELLED}
+
+    server.script["page://1"] = left
+    ending = asyncio.ensure_future(chat.request(_resource("unsubscribe", "page://1")))
+    await await_until(asked, what="the unsubscribe at the server")
+    if how == "hung up":
+        ending.cancel()
+    await asyncio.wait([ending])
+    assert copy._subscribers == {} and chat.stateful and told == [True]

@@ -887,6 +887,8 @@ class PerChatCopy:
     async def _forward(
         self, session: "PerChatSession", msg: dict[str, Any], inner: str, resent: bool = False
     ) -> dict[str, Any]:
+        if session.closed:  # its close found nothing of this call to take back
+            return _unserved(msg, "the chat's session ended")
         failure = await self._ensure(session.open_virtual, session.admit)
         if inner not in session.unsent:
             return _unserved(msg, "request cancelled")
@@ -928,12 +930,16 @@ class PerChatCopy:
             lost = f"the MCP server {self.server!r} ended mid-call, so {OUTCOME_UNKNOWN}"
             self._note_state_lost()
             if stateful and session.state_lost:
-                session.state_lost = False  # said here
+                session.told_state_lost()  # said here
                 lost = f"{lost}. {STATE_GONE}"
             return _unserved(msg, lost)
         except asyncio.CancelledError:
             if not session.closed:
                 self._left[inner] = session
+                if stateful:
+                    session.ran_stateful()  # nobody reads its answer, but it may have run
+                if method == _UNSUBSCRIBE:
+                    self._subscription_answered(session, msg, True)
             raise
         finally:
             if callers is not None:
@@ -952,12 +958,11 @@ class PerChatCopy:
                     session.unsent.add(inner)
                     return await self._forward(session, msg, inner, resent=True)
             elif stateful and session.state_lost:
-                session.state_lost = False  # said here
+                session.told_state_lost()  # said here
                 said = f"{reply['error']['message']}. {STATE_GONE}"
                 reply = dict(reply, error=dict(reply["error"], message=said))
-        elif stateful and not session.stateful:
-            session.stateful = True
-            session.on_stateful()
+        elif stateful:
+            session.ran_stateful()
         if method in _LIST_METHODS:
             digest = _list_digest(reply)
             if digest is not None:
@@ -965,7 +970,9 @@ class PerChatCopy:
             await self._note_list(method, msg.get("params"), reply)
         elif method in (_SUBSCRIBE, _UNSUBSCRIBE):
             if method == _UNSUBSCRIBE or not held_before:  # a refused repeat drops no hold
-                self._subscription_answered(session, msg, "result" in reply)
+                # The daemon finishes an unsubscribe its client cancelled (``backend_stubs``).
+                ended = method == _UNSUBSCRIBE and reply.get("error") is CANCELLED
+                self._subscription_answered(session, msg, ended or "result" in reply)
         elif method == "logging/setLevel" and "result" in reply:
             params = msg.get("params")
             self.log_level = params.get("level") if isinstance(params, dict) else None
@@ -981,7 +988,7 @@ class PerChatCopy:
 
     def _state_lost_answer(self, session: "PerChatSession", msg: dict[str, Any]) -> dict[str, Any]:
         """The first call after the copy ended: not run, and why. The next one runs."""
-        session.state_lost = False
+        session.told_state_lost()
         logger.info("http_per_chat: %r restarted; its chat is told its state is gone", self.server)
         said = f"the MCP server {self.server!r} had stopped and was started again. {STATE_GONE}"
         return _error(msg.get("id"), f"{said} This call was not run.")
@@ -1220,8 +1227,8 @@ class PerChatSession:
         #: (:meth:`PerChatCopy._note_state_lost`).
         self.stateful = False
         self.state_lost = False
-        #: Told when :attr:`stateful` is set, for the next daemon (``http_front_carry``).
-        self.on_stateful: Callable[[], None] = lambda: None
+        #: Told when either changes what the next daemon should know (``http_front_carry``).
+        self.on_state_changed: Callable[[], None] = lambda: None
         self.closed = False
         #: Set by :meth:`close`: wakes this session's GET streams (``http_front._next_event``).
         self.ended = asyncio.Event()
@@ -1237,6 +1244,17 @@ class PerChatSession:
         #: Refusals of the server requests queued at :meth:`close`, held until done.
         self._refusals: set[asyncio.Future[None]] = set()
         copy.sessions[self.session_id] = self
+
+    def ran_stateful(self) -> None:
+        """A call of this session that can hold state ran, or may have."""
+        if not self.stateful:
+            self.stateful = True
+            self.on_state_changed()
+
+    def told_state_lost(self) -> None:
+        """The client reads now that its state is gone: no notice is owed."""
+        self.state_lost = False
+        self.on_state_changed()
 
     def push(self, msg: dict[str, Any]) -> list[dict[str, Any]]:
         """Queue *msg*; the server requests a full queue dropped for it, for the caller to refuse."""
@@ -1273,6 +1291,8 @@ class PerChatSession:
             logger.debug("http_per_chat: %r closed before the refusal", self.server)
 
     async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
+        if self.closed:
+            return _unserved(msg, "the chat's session ended")
         method = msg.get("method")
         if method == "initialize":
             return await self._initialize(msg)
@@ -1312,6 +1332,8 @@ class PerChatSession:
         return _unserved(msg, f"the MCP server {self.server!r} gave no handshake answer")
 
     async def send(self, msg: dict[str, Any]) -> None:
+        if self.closed:  # as ``http_front._VirtualSession`` answers
+            raise ConnectionError("the MCP session is closed")
         if "method" not in msg:
             await self.copy.answer(self, msg)
             return

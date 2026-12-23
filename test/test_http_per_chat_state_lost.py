@@ -300,3 +300,18 @@ async def test_a_rebuilt_session_is_told_its_state_is_gone_only_if_it_had_some(s
         told = _said(await _ask(rebuilt, "click"))
         assert http_per_chat.STATE_GONE in told and "not run" in told
     assert "result" in await _ask(rebuilt, "navigate")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("told_by", ["the next call", "the call the end cut"])
+async def test_a_notice_given_is_not_owed_on_the_next_daemon(server, told_by):
+    grant, session = _grant(None), _chat(server)
+    grant.sessions[session.session_id] = session
+    http_front_carry.note_handshake(grant, session, {"result": {}})
+    await _ask(session, "login")
+    pong = grant.changed
+    if told_by == "the next call":
+        server.kill()
+    assert http_per_chat.STATE_GONE in _said(await _ask(session, "cut"))
+    assert grant.changed > pong  # so the next pong's answer takes the mark back
+    assert http_front_carry._sessions(grant) == {session.session_id: session.told}
