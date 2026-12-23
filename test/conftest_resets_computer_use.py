@@ -98,6 +98,7 @@ def _fresh_computer_use_gateway_facts():
     says this process is a gateway, which lets the private desktop's owner start, and
     ``private_desktop._shared`` is the owner a read made, with its offer read from an
     earlier test's environment and home; each goes back to none, the owner stopped.
+    ``private_desktop._presence`` is the live view's last look for a desktop session.
     """
 
     def clear():
@@ -110,6 +111,7 @@ def _fresh_computer_use_gateway_facts():
         desktop = sys.modules.get("kiro_crew.computer_use.private_desktop")
         if desktop is not None:
             desktop.shutdown_shared(forget=True)
+            desktop._presence = None
 
     clear()
     try:

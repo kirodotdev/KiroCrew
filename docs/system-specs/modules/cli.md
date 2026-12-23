@@ -3696,6 +3696,9 @@ pins the contract.
     Linux 2 runs `npx` servers on an nvm Node that does not load.
     `PATH` is the installer's, behind `~/.local/bin`, mise's shims, the nvm
     version bin dirs found on it, and the system dirs (`service_path()`).
+    An installer entry that is not absolute (`.`, `node_modules/.bin`), or
+    that has a control character, is left out, as the cutover's `PATH` leaves
+    it out (`inheritable_path_entry()`).
     Under `sudo`, whose `secure_path` names no nvm dir, entries under root's
     home are dropped and the `SUDO_USER` account's nvm Node is read from its
     passwd home instead: `~/.nvm`, then `~/.config/nvm`, the version
@@ -3849,6 +3852,13 @@ pins the contract.
     an operator who wants core files sets `LimitCORE=infinity` in a drop-in
     (`systemctl [--user] edit kirocrew`). An installed unit keeps its text
     until `kirocrew service install` re-renders it.
+  - No journal level prefix: `SyslogLevelPrefix=no`. stdout and stderr go to
+    the journal, where a line that starts with `<N>` would set its own
+    priority. The gateway writes no such prefix itself, so one can only come
+    from a logged value that holds a line break. With the setting off every
+    line is filed at the stream's own priority, its text unchanged. An
+    installed unit keeps its text until `kirocrew service install` re-renders
+    it.
   - **A home another gateway already serves is not retried.** `kirocrew
     gateway` takes `<home>/gateway.lock` before it binds anything. One
     predicate decides whether a refusal is the kind a restart cannot heal:

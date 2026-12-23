@@ -429,6 +429,11 @@ def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
         # multi-GB gateway cannot exit, or restart, until its core has streamed,
         # which can take that service's whole 5-minute cap.
         "LimitCORE=0\n"
+        # stdout and stderr go to the journal, where a line that starts with
+        # `<N>` sets its own priority (sd-daemon(3)). The gateway writes no such
+        # prefix itself, so one can only come from a logged value that holds a
+        # line break: every line is passed on as written.
+        "SyslogLevelPrefix=no\n"
         f"{env_lines}"
         "\n"
         "[Install]\n"

@@ -15,9 +15,16 @@ gates read these lists, and this module imports no other part of the path floor.
 
 from __future__ import annotations
 
+import sys as _sys
+
 from kiro_crew.agent_sdk import host_auth, native_allow_stores
 from kiro_crew.apps import credential_masks
-from kiro_crew.identity_stores import AUTH_SQLITE_DB, AUTH_SQLITE_SIDECAR_SUFFIXES, fenced_home_dirs
+from kiro_crew.identity_stores import (
+    AUTH_SQLITE_DB,
+    AUTH_SQLITE_SIDECAR_SUFFIXES,
+    fenced_home_dirs,
+    override_anchored_leaves,
+)
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 
 # ── Sensitive Paths ──
@@ -53,14 +60,37 @@ _DESKTOP_USER_DATA_PARENTS = (".config", "Library/Application Support", "AppData
 #: Chromium's ``Network`` folder under the desktop app's ``userData`` holds its
 #: cookie jar, and so the persistent ``mc_token_<port>`` dashboard session cookie
 #: the gateway sets for the app. Only ``Network`` is fenced: the sibling ``logs``
-#: folder stays readable for ``kirocrew desktop``. Home-anchored, so an
-#: ``XDG_CONFIG_HOME`` or ``APPDATA`` outside the home is not covered.
+#: folder stays readable for ``kirocrew desktop``. The Windows rows follow ``APPDATA`` too
+#: (``_APPDATA_ANCHORED_LEAVES``); an ``XDG_CONFIG_HOME`` outside the home is not covered.
 _DESKTOP_COOKIE_DIRS = [
     f"{parent}/{name}/Network"
     for parent in _DESKTOP_USER_DATA_PARENTS
     for name in _DESKTOP_PACKAGE_NAMES
 ]
 
+#: GnuPG's Windows home and the desktop app's Windows cookie jars, re-anchored on Windows under
+#: ``%APPDATA%``, which folder redirection or a roaming profile can move off ``~/AppData/Roaming``.
+#: Deny-only rows in ``host_auth.override_anchored_leaves``' shape ``(leaf, (variable,), under)``.
+_APPDATA_ANCHORED_LEAVES = tuple(
+    (leaf, ("APPDATA",), leaf.split("/", 2)[2])
+    for leaf in ("AppData/Roaming/gnupg", *_DESKTOP_COOKIE_DIRS)
+    if leaf.startswith("AppData/Roaming/") and _sys.platform == "win32"
+)
+#: Every row re-anchored under a Windows profile folder (none off Windows). Under a root off the
+#: drive of both home spellings (another drive or a share) these are refused by spelling only:
+#: never resolved or masked there, so these rows make no gate decision or harness start wait on it.
+_PROFILE_FOLDER_LEAVES = frozenset(
+    leaf
+    for leaf, _envs, _under in (*_APPDATA_ANCHORED_LEAVES, *override_anchored_leaves())
+    if leaf.startswith("AppData/")
+)
+#: The root variables only those rows name, resolved only on the logical home's drive.
+_PROFILE_FOLDER_ONLY_ENVS = frozenset(
+    env
+    for leaf, envs, _under in (*_APPDATA_ANCHORED_LEAVES, *override_anchored_leaves())
+    if leaf in _PROFILE_FOLDER_LEAVES
+    for env in envs
+).difference(host_auth.home_override_env_vars(), native_allow_stores.override_env_vars())
 
 _SENSITIVE_HOME_DIRS: list[str] = [
     _KAS_KEYS_DIR,
@@ -72,7 +102,7 @@ _SENSITIVE_HOME_DIRS: list[str] = [
     ".ssh",
     ".gnupg",
     ".gpg",
-    # GnuPG for Windows' default home, ``%APPDATA%\gnupg``.
+    # GnuPG for Windows' default home, ``%APPDATA%\gnupg`` (``_APPDATA_ANCHORED_LEAVES``).
     "AppData/Roaming/gnupg",
     ".config/gcloud",
     ".azure",
@@ -138,10 +168,9 @@ _SENSITIVE_HOME_DIRS: list[str] = [
     #
     # Windows layouts: current kiro-cli writes the local, non-roaming app-data
     # directory (%LOCALAPPDATA% defaults to ~/AppData/Local); the Roaming entries
-    # cover layouts that used %APPDATA% (defaults to ~/AppData/Roaming). These
-    # matchers are home-anchored, so a profile redirected outside the home
-    # directory is not covered -- the default location is what agent file tools
-    # can reach by a fixed relative path.
+    # cover layouts that used %APPDATA% (defaults to ~/AppData/Roaming). Each row is also
+    # re-anchored under its variable (``identity_stores.override_anchored_leaves``), so a
+    # profile folder redirected outside the home directory is covered as well.
     *fenced_home_dirs(),
 ]
 

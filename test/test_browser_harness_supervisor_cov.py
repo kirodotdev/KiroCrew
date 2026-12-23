@@ -56,6 +56,8 @@ class _Relay:
         self._fail = fail_close_targets
         self.start_gate: asyncio.Event | None = None
         self.started = asyncio.Event()
+        self.ended: list[int] = []
+        self.end_call = self.ended.append
 
     async def start(self, upstream: Any) -> str:
         self.started.set()
@@ -399,6 +401,7 @@ async def test_call_reuses_a_live_worker_discards_a_fatal_one_and_raises_failure
     with pytest.raises(supervisor.HelperError, match="timed out"):
         await sup.call("wait_for_load", timeout=5)
     assert live.worker is None and stopped == [first]
+    assert live.relay.ended == [sent[1]["id"]], "what that call attached is let go of"
     with pytest.raises(supervisor.HelperError, match="helper failed"):
         await sup.call("current_tab")
     assert sent[2]["proc"] is replacements[0], "the next call starts a fresh worker"

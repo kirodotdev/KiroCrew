@@ -107,6 +107,53 @@ def test_a_process_in_this_mount_namespace_is_not_read(home, proc):
     assert _scan(home, proc) == []
 
 
+#: The four bytes the kernel octal-escapes in a mount point; it writes every other as is.
+_ESCAPED = {b"\\": b"\\134", b" ": b"\\040", b"\t": b"\\011", b"\n": b"\\012"}
+
+#: Each kind of name a data home can hold, as the raw bytes of its last component.
+_NAMES = {
+    "plain": b"ab",
+    "space": b"a b",
+    "tab": b"a\tb",
+    "newline": b"a\nb",
+    "backslash": b"a\\b",
+    "carriage return": b"a\rb",
+    "vertical tab": b"a\x0bb",
+    "form feed": b"a\x0cb",
+    "next line": "a\u0085b".encode(),
+    "no-break space": "a\u00a0b".encode(),
+    "line separator": "a\u2028b".encode(),
+    "not UTF-8": b"a\xffb",
+}
+
+
+def _kernel_mountinfo(*points: bytes) -> bytes:
+    """A ``mountinfo`` table of *points* as the kernel writes it."""
+    lines = [
+        b"%d 1 0:1 / %s rw - tmpfs none rw\n"
+        % (n, b"".join(_ESCAPED.get(point[i : i + 1], point[i : i + 1]) for i in range(len(point))))
+        for n, point in enumerate((b"/", *points), start=100)
+    ]
+    return b"".join(lines)
+
+
+@pytest.mark.parametrize("masks_both", [False, True], ids=["masks only the old dir", "masks both"])
+@pytest.mark.parametrize("kind", list(_NAMES))
+def test_a_home_holding_each_kind_of_byte_is_judged(proc, tmp_path, kind, masks_both):
+    try:
+        home = Path(os.path.realpath(tmp_path / os.fsdecode(b"home " + _NAMES[kind])))
+        home.mkdir()
+    except (OSError, UnicodeError):
+        pytest.skip("this file system cannot hold that name")
+    raw = os.fsencode(home)
+    points = [raw + b"/" + MASKED.encode()]
+    if masks_both:
+        points.append(raw + b"/" + UNCOVERED.encode())
+    base = _process(proc, 4010)
+    (base / "mountinfo").write_bytes(_kernel_mountinfo(*points))
+    assert _scan(home, proc) == ([] if masks_both else [4010])
+
+
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads anything")
 def test_a_process_whose_mounts_cannot_be_read_is_named(home, proc):
     base = _process(proc, 4007)
