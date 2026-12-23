@@ -41,11 +41,10 @@ from typing import TYPE_CHECKING, Any
 import yarl
 from aiohttp import web
 
-from kiro_crew.dashboard.prompt_above import PROMPT_ABOVE_SCAN_ROWS, newest_durable_prompt_before
+from kiro_crew.dashboard.prompt_above import is_opener_row
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
-    from kiro_crew.history import ConversationLog
 
 logger = logging.getLogger(__name__)
 
@@ -244,26 +243,29 @@ def card_turn_cron_tool_refusal(
     return refusal
 
 
-def latest_user_row_is_card(messages: list[dict]) -> bool:
-    """Whether the newest user row in *messages* is a Dashboard card's.
+def _says_card(row: dict) -> bool | None:
+    """Whether *row* makes the request it belongs to a card's; None when it does not say.
+
+    The prompt that opened the turn says. A steer is part of the turn above it, so it
+    says only when it carries the mark itself.
+    """
+    if row.get("role") == "user" and (row.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True:
+        return True
+    return False if is_opener_row(row) else None
+
+
+def latest_user_row_is_card(messages: list[Any], *, unknown: bool = True) -> bool:
+    """Whether the newest request in *messages* is a Dashboard card's.
 
     Continue and retry re-run "the user's most recent request"; when that request is a
-    card's, the re-run is a card turn too.
+    card's, the re-run is a card turn too. *messages* may be ``request_rows``' answer:
+    its None, a request that cannot be found, answers *unknown*.
     """
     for row in reversed(messages):
-        if row.get("role") == "user":
-            return (row.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True
+        said = unknown if row is None else _says_card(row)
+        if said is not None:
+            return said
     return False
-
-
-def older_request_is_card(conv_log: ConversationLog, key: str, before: int) -> bool | None:
-    """Whether the newest request among *key*'s saved rows ``[0, before)`` is a card's.
-
-    :func:`latest_user_row_is_card` for a window a long turn has pushed its request out
-    of. BLOCKING. None when no request is found within ``PROMPT_ABOVE_SCAN_ROWS`` rows.
-    """
-    found = newest_durable_prompt_before(conv_log, key, before, budget=PROMPT_ABOVE_SCAN_ROWS)
-    return None if found is None else (found[1].get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True
 
 
 def card_turn_running(session_key: str) -> bool:

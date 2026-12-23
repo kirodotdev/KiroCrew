@@ -62,13 +62,29 @@ them). A turn of 499 or more tool rows pushes its own request out of the 500-row
 window, and `is_turn_interrupted` still reads a trailing error row there as an
 interruption, so the bulk Resume offers the chat. An error row or notices alone
 over older rows stay refused with `slot_empty`. `continue_slot_turn` applies the
-same guard and reads that request from the saved rows off the loop
-(`card_send.older_request_is_card`) only for its Dashboard-card mark, which the
-continuation keeps. On a window with no floor, a request the read does not find
-(a heartbeat prompt opened the turn, or the request is more than
-`PROMPT_ABOVE_SCAN_ROWS` rows up) is taken as a card's, so the continuation never
-gets a person's authority the request may not have had. When the read fails or an
-older-row count moved before the guard runs, the window alone decides. The slot
+same guard and, when the window holds no prompt that opened a turn, reads that
+request from the saved rows once, off the loop (`prompt_above.rows_above_window`).
+Three checks judge the window and those rows as one list: the Dashboard-card mark
+(`card_send.latest_user_row_is_card`) and the outside mark
+(`outside_text.request_is_outside`), which the continuation keeps, and whether the
+request is an app's (`crew_api_app_turn.app_request_replay_refused`), which refuses the
+Continue. A steer (`meta.steer`) is part of the turn above it, so it never stands for
+the request (`prompt_above.is_opener_row`). It answers only when it carries a mark
+itself. The read goes newest first: each transcript's live rows, then the rows a size
+rotation archived from it (`history_archive_text.rotated_rows_newest_first`), then the
+tab's transcript before it. So a request in the archive answers like any other. A
+request is out of reach only when it is more than `PROMPT_ABOVE_SCAN_ROWS` rows up, or
+when the rows on the way cannot be read: the transcripts changed during the read, or an
+archive segment is gone, damaged, or shorter than it was written. Nothing above such a
+segment is read. The continuation then takes both limits,
+unless a row of the crew's own (a loop's, a cron delivery's) opened the newest turn and
+says it took the chat's mode (`outside_text.crew_opened`). Only then does an owner's
+own Continue ask for approval in a chat set to Trust or YOLO; their next message has the
+chat's mode again. On a window with no
+floor, a chat with no request at all (a heartbeat prompt opened the turn) is taken as
+a card's, so the continuation never gets a person's authority the request may not have
+had. When the read fails or an older-row count moved before the guard runs, the window
+alone decides whether there is something to continue. The slot
 row carries the guard's answer as `has_conversation`, which
 `selectContinuable` takes when the rows the tab loaded hold no floor, and the bulk
 Resume's notice gives `slot_empty` a sentence of its own.

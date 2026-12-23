@@ -407,12 +407,12 @@ def test_a_long_turn_with_no_request_on_disk_continues_with_a_cards_limits(tmp_p
 def test_a_long_turn_whose_request_cannot_be_read_keeps_the_window_answer(
     tmp_path, dispatched, monkeypatch
 ):
-    from kiro_crew.dashboard import card_send
+    from kiro_crew.dashboard import prompt_above
 
     def unreadable(*_args):
         raise OSError("transcript unreadable")
 
-    monkeypatch.setattr(card_send, "older_request_is_card", unreadable)
+    monkeypatch.setattr(prompt_above, "_request_rows_before", unreadable)
     state = _make_state(tmp_path)
     slot = _cut_long_turn(state)
 
@@ -426,16 +426,16 @@ def test_a_long_turn_whose_request_cannot_be_read_keeps_the_window_answer(
 def test_a_long_turn_whose_older_rows_moved_meanwhile_keeps_the_window_answer(
     tmp_path, dispatched, monkeypatch
 ):
-    from kiro_crew.dashboard import card_send
+    from kiro_crew.dashboard import prompt_above
 
     state = _make_state(tmp_path)
     slot = _cut_long_turn(state)
 
     def moved(*_args):
         slot._disk_older_count += 1
-        return False
+        return [{"role": "user", "content": "do it"}]
 
-    monkeypatch.setattr(card_send, "older_request_is_card", moved)
+    monkeypatch.setattr(prompt_above, "_request_rows_before", moved)
 
     out = _run(state)
 

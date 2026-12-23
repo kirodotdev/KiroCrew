@@ -287,16 +287,17 @@ async def continue_slot_turn(
             raise SlotContinueRefusal("slot is running", "slot_running")
         if slot._stopping or slot._stop_state != "idle":
             raise SlotContinueRefusal("a stop is in progress", "slot_stopping")
+        # Imported here: this module's functions run on chat_handlers' globals.
+        from kiro_crew.dashboard import prompt_above
         from kiro_crew.dashboard.crew_api_app_turn import (
             APP_ROW_REPLAY_CODE,
             APP_ROW_REPLAY_MESSAGE,
+            app_request_replay_refused,
             app_row_replay_refused,
         )
 
-        latest_user = next(
-            (row for row in reversed(slot.messages) if row.get("role") == "user"), None
-        )
-        if app_row_replay_refused(slot, latest_user) or any(
+        in_window = prompt_above.request_in_window(slot.messages)
+        if app_request_replay_refused(slot, in_window, whole=False) or any(
             app_row_replay_refused(slot, item) for item in slot._queue
         ):
             raise SlotContinueRefusal(APP_ROW_REPLAY_MESSAGE, APP_ROW_REPLAY_CODE)
@@ -341,31 +342,23 @@ async def continue_slot_turn(
         # A long turn can push the request it continues out of the window. The guard
         # below counts its tool rows over the older saved rows, as the slot row's
         # has_conversation does, and the older rows are read here only for that
-        # request's card and outside marks. Read before the probes, so prepare_dispatch stays the
-        # last await.
-        older_card: bool | None = None
-        older_outside = False
+        # request's marks: a card's, an outside person's, an app's. Read before the
+        # probes, so prepare_dispatch stays the last await.
         _owner_id = str(getattr(state, "owner_id", "") or "")
-        older_unread = False
         counts = (slot._disk_older_count, slot._disk_older_durable_count)
-        older_read = any(counts) and not any(row.get("role") == "user" for row in slot.messages)
-        if older_read and counts[0] and state.conversation_log is not None:
-            # Imported here: this module's functions run on chat_handlers' globals.
-            import asyncio
-
-            from kiro_crew.dashboard import card_send, outside_text
-
-            older = (state.conversation_log, slot_history_key(slot), counts[0])
-            try:
-                older_card = await asyncio.to_thread(card_send.older_request_is_card, *older)
-                older_outside = await asyncio.to_thread(
-                    outside_text.older_request_is_outside, *older, _owner_id
-                )
-            except Exception:
-                logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
-                older_unread = True
-            if replaced is not None and replaced():
-                raise SlotContinueRefusal("not found", "slot_not_found", status=404)
+        above = await prompt_above.rows_above_window(
+            getattr(state, "conversation_log", None),
+            slot_history_key(slot),
+            slot,
+            in_window,
+        )
+        if replaced is not None and replaced():
+            raise SlotContinueRefusal("not found", "slot_not_found", status=404)
+        # A request the window holds is judged above.
+        if above is not prompt_above.IN_WINDOW and app_request_replay_refused(
+            slot, prompt_above.request_rows(slot.messages, above)
+        ):
+            raise SlotContinueRefusal(APP_ROW_REPLAY_MESSAGE, APP_ROW_REPLAY_CODE)
         # Background sub-agents are still running (or waiting to start) for this
         # slot. `slot.running` is False here — the parent turn ENDS while its
         # children keep going — so nothing above catches this, and the widened
@@ -406,17 +399,12 @@ async def continue_slot_turn(
             await prepare_dispatch()
             if replaced is not None and replaced():
                 raise SlotContinueRefusal("not found", "slot_not_found", status=404)
-        # A failed read or a moved count leaves the window to decide. A request the
-        # read does not find, on a chat only the older rows make continuable, is
-        # taken as a card's: its limits, never a person's authority.
-        window_decides = older_unread or (
+        # A failed read or a moved count leaves the window to decide whether there is
+        # something to continue.
+        window_decides = above.unread or (
             (slot._disk_older_count, slot._disk_older_durable_count) != counts
         )
         floor = holds_conversation(slot.messages, older_rows=False)
-        if window_decides:
-            older_card = None
-        elif older_read and older_card is None and not floor:
-            older_card = True
         if not (floor if window_decides else _has_conversation(slot)):
             raise SlotContinueRefusal("nothing to continue", "slot_empty")
         # The same session start has already failed twice in a row with nothing
@@ -490,15 +478,18 @@ async def continue_slot_turn(
             # authenticated-human flag that gates session-mutating effects.
             # The request being continued is a Dashboard card's: so is the continuation, with
             # the same limits (the drain reads the mark off the entry).
-            _card_meta = (
-                {card_send.CARD_ORIGIN_META_KEY: True}
-                if older_card or card_send.latest_user_row_is_card(slot.messages)
-                else {}
-            )
-            _outside = (
-                directive_owner_origin is False
-                or older_outside
-                or outside_text.request_is_outside(slot.messages, _owner_id)
+            # A request that cannot be found takes both limits, unless the crew's own row
+            # opened this turn. A chat with no request at all, which only the older rows
+            # make continuable, is a card's too: never a person's authority.
+            _request = prompt_above.request_rows(slot.messages, above)
+            _is_card = card_send.latest_user_row_is_card(
+                _request,
+                unknown=above is not prompt_above.IN_WINDOW
+                and not outside_text.crew_opened(_request),
+            ) or not (floor or any(r is None or prompt_above.is_opener_row(r) for r in _request))
+            _card_meta = {card_send.CARD_ORIGIN_META_KEY: True} if _is_card else {}
+            _outside = directive_owner_origin is False or outside_text.request_is_outside(
+                _request, _owner_id
             )
             _resume_meta = {
                 **containment_meta(state, slot),

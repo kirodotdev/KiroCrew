@@ -927,14 +927,12 @@ class TestContinueKeepsWhoseRequestItIs:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("marked", [True, False])
     async def test_a_request_the_window_no_longer_holds(self, _patched, monkeypatch, marked):
-        from kiro_crew.dashboard import card_send, prompt_above
+        from kiro_crew.dashboard import prompt_above
         from kiro_crew.dashboard.chat_handlers import continue_slot_turn
 
         row = {"role": "user", "content": "do it", "meta": _OUTSIDE if marked else {}}
-        monkeypatch.setattr(card_send, "older_request_is_card", lambda *_a: False)
-        monkeypatch.setattr(
-            prompt_above, "newest_durable_prompt_before", lambda *_a, **_k: (0, row)
-        )
+        monkeypatch.setattr(prompt_above, "_rows_since_gap", lambda *_a: None)
+        monkeypatch.setattr(prompt_above, "_request_rows_before", lambda *_a: [row])
         slot = _ChatSlot("s")
         slot.append("assistant", "working on it", "msg msg-a")
         slot._disk_older_count = slot._disk_older_durable_count = 3

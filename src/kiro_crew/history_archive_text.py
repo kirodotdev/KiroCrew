@@ -260,6 +260,51 @@ def rotated_row_count(base_dir: Path, key: str, live: Path) -> int | None:
     return total
 
 
+def rotated_rows_newest_first(base_dir: Path, live: Path, rotations: int) -> Iterator[dict]:
+    """The rows ``read_rotated_messages`` serves for the transcript at *live*, newest first.
+
+    One segment is read at a time, so a caller that stops early reads no older one. Raises
+    ``OSError`` at the place of a segment that is gone, empty, damaged, or holds fewer rows
+    than it was written with (its header) or recorded with: the rows above it cannot be
+    joined to those already given. *rotations* is how many the transcript's header counts;
+    fewer segments than that means the oldest are gone. BLOCKING.
+    """
+    segments = rotated_segment_paths(base_dir, live.stem)
+    _head, known = _load_record(_record_file(base_dir, live.stem))
+    recorded = {
+        name: entry[2]
+        for name, entry in known.items()
+        if isinstance(entry, list) and len(entry) == 3 and type(entry[2]) is int and entry[2] > 0
+    }
+    gone = recorded.keys() - {path.name for path in segments}
+    # Names compare up to their second: a gone one of the same second counts as newer.
+    second = len(live.stem) + len("__YYYYMMDD-HHMMSS")
+    read = 0
+    for path in reversed(segments):
+        if any(name[:second] >= path.name[:second] for name in gone):
+            break
+        try:
+            head, _, body = path.read_text(encoding="utf-8").partition("\n")
+            header = json.loads(head)
+        except (ValueError, RecursionError) as exc:
+            raise OSError(f"rotated segment {path.name} is damaged") from exc
+        if isinstance(header, dict) and header.get("reason") != "rotate":
+            continue
+        rows = _segment_message_rows(body.split("\n"))
+        written = header.get("count") if isinstance(header, dict) else None
+        if (
+            not rows
+            or not isinstance(written, int)
+            or body.count("\n") < written
+            or len(rows) != recorded.get(path.name, len(rows))
+        ):
+            raise OSError(f"rotated segment {path.name} is damaged")
+        read += 1
+        yield from reversed(rows)
+    if gone or read < rotations:
+        raise OSError(f"an archive segment of {live.stem} is missing")
+
+
 def rotation_plan(
     base_dir: Path, live: Path, dropped: list[str], kept: list[str]
 ) -> tuple[int, str] | None:
