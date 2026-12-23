@@ -699,14 +699,17 @@ class HarnessSupervisor:
                 else:
                     handle.worker = worker
             assert worker is not None
-            request = {"id": next(self._request_ids), "helper": helper, "kwargs": kwargs}
+            call = next(self._request_ids)
+            request = {"id": call, "helper": helper, "kwargs": kwargs}
             try:
                 reply = await _worker_request(worker, request, self.call_timeout)
             except asyncio.CancelledError:
                 await self._discard_worker(handle, owner)
+                handle.relay.end_call(call)
                 raise
             if reply.get("fatal"):
                 await self._discard_worker(handle, owner)
+                handle.relay.end_call(call)
         if not reply.get("ok"):
             raise HelperError(str(reply.get("error") or "helper failed"))
         handle.last_ok_at = time.monotonic()

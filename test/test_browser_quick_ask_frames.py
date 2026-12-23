@@ -621,6 +621,9 @@ class FakeFrames:
     async def url_for_ref(self, tag: int) -> str:
         return IDMSA if tag == 1 else ""
 
+    async def held(self, _frame_id: str) -> bool:
+        return False
+
     async def slot_frames(self, n: int) -> list[str]:
         return ["F2"][:n]
 
