@@ -40,7 +40,9 @@ def _wire(monkeypatch) -> list[tuple]:
     monkeypatch.setattr(route, "_teammate_reader", not_teammate)
     monkeypatch.setattr(route, "_refuse_agent_caller", lambda *_a: None)
     monkeypatch.setattr(page_refresh, "run_page_refresh", run)
-    monkeypatch.setattr(route, "_sources", lambda _slug, _types=None: [{"type": "ci", "at": None}])
+    monkeypatch.setattr(
+        route, "_sources", lambda _slug, _member, _types=None: [{"type": "ci", "at": None}]
+    )
 
     async def no_jobs(_request: Any, _slug: str) -> dict[str, str]:
         return {}
@@ -77,7 +79,6 @@ def test_a_press_runs_the_scripts_and_a_second_press_inside_30s_is_refused(monke
 
 
 def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> None:
-    from kiro_crew import members as members_mod
     from kiro_crew.crew_log import projection
 
     package = {
@@ -89,7 +90,7 @@ def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> Non
         "refresh": [{"type": "ci", "every_min": 10}, {"type": "boom", "every_min": 10}],
     }
     monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
-    monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: {"slot_key": "s1"})
+    monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "s1")
     value = {
         "latest": {"ci": {"data": {}, "at": "2026-12-17T18:00:00+00:00", "writer": "cron:j1"}},
         "failures": [
@@ -101,7 +102,7 @@ def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> Non
     )
     rows = {
         r["type"]: r
-        for r in route._sources("ada-bot", {"j1": "ci", "j2": "boom", "off:boom": "boom"})
+        for r in route._sources("ada-bot", "ada", {"j1": "ci", "j2": "boom", "off:boom": "boom"})
     }
     assert rows["ci"]["at"] and rows["ci"]["failed_at"] is None
     # A source is named by the label of the field that shows it, else by its type.
@@ -115,12 +116,11 @@ def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> Non
 
 
 def test_another_writers_record_does_not_hide_the_jobs_failure(monkeypatch) -> None:
-    from kiro_crew import members as members_mod
     from kiro_crew.crew_log import projection
 
     package = {"model": {"types": {}}, "refresh": [{"type": "ci", "every_min": 10}]}
     monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
-    monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: {"slot_key": "s1"})
+    monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "s1")
     value = {
         # A user's own cron wrote ``ci`` after the page's job failed.
         "latest": {"ci": {"data": {}, "at": "2026-12-17T18:05:00+00:00", "writer": "cron:mine"}},
@@ -131,9 +131,32 @@ def test_another_writers_record_does_not_hide_the_jobs_failure(monkeypatch) -> N
     monkeypatch.setattr(
         projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
     )
-    (row,) = route._sources("ada-bot", {"j1": "ci"})
+    (row,) = route._sources("ada-bot", "ada", {"j1": "ci"})
     assert row["at"] == "2026-12-17T18:05:00+00:00"
     assert row["failed_at"] == "2026-12-17T18:01:00+00:00" and row["last_error"] == "upstream 503"
+
+
+def test_the_records_are_read_from_the_slot_the_page_reads(monkeypatch) -> None:
+    """A malformed DM binding does not hide the records the page itself shows."""
+    from kiro_crew import members as members_mod
+    from kiro_crew.crew_log import projection
+    from kiro_crew.dashboard.handlers import member_dashboard
+
+    package = {"model": {"types": {}}, "refresh": [{"type": "ci", "every_min": 10}]}
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: None)
+    monkeypatch.setattr(member_dashboard, "_member_thread_slot", lambda *_a: ("page-slot", None))
+    read: list[str] = []
+    value = {"latest": {"ci": {"data": {}, "at": "2026-12-17T18:05:00+00:00", "writer": "cron:j1"}}}
+
+    def _read(slot, *_a, **_k):
+        read.append(slot)
+        return SimpleNamespace(value=value)
+
+    monkeypatch.setattr(projection, "read_slot_projection", _read)
+    (row,) = route._sources("ada-bot", "ada", {"j1": "ci"})
+    assert read == ["page-slot"]
+    assert row["at"] == "2026-12-17T18:05:00+00:00"
 
 
 def test_a_press_that_starts_nothing_says_so_and_keeps_the_window(monkeypatch) -> None:
@@ -174,7 +197,6 @@ def test_the_state_read_is_the_owners_or_a_teammates(monkeypatch) -> None:
 
 
 def test_another_sources_job_failure_is_not_this_sources(monkeypatch) -> None:
-    from kiro_crew import members as members_mod
     from kiro_crew.crew_log import projection
 
     package = {
@@ -182,14 +204,14 @@ def test_another_sources_job_failure_is_not_this_sources(monkeypatch) -> None:
         "refresh": [{"type": "ci", "every_min": 10}, {"type": "tickets", "every_min": 10}],
     }
     monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
-    monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: {"slot_key": "s1"})
+    monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "s1")
     # The ci job wrote a tickets record, then failed: the fold marks that row failed.
     row = {"data": {}, "at": "2026-12-17T18:00:00+00:00", "writer": "cron:j1"}
     value = {"latest": {"tickets": {**row, "failed_at": "2026-12-17T18:01:00+00:00"}}}
     monkeypatch.setattr(
         projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
     )
-    rows = {r["type"]: r for r in route._sources("ada-bot", {"j1": "ci", "j2": "tickets"})}
+    rows = {r["type"]: r for r in route._sources("ada-bot", "ada", {"j1": "ci", "j2": "tickets"})}
     assert rows["tickets"]["at"] and rows["tickets"]["failed_at"] is None
 
 

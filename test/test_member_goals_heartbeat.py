@@ -481,6 +481,28 @@ def test_a_wake_runs_the_pages_refresh_scripts_even_when_the_bot_is_busy(
     assert len(ran) == 1
 
 
+def test_a_wakes_summaries_read_the_slot_the_page_reads(_floor_monkeypatch) -> None:
+    from kiro_crew.dashboard import page_refresh, page_summaries
+    from kiro_crew.dashboard.handlers import member_dashboard
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    scheduled: list[str] = []
+
+    async def run(*_a: Any) -> int:
+        return 0
+
+    _floor_monkeypatch.setattr(page_refresh, "run_page_refresh", run)
+    _floor_monkeypatch.setattr(
+        page_summaries, "schedule", lambda _st, _slug, _m, slot: scheduled.append(slot)
+    )
+    # The page's own derivation names another slot than the DM binding's key.
+    _floor_monkeypatch.setattr(member_dashboard, "_dashboard_slot", lambda _m, _s: "page-slot")
+    _floor_monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", lambda *a, **k: None)
+    asyncio.run(goal_reminder.fire(state, _Job(slug)))
+    assert scheduled == ["page-slot"]
+
+
 def test_a_turn_that_starts_during_the_tools_check_skips_the_wake(_floor_monkeypatch) -> None:
     state = FakeState()
     slug, slot = _armed(state)

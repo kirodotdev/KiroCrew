@@ -21,10 +21,10 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew import members as members_mod
 from kiro_crew.dashboard import page_refresh
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.member_dashboard import (
+    _dashboard_slot,
     _refuse_agent_caller,
     _resolve,
     _teammate_reader,
@@ -77,8 +77,13 @@ class RefreshStateUnreadable(RuntimeError):
 _UNREADABLE_ERROR = "the Dashboard refresh state could not be read; try again in a moment"
 
 
-def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[str, Any]]:
+def _sources(
+    slug: str, member: str, job_types: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
     """Each refresh entry of the page in force, with its latest record's times.
+
+    The records are read from the slot the page itself reads (``_dashboard_slot``), so
+    the bar and the page agree on what landed.
 
     *job_types* maps each refresh job's id to its type, so a script whose run failed
     before it ever landed a record (``custom.failures``, keyed by ``cron:<job id>``)
@@ -98,8 +103,7 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
     labels = page_refresh.source_labels(package)
     latest: dict[str, Any] = {}
     failures: list[Any] = []
-    binding = members_mod.read_dm_binding(slug) or {}
-    slot = binding.get("slot_key", "") if isinstance(binding, dict) else ""
+    slot = _dashboard_slot(member, slug)
     if slot:
         try:
             value = projection.read_slot_projection(slot, "custom", cold=False).value
@@ -200,7 +204,7 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
     resolved = await _resolve(request)
     if isinstance(resolved, web.Response):
         return resolved
-    slug, _member = resolved
+    slug, member = resolved
     # Crew-log data (record times, a script's error text): the owner, or a relay
     # teammate who already reads this Bot's page, as the page read gates it.
     if not await _teammate_reader(request, slug, "members.dashboard_refresh.read"):
@@ -210,7 +214,7 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
         if owner_denied is not None:
             return owner_denied
     try:
-        sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
+        sources = await asyncio.to_thread(_sources, slug, member, await _job_types(request, slug))
     except RefreshStateUnreadable:
         return web.json_response(
             {"error": _UNREADABLE_ERROR, "code": "refresh_state_unreadable"}, status=503
@@ -267,7 +271,7 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
             status=409,
         )
     try:
-        sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
+        sources = await asyncio.to_thread(_sources, slug, member, await _job_types(request, slug))
     except RefreshStateUnreadable:
         # The scripts started; only the state read after them failed.
         return web.json_response(

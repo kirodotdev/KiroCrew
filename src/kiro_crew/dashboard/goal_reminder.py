@@ -971,8 +971,11 @@ async def fire(state: Any, job: Any) -> str:
         await page_refresh.run_page_refresh(getattr(state, "crons", None), slug, member)
         # Summaries of the data already there, when it changed since the last one.
         from kiro_crew.dashboard import page_summaries
+        from kiro_crew.dashboard.handlers.member_dashboard import _dashboard_slot
 
-        page_summaries.schedule(state, slug, member, slot_key)
+        # The slot the page reads, as a record tick derives it, not the DM binding's key.
+        page_slot = await asyncio.to_thread(_dashboard_slot, member, slug)
+        page_summaries.schedule(state, slug, member, page_slot)
     skip = await _load_thread(state, slot_key)
     if skip:
         return skip
