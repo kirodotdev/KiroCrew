@@ -7894,7 +7894,13 @@ traversable. The policy is every file under the data home `0600` and every direc
   thread kicked by both dashboard entrypoints after the listener serves
   (`_kick_owner_only_sweep`), never on the boot path: its cost grows with the user's
   history. Nothing waits for it, and the process shutdown flag ends it at the next
-  entry. It touches only a fixed list of Kiro Crew's own stores
+  entry. On the dashboard gateway the walk starts once the saved chats are back
+  (`startup_tabs_rebuilt`), not beside their restore. A restore that fails or is
+  cancelled midway sets that event too. Whatever else keeps it unset, such as a restore
+  that hangs, is waited for at most `saved_chats_gate.RESTORE_WAIT_SECS` (300 s). So
+  the sweep can start up to 300 s after the listener serves, and a file mode that needs
+  repair stays as it is until then; every start that stays up that long runs the sweep.
+  The gateway with no dashboard restores no chats and starts it at once. It touches only a fixed list of Kiro Crew's own stores
   (`STARTUP_SWEEP_STORES`: transcripts, agent and member state, artifacts, memory,
   knowledge and research stores, the meetings store, logs, audit and security-event logs,
   notifications, configuration), named relative to the data home, and never walks the
