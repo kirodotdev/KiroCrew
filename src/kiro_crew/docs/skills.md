@@ -153,6 +153,8 @@ An app skill is a link (a junction on Windows) into the app's own folder, so it 
 
 Kiro Crew rewrites it from the links on disk whenever it links or unlinks an app's skills, so a hand edit does not last.
 
+On a data folder whose filesystem holds no links (a FAT or exFAT drive on Linux), an app skill is a copy at `<app>/<skill>` only. The copy is listed in the same file and holds an empty `.app-skill-copy` file. Kiro Crew makes it again at every start, so change the skill in the app's own folder, not in the copy.
+
 ## Skill Sources and Priority
 
 1. `~/.kiro/crew/skills/` — global skills.

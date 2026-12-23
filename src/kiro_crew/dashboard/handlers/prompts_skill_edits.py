@@ -31,6 +31,7 @@ from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
+from kiro_crew.skill_runtime.authoring import SkillIsAppCopy
 from kiro_crew.skills import SkillHasNestedSkills
 from kiro_crew.skills_uninstalled import UninstallNotRecorded
 
@@ -363,9 +364,11 @@ async def api_skill_detail(request: web.Request) -> web.Response:
     """
     try:
         return await _skill_detail_verbs(request)
-    except OSError as exc:
-        if not _is_path_too_long_error(exc):
+    except (OSError, SkillIsAppCopy) as exc:
+        app_copy = isinstance(exc, SkillIsAppCopy)
+        if not app_copy and not _is_path_too_long_error(exc):
             raise
+        reason = "app_skill_copy" if app_copy else "name_too_long"
         if request.method in ("PUT", "DELETE"):
             try:
                 _sel().log_tool_invocation(
@@ -375,10 +378,12 @@ async def api_skill_detail(request: web.Request) -> web.Response:
                     tool_name="api_skill_update" if request.method == "PUT" else "api_skill_delete",
                     tool_kind="skill",
                     outcome="rejected",
-                    metadata={"name": request.match_info["name"], "reason": "name_too_long"},
+                    metadata={"name": request.match_info["name"], "reason": reason},
                 )
             except Exception:  # noqa: BLE001 — the refusal is decided; never 500 on an audit write
-                logger.debug("Could not audit skill name_too_long refusal", exc_info=True)
+                logger.debug("Could not audit skill %s refusal", reason, exc_info=True)
+        if app_copy:
+            return web.json_response({"error": str(exc), "code": "app_skill_copy"}, status=409)
         return web.json_response(
             {"error": "skill name is too long", "code": "name_too_long"}, status=400
         )
@@ -755,6 +760,9 @@ async def api_skills_create(request: web.Request) -> web.Response:
     # create_skill walks a pinned parent chain and writes the SKILL.md.
     try:
         ok = await asyncio.to_thread(skills.create_skill, safe_name, content)
+    except SkillIsAppCopy as exc:
+        _audit("rejected", code="app_skill_copy")
+        return web.json_response({"error": str(exc), "code": "app_skill_copy"}, status=409)
     except OSError as exc:
         if not _is_path_too_long_error(exc):
             raise

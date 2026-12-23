@@ -30,7 +30,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.skill_usage import SkillUsageLedger
-from kiro_crew.skills_discovery import _within_any
+from kiro_crew.skills_discovery import _within_any, in_app_skill_copy
 from kiro_crew.skills_selection import _SHIPPED_ROOT_MEMO_MAX
 
 from ._shared import _get_skills
@@ -105,6 +105,9 @@ def _origin(
         row["fingerprint"] = fingerprint
     if skills_loader._is_user_authored(row):
         return "user"
+    # An app's skill copied where the data home holds no links resolves to itself.
+    if in_app_skill_copy(skills_loader._dir, skill_file.parent):
+        return "app"
     if apps_root is None:
         apps_root = _apps_root()
         if apps_root is None:

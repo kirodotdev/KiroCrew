@@ -160,7 +160,7 @@ def start_enabled_app_backends() -> list[str]:
                     name,
                     registration.errors,
                 )
-            reconcile_app_skills(name)
+            reconcile_app_skills(name, registration.skills)
         except Exception as exc:  # noqa: BLE001 — boot must never crash on reconcile
             logger.warning("Boot resource reconcile failed for app %s: %s", name, exc)
 

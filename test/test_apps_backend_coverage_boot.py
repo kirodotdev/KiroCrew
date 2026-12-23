@@ -92,10 +92,10 @@ def boot_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     def _register(name: str) -> Any:
         calls["register"].append(name)
-        return SimpleNamespace(errors=[])
+        return SimpleNamespace(errors=[], skills=[name])
 
-    def _reconcile(name: str) -> None:
-        calls["reconcile_skills"].append(name)
+    def _reconcile(_name: str, registered: list[str]) -> None:
+        calls["reconcile_skills"].extend(registered)
 
     def _scrub_legacy(name: str) -> int:
         calls["scrub_legacy"].append(name)

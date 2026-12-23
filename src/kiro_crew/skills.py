@@ -858,6 +858,7 @@ class SkillsLoader:
         skill_dir = self._dir / name
         if not skill_dir.is_dir():
             return False
+        _authoring.SkillIsAppCopy.refuse_if_so(self, name)
         # rmtree_force clears a read-only entry a plain rmtree stops at (Windows
         # attribute, POSIX read-only directory) and never raises, so a folder that
         # still stays is raised below rather than reported as deleted.

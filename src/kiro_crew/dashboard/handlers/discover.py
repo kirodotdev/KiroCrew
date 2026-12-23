@@ -27,6 +27,7 @@ from aiohttp import web
 
 from kiro_crew import edition, platform_compat
 from kiro_crew.atomic_write import rename_with_retry
+from kiro_crew.constants import APP_SKILL_COPY_MARKER
 from kiro_crew.dashboard.handlers._shared import _get_skills
 from kiro_crew.discovery_featured import featured_entries
 from kiro_crew.extension_governance import extensions_off, skill_package_denied
@@ -859,6 +860,8 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
                         )
                     record = json.dumps(provider.install_record(skill_id), indent=2, sort_keys=True)
                     record_path.write_text(record + "\n", encoding="utf-8", newline="")
+                if (stage / APP_SKILL_COPY_MARKER).exists():  # it would pass for an app's copy
+                    raise FileExistsError(errno.EEXIST, "reserved name", APP_SKILL_COPY_MARKER)
                 # Ensure SKILL.md exists (loader requires it for discovery).
                 # If only AGENTS.md was provided, copy it as SKILL.md.
                 if not (stage / "SKILL.md").exists() and (stage / "AGENTS.md").exists():
@@ -1052,9 +1055,12 @@ def _holds_another_skill(provider: SkillProvider, folder: Path, skill_id: str) -
     overwrite detaches a link without deleting through it. A missing, linked,
     unreadable or non-object record names no skill, so it counts as another skill's
     folder, and so does a raising check.
+    With any provider, so does an app skill's copy: the next start would undo the install.
     """
     if platform_compat.is_link_or_junction(folder) or not folder.is_dir():
         return False
+    if os.path.lexists(folder / APP_SKILL_COPY_MARKER):
+        return True
     try:
         # The getattr is inside the try for the reason ``_install_slug`` gives: a
         # raising descriptor is provider code, which must not take install down.

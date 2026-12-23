@@ -7,7 +7,7 @@ binds it by name.
 
 Instance fields written: ``_shipped_root_memo``.
 
-Instance fields read: ``_edition_extra_paths``, ``_max_triggered``.
+Instance fields read: ``_dir``, ``_edition_extra_paths``, ``_max_triggered``.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from kiro_crew.skills_discovery import (
     _iter_skill_files,
     _trusted_skill_roots,
     _within_any,
+    in_app_skill_copy,
 )
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of
 
@@ -338,7 +339,7 @@ def _is_user_authored(self, s: dict) -> bool:
     Shipped means a packaged built-in (by key, or by the provenance marker
     the builtin sync writes into every copy it installs — which also covers
     a retired built-in still on disk), a skill an app registered (its file
-    resolves into a provider root), or an edition-contributed root. Anything
+    resolves into a provider root or a marked copy), or an edition-contributed root. Anything
     else — a skill the user created in the skills dir, a ``skills.extra_paths``
     root, a trusted project's ``.kiro/skills``, an agent's ``skill://``
     mapping — is the user's.
@@ -369,6 +370,8 @@ def _is_user_authored(self, s: dict) -> bool:
         return False
     path = str(s["path"])
     if os.path.lexists(os.path.join(os.path.dirname(path), _PROVENANCE_MARKER)):
+        return False
+    if in_app_skill_copy(self._dir, os.path.dirname(path)):
         return False
     fingerprint = str(s.get("fingerprint") or "")
     token = (path, fingerprint)

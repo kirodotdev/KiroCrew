@@ -2117,6 +2117,18 @@ wrong, and both are Windows-only and silent:
   skills root keeps advertising a skill whose app is deregistered, and the link
   dangles once the app is uninstalled.
 
+**A filesystem that holds no links gets a copy.** When the namespaced link fails with an
+errno that means "no links here" (`EPERM` on Linux's FAT and exFAT), `_copy_app_skill`
+copies the skill to `skills/<app>/<skill>` with an empty `.app-skill-copy` in it, a name no
+Discover bundle may hold. There is no flat entry: the catalog would list both. Links inside
+are left out. Every file is written from a validated read; one it refuses (a hard link), two
+the filesystem gives one name, or no listed `SKILL.md`, leaves the skill out. Every
+registration (enable, update, one per start) replaces the copy and removes one it did not make
+again, unless its source could not be checked. A create inside the copy, a `PUT` and a `DELETE`
+would not last: they answer 409 `app_skill_copy`, a Discover install over it 409 `exists`, and
+the inject toggle refuses it. An unmarked real folder is never removed. The copy and any skill
+nested in it are not the user's (`in_app_skill_copy`). Any other link error leaves it out.
+
 `_copy_app_tree` is the deliberate exception — it **omits** a junction found in an
 app source rather than reproducing it, since `copytree` cannot preserve one as a
 link and copying through it would duplicate the target's bytes (the multi-GB-walk

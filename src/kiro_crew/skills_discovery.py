@@ -33,6 +33,7 @@ from typing import Callable, Iterable, Iterator
 from kiro_crew import skill_trust
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
+from kiro_crew.constants import APP_SKILL_COPY_MARKER
 from kiro_crew.dep_sync import normalize as normalize_distribution_name
 from kiro_crew.platform_compat_links import is_link_or_junction, strip_extended_length_prefix
 from kiro_crew.release_channel import distribution_name
@@ -163,6 +164,15 @@ def _project_skills_dir() -> Path | None:
         if p.is_dir():
             return p
     return None
+
+
+def in_app_skill_copy(skills_root: Path, folder: str | Path) -> bool:
+    """Whether *folder* is, or lies in, a ``<app>/<skill>`` copy app registration made."""
+    try:
+        app, skill, *_ = Path(folder).relative_to(skills_root).parts
+    except ValueError:  # outside the skills root, or above any app's skill
+        return False
+    return os.path.lexists(skills_root / app / skill / APP_SKILL_COPY_MARKER)
 
 
 def _trusted_skill_roots() -> tuple[str, ...]:

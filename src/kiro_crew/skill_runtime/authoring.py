@@ -33,6 +33,7 @@ def create_skill(loader: SkillsLoader, name: str, content: str) -> bool:
     skill_dir = loader._dir / name
     if skill_dir.exists():
         return False
+    SkillIsAppCopy.refuse_if_so(loader, name)
     if not sk._DIR_FD_SUPPORTED:
         # exist_ok=False so a skill directory that appeared between the
         # exists() check above and here is REFUSED rather than written
@@ -223,6 +224,7 @@ def update_skill(loader: SkillsLoader, name: str, content: str) -> bool:
     skill_file = skill_dir / "SKILL.md"
     if not skill_file.exists():
         return False
+    SkillIsAppCopy.refuse_if_so(loader, name)
     # Both capabilities, not one: the walk that produces the descriptor and the
     # descriptor-relative rename that consumes it are separate probes, and
     # atomic_write REFUSES a descriptor it cannot publish through rather than
@@ -468,6 +470,8 @@ def set_inject_on_trigger(loader: SkillsLoader, name: str, inject: bool) -> bool
     rather than silently reporting success on a no-op. So does a write the loader would read
     as still opted out (a spaced block-scalar opt-out stays) or with another field changed.
     """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
     if not loader._safe_name(name):
         return False
     skill_file = loader._resolve_path(name)
@@ -478,6 +482,8 @@ def set_inject_on_trigger(loader: SkillsLoader, name: str, inject: bool) -> bool
         if not skill_file.resolve().is_relative_to(owned_root):
             logger.warning("Refusing to edit a skill outside %s: %s", owned_root, skill_file)
             return False
+        if sk._discovery.in_app_skill_copy(loader._dir, skill_file.parent):
+            return False  # the app's skill, as its link is; the next start replaces the copy
     except OSError:
         return False
     try:
@@ -507,6 +513,21 @@ def set_inject_on_trigger(loader: SkillsLoader, name: str, inject: bool) -> bool
     loader._invalidate_iter_cache()
     logger.info("Skill %s on trigger: %s", "injects fully" if inject else "sends a pointer", name)
     return True
+
+
+class SkillIsAppCopy(Exception):
+    """A create, edit or delete was refused: the next registration would undo it unseen."""
+
+    @classmethod
+    def refuse_if_so(cls, loader: SkillsLoader, name: str) -> None:
+        """Raise when *name* is, or lies in, an app skill's copy."""
+        from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+        if sk._discovery.in_app_skill_copy(loader._dir, loader._dir / name):
+            raise cls(
+                f"skill '{name}' is in a copy of an app's skill, made again at every start; "
+                "change it in the app's own folder, or disable the app to remove it"
+            )
 
 
 class SkillHasNestedSkills(Exception):

@@ -183,6 +183,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.platform_compat import is_link_or_junction  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
+    from kiro_crew.skill_runtime.authoring import SkillIsAppCopy  # noqa: F401
     from kiro_crew.skill_trust import (  # noqa: F401
         ReviewedProjectChanged as _ReviewedProjectChanged,
     )

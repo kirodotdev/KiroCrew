@@ -49,7 +49,7 @@ def boot_registrations(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("kiro_crew.apps.bridges.register_app", _register)
     monkeypatch.setattr("kiro_crew.apps.bridges._registration_source", lambda _n: (None, None))
     monkeypatch.setattr("kiro_crew.apps.bridges._scrub_legacy_shared_mcp", lambda _n: 0)
-    monkeypatch.setattr("kiro_crew.apps.bridges.reconcile_app_skills", lambda _n: None)
+    monkeypatch.setattr("kiro_crew.apps.bridges.reconcile_app_skills", lambda *_a: None)
     monkeypatch.setattr("kiro_crew.apps.bridges._deregister_agents", _revoke)
     monkeypatch.setattr("kiro_crew.apps.bridges._deregister_skills", lambda _n: 0)
     monkeypatch.setattr("kiro_crew.apps.bridges._deregister_mcp_servers", lambda _n: 0)
