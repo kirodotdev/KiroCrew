@@ -276,7 +276,6 @@ def _move_entries(source: Path, folder: Path, pick: Callable[[list[str]], list[s
         os.mkdir(folder, 0o700)
     except FileExistsError:
         pass
-    names = pick(os.listdir(source))
     tag = source.name if source.name != folder.name else source.parent.name
     src = dst = None  # Windows: no descriptor form, and no sandbox
     try:
@@ -284,6 +283,7 @@ def _move_entries(source: Path, folder: Path, pick: Callable[[list[str]], list[s
             flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
             src = os.open(source, flags)
             dst = os.open(folder, flags)
+        names = pick(os.listdir(source if src is None else src))
         taken = set(os.listdir(folder if dst is None else dst))
         failed: OSError | None = None
         for name in names:
