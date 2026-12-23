@@ -38,7 +38,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.memory_cloud_sync import control
+from kiro_crew.memory_cloud_sync import control, erase_hold
 from kiro_crew.memory_cloud_sync import instance as sync_instance_id
 from kiro_crew.memory_cloud_sync import records
 from kiro_crew.memory_cloud_sync import state as sync_state
@@ -96,13 +96,23 @@ def _dir() -> Path:
     return memory_cloud_sync_dir()
 
 
+def _read_status_for_update() -> dict[str, Any]:
+    """Only a missing status is an empty starting point for a write."""
+    try:
+        raw = json.loads((_dir() / STATUS_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("cloud sync status is not an object")
+    return raw
+
+
 def read_status() -> dict[str, Any]:
     """The last round's record; ``{}`` when there is none or it cannot be read."""
     try:
-        raw = json.loads((_dir() / STATUS_FILE).read_text(encoding="utf-8"))
+        return _read_status_for_update()
     except (OSError, ValueError):
         return {}
-    return raw if isinstance(raw, dict) else {}
 
 
 def _write_status(status: dict[str, Any]) -> None:
@@ -182,7 +192,9 @@ async def _sync(
         state.sign_in = sign_in
         await asyncio.to_thread(state.save)
 
-    result = await sync_instance(InstanceLocal(stores), CloudMemory(namespace, session.call), state)
+    local = await asyncio.to_thread(erase_hold.GuardedLocal, InstanceLocal(stores), state)
+    result = await sync_instance(local, CloudMemory(namespace, session.call), state)
+    result.removals_held += local.held
     written = status.get("instance_record_at")
     stale = not isinstance(written, (int, float)) or time.time() - written >= INSTANCE_RECORD_SECS
     if update_revision is not None and (
@@ -266,8 +278,7 @@ def _round_instance(
     def forget() -> None:
         for key in _RECORD_KEYS:
             status.pop(key, None)
-        kept = {k: v for k, v in read_status().items() if k not in (*_RECORD_KEYS, "instance")}
-        _write_status(kept)
+        _write_status(status)
 
     return sync_instance_id.begin_again(
         _dir(), credential_pin=credential_pin, sign_in=sign_in, forget=forget
@@ -286,16 +297,33 @@ async def _open_stores() -> list[StoreLocal]:
     return stores
 
 
+def _instance_for_counts() -> sync_instance_id.Instance | None:
+    try:
+        return sync_instance_id.recorded(_dir())
+    except (CloudError, ValueError, OSError):
+        # A count without a verifiable local instance must not be displayed.
+        return None
+
+
+def _held_record(
+    status: dict[str, Any], instance: sync_instance_id.Instance | None
+) -> dict[str, Any]:
+    owner = status.get("instance")
+    if instance is None or not isinstance(owner, dict) or owner.get("id") != instance.id:
+        return {}
+    record = status.get("pass", status.get("last_held"))
+    return record if isinstance(record, dict) else {}
+
+
+def _count(record: dict[str, Any], key: str) -> int:
+    value = record.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
 def held() -> dict[str, int]:
-    """What the last pass held back, for the owner: counts only. Blocking: reads the status."""
-    last = read_status().get("pass")
-    last = last if isinstance(last, dict) else {}
-
-    def count(key: str) -> int:
-        value = last.get(key)
-        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
-
-    return {"removals": count("removals_held"), "deletions": count("deletions_held")}
+    """What the last reconciled pass held back on this instance: counts only."""
+    last = _held_record(read_status(), _instance_for_counts())
+    return {"removals": _count(last, "removals_held"), "deletions": _count(last, "deletions_held")}
 
 
 async def apply_held_removals() -> int:
@@ -313,19 +341,15 @@ async def apply_held_removals() -> int:
         instance = await asyncio.to_thread(sync_instance_id.recorded, _dir())
         if instance is None:
             return 0
+        status = await asyncio.to_thread(_read_status_for_update)
+        last = _held_record(status, instance)
         namespace = records.namespace_for_instance(instance.id)
         state = await asyncio.to_thread(sync_state.load, _dir() / f"{namespace}.json")
         applied = await engine_apply_held_removals(InstanceLocal(await _open_stores()), state)
 
-        def record() -> None:
-            status = read_status()
-            last = status.get("pass")
-            if isinstance(last, dict):
-                # The next round counts again; until then the page shows what is left.
-                last["removals_held"] = max(0, held()["removals"] - applied)
-                _write_status(status)
-
-        await asyncio.to_thread(record)
+        if applied and last:
+            last["removals_held"] = max(0, _count(last, "removals_held") - applied)
+            await asyncio.to_thread(_write_status, status)
         logger.info("cloud sync %s: the owner applied %d held removals", instance.id, applied)
         return applied
 
@@ -339,7 +363,7 @@ async def run_round() -> dict[str, Any]:
 
 
 async def _run_round() -> dict[str, Any]:
-    previous = await asyncio.to_thread(read_status)
+    previous = await asyncio.to_thread(_read_status_for_update)
     status: dict[str, Any] = {"started_at": time.time(), "stopped": ""}
     for key in _RECORD_KEYS:
         if key in previous:
@@ -383,6 +407,15 @@ async def _run_round() -> dict[str, Any]:
             # The instance's memory, state or identity could not be read.
             status["error"] = f"local:{type(exc).__name__}"
             logger.warning("cloud sync round skipped: %s", type(exc).__name__)
+    if "pass" not in status and ("pass" in previous or "last_held" in previous):
+        # A refused round hasn't recounted anything. Never carry over the old
+        # pass's activity, or any counts that belonged to a different instance.
+        current = await asyncio.to_thread(_instance_for_counts)
+        last = _held_record(previous, current)
+        counts = {key: _count(last, key) for key in ("removals_held", "deletions_held")}
+        if current is not None and any(counts.values()):
+            status["instance"] = {"id": current.id, "name": current.name}
+            status["last_held"] = counts
     stopped = status["stopped"]
     if stopped:
         logger.info("cloud sync round stopped: %s", stopped)

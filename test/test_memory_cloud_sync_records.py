@@ -253,6 +253,7 @@ def test_a_state_comes_back_from_disk_as_it_was_saved(tmp_path) -> None:
     state = sync_state.load(tmp_path / "sync" / "CREW-GLOBAL.json")
     state.sign_in = "gen-1"
     state.cursor = "v7"
+    state.listing_check = sync_state.ListingCheck("v10", ["r1"])
     state.put(sync_state.Row("r1", sync_state.LIVE, "fact:a", 0, "fact:a", "l1", "c1"))
     state.put(sync_state.Row("r2", sync_state.DEAD, "fact:b", 2))
     state.save()
@@ -260,6 +261,7 @@ def test_a_state_comes_back_from_disk_as_it_was_saved(tmp_path) -> None:
     loaded = sync_state.load(state.path)
 
     assert (loaded.sign_in, loaded.cursor) == ("gen-1", "v7")
+    assert loaded.listing_check == state.listing_check
     assert loaded.rows == state.rows
     assert loaded.for_local("fact:a").record_id == "r1"
     assert loaded.next_generation("fact:b") == 3 and loaded.next_generation("fact:a") == 0
@@ -285,6 +287,16 @@ def test_a_missing_state_is_empty_and_a_damaged_one_is_refused(tmp_path) -> None
         sync_state.load(path)
 
 
+@pytest.mark.parametrize(
+    "check", [None, {}, {"cursor": 5, "remaining": []}, {"cursor": "v1", "remaining": ["absent"]}]
+)
+def test_a_damaged_listing_checkpoint_is_not_treated_as_complete(tmp_path, check) -> None:
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"version": 1, "rows": [], "listing_check": check}))
+    with pytest.raises(ValueError, match="listing check"):
+        sync_state.load(path)
+
+
 def test_one_local_item_is_paired_with_one_record(tmp_path) -> None:
     state = sync_state.load(tmp_path / "s.json")
     state.put(sync_state.Row("r1", sync_state.LIVE, "fact:a", 0, "fact:a"))
@@ -300,9 +312,11 @@ def test_one_local_item_is_paired_with_one_record(tmp_path) -> None:
 def test_a_reset_forgets_the_rows_and_the_cursor_of_the_other_sign_in(tmp_path) -> None:
     state = sync_state.load(tmp_path / "s.json")
     state.cursor = "v3"
+    state.listing_check = sync_state.ListingCheck(None, ["r1"])
     state.put(sync_state.Row("r1", sync_state.LIVE, "fact:a", 0, "fact:a"))
 
     state.reset("gen-2")
 
+    assert state.listing_check is None
     assert (state.sign_in, state.cursor, state.rows) == ("gen-2", None, {})
     assert state.for_local("fact:a") is None

@@ -16,7 +16,7 @@ import { i18nT } from '../../i18n/t'
 
 export type RemoveMemoryChoice = 'keep' | 'delete'
 
-/** Why an erase stopped, and how many memories it had deleted by then. */
+/** Why an erase stopped, and how many deletions the replies acknowledged. */
 export interface EraseFailure {
   reason: string
   deleted: number
@@ -67,7 +67,7 @@ export function eraseReasonText(reason: string): string {
   return i18nT('pages.settings.remoteCrewPanel.remove_memory_reason_other')
 }
 
-/** What is still in the account, and where the owner can delete it. */
+/** A lost reply can follow a successful delete. Report acknowledgments, never infer what remains. */
 export function eraseFailureText(failure: EraseFailure): string {
   return failure.deleted > 0
     ? i18nT('pages.settings.remoteCrewPanel.remove_memory_failed_partial')
@@ -96,7 +96,7 @@ export function useRemoveMemory() {
     stopped: (error: unknown): boolean => {
       if (!(error instanceof EraseStopped)) return false
       // Back to keeping: the next Remove click takes the crew off the list and
-      // leaves the account as the notice says it is.
+      // sends no further erase request.
       setFailure(error.failure)
       setChoice('keep')
       return true

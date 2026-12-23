@@ -8571,7 +8571,9 @@ warning: a store that was replaced or restored looks like that. The same bounds 
 removals a pass takes down: when the account names at least 20 sent records as removed
 and they are more than half of what was sent, the pass deletes no local item, keeps each
 pairing (`pending_cloud_removal`) and reports the count (`removals_held`, with a
-warning), so a wrong or compromised listing cannot empty the stores in one pass. Held
+warning), so a wrong or compromised listing cannot empty the stores in one pass. After a
+listing from the start, Crew saves the cursor and the IDs it still needs to check. No
+automatic local delete runs until the whole batch has been checked. Held
 items are not sent back. A Crew that has sent fewer than 20 records is under the bound
 and applies every removal at once. A pass makes at most
 500 cloud writes, 0.2 s apart; the rest wait (`pending`). The state is saved after the
@@ -8662,14 +8664,15 @@ removed. The result is what deleting each of those memories in Kiro Files gives:
 
 - The registration in `CREW-INSTANCES` is not touched. The instance stays listed in Kiro
   Files, with no memory.
-- Nothing is changed on the Crew's machine by the erase itself: its stores, sync state and
-  instance record are as they were. Remove does not stop the Crew. To its next pass the
+- The erase does not directly change the local memory stores or instance record. Remove does not stop the Crew. To its next pass the
   deleted records are deletions the person made in the account (`engine._Pass.pull`).
   They are every record the Crew sent, so the hold on removals that are most of what was
   sent (`MASS_DELETE_MIN`) keeps them when there are 20 or more: the memory stays on the
   Crew's machine and is not sent back (`removals_held`), until its owner deletes it there
   from Settings → Memory. A Crew that sent fewer deletes
-  the local item paired with each one. Memory the Crew saves afterwards is sent as new
+  the local item paired with each one. The note under the choice says both before the
+  owner confirms: the Crew deletes this memory on its own machine at its next sync, and
+  with 20 or more memories it first waits for the owner to confirm there. Memory the Crew saves afterwards is sent as new
   records while its sync stays on.
 
 **The Crew deletes its own memory.** It knows its instance ID and holds its own Kiro
@@ -8681,11 +8684,12 @@ sign-in, so no credential and no memory crosses the connection between the two m
 | the hub | `POST /api/instances/{id}/memory-erase` (`dashboard/instance_memory_erase.py`) | asks the Crew for one step over the existing connection (`SshTunnelManager.proxy_request`, an empty JSON body); reads only `state`, `deleted`, `remaining` and a known `reason` from the reply |
 | the Crew | `POST /api/memory/cloud-sync/erase` (`handlers/memory_cloud_erase.py`) | runs `erase.erase_step` and audits the outcome |
 
-`erase_step` holds the lock rounds hold (`service.store_lock`), lists the namespace
-(`CloudMemory.list_changes(None)`, bounded as for a pass) and deletes at most
-`STEP_DELETES` (50) of the listed records, pausing `WRITE_PAUSE_SECS` before each. It keeps
-no state: the listing names only records the account still holds, so repeating a step after
-a failure deletes what is left, and a step on an empty namespace answers `done`.
+`erase_step` holds the lock rounds hold (`service.store_lock`), pages through live
+records with `ListMemories`, and deletes at most 50 in one step. Before the first
+bulk delete, the Crew records the selected pairings locally. A round between steps or
+after a lost reply holds confirmed removals from that selection for the owner. A
+selection alone never authorizes a local delete. To report completion the final step
+must see an empty live listing; later writes are still possible.
 
 **Who may run it.** Both routes admit the machine owner's own dashboard session only
 (`owner_browser_refusal`: no internal caller, app token, relayed pane or teammate), and the
@@ -8701,15 +8705,14 @@ reach the Crew's route. On the Crew:
 
 The owner's setting `memory.cloud_sync_enabled` is not asked: it says whether this Crew
 sends its memory up, and an owner who turned it off may still delete the copy the account
-holds. The erase session sends `GetMemory`, `ListMemoryChanges` and `DeleteMemory` and
+holds. The erase session sends `GetMemory`, `ListMemories` and `DeleteMemory` and
 refuses `PutMemory`. A home that never finished a registration sent no memory, so its
 answer is `done`.
 
 **What the owner sees.** While the Crew deletes, the row shows a pending line and the choice
 is locked. A step that stops, a Crew that does not answer (`unreachable`) and one whose
 version has no erase (`unsupported`) leave the row listed: the notice names the cause, says
-whether nothing or only part was deleted, and says the memory is still in the Kiro account
-and can be deleted in Kiro Files. The choice goes back to keeping, and Remove takes the Crew
+what was confirmed, and directs the owner to Kiro Files when the result is unknown. The choice goes back to keeping, and Remove takes the Crew
 off the list only on another click.
 
 ### One-time restore to a fresh home
@@ -8749,8 +8752,8 @@ The loader verifies UTF-8 JSONL, the v1 header, source ID, UUIDv7 version, count
 cloud/local IDs, stores, metadata, and local projections. A duplicate, malformed or unsupported
 row rejects the **whole** copy; the loader never skips it. Limits: 20,000 rows, 128 member
 stores, 200 listing pages. It builds native databases and minimal config in private, same-filesystem
-staging. The default points to Global V1. Each stable member ID gets its own V2 database and
-minimal roster entry; no display-name matching or local-store merges. Before publishing, the
+staging. The default points to Global V1. Each private member ID represented by a memory record gets its own V2 database and
+minimal roster entry. Empty members and the source default are not in the snapshot; no display-name matching or local-store merges. Before publishing, the
 loader compares the source's current owner binding, every live ID and revision, and asks
 `ListMemoryChanges(from=header.version, to=latest)` for the exact same view with no changes.
 This catches a retired row even when Files still holds the old snapshot. It is not a source
