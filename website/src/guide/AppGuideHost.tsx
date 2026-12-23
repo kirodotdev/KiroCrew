@@ -11,10 +11,12 @@
 import { Component, Suspense, lazy, useEffect, useLayoutEffect, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AppGuideHostContext, createAppGuideHost, mountAppGuideHost, useAppGuideHostValue, type AppGuideHostStore, type GuidePart } from './appGuideStore'
+import { loadPageGuide } from '../components/unpromptedChunkLoads'
 
-// A rejected import stays rejected in its `lazy`, so a guide that fails gets a
-// fresh one and the next guide tries the load again.
-const loadPageGuide = () => import('./PageGuide')
+// An unprompted chunk load, so a chunk a redeploy dropped ends the guide instead
+// of reloading the page under what the person typed. A rejected load stays
+// rejected in its `lazy`, so a guide that fails gets a fresh one and the next
+// guide tries the load again.
 let PageGuide = lazy(loadPageGuide)
 
 class PartBoundary extends Component<{ onError: (error: unknown) => void; children: ReactNode }, { failed: boolean }> {

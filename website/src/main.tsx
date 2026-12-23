@@ -149,7 +149,7 @@ window.addEventListener('vite:preloadError', (event) => {
   if (isSpeculativePublishPanelChunkError(preloadError)) { event.preventDefault(); return }
   // Nor is the notification sheet's idle warm-up of its feed (notificationSheetLoad.ts).
   if (isSpeculativeNotificationSheetChunkError(preloadError)) { event.preventDefault(); return }
-  // Nor is a part an agent or a startup app mounts unasked (unpromptedChunkLoads.ts).
+  // Nor is a part loaded beside the person's open work, such as an app page's guide (unpromptedChunkLoads.ts).
   if (isUnpromptedChunkError(preloadError)) { event.preventDefault(); return }
   // Nor is the guide engine, loaded when a guide arrives (guideEngineLoader.ts).
   if (isGuideEngineChunkError(preloadError)) return

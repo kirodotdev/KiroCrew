@@ -676,11 +676,10 @@ export function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, pan
   }
   // Never taller than the room, so its top stays inside too: the panel
   // scrolls inside. With an area, the chip's height runs from its own bottom
-  // edge, which the class puts 16px plus the safe-area inset above the
-  // window's bottom.
+  // edge, which the class puts 16px above the window's bottom. (The shell keeps
+  // the page area above a safe-area inset, so there is none in that case.)
   if (place || !area) style.maxHeight = Math.max(0, room.bottom - room.top - 2 * PANEL_MARGIN)
-  else if (typeof style.bottom === 'number') style.maxHeight = Math.max(0, viewport.height - style.bottom - room.top - PANEL_MARGIN)
-  else style.maxHeight = `max(0px, calc(${room.bottom - room.top - 3 * PANEL_MARGIN}px - env(safe-area-inset-bottom)))`
+  else style.maxHeight = Math.max(0, viewport.height - (typeof style.bottom === 'number' ? style.bottom : 2 * PANEL_MARGIN) - room.top - PANEL_MARGIN)
   return <OverlayPortal>
     <motion.div
       ref={ref}

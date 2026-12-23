@@ -25,11 +25,9 @@ function setViewport({ width, height }: Viewport) {
   Object.defineProperty(window, 'innerHeight', { writable: true, configurable: true, value: height })
 }
 
-/** The cap a browser applies: a plain px value, or the calc with a 0 safe-area inset. */
+/** The cap a browser applies: a plain px value, or none. */
 function cap(maxHeight: string): number {
-  if (maxHeight.endsWith('px') && !maxHeight.includes('(')) return parseFloat(maxHeight)
-  const inner = /calc\((-?[\d.]+)px/.exec(maxHeight)
-  return inner ? Math.max(0, parseFloat(inner[1])) : Infinity
+  return maxHeight.endsWith('px') ? parseFloat(maxHeight) : Infinity
 }
 
 beforeEach(() => {
