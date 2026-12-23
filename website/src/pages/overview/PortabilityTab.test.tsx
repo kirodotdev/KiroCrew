@@ -379,7 +379,7 @@ describe('PortabilityTab restoring browser settings', () => {
     expect(kept[0]).toContain('agent and gateway settings')
     expect(kept[0]).not.toContain('local settings overrides')
     // Already in Replace: the step is the box, never "set the mode to Replace".
-    expect(kept[0]).toContain('tick "Also replace this install')
+    expect(kept[0]).toContain('tick "Also replace my settings')
     expect(kept[0]).not.toContain('set the mode to Replace')
   })
 
@@ -387,7 +387,7 @@ describe('PortabilityTab restoring browser settings', () => {
     await importWith({ items: ['config (merged)'], settings_kept: ['hooks.json'] })
 
     const line = await screen.findByTestId('portability-import-warning')
-    expect(line.textContent).toContain("tick \"Also replace this install's agent, approval, channel and automation settings")
+    expect(line.textContent).toContain("tick \"Also replace my settings and hooks with the archive's\"")
   })
 
   it('does not name the settings box when only files a plain Replace installs were kept', async () => {
@@ -515,7 +515,7 @@ describe('PortabilityTab restoring browser settings', () => {
       .toContain('Some items could not be imported and were left unchanged: ui-prefs.')
     expect(keptLine.textContent).toBe(
       "This install kept its own agent and gateway settings, local settings overrides, and notification settings. "
-      + "To use the archive's instead, set the mode to Replace, tick \"Also replace this install's agent, approval, channel and automation settings with the archive's\", then import again. "
+      + "To use the archive's instead, set the mode to Replace, tick \"Also replace my settings and hooks with the archive's\", then import again. "
       + "Replace backs up this install first.",
     )
     // The refused item is not counted as imported.
@@ -800,7 +800,8 @@ describe('PortabilityTab replace-import confirmation', () => {
       const { fetchMock, dialog } = await askToReplace()
       const keeps = within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_keeps_settings'), { selector: 'p' })
       // Only files this install already has are kept; a missing one still installs.
-      expect(keeps.textContent).toContain('stay as they are')
+      // Not a second statement of what Replace overwrites: the paragraph begins with the exception.
+      expect(keeps.textContent).toMatch(/^Except your agent, approval, channel and automation settings, which stay as they are/)
       expect(keeps.textContent).toContain('taken from the archive')
       expect(keeps.textContent).not.toMatch(/\.json/)
       expect(within(dialog).queryByText(i18nT('pages.overview.portabilityTab.replace_settings_foreign_archive'), { selector: 'p' })).toBeNull()

@@ -80,7 +80,7 @@ describe('portability settings-document copy', () => {
     const en = JSON.parse(readFileSync(path.join(LOCALES_DIR, 'en.manual.json'), 'utf-8'))
     const tip = lookup(en, 'import_include_settings_tip') as string
     expect(tip).not.toMatch(/\.json/)
-    expect(tip).toContain('agent, approval, channel and automation settings')
+    expect(tip).toMatch(/^Tick this to replace your agent, approval, channel and automation settings/)
     expect(tip).toContain('Hooks and cron jobs that run commands come back disabled or paused')
   })
 })

@@ -283,6 +283,10 @@ def _no_backup_copy(home: Path) -> list[Path]:
     return [p for p in home.rglob("hooks.json") if p != home / "hooks.json"]
 
 
+@pytest.mark.skipif(
+    not snap.pinned_fs.supports_pinned_tree_walk(),
+    reason="the pinned restore path needs directory descriptors; the next test runs the by-name path",
+)
 def test_a_hook_saved_after_the_keep_check_is_never_moved_aside(
     home, tmp_path, monkeypatch, capsys
 ):
