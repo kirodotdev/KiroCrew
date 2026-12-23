@@ -22,6 +22,9 @@ from kiro_crew.work_ledger import MAX_SUMMARY_CHARS
 logger = logging.getLogger(__name__)
 
 _OPERATION = "setup_failure_report"
+#: Waits before another try at a report the host had no room for (no descriptor, a full
+#: disk): the shortage that failed the worker's start is often still on.
+_RETRY_WAITS = (5.0, 15.0, 40.0, 90.0)
 _PREFIX = "The worker's session failed to start: "
 
 
@@ -37,7 +40,9 @@ async def record_setup_failure(state: Any, session_key: str, error_text: str) ->
 
     ``""`` when the session is bound to no item, the item is closed, done, holds a
     reasoned report or a question nobody has answered (``worker_recovery.asks``: the
-    report would replace it), the item went to another worker meanwhile, or the record did not land. Never raises.
+    report would replace it), the item went to another worker meanwhile, or the record did
+    not land. An ``OSError`` is tried again after each of :data:`_RETRY_WAITS`, since a
+    report lost to it leaves the conductor waiting on a silent worker. Never raises.
     """
     # Imported on use: the recorder reaches the work-ledger handlers and the crew log's
     # storage, which a gateway that never fails a worker's start does not load.
@@ -45,12 +50,15 @@ async def record_setup_failure(state: Any, session_key: str, error_text: str) ->
     from kiro_crew.dashboard.memory_guard_report import record_gateway_report
 
     worker_key = session_ledger.ledger_key(session_key)
-    try:
-        binding = await asyncio.to_thread(work_ledger.read_binding, worker_key)
+
+    async def file_once() -> str:
+        binding = await asyncio.to_thread(work_ledger.read_binding, worker_key, strict=True)
         if binding is None:
             return ""
         conductor_key, item_id = binding
-        item = await asyncio.to_thread(work_ledger.read_work_item, conductor_key, item_id)
+        item = await asyncio.to_thread(
+            work_ledger.read_work_item, conductor_key, item_id, strict=True
+        )
         if item is not None and await asyncio.to_thread(worker_recovery.asks, conductor_key, item):
             return ""
         return await record_gateway_report(
@@ -62,6 +70,20 @@ async def record_setup_failure(state: Any, session_key: str, error_text: str) ->
             apply=functools.partial(work_ledger.apply_setup_failure_report, worker_key=worker_key),
             operation=_OPERATION,
         )
+
+    try:
+        for wait in _RETRY_WAITS:
+            try:
+                return await file_once()
+            except OSError as exc:
+                logger.warning(
+                    "setup failure: report on %s's item failed (%s); again in %.0fs",
+                    worker_key,
+                    exc,
+                    wait,
+                )
+            await asyncio.sleep(wait)
+        return await file_once()
     except Exception:
         logger.exception("setup failure: report on %s's item failed", worker_key)
         return ""

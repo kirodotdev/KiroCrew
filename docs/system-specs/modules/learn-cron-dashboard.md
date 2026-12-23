@@ -1012,7 +1012,7 @@ behind once nothing is held, and a Stop already handled never drops a later entr
 meanwhile has nothing left to run and ends quietly. Past the bound
 the item gets a `blocked` report, `Cause: <WHY>. Automatic resume gave up after <cap>
 tries; sending the step again resumes it. Last error: <the error>`
-(`apply_setup_failure_report`), which wakes the conductor, after the worker's own `blocked`
+(`apply_setup_failure_report`; tried again over about two and a half minutes while the host has no descriptor or disk space for it, `setup_failure_report._RETRY_WAITS`), which wakes the conductor, after the worker's own `blocked`
 too (`ledger_wake_fabric.is_death_report`): the cause comes first and the
 provider's own words last. That summary (or an earlier build's, which started with
 `GAVE_UP_PREFIX`) counts as every try spent (`tries_spent`) on a `blocked` item, as that report leaves
