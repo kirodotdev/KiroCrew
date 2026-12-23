@@ -9,7 +9,6 @@ subscription (it dies with the daemon), before the server is sent the request.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import logging
 import os
@@ -27,6 +26,7 @@ from test_mcp_http_rejoin_carry import daemon  # noqa: F401 - a fixture
 from test_mcp_http_rejoin_carry import _TOLD, ME, _front, _open, _record
 
 from kiro_crew.mcp_gateway import gatewayd_fabric, http_front, http_front_carry, http_session
+from kiro_crew.testing.module_table import load_private_copy
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
@@ -342,13 +342,10 @@ async def test_the_daemon_reads_the_file_before_its_front_serves(tmp_path, monke
 
 def test_a_host_without_the_posix_open_flags_keeps_the_file_too(tmp_path, monkeypatch):
     """Windows has none of them; naming one there would keep the front from starting."""
-    spec = importlib.util.spec_from_file_location("carry_elsewhere", http_front_carry.__file__)
-    assert spec is not None and spec.loader is not None
-    carry = importlib.util.module_from_spec(spec)
     key = ("a" * 32, "b" * 32)
     with monkeypatch.context() as patched:
         for flag in ("O_CLOEXEC", "O_NOFOLLOW", "O_NONBLOCK"):
             patched.delattr(os, flag, raising=False)
-        spec.loader.exec_module(carry)
+        carry = load_private_copy(http_front_carry.__name__, "carry_elsewhere", patched)
         carry._append(tmp_path / "ended", key)
         assert carry._read(tmp_path / "ended") == [key]
