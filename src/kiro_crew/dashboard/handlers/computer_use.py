@@ -53,7 +53,6 @@ import functools
 import json
 import logging
 import time
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -1251,17 +1250,18 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
         # next call — and a capture that happens with no scope (a CLI probe, or a
         # future caller that bypassed this handler) emits no frame at all.
         #
-        # A desktop agent caller with its screenshot switch off gets no scope, so no
+        # A desktop agent caller with its screenshot switch off gets none, so no
         # capture of the call reaches a live view either. The check runs here, on the
         # pool, because it can read the keystone.
         from kiro_crew.computer_use import desktop_agent
 
-        scope = (
-            nullcontext()
-            if desktop_agent.screenshots_withheld(resolved_session, attested=attested)
-            else frame_scope(session_key=resolved_session, agent=resolved_agent, app=resolved_app)
-        )
-        with scope:
+        with frame_scope(
+            session_key=resolved_session,
+            agent=resolved_agent,
+            app=resolved_app,
+            attested=attested,
+            withheld=desktop_agent.screenshots_withheld(resolved_session, attested=attested),
+        ):
             return dispatch_tool(
                 tool,
                 args,
