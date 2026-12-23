@@ -1204,6 +1204,22 @@ custom-rules:
       - "src/kiro_crew/dashboard/chat_turn/tool_approval.py"
       - "src/kiro_crew/dashboard/deny_override.py"
       - "src/kiro_crew/dashboard/chat_api/slot_approval.py"
+      - "src/kiro_crew/dashboard/background_tasks.py"
+      - "src/kiro_crew/dashboard/child_deny_override.py"
+      - "src/kiro_crew/dashboard/outside_text.py"
+      - "src/kiro_crew/dashboard/workflow_step_mode.py"
+      - "src/kiro_crew/dashboard/chat_turn/turn_entry.py"
+      - "src/kiro_crew/dashboard/handlers/browser_card_ask.py"
+      - "src/kiro_crew/dashboard/handlers/workflow_start_ask.py"
+      - "src/kiro_crew/aws_vend/*.py"
+      - "src/kiro_crew/person_ask.py"
+      - "src/kiro_crew/tool_permission.py"
+      - "src/kiro_crew/cron_service/run_mode.py"
+      - "src/kiro_crew/kas_workflows/router_gate.py"
+      - "src/kiro_crew/security/soft_confirm.py"
+      - "src/kiro_crew/slack/gateway_runtime/turn_approvals.py"
+      - "src/kiro_crew/subagent_manager/run.py"
+      - "src/kiro_crew/subagent_manager/admission/*.py"
       - "src/kiro_crew/dashboard/state_parts/chat_slot.py"
       - "src/kiro_crew/dashboard/state_parts/slot_turns.py"
       - "src/kiro_crew/safety_override*.py"
@@ -1235,9 +1251,21 @@ custom-rules:
         `grant_answering`, `is_confirm_only`, `elicitation_answered_by` or
         `override_answered_by`, in `chat_turn/grant_override.py`, or on the
         card path in `chat_turn/tool_approval.py`, unless the SAME pull
-        request adds a new maintainer decision entry under docs/decisions/
-        whose `Supersedes:` line names the entry above. A safety
-        argument, a review finding or "defence in depth" is not that entry.
+        request adds a new decision entry under docs/decisions/ that is
+        decided by the owner, @bolichen97, quotes the owner's words, links
+        the owner's comment that holds them, and names the entry above on
+        its `Supersedes:` line
+        (docs/decisions/2026-12-22-only-the-owner-adds-an-approval-card.md).
+        An entry by anyone else, or one with no such link, does not count. A
+        safety argument, a review finding or "defence in depth" is not that
+        entry.
+      - FLAG a new kind of session or turn (a background turn, a worker, a
+        channel's bot, a scheduled run) whose calls do not take the chat's
+        Trust and YOLO as the table says, or that has no row in
+        test/test_trust_yolo_rule_table.py or
+        test/test_trust_yolo_rule_table_children.py: keeping a mode from a
+        turn is adding cards to it. The callers named under "Still findings"
+        below are the only ones that take neither.
       - FLAG a surface that decides for itself which mode answers a session's
         call, or which deny rules or held limits that mode passes, in place of
         asking `dashboard/answering_mode.py` (or, for a chat's own turn,

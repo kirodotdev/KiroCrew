@@ -203,8 +203,12 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   mkfs, dd onto a device, a refused protected-branch push, a reverse shell) shows its
   card on every call under both
   ([2026-12-21](docs/decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)).
-  Never add a condition, card, held rule, cap or extra approval beyond that without a
-  new decision entry that supersedes it. A scope check that closes a leak to a caller the
+  **Only the owner (@bolichen97) adds a card**, because frequent cards are what users
+  complain about: never add a condition, card, held rule, cap or extra approval, show a
+  card more often, or keep Trust or YOLO from a kind of turn, a new kind included,
+  without a new decision entry that quotes the owner and links their comment
+  ([2026-12-22](docs/decisions/2026-12-22-only-the-owner-adds-an-approval-card.md)).
+  A new kind of session or turn follows this table from its first version. A scope check that closes a leak to a caller the
   decision does not name is allowed. A grant reaching a teammate's turn, a turn a
   Dashboard card's reply, an app or an untrusted channel sender opened, or an app-bound
   slot, or skipping hooks, the transport floor or the audit, is still a defect. One
