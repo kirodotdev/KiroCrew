@@ -3079,7 +3079,7 @@ virtual session's in-process socket never fails a write, and closes their sessio
 One grant keeps at most the larger of 32 and twice its servers open MCP sessions,
 closing the oldest past that.
 The front is five modules. `http_front.py` is the import path and owns the grants, the
-state, the virtual session and the request handlers. `http_front_probes.py` holds what a
+state, the virtual session and the request handlers. `http_front_handshakes.py` holds which sessions a grant keeps. `http_front_probes.py` holds what a
 grant asks and opens before any request (is a server's backend up, is it kept one copy
 per chat, the sessions opened ahead). `http_front_budget.py` holds the descriptors its
 connections and sessions share. `http_front_stop.py` holds what ends things (a
