@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from kiro_crew.dashboard.chat_turn import fd_room_fabric as room
+from kiro_crew.dashboard import fd_room_fabric as room
 
 
 def _fail_opens(monkeypatch: pytest.MonkeyPatch, failures: list[int]) -> list[int]:

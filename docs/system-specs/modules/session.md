@@ -8570,7 +8570,7 @@ only bounds how many background projections share the interpreter with it. While
 
 **A turn waits for a free descriptor.** With the Runtime Fabric on, `_turn_admit` looks whether
 the gateway can open four more files before it reads anything for the turn
-(`dashboard/chat_turn/fd_room_fabric.py`), and waits at most a minute while it cannot. One shared
+(`dashboard/fd_room_fabric.py`), and waits at most a minute while it cannot. One shared
 engine that dies of a descriptor shortage sends all its chats back at once, and each of them
 failed on its first file with "send again" (7 to 20 turns a minute with 64 chats).
 

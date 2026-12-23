@@ -339,7 +339,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     from kiro_crew.memory_startup import wait_for_memory_preparation
 
     if runtime_fabric_on():
-        from kiro_crew.dashboard.chat_turn import fd_room_fabric  # noqa: PLC0415 -- on only
+        from kiro_crew.dashboard import fd_room_fabric  # noqa: PLC0415 -- on only
 
         await fd_room_fabric.wait_for_room(session_key)
     await wait_for_memory_preparation(
