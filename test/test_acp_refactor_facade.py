@@ -1777,6 +1777,27 @@ _UNRESOLVED_FACADE_PATCHES: dict[tuple[str, str], int] = {
     (_THIS_FILE, "test_a_monkeypatch_through_the_facade_lands_on_the_owner_and_is_undone"): 1,
     (_THIS_FILE, "test_mock_patch_by_object_and_by_dotted_name_round_trip"): 2,
     (_THIS_FILE, "test_monkeypatch_and_mock_nest_either_way_through_the_facade"): 4,
+    # The ``consult_pool`` fixture's dotted name: the executor pool the switch side uses.
+    **{
+        ("test/test_acp_client_stale_turn.py", f"TestAcpClientStaleTurnOracleGate.{test}"): 1
+        for test in (
+            "test_a_real_submission_is_recorded_and_gates_the_next_poll",
+            "test_cancelled_consult_still_consumes_a_later_failure",
+            "test_consult_reports_unknown_when_the_submission_itself_fails",
+            "test_pending_consult_exception_is_consumed_without_a_reset",
+            "test_the_submitted_walk_is_bound_to_the_oracle_it_sampled",
+        )
+    },
+    **{
+        ("test/test_acp_stale_recovery.py", test): 1
+        for test in (
+            "test_a_real_submission_is_recorded_and_gates_the_next_tick",
+            "test_cancelled_consult_still_consumes_a_later_failure",
+            "test_failed_submission_reports_unknown_without_latching_the_gate",
+            "test_pending_walk_exception_is_consumed_without_any_boundary",
+            "test_the_submitted_walk_is_bound_to_the_oracle_it_sampled",
+        )
+    },
     ("test/test_acp_runtime_death.py", "_track_untracks"): 1,
     ("test/test_agent_spec_preflight.py", "TestGatewayInstallVerification._run_init_services"): 1,
     ("test/test_channel_session_trust_parity.py", "_run_turn"): 1,
