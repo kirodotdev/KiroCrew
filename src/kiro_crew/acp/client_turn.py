@@ -40,6 +40,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
     claude_queued_steer,
+    client_mimocode_session,
     disposed_session,
     harness_notices,
     launch_tuning,
@@ -346,6 +347,7 @@ async def _prompt_loop(
         self._codex_compaction_pending = False
         deadline = time.monotonic() + timeout
         consecutive_empty = 0
+        mimo_answered = False  # a MiMo Code frame of this turn's answer was read
         # The idle clocks below, and every stamp they measure from, are on
         # platform_compat.awake_now(), which a host sleep does not advance: on
         # Windows time.monotonic() counts a sleep, so a turn silent across one
@@ -645,6 +647,10 @@ async def _prompt_loop(
                 # A grant ``approve_tool`` refused under an ``mcp`` control installed
                 # mid-session: stopped here, where the turn can carry the remedy.
                 await self._tripwire_mimocode_governed_mcp(msg)
+                # A model call that returned nothing fails the turn.
+                mimo_answered = mimo_answered or client_mimocode_session.is_turn_content(msg)
+                if action == "complete" and not mimo_answered:
+                    client_mimocode_session.raise_if_empty_turn(self, msg)
             if action == "permission" and (
                 (
                     self._defers_shell_permission
