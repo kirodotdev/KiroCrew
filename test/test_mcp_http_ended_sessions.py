@@ -341,7 +341,7 @@ async def test_the_daemon_reads_the_file_before_its_front_serves(tmp_path, monke
 
 
 def test_a_host_without_the_posix_open_flags_keeps_the_file_too(tmp_path, monkeypatch):
-    """Windows has none of them; naming one there would end the daemon at its start."""
+    """Windows has none of them; naming one there would keep the front from starting."""
     spec = importlib.util.spec_from_file_location("carry_elsewhere", http_front_carry.__file__)
     assert spec is not None and spec.loader is not None
     carry = importlib.util.module_from_spec(spec)
