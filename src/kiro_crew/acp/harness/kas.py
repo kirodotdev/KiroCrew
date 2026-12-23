@@ -778,6 +778,7 @@ class KasHarness(MembershipHarness):
                 app_launches,
                 withdrawn_stubs,
                 withheld_notice,
+                shell_refused_line,
                 helper_parent,
                 prereg_clients,
                 held_servers,
@@ -792,6 +793,7 @@ class KasHarness(MembershipHarness):
                 withdrawn_stub_names=withdrawn_stubs,
                 withheld_servers=held_servers,
                 withheld_credentials_notice=withheld_notice,
+                shell_refused_notice=shell_refused_line,
                 shipped_helper_parent=helper_parent,
                 mcp_prereg_clients=await asyncio.to_thread(
                     kas_client_secret.declared_clients,

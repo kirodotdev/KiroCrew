@@ -61,6 +61,7 @@ class ProjectionResult(NamedTuple):
     apps: dict[str, dict[str, Any]]
     withdrawn: frozenset[str]
     notice: str
+    shell_refused: str
     helper_parent: str
     prereg_clients: dict[str, str]
     held: tuple[tuple[str, str], ...] = ()
@@ -169,6 +170,8 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     # nothing, has no snapshot, and is resolved nearest-first here.
     agents_dir = paths_mod.kiro_agents_dir()
     spec_notices: list[str] = []
+    # The lines among them that say the agent's own file refuses the shell.
+    shell_refused: list[str] = []
     # A session bound to an app's own agent projects that app's registered
     # file, read by its path, as it starts (an unattended task's as judged); a
     # bound file that is gone refuses the session instead of falling back to a
@@ -188,7 +191,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
 
             spec = with_app_tool_search_loader(agent, spec, bound=True)
         # No file to name: the app's line names the app instead.
-        spec_notices.extend(n for n in (shell_refused_notice(agent, spec, None),) if n)
+        shell_refused.append(shell_refused_notice(agent, spec, None))
     else:
         kas_agents_mod.refuse_held_spec(paths_mod.spec_dir_for(agent, agents_dir), agent)
         read_from: list[Path] = []
@@ -220,7 +223,8 @@ def project(req: ProjectionRequest) -> ProjectionResult:
             raise AcpAgentUnavailable(reason, agent=agent) from exc
         # The file the read took, so the line names that file and no other.
         spec_file = read_from[0] if read_from else None
-        spec_notices.extend(n for n in (shell_refused_notice(agent, spec, spec_file),) if n)
+        shell_refused.append(shell_refused_notice(agent, spec, spec_file))
+    spec_notices.extend(n for n in shell_refused if n)
     # Preview on, a sub-agent run: approved as the chat that founded it is.
     spec, founding = founding_grants_spec(
         spec, agent, session_key, spec_notices, session_cwd or work_dir
@@ -240,7 +244,9 @@ def project(req: ProjectionRequest) -> ProjectionResult:
             # Refused, never the bare base: what could not be read may
             # hold the crewmate's own limits.
             raise AcpAgentUnavailable(str(exc), agent=agent) from exc
-        spec_notices.extend(n for n in (worker_shell_refused_notice(spec, session_key),) if n)
+        worker_line = worker_shell_refused_notice(spec, session_key)
+        shell_refused.append(worker_line)
+        spec_notices.extend(n for n in (worker_line,) if n)
     else:
         from kiro_crew.bot_chat_app_tools import carries_app_tools
 
@@ -631,6 +637,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         apps,
         withdrawn,
         notice,
+        "\n\n".join(n for n in shell_refused if n),
         "".join(helper_for[-1:]),
         prereg_clients,
         held,

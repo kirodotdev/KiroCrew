@@ -52,12 +52,13 @@ function installBridge({
   enabled = true,
   hotkey = enabled ? 'Alt+Space' : '',
   suggested = 'Alt+Space',
+  config = { askApp: true } as Pick<DesktopAgentConfig, 'askApp'>,
   openAskApp = vi.fn(async () => true) as DesktopAgentAPI['openAskApp'],
 } = {}) {
   // The app's config, which an accepted setConfig changes as the app does.
   const held = { enabled, hotkey }
   window.desktopAgentAPI = {
-    getConfig: vi.fn(async () => ({ ...held, suggested, offered })),
+    getConfig: vi.fn(async () => ({ ...held, suggested, offered, ...config })),
     setConfig: vi.fn(async (cfg: { enabled?: boolean; hotkey?: string }) => {
       Object.assign(held, cfg)
       return { ok: true, error: '' as const }
@@ -179,6 +180,15 @@ describe('ComputerUsePanel: the Ask app Open', () => {
     await waitFor(() => expect(window.desktopAgentAPI!.getConfig).toHaveBeenCalled())
     expect(shown()).toBeNull()
   })
+
+  it.each([['does not carry the Ask app', { askApp: false }], ['predates the answer', {}]])(
+    'is not shown by a build that %s', async (_case, config) => {
+      installBridge({ config })
+      await renderPanel(true)
+      // The row waits for the shell's config and the lazy DesktopAgentCard.
+      expect(await screen.findByTestId('desktop-agent-shortcut-row', undefined, { timeout: 10_000 })).toBeInTheDocument()
+      expect(shown()).toBeNull()
+    })
 
   it('is not shown before the app answers with its config', async () => {
     installBridge()

@@ -134,7 +134,10 @@ def resolve_limits(
     ``None`` means it could not be read and the memory-derived dimensions fall
     back to their floors. ``max_backends`` is the resident pool
     ceiling: the automatic process ceiling is never below it, so the budget
-    cannot refuse a spawn the pool would have admitted on a host with room.
+    cannot refuse a spawn the pool would have admitted on a host with room
+    while the pool holds fewer than ``max_backends`` entries. The pool admits a
+    server's new build past that while older builds stay attached to open
+    chats; on a host whose ceiling sits at this floor, the budget refuses it.
 
     Only ``procs`` and ``fds`` are derived; an automatic ``rss_mb`` ceiling is
     left unbounded, because the process ceiling derived from the same sample

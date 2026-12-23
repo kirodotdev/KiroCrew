@@ -1049,6 +1049,7 @@ async def create_session(
             request_identity=request_identity,
             launch_snapshots=launch_snapshots,
             withheld_notice=withheld_notice,
+            shell_refused_notice=kas_extras.shell_refused_notice,
             prereg_clients=getattr(kas_extras, "mcp_prereg_clients", None),
         )
         if collector is None:
@@ -1125,6 +1126,7 @@ async def create_session(
             request_identity=request_identity,
             launch_snapshots=launch_snapshots,
             withheld_notice=withheld_notice,
+            shell_refused_notice=kas_extras.shell_refused_notice,
             start_priority=start_priority,
             prereg_clients=getattr(kas_extras, "mcp_prereg_clients", None),
             on_mode_set=on_mode_set,
@@ -1236,6 +1238,7 @@ def _collect_late_start(
     request_identity: str = "",
     launch_snapshots: list[str] | None = None,
     withheld_notice: str = "",
+    shell_refused_notice: str = "",
     prereg_clients: Mapping[str, Any] | None = None,
 ) -> StartCollector | None:
     """Hand a timed-out ``session/new`` to a :class:`StartCollector`.
@@ -1339,6 +1342,7 @@ def _collect_late_start(
                 request_identity=request_identity,
                 launch_snapshots=launch_snapshots,
                 withheld_notice=withheld_notice,
+                shell_refused_notice=shell_refused_notice,
                 prereg_clients=prereg_clients,
             )
             _log_mcp_settle_times(self, session_id, start_t0)  # as a direct start does
@@ -1421,6 +1425,7 @@ async def _finish_create_session(
     request_identity: str = "",
     launch_snapshots: list[str] | None = None,
     withheld_notice: str = "",
+    shell_refused_notice: str = "",
     start_priority: StartPriority = StartPriority.BACKGROUND,
     prereg_clients: Mapping[str, Any] | None = None,
     on_mode_set: Callable[[AcpSessionHandle], None] | None = None,
@@ -1526,8 +1531,9 @@ async def _finish_create_session(
         launch_snapshots = kas_env_launch.batch_snapshot_names(kas_agents)
     handle.kas_launch_snapshots.extend(launch_snapshots)
     # The servers the payload sent without part of their env or headers, for the
-    # session-start notice; "" on a host that sends no payload.
+    # session-start notice, and its shell line alone; "" on a host that sends no payload.
     handle.kas_withheld_credentials_notice = withheld_notice
+    handle.shell_refused_notice = shell_refused_notice
     if self._kas_telemetry_sent is not None:
         handle.kas_telemetry_notice = await asyncio.to_thread(
             kas_cli_settings.session_telemetry_notice, self._kas_telemetry_sent, session_work_dir

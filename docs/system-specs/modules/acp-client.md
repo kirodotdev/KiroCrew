@@ -4157,7 +4157,10 @@ spec the same way kiro-cli v2 does where the wire allows it:
   whole sends no rule and gets no line. The `deniedCommands` sentences of
   `spec_hooks.spec_keys_notice` then leave off "a command only they name is not
   refused" and "Any other command runs without a refusal" (`shell_refused_mark` on
-  the deny records, read by `kas_tool_view.deny_sentences` too). Not covered: a
+  the deny records, read by `kas_tool_view.deny_sentences` too). The start step
+  also returns that line alone (`SessionExtras.shell_refused_notice`), and a sub-agent
+  run puts it, and no other part of the notice, in its first prompt and on its
+  result (`turn_session.session_start_notice`). Not covered: a workflow step, and a
   worker whose rule comes from a layer other than its Bot's own file.
 - `toolsSettings.subagent` becomes `subagent` rules
   (`kas_permissions.tools_settings_to_permissions`), the capability whose
