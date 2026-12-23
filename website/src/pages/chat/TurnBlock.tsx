@@ -139,6 +139,9 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * connects, so it is never folded away either. mcp_client_secret_needed and
  * mcp_organization_sign_in_needed (`mcp_auth_blocked_notice.py`) say the same of
  * a server that waits for a client secret or the organization sign-in.
+ * tools_withheld: the session-start notice that a tool, or a setting a tool
+ * server needs, was refused or withheld from the agent. The gateway tags the row
+ * only then; the same row with information alone has no kind and folds.
  * project hooks row (`isProjectHooksNotice`): a folder's hooks row lands in the
  * turn before its tool rows, and its Turn on / Turn off is the only way to change
  * whether the folder's hooks run (or, blocked, why every tool call is refused),
@@ -153,6 +156,7 @@ const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.meta?.kind === 'agent_welcome' || it.msg.meta?.kind === 'agent_no_tools' ||
   it.msg.meta?.kind === 'mcp_sign_in_unsupported' || it.msg.meta?.kind === 'mcp_servers_left_out' ||
   it.msg.meta?.kind === 'mcp_client_secret_needed' || it.msg.meta?.kind === 'mcp_organization_sign_in_needed' ||
+  it.msg.meta?.kind === 'tools_withheld' ||
   isProjectHooksNotice(it.msg) ||
   (it.msg.role === 'inject' && it.msg.meta?.injectKind === 'mcp_app')
 )

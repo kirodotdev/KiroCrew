@@ -3924,6 +3924,18 @@ spec the same way kiro-cli v2 does where the wire allows it:
   run puts it, and no other part of the notice, in its first prompt and on its
   result (`turn_session.session_start_notice`). Not covered: a workflow step, and a
   worker whose rule comes from a layer other than its Bot's own file.
+- The session-start notice is one chat row that can hold several lines. The start step
+  says whether one of them names a tool, or a setting a tool server needs, that was
+  refused or withheld from the agent (`SessionExtras.notice_names_refusal`, on a new
+  session and on a load): the agent's own file refuses every shell command, a server
+  does not run or lost settings (`kas_withheld_notice.names_withheld_server`), or a
+  folder agent runs without its `mcpServers`. `AcpProvider.withheld_notice_names_refusal`
+  adds Crew's own servers the start dropped. The row then carries
+  `meta.kind: "tools_withheld"`, which `TurnBlock.isAlwaysVisible` keeps out of the
+  turn's folded steps. Any other line alone (which of two same-named agents runs, an
+  agent that cannot be handed work, skills that are off, a prompt file or an `mcp.json`
+  that could not be read, a server KAS starts itself) leaves the row untagged, so it folds. A row saved
+  before the tag existed folds too.
 - `toolsSettings.subagent` becomes `subagent` rules
   (`kas_permissions.tools_settings_to_permissions`), the capability whose
   resource is the sub-agent's name (a KAS consent names it as such, and KAS writes
