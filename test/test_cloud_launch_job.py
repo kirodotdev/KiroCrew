@@ -1373,3 +1373,18 @@ class TestTheRegionIsDefaulted:
 
         monkeypatch.setattr(cloud_config_mod.CloudConfig, "load", staticmethod(_boom))
         assert lj._default_region() == ""
+
+
+def test_a_new_tag_is_long_enough_that_two_gateways_never_draw_the_same_one() -> None:
+    """Two launches that share a tag share a stack, so one's rollback deletes the other's host."""
+    from kiro_crew.cloud import ec2, fargate_engine, wizard
+    from kiro_crew.cloud.fargate import runtask
+
+    tag = lj.new_tag()
+    prefix, digits = tag[:3], tag[3:]
+    assert prefix == "kc-"
+    assert len(digits) >= 16 and set(digits) <= set("0123456789abcdef")
+    assert wizard._new_tag is lj.new_tag
+    # The names built from the tag stay inside their limits.
+    assert ec2.validate_tag(tag) == tag
+    assert len(fargate_engine._started_by_for(tag)) <= runtask.STARTED_BY_MAX

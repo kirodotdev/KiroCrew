@@ -29,7 +29,6 @@ import inspect
 import json
 import logging
 import os
-import secrets
 import threading
 import time
 import uuid
@@ -68,6 +67,7 @@ from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
     _count_field,
     _time_field,
     default_steps,
+    new_tag,
 )
 from kiro_crew.cloud.login_target import KiroLoginTarget
 from kiro_crew.config.loader import config_dir
@@ -1244,10 +1244,6 @@ def _default_region() -> str:
         return ""
 
 
-def _new_tag() -> str:
-    return f"kc-{secrets.token_hex(3)}"
-
-
 # ── Orchestrator ─────────────────────────────────────────────────────────────
 def run_launch(
     job: LaunchJob,
@@ -1308,7 +1304,7 @@ def run_launch(
 
     job.status = RUNNING
     if not job.tag:
-        job.tag = _new_tag()
+        job.tag = new_tag()
     store.save(job)
 
     # Held at function scope for the cancel path below: the sign-in's own block

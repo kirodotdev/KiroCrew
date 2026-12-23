@@ -2,12 +2,13 @@
 
 The status and step-state constants, :class:`SigninPrompt`, :class:`LaunchStep`,
 :func:`default_steps` and :class:`LaunchJob` with its JSON form (``to_dict`` /
-``from_dict``) and the readers that keep a stored field to its shape.
+``from_dict``), the readers that keep a stored field to its shape, and :func:`new_tag`.
 :mod:`cloud.launch_job` imports every name here, and callers keep using that path.
 """
 
 from __future__ import annotations
 
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Mapping, Optional
@@ -46,6 +47,16 @@ _STEP_LABELS: tuple = (
     (STEP_SIGNIN, "Sign in to Kiro"),
     (STEP_CONNECT, "Connect"),
 )
+
+
+def new_tag() -> str:
+    """A fresh discovery tag for one launch: ``kc-`` and 16 hex digits.
+
+    Two gateways in one account and Region that draw the same tag at the same moment would
+    share one stack, and one launch's rollback would delete the other's host. 64 random bits
+    keep that from happening, and every name built from the tag stays inside its limit.
+    """
+    return f"kc-{secrets.token_hex(8)}"
 
 
 #: Prefix of ``job.error`` when the persisted identity target could not be read.
