@@ -386,7 +386,8 @@ def crew_loads_spec_steering(provider_type: str | None) -> bool:
 
     *provider_type* is the session's provider label, as context assembly receives
     it. True for a harness in ``ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`` (claude,
-    codex, opencode and pi), which is handed no spec and so reads none of its ``resources``.
+    codex, opencode, pi and antigravity), which is handed no spec and so reads none
+    of its ``resources``.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_LOADS_SPEC_STEERING
 

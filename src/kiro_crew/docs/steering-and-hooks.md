@@ -29,7 +29,8 @@ retype every conversation.
 Two different mechanisms put them there. kiro-cli loads both roots itself: the
 global one for every session it starts, and the workspace one because the
 session subprocess runs with the chat slot's project directory as its working
-directory. On the Claude Code, Codex, OpenCode and Pi backends, which do not read an agent
+directory. On the `ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends (Claude Code, Codex,
+OpenCode, Pi and Antigravity), which do not read an agent
 spec's `resources` array, the gateway loads them explicitly —
 `steering_target_admissible` and `_load_steering_resources` in
 `src/kiro_crew/context_assembly/agent_spec.py` anchor each `file://` entry the
@@ -39,8 +40,8 @@ bound), `~/` at `$HOME`, and an absolute path at its own glob-free prefix. They
 add what kiro-cli inherits by default: the global root `~/.kiro/steering`
 always (the host tree, which is the one folder steering skips as delivered),
 and the project's steering root and `AGENTS.md` when a project is bound. Codex,
-OpenCode and Pi read the project's `AGENTS.md` themselves from their working
-directory, so there the gateway leaves that file out. On Claude Code it leaves it
+OpenCode and Pi read the project's `AGENTS.md` themselves from their
+working directory, so there the gateway leaves that file out. On Claude Code it leaves it
 out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
 directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
 which a project that owns its `.claude/settings.local.json` turns off. A hit is
@@ -96,7 +97,7 @@ Endpoints are plural nouns. Errors carry a stable `code` field.
 
 **On kiro-cli, Kiro Crew reports and edits the declaration; it does not decide
 delivery from it.** The two loads Kiro Crew runs itself, folder steering and the
-Claude Code, Codex, OpenCode and Pi global-root load, apply one rule
+`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends' global-root load, apply one rule
 (`every_session_body` in `src/kiro_crew/folder_steering.py`): a document
 declaring `manual`, `auto` or `fileMatch` is withheld, and the front matter is
 stripped from every document they deliver. What a mode causes on kiro-cli is the
