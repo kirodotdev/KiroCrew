@@ -10,9 +10,11 @@
  * The row is drawn for whoever passes `useCanSetApprovalModes`, the gate the
  * chat menu's "Change default mode" link uses; anyone else's save is refused. A
  * Shared Crew teammate passes only when the link named the session they came from
- * (`?session=`). Their pick is an All chats press from that session: it sets the
- * default and applies the mode to their own sessions, as the owner's "Apply to open
- * chats" does, so the switch shows it applied. The gateway checks the session.
+ * (`?session=`). The gateway refuses them the default alone, so their pick stays on
+ * the page and the switch starts off: turning it on is an All chats press from that
+ * session, also for an unchanged default. It sets the default and applies the mode to
+ * every plain session on the machine, the owner's and other teammates' too. The
+ * gateway checks the session.
  * Modes the `approval_modes` policy disables are not offered. A stored one shows
  * no value, with a note naming the blocked mode, so picking Normal stores `off`.
  */
@@ -81,6 +83,9 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   // still the default: picking another mode here, or another window's, turns it off,
   // so it never stands for a mode it did not apply.
   const [onFor, setOnFor] = useState<StartMode | null>(null)
+  // The pick of a teammate, kept on the page until their switch sends it: the
+  // gateway refuses them the default alone.
+  const [draft, setDraft] = useState<StartMode | null>(null)
   const switchId = useId()
   // The answer to the switch: how many chats it applied to, and whether the default
   // was saved. A chat already on the mode counts; one a newer pick won does not.
@@ -130,6 +135,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       qc.setQueryData<DashboardConfig>(['dashboardConfig'], cached =>
         cached ? { ...cached, default_approval_mode: m as DashboardConfig['default_approval_mode'] } : cached)
       setOnFor(m)
+      setDraft(null)
       setApplied({ mode: m, saved: reply?.saved !== false, count: typeof reply?.applied === 'number' ? reply.applied : 0 })
       // Each chat's picker reads Approve for me from its own capabilities read.
       void qc.invalidateQueries({ queryKey: ['slot-selection-capabilities'] })
@@ -157,27 +163,26 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       void qc.invalidateQueries({ queryKey: ['dashboardConfig'] })
     },
   })
-  // A pick in the field. The owner's saves the new-chat default only. A teammate's is an
-  // All chats press from their session, which sets the default and applies it to their
-  // sessions: their switch shows on and locked, so the row says so before they pick.
+  // A pick in the field. One by the owner saves the new-chat default only. One by a
+  // teammate stays on the page: their switch sends it, so a pick alone changes no open chat.
   const onPick = (v: string) => {
     if (refused(v as StartMode)) return
     // A new default never rides the switch: it goes back off, so open chats keep their mode.
     setOnFor(null)
     if (gate.teammate) {
-      if (!statusKnown || gatewayYolo || !claimAllChatsPress()) return
       setApplyFailed('')
-      setRefusedFrame(undefined)
       setApplied(null)
-      apply.mutate(v as StartMode)
+      setDraft(v as StartMode)
       return
     }
     save.mutate(v as StartMode)
   }
+  // The mode the row shows: a pick by a teammate not sent yet, else the default.
+  const picked = gate.teammate && draft ? draft : current
   // A pick still saving shows as picked: the owner's save, or a teammate's press.
   const pendingPick = save.isPending && save.variables ? save.variables
     : gate.teammate && apply.isPending && apply.variables ? apply.variables : null
-  const value = !config.data ? '' : pendingPick ? pendingPick : refused(current) ? '' : current
+  const value = !config.data ? '' : pendingPick ? pendingPick : refused(picked) ? '' : picked
   if (!canSet) {
     // A teammate's access check that failed: say so, with a retry, rather than drop
     // the row without a word. The row stays hidden until the gateway confirms. No
@@ -193,7 +198,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   }
   // A different default seen here (a pick, or another window's) ends the switch's
   // result for good, so coming back to the earlier mode does not show it on again.
-  if (onFor !== null && onFor !== current) {
+  if (onFor !== null && onFor !== picked) {
     setOnFor(null)
     setApplied(null)
   }
@@ -206,17 +211,17 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       return
     }
     // Until the first status frame the policy is unknown: the switch could send a blocked mode.
-    if (!loaded || !statusKnown || save.isPending || blocked || gatewayYolo || !claimAllChatsPress()) return
+    if (!loaded || !statusKnown || save.isPending || refused(picked) || gatewayYolo || !claimAllChatsPress()) return
     setApplyFailed('')
     setRefusedFrame(undefined)
     // Only this answer may write a receipt: an older one must not stand beside its failure.
     setApplied(null)
-    setOnFor(current)
-    apply.mutate(current)
+    setOnFor(picked)
+    apply.mutate(picked)
   }
 
   // The answer to the switch, while it is on.
-  const done = applyOn && applied !== null && applied.mode === current
+  const done = applyOn && applied !== null && applied.mode === picked
   // The row shows only the field and the switch: the (i) says what each reaches. A
   // note is left only for a stored mode the policy blocks.
   const note = blocked ? i18nT('settings.chat.defaultApprovalMode.policy_fallback', { mode: modeLabel(current) }) : ''
@@ -251,14 +256,15 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       {loaded && (
         <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2" data-testid="default-approval-mode-changed">
           <span role="status" className="mr-auto text-[12.5px] text-muted">{note}</span>
-          {!blocked && (
+          {/* Drawn once the picked mode is allowed: a pick by a teammate replaces a blocked default. */}
+          {!refused(picked) && (
             <span className="flex items-center gap-2" data-testid="default-approval-mode-apply-open">
               <label htmlFor={switchId} className="text-[12.5px] text-text">{i18nT('settings.chat.defaultApprovalMode.apply_to_open_chats')}</label>
               <Toggle
                 id={switchId}
-                checked={applyOn || gate.teammate}
+                checked={applyOn}
                 onChange={setApplyToOpenChats}
-                disabled={disabled || !statusKnown || save.isPending || gatewayYolo || gate.teammate}
+                disabled={disabled || !statusKnown || save.isPending || gatewayYolo}
                 busy={pressPending}
                 label={i18nT('settings.chat.defaultApprovalMode.apply_to_open_chats')}
               />

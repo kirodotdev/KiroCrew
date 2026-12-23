@@ -6,6 +6,7 @@
  *       the one the chat menu's links use: closed, no row;
  *   (2) a pick is saved as the new-chat default only (Normal as All chats off),
  *       and changes no open chat;
+ *       A teammate's pick stays on the page: only their switch sends it;
  *   (3) turning on "Apply to open chats" sends the stored default through the
  *       All chats route with that value as `shown` and says how it went (not
  *       saved, changed elsewhere, refused); a new pick turns it back off;
@@ -125,7 +126,7 @@ describe('DefaultApprovalModeSetting', () => {
     expect(gate.retry).toHaveBeenCalledTimes(1)
   })
 
-  it("a teammate's pick is an All chats press from their session, and the switch shows it applied", async () => {
+  it("a teammate's pick stays on the page, and only their switch sends it as an All chats press", async () => {
     gate.teammate = true
     // The press writes the new-chat default, as the gateway's does.
     mocks.chatAllChatsMode.mockImplementation((mode: string) => {
@@ -135,13 +136,46 @@ describe('DefaultApprovalModeSetting', () => {
     renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
     const el = await select()
     expect(gate.sessionKey).toBe('dashboard:1')
-    // Before the pick the switch already says a pick applies to open chats, and is locked.
-    expect(applySwitch()).toHaveAttribute('aria-checked', 'true')
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
     await act(async () => { fireEvent.change(el, { target: { value: 'trust_reads' } }) })
-    expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('trust_reads', 'dashboard:1', 'off')
+    // The pick alone sends nothing: no save (the gateway refuses it) and no press.
+    expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
     expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
+    expect(el.value).toBe('trust_reads')
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(applySwitch()).not.toBeDisabled()
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('trust_reads', 'dashboard:1', 'off')
     await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
     expect((await select()).value).toBe('trust_reads')
+    expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
+  })
+
+  it("a teammate's switch sends the press again for an unchanged default", async () => {
+    gate.teammate = true
+    mocks.chatAllChatsMode.mockImplementation((mode: string) => Promise.resolve({ ok: true, mode, applied: 1 }))
+    renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
+    await select()
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(mocks.chatAllChatsMode).toHaveBeenCalledTimes(2))
+    expect(mocks.chatAllChatsMode).toHaveBeenLastCalledWith('normal', 'dashboard:1', 'off')
+  })
+
+  it("a teammate's switch is drawn once the picked mode is allowed, also over a blocked default", async () => {
+    gate.teammate = true
+    server.mode = 'trust'
+    renderSetting(['trust'], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
+    const el = await select()
+    await waitFor(() => expect(screen.getByTestId('default-approval-mode-changed')).toHaveTextContent('policy blocks Trust'))
+    expect(screen.queryByRole('switch', { name: 'Apply to open chats' })).toBeNull()
+    await act(async () => { fireEvent.change(el, { target: { value: 'trust_reads' } }) })
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('trust_reads', 'dashboard:1', 'trust')
   })
 
   it("a teammate's Normal press is sent back as normal, so the next press is not refused", async () => {
@@ -152,9 +186,12 @@ describe('DefaultApprovalModeSetting', () => {
     // The read after the first press never lands, so the next press reads the cache.
     await select()
     server.hold = true
-    await act(async () => { fireEvent.change(await select(), { target: { value: 'normal' } }) })
+    await act(async () => { fireEvent.click(applySwitch()) })
     await waitFor(() => expect(mocks.chatAllChatsMode).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
     await act(async () => { fireEvent.change(await select(), { target: { value: 'trust' } }) })
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    await act(async () => { fireEvent.click(applySwitch()) })
     await waitFor(() => expect(mocks.chatAllChatsMode).toHaveBeenLastCalledWith('trust', 'dashboard:1', 'normal'))
   })
 
