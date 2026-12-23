@@ -575,10 +575,8 @@ class TestApplyConfig:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         reloaded: list[str] = []
-        may_end = asyncio.Event()
 
         async def reload(orch: Any, session_key: str) -> None:
-            await may_end.wait()
             reloaded.append(session_key)
 
         monkeypatch.setattr(boot, "_reload_chat", reload)
@@ -594,7 +592,6 @@ class TestApplyConfig:
             # Scout's comes up and is paid; that payment's end is where the payer
             # looks again for a server to wait for, with Momo's child still gone.
             h.up("slack-scout")
-            may_end.set()
             await async_wait_until(
                 lambda: reloaded == ["dashboard:chat-Scout"], timeout=FALLBACK_TIMEOUT_SECS
             )
