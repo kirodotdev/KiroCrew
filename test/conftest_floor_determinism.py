@@ -1,6 +1,7 @@
 """The Determinism contract's opt-in fixtures (``manual_clock``,
 ``seeded_rng``, ``local_tz``) and the detectors behind the report-only floors: zone,
-shared-pool and package-graph snapshots, and the network and process-kill audit.
+shared-pool and package-graph snapshots, the network and process-kill audit, and the
+refusal of a write to the operator's ``~/.kiro/settings``.
 
 Part of the rootdir ``conftest.py``'s host-mutation floor. That file loads this module by
 path and binds the names it needs, so pytest registers every fixture and hook here as
@@ -15,11 +16,13 @@ from __future__ import annotations
 import importlib._bootstrap
 import operator
 import os
+import pathlib
 import sys
 import threading
 import time
 
 import pytest
+from conftest_floor_home import _account_home
 
 
 @pytest.fixture
@@ -490,8 +493,89 @@ _AUDITED_EVENTS = frozenset(
 #: session teardown later finds left behind. See ``_note_tmp_creator``.
 _TMP_AUDITED_EVENTS = frozenset({"tempfile.mkstemp", "tempfile.mkdtemp"})
 
+#: What writes, creates, moves or removes a path. ``os.replace`` fires ``os.rename`` and
+#: ``os.unlink`` fires ``os.remove``.
+_WRITE_EVENTS = frozenset(
+    {
+        "open",
+        "os.chmod",
+        "os.link",
+        "os.mkdir",
+        "os.remove",
+        "os.rename",
+        "os.rmdir",
+        "os.symlink",
+        "os.truncate",
+    }
+)
+
 #: One lookup on the hot path: the hook sees every audit event in the process.
-_HOOKED_EVENTS = _AUDITED_EVENTS | _TMP_AUDITED_EVENTS
+_HOOKED_EVENTS = _AUDITED_EVENTS | _TMP_AUDITED_EVENTS | _WRITE_EVENTS
+
+_WRITING_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+
+def _real_kiro_settings() -> tuple[str, ...]:
+    """Every spelling of the operator's ``<kiro home>/settings``, read before any test runs.
+
+    The account's home and the one ``HOME`` names (they differ where a harness fakes
+    ``HOME``), each as written and with its links resolved, and an exported ``KIRO_HOME``.
+    """
+    homes = [str(pathlib.Path(home) / ".kiro") for home in (_account_home(), pathlib.Path.home())]
+    homes += [os.environ["KIRO_HOME"]] if os.environ.get("KIRO_HOME") else []
+    spelled = [os.path.join(os.path.abspath(home), "settings") for home in homes]
+    return tuple(dict.fromkeys(spelled + [os.path.realpath(path) for path in spelled]))
+
+
+_REAL_KIRO_SETTINGS = _real_kiro_settings()
+
+
+class RealKiroSettingsWrite(AssertionError):
+    """A test was about to write the operator's own ``~/.kiro/settings``."""
+
+
+def _refuse_real_settings_write(event: str, args: tuple, state: _AuditState) -> None:
+    """Refuse a write under the operator's ``~/.kiro/settings``, before it happens.
+
+    ``kiro_home()`` is a lazy resolver the floor leaves to each test
+    (``conftest_floor_home._isolate_kirocrew_home`` says why), so a test that forgets to
+    move it reaches the live agent's ``mcp.json``. The pins cover the paths production
+    names; this covers what a test, or code it runs, spells itself. The refusal is also
+    noted in ``state.seen``: product code that swallows the exception does not hide it.
+    """
+    if not state.active or (state.thread is not None and state.thread != threading.get_ident()):
+        return
+    if event == "open" and not (isinstance(args[2], int) and args[2] & _WRITING_FLAGS):
+        return
+    for path in args[1:2] if event == "os.symlink" else args[:2]:
+        if not isinstance(path, (str, bytes)):
+            continue  # an fd, a mode
+        name = os.fsdecode(path)
+        if "settings" not in name:
+            continue
+        full = os.path.abspath(name)
+        if any(full == root or full.startswith(root + os.sep) for root in _REAL_KIRO_SETTINGS):
+            if os.getpid() != state.pid:
+                return
+            key = ("home", f"{event} {full}")
+            state.seen[key] = state.seen.get(key, 0) + 1
+            raise RealKiroSettingsWrite(_settings_write_text(state.nodeid, key[1]))
+
+
+def _settings_write_text(nodeid: str, what: str) -> str:
+    return (
+        f"{nodeid} would write the operator's real kiro settings ({what}); refused. "
+        'Point the kiro home at the test\'s own folder: monkeypatch.setenv("KIRO_HOME", '
+        'str(tmp_path / "kiro")).'
+    )
+
+
+def _settings_write_error(
+    seen: "dict[tuple[str, str], int]", nodeid: str
+) -> "AssertionError | None":
+    """The failure of a test that tried, whatever became of the refusal it was given."""
+    tried = [detail for floor, detail in seen if floor == "home"]
+    return RealKiroSettingsWrite(_settings_write_text(nodeid, "; ".join(tried))) if tried else None
 
 
 class OffLoopbackNetworkRefused(ConnectionRefusedError):
