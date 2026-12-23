@@ -34,7 +34,8 @@ once meet the 401 on two connections, which open two flows: a caller already sho
 open flow of the server is passed over (:func:`flow_open`), so each chat gets a card, as
 on an engine of its own. Which of several fresh callers a link is for is a likely guess,
 so the ones passed over are kept with it (:func:`might_wait`): one that still has its call
-open and no card a moment later is told which chat has it.
+open and no card a moment later is told which chat has it. A link that names no flow may
+be a re-send of the one a caller was shown, so it passes nobody over.
 
 When no chat that draws cards has such a call (a sub-agent called, or the engine did not
 name the call's server), a session whose turn is running and holds the server gets the
@@ -190,10 +191,6 @@ def turn_holder(
         report = reports.get(session_id)
         return report is not None and report.server_claim(clean) == "held"
 
-    def shown(session_id: str) -> bool:
-        # A link that names no flow may be one shown already, sent again: it is not moved.
-        return bool(flow_id) and flow_open(self, session_id, server_name)
-
     kept = _flow_session(self, clean, flow_id)
     if kept and holds(kept):
         logger.info(
@@ -204,6 +201,10 @@ def turn_holder(
             refusal,
         )
         return kept, ""
+
+    def shown_another(session_id: str) -> bool:
+        return bool(flow_id) and flow_open(self, session_id, server_name)
+
     running = [
         session_id
         for session_id in list(self._session_queues)
@@ -212,14 +213,19 @@ def turn_holder(
     calling = [
         session_id
         for session_id in open_calls.callers(self, server_name)
-        if session_id in self._mcp_consent_hooks and holds(session_id) and not shown(session_id)
+        if session_id in self._mcp_consent_hooks
+        and holds(session_id)
+        and not shown_another(session_id)
     ]
     if calling:
         chosen = calling[0]
     elif running:
         chosen = min(
             running,
-            key=lambda session_id: (shown(session_id), *_pick_order(self, session_id)),
+            key=lambda session_id: (
+                shown_another(session_id),
+                *_pick_order(self, session_id),
+            ),
         )
         if chosen not in self._mcp_consent_hooks:
             chosen = _latest_idle_chat(self, holds) or chosen

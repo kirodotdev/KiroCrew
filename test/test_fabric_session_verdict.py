@@ -147,13 +147,6 @@ def test_only_a_masked_session_keys_its_tree(monkeypatch, masks):
     assert chat_share_fabric.mask_tree(None, _KEY) == ""
 
 
-@pytest.mark.parametrize(("resumable", "early"), [(None, True), (True, True), (False, False)])
-def test_a_session_that_cannot_be_resumed_never_hibernates_early(resumable, early):
-    facts = SessionFacts(resumable=resumable)
-    assert verdict.may_hibernate_early(facts) is early
-    assert verdict.join_refusal(facts) == "" and verdict.http_replace_scope(facts) == "all"
-
-
 @pytest.mark.parametrize(
     ("native", "refusal"),
     [
@@ -176,6 +169,13 @@ def test_a_child_rides_a_shared_engine_only_when_neither_side_has_engine_servers
     facts = [None if v is None else SessionFacts(engine_native=v) for v in (parent, child)]
     counted = {parent, child} & {Tri.YES, Tri.UNKNOWN}
     assert verdict.child_may_ride(*facts, serves_other_chats=shared) is (not shared or not counted)
+
+
+@pytest.mark.parametrize(("resumable", "early"), [(None, True), (True, True), (False, False)])
+def test_a_session_that_cannot_be_resumed_never_hibernates_early(resumable, early):
+    facts = SessionFacts(resumable=resumable)
+    assert verdict.may_hibernate_early(facts) is early
+    assert verdict.join_refusal(facts) == "" and verdict.http_replace_scope(facts) == "all"
 
 
 def test_with_every_slot_unset_no_answer_restricts_anything():

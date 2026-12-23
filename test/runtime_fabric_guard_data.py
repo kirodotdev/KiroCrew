@@ -258,6 +258,13 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.fabric_texts", "text"),
         # Base reads no lane owns.
         ("kiro_crew.validation_parts.input_bounds", "max_broadcast_targets"),
+        # A shared goose session's state: off, main's marker.
+        ("kiro_crew.acp.harness.goose", "GooseHarness.prepare_session"),
+        ("kiro_crew.acp.harness.goose", "GooseHarness.resolve_spawn"),
+        # The dsh release a shared process runs, kept for its floor: off, not kept.
+        ("kiro_crew.acp.harness.deepseek", "DeepseekHarness.resolve_spawn"),
+        # A codex session's MCP launches made its own: off, the array as main sends it.
+        ("kiro_crew.acp.harness.codex", "CodexHarness.session_request"),
         # L1, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.acp.harness.kas", "KasHarness.session_extras"),
         ("kiro_crew.acp.harness.kas_projection", "project"),
@@ -785,6 +792,15 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_summary", "generate_session_summary"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_posttoken_transient"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_session_not_found"),
+        # A dead shared engine's chats: the retry row, the wave they come back in, their
+        # streak rows, their workflow runs, and the engine folder they hold.
+        ("kiro_crew.acp.kas_bundle", "remove_version"),
+        ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_retryable"),
+        ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_process_died"),
+        ("kiro_crew.dashboard.chat_turn.stop_recovery", "_turn_stop_recovery"),
+        ("kiro_crew.dashboard.kas_workflow_triggers", "install_kas_workflow_triggers"),
+        ("kiro_crew.dashboard.kas_workflow_triggers", "reconnect_after_process_exit.one"),
+        ("kiro_crew.runtime_death", "note_shared_death"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_transient_retry"),
         ("kiro_crew.dashboard.chat_turn.crew_log_attribution", "_slot_predecessor_store"),
         ("kiro_crew.dashboard.chat_turn.eager_spawn", "_eager_spawn"),

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from types import SimpleNamespace
 
 import pytest
 from chat_runtime_sharing_helpers import _PlacementProvider, confirming, make_placement
@@ -694,6 +695,9 @@ class _PlacedRuntime(FakeRuntime):
     def __init__(self, pid: int = 4242, backend: str = ACP_BACKEND_KIRO) -> None:
         super().__init__(pid)
         self.acp_backend = backend
+        # Past every recorded floor (``CHAT_SHARING_MIN_VERSIONS``).
+        self.agent_version = "99.0.0"
+        self._harness = SimpleNamespace(chat_sharing_version=lambda version: version)
         self.kills: list[str] = []
         self.terminated: list[str] = []
         self.evicted: list[str] = []

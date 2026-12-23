@@ -11753,6 +11753,7 @@
         "session_reset_continuing": "Oturum sıfırlandı — sonraki mesaj bu sohbetin geçmişiyle çalıştırılıyor",
         "session_stuck": "Oturum takıldı{{detail}} — lütfen yeni bir sohbet başlatın.",
         "shared_runtime_restarting": "Bu sohbetin paylaştığı ajan işlemi sürekli yeniden başladı{{detail}} — lütfen yeniden deneyin.",
+        "shared_runtime_retrying": "Bu sohbetin paylaştığı ajan işlemi yeniden başladı{{detail}} — yeniden deneniyor…",
         "tool_call_as_text": "Model bir araç çağrısını metin olarak yazdı ve hiçbir şey çalıştırılmadı. Bu sohbeti sıkıştırın, ardından isteğinizi yeniden gönderin.",
         "tool_call_as_text_partial_one": "Model son araç çağrısını metin olarak yazdı ve bu çağrı çalıştırılmadı. Önceki {{count}} çağrı çalıştırılmış olabilir. Yeniden göndermeden önce neyin uygulandığını kontrol edin.",
         "tool_call_as_text_partial_other": "Model son araç çağrısını metin olarak yazdı ve bu çağrı çalıştırılmadı. Önceki {{count}} çağrı çalıştırılmış olabilir. Yeniden göndermeden önce neyin uygulandığını kontrol edin.",

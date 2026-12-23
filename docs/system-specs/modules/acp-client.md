@@ -7553,7 +7553,10 @@ remove --version V` (`remove_version`) is whole-or-nothing the same way: it rena
 version to a hidden `.staging-retired-*` sibling first, which Windows refuses while a
 session holds a file inside open, so a held engine stays installed and usable (exit 1
 naming the version) and a delete of the renamed tree that then fails leaves a hidden
-folder, never a half-engine at the version's name. Removing every version still
+folder, never a half-engine at the version's name. With the runtime fabric on the refusal
+says how many chats and background sessions share a running engine of that version and to
+stop Kiro Crew (`kas_engine_in_use_fabric`), because stopping one session frees nothing and
+the gateway's next engine starts from the same version. Removing every version still
 deletes in place. On a Linux
 host whose glibc is below the release's floor for its architecture the install
 refuses up front, before any download, naming the found glibc, the minimum, the
@@ -8630,6 +8633,12 @@ codex 0.159), so `spawn_continue` works across runtimes. A value the operator
 set, or one a cron or workflow `extra_env` carries, reaches the child as set.
 Without a private-state directory nothing is set and one warning is logged: the
 child gets codex's shared default rather than a refused spawn.
+
+A harness whose own value for that variable is an input to build from, not a place its
+child may run on, names a builder instead (`SpawnPlan.private_state_build`): it runs in the
+seed's place, overrides a value already set and refuses the spawn when it cannot build. Only
+a shared goose process has one, with the runtime fabric on
+(`acp/goose_session_fabric.build_shared_goose_home`, [runtime-ownership](runtime-ownership.md)).
 
 The private-state directory lives and dies with its process, so each new chat,
 resume, subagent, cron run and knowledge worker that starts Codex begins on an

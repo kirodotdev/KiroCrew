@@ -10703,6 +10703,7 @@
         "tool_stalled_give_up": "工具似乎已停滞，请重试。",
         "session_stuck": "会话已卡住{{detail}}，请开始新的聊天。",
         "shared_runtime_restarting": "此聊天共用的智能体进程反复重启{{detail}}，请重试。",
+        "shared_runtime_retrying": "此聊天共用的智能体进程已重启{{detail}}，正在重试…",
         "empty_turn_give_up": "模型本轮未返回任何内容。重新发送你的消息即可继续。",
         "empty_turn_after_recovery": "模型本轮未返回任何内容（已尝试自动恢复）。重新发送你的消息即可继续。",
         "empty_turn_after_work": "本轮结束时没有给出最终回复。发送一条消息即可从中断处继续，已完成的步骤不会重新运行。",

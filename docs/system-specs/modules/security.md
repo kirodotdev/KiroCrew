@@ -7111,7 +7111,9 @@ lifts `denyByDefault` only when the spec has no `deniedCommands`, whatever
 the `kas_subagents` preview reads, and
 `spec_write_allowlist` anchored at the session directory by `anchor_write_allowlist`)
 as `AcpClient._spec_shell_allowlist` / `_spec_write_allowlist` / `_spec_write_cwd`,
-reset per spawn. A withheld array carries no spec, so the spec is read again rather
+reset per spawn. On a shared process a session's own setup records them and its handle
+stamps them (`HarnessAdapter.adopt_session_spec` and `bind_session_handle`: claude, and
+goose with the runtime fabric on, `acp/goose_session_fabric.py`). A withheld array carries no spec, so the spec is read again rather
 than the allowlists dropped. That re-read and the seed's ask rules below both go
 through `session_allowlist_spec`, the mirrored read the array uses, so an untrusted
 checkout's same-named spec yields the user's spec there and cannot drop the user's

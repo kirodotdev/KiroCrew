@@ -39,6 +39,7 @@ from kiro_crew.agent_discovery import (
     list_agents,
     spec_welcome_message,
 )
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES
 
 _HINT = "Drop a URL and I will turn it into slides."
@@ -1169,7 +1170,7 @@ class TestWelcomeReadsTheParsedSnapshot:
         incoming = d / "incoming.tmp"
         incoming.write_text(json.dumps({"name": "helper", "welcomeMessage": "changed"}))
         os.utime(incoming, ns=(st.st_atime_ns, st.st_mtime_ns))
-        incoming.replace(spec)
+        replace_with_retry(incoming, spec)
         assert agent_welcome_message("helper", agents_dir=d) == "changed"
 
     def test_an_edit_is_read_again(self, fake_home) -> None:

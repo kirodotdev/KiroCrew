@@ -4893,6 +4893,7 @@
         "tool_stalled_give_up": "A tool appeared stalled — please retry.",
         "session_stuck": "Session stuck{{detail}} — please start a new chat.",
         "shared_runtime_restarting": "The agent process this chat shares kept restarting{{detail}} — please retry.",
+        "shared_runtime_retrying": "The agent process this chat shares restarted{{detail}} — retrying…",
         "empty_turn_give_up": "The model returned nothing this turn. Just send your message again to continue.",
         "empty_turn_after_recovery": "The model returned nothing this turn (automatic recovery was attempted). Just send your message again to continue.",
         "empty_turn_after_work": "The turn ended without a closing reply. Send a message to continue from where it stopped — completed steps will not re-run.",
