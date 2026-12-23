@@ -10,6 +10,8 @@ const { api } = vi.hoisted(() => ({
     kirocrewConfig: vi.fn(),
     dashboardConfig: vi.fn(),
     patchConfig: vi.fn(),
+    memoryCloudSyncHeld: vi.fn(),
+    applyMemoryCloudSyncHeld: vi.fn(),
     // ThemeProvider in the shared wrapper reads these on mount.
     themes: vi.fn(),
     themeDetail: vi.fn(),
@@ -29,6 +31,7 @@ beforeEach(() => {
   api.themeBoot.mockResolvedValue({})
   api.dashboardConfig.mockResolvedValue({ memory_cloud_sync_permitted: true })
   api.patchConfig.mockResolvedValue({ ok: true })
+  api.memoryCloudSyncHeld.mockResolvedValue({ removals: 0, deletions: 0 })
 })
 
 const theSwitch = () => screen.getByRole('switch', { name: LABEL })
@@ -45,7 +48,7 @@ async function shown(config: unknown) {
 describe('MemoryCloudSyncSetting', () => {
   it.each([
     ['on when it is saved on', { memory: { cloud_sync_enabled: true } }, 'true'],
-    ['on when nothing is saved, the gateway’s default', { memory: {} }, 'true'],
+    ['off when nothing is saved, the gateway’s default', { memory: {} }, 'false'],
     ['off when it is saved off', { memory: { cloud_sync_enabled: false } }, 'false'],
   ])('shows %s', async (_case, config, checked) => {
     await shown(config)
@@ -207,4 +210,43 @@ describe('MemoryCloudSyncSetting', () => {
     expect(theSwitch()).toHaveAttribute('aria-checked', 'false')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
+
+  const HELD = 'Your Kiro account lists memories of this Crew as deleted (21). They are most of what it synced, so they are kept on this machine.'
+  const APPLY = 'Delete them on this machine'
+
+  it('says nothing about held removals when the last pass held none', async () => {
+    await shown({ memory: { cloud_sync_enabled: true } })
+
+    await waitFor(() => expect(api.memoryCloudSyncHeld).toHaveBeenCalled())
+    expect(screen.queryByTestId('memory-cloud-sync-held')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: APPLY })).not.toBeInTheDocument()
+  })
+
+  it('shows how many removals are held and deletes them here on one press', async () => {
+    api.memoryCloudSyncHeld.mockResolvedValue({ removals: 21, deletions: 0 })
+    api.applyMemoryCloudSyncHeld.mockResolvedValue({ applied: 21, removals: 0, deletions: 0 })
+    await shown({ memory: { cloud_sync_enabled: false } })
+    expect(await screen.findByText(HELD)).toBeInTheDocument()
+    expect(api.applyMemoryCloudSyncHeld).not.toHaveBeenCalled()
+    api.memoryCloudSyncHeld.mockResolvedValue({ removals: 0, deletions: 0 })
+
+    await userEvent.click(screen.getByRole('button', { name: APPLY }))
+
+    await waitFor(() => expect(screen.queryByText(HELD)).not.toBeInTheDocument())
+    expect(api.applyMemoryCloudSyncHeld).toHaveBeenCalledTimes(1)
+    expect(api.patchConfig).not.toHaveBeenCalled()
+  })
+
+  it('keeps the held line and says so when deleting them here fails', async () => {
+    api.memoryCloudSyncHeld.mockResolvedValue({ removals: 21, deletions: 0 })
+    api.applyMemoryCloudSyncHeld.mockRejectedValue(new Error('The held removals could not be applied.'))
+    await shown({ memory: { cloud_sync_enabled: true } })
+
+    await userEvent.click(await screen.findByRole('button', { name: APPLY }))
+
+    expect(await screen.findByText('Could not delete them on this machine')).toBeInTheDocument()
+    expect(screen.getByText('The held removals could not be applied.')).toBeInTheDocument()
+    expect(screen.getByText(HELD)).toBeInTheDocument()
+  })
+
 })

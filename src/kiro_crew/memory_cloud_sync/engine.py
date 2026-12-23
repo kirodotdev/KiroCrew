@@ -30,7 +30,8 @@ conflict asks whether the id is still live. Live means another write landed at t
 same time; the item is sent again next pass. Not live means the record was deleted:
 
 * the item was paired with it: the person deleted it and the removal has not been
-  listed yet, so the item is deleted here, as the listing would have;
+  listed yet, so the removal is noted and the next pull deletes the item here, as the
+  listing would have;
 * the item was saved again here after Crew itself deleted an earlier one (the state
   holds that dead generation): it goes out under the next generation;
 * the state knows nothing of the id (it was lost): the pass cannot tell a deletion by
@@ -38,6 +39,12 @@ same time; the item is sent again next pass. Not live means the record was delet
 
 A pass that would delete most of what it has sent (:data:`MASS_DELETE_MIN` and more
 than half) holds those deletions and reports them even when it has tombstone evidence.
+The same hold, with the same bounds, covers the removals a pass takes down: when the
+account names that many of the sent records as removed, no local item is deleted, the
+pairings stay (``pending_cloud_removal``) and the count is reported
+(:attr:`PassResult.removals_held`), so a wrong listing cannot empty the stores. The
+owner applies them (:func:`apply_held_removals`); a later pass does when they are at
+most half of what was sent, and an item the owner deletes here settles its own.
 
 The pass saves its state after the pull and as it pushes. It stops at the first
 answer that says nothing more will be taken now (:data:`.cloud.STOPPING_KINDS`) and
@@ -99,6 +106,8 @@ class PassResult:
     held: dict[str, int] = field(default_factory=dict)
     #: Deletions a pass held back because they were most of what it had sent.
     deletions_held: int = 0
+    #: Removals the account names that a pass did not apply here, for the same reason.
+    removals_held: int = 0
     #: The whole namespace was listed (first pass, or the cloud dropped the cursor).
     full_listing: bool = False
     #: Writes left for the next pass.
@@ -176,9 +185,28 @@ class _Pass:
         # Commit the cursor and the removals it covers together. A store that is
         # absent or cannot delete an item does not hold up the rest of the feed.
         await self._save(force=True)
-        for row in list(self.state.rows.values()):
-            if row.status == HELD and row.reason == _PENDING_REMOVAL:
-                await self._apply_removal(row)
+        pending = [
+            row
+            for row in self.state.rows.values()
+            if row.status == HELD and row.reason == _PENDING_REMOVAL
+        ]
+        sent = len(self.state.live_rows()) + len(pending)
+        # Only a removal whose item is still here deletes anything.
+        deletes = sum(1 for row in pending if row.local_id in self.entries)
+        hold = deletes >= MASS_DELETE_MIN and deletes > sent * MASS_DELETE_SHARE
+        if hold:
+            self.result.removals_held = deletes
+            logger.warning(
+                "cloud sync %s: the account lists %d of %d sent items as removed; "
+                "they are kept on this instance",
+                self.cloud.namespace,
+                deletes,
+                sent,
+            )
+        for row in pending:
+            if hold and row.local_id in self.entries:
+                continue
+            await self._apply_removal(row)
 
     async def _check_unlisted(self, listed: set[str]) -> int:
         """Ask for each sent record a listing from the start did not name; how many were left unasked."""
@@ -300,8 +328,10 @@ class _Pass:
                     return  # another write of it landed just now; the next pass sends
                 if row is not None and row.status == LIVE:
                     # Sent before, and deleted in the cloud since: the person's delete.
+                    # The next pull applies it with every other removal, under the
+                    # hold; applied here one by one, no count could stop a wrong
+                    # answer to every put from emptying the stores.
                     self._defer_removal(record_id)
-                    await self._apply_removal(row)
                     return
                 if row is None and generation > 0:
                     # Saved again here after an earlier one was deleted, and that
@@ -387,3 +417,28 @@ async def sync_instance(
         await asyncio.shield(asyncio.to_thread(state.save))
         raise
     return run.result
+
+
+async def apply_held_removals(local: LocalMemory, state: SyncState) -> int:
+    """Delete here each item whose removal a pass held; how many were deleted.
+
+    The owner's answer to :attr:`PassResult.removals_held`, and the only thing that
+    applies held removals while they are most of what was sent. It asks the cloud
+    nothing: the pairings a pass kept name the items. One whose item is not read (its
+    store is left out, or the item is already gone) or whose store refuses the delete
+    keeps its pairing for the next pass.
+    """
+    entries = {entry.local_id: entry for entry in await local.items() if not entry.vacant}
+    applied = 0
+    try:
+        for row in list(state.rows.values()):
+            if row.status != HELD or row.reason != _PENDING_REMOVAL:
+                continue
+            entry = entries.get(row.local_id)
+            if entry is None or not await local.delete(entry):
+                continue
+            state.put(Row(row.record_id, DEAD, origin_id=row.origin_id, generation=row.generation))
+            applied += 1
+    finally:
+        await asyncio.shield(asyncio.to_thread(state.save))
+    return applied

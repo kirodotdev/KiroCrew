@@ -16,9 +16,11 @@ what is left.
 Only the instance's memory records are deleted. Its registration stays, so the
 instance is still listed in Kiro Files, with no memory. Nothing is changed on this
 machine: the sync state and the stores are as they were. To a later pass these are
-deletions the person made in the account, and it applies them as it applies any
-other (:mod:`.engine`): each local item paired with a deleted record is deleted
-here too.
+deletions the person made in the account, and it treats them as it treats any
+other (:mod:`.engine`): they are every record this home sent, so a pass holds them
+when there are :data:`.engine.MASS_DELETE_MIN` or more and the memory stays here;
+fewer than that, and each local item paired with a deleted record is deleted here
+too.
 
 **Who may be asked.** The installed security policy is asked before anything is
 read or sent, and again before each request (:func:`.control.policy_forbids`). The

@@ -8555,10 +8555,10 @@ into this home, if any ([below](#creation-time-import)).
 | Step | Rule |
 |---|---|
 | Read | every saved item of every sent store once, each with its digest |
-| Pull removals | every record id listed as removed since the cursor deletes the paired local item, changed here or not: the person deleted it. Nothing else comes down; a listed write is this instance's own write coming back |
+| Pull removals | every record id listed as removed since the cursor deletes the paired local item, changed here or not: the person deleted it. When they are most of what was sent, none is applied (the hold below). Nothing else comes down; a listed write is this instance's own write coming back |
 | Listing from the start | the first listing, or one after the cloud dropped the cursor (`gone`), names no removal, and a record just sent may not be in it yet. Each sent record it does not name is asked for by id (`GetMemory`, 200 a pass), and only one answered as deleted is taken as removed. The cursor is kept once every such record was asked for |
 | Push | an item with no row, or whose digest moved, is sent. A missing item deletes a cloud record only when its included store confirms the SQLite tombstone. An excluded/unreadable store or a missing file is not proof of deletion |
-| `conflict` on a put | `GetMemory` decides. Live: another write landed at the same time, sent again next pass. Deleted, and the item was paired with it: the person's delete, so the item is deleted here. Deleted, and the state holds an earlier dead generation Crew itself removed: the item goes out under the next generation. Deleted, and the state knows nothing of the id (it was lost): the item is held (`deleted_in_cloud`), neither sent nor deleted |
+| `conflict` on a put | `GetMemory` decides. Live: another write landed at the same time, sent again next pass. Deleted, and the item was paired with it: the person's delete, noted as a pending removal that the next pull applies with the others, under the same hold. Deleted, and the state holds an earlier dead generation Crew itself removed: the item goes out under the next generation. Deleted, and the state knows nothing of the id (it was lost): the item is held (`deleted_in_cloud`), neither sent nor deleted |
 | A delete the store refuses | the item and its pairing stay, so it is not sent again as a new record |
 | A document or history day with nothing in it | is not sent. The pass notes it as vacant (`LocalItem.vacant`), so a removal the cloud lists for it is settled with nothing to delete, and text saved there later is a new memory under the next generation |
 
@@ -8566,9 +8566,32 @@ Removals come first, so an item the person deleted is not sent back as a change.
 memory the person deleted and Crew later learns again is a new local item and is sent
 again, under the next generation. A pass that would delete at least 20 records and
 more than half of what it has sent holds those deletions (`deletions_held`) and logs a
-warning: a store that was replaced or restored looks like that. A pass makes at most
+warning: a store that was replaced or restored looks like that. The same bounds hold the
+removals a pass takes down: when the account names at least 20 sent records as removed
+and they are more than half of what was sent, the pass deletes no local item, keeps each
+pairing (`pending_cloud_removal`) and reports the count (`removals_held`, with a
+warning), so a wrong or compromised listing cannot empty the stores in one pass. Held
+items are not sent back. A Crew that has sent fewer than 20 records is under the bound
+and applies every removal at once. A pass makes at most
 500 cloud writes, 0.2 s apart; the rest wait (`pending`). The state is saved after the
 pull, every 50 steps, and before any failure is raised, off the event loop.
+
+**What the owner does about held removals.** The round records the count in
+`status.json` (`pass.removals_held`). Settings → Memory shows it under the **Sync memory
+to the Kiro account** switch (`MemoryCloudSyncSetting.tsx`), whatever the switch says,
+with one button, **Delete them on this machine**:
+
+| Route | What it does |
+|---|---|
+| `GET /api/memory/cloud-sync/held` | answers `removals` and `deletions`, the two counts the last pass held; no memory |
+| `POST /api/memory/cloud-sync/held/apply` | `service.apply_held_removals`: under the lock rounds hold, deletes the local item of every kept pairing (`engine.apply_held_removals`), settles the pairings and lowers the recorded count. It asks the Kiro service nothing, so it needs no sign-in and does not ask the sync setting. A Shared Crew is refused. Audited as `memory.cloud_sync.held.apply` |
+
+Both admit the machine owner's own dashboard session only (`owner_browser_refusal`), as
+the erase route does, and a relayed pane never reaches them. Until the owner presses the
+button the removals stay held; they are also applied by a later pass once they are no
+longer most of what was sent, and an item the owner deletes on the Crew settles its own.
+Deletions held on the way up (`deletions_held`) have no action: the count is in the same
+answer and in `status.json`, and the page does not show it.
 
 **The one local write** (`local.py`). A pass reads the index rows through
 `BuiltinMemoryProvider` (`StoreLocal`, one per store; `InstanceLocal` over them), each
@@ -8640,11 +8663,13 @@ removed. The result is what deleting each of those memories in Kiro Files gives:
   Files, with no memory.
 - Nothing is changed on the Crew's machine by the erase itself: its stores, sync state and
   instance record are as they were. Remove does not stop the Crew. To its next pass the
-  deleted records are deletions the person made in the account, so it deletes the local
-  item paired with each one (`engine._Pass.pull`). The hold on a pass that would delete
-  most of what it sent (`MASS_DELETE_MIN`) covers deletions a pass sends up, not removals
-  it takes down, so it does not keep these. Memory the Crew saves afterwards is sent as
-  new records while its sync stays on.
+  deleted records are deletions the person made in the account (`engine._Pass.pull`).
+  They are every record the Crew sent, so the hold on removals that are most of what was
+  sent (`MASS_DELETE_MIN`) keeps them when there are 20 or more: the memory stays on the
+  Crew's machine and is not sent back (`removals_held`), until its owner deletes it there
+  from Settings → Memory. A Crew that sent fewer deletes
+  the local item paired with each one. Memory the Crew saves afterwards is sent as new
+  records while its sync stays on.
 
 **The Crew deletes its own memory.** It knows its instance ID and holds its own Kiro
 sign-in, so no credential and no memory crosses the connection between the two machines.

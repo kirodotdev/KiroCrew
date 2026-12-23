@@ -113,7 +113,7 @@ describe('Remove asks what to do with the crew’s memory in the Kiro account', 
     await u.click(within(group).getByRole('radio', { name: DELETE }))
 
     expect(screen.getByText(
-      'This cannot be undone. A crew that is still running also deletes this memory from its own machine the next time it syncs, as it does for any memory deleted in the Kiro account.',
+      'This cannot be undone. A crew that is still running keeps this memory on its own machine if there are 20 or more memories, and otherwise deletes it the next time it syncs.',
     )).toBeInTheDocument()
     expect(api.eraseInstanceMemory).not.toHaveBeenCalled()
   })
