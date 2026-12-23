@@ -62,7 +62,7 @@ PLUGIN = _load("ci_runtime_fabric_on_test_helper", PLUGIN_PATH)
 
 SWITCH = "test/test_runtime_fabric_switch.py"
 ASKS_ON = f"{SWITCH}::test_the_fixture_turns_it_on_for_its_own_test"
-ASKS_NOTHING = f"{SWITCH}::test_the_two_sets_cover_every_name"
+ASKS_NOTHING = f"{SWITCH}::test_main_defaults_are_back"
 TARGETS = [ASKS_NOTHING, *sorted(PLUGIN.FLOOR_PINS), ASKS_ON]
 
 #: The fixtures the plugin adds or moves; every other one keeps its place.

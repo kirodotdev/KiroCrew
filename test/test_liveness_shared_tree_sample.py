@@ -343,8 +343,9 @@ def test_a_rerun_takes_the_walk_it_waited_for_however_long_it_queued(
     s2, r2 = threading.Event(), threading.Event()
     w2 = _walker(clock, s2, r2, (2, True, 2))  # another consult's walk meanwhile
     rerun = _on_liveness_thread(
-        lambda: fabric_liveness_proc.after_walk(
+        lambda: fabric_liveness_proc.after_walk_since(
             first.done,
+            None,
             lambda: fabric_liveness_proc.shared_tree_sample(
                 *_KEY, lambda: (9, True, 9), newer_than=93.0, now=lambda: clock[0]
             ),
@@ -453,8 +454,9 @@ def test_reruns_woken_by_a_too_early_walk_hold_no_thread_through_the_next_walk(
             if entered[0] == reruns:
                 all_entered.set()
         try:
-            return fabric_liveness_proc.after_walk(
+            return fabric_liveness_proc.after_walk_since(
                 waited,
+                None,
                 functools.partial(
                     fabric_liveness_proc.shared_tree_sample, newer_than=150.0, now=lambda: clock[0]
                 ),

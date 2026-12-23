@@ -8,7 +8,7 @@ chats only while they START; a pool worker starts two at a time and then runs
 step after step, so every worker of a run landed on one engine. So a step's
 session counts against the engine it is on for as long as it holds its lease:
 an engine takes :data:`BUSY_PER_ENGINE` of them before the next one founds
-another engine, up to :func:`engine_ceiling` engines of one key, and past that
+another engine, up to :func:`spread_processes` engines of one key, and past that
 each joins the engine with the fewest.
 
 shortcut: steps are counted, not CPU; when a step is cheap enough that one engine
@@ -43,18 +43,12 @@ def busy_count(session_keys: Iterable[str]) -> int:
 BUSY_PER_ENGINE = 2
 
 
-def busy_per_engine() -> int:
-    """:data:`BUSY_PER_ENGINE`, or no limit when the start burst is lifted."""
-    from kiro_crew import limits_off
+def spread_processes() -> int:
+    """``cpus // 4``, at least two: the engines of one key steps spread over.
 
-    return limits_off.UNLIMITED if limits_off.lifted(limits_off.START_BURST) else BUSY_PER_ENGINE
-
-
-def engine_ceiling() -> int:
-    """How many engines of one key steps spread over: ``cpus // 4``, at least 2.
-
-    Read from the host directly, not through the start-place switch, which is off
-    by default and would make the spread unbounded.
+    Also what a start burst spreads over while the start-place limit is on
+    (``runtime_ownership_leases_fabric.burst_processes``), and how many warm spares the
+    table keeps (``runtime_spare``), both whether or not that limit is on.
     """
     from kiro_crew.session_start_sizing import host_capacity
 
@@ -73,6 +67,6 @@ def place(loads: list[int], engines: int) -> int | None:
     if not loads:
         return None
     least = min(range(len(loads)), key=loads.__getitem__)
-    if loads[least] >= busy_per_engine() and engines < engine_ceiling():
+    if loads[least] >= BUSY_PER_ENGINE and engines < spread_processes():
         return None
     return least

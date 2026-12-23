@@ -34,7 +34,7 @@ from test_transient_resume import _state as _chat_state
 
 from kiro_crew import cpu_lane
 from kiro_crew import fabric_session_create as session_create_fabric
-from kiro_crew import session_ledger, start_pause
+from kiro_crew import session_ledger
 from kiro_crew import work_ledger as wl
 from kiro_crew.agent_budget import AGENT_BUDGET
 from kiro_crew.config.loader import _invalidate_config_cache
@@ -274,32 +274,9 @@ async def _served_order() -> list[str]:
     return order
 
 
-def test_off_the_build_lanes_serve_first_come_first_served(monkeypatch):
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    assert asyncio.run(_served_order()) == ["background", "person"]
-
-
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_on_a_persons_build_is_served_first():
     assert asyncio.run(_served_order()) == ["person", "background"]
-
-
-def test_off_every_turn_build_embeds_at_the_persons_priority(monkeypatch):
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    from kiro_crew.embeddings_settings import PRIORITY_INTERACTIVE
-
-    cpu_lane.PRIORITY.set(StartPriority.BACKGROUND)
-    assert cpu_lane.embed_priority() == PRIORITY_INTERACTIVE
-
-
-def test_off_paging_pauses_no_start(monkeypatch):
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    start_pause.reset_for_tests()
-    try:
-        start_pause.note_paging()
-        assert start_pause._state["until"] == 0.0 and not start_pause.paused()
-    finally:
-        start_pause.reset_for_tests()
 
 
 # ── row 12: the session create rate ────────────────────────────────────────────
@@ -452,32 +429,6 @@ def test_on_a_goal_cap_takes_the_fabrics_bound():
     assert wl.read_conductor(conductor).concurrency_cap == 256
     wl.apply_conductor_action(conductor, "goal", goal="g", concurrency_cap=1000)
     assert wl.read_conductor(conductor).concurrency_cap == 1000
-
-
-def test_off_a_background_build_takes_its_place_at_once_and_counts_nothing(monkeypatch):
-    """``executors`` asks for a background place before each admission (Part D's file)."""
-
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-
-    async def run() -> int:
-        cpu_lane.PRIORITY.set(StartPriority.BACKGROUND)
-        cpu_lane._MARKED.set(True)
-        gate = cpu_lane._background_gate()
-        gate.people = 1  # even with a person counted, nothing is held
-        leave = await asyncio.wait_for(cpu_lane.background_place(), default_timeout())
-        held = gate.running
-        leave()
-        return held
-
-    assert asyncio.run(run()) == 0
-
-
-def test_off_an_admission_slot_holds_nothing_unheld(monkeypatch):
-    """``executors._AdmissionSlot`` marks its holder with ``hold_unheld``: off, no mark."""
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    assert cpu_lane.hold_unheld() is None
-    assert cpu_lane._UNHELD.get() is False
-    cpu_lane.end_unheld(None)
 
 
 # ── a pre-warm past its permits (``dashboard/chat_turn/eager_spawn.py``) ────────
@@ -685,7 +636,7 @@ def test_every_summary_worker_recovery_files_with_a_wake_at_is_a_recovery_trace(
     import ast
     import inspect
 
-    from kiro_crew.dashboard.worker_recovery import RECOVERY_SIGN_IN_WAIT, is_recovery_trace
+    from kiro_crew.dashboard.worker_recovery import _TRACE_RE
 
     tree = ast.parse(inspect.getsource(worker_recovery))
     calls = [
@@ -700,8 +651,7 @@ def test_every_summary_worker_recovery_files_with_a_wake_at_is_a_recovery_trace(
         if isinstance(n, ast.Assign) and [ast.unparse(x) for x in n.targets] == ["trace"]
     ]
     assert built == ["f'{TRACE_PREFIX} {attempt}/{cap}: {why}'"]
-    assert is_recovery_trace(f"{worker_recovery.TRACE_PREFIX} 2/6: why")
-    assert is_recovery_trace(RECOVERY_SIGN_IN_WAIT)
+    assert _TRACE_RE.match(f"{worker_recovery.TRACE_PREFIX} 2/6: why")
     writers = [
         n
         for n in ast.walk(tree)

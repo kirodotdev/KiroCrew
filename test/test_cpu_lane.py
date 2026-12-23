@@ -124,7 +124,7 @@ async def _background_build(order: list[str], name: str, gate: asyncio.Event) ->
 async def test_a_persons_turn_holds_new_background_builds_to_the_width(monkeypatch):
     started: list[str] = []
     gate = asyncio.Event()
-    assert cpu_lane.person_turn_started()
+    cpu_lane.person_turn_started()
     try:
         tasks = [
             asyncio.create_task(

@@ -273,12 +273,14 @@ def test_every_switch_proxy_in_the_tree_is_listed() -> None:
 def test_every_caller_of_a_switch_valued_function_is_pinned() -> None:
     """A function whose returned value is the switch AND something (``launch_hint``,
     ``tool_off``) is no proxy Guard 1 reads, so each main-module caller of it is a seam
-    or an ``OFF_PINNED`` entry: Guard 4 then pins the caller's off projection."""
+    or an ``OFF_PINNED`` entry: Guard 4 then pins the caller's off projection. A fabric
+    module's own is called from fabric modules only (Guard 2)."""
     is_fabric = g.fabric_predicate(DATA)
     pinned = set(DATA.SWITCH_SEAMS) | set(DATA.OFF_PINNED)
     loose = {
         (fn, caller)
-        for _, fn in DATA.SWITCH_VALUE_PROXIES
+        for home, fn in DATA.SWITCH_VALUE_PROXIES
+        if not is_fabric(home)
         for caller in _callers_by_name(fn.rpartition(".")[2], is_fabric)
         if caller not in pinned
     }

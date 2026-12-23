@@ -12,8 +12,8 @@ from the turn's own ``StartPriority`` (``turn_admission``), a session open from 
 start's (``session_parts.claims``), and anything else is background. It decides only
 the ORDER of waiters; how many run at once is each semaphore's own width, so a
 person never waits longer than before. A person's start build skips the start-build
-lane entirely (:func:`to_thread`). With the runtime fabric off the lane is lifted
-(``limits_off.CPU_LANE``): no order and no start-build lane, as on main.
+lane entirely (:func:`to_thread`). Nothing imports this with the runtime fabric off:
+no order and no start-build lane, as on main.
 """
 
 from __future__ import annotations
@@ -145,15 +145,10 @@ class ClaimPathLock(asyncio.Lock):
             self.release()
 
 
-def hold_unheld() -> contextvars.Token[bool] | None:
+def hold_unheld() -> contextvars.Token[bool]:
     """Mark the running task as holding something a person's build also takes (a
     reserved memory-admission slot): neither gate holds its calls until
-    :func:`end_unheld`. Same rule as :class:`ClaimPathLock`. Nothing while the lane is
-    lifted (the runtime fabric off: ``limits_off``): neither gate holds anything then."""
-    from kiro_crew import limits_off
-
-    if limits_off.lifted(limits_off.CPU_LANE):
-        return None
+    :func:`end_unheld`. Same rule as :class:`ClaimPathLock`."""
     return _UNHELD.set(True)
 
 
@@ -192,21 +187,12 @@ def outliving_task(coro: Coroutine[Any, Any, _T]) -> "asyncio.Task[_T]":
 
 def embed_priority() -> int:
     """The embed queue's priority for this task's turn: a person's (or a conductor's,
-    ``session_parts.claims``) first, any other turn's after it, bulk work after both.
-    With the lane lifted (the runtime fabric off: ``limits_off``) every turn's is the
-    person's, as on main."""
-    from kiro_crew import limits_off
+    ``session_parts.claims``) first, any other turn's after it, bulk work after both."""
     from kiro_crew.embeddings_settings import PRIORITY_INTERACTIVE, PRIORITY_NORMAL
 
-    if limits_off.lifted(limits_off.CPU_LANE) or PRIORITY.get() is StartPriority.FOREGROUND:
+    if PRIORITY.get() is StartPriority.FOREGROUND:
         return PRIORITY_INTERACTIVE
     return PRIORITY_NORMAL
-
-
-def _person_first() -> bool:
-    from kiro_crew import limits_off
-
-    return not limits_off.lifted(limits_off.CPU_LANE)
 
 
 class PriorityCountingSemaphore(asyncio.Semaphore):
@@ -216,9 +202,7 @@ class PriorityCountingSemaphore(asyncio.Semaphore):
     from another context (a worker thread's done callback) stays correct. FIFO within
     each class. ``releases`` counts releases, so a waiter can tell a busy pool that is
     still serving from a stuck one. A freed permit is handed straight to the waiter it
-    wakes, so a newcomer cannot take it first. With the lane lifted (the runtime fabric
-    off: ``limits_off``) every waiter is in one line, first come first served, as an
-    :class:`asyncio.Semaphore`'s are.
+    wakes, so a newcomer cannot take it first.
     """
 
     def __init__(self, value: int = 1) -> None:
@@ -244,9 +228,7 @@ class PriorityCountingSemaphore(asyncio.Semaphore):
             self._value -= 1
             return True
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        queue = (
-            self._fg if PRIORITY.get() is StartPriority.FOREGROUND and _person_first() else self._bg
-        )
+        queue = self._fg if PRIORITY.get() is StartPriority.FOREGROUND else self._bg
         queue.append(waiter)
         try:
             await waiter
@@ -303,8 +285,8 @@ class _BackgroundGate:
         Never waits past :data:`THREAD_HOLD_MAX_SECS`, as a held thread call does: a
         build a person's own work ends up waiting on is late, never stuck.
         """
-        if _never_held() or not _person_first():
-            return False  # lifted (the runtime fabric off): granted at once, nothing counted
+        if _never_held():
+            return False
         loop, budget = asyncio.get_running_loop(), _HOLD_BUDGET.get()
         began = loop.time()
         deadline = began + THREAD_HOLD_MAX_SECS
@@ -471,19 +453,10 @@ class ThreadGate:
 THREAD_GATE = ThreadGate()
 
 
-def person_turn_started() -> bool:
-    """A person's turn began on this loop; ``True`` when it was counted.
-
-    Pair every ``True`` with one :func:`person_turn_ended`. With the lane lifted (the
-    runtime fabric off) it counts nothing.
-    """
-    from kiro_crew import limits_off
-
-    if limits_off.lifted(limits_off.CPU_LANE):
-        return False
+def person_turn_started() -> None:
+    """A person's turn began on this loop. Pair it with one :func:`person_turn_ended`."""
     _background_gate().people += 1
     THREAD_GATE.person_started()
-    return True
 
 
 def person_turn_ended() -> None:
@@ -503,7 +476,8 @@ _now = time.monotonic
 
 def person_turn_begin(turn: Any) -> None:
     """Count *turn* as a person's turn on this loop, once."""
-    if turn not in _PERSON_TURNS and person_turn_started():
+    if turn not in _PERSON_TURNS:
+        person_turn_started()
         _PERSON_TURNS.add(turn)
 
 
@@ -516,11 +490,8 @@ def person_turn_end(turn: Any) -> None:
 
 def person_frame_open(turn: Any) -> None:
     """A person's own turn waits on its first frame: sliced slot-list passes wait for it
-    (:func:`person_frame_wait`). With the lane lifted it opens nothing."""
-    from kiro_crew import limits_off
-
-    if not limits_off.lifted(limits_off.CPU_LANE):
-        _background_gate().framing.add(turn)
+    (:func:`person_frame_wait`)."""
+    _background_gate().framing.add(turn)
 
 
 def person_frame_close(turn: Any) -> None:
@@ -629,9 +600,7 @@ async def to_thread(func: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T
     background builds share the interpreter with it, so it gets a share of one in
     ``START_BUILD_WIDTH + 1`` instead of one in every start in flight.
     """
-    from kiro_crew import limits_off
-
-    if limits_off.lifted(limits_off.CPU_LANE) or PRIORITY.get() is StartPriority.FOREGROUND:
+    if PRIORITY.get() is StartPriority.FOREGROUND:
         return await asyncio.to_thread(func, *args, **kwargs)
     lane = _start_build_lane()
     await lane.acquire()

@@ -403,7 +403,6 @@ def test_off_two_restarts_file_one_report_and_the_item_comes_back(monkeypatch, s
     from datetime import timedelta
 
     from kiro_crew import work_ledger_rules as rules
-    from kiro_crew.dashboard.worker_recovery import is_recovery_trace
 
     item_id = _bound_item()
     rec, resumed, filed = _counting_harness(monkeypatch)
@@ -414,7 +413,8 @@ def test_off_two_restarts_file_one_report_and_the_item_comes_back(monkeypatch, s
     asyncio.run(wr._Recovery(rec.state)._resume("w", "restart", ""))  # a second restart
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert resumed == [] and len(rung) == 2 and filed == [item.summary]
-    assert not is_recovery_trace(item.summary) and item.wake_at is None
+    assert not wr._TRACE_RE.match(item.summary)
+    assert item.summary != wr.RECOVERY_SIGN_IN_WAIT and item.wake_at is None
     assert wr.tries_spent(item.summary, blocked=True) == 0
     assert rules.quiet_since(item) == item.last_report_at
     said = wl.parse_stamp(item.last_report_at or "")  # the store's own clock

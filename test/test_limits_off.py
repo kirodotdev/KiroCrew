@@ -33,7 +33,7 @@ _UNREAD_ENV = (
     "KIROCREW_NO_AGENT_BUDGET",
     "KIROCREW_NO_HIBERNATE",
 )
-_ON_VALUES = ("1", "all", ",".join(sorted(limits_off.NAMES)))
+_ON_VALUES = ("1", "all", ",".join(sorted(limits_off.OFF_BY_DEFAULT)))
 
 
 def _answers() -> tuple:
@@ -43,7 +43,7 @@ def _answers() -> tuple:
         provider=SimpleNamespace(is_kas_backend=True, memory_mode="persistent", _client=None)
     )
     return (
-        {name: limits_off.lifted(name) for name in sorted(limits_off.NAMES)},
+        {name: limits_off.lifted(name) for name in sorted(limits_off.OFF_BY_DEFAULT)},
         limits_off.lifted_unless_set(limits_off.SESSIONS_PER_CREATOR, "session.max_per_creator"),
         AgentBudget(read_free=lambda: 0).enabled,
         session_idle_clock.hibernate_limit(kas, 10**6),
@@ -67,8 +67,8 @@ def test_no_environment_variable_changes_a_limit(monkeypatch, fabric, raw):
 
 
 def test_off_every_limit_reads_as_main(monkeypatch):
-    """Off, main's value: a limit main enforces is in force, a fabric-only one is lifted,
-    no raised default applies, and no config is read to decide it."""
+    """Off, main's value: every limit is in force, no raised default applies, and no
+    config is read to decide it."""
     from kiro_crew.config import live
 
     monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
@@ -78,9 +78,9 @@ def test_off_every_limit_reads_as_main(monkeypatch):
 
     monkeypatch.setattr(live, "adopted", no_read)
     monkeypatch.setattr(limits_off, "_stored", no_read)
-    for name in limits_off.NAMES:
-        assert limits_off.lifted(name) is (name in limits_off.FABRIC_ONLY), name
-        assert limits_off.gateway_lifted(name) is (name in limits_off.FABRIC_ONLY), name
+    for name in limits_off.OFF_BY_DEFAULT:
+        assert limits_off.lifted(name) is False, name
+        assert limits_off.gateway_lifted(name) is False, name
     # MAIN_BASE value: KiroCrewConfig().session.max_per_creator
     assert limits_off.unless_unshared("session.max_per_creator", 10**6, 50) == 50
     assert limits_off.shares_processes() is False
@@ -122,7 +122,6 @@ def test_no_start_waits_for_a_place_and_a_burst_spreads_over_engines(monkeypatch
     lifted there). The start burst stays: it makes no start wait, it sends the next
     start to a new engine, since 25 at once on one node thread took 50 s to connect
     their MCP servers."""
-    assert limits_off.START_OFF_BY_DEFAULT == {limits_off.START_PLACES}
     assert rof.start_burst() == rof.START_BURST
     assert rof.burst_processes() == limits_off.UNLIMITED
     monkeypatch.setattr(rof, "_now", lambda: 1000.0)
@@ -177,13 +176,12 @@ def test_the_memory_only_limits_are_lifted_where_chats_share(monkeypatch):
         limits_off.LIVE_SLOTS,
         limits_off.HOST_MEMORY,
         limits_off.PARENT_PLACES,
+        limits_off.START_PLACES,
     }
     assert all(limits_off.lifted(name) for name in limits_off.OFF_BY_DEFAULT)
-    kept = limits_off.NAMES - limits_off.OFF_BY_DEFAULT - limits_off.START_OFF_BY_DEFAULT
-    assert not any(limits_off.lifted(name) for name in kept)
     monkeypatch.setattr(limits_off, "_shares", lambda: False)
     monkeypatch.setattr(limits_off, "_refused_by_structure", lambda: False)
-    assert not any(limits_off.lifted(name) for name in limits_off.NAMES)
+    assert not any(limits_off.lifted(name) for name in limits_off.OFF_BY_DEFAULT)
 
 
 def test_a_lifted_task_step_cap_leaves_an_explicit_setting(monkeypatch):
@@ -200,7 +198,7 @@ def test_a_backend_that_does_not_share_keeps_mains_limits(monkeypatch, backend):
 
     ids = {"kiro": ACP_BACKEND_KIRO, "claude": ACP_BACKEND_CLAUDE, "codex": ACP_BACKEND_CODEX}
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ids[backend])
-    for name in (*limits_off.OFF_BY_DEFAULT, *limits_off.START_OFF_BY_DEFAULT):
+    for name in limits_off.OFF_BY_DEFAULT:
         assert not limits_off.lifted(name), name
 
 
@@ -216,12 +214,11 @@ def test_a_sharing_backend_keeps_the_default_lifts(monkeypatch):
 
 def test_the_running_agent_budget_stays_finite_by_default(monkeypatch):
     """Even on a sharing backend, the global running-agent budget is a finite
-    count, and nothing lifts it."""
+    count."""
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
 
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: True)
-    assert not limits_off.lifted(limits_off.AGENT_BUDGET)
     # Finite because the machine is: no fixed count stands in for it.
     budget = AgentBudget(read_free=lambda: 10**9, read_machine=lambda: 2032)
     assert budget.enabled and budget.limit() == 2032

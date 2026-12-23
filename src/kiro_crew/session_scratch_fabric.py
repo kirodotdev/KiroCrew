@@ -67,7 +67,8 @@ _LOCK = threading.Lock()
 _MAX_HOPS = 16
 
 
-def _keep(table: "OrderedDict[str, Any]", key: str, value: Any) -> None:
+def keep(table: "OrderedDict[str, Any]", key: str, value: Any) -> None:
+    """Put *value* in *table* as its newest entry; past the bound the oldest goes."""
     with _LOCK:
         table.pop(key, None)
         table[key] = value
@@ -78,17 +79,18 @@ def _keep(table: "OrderedDict[str, Any]", key: str, value: Any) -> None:
 def follow_parent(child_key: str, parent_key: str) -> None:
     """*child_key* works in *parent_key*'s folder, on whichever process it is placed."""
     if child_key and parent_key and child_key != parent_key:
-        _keep(_PARENTS, child_key, parent_key)
+        keep(_PARENTS, child_key, parent_key)
 
 
-def _owner(session_key: str) -> str:
-    """The chat or run whose folder *session_key* uses: the top of its parent chain."""
-    key = session_key
+def top_of(parents: "OrderedDict[str, str]", session_key: str) -> str:
+    """The top of *session_key*'s chain in *parents* (child key -> parent key)."""
+    key, seen = session_key, {session_key}
     with _LOCK:
         for _ in range(_MAX_HOPS):
-            parent = _PARENTS.get(key)
-            if not parent or parent == session_key:
+            parent = parents.get(key)
+            if not parent or parent in seen:
                 break
+            seen.add(parent)
             key = parent
     return key
 
@@ -100,7 +102,7 @@ def _folder(window: Path, owner: str) -> Path:
 
 def note_earlier(session_key: str, tree: Path, *, alone: bool) -> None:
     """*session_key* resumes and was recorded in *tree*; *alone*: no other chat worked there."""
-    _keep(_EARLIER, session_key, (tree, alone))
+    keep(_EARLIER, session_key, (tree, alone))
 
 
 def _bring_files(session_key: str, window: Path, folder: Path) -> None:
@@ -179,7 +181,7 @@ def open_folder(
     """
     if not isinstance(window, Path) or not session_key:
         return None
-    owner = _owner(session_key)
+    owner = top_of(_PARENTS, session_key)  # the chat or run whose folder this session uses
     folder = _folder(window, owner)
     with _LOCK:
         split = owner == session_key or owner in _FOLDERS
@@ -205,7 +207,7 @@ def open_folder(
                 return None
     if not agent_scratch._is_plain_dir(folder):
         return None
-    _keep(_FOLDERS, session_key, folder)
+    keep(_FOLDERS, session_key, folder)
     return folder
 
 

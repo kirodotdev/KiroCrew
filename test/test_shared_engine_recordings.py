@@ -48,8 +48,8 @@ from kiro_crew.agent_sdk.backends import (
     CHAT_SHARING_MIN_VERSIONS,
 )
 from kiro_crew.edition_locks import runtime_fabric_on
-from kiro_crew.fabric_session_verdict import JOIN_REFUSALS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+from kiro_crew.metrics import chat_runtime_share
 from kiro_crew.providers import chat_share, chat_share_fabric
 
 _SRC = Path(kiro_crew.__file__).resolve().parent
@@ -419,7 +419,7 @@ def test_rf_row_110_144_a_new_sharing_harness_needs_no_exception_entry(monkeypat
     if not runtime_fabric_on():
         assert _ask(NEW) == ""
         return
-    codes = {row.code for row in JOIN_REFUSALS}
+    codes = chat_runtime_share.FABRIC_REFUSAL_REASONS
     assert _ask(NEW) == "same_name_mcp_unrecorded" and _ask(NEW) in codes
     monkeypatch.setattr(
         chat_runtime_sharing_fabric,

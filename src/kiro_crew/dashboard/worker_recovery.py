@@ -51,6 +51,7 @@ from typing import Any, Awaitable, Callable
 from kiro_crew import session_ledger, work_ledger
 from kiro_crew.dashboard.chat_utils_injected_rows import SESSION_START_FAILED_KIND
 from kiro_crew.remote_dispatch_mailbox import is_mailbox
+from kiro_crew.turn_class import holds_binding as is_bound
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +98,7 @@ TRACE_REFUSED = "worker_recovery_trace_refused"
 #: the resume trace (``Auto-resume 2/6: <why>``) and the sign-in wait. Owned here, so
 #: the store's stale reader and the writer use one spelling.
 RECOVERY_TRACE_PREFIX = "Auto-resume"
-RECOVERY_TRACE_RE = re.compile(r"^Auto-resume (\d+)/\d+")
+_TRACE_RE = re.compile(r"^Auto-resume (\d+)/\d+")
 RECOVERY_SIGN_IN_WAIT = "Waiting for the Kiro sign-in: the turn resumes by itself once it is back."
 #: How this recovery's two reports on a worker's dead turn start: the give-up, which
 #: leads with its cause, and the report filed while ``work_ledger.auto_resume`` is off.
@@ -109,16 +110,8 @@ RECOVERY_PERSON_STOPPED = "A person stopped this worker on purpose. It waits for
 RECOVERY_REFUSED_PREFIX = "Not sent again: it would be refused again."
 
 
-def is_recovery_trace(summary: object) -> bool:
-    """Whether *summary* is one the gateway's worker recovery wrote with a ``wake_at``."""
-    if not isinstance(summary, str):
-        return False
-    return RECOVERY_TRACE_RE.match(summary) is not None or summary == RECOVERY_SIGN_IN_WAIT
-
-
 # The two summaries filed with a ``wake_at``, spelled once (above).
 TRACE_PREFIX = RECOVERY_TRACE_PREFIX
-_TRACE_RE = RECOVERY_TRACE_RE
 #: How the give-up report starts: it counts as every try spent.
 GAVE_UP_PREFIX = RECOVERY_GAVE_UP_PREFIX
 #: How the report on a dead turn starts while ``work_ledger.auto_resume`` is off.
@@ -204,16 +197,6 @@ def _iso_in(secs: float) -> str:
 
 def _worker_key(session_key: str) -> str:
     return session_ledger.ledger_key(session_key)
-
-
-def is_bound(session_key: str) -> bool:
-    """Whether *session_key* holds a work-item binding. One ``stat``, no read. BLOCKING."""
-    if not session_key:
-        return False
-    try:
-        return work_ledger.binding_path(_worker_key(session_key)).is_file()
-    except Exception:  # noqa: BLE001 - an unreadable store reads as "a person's chat"
-        return False
 
 
 #: The longest a dead turn waits for its binding's ``stat`` before it ends without it.

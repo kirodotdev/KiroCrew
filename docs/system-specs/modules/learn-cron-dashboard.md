@@ -592,7 +592,7 @@ either: it loads no chat window, waits on no memory preparation and writes no fi
 chat whose automatic resume was pending when a gateway with the fabric on stopped shows
 the "retrying" card after an off start; nothing retries by itself and no bell rings, and
 Resume or a new message continues it, as with main's own "retrying" row after a crash. A
-`wake_at` the recovery filed (`worker_recovery.is_recovery_trace`: the resume trace and the
+`wake_at` the recovery filed (the resume trace and the
 sign-in wait) holds no stale flag with the fabric off (`work_ledger_rules.quiet_since`),
 so the item goes stale as on main; a worker's own `wake_at` holds it as on main.
 The turn ends as on main and a person presses Resume or sends again.

@@ -412,7 +412,7 @@ state with `spawn_status` instead. Nothing is stopped by a notice.
 When `agent.max_subagents == 0`, `compute_max_subagents()` answers
 `agent.subagent_auto_max` (never below 3): 64 by default where chats share an
 engine; where they do not, `limits_off.unless_unshared` returns 32
-(`UNSHARED_SUBAGENT_AUTO_MAX`) unless the owner stored 3 to 63; the loader clamps
+(`DEFAULT_SUBAGENT_AUTO_MAX`) unless the owner stored 3 to 63; the loader clamps
 a stored 64 or more to 64, which reads as the default and gives 32, so the route to
 more is an `agent.max_subagents` pin. A KAS gateway whose chats cannot share by
 structure (`limits_off.STRUCTURAL_REFUSALS`: `kas_engine_not_shareable`, an engine

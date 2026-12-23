@@ -22,7 +22,6 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
     ChatRuntimeKey,
     chat_runtime_cap,
     chat_sharing_ineligible_reason,
-    eligible_for_chat_sharing,
 )
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
@@ -42,6 +41,10 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 #: The arguments that make a start shareable on the backend axis: KAS with its own
 #: switch on, on an engine ``kas_chat_sharing_ready`` accepts.
 _SHAREABLE = {"backend": ACP_BACKEND_KAS, "kas_engine_ready": True, "harness_enabled": True}
+
+
+def eligible_for_chat_sharing(**args) -> bool:
+    return not chat_sharing_ineligible_reason(**args)
 
 
 class FakeRuntime:
@@ -596,7 +599,6 @@ class TestTheRefusalNamesItsBranch:
 
         params = inspect.signature(chat_sharing_ineligible_reason).parameters
         assert "member_context" in params
-        assert "member_context" in inspect.signature(eligible_for_chat_sharing).parameters
         assert (
             chat_sharing_ineligible_reason(
                 session_key="dashboard:chat-12-1790000000",
@@ -607,21 +609,6 @@ class TestTheRefusalNamesItsBranch:
             )
             == "member_session"
         )
-
-    @pytest.mark.parametrize("enabled", [True, False])
-    @pytest.mark.parametrize("mode", ["persistent", "incognito"])
-    @pytest.mark.parametrize("backend", [ACP_BACKEND_KAS, ACP_BACKEND_KIRO, ACP_BACKEND_CODEX])
-    def test_the_boolean_and_the_reason_never_disagree(self, enabled, mode, backend):
-        """One decision, two spellings: a reason means refused, and no reason means
-        eligible. A branch added to one and not the other would split them."""
-        args = dict(
-            session_key="dashboard:chat-12-1790000000",
-            memory_mode=mode,
-            sharing_enabled=enabled,
-            backend=backend,
-            member_context=False,
-        )
-        assert eligible_for_chat_sharing(**args) == (chat_sharing_ineligible_reason(**args) == "")
 
 
 class TestTheCapIsGovernedByTheSwitch:

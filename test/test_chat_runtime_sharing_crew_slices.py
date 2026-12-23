@@ -175,7 +175,7 @@ def test_a_hard_limits_gateway_keeps_mains_limits_and_prices(config, monkeypatch
         main_sharing, "chat_runtime_sharing_harness_enabled", lambda cfg, backend: True
     )
     assert limits_off.shares_processes() is not hard
-    for name in limits_off.OFF_BY_DEFAULT | limits_off.START_OFF_BY_DEFAULT:
+    for name in limits_off.OFF_BY_DEFAULT:
         assert limits_off.lifted(name) is not hard, name
     assert turn_class.own_scope(OWNER_CHAT, ACP_BACKEND_KAS) is hard
     monkeypatch.setattr(chat_runtime_sharing_fabric, "KAS_PER_SESSION_FIELDS", {"work_dir"})

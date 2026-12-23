@@ -23,36 +23,6 @@ REPO = Path(__file__).resolve().parents[1]
 #: Spelled out, so the test names the variable a parent passes, not an import.
 FABRIC_ENV = "KIROCREW_RUNTIME_FABRIC"
 
-#: The limits main has: with the fabric off each stays in force.
-MAIN_HAS = frozenset(
-    {
-        limits_off.SESSION_CAP,
-        limits_off.SUBAGENT_QUEUE,
-        limits_off.MEMORY_GATE,
-        limits_off.CREATE_RATE,
-        limits_off.WORK_LEDGER,
-        limits_off.LEDGER_ITEMS,
-        limits_off.SESSIONS_PER_CREATOR,
-        limits_off.LIVE_SLOTS,
-        limits_off.HOST_MEMORY,
-        limits_off.PROCESS_CAP,
-        limits_off.TASK_STEPS,
-        limits_off.BACKGROUND_TURNS,
-        limits_off.START_GATES,
-        limits_off.PARENT_PLACES,
-    }
-)
-#: The limits the fabric adds: main has none, so with the fabric off each reads lifted.
-FABRIC_ADDS = frozenset(
-    {
-        limits_off.AGENT_BUDGET,
-        limits_off.CPU_LANE,
-        limits_off.START_PLACES,
-        limits_off.START_BURST,
-        limits_off.START_PAUSE,
-    }
-)
-
 
 def _cfg(**previews: bool) -> KiroCrewConfig:
     cfg = KiroCrewConfig()
@@ -76,12 +46,7 @@ def sharing_gateway(monkeypatch):
     monkeypatch.setattr(limits_off, "_stored", lambda key: False)
 
 
-def test_the_two_sets_cover_every_name():
-    assert MAIN_HAS | FABRIC_ADDS == limits_off.NAMES
-    assert not MAIN_HAS & FABRIC_ADDS
-
-
-@pytest.mark.parametrize("name", sorted(limits_off.NAMES))
+@pytest.mark.parametrize("name", sorted(limits_off.OFF_BY_DEFAULT))
 @pytest.mark.parametrize(
     "env",
     [
@@ -93,12 +58,11 @@ def test_the_two_sets_cover_every_name():
     ids=["no-env", "no-limits-env", "guards-env", "budget-hibernate-env"],
 )
 def test_fabric_off_reads_main_for_every_name(fabric_env, sharing_gateway, name, env):
-    """Main's answer off: each limit main has (its own key at main) in force, each one
-    the fabric adds lifted, main's number kept. The retired variables, which nothing
-    reads now, change none of it."""
+    """Main's answer off: each limit in force, main's number kept. The retired variables,
+    which nothing reads now, change none of it."""
     for key, value in env.items():
         fabric_env.setenv(key, value)
-    assert limits_off.lifted(name) is (name in FABRIC_ADDS)
+    assert limits_off.lifted(name) is False
     # MAIN_BASE value: KiroCrewConfig().session.max_per_creator
     assert limits_off.unless_unshared("session.max_per_creator", 256, 50) == 50
     # MAIN_BASE value: KiroCrewConfig().agent.subagent_auto_max
@@ -109,7 +73,6 @@ def test_fabric_off_reads_main_for_every_name(fabric_env, sharing_gateway, name,
 def test_fabric_on_keeps_the_candidates_reading(fabric_env, sharing_gateway):
     fabric_env.setenv(FABRIC_ENV, "1")
     assert limits_off.lifted(limits_off.SESSIONS_PER_CREATOR) is True
-    assert limits_off.lifted(limits_off.AGENT_BUDGET) is False
     assert limits_off.unless_unshared("session.max_per_creator", 256, 50) == 256
 
 

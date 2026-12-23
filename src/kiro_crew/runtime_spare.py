@@ -3,7 +3,7 @@
 When the last chat leaves a shared KAS process, the process is started and signed
 in already, and the next chat would wait for a new one to start. So the table
 keeps such processes with no lease on them (:func:`keep`), as many as a burst of
-starts spreads over (``runtime_ownership.spread_processes``, ``cpus // 4``): the
+starts spreads over (``runtime_spread.spread_processes``, ``cpus // 4``): the
 next burst whose compatibility key matches joins them at once instead of starting
 every engine again. It is killed after
 :data:`SPARE_IDLE_SECS` with nobody on it, so cold idle still reaches no agent

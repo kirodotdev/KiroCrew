@@ -404,8 +404,6 @@ from kiro_crew.config.sections_defaults import (  # noqa: F401
     FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS,
     FABRIC_MAX_PER_CREATOR,
     FABRIC_SUBAGENT_AUTO_MAX,
-    UNSHARED_MAX_PER_CREATOR,
-    UNSHARED_SUBAGENT_AUTO_MAX,
     SectionReader,
     _report_clamp,
 )

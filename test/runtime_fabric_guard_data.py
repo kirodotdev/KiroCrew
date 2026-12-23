@@ -211,7 +211,8 @@ SWITCH_VALUE_PROXIES: frozenset[tuple[str, str]] = frozenset(
     {
         ("kiro_crew.spec_env_launch_hints", "launch_hint"),
         ("kiro_crew.fabric_fields", "tool_off"),
-        # Fabric module: its callers are fabric modules.
+        # Fabric modules: their callers are fabric modules.
+        ("kiro_crew.agent_budget", "AgentBudget.enabled"),
         ("kiro_crew.worker_mcp_selection", "takes_default"),
         ("kiro_crew.worker_mcp_selection", "bare_of"),
         # Seams that return ``x if runtime_fabric_on() else y`` (main's value off).
@@ -1078,8 +1079,6 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
             "FABRIC_MAX_PER_CREATOR",
             "FABRIC_SUBAGENT_AUTO_MAX",
             "RUNTIME_FABRIC_PREVIEW",
-            "UNSHARED_MAX_PER_CREATOR",
-            "UNSHARED_SUBAGENT_AUTO_MAX",
             "resolve_effort",
             "resolve_model",
         }

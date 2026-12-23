@@ -172,10 +172,6 @@ def _source_channels(slot: Any, row: dict | None) -> Iterator[None]:
         stamp_source_channels(slot, head, tuple(named))
 
 
-def tries_in(messages: list[dict]) -> int:
-    return streak(messages)[0]
-
-
 def _row(
     slot: Any,
     throttled: bool,

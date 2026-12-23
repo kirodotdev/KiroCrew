@@ -31,7 +31,7 @@ from kiro_crew.testing.wait import await_until
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "close_subagent_managers")
 
 NON_KAS = (ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX)
-_ALL_DEFAULT_LIFTS = (*limits_off.OFF_BY_DEFAULT, *limits_off.START_OFF_BY_DEFAULT)
+_ALL_DEFAULT_LIFTS = tuple(limits_off.OFF_BY_DEFAULT)
 
 
 @pytest.fixture
@@ -216,7 +216,7 @@ def test_off_sets_no_context_and_reads_main(monkeypatch):
     for backend in (ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_KAS):
         with limits_off.arriving(backend):
             assert limits_off._ARRIVING.get() is None
-            assert {n for n in limits_off.NAMES if limits_off.lifted(n)} == limits_off.FABRIC_ONLY
+            assert not any(limits_off.lifted(n) for n in limits_off.OFF_BY_DEFAULT)
 
 
 def _creator_with_held_slots(tmp_path, held: int):

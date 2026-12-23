@@ -4,9 +4,6 @@ The rule the gateway's own binding cache keeps (``claim._evict_dead_bindings_ove
 past the bound, only entries whose runtime process is gone are dropped; when every
 entry is live they are all kept, and the overflow is logged once per table. Live
 entries are kept up to :data:`HARD_CEILING`; past it the oldest goes, live or not.
-With the runtime fabric off (``edition_locks.runtime_fabric_on``, the value gatewayd
-inherits from the gateway that started it) no table holds more than its bound, as on
-main: after the gone entries the oldest goes, live or not, and nothing is logged.
 """
 
 from __future__ import annotations
@@ -16,7 +13,6 @@ from collections import OrderedDict
 from typing import Any, Callable, Optional
 
 from kiro_crew import platform_compat
-from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -78,12 +74,6 @@ def drop_gone_over(
             del table[key]
             dropped += 1
     if len(table) <= bound:
-        return dropped
-    if not runtime_fabric_on():
-        # Off, main's bound: no table holds more than it, so the oldest goes, live or not.
-        while len(table) > bound:
-            table.popitem(last=False)
-            dropped += 1
         return dropped
     _NEXT_PASS[name] = 2 * len(table)
     if name not in _OVER_LOGGED:

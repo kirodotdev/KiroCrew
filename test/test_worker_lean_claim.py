@@ -559,8 +559,7 @@ def test_the_operators_switch_off_is_mains_limits(kas_gateway):
     from kiro_crew import limits_off
 
     kas_gateway.sharing = False
-    names = (*limits_off.OFF_BY_DEFAULT, *limits_off.START_OFF_BY_DEFAULT)
-    assert not any(limits_off.lifted(n) for n in names)
+    assert not any(limits_off.lifted(n) for n in limits_off.OFF_BY_DEFAULT)
     assert _creator_refused(256)
     assert sel.record_price(KEY) == ""
     assert _held_weight("") == 1.0
@@ -695,7 +694,6 @@ def test_the_default_gateway_keeps_the_lift_the_price_and_the_width(kas_gateway,
     from kiro_crew.agent_budget import LEAN_WEIGHT
 
     assert all(limits_off.lifted(n) for n in limits_off.OFF_BY_DEFAULT)
-    assert limits_off.lifted(limits_off.START_PLACES)
     assert limits_off.shares_processes() is True
     budget = _budget(memory_lifted=lambda: True)
 

@@ -2,19 +2,15 @@
 
 Every limit named here exists to keep a host from running out of memory. With chat
 processes shared, several are redundant, so the fabric lifts them by default
-(:data:`OFF_BY_DEFAULT`, :data:`START_OFF_BY_DEFAULT`). The runtime fabric preview
-switch (``edition_locks.runtime_fabric_on``) is the only switch: there is no
-environment variable or setting of its own.
-
-With the runtime fabric preview off every name reads as main does: a limit main has
-stays in force, and one the fabric adds (:data:`FABRIC_ONLY`) reads as lifted, since
-main has none.
+(:data:`OFF_BY_DEFAULT`). The runtime fabric preview switch
+(``edition_locks.runtime_fabric_on``) is the only switch: there is no environment
+variable or setting of its own. With it off no limit is lifted, as on main.
 
 A session arriving on a backend whose chats do not share (a Bot pinned to Claude, a
 ``spawn_run backend=codex`` child, a crewmate pin) keeps main's limits even on a
 gateway whose chats share: :func:`arriving` names its backend for the guards it
 passes, and that can only take a default lift away (:func:`_arrival_keeps`). So does a
-session its placement refused to share (``fabric_session_verdict.JOIN_REFUSALS``): it
+session its placement refused to share (``fabric_session_verdict.join_refusal``): it
 runs one engine alone, which is what main's limits were sized for.
 A limit sized for the whole gateway reads :func:`gateway_lifted`.
 
@@ -37,22 +33,8 @@ import sys
 import threading
 from typing import Final, Iterator
 
-#: Sessions one shared chat process may serve
-#: (``agent.chat_runtime_sharing_max_sessions``).
-SESSION_CAP: Final = "session_cap"
-#: The process-wide agent budget (``agent_budget``).
-AGENT_BUDGET: Final = "agent_budget"
-#: The sub-agent count cap, start stagger and in-startup cap.
-SUBAGENT_QUEUE: Final = "subagent_queue"
 #: The sub-agent memory floor, lane share and the macOS memory-pressure hold.
 MEMORY_GATE: Final = "memory_gate"
-#: The per-caller session-create window (``dashboard.create_rate_limit``, 20 per
-#: 5 minutes): a conductor dispatching more workers than that at once. Folders,
-#: tags and titles keep their own windows.
-CREATE_RATE: Final = "create_rate"
-#: The work ledger's refusal of a create while host memory is critical, and with it
-#: :data:`LEDGER_ITEMS`. A goal's own ``concurrency_cap`` is the user's and stays.
-WORK_LEDGER: Final = "work_ledger"
 #: The work ledger's store cap on a conductor's open items
 #: (``MAX_ITEMS_PER_CONDUCTOR``) and the default goal ``concurrency_cap``.
 LEDGER_ITEMS: Final = "ledger_items"
@@ -61,9 +43,6 @@ LEDGER_ITEMS: Final = "ledger_items"
 SESSIONS_PER_CREATOR: Final = "sessions_per_creator"
 #: The live sessions the whole gateway may hold (``dashboard.state.MAX_LIVE_SLOTS``).
 LIVE_SLOTS: Final = "live_slots"
-#: The session-start build lane (``cpu_lane.to_thread``), which orders a person's
-#: start before background ones, and the pace of automated worker starts.
-CPU_LANE: Final = "cpu_lane"
 #: What a host memory reading (``/proc/meminfo``, the cgroup, macOS ``vm_stat`` and
 #: its pressure level) refuses, defers or sizes: the critical-posture admission
 #: (``resource_status.admission_check``: scheduled cron firings, auto-nudge ticks,
@@ -81,30 +60,18 @@ HOST_MEMORY: Final = "host_memory"
 #: allocation past the commit limit fails there in whichever process asks next, the
 #: gateway included, and no slice over all agents stands behind these readings.
 HOST_MEMORY_LIFTS: Final = sys.platform != "win32"
-#: The per-agent-scope task ceiling (cgroup ``TasksMax``, 8192 by default): one KAS
-#: process serving about 100 sessions, each with its MCP servers, passes it.
-PROCESS_CAP: Final = "process_cap"
 #: The task runner's memory-sized cap on a run's parallel steps
 #: (``taskrunner.max_parallel_steps`` auto, ``compute_memory_sized_parallel_cap``).
 #: An explicit setting stays.
 TASK_STEPS: Final = "task_steps"
-#: The cap on concurrent unattended app turns (``dashboard.max_background_turns``).
-BACKGROUND_TURNS: Final = "background_turns"
-#: The three start queues: the ``session/new`` gate (``agent.session_start_concurrency``
-#: and the ``_bg`` runtime's gate of 1), the cold-start permits
-#: (``agent.cold_start_concurrency``) and the runtime spawn admission
-#: (``agent.runtime_spawn_concurrency``).
-START_GATES: Final = "start_gates"
 #: How many processes of one key a burst spreads over before a start waits for a
-#: place (``runtime_ownership.burst_processes``). Lifted, a burst founds a process
-#: per ``START_BURST`` arrivals instead of waiting; ``START_BURST`` itself stays.
+#: place (``runtime_ownership_leases_fabric.burst_processes``). Lifted, a burst founds a
+#: process per ``START_BURST`` arrivals instead of waiting. ``START_BURST`` itself is no
+#: limit here: it makes no start wait, it sends the fifth concurrent start on one engine
+#: to a new one. Without it, 100 chats started on 4 engines, about 25 at once each, and
+#: one node thread connecting 25 sessions' MCP servers took 50 s (s20: first token p50
+#: 83 s against 69 s with it), and engines that busy were the ones declared dead.
 START_PLACES: Final = "start_places"
-#: How many starts one shared process takes at once: ``runtime_ownership.START_BURST``
-#: and the per-process ``session/new`` gate (``runtime_start.runtime_session_start_gate``).
-START_BURST: Final = "start_burst"
-#: New session starts waiting while the loop-stall watchdog sees the gateway paging
-#: (``start_pause``).
-START_PAUSE: Final = "start_pause"
 #: Main's bound on the ``spawn_run`` sub-agents one KAS chat's own process hosts
 #: for it (``run_start.KAS_SHARED_CHILDREN_PER_PARENT``, 8). Read in one place,
 #: ``kas_subagent_sharing.parent_places_capped``. Lifted, every one of them shares
@@ -113,30 +80,6 @@ START_PAUSE: Final = "start_pause"
 #: path, which on this line is pooled and may place it on any process of the
 #: pool, the chat's own included.
 PARENT_PLACES: Final = "parent_places"
-
-NAMES: Final = frozenset(
-    {
-        SESSION_CAP,
-        AGENT_BUDGET,
-        SUBAGENT_QUEUE,
-        MEMORY_GATE,
-        CREATE_RATE,
-        WORK_LEDGER,
-        LEDGER_ITEMS,
-        PROCESS_CAP,
-        SESSIONS_PER_CREATOR,
-        LIVE_SLOTS,
-        CPU_LANE,
-        HOST_MEMORY,
-        START_GATES,
-        START_PLACES,
-        START_BURST,
-        START_PAUSE,
-        PARENT_PLACES,
-        TASK_STEPS,
-        BACKGROUND_TURNS,
-    }
-)
 
 #: Limits that only keep a host from running out of memory and that sharing made
 #: redundant: one more session on a shared process costs megabytes, not the
@@ -164,21 +107,9 @@ OFF_BY_DEFAULT: Final = frozenset(
         LIVE_SLOTS,
         HOST_MEMORY,
         PARENT_PLACES,
+        START_PLACES,
     }
 )
-
-#: The start limit that made a chat WAIT for a place on the shared processes. Off by
-#: default: no chat start waits for another. :data:`START_BURST`
-#: is not in it: it makes no start wait either, it sends the fifth concurrent start
-#: on one engine to a new one. With it off, 100 chats started on 4 engines, about 25
-#: at once each, and one node thread connecting 25 sessions' MCP servers took
-#: 50 s (s20: first token p50 83 s against 69 s with it on), and engines that
-#: busy were the ones declared dead.
-START_OFF_BY_DEFAULT: Final = frozenset({START_PLACES})
-
-#: The limits the runtime fabric adds and main does not have. With the fabric off they
-#: read as lifted, which is main's behaviour: no such limit.
-FABRIC_ONLY: Final = frozenset({AGENT_BUDGET, CPU_LANE, START_PLACES, START_BURST, START_PAUSE})
 
 #: What a lifted count limit reads as: larger than anything a host can run.
 UNLIMITED: Final = 1_000_000
@@ -455,20 +386,15 @@ def lifted_unless_set(name: str, dotted_key: str) -> bool:
 
 
 def lifted(name: str) -> bool:
-    """Whether the limit *name* (one of :data:`NAMES`) is lifted for this process.
+    """Whether the limit *name* (one of :data:`OFF_BY_DEFAULT`) is lifted for this process.
 
-    The defaults (:data:`OFF_BY_DEFAULT`, :data:`START_OFF_BY_DEFAULT`) lift only on
-    a gateway whose chats share processes (:func:`_backend_shares`); a gateway on
+    Only on a gateway whose chats share processes (:func:`_backend_shares`); a gateway on
     Kiro CLI, Claude, Codex or any other process-per-session backend keeps main's
-    limits. With the runtime fabric off: :data:`FABRIC_ONLY` lifted, everything else
-    in force, as on main. :data:`HOST_MEMORY` stays in force on Windows.
+    limits, and so does the runtime fabric off. :data:`HOST_MEMORY` stays in force on
+    Windows.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    if not runtime_fabric_on():
-        return name in FABRIC_ONLY
-    if name == HOST_MEMORY and not HOST_MEMORY_LIFTS:
+    if not runtime_fabric_on() or (name == HOST_MEMORY and not HOST_MEMORY_LIFTS):
         return False
-    if name in OFF_BY_DEFAULT and (_shares() or (name in COUNT_LIFTS and _refused_by_structure())):
-        return True
-    return name in START_OFF_BY_DEFAULT and _shares()
+    return _shares() or (name in COUNT_LIFTS and _refused_by_structure())

@@ -14,7 +14,6 @@ import pytest
 from kiro_crew.acp.chat_runtime_sharing_fabric import (
     SHAREABLE_ORIGINS,
     chat_sharing_ineligible_reason,
-    eligible_for_chat_sharing,
 )
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 
@@ -47,7 +46,7 @@ def test_a_channel_thread_keeps_a_process_of_its_own(key, member_context):
     args = {**_SHAREABLE, "session_key": key, "member_context": member_context}
     if member_context:
         args["member_scope_known"] = True
-    assert not eligible_for_chat_sharing(**args)
+    assert chat_sharing_ineligible_reason(**args)
     assert chat_sharing_ineligible_reason(**args) == "origin_not_dashboard"
 
 
