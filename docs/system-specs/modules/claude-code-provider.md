@@ -2478,8 +2478,11 @@ runs, a person's refused message ends the turn and the Agents go on. Claude Code
 an Agent running when the session is cancelled, so a Stop also sends `session/cancel` for
 each Agent whose row is `working` (`stop_children`), and the turn ends as `cancelled` once
 each one, and each that ended earlier in the turn, reported its end. The cancel that
-follows a provider error (`cancel_session(recovery=True)`) is no Stop and spares them. A Stop in a turn a prompt started leaves them running: that
-turn's prompt is answered, and each card has its own Stop.
+follows a provider error, and one the shared runtime sends for a stalled tool or a session
+being closed (`recovery=True`), is no Stop and sends none of these. Once the last Agent ended,
+Claude is about to answer their results, so a message waits for that. A Stop in a turn a
+prompt started leaves them running: that turn's prompt is answered, and each card has its
+own Stop.
 
 Tests: `test/test_claude_workflow_steer.py`, `test/test_dashboard_workflow_steer.py`,
 `test/test_claude_background_agent_stop.py`.

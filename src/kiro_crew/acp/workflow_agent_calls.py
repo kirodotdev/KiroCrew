@@ -472,6 +472,23 @@ def _ran_workflow(reader: Any) -> bool:
     return any(record.workflow is not None for record in reader._raw_sdk.tasks.values())
 
 
+def _works_for_message(reader: Any) -> bool:
+    """Whether a waiting message may end the agent-started turn *reader* reads.
+
+    A turn that saw a background Agent: only while an Agent or a Workflow still runs. Once
+    the last one ended, Claude is about to answer their results, and says nothing until it
+    does. Any other such turn: in a session that ran a Workflow.
+    """
+    if workflow_steer.running_children(reader):
+        return True
+    if not reader._native_child_turn:
+        return _ran_workflow(reader)
+    return any(
+        record.workflow is not None and not record.ended
+        for record in reader._raw_sdk.tasks.values()
+    )
+
+
 async def _close_stopped(reader: Any, calls: WorkflowAgentCalls) -> None:
     """Queue the end of each call a stopped agent left with no result.
 
@@ -520,10 +537,10 @@ async def next_frame(
     A response read while a call waits is returned after one more look and its results.
 
     *agent_turn_id* is the id a turn the agent started ends under; None in any other
-    turn. In a session that ran a Workflow, or that saw or runs a background Agent, such a turn's
-    wait is always cut into slices, and once a person's message waits and only agents work in it, or a Stop ended them
-    (``workflow_steer.may_end``), its end is returned as soon as nothing more
-    arrives.
+    turn. In a session that ran a Workflow, or that saw or runs a background Agent, such a
+    turn's wait is always cut into slices, and once a person's message waits and only
+    agents work in it, or a Stop ended them (``workflow_steer.may_end``), its end is
+    returned as soon as nothing more arrives.
     """
     deadline = time.monotonic() + timeout
     remaining = timeout
@@ -553,16 +570,10 @@ async def next_frame(
             if calls.ready:
                 return calls.ready.popleft()
             answer, calls.answer = calls.answer, None
-        # With no Agent running, a silent turn may be Claude about to answer: only a Stop
-        # ends that one.
         ending = (
             agent_turn
             and calls is not None
-            and bool(
-                reader._cancelled
-                or _ran_workflow(reader)
-                or workflow_steer.running_children(reader)
-            )
+            and bool(reader._cancelled or _works_for_message(reader))
             and workflow_steer.may_end(reader, calls.steer)
         )
         sliced = (watching or agent_turn) and remaining > POLL_SECS
