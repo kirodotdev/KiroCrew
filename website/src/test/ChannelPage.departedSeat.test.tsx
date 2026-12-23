@@ -140,6 +140,19 @@ describe('ChannelPage: a dismissed orchestrator stays listed and named', () => {
     expect(vi.mocked(api).channelPost.mock.calls[0][2]).toBeUndefined()
   })
 
+  it('a local post of @developer names developer only', async () => {
+    mockApi(room({
+      members: { lead1: LEAD, d1: member({ id: 'd1', role: 'dev' }), d2: member({ id: 'd2', role: 'developer' }) },
+    }))
+    await renderPage()
+    const box = await screen.findByPlaceholderText(/Message the channel/)
+    await userEvent.type(box, 'status @developer?')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() => expect(api.channelPost).toHaveBeenCalled())
+    expect(vi.mocked(api).channelPost.mock.calls[0][2]).toEqual(['d2'])
+  })
+
   it('still shows the raw id for a seat the room never named', async () => {
     mockApi(room({ messages: [{ ...JOIN_NOTICE, mention: 'ghost9' }] }))
     await renderPage()

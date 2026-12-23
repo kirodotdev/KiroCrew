@@ -9783,9 +9783,10 @@ preview and the install fetch what discovery showed rather than re-resolving a
 branch that moved; an abbreviated ref would be re-resolved, and a branch whose
 name is hex can shadow a 7-character prefix), the bundle is read from
 `raw.githubusercontent.com` pinned to the full commit, and
-`.skill-import-source.json` records it beside the installed files. Nothing reads
-that record back, so upstream cannot change an imported skill; re-importing is the
-update path and goes through the same human-only gate.
+`.skill-import-source.json` records it beside the installed files. Nothing re-syncs
+from that record, so upstream cannot change an imported skill; re-importing is the
+update path and goes through the same human-only gate. The install handler reads the
+record only to decide whether an overwrite may replace the folder (below).
 
 **A skills.sh install writes the files its preview fetched.** A skills.sh row names
 no commit (a `github` row pins one), so a skills.sh preview returns `bundle_sha256`, a
@@ -9845,7 +9846,41 @@ optional `install_slug` hook (documented on the Protocol in `base.py`, probed by
 `<label>-<12 hex of sha256(owner/repo:path)>` instead. The digest covers the
 case-sensitive identity and excludes the ref, so re-importing at a newer commit
 lands on the same key and hits the existing 409 -- an update, not a second copy.
-The hook is additive: a provider that omits it, including `skillsh`, keeps the
+`skillsh` supplies it too, as `<label>-<12 hex of sha256(id)>` over the lowercased
+`owner/repo/skill` id. A skills.sh skill installed under its earlier key
+(`_slugify(id)`) still shows Installed in search, and a plain install of it answers
+409 there. That earlier key records no source id and can belong to a different
+skill, so an overwrite (Reinstall) always writes the skill's own key and leaves
+an earlier-key folder as it is: Reinstall of a skill installed before this key
+existed adds a fresh copy beside the old one, which stays until the owner removes it.
+A search result installed only under its earlier key carries `earlier_key`, and the
+Add Skill dialog leaves out its "Reinstall replaces your local copy" hint for it. An
+overwrite that creates the skill's own folder while the earlier-key folder exists also
+returns `earlier_key`, and the dialog says that folder is still there.
+An overwrite replaces an existing folder only when the folder is recorded as an install
+of the same skill. The record is `INSTALL_RECORD` (`.skill-import-source.json`,
+`base.py`): the `github` pin, or for `skillsh` a `{"id", "provider"}` object the install
+handler writes after the bundle's files (a bundle with a file of that name is refused,
+below); the preview and `file_count` do not include it. The optional
+`is_install_of(record, skill_id)` hook decides: `github` compares the pin's `provider`,
+`repo` and `path` with the address (the ref is left out, as it is from the key), and
+`skillsh` compares the whole record with the one it writes for the lowercased id. A
+missing, linked, unreadable, non-JSON or non-object record, one the provider does not recognise,
+or a hook that raises, gets the same 409 `exists` as an install without overwrite,
+audited as `overwrite_of_another_skill`. A second overwrite would be refused too, so the
+Add Skill dialog then names the folder to rename or remove and offers no Overwrite; it
+offers one only for the 409 of an install without overwrite. The handler asks before the download and again
+at the publish, under one lock every bundle install's publish holds, so a folder another
+install published at the key during the download is not replaced either. A publish that
+fails puts the old install back before the lock is released. A skills.sh bundle with a
+file or folder on the record's name (any letter case) is refused by the provider, for
+preview and install alike, and the bundle writer stops before the record if a bundle
+file landed on that name in another spelling. A link or junction at the key is not asked
+(an overwrite detaches it and never deletes through it), nor is a key that exists only
+through the loader, and a provider without the hook replaces whatever folder is there;
+one with the hook installs only through its bundle, so no bundle ends as 404
+`skill_not_found`.
+`install_slug` is additive: a provider that omits it keeps the
 derived-from-id key exactly, and whatever a provider returns is still slugified
 and still gated by `_SAFE_SLUG_RE`, so it names a key without widening what a key
 may be.

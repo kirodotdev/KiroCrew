@@ -357,9 +357,9 @@ def test_the_namespace_spawn_creates_them_before_it_plans(
     )
     real_plan_host = sandbox_argv._live_plan_host
 
-    def plan_host(request: SandboxRequest):
+    def plan_host(request: SandboxRequest, **kwargs: tuple[str, ...] | None):
         seen.append("plan")
-        return real_plan_host(request)
+        return real_plan_host(request, **kwargs)
 
     monkeypatch.setattr(sandbox_argv, "_live_plan_host", plan_host)
     try:
