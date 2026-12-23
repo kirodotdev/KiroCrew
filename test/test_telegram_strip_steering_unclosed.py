@@ -22,3 +22,17 @@ def test_streaming_frame_with_a_multi_line_summary_is_still_hidden() -> None:
 def test_a_partial_id_without_a_colon_keeps_later_paragraphs() -> None:
     text = "I quoted [STEERING steer-disabled in the log.\n\nSecond paragraph."
     assert _strip_steering(text) == text
+
+
+def test_many_openers_on_one_long_line_are_stripped_in_linear_time() -> None:
+    import time
+
+    text = "intro\n" + "[STEERING x " * 20000 + "\nlater line"
+    start = time.perf_counter()
+    assert _strip_steering(text) == text
+    elapsed = time.perf_counter() - start
+    assert elapsed < 5.0  # flake-ok: a quadratic scan takes ~30 s here, the linear one milliseconds
+
+
+def test_a_bare_word_on_the_last_line_is_cut_and_earlier_lines_stay() -> None:
+    assert _strip_steering("Kept line.\nSaw [STEERING x") == "Kept line.\nSaw"

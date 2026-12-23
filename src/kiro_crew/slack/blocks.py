@@ -25,10 +25,16 @@ _MAX_MSG_CHARS = 4000
 _MAX_MESSAGES = 5
 _SLACK_TEXT_LIMIT = 3000
 # Slack allows 50 blocks per message; the remove handler appends a context
-# note, so a list shows header + 47 rows + "and N more" at most.
+# note, so a list shows header + 48 rows, or header + 47 rows + "and N more".
 _MAX_LIST_ROWS = 47
 # Slack's cap on a plain_text_input initial_value.
 _MODAL_INPUT_MAX = 3000
+
+
+def _capped_rows(ids: list[str]) -> list[str]:
+    """Sorted rows to show: all through 48 (they fit with the note), else 47."""
+    rows = sorted(ids)
+    return rows if len(rows) <= _MAX_LIST_ROWS + 1 else rows[:_MAX_LIST_ROWS]
 
 
 def _more_row(hidden: int) -> dict:
@@ -324,7 +330,7 @@ def allowlist_list_block(user_ids: list[str]) -> list[dict]:
             "text": {"type": "mrkdwn", "text": f"*Allowlist* ({len(user_ids)} users)"},
         },
     ]
-    for uid in sorted(user_ids)[:_MAX_LIST_ROWS]:
+    for uid in _capped_rows(user_ids):
         blocks.append(
             {
                 "type": "section",
@@ -338,7 +344,7 @@ def allowlist_list_block(user_ids: list[str]) -> list[dict]:
                 },
             }
         )
-    if len(user_ids) > _MAX_LIST_ROWS:
+    if len(user_ids) > _MAX_LIST_ROWS + 1:
         blocks.append(_more_row(len(user_ids) - _MAX_LIST_ROWS))
     return blocks
 
@@ -353,7 +359,7 @@ def channel_list_block(channel_ids: list[str]) -> list[dict]:
             "text": {"type": "mrkdwn", "text": f"*Tracked Channels* ({len(channel_ids)})"},
         },
     ]
-    for cid in sorted(channel_ids)[:_MAX_LIST_ROWS]:
+    for cid in _capped_rows(channel_ids):
         blocks.append(
             {
                 "type": "section",
@@ -367,7 +373,7 @@ def channel_list_block(channel_ids: list[str]) -> list[dict]:
                 },
             }
         )
-    if len(channel_ids) > _MAX_LIST_ROWS:
+    if len(channel_ids) > _MAX_LIST_ROWS + 1:
         blocks.append(_more_row(len(channel_ids) - _MAX_LIST_ROWS))
     return blocks
 

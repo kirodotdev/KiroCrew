@@ -137,6 +137,29 @@ def _extract_options(text: str) -> tuple[str, list[str]]:
 # as their message, and the summary is the only new information.
 
 
+_STEER_HEAD = re.compile(r"\[STEERING\s+(?i:steer)-[0-9a-f-]+\s*:")
+_STEER_WORD = re.compile(r"\[STEERING\b")
+
+
+def _drop_unclosed_steering(tail: str) -> str:
+    """Cut an unclosed ``[STEERING`` marker from *tail* (the text after the last ``]``).
+
+    A frame head with its colon (``steer-<id>:``) may run over several lines, as the
+    closed frame does. A bare ``[STEERING`` word stays on its own last line, so prose
+    after it stays. Two linear scans: no pattern is retried from every opener.
+    """
+    body = tail.rstrip("\n")
+    cut = len(body)
+    head = _STEER_HEAD.search(body)
+    if head:
+        cut = head.start()
+    line_start = max(body.rfind("\n"), body.rfind("\r")) + 1
+    bare = _STEER_WORD.search(body, line_start)
+    if bare:
+        cut = min(cut, bare.start())
+    return body[:cut] + tail[len(body) :]
+
+
 def _strip_steering(text: str) -> str:
     """Remove kiro-cli's inline ``[STEERING …]`` steer-ack marker from output.
 
@@ -150,14 +173,7 @@ def _strip_steering(text: str) -> str:
     # A match cannot start before the last ``]``, so the literal runs on the text
     # after it only; every opener before it would scan to that bracket and fail.
     bound = cleaned.rfind("]") + 1
-    # A frame head with its colon (``steer-<id>:``) may run over several lines, as the closed frame
-    # does; a bare ``[STEERING`` word stays on its own line, so prose after it stays.
-    tail = re.sub(
-        r"\[STEERING(?:\s+(?i:steer)-[0-9a-f-]+\s*:[^\]]*|\b[^\]\r\n]*)$",
-        "",
-        cleaned[bound:],
-    )  # unclosed, still streaming
-    cleaned = cleaned[:bound] + tail
+    cleaned = cleaned[:bound] + _drop_unclosed_steering(cleaned[bound:])
     # Collapse the gaps left behind, outside code: a blank line inside a code block
     # separates code, so only the prose is capped.
     cleaned = rewrite_outside_fences(cleaned, lambda prose: re.sub(r"\n{3,}", "\n\n", prose))
