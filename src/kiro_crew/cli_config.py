@@ -40,6 +40,7 @@ from kiro_crew.config.loader import (
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
+    _canonical_renamed_keys,
     _deep_merge,
     drop_extra_section_keys,
     overlay_keys_not_in_effect,
@@ -1325,8 +1326,11 @@ def _document_moves(before: dict, after: dict) -> list[tuple[str, object, object
     One ``(key, before, after)`` per top-level key that holds no literal dot, with
     ``_MISSING`` where a document does not hold the key, in the order the keys first
     appear (the old document's, then the new one's). A top-level key with a literal
-    dot names no section the loader reads, so it is left out.
+    dot names no section the loader reads, so it is left out. An older spelling of a
+    renamed key (``agent.yolo``) also moves its current name, as the loader reads it,
+    so that name's restart mark is checked.
     """
+    before, after = _canonical_renamed_keys(before), _canonical_renamed_keys(after)
     return [
         (top, before.get(top, _MISSING), after.get(top, _MISSING))
         for top in dict.fromkeys([*before, *after])

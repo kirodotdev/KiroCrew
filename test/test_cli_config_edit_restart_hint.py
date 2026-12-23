@@ -269,3 +269,15 @@ def test_an_overlay_nested_past_the_decoder_limit_still_gets_the_restart_line(
     _edit(monkeypatch, lambda doc: doc["agent"].update(admit_wait_secs=120))
     assert _stored()["agent"]["admit_wait_secs"] == 120
     assert _restart_lines(capsys.readouterr().out) == [_line(WAIT)]
+
+
+@pytest.mark.parametrize("spelling", ["yolo", "dangerouslySkipPermissions"])
+def test_an_edit_of_an_older_spelling_asks_for_a_restart_for_its_current_name(
+    monkeypatch: pytest.MonkeyPatch, capsys, spelling: str
+) -> None:
+    _edit(monkeypatch, lambda doc: doc["agent"].update({spelling: True}))
+    capsys.readouterr()
+    _edit(monkeypatch, lambda doc: doc["agent"].update({spelling: False}))
+    assert _restart_lines(capsys.readouterr().out) == [
+        _line("agent.dangerously_skip_permissions")
+    ]
