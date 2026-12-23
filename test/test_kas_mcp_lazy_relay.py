@@ -534,6 +534,25 @@ def test_a_replayed_handshake_that_fails_answers_the_call_with_an_error(relay: _
     assert relay.answer(4)["error"]["message"] == "the MCP server did not start again"
 
 
+def test_a_call_after_a_refused_replayed_handshake_starts_a_new_server(relay: _Relay) -> None:
+    relay.open()
+    relay.idle_stop()
+    relay.failing.add("initialize")
+    relay.send(_call(4, "count"))
+    assert "error" in relay.answer(4)
+    refused = relay.server()
+
+    relay.failing.clear()
+    relay.send(_call(5, "count"))
+    assert relay.answer(5)["result"]["content"][0]["text"] == "count"
+    assert relay.server() is not refused
+    assert "tools/call" not in refused.methods()
+    wait_until(
+        lambda: len(relay.lazy.running) == 1, describe=lambda: relay.lazy.running
+    )  # the refused process was stopped
+    assert relay.exits == []
+
+
 def test_a_server_that_stops_reading_gets_an_error_answer(relay: _Relay) -> None:
     relay.open()
     relay.server().broken = True

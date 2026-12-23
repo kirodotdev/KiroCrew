@@ -299,6 +299,17 @@ def test_rf_row_27_windows_starts_are_taken_in_turns(monkeypatch, tmp_path: Path
     assert signalled == [], "os.kill(pid, 0) ends the process it names on Windows"
 
 
+def test_a_command_that_is_not_found_gives_its_start_turn_back(windows, monkeypatch) -> None:
+    _calls, starts = windows()
+    released: list[int | None] = []
+    monkeypatch.setattr(kas_mcp_lazy, "windows_child_resolution", lambda _c, _e: (None, "absent"))
+    monkeypatch.setattr(kas_mcp_lazy, "_release", released.append)
+    with pytest.raises(FileNotFoundError):
+        kas_mcp_lazy._Backend(["gone"], slot=7)
+    assert released == [7]
+    assert starts == []
+
+
 # -- one process per launcher --------------------------------------------------
 @pytest.mark.parametrize(
     ("hops", "there", "base"), [(1, True, True), (0, True, False), (1, False, False)]

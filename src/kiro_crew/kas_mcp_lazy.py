@@ -592,29 +592,29 @@ class _Backend:
     ) -> None:
         #: The full path of Windows' ``taskkill`` (``--taskkill``), never a bare name.
         self.taskkill = taskkill
-        kwargs: dict[str, Any] = {}
-        if os.name == "nt":
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            resolved, via = windows_child_resolution(argv[0], dict(os.environ))
-            shown = "-" if resolved is None else _home_collapsed(resolved)
-            print(
-                f"kirocrew: MCP server resolved program: command={_home_collapsed(argv[0])} "
-                f"path={shown} via={via}",
-                file=sys.stderr,
-                flush=True,
-            )
-            if resolved is None:
-                raise FileNotFoundError(f"{argv[0]!r} is not on the server's PATH")
-            argv = [resolved, *argv[1:]]
-            self.job = _new_job()
-            if self.job is not None:
-                kwargs["creationflags"] |= _CREATE_SUSPENDED
-        else:
-            kwargs["process_group"] = 0
-        #: The start turn this run holds until its handshake is answered, it ends or
-        #: :data:`_SLOT_HOLD_SECS` have passed. Given up under the relay's lock.
+        #: The start turn, held until the handshake is answered, this run ends or
+        #: :data:`_SLOT_HOLD_SECS` pass. Given up under the relay's lock.
         self.slot = slot
+        kwargs: dict[str, Any] = {}
         try:
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                resolved, via = windows_child_resolution(argv[0], dict(os.environ))
+                shown = "-" if resolved is None else _home_collapsed(resolved)
+                print(
+                    f"kirocrew: MCP server resolved program: command={_home_collapsed(argv[0])} "
+                    f"path={shown} via={via}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if resolved is None:
+                    raise FileNotFoundError(f"{argv[0]!r} is not on the server's PATH")
+                argv = [resolved, *argv[1:]]
+                self.job = _new_job()
+                if self.job is not None:
+                    kwargs["creationflags"] |= _CREATE_SUSPENDED
+            else:
+                kwargs["process_group"] = 0
             # An argv list, never a shell: the server command the spec names, as KAS runs it.
             self.proc = subprocess.Popen(
                 argv,  # noqa: E501  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
@@ -924,11 +924,8 @@ class LazyServer:
         return backend if self._await_ready(backend) else None
 
     def _after_handshake(self, backend: _Backend) -> None:
-        """Bring a restarted server to where the session is. Holds the lock.
-
-        Runs on the handshake answer, before the server is marked ready, so no
-        request another thread is holding reaches the server ahead of these.
-        """
+        """Bring a restarted server to where the session is, before it is marked ready,
+        so no request another thread holds reaches it first. Holds the lock."""
         if self.initialized_seen:
             backend.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}')
         if self.log_level is not None:
@@ -1058,8 +1055,7 @@ class LazyServer:
             self._write_listen(backend, *self.listen)
 
     def _write_listen(self, backend: _Backend, line: bytes, key: str) -> None:
-        """Send the client's open listen, or end it with an error when it is not sent:
-        no acknowledgement and no notification would come. Holds the lock."""
+        """Send the client's open listen, or end it with an error. Holds the lock."""
 
         def unsent() -> None:
             with self.lock:
@@ -1125,6 +1121,11 @@ class LazyServer:
                     if "result" in msg:
                         self._record(None, msg["result"])
                         self._after_handshake(backend)
+                    elif self.backend is backend:
+                        self.backend, backend.stopping = None, True  # the next request restarts it
+                        self._no_server()
+                        if _started(self._stop_backend, backend) is None:
+                            self._stop_backend(backend)
                     self._mark_ready(backend, "result" in msg)
                     return
                 if purpose == "\0quiet":
@@ -1355,8 +1356,7 @@ class LazyServer:
         )
 
     def _idle_stop_at(self) -> float:
-        """When a server that may be stopped is. A list this launcher asked again counts
-        for one recheck window: a server that never answers it still goes."""
+        """When it is stopped; a list asked again holds it for one recheck window only."""
         quiet = self.last_activity + self.idle_secs
         return max(quiet, self.refresh_asked_at + self.recheck_secs) if self.owed else quiet
 
