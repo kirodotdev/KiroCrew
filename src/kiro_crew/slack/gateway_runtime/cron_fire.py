@@ -484,6 +484,12 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
 
             run = RUN_CLAIM.get()
             claim = run[1] if run is not None and run[0] == job.id else None
+            # Bounded by the live jobs: a job removed while it waits never probes
+            # again to clear its own entry.
+            svc = self.cron_svc
+            if svc is not None:
+                for gone in [key for key in sign_in_wait_rows if svc.get_job(key) is None]:
+                    del sign_in_wait_rows[gone]
             sign_in_wait_rows[job.id] = wait_row if job.quiet_run else claim
         # A held run with a history row also shows at the gateway's default log level.
         log = logger.info if job.quiet_run else logger.warning

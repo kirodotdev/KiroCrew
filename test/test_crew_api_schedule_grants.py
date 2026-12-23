@@ -116,11 +116,12 @@ async def test_a_paused_one_shot_writes_one_history_row_while_it_waits(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["scheduled", "manual"])
 async def test_a_paused_one_shot_whose_history_row_was_lost_writes_it_on_the_next_skip(
-    client, monkeypatch  # noqa: F811
+    client, monkeypatch, first  # noqa: F811
 ) -> None:
     # The wait stays quiet only behind a row that was written: when the first skip's
-    # append fails, the next skip writes the row instead.
+    # append fails, a person's own Run included, the next skip writes the row instead.
     _, created = await _create(client, {**ASK, "schedule": {"at": int(time.time()) + 3600}})
     job_id = created["id"].removeprefix("sch_")
     client.grants.rows[GRANT]["status"] = la.PAUSED
@@ -135,10 +136,26 @@ async def test_a_paused_one_shot_whose_history_row_was_lost_writes_it_on_the_nex
         write(record)
 
     monkeypatch.setattr(history, "_append_sync", append_once_full)
+    if first == "manual":
+        assert await crons.run_job(job_id)
     for _ in range(3):
         assert await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
     rows, _total = await history.get_job_history(job_id)
     assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_removed_schedules_paused_wait_is_not_kept(client) -> None:  # noqa: F811
+    # The paused-wait memory holds only live schedules: one removed while it waited
+    # never fires again to clear its own entry, so the next write drops it.
+    schedule_runs = runs.runs_of(client.state)
+    schedule_runs.paused["gone0000"] = None
+    _, created = await _create(client, {**ASK, "schedule": {"at": int(time.time()) + 3600}})
+    job_id = created["id"].removeprefix("sch_")
+    client.grants.rows[GRANT]["status"] = la.PAUSED
+    crons = client.state.crons
+    assert await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
+    assert set(schedule_runs.paused) == {job_id}
 
 
 @pytest.mark.asyncio
