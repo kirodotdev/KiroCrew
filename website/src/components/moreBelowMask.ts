@@ -9,4 +9,4 @@
  *  every other scroller that cues hidden content below. A module of its own,
  *  so a lazy chunk (the app guide) takes it without the model picker. */
 export const MORE_BELOW_MASK =
-  '[mask-image:linear-gradient(to_bottom,black_calc(100%-20px),rgba(0,0,0,0.35))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-20px),rgba(0,0,0,0.35))]'
+  '[mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))]'
