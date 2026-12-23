@@ -1342,7 +1342,11 @@ no kiro id to check against). A live catalog is still asked first and accepts th
 pin if it advertises it. So a registry row for a model kiro-cli advertises must
 carry that id in `providers.acp` (Fable 5.1's row carries `claude-fable-5.1`):
 a row without one makes every kiro or KAS pin of that model fail whenever no
-live session has advertised a list, after a gateway restart for example.
+live session has advertised a list, after a gateway restart for example. A row
+for a model kiro-cli does not list yet carries no `acp` id, so this refusal is
+what a kiro or KAS pin of it gets, while the Claude backend stores and sends it
+(`opus-5.6-1m` and `sonnet-5.6-1m` today). The id is added once
+`kiro-cli chat --list-models` lists the model.
 
 ## The one allowed concrete fallback
 
