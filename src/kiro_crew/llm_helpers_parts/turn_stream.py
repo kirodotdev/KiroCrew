@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import CONTEXT_EVENT_COMPACTION
@@ -31,6 +31,8 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
 )
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     EVENT_SUBAGENT_ACTIVITY,
+    EVENT_THINKING_CHUNK,
+    STOP_REASON_CANCELLED,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
     STOP_RECOVERY_MAX_RETRIES,
@@ -61,6 +63,7 @@ from kiro_crew.llm_helpers_parts.model_fallback import (
     advance_fallback_candidate,
     probe_fallback_restore,
     reactive_model_candidate,
+    swap_refused_model,
 )
 from kiro_crew.llm_helpers_parts.tool_approval import ToolApprovalPolicy, _resolve_permission
 from kiro_crew.llm_helpers_parts.turn_results import parse_llm_json
@@ -72,6 +75,7 @@ from kiro_crew.llm_helpers_parts.turn_usage import (
     _sum_usage,
 )
 from kiro_crew.messaging.alternation_echo import could_be_echo, echo_prefix_len, is_echo
+from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel as _sel
 
 if TYPE_CHECKING:
@@ -181,6 +185,84 @@ async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_c
         return
     if discarded:
         logger.info("%s: dropped the failed prompt before re-sending it", who)
+
+
+#: Events after which a turn is never sent again: the chat saw something, or a tool may have run.
+_TURN_ACTED_KINDS = frozenset(
+    {
+        EVENT_COMPLETE,
+        EVENT_PERMISSION_REQUEST,
+        EVENT_STEER_CONSUMED,
+        EVENT_SUBAGENT_ACTIVITY,
+        EVENT_TEXT_CHUNK,
+        EVENT_THINKING_CHUNK,
+        EVENT_TOOL_CALL,
+    }
+)
+
+
+async def retry_refused_model(
+    open_turn: Callable[[], AsyncIterator[Any]],
+    provider: Any,
+    *,
+    session_key: str,
+    notify: Callable[[str], Awaitable[Any]],
+    stopped: Callable[[], bool] | None = None,
+    gate: Callable[[], None] | None = None,
+) -> AsyncIterator[Any]:
+    """Yield a channel turn's events, sending it once more when its model is refused.
+
+    The channels' counterpart of the dashboard's ``_on_acp_model_access``: the session
+    moves to :func:`reactive_model_candidate` and *open_turn* runs again, once, and only
+    before the turn showed or did anything. Otherwise the refusal raises as before.
+
+    *notify* shows the swap once the replacement answers: said earlier, the renderers
+    would show it in place of a second refusal's error. A Stop (*stopped*) ends the turn
+    as cancelled. *gate*, the caller's pre-stream gate, is asked again right before the
+    second prompt, with no await in between.
+    """
+    acted = False
+    candidate: str | None = None
+    steered = getattr(provider, "last_steer_monotonic", None)
+
+    def was_stopped() -> bool:
+        return stopped is not None and stopped()
+
+    try:
+        async for event in open_turn():
+            acted = acted or event.kind in _TURN_ACTED_KINDS
+            yield event
+        return
+    except AcpError as exc:
+        rejected = exc.rejected_model
+        if acted or not rejected:
+            raise
+        if not was_stopped():
+            candidate = await swap_refused_model(provider, exc, session_key)
+            if candidate is None:
+                raise
+            await _discard_failed_prompt(provider, "model access retry")
+        # A steer sent meanwhile is not in the message, so a second send would lose it.
+        if getattr(provider, "last_steer_monotonic", None) != steered:
+            raise
+    if was_stopped():
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
+        return
+    if gate is not None:
+        gate()
+    told = False
+    async for event in open_turn():
+        if not told and event.kind in _TURN_ACTED_KINDS:
+            told = True
+            notice = (
+                f"⚠️ Your account cannot use model '{rejected}' — "
+                f"running on '{candidate}' instead."
+            )
+            try:
+                await notify(redact_credentials(redact_exfiltration_urls(notice)[0])[0])
+            except Exception:
+                logger.debug("model access retry: the notice did not post", exc_info=True)
+        yield event
 
 
 async def stream_and_collect(

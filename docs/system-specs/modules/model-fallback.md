@@ -191,6 +191,13 @@ and each error surface must receive the same safe text.
   and SEL record, never the dependency coordinator: the error's scope is the primary's,
   which the session has just left. On a spent chain that helper attaches the exhaustion story and the error raises.
 
+- The channel turns retry a refused model, not a throttle. `llm_helpers.retry_refused_model`
+  wraps the stream of `messaging/driver.TurnDriver` and of native Slack. When the account
+  cannot use the session's model (a reopened KAS session is sent its saved pin unjudged), it
+  moves the session to `reactive_model_candidate` and sends the message once more, only before
+  any text, thinking or tool call. The notice goes out when the replacement answers. No
+  `TURN_FALLBACK_ATTR` marker is written: the pick is kept, and a later reopen tries it again.
+
 `annotate_model_fallback` redacts model values before rendering and leaves the
 marker in place. That persistence is load-bearing: subsequent successful turns
 on the fallback remain visibly identified until restoration succeeds.
@@ -749,6 +756,8 @@ the end-of-turn wording, and the handle, dispatcher and dashboard seams.
 `test/test_refusal_hop_text.py` covers the refusal hop's cut on each turn loop
 that uses `RefusalHopText`, and the put-back and the transient and
 rejected-model replay guards through `stream_and_collect`.
+
+`test/test_channel_model_refusal_retry.py` covers the channels' retry of a refused model.
 
 `test/test_llm_helpers_fallback_chain.py` and
 `test/test_llm_helpers_fallback_restore.py` cover chain derivation, candidate

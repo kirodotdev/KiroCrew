@@ -113,6 +113,7 @@ if TYPE_CHECKING:
         redact_local_paths,
         reinjection_landed,
         resolve_channel_crew,
+        retry_refused_model,
         rollback_skill_bodies,
         run_in_embed_pool,
         runtime_death,
@@ -1118,8 +1119,16 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # replay below reads a notice-only answer as nothing landed.
         _notice_text = ""
         _model_text = False
-        async for event in continue_timed_out_calls(
-            lambda prompt: drop_echo(client.stream(prompt)), full_message
+        async for event in retry_refused_model(
+            lambda: continue_timed_out_calls(
+                lambda prompt: drop_echo(client.stream(prompt)), full_message
+            ),
+            client,
+            session_key=session_key,
+            notify=lambda notice: slack.post_message(channel, notice, reply_ts),
+            stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry
+            or sessions.is_cancelled(session_key, msg_ts),
+            gate=lambda: sessions.begin_turn(session_key),
         ):
             # A harness that switches this session's agent in place ends the Trust
             # a shared user set for their own turns, before any later call asks.
@@ -1520,6 +1529,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         task.fail("memory_unavailable")
         Stats().inc_message_failed()
         _delivery_pending = True
+    except SessionClosingError:  # shutdown began before a refused message's second send
+        await turn.clear_working_indicators()
+        return False
     except Exception:
         _had_error = True
         logger.exception("Unexpected error handling message")

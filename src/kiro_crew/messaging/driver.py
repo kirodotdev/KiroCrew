@@ -661,6 +661,7 @@ class TurnDriver:
         hook_agent: str = "",
         is_new_session: bool = False,
         soft_confirm_yolo: Callable[[], bool] | None = None,
+        stopped: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
         # A surface a person drives passes its own YOLO check: a cloud command
@@ -751,6 +752,7 @@ class TurnDriver:
         # behaviour, so a stand-in predating the parameter still works.
         self.closing_gate = closing_gate
         self.prompt_gate = prompt_gate
+        self.stopped = stopped  # a user Stop since the claim, read by ``retry_refused_model``
 
     async def run(self, message: str) -> str:
         """Drive one turn; return the accumulated channel-safe assistant text."""
@@ -782,6 +784,7 @@ class TurnDriver:
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
         from kiro_crew.agent_sdk.capabilities import capabilities_of
         from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
+        from kiro_crew.llm_helpers import retry_refused_model
 
         accumulated = ""
         self.empty_turn_notice = ""
@@ -1138,11 +1141,7 @@ class TurnDriver:
                 return accumulated
         # The closing gate remains yield-free with stream registration. Monitor
         # acceptance below is synchronous, so it cannot reopen that race.
-        if (
-            self.script_hooks is not None
-            and self.script_hooks.cancelled is not None
-            and self.script_hooks.cancelled()
-        ):
+        if (cancelled := getattr(self.script_hooks, "cancelled", None)) is not None and cancelled():
             # A Stop during the hook has no provider turn to cancel yet. Settle
             # it like a user-cancelled terminal, without registering a prompt.
             self.last_stop_reason = STOP_REASON_CANCELLED
@@ -1164,7 +1163,16 @@ class TurnDriver:
             stream = self.provider.stream(prompt, **gated)
             return stream if opened == 1 else drop_echo(stream)
 
-        async for event in continue_timed_out_calls(open_prompt, message):
+        async for event in retry_refused_model(
+            lambda: continue_timed_out_calls(open_prompt, message),
+            self.provider,
+            session_key=self.audit_session_key,
+            notify=lambda notice: self.renderer.dispatch(
+                OutputEvent(kind=TEXT_CHUNK, text=f"{notice}\n\n", control_notice=True)
+            ),
+            stopped=self.stopped,
+            gate=getattr(self.closing_gate, "again", self.closing_gate),
+        ):
             if self.event_tap is not None:
                 try:
                     self.event_tap(event)

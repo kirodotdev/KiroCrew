@@ -175,6 +175,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         route_baseline_latch,
         slot_switch_session_lock,
         swap_landed_before_cancel,
+        swap_refused_model,
     )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
         ToolApprovalPolicy,
@@ -211,12 +212,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         save_conversation_turn_off_loop,
     )
     from kiro_crew.llm_helpers_parts.turn_stream import (  # noqa: F401
+        _TURN_ACTED_KINDS,
         _UNFINGERPRINTED,
         _UNFINISHED_TURN_STOP_REASONS,
         _call_fingerprint,
         _discard_failed_prompt,
         _join_continued,
         _without_retried_stalls,
+        retry_refused_model,
         stream_and_collect,
         stream_and_collect_json,
         unfinished_turn_error,
@@ -256,6 +259,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH  # noqa: F401
     from kiro_crew.agent_sdk.drivers.acp import (  # noqa: F401
+        model_is_unusable,
         provider_error_client,
         resolve_pin_spelling_on,
     )
@@ -278,6 +282,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401
         EVENT_SUBAGENT_ACTIVITY,
+        EVENT_THINKING_CHUNK,
+        STOP_REASON_CANCELLED,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
         STOP_RECOVERY_MAX_RETRIES,

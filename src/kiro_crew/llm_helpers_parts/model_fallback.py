@@ -21,7 +21,7 @@ from typing import Any
 
 from kiro_crew import model_registry
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH
-from kiro_crew.agent_sdk.drivers.acp import resolve_pin_spelling_on
+from kiro_crew.agent_sdk.drivers.acp import model_is_unusable, resolve_pin_spelling_on
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import LLMProvider, advertised_model_ids
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     engine_served_model,
@@ -758,6 +758,29 @@ def resolve_substitute_set_model(provider: Any) -> Callable[[str], Awaitable[Non
         if callable(fn):
             return fn
     return None
+
+
+async def swap_refused_model(provider: Any, exc: Any, session_key: str) -> str | None:
+    """Move the session off the model *exc* refused; the new model, or ``None`` when it stays."""
+    rejected = exc.rejected_model
+    refused = model_is_unusable(rejected, exc.advertised) or exc.unentitled is True
+    candidate = reactive_model_candidate(exc, rejected) if refused else None
+    set_model = resolve_substitute_set_model(provider)
+    if candidate is None or set_model is None:
+        return None
+    async with slot_switch_session_lock(session_key):
+        before = provider_raw_model(provider)
+        try:
+            await set_model(candidate)
+        except Exception:
+            logger.debug("model access retry: set_model(%r) failed", candidate, exc_info=True)
+            return None
+        after = provider_raw_model(provider)
+    # A ``set_model`` that does not raise can still leave the session where it was.
+    if before and after == before and after.lower() != candidate.lower():
+        return None
+    logger.warning("model access retry: %r -> %r for %s", rejected, candidate, session_key)
+    return candidate
 
 
 def provider_advertised_ids(provider: Any) -> list[str]:
