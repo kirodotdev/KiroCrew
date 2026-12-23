@@ -604,3 +604,42 @@ def test_spawn_supervised_refuses_a_host_that_cannot_stop_a_tree(monkeypatch) ->
 def test_the_captured_copy_is_the_supervisors_source() -> None:
     on_disk = Path(_process_group_supervisor.__file__).read_text(encoding="utf-8")
     assert supervised_tree.SUPERVISOR_CODE == on_disk
+
+
+@pytest.mark.parametrize(
+    ("err", "release", "blocked"),
+    [
+        (errno.EPERM, "6.12.0-1.x86_64", True),
+        (errno.EACCES, "6.12.0", True),
+        (errno.ENOSYS, "6.12.0-1.x86_64", True),
+        (errno.ENOSYS, "4.19.0-25-amd64", False),
+        (errno.ENOMEM, "6.12.0", False),
+    ],
+)
+def test_a_syscall_filter_is_told_apart_from_an_old_kernel(monkeypatch, err, release, blocked):
+    """A seccomp filter answers EPERM (or EACCES), or ENOSYS on a kernel that has the
+    call; ENOSYS before 5.3 is the kernel itself."""
+
+    def _refuse(_pid):
+        raise OSError(err, os.strerror(err))
+
+    monkeypatch.setattr(supervised_tree.sys, "platform", "linux")
+    monkeypatch.setattr(supervised_tree, "SUPERVISOR_CODE", "source")
+    monkeypatch.setattr(supervised_tree.Path, "is_dir", lambda _self: True)
+    monkeypatch.setattr(_process_group_supervisor, "_pidfd_open", _refuse)
+    monkeypatch.setattr(
+        supervised_tree.os, "uname", lambda: SimpleNamespace(release=release), raising=False
+    )
+    assert supervised_tree.pidfd_refused_by_policy() is blocked
+
+
+def test_a_filter_is_not_named_when_another_check_fails(monkeypatch):
+    """With no supervisor source, allowing pidfd_open would not let the tree start."""
+
+    def _refuse(_pid):
+        raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(supervised_tree.sys, "platform", "linux")
+    monkeypatch.setattr(supervised_tree, "SUPERVISOR_CODE", "")
+    monkeypatch.setattr(_process_group_supervisor, "_pidfd_open", _refuse)
+    assert supervised_tree.pidfd_refused_by_policy() is False

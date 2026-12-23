@@ -388,6 +388,7 @@ _REFUSAL_REASONS = {
     host.REFUSED_NOT_LINUX: host.ERR_NOT_LINUX,
     host.REFUSED_ROOT: host.ERR_ROOT,
     host.REFUSED_NO_PIDFD: host.ERR_NO_PIDFD,
+    host.REFUSED_PIDFD_BLOCKED: host.ERR_PIDFD_BLOCKED,
     host.REFUSED_NO_SANDBOX: host.ERR_NO_SANDBOX,
     host.REFUSED_UNSAFE_A11Y_CONFIG: host.ERR_UNSAFE_A11Y_CONFIG.format(
         path="/usr/share/defaults/at-spi2/accessibility.conf", detail="it includes another file"
@@ -750,6 +751,15 @@ def test_a_running_check_is_shown_over_the_private_desktop(found: pds.View) -> N
     ]
     assert doc["private_desktop"] == found.block
     assert _status(found)["state"] != "validating"
+
+
+def test_a_filtered_pidfd_open_is_not_called_a_linux_too_old() -> None:
+    """A seccomp filter that refuses pidfd_open is not cured by a newer Linux, so
+    Settings shows the reason, which names the filter."""
+    reason = host.ERR_PIDFD_BLOCKED
+    doc = _status(_view(False, refusal=host.REFUSED_PIDFD_BLOCKED, reason=reason))
+    assert doc["problem"]["message"] == reason != pds.TEXT_TOO_OLD
+    assert doc["problem"]["recoverable"] is False
 
 
 @pytest.mark.parametrize("code", [host.REFUSED_A11Y_BUS_OUTSIDE, host.REFUSED_NO_PIDFD])

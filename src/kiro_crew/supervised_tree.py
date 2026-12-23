@@ -54,6 +54,7 @@ __all__ = [
     "SUPERVISOR_CODE",
     "can_stop_a_tree",
     "is_dynamic_loader_name",
+    "pidfd_refused_by_policy",
     "running_interpreter_path",
     "running_interpreter_prefix",
     "spawn_supervised",
@@ -124,6 +125,41 @@ def _runs_under_a_loader() -> bool:
 def can_stop_a_tree() -> bool:
     """Whether the supervisor is here and can pin a member before it signals one (POSIX)."""
     return bool(SUPERVISOR_CODE) and _process_group_supervisor.can_reap()
+
+
+#: The first Linux with ``pidfd_open``.
+_PIDFD_KERNEL = (5, 3)
+
+
+def pidfd_refused_by_policy() -> bool:
+    """Whether ``pidfd_open`` exists here but a syscall filter (seccomp) refuses it.
+
+    A filter answers EPERM or EACCES, or ENOSYS on a kernel new enough to have the
+    call. Any other answer (ENOSYS before 5.3, another errno, no Linux) is not read as
+    a filter. False too when :func:`can_stop_a_tree` has another reason to fail (no
+    supervisor source, no ``/proc``), since allowing the call would not clear it."""
+    if not sys.platform.startswith("linux") or not SUPERVISOR_CODE:
+        return False
+    if not Path("/proc").is_dir():
+        return False
+    try:
+        os.close(_process_group_supervisor._pidfd_open(os.getpid()))
+    except OSError as exc:
+        if exc.errno in (errno.EPERM, errno.EACCES):
+            return True
+        return exc.errno == errno.ENOSYS and _kernel_at_least(_PIDFD_KERNEL)
+    except AttributeError:
+        return False
+    return False
+
+
+def _kernel_at_least(version: tuple[int, int]) -> bool:
+    """Whether the running kernel's ``major.minor`` is at least *version*."""
+    try:
+        major, minor = os.uname().release.split("-", 1)[0].split(".")[:2]
+        return (int(major), int(minor)) >= version
+    except ValueError:
+        return False
 
 
 #: ``sys.executable`` and its resolved path, read once when this module is imported,
