@@ -507,8 +507,9 @@ async def _gateway_start_id() -> str | None:
     the "the new process is up" signal the restart handshake needs (a unit can
     enter ``active`` before its replacement main PID exists).
 
-    Returns ``None`` when no service manager applies, the probe fails, or the
-    manager reports no usable identity (systemd prints ``0`` when no main-start
+    Returns ``None`` when no service manager applies, the probe fails, this
+    process does not run in the systemd unit (its stamp would be another
+    process's), or the manager reports no usable identity (systemd prints ``0`` when no main-start
     stamp is recorded; launchd omits the pid line for a loaded-but-not-running
     agent). Callers
     MUST treat ``None`` as "identity unavailable" and degrade to the legacy
@@ -518,6 +519,12 @@ async def _gateway_start_id() -> str | None:
     """
     svc = _gateway_backend()
     sid = None if svc is None else await svc.start_id()
+    if sid is not None and isinstance(svc, backends.SystemdBackend):
+        # systemd keeps a unit's stamp after it stops and gives each relaunch a new
+        # one, so it is this gateway's only when this process runs in that unit.
+        unit = await svc.unit_name()
+        if await backends._off_loop(_own_gateway_unit, [unit]) is None:
+            sid = None
     if sid is not None:
         return sid
     # Foreground fallback: on a host where no manager can be driven the

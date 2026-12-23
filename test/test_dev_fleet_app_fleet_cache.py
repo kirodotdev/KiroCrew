@@ -38,12 +38,36 @@ async def test_gateway_start_id_reads_monotonic():
 
     with (
         patch.object(host_tools, "run_tool", side_effect=fake_run_cmd),
+        patch.object(cutover_mod, "_own_gateway_unit", lambda present: present[0]),
         patch.object(cutover_mod, "sys", MagicMock(platform="linux")),
         patch.object(
             cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
         ),
     ):
         assert await cutover_mod._gateway_start_id() == "123456789"
+
+
+@pytest.mark.asyncio
+async def test_gateway_start_id_none_for_a_unit_this_gateway_is_not_in():
+    """systemd keeps a stopped unit's last-run stamp and gives each relaunch of a
+    crash-looping one a new stamp; neither is this gateway's when this process
+    runs outside that unit (a system unit runs it), so the identity is unavailable."""
+
+    async def fake_run_cmd(cmd, **kw):
+        return (0, "111000111\n", "")
+
+    with (
+        patch.object(host_tools, "run_tool", side_effect=fake_run_cmd),
+        patch.object(cutover_mod, "_own_gateway_unit", lambda present: None),
+        patch.object(cutover_mod, "sys", MagicMock(platform="linux")),
+        patch.object(
+            cutover_mod, "shutil", MagicMock(which=MagicMock(return_value="/usr/bin/systemctl"))
+        ),
+        patch.object(
+            cutover_mod, "_live_user_unit_status", AsyncMock(return_value="user_unit_inactive")
+        ),
+    ):
+        assert await cutover_mod._gateway_start_id() is None
 
 
 @pytest.mark.asyncio
@@ -97,6 +121,7 @@ async def test_make_live_returns_start_id(monkeypatch, tmp_path):
         return (0, "", "")
 
     monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
+    monkeypatch.setattr(cutover_mod, "_own_gateway_unit", lambda present: present[0])
     res = await cutover_mod.make_live(str(wt), dry_run=False)
     assert res["ok"] is True and res.get("cutover") is True
     assert res["start_id"] == "777111"

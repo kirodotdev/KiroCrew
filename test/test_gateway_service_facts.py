@@ -105,6 +105,8 @@ def _host(
 
     monkeypatch.setattr(service, "_gateway_backend", gateway_backend)
     monkeypatch.setattr(service, "_foreground_backend", lambda: foreground)
+    # This gateway runs in the user unit unless a test says otherwise.
+    monkeypatch.setattr(service, "_own_gateway_unit", lambda present: present[0])
 
 
 def _launchd_agent(
@@ -375,6 +377,18 @@ async def test_a_failed_read_answers_manual_with_no_detail_and_is_not_kept(monke
     # The next read asks again instead of serving the failure.
     _host(monkeypatch, "linux", _Tools(RUNNING))
     assert (await facts_mod.facts())["manager"] == "systemd"
+
+
+@pytest.mark.asyncio
+async def test_a_running_user_unit_that_does_not_hold_this_gateway_gives_no_stamp(
+    monkeypatch,
+) -> None:
+    """A system unit runs this gateway while a user unit of the same name relaunches:
+    the user unit's stamp is not this gateway's."""
+    tools = _Tools({**RUNNING, SHOW: (0, f"{STAMP}\n", "")})
+    _host(monkeypatch, "linux", tools)
+    monkeypatch.setattr(service, "_own_gateway_unit", lambda present: None)
+    assert (await facts_mod.facts())["start_id"] is None
 
 
 # ── one read, reused and shared ───────────────────────────────────────────────

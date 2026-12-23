@@ -333,6 +333,10 @@ class SystemdBackend:
             await self._settle_unit()
         return await _off_loop(self._unit)
 
+    async def unit_name(self) -> str:
+        """The unit this backend's probes and restart act on, resolved as they resolve it."""
+        return await self._unit_name()
+
     async def status(self) -> str:
         if not await self._available():
             return "no_systemd"
