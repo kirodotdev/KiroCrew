@@ -78,7 +78,8 @@ class PendingApprovalRefused(Exception):
     target is gone), ``stale_base`` (an update merged against an older live
     version), ``content_changed`` (the candidate on disk differs from the
     digest the reviewer's read returned), ``invalid_layout`` (symlink / unexpected candidate entry),
-    ``redaction_failed``, or ``promotion_failed`` (an OS-level I/O failure —
+    ``redaction_failed``, ``invalid_candidate`` (an app-written candidate that breaks
+    the app skill content contract), or ``promotion_failed`` (an OS-level I/O failure —
     a read or write, a refused read of the live skill's metadata included).
     Raised by the ``*_checked`` approve variants so
     the dashboard can tell the user WHY the click did nothing.

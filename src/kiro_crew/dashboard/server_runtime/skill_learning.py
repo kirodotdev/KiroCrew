@@ -55,8 +55,10 @@ def _pending_skill_notification(info: dict) -> tuple[str, str, str, list[dict[st
     if description:
         head += f" — {description}"
     lines = [head]
+    app = str(info.get("app") or "").strip()
+    origin = f"Written by the app {app}." if app else "Generated from a session."
     lines.append(
-        "\nGenerated from a session. Needs your approval before "
+        f"\n{origin} Needs your approval before "
         + ("it takes effect." if is_update else "it can be used.")
     )
     if triggers:

@@ -884,6 +884,10 @@ interface PendingSkill {
   /** Server-computed verdict for the bundled scripts (issue #10861): lets the
    *  card warn BEFORE the click that Approve cannot succeed as-is. */
   script_validation?: SkillScriptValidation
+  /** 'app' for a skill an installed app wrote (`permissions.skills: "own"`); its
+   *  slug is `app~<app>~<slug>` and `app` names the app. Absent for auto-skills. */
+  source?: string
+  app?: string
 }
 interface AuditRelatedSkill {
   target: string
@@ -910,6 +914,8 @@ interface PendingDetail {
   to_version?: number | null
   /** True when the live skill advanced past the version this was merged from. */
   stale_base?: boolean
+  /** The live body holds a redacted value the diff cannot show, and approving replaces it. */
+  replaces_redacted?: boolean
   script_validation?: SkillScriptValidation
   /** sha256 of the candidate as this read served it. Approve sends it back and
    *  the server refuses (409 `pending_skill_changed`) if the file moved since. */
@@ -1032,6 +1038,11 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, approving = false, m
                  skill, where an update changes one that is already live. */
               <Badge variant="ok" className="ml-2 text-[10px] px-1.5 py-[1px] font-bold font-body">{i18nT('pages.overview.skillsTab.new_candidate')}</Badge>
             )}
+            {p.source === 'app' && p.app && (
+              /* Written by an installed app, not generated from a session: the
+                 owner reviews whose words these are before they reach an agent. */
+              <span className="ml-2 text-[10px] px-1.5 py-[1px] rounded-full bg-bg-elevated text-muted border border-border font-bold">{i18nT('pages.overview.skillsTab.from_app', { app: p.app })}</span>
+            )}
             {p.has_scripts && (
               /* Plain badge: the always-requires-review explanation renders as
                  visible text in the expanded panel (and the panel hint carries
@@ -1065,7 +1076,7 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, approving = false, m
           // while it flies -- and stays there when it fails. Either way what is
           // shown is not known to be the file Approve would promote.
           const detailUnconfirmed = detailFetchStatus !== 'idle' || !!detailReadError
-          const approveDisabled = !open || !detail || !detail.content_sha256 || detailUnconfirmed || (isUpdate && (!detail.diff || !!detail.stale_base))
+          const approveDisabled = !open || !detail || !detail.content_sha256 || detailUnconfirmed || (isUpdate && ((!detail.diff && detail.live_body == null) || !!detail.stale_base))
           const approve = (
             <Btn
               /* Non-primary while the candidate is flagged AND the button is
@@ -1301,6 +1312,11 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, approving = false, m
               {i18nT('pages.overview.skillsTab.this_skill_changed_after_this_update_was_written')}
             </div>
           )}
+          {isUpdate && detail.replaces_redacted && (
+            <div className="text-[11px] p-2 rounded bg-warn-subtle text-warn-text border border-border">
+              {i18nT('pages.overview.skillsTab.replaces_redacted')}
+            </div>
+          )}
           {isUpdate && detail.diff ? (
             <>
               <div className="text-[11px] font-semibold text-muted">
@@ -1310,6 +1326,11 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, approving = false, m
               </div>
               <DiffBlock code={detail.diff} complete />
             </>
+          ) : isUpdate && detail.replaces_redacted ? null : isUpdate && detail.live_body != null ? (
+            /* The live skill already reads as proposed (the owner edited it to match). */
+            <div className="text-[11px] p-2 rounded bg-bg-elevated border border-border text-muted">
+              {i18nT('components.largeDiff.no_changes')}
+            </div>
           ) : isUpdate ? (
             <div className="text-[11px] p-2 rounded bg-bg-elevated border border-border text-muted">
               {i18nT('pages.overview.skillsTab.the_skill_this_update_targets_no_longer_exists_s')}

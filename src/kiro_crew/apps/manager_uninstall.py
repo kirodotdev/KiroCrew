@@ -216,6 +216,63 @@ def _rmtree_app_dir(dest: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _back_up_own_skills(name: str) -> tuple[Path, Path] | None:
+    """Move the skills the app wrote for the person out of the catalog, into a backup.
+
+    ``<skills>/<app>/user/`` (``apps/app_owned_skills.py``) is the person's text, so an
+    uninstall keeps it under ``<skills>/.app-skill-backups/`` rather than deleting it;
+    the dot folder is never walked by skill discovery. Runs before the uninstall
+    commits, so an uninstalled app's skills never stay in the catalog: a failure here
+    raises ``OSError`` and fails the uninstall, and a later failure puts them back
+    (:func:`_restore_own_skills`). Returns the skills root and the backup, or ``None``.
+    """
+    from kiro_crew.apps import app_owned_skills
+    from kiro_crew.apps.bridges import _skills_dir
+
+    root = _skills_dir()
+    moved = app_owned_skills.backup_and_remove(root, name, root / app_owned_skills.BACKUPS_DIR_NAME)
+    return None if moved is None else (root, moved)
+
+
+def _restore_own_skills(name: str, backup: tuple[Path, Path] | None) -> None:
+    """Put the app's skills back after a failed uninstall; best-effort, logged."""
+    if backup is None:
+        return
+    from kiro_crew.apps import app_owned_skills
+
+    try:
+        app_owned_skills.restore_backup(backup[0], name, backup[1])
+    except OSError:
+        logger.warning(
+            "could not put back the skills app %s wrote; they are in %s",
+            name,
+            backup[1],
+            exc_info=True,
+        )
+
+
+def _own_skills_backed_up(name: str, backup: tuple[Path, Path] | None) -> None:
+    """After the commit: retire the moved candidates' notices and record the backup."""
+    if backup is None:
+        return
+    from kiro_crew.apps import app_owned_skills
+
+    logger.info("Backed up the skills app %s wrote to %s", name, backup[1])
+    try:
+        app_owned_skills.retire_backed_up_notices(name, backup[1])
+        sel().log_tool_invocation(
+            session_key="",
+            agent="kirocrew",
+            source="app_bridge",
+            tool_name="backup_app_owned_skills",
+            tool_kind="permission_change",
+            outcome="completed",
+            resources=f"app={name}",
+        )
+    except Exception:  # noqa: BLE001 - the uninstall committed; a report never undoes it
+        logger.warning("could not report the backup of app %s's skills", name, exc_info=True)
+
+
 @holds_app_record_locks
 def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = False) -> AppResult:
     """Uninstall an app while preserving its ``data/`` directory by default.
@@ -366,7 +423,9 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
     quarantined: list[tuple[Path, Path]] = []
     _data_pin = None
     _deps_lock: contextlib.ExitStack | None = None
+    own_skills: tuple[Path, Path] | None = None
     try:
+        own_skills = _back_up_own_skills(name)
         if keep_data:
             # The manifest leaves with the app directory and the data stays: its
             # credential masks must stand in the record first (apps.credential_masks),
@@ -573,6 +632,7 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                     exc,
                 )
         quarantined = []
+        _own_skills_backed_up(name, own_skills)
     except OSError as exc:
         if _deps_lock is not None:
             try:
@@ -584,6 +644,8 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 _data_pin.close()
             except OSError:
                 pass
+        # The app is STILL INSTALLED: the skills it wrote go back into the catalog.
+        _restore_own_skills(name, own_skills)
         # The delete failed, so the app is STILL INSTALLED. FIRST move the
         # preserved data back home if the failure struck mid-move: a raise
         # after ``data`` was renamed to its temp name would otherwise orphan
@@ -672,6 +734,10 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 f"it in Settings only if you still trust that occupant."
             )
         return AppResult(ok=False, name=name, error=f"failed to remove app: {exc}{restore_note}")
+    except BaseException:
+        # Any other failure also leaves the app installed: its skills go back.
+        _restore_own_skills(name, own_skills)
+        raise
 
     # Committed: its Crew API grant goes now, so a failed uninstall, which keeps the
     # App, keeps its grant too. A reinstall under this name gets a new one; a revoke

@@ -3626,6 +3626,57 @@ data-home path. Reading it creates nothing. On a host without it
 (`getattr(ctx, "skills_dir", None)` is `None`), point the agent at the `skills/` folder in
 your own tree instead.
 
+### Skills of your own (`/api/apps/{name}/skills`)
+
+Level 105. Skills your app writes for the person, such as a procedure they set up in your
+UI, that their agents then follow. Declare [`permissions.skills`](manifest-reference.md)
+as `"own"`; the trust prompt shows it. Call the routes with your app token (the one your
+backend and pages already hold) and your own app name. Another app's token is refused
+`403 app_permission_not_declared` by the [`permissions.api`](manifest-reference.md) check
+unless it declared the path, and gets `404` even then; the owner's dashboard gets `404`.
+Without the declaration and the owner's enable you get `403`
+`skills_permission_required`.
+
+| Method | Path | Body |
+|---|---|---|
+| `GET` | `/api/apps/{name}/skills` | |
+| `POST` | `/api/apps/{name}/skills` | `{"slug": "weekly-review", "content": "<SKILL.md>"}` |
+| `PUT` | `/api/apps/{name}/skills/{slug}` | `{"content": "<SKILL.md>", "base_hash": "<hash>"}` |
+| `POST` | `/api/apps/{name}/skills/{slug}/enabled` | `{"enabled": false}` |
+| `DELETE` | `/api/apps/{name}/skills/{slug}` | |
+
+`content` is the whole `SKILL.md`: frontmatter with `name` equal to the slug,
+`description`, and optionally `triggers`, then the body; at most 100,000 bytes, no other
+frontmatter key, a Markdown body (not HTML), no scripts, and no credential (refused,
+since skill text reaches an agent). A slug is 1 to 64 lowercase letters, digits and inner hyphens, and not a
+reserved folder name (`con`, `site-packages`). You may hold 100
+skills.
+
+Each answer is the skill as you see it:
+
+```json
+{"slug": "weekly-review", "name": "<app>/user/weekly-review", "description": "…",
+ "triggers": "", "status": "pending", "live": true, "enabled": true,
+ "hash": "<sha256 of the head body>", "liveHash": "<sha256 of the approved body>",
+ "updatedAt": "2026-12-09T18:00:00+00:00"}
+```
+
+A create or a changed body is `pending` until the owner approves it in the Skills tab;
+until then the approved body (if any) stays what agents read. `live` turns `true` once a
+body was approved; `dismissed` means the owner dismissed your last change, and the live
+body is unchanged. `updatedAt` is when your last change was written, when the owner
+dismissed it, or, for a live skill with nothing waiting, when its approved body last
+changed. Send the `hash` you last read as `base_hash`; a `409` `hash_mismatch`
+means it changed since, so read it again. A `DELETE` answers `409` `app_skill_has_nested` when the person keeps skills of
+their own inside that skill's folder; nothing is removed. A create answers `409`
+`app_skill_slug_taken` when the person keeps a skill of their own at that slug, which
+your app never reads, changes or removes. Turning a skill off or on needs no approval;
+turning it off keeps its folder whole, and is refused `409` `app_skill_has_nested` when
+the person keeps skills inside it.
+Your agent's `skill://` mapping of `skills/<app>/*/SKILL.md` covers these skills, and they
+are withheld while your app is disabled. Uninstalling your app moves them to a backup
+the person keeps; a reinstall starts with none of them.
+
 ### Shared embedder (`ctx.embed`)
 
 The model the host's own memory embeds with, and the bounded pool its embedding work

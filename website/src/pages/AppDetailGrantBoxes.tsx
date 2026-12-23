@@ -90,6 +90,18 @@ export function WebhookSourceBox({ source }: { source: string }) {
   )
 }
 
+/** `permissions.skills: "own"`: the app writes skills of its own, each held for the owner's approval. */
+export function SkillsOwnBox() {
+  return (
+    <div className="rounded-md border border-border px-2.5 py-2" data-testid="skills-own">
+      <div className="flex items-start gap-2 text-text">
+        <Wrench size={13} className="mt-[2px] shrink-0 text-muted" />
+        <span>{i18nT('pages.appDetailPage.skills_own_desc')}</span>
+      </div>
+    </div>
+  )
+}
+
 /** `permissions.hiddenSessions`: the app's own chats are left out of the session lists. */
 export function HiddenSessionsBox() {
   return (
@@ -184,6 +196,11 @@ export function PodsStaged() {
 /** The reconsent line for a held-back `permissions.pullRequests`. */
 export function PullRequestsStaged() {
   return <div className="text-[13px]" data-testid="pull-requests-staged">{i18nT('pages.appDetailPage.grants_reconsent_pull_requests')}</div>
+}
+
+/** The reconsent line for a held-back `permissions.skills`, in the words of its own box. */
+export function SkillsStaged() {
+  return <div className="text-[13px]" data-testid="skills-staged">{i18nT('pages.appDetailPage.skills_own_desc')}</div>
 }
 
 /**

@@ -299,7 +299,8 @@ def cron_permission_error(manifest: AppManifest) -> str:
 #:   verbs ``uninstall`` (whose ``uninstall/preview`` child is covered by the segment),
 #:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``,
 #:   ``bot-grants``; ``apps/owner_ceilings_routes.py`` -- ``owner-ceilings``
-#: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``
+#: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``;
+#:   ``apps/app_owned_skills_routes.py`` -- ``skills``
 #: * ``dashboard/routes/system.py`` -- ``token``
 #: * ``apps/job_routes.py`` -- ``_jobs``
 #: * ``apps/sel_routes.py`` -- ``_sel``
@@ -326,6 +327,7 @@ CORE_APP_ROUTE_SEGMENTS = frozenset(
         "migrate-cleanup",
         "open",
         "owner-ceilings",
+        "skills",
         "token",
         "uninstall",
         "update",
@@ -764,6 +766,24 @@ class AppManifest:
         # UI overlay validation
         errors.extend(self.ui.frame_source_errors())
         errors.extend(self.permissions.list_errors())
+        from kiro_crew.apps.app_owned_skills import (  # noqa: PLC0415
+            names_user_dir,
+            undiscoverable_app_name,
+        )
+
+        if self.permissions.skills == "own" and undiscoverable_app_name(self.name):
+            errors.append(
+                f'permissions.skills is "own" but no skill of an app named {self.name!r} '
+                "can load: skill discovery skips a folder of that name"
+            )
+        if self.permissions.skills == "own" and any(
+            names_user_dir(Path(str(p)).name) for p in self.skills
+        ):
+            # ``<skills>/<app>/user/`` is the namespace the app's own skills live in
+            # (``apps/app_owned_skills.py``); a packaged skill linked there would hide it.
+            errors.append(
+                'a packaged skill may not be named "user" when permissions.skills is "own"'
+            )
         seen_overlay_ids: set[str] = set()
         for overlay in self.ui.overlays:
             if not overlay.id:

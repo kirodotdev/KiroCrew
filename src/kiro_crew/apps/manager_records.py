@@ -1697,6 +1697,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
     from kiro_crew.apps import pull_requests_grant  # noqa: PLC0415
+    from kiro_crew.apps import skills_grant  # noqa: PLC0415
     from kiro_crew.apps import unattended_grant  # noqa: PLC0415
     from kiro_crew.apps import members_grant, pods_grant, slack_grant  # noqa: PLC0415
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
@@ -1709,6 +1710,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
         slack_grant.GRANT_FAMILY,
         pods_grant.GRANT_FAMILY,
         pull_requests_grant.GRANT_FAMILY,
+        skills_grant.GRANT_FAMILY,
     )
     for family in STAGED_GRANT_FAMILIES:
         if (
@@ -1719,7 +1721,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
             or family == HOST_DATA_KEY
         ):
             # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack``,
-            # ``pods`` and ``pullRequests`` are flags, not entry lists, and
+            # ``pods``, ``pullRequests`` and ``skills`` are flags, not entry lists, and
             # ``permissions.hostData`` builds its seams from what is declared: each stays
             # as declared, because every use re-reads the owner's approval
             # (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,

@@ -302,7 +302,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     39, 41 with an ``export.*`` entry and 67 with ``export.sessions.attachments``,
     ``permissions.unattended`` at level 44,
     ``permissions.slack`` at level 50, ``ownerCeilings`` at level 59,
-    ``permissions.pods`` at level 79 and ``permissions.pullRequests`` at level 97), the context
+    ``permissions.pods`` at level 79, ``permissions.pullRequests`` at level 97 and
+    ``permissions.skills`` at level 105), the context
     seams any non-test
     ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
     once one of them names the package,
@@ -397,6 +398,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.pods"] = 79
     if permissions.get("pullRequests") is True:
         uses["app.json permissions.pullRequests"] = 97
+    if permissions.get("skills") == "own":
+        uses["app.json permissions.skills"] = 105
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
         entries = {str(e) for e in permissions["hostData"]}
         exports = any(e.startswith("export.") for e in entries)

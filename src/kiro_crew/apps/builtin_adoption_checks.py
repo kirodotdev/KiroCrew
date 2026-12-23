@@ -24,6 +24,7 @@ from kiro_crew.apps.builtin_adoption_state import GrantPlan
 from kiro_crew.apps.members_grant import GRANT_FAMILY as MEMBERS_GRANT_FAMILY
 from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS_GRANT_FAMILY
 from kiro_crew.apps.pull_requests_grant import GRANT_FAMILY as PULL_REQUESTS_GRANT_FAMILY
+from kiro_crew.apps.skills_grant import GRANT_FAMILY as SKILLS_GRANT_FAMILY
 from kiro_crew.apps.slack_grant import GRANT_FAMILY as SLACK_GRANT_FAMILY
 from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED_GRANT_FAMILY
 from kiro_crew.user_json import loads_user_json
@@ -104,7 +105,7 @@ _LEFT_TO_ANOTHER_READING: dict[str, str] = {
 #:   for the owner's approval on the app's page (``app_agent_tools.ceiling_entries``);
 #: - ``workflows``: held to the copy's list by :func:`widening_refusal`, its approval
 #:   read at each start (``workflows_sdk``);
-#: - ``members``, ``slack`` and ``pullRequests``: the flag held to the copy's, the
+#: - ``members``, ``slack``, ``pullRequests`` and ``skills``: the flag held to the copy's, the
 #:   approval read on every call; on a built-in it is the copy's own
 #:   (``manager.builtin_approved_grants``);
 #: - ``unattended`` and ``pods``: the flag held to the copy's, the approval read before
@@ -130,6 +131,7 @@ ADOPTION_CARRIED_FAMILIES = (
     SLACK_GRANT_FAMILY,
     PODS_GRANT_FAMILY,
     PULL_REQUESTS_GRANT_FAMILY,
+    SKILLS_GRANT_FAMILY,
 )
 
 #: The carried families only the owner approves, even on a built-in: a built-in's copy
@@ -368,6 +370,10 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
             continue
         if getattr(new, flag) and not (old and getattr(old, flag)):
             return "permission_widening"
+    # ``skills`` is not an on/off flag (its one granting value is ``"own"``), so it is
+    # read here, as ``update_consent.widened_permissions`` reads it.
+    if new.skills == "own" and not (old and old.skills == "own"):
+        return "permission_widening"
     # The chats its page may open, too: no prefix, folder, agent or memory mode the
     # wheel copy does not declare.
     launch = new.chatLaunch
