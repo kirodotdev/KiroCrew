@@ -11,6 +11,11 @@
 # NOT the pre-move "$HOME/.kirocrew", which is not the data home and must not
 # be written to.
 
+# The app expands a leading ~ in KIROCREW_HOME, and a quoted value reaches this
+# script unexpanded, so expand it once here for every read below (as install.sh does).
+# With HOME unset the value is left as it is, rather than rooted at /.
+case "${KIROCREW_HOME:-}" in "~" | "~/"*) [ -z "${HOME:-}" ] || KIROCREW_HOME="$HOME${KIROCREW_HOME#?}" ;; esac
+
 # The frontend build (vite 8 / rolldown) requires a Node in the bundler's own
 # declared support range: `vite@8.2.0` and `rolldown@1.2.3` both set
 # engines.node "^20.19.0 || >=22.12.0". Node 20 reached end-of-life on

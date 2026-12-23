@@ -24,6 +24,11 @@ else
 fi
 cd "$_kirocrew_dir" || return 1
 
+# The app expands a leading ~ in KIROCREW_HOME, and a quoted value reaches this
+# script unexpanded, so expand it once here for every read below (as install.sh does).
+# With HOME unset the value is left as it is, rather than rooted at /.
+case "${KIROCREW_HOME:-}" in "~" | "~/"*) [ -z "${HOME:-}" ] || KIROCREW_HOME="$HOME${KIROCREW_HOME#?}" ;; esac
+
 # ACP_NPM_PKG and acp_adapter_spec (the exact pinned version).
 # shellcheck source=scripts/lib/acp-adapter-pin.sh
 . "$_kirocrew_dir/scripts/lib/acp-adapter-pin.sh"

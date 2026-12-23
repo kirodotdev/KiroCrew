@@ -71,6 +71,9 @@ frontend:
 	# on its missing deps. Install it in the same shell, so it reuses the
 	# node-bin-dir PATH handling, and AFTER `npm run build`, so the desktop-only
 	# dependency tree cannot block building the dashboard itself (#7226).
+	# Each marker read expands a leading ~ in KIROCREW_HOME first, as ensure-*.sh
+	# do when they write it: a quoted value reaches the recipe unexpanded.
+	case "$${KIROCREW_HOME:-}" in "~" | "~/"*) [ -z "$${HOME:-}" ] || KIROCREW_HOME="$$HOME$${KIROCREW_HOME#?}" ;; esac; \
 	cd website && \
 	  NBD="$$(cat "$${KIROCREW_HOME:-$$HOME/.kiro/crew}/node-bin-dir" 2>/dev/null || true)"; \
 	  { [ -z "$$NBD" ] || export PATH="$$NBD:$$PATH"; }; \
@@ -90,6 +93,7 @@ backend:
 	# command line is the caller's explicit choice and skips the marker, which
 	# would otherwise keep winning and make `make backend PY=python3.12` a silent
 	# no-op -- the same precedence make.ps1 gives `-Py`.
+	case "$${KIROCREW_HOME:-}" in "~" | "~/"*) [ -z "$${HOME:-}" ] || KIROCREW_HOME="$$HOME$${KIROCREW_HOME#?}" ;; esac; \
 	PY="$(if $(and $(filter command line,$(origin PY)),$(strip $(PY))),,$$(cat "$${KIROCREW_HOME:-$$HOME/.kiro/crew}/python-bin" 2>/dev/null || true))"; [ -n "$$PY" ] || PY="$(PY)"; \
 	  if [ -x $(VENV)/bin/python ] && ! $(VENV)/bin/python -c 'import sys; sys.exit(0 if sys.version_info >= (3,12) else 1)'; then \
 	    echo "  → recreating $(VENV) (existing interpreter < 3.12)"; rm -rf $(VENV); fi; \
@@ -173,6 +177,7 @@ backend-bin: check-edition frontend
 # script's npm step instead of installing it like every other target does.
 desktop: check-edition
 	bash ensure-node.sh || true
+	case "$${KIROCREW_HOME:-}" in "~" | "~/"*) [ -z "$${HOME:-}" ] || KIROCREW_HOME="$$HOME$${KIROCREW_HOME#?}" ;; esac; \
 	NBD="$$(cat "$${KIROCREW_HOME:-$$HOME/.kiro/crew}/node-bin-dir" 2>/dev/null || true)"; \
 	  { [ -z "$$NBD" ] || export PATH="$$NBD:$$PATH"; }; \
 	  KIROCREW_BUILD_EDITION=$(EDITION) bash packaging/build-desktop.sh
