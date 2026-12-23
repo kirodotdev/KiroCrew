@@ -298,6 +298,7 @@ from conftest_floor_determinism import (  # noqa: E402,F401 -- bound for pytest 
     _POOL_STATE,
     _TMP_AUDITED_EVENTS,
     _TZ_STATE,
+    _WRITE_EVENTS,
     OffLoopbackNetworkRefused,
     _another_run_member,
     _AuditState,
@@ -308,7 +309,9 @@ from conftest_floor_determinism import (  # noqa: E402,F401 -- bound for pytest 
     _PackageTable,
     _pool_activity,
     _process_zone,
+    _refuse_real_settings_write,
     _runner_timeout_secs,
+    _settings_write_error,
     local_tz,
     manual_clock,
     pytest_report_header,
@@ -1436,6 +1439,8 @@ def _determinism_audit_hook(event: str, args: tuple) -> None:
     if event in _TMP_AUDITED_EVENTS:
         _note_tmp_creator(args, _AUDIT.nodeid, _AUDIT.active)
         return
+    if event in _WRITE_EVENTS:
+        return _refuse_real_settings_write(event, args, _AUDIT)
     state = _AUDIT
     if not state.active:
         return
@@ -1479,6 +1484,8 @@ def _determinism_floors_end(item) -> AssertionError | None:
     seen, state.seen = state.seen, {}
     _check_zone_drift(item)
     _check_pool_leftovers(item)
+    if (written := _settings_write_error(seen, item.nodeid)) is not None:
+        return written
     refused = []
     for (floor, detail), count in seen.items():
         if floor == "network" and state.network_ok:
