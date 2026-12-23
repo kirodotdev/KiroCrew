@@ -14,7 +14,7 @@ from typing import Any, Iterator
 
 import pytest
 
-from kiro_crew.mcp_gateway import http_per_chat, per_chat_record
+from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_record
 from kiro_crew.testing.wait import finished
 
 _INIT = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "kas"}}
@@ -149,6 +149,20 @@ async def test_only_the_first_failure_since_a_success_is_waited_for(record_dir: 
     # Two failures: the next start is 2 s away, and this handshake does not wait for it.
     assert "did not start" in reply["error"]["message"]
     assert copy._failures == 2 and not copy.running
+
+
+@pytest.mark.asyncio
+async def test_a_first_start_that_fails_in_the_stop_is_not_waited_for(
+    record_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next start is the next daemon's: the front closes the connection unanswered."""
+    monkeypatch.setitem(http_front._STATE, "stopping", True)
+    copy = _copy(["backend gone: exit rc=1"], "fails-in-stop")
+    session = http_per_chat.PerChatSession(copy, lambda sid: None)
+    init = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": _INIT}
+    with pytest.raises(ConnectionError, match="did not start"):
+        await finished(session.request(init), "the chat's initialize")
+    assert copy._failures == 1 and not copy.running
 
 
 class _AnotherSessionFails(_EarlyTimers):
