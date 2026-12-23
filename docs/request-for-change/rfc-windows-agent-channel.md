@@ -3,8 +3,8 @@ title: A Windows agent channel so masked harnesses reach Kiro Crew's gateway too
 status: draft
 author: neilieva
 created: 2026-12-20
-last-audited: 2026-12-20
-audited-at: 32a3fba805
+last-audited: 2026-12-23
+audited-at: b9a4850f95
 doc-pr: 56244
 implementation-prs: []
 tracking-issues: [54245]
@@ -14,10 +14,14 @@ superseded-by: []
 
 # RFC: A Windows agent channel so masked harnesses reach Kiro Crew's gateway tools
 
-- Status: draft (no acceptance recorded). Nothing is built. Claims about main were
-  checked at `32a3fba805`. Citations name a file and a symbol in it. Paths are
-  under `src/kiro_crew/` unless they start with `docs/`. Anything marked
-  **unverified** was not measured on a Windows host for this document.
+- Status: draft (no acceptance recorded). Phase 0 is built: a Windows test helper,
+  tests that pin today's behaviour, and the measurements in section 11. It ships
+  nothing to users. Phases 1 to 3 are not built. Claims about main were checked at
+  `32a3fba805`. The phase 0 results, and the citations added with them, were
+  checked on `b9a4850f95` with this document's phase 0 tests added. Citations name
+  a file and a symbol in it. Paths are under `src/kiro_crew/` unless they start with `docs/`
+  or `test/`. Anything marked **unverified** was not measured on a Windows host for
+  this document. Section 11 lists what phase 0 measured.
 - Author: neilieva
 - Answers causes 2 and 3 of [#54245](https://github.com/kirodotdev/KiroCrew/issues/54245).
   Cause 1 (the unbounded temp-name retry) was fixed by
@@ -36,8 +40,9 @@ gateway is refused. Computer Use is one of them. Two channels are missing:
   macOS it redeems a one-time pickup on the agent socket. On Windows the agent socket
   is never bound, so no pickup is issued (cause 2).
 - A broker stub the harness starts for an **attested control-plane** server cannot
-  open gatewayd's pipe. The pipe's security descriptor carries no integrity label, so
-  Windows keeps every Low-integrity process out (cause 3).
+  open gatewayd's pipe for writing. The pipe's security descriptor carries no
+  integrity label, so Windows refuses a Low-integrity process's write open (cause 3).
+  A read-only open still succeeds (section 11).
 
 This document proposes three pieces:
 
@@ -89,7 +94,12 @@ byte.
 An object with no mandatory label is treated by Windows as Medium with no-write-up.
 A Low process asking for `GENERIC_READ | GENERIC_WRITE` on gatewayd's pipe therefore
 gets `ERROR_ACCESS_DENIED`. #54245 measured exactly that from inside a live mask
-plan, and measured the same open succeeding at Medium.
+plan, and measured the same open succeeding at Medium. The same label has no
+no-read-up, so a Low process's `GENERIC_READ` open of that pipe succeeds, and
+Phase 0 measured that open (section 11). The rest is read from the code, not
+measured: gatewayd's admission check compares only the owner SID
+(`_windows_check_peer_is_self` in `mcp_gateway/socketsec.py`), and a client
+without write access cannot send a Register frame.
 
 ### 2.2 What it costs
 
@@ -169,7 +179,7 @@ O:<user SID>D:P(A;;0x0012019f;;;<user SID>)(A;;0x0012019f;;;OW)S:(ML;;NWNR;;;LW)
 |---|---|---|
 | Owner | the user | as today |
 | DACL | protected, the user granted `FILE_GENERIC_READ \| FILE_GENERIC_WRITE` (`0x0012019f`) | the access a client open asks for. `FA` (today's grant) also hands out `WRITE_DAC` and `WRITE_OWNER` |
-| `OW` (OWNER RIGHTS) ACE | the same mask | without it the owner keeps implicit `READ_CONTROL` and `WRITE_DAC`, and a Low process of the user could rewrite the pipe's DACL. Windows applies OWNER RIGHTS in its generic access check, but **unverified** on a named pipe here. Integration test 6 of section 9 pins it, and phase 1 does not ship if it fails |
+| `OW` (OWNER RIGHTS) ACE | the same mask | without it the owner keeps implicit `READ_CONTROL` and `WRITE_DAC`, and a Low process of the user could rewrite the pipe's DACL. Phase 0 measured it on a named pipe with this descriptor: a Low client's `WRITE_DAC` open is refused with the ACE and admitted without it (section 11). Integration test 6 of section 9 pins it, and phase 1 does not ship if it fails |
 | SACL | mandatory label Low, no-write-up and no-read-up | admits Low and above. An Untrusted process is refused in both directions. With no-write-up alone, a read-only open from Untrusted would pass the label check |
 
 The mask `0x0012019f` includes `0x4`, which on a pipe is `FILE_CREATE_PIPE_INSTANCE`.
@@ -179,15 +189,16 @@ and granted to the other. The clients' server checks of 5.5 are the control.
 
 The owner-only pipe keeps `D:P(A;;FA;;;<sid>)` with no SACL
 (`_owner_only_sddl`). Setting a label at or below the creator's own level
-when the object is created is documented to need no privilege. **Unverified** here,
-for a Medium creator and for a High (elevated) one.
+when the object is created is documented to need no privilege. Phase 0 measured it
+for a Medium creator (section 11). A High (elevated) creator is **unverified**.
 
 The descriptor goes in at `CreateNamedPipeW`, so a descriptor that cannot be built
 or applied fails the create, and the listener does not start. Nothing ever serves a
 new pipe with a default descriptor.
 
 An AppContainer process is refused by the DACL, which names no package SID
-(**unverified** for a same-user AppContainer token, pinned by integration test 1).
+(phase 0 measured the refusal on a pipe with this descriptor, section 11, and
+integration test 1 pins it).
 A process with a restricted token is refused at the gate (5.5), because its
 restricting SIDs could include the user's own SID, which the DACL grants.
 
@@ -292,7 +303,7 @@ new start time, which the capability binding refuses.
 | Peer start time | every request | `GetProcessTimes` on the held handle, the value `pid_start_token` reads on Windows (`instances/run_marker.py`), compared with the capability's binding (`CapabilityStore._alive` and `CapabilityStore.verify`) | `ipc_capability_invalid` |
 | Owner SID | every request | the held handle's token user equals `current_user_sid()`, as `process_owner_sid_and_integrity` reads it (`platform_owner_compat.py`) | `ipc_peer_unverified` |
 | Integrity | every request | the same token's level RID is exactly Low (`0x1000`) | new `ipc_peer_integrity` |
-| Token type | every request | `TokenIsAppContainer` is 0 and `IsTokenRestricted` is false (new helper). The mask's own token is a `CreateRestrictedToken` result with no restricting SID (`build_token`), so it should pass. **Unverified**, pinned by integration test 1 with the launcher's real token | `ipc_peer_integrity` |
+| Token type | every request | `TokenIsAppContainer` is 0 and `IsTokenRestricted` is false (new helper). The mask's own token is a `CreateRestrictedToken` result with no restricting SID (`build_token`), so it should pass. Phase 0 measured `IsTokenRestricted` false on the launcher's real token (section 11), and integration test 1 pins it | `ipc_peer_integrity` |
 | In the session's runtime | redeem only | the existing ancestry walk to the runtime root (`CapabilityStore._descends_from`, called from `CapabilityStore.redeem`) with Windows `get_ppid` (`platform_compat_identity.py`) | `ipc_peer_not_in_session` |
 
 The pid race between `GetNamedPipeClientProcessId` and `OpenProcess` remains for
@@ -326,9 +337,10 @@ the caller is in that session, which is what it is for.
 
 The owner and level check reads a Medium server's token from a Low client. The
 helper opens the process with `PROCESS_QUERY_LIMITED_INFORMATION` and then opens its
-token (`process_owner_sid_and_integrity`). **Unverified** that a Low process may
-open a Medium process's token for query. No caller on main does it, because a Low
-client never gets past `CreateFileW` today. On any failure the helper returns
+token (`process_owner_sid_and_integrity`). Phase 0 measured that a Low process can
+open a Medium process's token for query and read its owner SID and level (section
+11). No caller on main does it, because a Low client never gets past `CreateFileW`
+today. On any failure the helper returns
 `None` and the client refuses the server. So the check fails closed, and if the
 query is refused, both channels are off for every masked session. Integration test 13
 pins it. If that test fails, the existing `check_server_is_self` fails the same way,
@@ -460,8 +472,10 @@ the same descriptor to its own process with `SetSecurityInfo` as its first act,
 before it reads its pickup or token from the environment. The stub's token is the
 `KIROCREW_STUB_SESSION_TOKEN` environment value (`STUB_SESSION_TOKEN_ENV` in
 `mcp_gateway/claim.py`). The harness keeps working handles to these children,
-because `CreateProcess` returns a full-access handle whatever the child's
-descriptor says (**unverified** here, and phase 0 measures it).
+because `CreateProcess` returns a handle with the process rights whatever the
+child's descriptor says. Phase 0 measured `0x13ffff` on that handle, in a helper
+child created the launcher's way: every right but `WRITE_DAC` and `WRITE_OWNER`
+(section 11).
 
 **Threads.** A thread object takes its descriptor from the token's default DACL,
 which grants the user `GENERIC_ALL` (`_open_token_to_user`). A Low process of the
@@ -471,12 +485,20 @@ handle. So each server and stub that hardens itself also sets its own token's
 default DACL to the hardened descriptor with `SetTokenInformation`
 (`TokenDefaultDacl`), and applies the descriptor to the threads it already has. The
 change stays inside that process and the children it starts later. A stub that
-falls back to a per-chat exec starts its backend after this change, so phase 0 also
-measures that such a backend still starts. For the harness
-the launcher can harden only the first thread. Later harness threads keep today's
-descriptor, because changing the harness token's default DACL is alternative H.
-**Unverified** on a host, and integration test 10 pins both. The gateway reads them with
-`PROCESS_QUERY_LIMITED_INFORMATION`, which the descriptor grants.
+falls back to a per-chat exec starts its backend after this change. Phase 0
+measured a bare interpreter child of such a process: it starts when it shares its
+parent's console or has none, and fails at start (`0xC0000142`) when it is created
+with a new console and no window (`CREATE_NO_WINDOW`) (section 11). The per-chat
+exec passes no creation flags (`_fallback_spawn_child` and `_fallback_filtered_child`
+in `mcp_gateway/stub_fallback.py`), so its backend shares the stub's console. Toolhelp also stops listing a process's threads once its own
+descriptor is hardened, so a process lists its threads before it hardens itself.
+For the harness the launcher can harden only the first thread. Later harness
+threads keep today's descriptor, because changing the harness token's default DACL
+is alternative H. Phase 0 measured both on helper children: a self-hardened
+process's threads are refused to another Low process, and in a child hardened the
+launcher's way the later threads are not. The real harnesses' threads were not
+opened. The gateway reads
+them with `PROCESS_QUERY_LIMITED_INFORMATION`, which the descriptor grants.
 
 The harness token's default DACL (`_open_token_to_user`) is not changed.
 The agent's shell and the other children of the harness keep today's descriptor,
@@ -488,14 +510,22 @@ What the hardening leaves:
   During it the environment block holds the pickup or the stub's session token and is
   open to other Low processes of the user. A token read there is still refused on the
   confined pipe from outside the session's tree (5.6 step 4). The window is the
-  server's interpreter start-up. **Unverified** how long that is on Windows. Measured
-  by phase 0.
+  server's interpreter start-up. Phase 0 measured about 0.1 s to a bare interpreter's
+  first statement at Low, and about 0.45 s until a venv interpreter has imported
+`kiro_crew.agent_ipc_client` (section 11). A real server launch was not timed.
 - The harness's threads after the first (see Threads above).
-- **Unverified** that the three harnesses keep working when they cannot be opened by
-  their own descendants. A harness or a tool it runs could open its parent by pid
-  (to wait on it, or to kill its tree). Phase 0 measures one real turn on each
-  harness. If one breaks, the user ACE gains only the right that harness needs, and
-  the RFC records which.
+- The three harnesses keep working under the hardened descriptor: phase 0 ran one
+  real turn with a shell tool call on each (section 11). The gateway does not. Its
+  process-tree drain opens the harness with `PROCESS_TERMINATE`
+  (`descendant_termination_handles` in `platform_compat_winproc.py`, called from
+  `_drain_windows_process_tree` in `platform_compat_wintree.py`), and the hardened
+  descriptor refuses it. With `PROCESS_TERMINATE` added to the user and OWNER RIGHTS
+  ACEs (`0x00101001`), the drain succeeds on all three harnesses. That right lets
+another Low process of the user end a hardened process, a denial of service only,
+and phase 1 carries it unless a maintainer chooses otherwise. The same mask on a
+thread object means `THREAD_RESUME` (`0x1000`) and, with the added bit,
+`THREAD_TERMINATE` (`0x1`), so phase 1 may give threads their own mask. Neither was
+measured on threads, and the phase 0 tests pin `0x00101000`.
 
 Unsettled: if phase 0 shows the hardening breaks a harness and no narrower descriptor
 works, phase 1 does not ship for that harness until a maintainer accepts the
@@ -514,8 +544,8 @@ section 8 residual for it in writing.
 
 | Phase | Contents | Exit criteria |
 |---|---|---|
-| 0 | A Windows test helper that starts a child at a chosen level (Low, Untrusted), one in an AppContainer and one with a restricted token. Tests that pin today's behaviour: a Low child cannot open the owner-only gatewayd pipe. A measurement of the 5.8 hardening on a test build, which ships nothing to users. Its results go into section 11 of this document in the same PR | On a Windows host, one real turn completes on each of the three harnesses with the hardened descriptor, and integration tests 10 and 11 pass. The helper runs on the Windows CI runner (**unverified** that the runner lets a test lower a token, though the mask launcher makes the same calls) |
-| 1 | Per-address descriptors in the pipe factory (5.2), the agent pipe (5.3), the Windows client (5.4), the gateway-side checks (5.5), the launcher and server hardening (5.8), and the owning specs under `docs/system-specs/` for each. Blocked on phase 0 for any harness that breaks under the hardening (5.8), on integration tests 6 and 13, and on a maintainer's written answer to residual 4 of section 8 | On a Windows host, a Codex session under the mask calls `goal_read` and a Computer Use tool and both succeed. Every test of section 9 for the agent pipe passes |
+| 0 | A Windows test helper that starts a child at a chosen level (Low, Untrusted), one in an AppContainer and one with a restricted token. Tests that pin today's behaviour: a Low child cannot open the owner-only gatewayd pipe for writing. A measurement of the 5.8 hardening on a test build, which ships nothing to users. Its results go into section 11 of this document in the same PR | On a Windows host, one real turn completes on each of the three harnesses with the hardened descriptor, and integration tests 10 and 11 pass. The helper runs on the Windows CI runner (**unverified** that the runner lets a test lower a token, though the mask launcher makes the same calls). Built: the host results and what is still open are in section 11 |
+| 1 | Per-address descriptors in the pipe factory (5.2), the agent pipe (5.3), the Windows client (5.4), the gateway-side checks (5.5), the launcher and server hardening (5.8), and the owning specs under `docs/system-specs/` for each. Blocked on phase 0 for any harness that breaks under the hardening (5.8), on integration tests 6 and 13, and on a maintainer's written answer to residual 4 of section 8 | On a Windows host, a Codex session under the mask calls `goal_read` and a Computer Use tool and both succeed. A masked Codex session and a masked OpenCode session each call `request_server` from a typed message, the approval card appears in the dashboard, and approving it adds the server. The agent still writes no `mcp.json` itself. Every test of section 9 for the agent pipe passes |
 | 2 | The confined gateway pipe (5.6), the gatewayd pid file, the stub's choice of address and its self-hardening, and the owning specs for each | A mask session's `kirocrew-mate` stub reaches gatewayd and lists and calls its tools. A non-control-plane server in the same session still runs per chat. The section 9 tests for the confined pipe pass, and so do integration tests 10 and 11. Those two pin the 5.8 `PROCESS_CREATE_PROCESS` denial for the hardened harness and servers, and the peer walk behind the 5.6 step 4 identity check is a boundary only while that denial holds |
 | 3 | The doctor row (5.9) | `kirocrew doctor` names both pipes on Windows |
 
@@ -550,8 +580,8 @@ file.
 **The same-user Low problem.** Without 5.8, every masked process grants the user
 `GENERIC_ALL` (`_open_token_to_user` and `start_harness` in
 `sandbox_windows_launcher.py`). Windows gives a process object a mandatory label at
-its own level with no-write-up and no-read-up (documented behaviour, **unverified**
-here), so that label does not stop one Low process from opening another. Any Low
+its own level with no-write-up and no-read-up (measured by phase 0, section 11), so
+that label does not stop one Low process from opening another. Any Low
 process of the user could then read a session's pickup or token, inject into its
 servers, and create children under its tree to pass the ancestry walk. It would act
 as that session's servers, which are tools the mask does not reach today. Computer
@@ -632,10 +662,12 @@ Unit tests run on every platform with fakes for the Win32 calls:
 
 Windows integration tests, on the Windows CI runner, with the phase 0 helper:
 
-1. A Low child opens the agent pipe and the confined pipe. An Untrusted child, an
-   AppContainer child and a restricted-token child are refused on both, for a
-   read-only open as well as a read-write one.
-2. A Low child still cannot open the owner-only gatewayd pipe.
+1. A Low child opens the agent pipe and the confined pipe. An Untrusted child and an
+   AppContainer child are refused on both, for a read-only open as well as a
+   read-write one. A restricted-token child whose restricting SIDs include the
+   user's own opens both (phase 0 measured it on the 5.2 descriptor) and is
+   refused at the gate with `ipc_peer_integrity` (5.5).
+2. A Low child still cannot open the owner-only gatewayd pipe for writing.
 3. A Low child with no pickup gets `403 ipc_capability_invalid` on an internal route.
 4. A Low child that is not under the session's runtime root gets
    `ipc_peer_not_in_session` on redeem.
@@ -678,15 +710,131 @@ Windows host, because the CI runner has no harness sign-in.
   `_amain`, `mcp_gateway/stub.py`), which is today's behaviour.
 - No config key is added.
 
-## 11. Not measured
+## 11. Phase 0 results, and what is not measured
 
-- Every **unverified** mark above: OWNER RIGHTS on pipe objects, setting a Low label
-  at create, a same-user AppContainer against the DACL, aiohttp's `NamedPipeSite` at
-  the pinned version, the salt file's readability at Low beyond #54245, the Register
-  frame's fields in target choice, the length of a server's start-up window, whether
-  harnesses survive the hardened descriptor, the default process label, whether the
-  CI runner can lower a token, whether a Low client can read a Medium server's
-  token, the mask token against `IsTokenRestricted`, the full-access handle
-  `CreateProcess` returns, the thread hardening, and the pid file's folder at Low.
-- A standard-user account on Windows 10 or 11 with an interactive desktop. The mask
-  RFC's probes ran as an elevated administrator in Session 0 (mask RFC section 10).
+### 11.1 What phase 0 adds
+
+- `test/windows_integrity_child.py` starts a child with the caller's own token, at
+  Low (the launcher's real token from `build_token`), at Untrusted, in an
+  AppContainer, or with a restricted token (a new token built the way the mask
+  token is, Low and standard user, with restricting SIDs that include the user's
+  own). Every child runs in a kill-on-close Job. A
+  Python interpreter does not start at Untrusted (`0xC0000142`), so the Untrusted
+  child starts at Low and lowers its own token before it does anything else, as
+  browser sandboxes do.
+- `test/windows_integrity_probe.py` is the child's program, passed to the
+  interpreter on its command line, so an AppContainer child needs no access to the
+  checkout. It opens pipes, processes and threads, reads a token, starts a child
+  under a chosen parent, and hardens itself with the 5.8 descriptor.
+- `test/test_windows_integrity_child.py` pins today's behaviour and the 5.8
+  properties. Each child reports the token it was asked for. No child below the
+  caller's level opens gatewayd's owner-only pipe (`_create_server_pipe`) for
+  writing. A hardened Low process refuses another Low process each of
+  `PROCESS_VM_READ`, `PROCESS_VM_WRITE`, `PROCESS_VM_OPERATION`,
+  `PROCESS_CREATE_THREAD`, `PROCESS_DUP_HANDLE`, `PROCESS_CREATE_PROCESS`,
+  `PROCESS_TERMINATE`, `WRITE_DAC` and `WRITE_OWNER`. It refuses each of
+  `THREAD_TERMINATE`, `THREAD_SET_CONTEXT`, `THREAD_SUSPEND_RESUME` and `WRITE_DAC`
+  on its main thread and on the two threads it starts after hardening itself. An
+  unhardened sibling grants `PROCESS_VM_READ` and `THREAD_SET_CONTEXT`. A Low
+  process cannot start a child with a hardened process as its parent, and can with
+  an unhardened one.
+  These are integration tests 10 and 11 of section 9 with the helper's own
+  hardening standing in for the launcher's and the servers' (phase 1), and the
+  hardened mask they pin is `0x00101000`. A further test is integration test 13: a
+  Low child reads the caller's owner SID and level. It skips for an elevated
+  caller, which is unmeasured.
+- The measurements in 11.2 beyond those tests came from a script and a launcher
+  patch that are not committed. The script used an earlier revision of this helper
+  that also took a creation descriptor, a default DACL mask and console flags.
+
+### 11.2 Measured on a Windows Server 2022 host
+
+The host was Windows Server 2022 (build 20348). Everything ran as a standard local
+user at Medium in an interactive session, through Kiro Crew from `b9a4850f95`
+with this document's phase 0 tests added. The test results are for the committed
+helper. The other measurements and the real turns ran on its earlier revision
+(11.1).
+
+- **The new tests:** all 14 pass, in one worker and in four. The nearby suites
+  (`test_sandbox_windows_mask*.py`, `test_socketsec*.py`,
+  `test_gateway_pipe_death.py`) give 240 passed and 46 skipped. Two mutations show
+  the tests catch a regression: a Low label on `_owner_only_sddl`
+  (`S:(ML;;NW;;;LW)`) fails the Low and restricted cases, and a no-op hardening
+  fails the tests 10 and 11 cases.
+- **Default process label:** a process object carries a mandatory label at its own
+  level with no-write-up and no-read-up (policy `0x3`), at Medium and at Low.
+- **The mask token:** `IsTokenRestricted` is false and `TokenIsAppContainer` is 0
+  on `build_token`'s token.
+- **gatewayd's owner-only pipe:** a write or read-write open is refused below the
+  caller's level. A `GENERIC_READ` open succeeds from Low, Untrusted and the
+  restricted child, because an object with no label has no no-read-up. Only the
+  AppContainer child is refused, by the DACL. gatewayd's admission check compares
+  the owner SID alone (`_windows_check_peer_is_self`), so it admits such a
+  connection, and a client without write access cannot send a Register frame. That
+  part is read from the code, not measured. 5.2's `NR` closes the same gap on the
+  new pipes.
+- **The 5.2 descriptor on a named pipe (test 6):** created by a Medium process with
+  its label in place. Low opens it read-write. Untrusted is refused read-write and
+  read-only. The AppContainer child is refused. The restricted child opens it, so
+  the 5.5 token-type check is what refuses it. With the OWNER RIGHTS ACE, a Low
+  client's `WRITE_DAC` and `WRITE_OWNER` opens are refused and `READ_CONTROL` is
+  granted. Without that ACE, `WRITE_DAC` is granted.
+- **A Low client reading a Medium server's token (test 13):** works. Opening the
+  process with `PROCESS_QUERY_LIMITED_INFORMATION` and its token with `TOKEN_QUERY`
+  returns the owner SID and level `0x2000`.
+- **The launcher's handle:** a child created with the hardened descriptor still
+  hands its creator a handle with access `0x13ffff`, every right but `WRITE_DAC`
+  and `WRITE_OWNER`. The creator, a Medium process of the same user, cannot reopen
+  the child by pid for `PROCESS_VM_READ`.
+- **Residual 4 (section 8):** in a child hardened the launcher's way (process and
+  first thread at creation), another Low process is refused `THREAD_SET_CONTEXT` on
+  the first thread and granted it on each of the three later threads. The residual
+  is real as written.
+- **Self-hardening and the token's default DACL:** a process that sets its default
+  DACL to the 5.8 descriptor starts a child that shares its console, or has none,
+  and that child runs. A child created with a new console and no window
+  (`CREATE_NO_WINDOW`) fails at start with `0xC0000142`. The user masks tried in
+  the default DACL were `0x00101000`, `0x0013FFFF`, `0x001FFFEF`, `0x001FFFED`,
+  `0x001FFFFF` and `GENERIC_ALL`. The first four fail the same way. The last two
+  let the child start and grant the user every right. Only the first keeps the
+  hardening. Toolhelp lists no threads of a process once that process's own
+  descriptor is hardened, so a process takes its thread list before it hardens
+  itself.
+- **The start-up window (5.8):** at Low, a bare interpreter runs its first statement
+  0.104 to 0.123 s after process creation (five runs). A venv interpreter has
+  imported `kiro_crew.agent_ipc_client` 0.438 to 0.482 s after creation.
+- **One real turn on each masked harness:** OpenCode 1.19.6, Codex through
+  codex-acp 2.17.0 (Codex 0.179.0) and GitHub Copilot CLI 1.0.100, each behind a
+  local mock model server (no credits), with the launcher's descriptor replaced by
+  the 5.8 one on a test build that was not committed. Each turn ran one shell tool
+  call and returned its output. The same three turns ran on the stock launcher
+  first. Under the hardened descriptor a Medium process of the user is refused
+  `PROCESS_VM_READ` on the OpenCode and Copilot harness processes. The Codex
+  adapter process was seen only through the gateway's refusal below. Its children,
+  Codex's `node.exe` app server and `codex.exe`, kept today's descriptor: a Medium
+  process opened them for `PROCESS_VM_READ`.
+- **The gateway under the hardened descriptor:** its process-tree drain opens the
+  harness for `PROCESS_TERMINATE` and is refused, and the request logs
+  `OSError: Windows descendant handles unavailable` with `winerror=5`
+  (`descendant_termination_handles`). It happened once on each harness and never on
+  the stock launcher. No harness process was left once the gateway stopped. With
+  `PROCESS_TERMINATE` added to the user and OWNER RIGHTS ACEs (`0x00101001`), the
+  three turns complete and the drain logs nothing (5.8).
+
+### 11.3 Not measured
+
+- Whether the helper runs on the Windows CI runner. It needs a runner that lets a
+  test build a Low token, start an AppContainer child and find its Python
+  interpreter readable by `ALL APPLICATION PACKAGES` (true for the host above, where
+  Python is under `Program Files`). The first Windows CI run of the pull request
+  that adds it is the first evidence. The caller-token case expects the caller's
+  own level, so an elevated runner reports High there.
+- A Kiro Crew server or stub hardening itself in a real session, and the start-up
+  window of a real `kirocrew mcp-core` launch under a harness. Phase 0 measured the
+  helper's own process and the interpreter's import time.
+- A High (elevated) creator setting the 5.2 label.
+- The other **unverified** marks above: aiohttp's `NamedPipeSite` at the pinned
+  version, the salt file's readability at Low beyond #54245, the Register frame's
+  fields in target choice, and the pid file's folder at Low.
+- A standard-user account on Windows 10 or 11 with an interactive desktop. This
+  host is Windows Server.
