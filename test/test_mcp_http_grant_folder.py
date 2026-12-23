@@ -21,7 +21,14 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import grant_frame, hold, registers_name_only, release, start_front
+from mcp_http_front_helpers import (
+    grant_frame,
+    hold,
+    registers_name_only,
+    release,
+    rpc_answer,
+    start_front,
+)
 
 from kiro_crew.acp import child_spawn_record, fabric_runtime_session_setup, runtime_session_setup
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -120,7 +127,7 @@ async def _call(port: int, element: dict[str, Any]) -> Any:
             "params": {"name": "git_status", "arguments": {"repo_path": "."}},
         }
         async with http.post(url, json=call, headers=auth) as resp:
-            return (await resp.json())["result"]
+            return (await rpc_answer(resp))["result"]
 
 
 @pytest.mark.asyncio

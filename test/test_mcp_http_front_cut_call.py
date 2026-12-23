@@ -24,6 +24,7 @@ from mcp_http_front_helpers import (
     needs_listener_handoff,
     registers_name_only,
     release,
+    rpc_answer,
     start_front,
 )
 
@@ -106,7 +107,7 @@ class _Engine:
 
     async def call(self, req_id: Any, name: str = "act") -> tuple[int, Optional[dict[str, Any]]]:
         async with self.post("tools/call", req_id, name=name) as resp:
-            return resp.status, await resp.json() if resp.status == 200 else None
+            return resp.status, await rpc_answer(resp) if resp.status == 200 else None
 
     async def resume(self, event_id: str, **headers: str) -> tuple[int, list[dict[str, Any]]]:
         """The GET the client sends for a response stream that ended after *event_id*."""

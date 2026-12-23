@@ -20,7 +20,7 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import needs_listener_handoff
+from mcp_http_front_helpers import needs_listener_handoff, rpc_answer
 from test_mcp_http_front_rejoin import OLD, TOKEN, _Daemon, _headers, _post
 from test_mcp_http_rejoin_carry import daemon  # noqa: F401 - a fixture
 from test_mcp_http_rejoin_carry import _TOLD, ME, _front, _open, _record
@@ -72,7 +72,7 @@ class _Gateway:
         async with aiohttp.ClientSession() as http:
             url = f"http://127.0.0.1:{self.port}/mcp/time"
             async with http.post(url, json=msg, headers=_headers(sid=sid)) as resp:
-                return await resp.json()
+                return await rpc_answer(resp)
 
     async def delete(self, sid: str, server: str = "time") -> int:
         async with aiohttp.ClientSession() as http:

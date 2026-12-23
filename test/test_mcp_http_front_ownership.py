@@ -229,7 +229,9 @@ async def test_an_event_a_dropped_stream_took_goes_to_the_next_stream_first(daem
             async with http.get(url, headers=headers) as stream:
                 got = b""
                 while got.count(b"list_changed") < 2:
-                    got += await finished(stream.content.readuntil(b"\n\n"), "an event")
+                    event = await finished(stream.content.readuntil(b"\n\n"), "an event")
+                    assert event, f"the stream ended after {got!r}"
+                    got += event
             assert got.index(b"tools/list_changed") < got.index(b"prompts/list_changed")
     finally:
         await http_front.stop()

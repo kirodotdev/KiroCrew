@@ -22,6 +22,7 @@ from kiro_crew.mcp_gateway import (
     http_rule,
     per_chat_record,
 )
+from kiro_crew.testing.wait import finished
 
 #: A second front on one held listener is a gatewayd restart on the socket the gateway
 #: handed it. Only Linux and macOS hand one (``http_listener.spawn_args``); elsewhere no
@@ -79,6 +80,36 @@ def release() -> None:
     for held in http_listener._HELD.values():
         held.sock.close()
     http_listener._HELD.clear()
+
+
+async def rpc_answer(resp: Any) -> Any:
+    """The JSON-RPC message a POST was answered with, or ``None`` for an empty body.
+
+    The front answers a call it held past ``_CALL_AS_JSON_SECS`` as an event stream whose
+    last message is the reply, so a client reads whichever of the two came.
+    """
+    body = await resp.text()
+    if not body:
+        return None
+    if resp.content_type == "text/event-stream":
+        body = [ln[5:] for ln in body.splitlines() if ln.startswith("data:")][-1]
+    return json.loads(body)
+
+
+async def next_message(stream: Any, what: str = "a message on the event stream") -> dict[str, Any]:
+    """The next message on an event stream, all under one lost-run bound.
+
+    Keepalives and an event with no data are passed over and extend nothing; a stream that
+    ends first fails at once.
+    """
+
+    async def read() -> dict[str, Any]:
+        while line := await stream.content.readline():
+            if line.startswith(b"data:") and line[5:].strip():
+                return json.loads(line[5:])
+        raise AssertionError(f"the event stream ended before {what}")
+
+    return await finished(read(), what)
 
 
 async def name_no_rule(stub_session_token: str, session_id: str = "kas-session") -> None:
