@@ -50,8 +50,10 @@ This RFC proposes five things:
    a separate sibling home. Neither path changes the source or links the copies. An
    existing home cannot load (§5.7).
 
-The questions for a maintainer are in [§12](#12-open-questions). The default is decided
-(off, Q1). Open are the LTS baseline, empty registrations, and the deletion on removal.
+A maintainer decided that upload is off by default (Q1) and that Delete on removal also
+removes local memory, subject to the hold on mass deletions (Q5). The open questions in
+[§12](#12-open-questions) are the LTS baseline (Q2), empty registrations (Q3), and edits
+in Kiro Files (Q4).
 
 ## 2. Motivation
 
@@ -376,7 +378,7 @@ not give a person with more than one Crew:
 | Phase | Content | Exit criteria |
 |---|---|---|
 | 1 | This RFC accepted. The default is decided: off ([§12](#12-open-questions) Q1) | A maintainer's approval of the pull request that carries this document, or a recorded override on #56249 |
-| 2 | #56249: upload, local controls, deletion, deletion on removal and one-time load | Verify that a home whose owner never turned the setting on sends no memory request, that either local control can prevent memory requests, that a pass holds mass deletions in both directions, and that under the policy a removal deletes nothing and says so. Reject a foreign source and fail a selected import if the destination refuses it. Check each uploaded kind round-trips and deletes correctly. On a fresh EC2 launch, read Global and private memory through the native stores, check the sandbox sees the imported roster, and verify the first sync uploads under a different ID without changing the source. Also launch without a selection. |
+| 2 | #56249: upload, local controls, deletion, deletion on removal and one-time load | Verify that a home whose owner never turned the setting on sends no memory request, that either local control can prevent memory requests, that a pass holds mass deletions in both directions, and that under the policy a removal deletes nothing and says so. Verify that before the owner confirms, the Delete choice explains which local items the removed Crew will delete on its next pass and when the hold applies. Reject a foreign source and fail a selected import if the destination refuses it. Check each uploaded kind round-trips and deletes correctly. On a fresh EC2 launch, read Global and private memory through the native stores, check the sandbox sees the imported roster, and verify the first sync uploads under a different ID without changing the source. Also launch without a selection. |
 | 3 | User documentation and the Kiro Files side say what Crew uploads and how to turn it off | The setting and the policy row are documented where a person and an administrator look |
 
 Phase 2 is blocked on phase 1.
