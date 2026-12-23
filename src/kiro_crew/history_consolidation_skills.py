@@ -249,13 +249,21 @@ def _rotated_session_touched_sensitive(log: ConversationLog, key: str) -> bool:
 
     ``False`` for one that never rotated: its live rows, which the caller checks, are
     all there is. ``True`` when an archived row cannot be read, since nothing then
-    shows that the session is clear. BLOCKING.
+    shows that the session is clear. So for a segment that is gone, unless retention
+    noted it as clear before it removed it. BLOCKING.
     """
-    from kiro_crew.history_archive_tail import has_archive, newest_first
+    from kiro_crew.history_archive_tail import has_archive, newest_first, unclear_archive
 
-    if not has_archive(log, key):
+    # Asked first: retention writes its note before it removes a segment, so the note
+    # of one that is not found here is there to read.
+    archived = has_archive(log, key)
+    if unclear_archive(log, key):
+        return True
+    if not archived:
         return False
-    touched, whole = newest_first(log, key, _session_touched_sensitive)
+    touched, whole = newest_first(
+        log, key, _session_touched_sensitive, all_recorded=True, clear_gone=True
+    )
     return bool(touched) or not whole
 
 

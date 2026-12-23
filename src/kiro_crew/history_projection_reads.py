@@ -1535,7 +1535,7 @@ class TranscriptReadProjection:
         returns the newest row's timestamp, as :meth:`last_row_ts` would.
         """
         from kiro_crew.dashboard.system_notices import is_speech_row
-        from kiro_crew.history_archive_tail import has_archive
+        from kiro_crew.history_archive_tail import has_archive, lost_archive
 
         with self._log._locked(key):
             tail = self._log._read_tail_messages(self._log._path(key), self._SPEECH_TS_WINDOW, None)
@@ -1545,7 +1545,11 @@ class TranscriptReadProjection:
             ):
                 timestamp = row.get("ts")
                 return timestamp if isinstance(timestamp, str) and timestamp else None
-        if tail and (len(tail) >= self._SPEECH_TS_WINDOW or has_archive(self._log, key)):
+        if tail and (
+            len(tail) >= self._SPEECH_TS_WINDOW
+            or has_archive(self._log, key)
+            or lost_archive(self._log, key)
+        ):
             # The window or a rotation may have cut off the newest speech: fail closed (stale).
             timestamp = tail[-1].get("ts")
             return timestamp if isinstance(timestamp, str) and timestamp else None

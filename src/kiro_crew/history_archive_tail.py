@@ -31,6 +31,7 @@ from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_archive_text import (
     lost_segment_paths,
     oldest_first,
+    recorded_segments,
     rotated_row_count,
     rotated_segment_paths,
 )
@@ -49,6 +50,9 @@ T = TypeVar("T")
 #: Reads tried while the live file keeps changing under them, before the full reader.
 _ATTEMPTS = 3
 
+#: How much of a segment is counted for its lines at a time.
+_COUNT_BYTES = 1024 * 1024
+
 #: How every writer starts a message row.
 _ROLE_FIRST = b'{"role": "'
 
@@ -60,6 +64,10 @@ _SETTLED_NS = 2_000_000_000
 
 #: The last archive folder listed: its mtime then, and the stems it held segments of.
 _OWNERS: dict[Path, tuple[int, frozenset[str]]] = {}
+
+
+#: The chats :func:`unclear_archive` already logged.
+_UNCLEAR_LOGGED: set[str] = set()
 
 
 class ArchivedRowsUnreadable(OSError):
@@ -92,18 +100,37 @@ def other_role(raw: bytes, roles: AbstractSet[str]) -> bool:
     return end > start and raw[start:end].decode("utf-8", "replace") not in roles
 
 
+def _check_whole(view: mmap.mmap, start: int, header: dict, path: Path, recorded: int) -> None:
+    """Raise ``OSError`` when the rows of *view*, from *start*, are fewer than were written.
+
+    That is what *header* counts, or the *recorded* rows when those are more.
+    """
+    count = header.get("count")
+    written = max(count if isinstance(count, int) else 0, recorded)
+    slices = range(start, len(view), _COUNT_BYTES)
+    if sum(view[at : at + _COUNT_BYTES].count(b"\n") for at in slices) < written:
+        raise OSError(f"rotated segment {path.name} is shorter than it was written")
+
+
 def segment_rows_newest_first(
-    path: Path, skip: Callable[[bytes], bool] | None = None, *, whole: bool = False
+    path: Path,
+    skip: Callable[[bytes], bool] | None = None,
+    *,
+    whole: bool = False,
+    recorded: int = 0,
 ) -> Iterator[dict]:
     """The message rows of the ``rotate`` segment *path*, last first; none for another reason.
 
     A line *skip* answers true for is passed over unparsed. Raises ``OSError`` for
     any other row, or a header, the full reader would call damaged. With *whole*, also
-    at the end of a segment that holds fewer lines than its header counts.
+    before the first row of a segment that is empty or holds fewer lines than its header
+    counts, or than the *recorded* rows.
     """
     with open(path, "rb") as handle:
         size = os.fstat(handle.fileno()).st_size
         if size == 0:
+            if whole:
+                raise OSError(f"rotated segment {path.name} is empty")
             return
         with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
             newline = view.find(b"\n")
@@ -111,6 +138,8 @@ def segment_rows_newest_first(
             header = _parsed(view[:start], path)
             if header.get("reason") != "rotate":
                 return
+            if whole:
+                _check_whole(view, start, header, path, recorded)
             end = size
             while end > start:
                 newline = view.rfind(b"\n", start, end)
@@ -121,9 +150,22 @@ def segment_rows_newest_first(
                     row = _parsed(raw, path)
                     if "_type" not in row:
                         yield row
-            count = header.get("count")
-            if whole and isinstance(count, int) and view[start:].count(b"\n") < count:
-                raise OSError(f"rotated segment {path.name} is shorter than it was written")
+
+
+def _check_archive(log: ConversationLog, key: str, recorded: dict[str, int], clear: bool) -> None:
+    """Raise ``OSError`` when a segment of *key* is gone, or shorter than it was.
+
+    For the rows a full read parsed, which come with no word of either. *recorded* is
+    what the record counted before that read; *clear* as ``clear_gone`` of :func:`newest_first`.
+    """
+    stem = log._path(key).stem
+    if lost_segment_paths(log._dir, stem, unless_clear=clear):
+        raise OSError(f"an archive segment of {key} is missing")
+    for path in rotated_segment_paths(log._dir, stem):
+        rows = segment_rows_newest_first(
+            path, lambda _raw: True, whole=True, recorded=recorded.get(path.name, 0)
+        )
+        next(rows, None)
 
 
 def _parsed(raw: bytes, path: Path) -> dict:
@@ -170,6 +212,7 @@ def _archived_newest_first(
     stamp: Any,
     skip: Callable[[bytes], bool] | None,
     all_recorded: bool,
+    clear_gone: bool,
 ) -> Iterator[dict]:
     """*key*'s archived rows after its live ones, read while the live file was at *stamp*.
 
@@ -178,7 +221,13 @@ def _archived_newest_first(
     """
     live = log._path(key)
     segments = rotated_segment_paths(log._dir, live.stem)
-    lost = lost_segment_paths(log._dir, live.stem) if all_recorded else []
+    # After the listing: a segment retention has removed by then has its note. Before the
+    # full read below, which records what it finds.
+    recorded, lost = (
+        recorded_segments(log._dir, live.stem, unless_clear=clear_gone)
+        if all_recorded
+        else ({}, [])
+    )
     segments = oldest_first({*segments, *lost}, live.stem) if lost else segments
     if not segments:
         return
@@ -201,10 +250,12 @@ def _archived_newest_first(
         for path in reversed(segments):
             if path in lost:
                 raise OSError(f"rotated segment {path.name} is missing")
-            yield from segment_rows_newest_first(path, skip, whole=all_recorded)
-    elif lost:
-        raise OSError(f"an archive segment of {key} is missing")
+            yield from segment_rows_newest_first(
+                path, skip, whole=all_recorded, recorded=recorded.get(path.name, 0)
+            )
     else:
+        if all_recorded:
+            _check_archive(log, key, recorded, clear_gone)
         yield from reversed(rows[: len(rows) - copies])
 
 
@@ -217,6 +268,7 @@ def newest_first(
     skip: Callable[[bytes], bool] | None = None,
     pass_live: int = 0,
     all_recorded: bool = False,
+    clear_gone: bool = False,
 ) -> tuple[Any, bool]:
     """``consume`` over *key*'s live rows, then its archived ones, newest first. BLOCKING.
 
@@ -228,8 +280,8 @@ def newest_first(
     before it is parsed, and one it answers true for may be left out: a reader that
     wants few kinds of row pays little for the others. The newest *pass_live* live
     rows are not given; an archived row never counts toward them. With *all_recorded*,
-    a segment that is gone or shorter than it was is one that cannot be read.
-    *consume* may run more than once, so it must not have side effects.
+    a segment that is gone or shorter than it was is one that cannot be read; with
+    *clear_gone*, not one that retention noted as clear before it removed it. *consume* may run more than once, so it must not have side effects.
     """
     reads = log._read_projection
     whole = True
@@ -253,7 +305,9 @@ def newest_first(
                 continue
             yield from live_rows(_live_newest_first(log, member, stamp, paged, unpaged))
             try:
-                yield from _archived_newest_first(log, member, stamp, skip, all_recorded)
+                yield from _archived_newest_first(
+                    log, member, stamp, skip, all_recorded, clear_gone
+                )
             except OSError:
                 _HISTORY_LOGGER.warning(
                     "archived rows of %s could not be read; its newest rows are incomplete",
@@ -284,10 +338,12 @@ def newest_first(
             yield from live_rows(reversed(live))
             if not log.has_log(member):
                 continue
+            stem = log._path(member).stem
+            recorded = recorded_segments(log._dir, stem)[0] if all_recorded else {}
             try:
                 archived = reads.read_rotated_messages(member)
-                if all_recorded and lost_segment_paths(log._dir, log._path(member).stem):
-                    raise OSError(f"an archive segment of {member} is missing")
+                if all_recorded:
+                    _check_archive(log, member, recorded, clear_gone)
             except OSError:
                 _HISTORY_LOGGER.warning("archived rows of %s could not be read", member)
                 whole = False
@@ -331,9 +387,30 @@ def has_archive(log: ConversationLog, key: str, *, chained: bool = False) -> boo
     return _any_archived(log, _stems(log, key, chained))
 
 
-def lost_archive(log: ConversationLog, key: str, *, chained: bool = False) -> bool:
-    """Whether *key* (*chained*: any file of its tab) had a segment that is gone. BLOCKING."""
-    return any(lost_segment_paths(log._dir, stem) for stem in _stems(log, key, chained))
+def lost_archive(
+    log: ConversationLog, key: str, *, chained: bool = False, unless_clear: bool = False
+) -> bool:
+    """Whether *key* (*chained*: any file of its tab) had a segment that is gone. BLOCKING.
+
+    *unless_clear* as in ``history_archive_text.lost_segment_paths``.
+    """
+    return any(
+        lost_segment_paths(log._dir, stem, unless_clear=unless_clear)
+        for stem in _stems(log, key, chained)
+    )
+
+
+def unclear_archive(log: ConversationLog, key: str) -> bool:
+    """Whether *key* had a segment that is gone and not noted as clear. BLOCKING.
+
+    Logged once per chat.
+    """
+    if not lost_archive(log, key, unless_clear=True):
+        return False
+    if key not in _UNCLEAR_LOGGED:
+        _UNCLEAR_LOGGED.add(key)
+        _HISTORY_LOGGER.info("%s is taken as sensitive: an archived part of it is gone", key)
+    return True
 
 
 def _stems(log: ConversationLog, key: str, chained: bool) -> list[str]:

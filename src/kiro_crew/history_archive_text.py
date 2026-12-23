@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew.atomic_write import atomic_write, rename_with_retry
+from kiro_crew.atomic_write import atomic_write, fsync_dir, rename_with_retry
 from kiro_crew.history_cache import _LRUCache
 from kiro_crew.history_files import (
     STAGED_ARCHIVE_OWNER,
@@ -171,10 +171,15 @@ def _segment_message_rows(lines: list[str]) -> list[dict] | None:
 #: A chat's record of its archived rows, ``archive/.rotated/<stem>.json``: a
 #: dot-directory no segment listing matches. ``segments`` maps a segment's name to
 #: ``[size, mtime_ns, rows, transient]`` (*transient* of those rows are not durable;
-#: absent in a record that did not count them); ``live_head`` names the first row of
+#: absent in a record that did not count them). Retention adds a fifth number before it
+#: removes a segment: 1 when the segment showed no sensitive tool call, else 0
+#: (:func:`_note_verdicts`). ``live_head`` names the first row of
 #: the live file that those rows all come before. It is derived data: every read checks it
 #: against the files as they are, so a lost or stale record costs one full read.
 RECORD_DIR = ".rotated"
+
+#: How many numbers a segment's entry in the record may have.
+_ENTRY_LENGTHS = (3, 4, 5)
 
 
 def _record_file(base_dir: Path, key: str) -> Path:
@@ -183,24 +188,62 @@ def _record_file(base_dir: Path, key: str) -> Path:
     return facade._archive_dir(base_dir) / RECORD_DIR / f"{facade._safe_key(key)}.json"
 
 
+#: Held over each write of a record, and by retention from its note to the unlink. Taken
+#: after a transcript lock, never before one.
+_RECORD_LOCK = threading.Lock()
+
+#: The name, after the stem, of the segment a record that cannot be read answers with.
+_UNREAD_STAMP = "00000000-000000.jsonl"
+#: Its entry when the file may be whole and only this read of it failed.
+_NOT_READ = [-1, 0, 1, 0]
+
+
 def _load_record(path: Path) -> tuple[str, dict[str, list[int]]]:
+    """The live head and entries of the record at *path*; empty when there is none.
+
+    A record that is there and cannot be read may have named a segment that is gone. It
+    answers with one such segment, older than any other, so no reader takes the files
+    on disk for the whole archive.
+    """
+    from kiro_crew.history_files import ARCHIVE_SEGMENT_DELIMITER
+
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         head, segments = raw["live_head"], raw["segments"]
-    except (OSError, ValueError, KeyError, TypeError):
+        if isinstance(head, str) and isinstance(segments, dict):
+            return head, segments
+    except FileNotFoundError:
         return "", {}
-    if not isinstance(head, str) or not isinstance(segments, dict):
-        return "", {}
-    return head, segments
+    except OSError:
+        return "", {f"{path.stem}{ARCHIVE_SEGMENT_DELIMITER}{_UNREAD_STAMP}": _NOT_READ}
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return "", {f"{path.stem}{ARCHIVE_SEGMENT_DELIMITER}{_UNREAD_STAMP}": [0, 0, 1, 0]}
 
 
 def _save_record(path: Path, head: str, segments: dict[str, list[int]]) -> None:
-    if _load_record(path) == (head, segments):
-        return
-    with contextlib.suppress(OSError):  # a lost write only costs one full read
-        mkdirs_owner_only(path.parent)
-        payload = json.dumps({"live_head": head, "segments": segments})
-        atomic_write(path, payload, mode=OWNER_ONLY_FILE_MODE)
+    with _RECORD_LOCK:
+        current_head, current = _load_record(path)
+        if _NOT_READ in current.values():
+            return  # what it holds is not known, so it is not replaced
+        # A reader without the chat's lock may have read the record before retention noted
+        # a segment and removed it.
+        gone = _lost(path.parent.parent, current)
+        segments = {**segments, **{n: e for n, e in gone.items() if len(e) == 5}}
+        if (current_head, current) == (head, segments):
+            return
+        with contextlib.suppress(OSError):  # a lost write only costs one full read
+            _write_record(path, head, segments)
+
+
+def _write_record(
+    path: Path, head: str, segments: dict[str, list[int]], *, fsync: bool = False
+) -> None:
+    if _NOT_READ in segments.values():
+        raise OSError(f"{path.name} was not read, so it is not replaced")
+    mkdirs_owner_only(path.parent)
+    payload = json.dumps({"live_head": head, "segments": segments})
+    atomic_write(path, payload, fsync=fsync, mode=OWNER_ONLY_FILE_MODE)
 
 
 def forget_rotated_record(archive_dir: Path, stem: str) -> None:
@@ -343,7 +386,7 @@ def _vouched_entries(base_dir: Path, live: Path) -> dict[str, list[int]] | None:
             return None
         if (
             isinstance(entry, list)
-            and len(entry) in (3, 4)
+            and len(entry) in _ENTRY_LENGTHS
             and entry[:2] == stamp
             and all(type(n) is int and n >= 0 for n in entry[2:])
         ):
@@ -375,11 +418,95 @@ def _lost(archive_dir: Path, known: Mapping[str, list[int]]) -> dict[str, list[i
     }
 
 
-def lost_segment_paths(base_dir: Path, stem: str) -> list[Path]:
-    """The segments *stem*'s record counts rows in that are gone (retention, or by hand)."""
+def recorded_segments(
+    base_dir: Path, stem: str, *, unless_clear: bool = False
+) -> tuple[dict[str, int], list[Path]]:
+    """The rows *stem*'s record counts in each segment, by name, and :func:`lost_segment_paths`."""
     record = _record_file(base_dir, stem)
     archive_dir = record.parent.parent
-    return [archive_dir / name for name in _lost(archive_dir, _load_record(record)[1])]
+    _head, known = _load_record(record)
+    counts = {
+        name: entry[2]
+        for name, entry in known.items()
+        if isinstance(entry, list) and len(entry) in _ENTRY_LENGTHS and type(entry[2]) is int
+    }
+    lost = [
+        archive_dir / name
+        for name, entry in _lost(archive_dir, known).items()
+        if not (unless_clear and entry[4:] == [1])
+    ]
+    return counts, lost
+
+
+def lost_segment_paths(base_dir: Path, stem: str, *, unless_clear: bool = False) -> list[Path]:
+    """The segments *stem*'s record counts rows in that are gone (retention, or by hand).
+
+    With *unless_clear*, not those retention noted as clear before it removed them.
+    """
+    return recorded_segments(base_dir, stem, unless_clear=unless_clear)[1]
+
+
+#: What :func:`_judge_segment` says: the rows it read (at least 1 for a damaged
+#: segment) and whether the segment is clear.
+_Verdict = tuple[int, bool]
+
+
+def _judge_segment(path: Path, recorded: int) -> _Verdict | None:
+    """Whether *path* is clear, as the sensitive-session guard judges it.
+
+    A damaged or emptied segment, or one of fewer rows than the *recorded*, is not. ``None`` when it could not be read: it then
+    stays for the next sweep. The caller holds the chat's lock.
+    """
+    from kiro_crew.history import _session_touched_sensitive
+    from kiro_crew.history_archive_tail import segment_rows_newest_first
+
+    seen = 0
+
+    def counted() -> Iterator[dict]:
+        nonlocal seen
+        for row in segment_rows_newest_first(path, whole=True, recorded=recorded):
+            seen += 1
+            yield row
+
+    try:
+        clear = not _session_touched_sensitive(counted())
+        return seen, clear
+    except OSError as exc:
+        if exc.errno is None:
+            return max(seen, 1), False
+        _LOGGER.warning("Expired segment %s kept: unread", path.name, exc_info=True)
+        return None
+    except (TypeError, AttributeError):  # a row of a shape no writer makes
+        return max(seen, 1), False
+
+
+def _note_verdicts(base_dir: Path, stem: str, verdicts: Mapping[Path, _Verdict]) -> bool:
+    """Record what *verdicts* say of *stem*'s segments; whether they may then be removed.
+
+    The guard reads it once a segment is gone. The caller holds *stem*'s lock and
+    ``_RECORD_LOCK``.
+    """
+    record = _record_file(base_dir, stem)
+    head, known = _load_record(record)
+    noted: dict[str, list[int]] = {}
+    for path, (seen, clear) in verdicts.items():
+        if not seen:
+            continue  # no row of the chat's older history is in it
+        entry = known.get(path.name)
+        if not (isinstance(entry, list) and len(entry) in (4, 5) and any(entry[2:3])):
+            # Matches no file: were the segment to stay, a full read counts it.
+            entry = [0, 0, seen, 0]
+        noted[path.name] = [*entry[:4], int(clear)]
+    try:
+        if noted:
+            _write_record(record, head, {**known, **noted}, fsync=True)
+            # The names too: the unlink that follows must not outlive the note.
+            fsync_dir(record.parent)
+            fsync_dir(record.parent.parent)
+    except OSError:
+        _LOGGER.warning("Expired archive of %s kept: not noted", stem, exc_info=True)
+        return False
+    return True
 
 
 def rotation_plan(
@@ -695,8 +822,9 @@ def retain_segments(base_dir: Path, key: str, paths: Sequence[Path]) -> None:
         content = json.dumps(header).encode("utf-8") + ending + newline + rest
         atomic_write(path, content, fsync=True, mode=OWNER_ONLY_FILE_MODE)
         entry, after = known.get(path.name), _stamp(path)
-        if isinstance(entry, list) and len(entry) in (3, 4) and entry[:2] == before and after:
-            moved[path.name] = [*after, *entry[2:]]
+        counted = isinstance(entry, list) and len(entry) in _ENTRY_LENGTHS
+        if entry and counted and entry[:2] == before and after:
+            moved[path.name] = [*after, *entry[2:4]]
     if moved:
         _save_record(record, head, {**known, **moved})
 
@@ -911,6 +1039,11 @@ def remove_expired_segments(
     stays indexed. An indexer that already read a segment syncs before the
     purge, never after it, and a row it wrote is dropped.
 
+    Before a segment goes, the chat's record notes whether it is clear
+    (:func:`_note_verdicts`); one that could not be judged or noted stays for the next
+    sweep. Each is judged in a hold of its own, since that reads it whole; one that
+    changed by the last hold stays too.
+
     The caller must hold no transcript lock: this takes one per chat in turn,
     and a caller holding another could deadlock against a writer that takes
     both. A chat whose lock times out keeps its segments for the next sweep.
@@ -931,15 +1064,26 @@ def remove_expired_segments(
                 removed += _unlink_all(_still_older(paths, cutoff))
                 continue
             try:
+                judged: dict[Path, tuple[list[int] | None, _Verdict]] = {}
+                for path in paths:
+                    with log._locked(stem):
+                        rows = recorded_segments(sessions_dir, stem)[0].get(path.name, 0)
+                        if _still_older([path], cutoff) and (verdict := _judge_segment(path, rows)):
+                            judged[path] = _stamp(path), verdict
                 with log._locked(stem):
-                    due = _still_older(paths, cutoff)
+                    due = [p for p in _still_older(paths, cutoff) if p in judged]
+                    due = [p for p in due if judged[p][0] == _stamp(p)]
                     if not due:
                         continue
                     kept = _search_rows_kept(log, stem, index, vectors)
                     if kept is not None:
                         _LOGGER.warning("Expired archive of %s kept: %s not dropped", stem, kept)
                         continue
-                    removed += _unlink_all(due)
+                    with _RECORD_LOCK:
+                        verdicts = {p: judged[p][1] for p in due}
+                        if not _note_verdicts(sessions_dir, stem, verdicts):
+                            continue
+                        removed += _unlink_all(due)
                     log._invalidate_cache(stem)
             except HistoryLockTimeout:
                 _LOGGER.info("Expired archive of %s kept until the next sweep: chat busy", stem)

@@ -343,29 +343,32 @@ async def continue_slot_turn(
         # has_conversation does, and the older rows are read here only for that
         # request's card and outside marks. Read before the probes, so prepare_dispatch stays the
         # last await.
-        older_card: bool | None = None
-        older_outside = False
         _owner_id = str(getattr(state, "owner_id", "") or "")
-        older_unread = False
         counts = (slot._disk_older_count, slot._disk_older_durable_count)
-        # Not only with a count: an archive that could not be read on load counts no row.
-        older_read = not any(row.get("role") == "user" for row in slot.messages)
+        # Imported here: this module's functions run on chat_handlers' globals.
+        from kiro_crew.dashboard import archived_prefix
+
+        # Asked again at the insert, for a newer row. Not only there: an idle chat's window
+        # may let go of its first rows during the awaits below, and this request with them.
+        marks = archived_prefix.request_marks(reversed(slot.messages), _owner_id)
         conv_log = getattr(state, "conversation_log", None)
+        # Not only with a count: an archive that could not be read on load counts no row.
+        older_read = not marks.opened
+        older_unread = older_read and conv_log is None and any(counts)
         if older_read and conv_log is not None:
-            # Imported here: this module's functions run on chat_handlers' globals.
             import asyncio
 
-            from kiro_crew.dashboard.archived_prefix import older_request_marks
             from kiro_crew.dashboard.restored_rows import chained_older
 
             try:
-                older_card, older_outside = await asyncio.to_thread(
-                    older_request_marks,
+                older = await asyncio.to_thread(
+                    archived_prefix.older_request_marks,
                     conv_log,
                     slot_history_key(slot),
                     chained_older(slot),
                     _owner_id,
                 )
+                marks = marks.above(older)
             except Exception:
                 logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
                 older_unread = True
@@ -412,17 +415,18 @@ async def continue_slot_turn(
             if replaced is not None and replaced():
                 raise SlotContinueRefusal("not found", "slot_not_found", status=404)
         # A failed read or a moved count leaves the window to decide whether there is
-        # something to continue. The marks a read found stand. A failed read takes both,
-        # and a request the read does not find, on a chat only the older rows make
-        # continuable, is taken as a card's: its limits, never a person's authority.
+        # something to continue. The marks a read found stand. A request that could not be
+        # found takes every limit the marks leave open (``RequestMarks``). A chat with no
+        # request at all, which only the older rows make continuable, is taken as a
+        # card's: its limits, never a person's authority.
         window_decides = older_unread or (
             (slot._disk_older_count, slot._disk_older_durable_count) != counts
         )
         floor = holds_conversation(slot.messages, older_rows=False)
         if older_unread:
-            older_card = older_outside = True
-        elif older_read and older_card is None and not floor:
-            older_card = True
+            marks = marks._replace(unknown=True)
+        elif not marks.opened and not floor:
+            marks = marks._replace(card=True)
         if not (floor if window_decides else _has_conversation(slot)):
             raise SlotContinueRefusal("nothing to continue", "slot_empty")
         # The same session start has already failed twice in a row with nothing
@@ -485,7 +489,7 @@ async def continue_slot_turn(
                 # still changes nothing.
                 before_dispatch()
             # circular import: session_control imports this package's modules at module level.
-            from kiro_crew.dashboard import card_send, outside_text
+            from kiro_crew.dashboard import card_send
             from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
             from kiro_crew.dashboard.session_control import containment_meta
 
@@ -496,15 +500,11 @@ async def continue_slot_turn(
             # authenticated-human flag that gates session-mutating effects.
             # The request being continued is a Dashboard card's: so is the continuation, with
             # the same limits (the drain reads the mark off the entry).
-            _card_meta = (
-                {card_send.CARD_ORIGIN_META_KEY: True}
-                if older_card or card_send.latest_user_row_is_card(slot.messages)
-                else {}
-            )
-            _outside = (
-                directive_owner_origin is False
-                or older_outside
-                or outside_text.request_is_outside(slot.messages, _owner_id)
+            _now = archived_prefix.request_marks(reversed(slot.messages), _owner_id)
+            _is_card = _now.card or marks.is_card()
+            _card_meta = {card_send.CARD_ORIGIN_META_KEY: True} if _is_card else {}
+            _outside = directive_owner_origin is False or (
+                marks.is_outside() if _now.outside is None else _now.outside
             )
             _resume_meta = {
                 **containment_meta(state, slot),

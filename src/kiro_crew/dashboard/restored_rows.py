@@ -9,7 +9,9 @@ back: otherwise a restart moves each position down by the rows a rotation took.
 A tab whose transcript is a chain of files reads as each file's archived rows, then
 its live ones, file after file. The live rows are then one run only after the last
 archived row, and a window may not start before that point (:func:`window_start`): a
-row there would be counted past archived rows that come after it.
+row there would be counted past archived rows that come after it. Archived rows that
+are gone or damaged end the run too: what comes before the gap is not what the rows
+after it go on from.
 """
 
 from __future__ import annotations
@@ -20,7 +22,13 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.dashboard.state import durable_row_count
-from kiro_crew.history_archive_text import readable_rotated_count, rotated_durable_count
+from kiro_crew.history_archive_text import (
+    _discarded_segment,
+    lost_segment_paths,
+    readable_rotated_count,
+    rotated_durable_count,
+    rotated_segment_paths,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
@@ -60,7 +68,7 @@ def read(conv_log: ConversationLog, key: str, *, chained: bool = True) -> Restor
             conv_log, keys, lambda: [conv_log.read_messages(one) for one in keys]
         )
         if counts is not None:
-            return _joined(parts, counts)
+            return _joined(parts, _boundaries(conv_log, keys, counts), counts)
     # The record does not vouch for an archive: count its rows against the very
     # live rows returned, so a row found in both files counts once.
     parts, counts = [], []
@@ -81,15 +89,34 @@ def read(conv_log: ConversationLog, key: str, *, chained: bool = True) -> Restor
             )
         parts.append(part)
         counts.append(count)
-    return _joined(parts, counts)
+    return _joined(parts, _boundaries(conv_log, keys, counts), counts)
 
 
-def _joined(parts: list[list[dict[str, Any]]], counts: list[int]) -> RestoredRows:
+def _boundaries(conv_log: ConversationLog, keys: list[str], counts: list[int]) -> list[bool]:
+    """Whether archived rows come before each of *keys*' live ones, readable or not. BLOCKING."""
+    return [
+        bool(count) or (index > 0 and archive_gap(conv_log, key))
+        for index, (key, count) in enumerate(zip(keys, counts))
+    ]
+
+
+def archive_gap(conv_log: ConversationLog, key: str) -> bool:
+    """Whether *key* had archived rows, for a key none was counted for: they are gone or
+    do not read back, so its live rows do not follow on the file before it. BLOCKING."""
+    stem = conv_log._path(key).stem
+    return bool(lost_segment_paths(conv_log._dir, stem)) or any(
+        not _discarded_segment(path) for path in rotated_segment_paths(conv_log._dir, stem)
+    )
+
+
+def _joined(
+    parts: list[list[dict[str, Any]]], boundaries: list[bool], counts: list[int]
+) -> RestoredRows:
     """The chain whose files hold *parts* live and *counts* archived rows, oldest file first."""
     rows: list[dict[str, Any]] = []
     contiguous = 0
-    for part, count in zip(parts, counts):
-        if count:
+    for part, boundary in zip(parts, boundaries):
+        if boundary:
             contiguous = len(rows)
         rows.extend(part)
     return RestoredRows(rows, sum(counts), contiguous)
@@ -204,6 +231,7 @@ def set_frozen_prefix(slot: _ChatSlot, rows: list[dict[str, Any]], older: int) -
 
 __all__ = [
     "RestoredRows",
+    "archive_gap",
     "chain_cut",
     "chained_older",
     "read",

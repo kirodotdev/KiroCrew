@@ -47,7 +47,7 @@ def _reset_history_archive_segment_memo():
     ``_segment_memo`` (a byte-bounded ``_LRUCache``), and the row digests a rotation
     compares against in ``_digest_memo``; ``history_archive_rows`` holds each segment's
     row offsets in ``_offsets_memo``; ``history_archive_tail`` remembers which chats own a
-    segment in ``_OWNERS``; ``history_projection_reads`` holds each
+    segment in ``_OWNERS`` and which it logged in ``_UNCLEAR_LOGGED``; ``history_projection_reads`` holds each
     segment's file-change rows in ``_segment_file_changes``. So a test that searches or rotates archives
     would otherwise leave its cached segments and spent budget for the next test on the
     same worker.
@@ -60,6 +60,7 @@ def _reset_history_archive_segment_memo():
             ("kiro_crew.history_archive_rows", "_offsets_memo"),
             ("kiro_crew.history_archive_tail", "_OWNERS"),
             ("kiro_crew.history_projection_reads", "_segment_file_changes"),
+            ("kiro_crew.history_archive_tail", "_UNCLEAR_LOGGED"),
         ):
             memo = getattr(sys.modules.get(module_name), name, None)
             if memo is not None:

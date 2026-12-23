@@ -23,6 +23,7 @@ from array import array
 from pathlib import Path
 
 from kiro_crew.history_archive_text import (
+    _ENTRY_LENGTHS,
     _load_record,
     _record_file,
     _segment_key,
@@ -132,7 +133,7 @@ def read_rotated_range(base_dir: Path, live: Path, start: int, end: int) -> list
     first = 0
     for path in rotated_segment_paths(base_dir, stem):
         entry = known.get(path.name)
-        if not isinstance(entry, list) or len(entry) not in (3, 4):
+        if not isinstance(entry, list) or len(entry) not in _ENTRY_LENGTHS:
             return None
         count = entry[2]
         if count and first < end and start < first + count:

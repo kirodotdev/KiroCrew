@@ -3249,7 +3249,12 @@ archived instead of being permanently deleted:
   chunk rows and chat history search cache (a cache built before a rotation
   still holds the rows the rotation moved into the segments) in the same hold
   and before the files, so a failed drop leaves the segments for the next sweep
-  to retry. `_archive_lines` runs under the archived chat's
+  to retry. Before that hold the sweep judges
+  each segment as the sensitive-session guard does, in a hold of its own, and it
+  writes the verdicts to the chat's record (`_note_verdicts`), synced, before the
+  segments go: the guard reads them afterwards. A segment that could not be read or
+  noted, or that changed since, stays for the next sweep; a damaged or empty one is
+  noted as not clear. `_archive_lines` runs under the archived chat's
   lock, so it does not sweep inline: `_start_cleanup` runs the due sweep on its
   own thread (`ARCHIVE_RETENTION_THREAD`, one at a time), which holds no lock
   when it starts. Inline, a writer holding chat A that waits for chat B while
@@ -3321,7 +3326,9 @@ archived instead of being permanently deleted:
   window's oldest durable row is not the row at the slot's `_disk_older_count`
   (a rotation landed under a loaded window). A segment of another reason, or an
   empty one, counts 0, recorded after one read of its header. Deleting a chat
-  removes its record. Retention still applies: archives past
+  removes its record. The entry of a segment that is gone stays in it, with a fifth
+  number when retention removed the segment: 1 for clear, else 0. A record that is
+  there but cannot be read counts as one that names a segment that is gone. Retention still applies: archives past
   `session.archive_retention_days` are deleted, and the history behind them
   becomes unreachable again — pageable-rotated-history is best-effort by design.
   The same corpus is what `memory_recall` `open` reads to find a member memory's
@@ -4015,6 +4022,10 @@ synthesis is suppressed. `consolidate_now()` skips such a session outright, and
 because its drain prompts a tail the up-front check never saw — a live session
 keeps appending between passes — it re-runs the same whole-session check before
 every later pass and stops the drain once the session turns sensitive.
+Archived rows count (`_rotated_session_touched_sensitive`), and so does a segment
+the record counted that is gone or shorter than it was written: the session is then
+taken as sensitive, unless retention noted that segment as clear before it removed
+it. That is logged once per chat at INFO, without content.
 
 Prefs-only passes (`include_history=False`) are bounded the same way, against
 their own window. The window is the threshold pass's offset (in memory, and

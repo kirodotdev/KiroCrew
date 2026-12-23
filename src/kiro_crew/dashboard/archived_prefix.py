@@ -23,8 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew.dashboard import prompt_above
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES
@@ -62,84 +62,148 @@ def count(conv_log: ConversationLog | None, key: str) -> int | None:
     return None if any(later != 0 for later in counts) else first
 
 
+def is_opener_row(row: dict[str, Any]) -> bool:
+    """Whether *row* is a prompt that opened a turn: not a steer, which joined a running one."""
+    if row.get("role") != "user" or not prompt_above.is_prompt_row(row):
+        return False
+    meta = row.get("meta")
+    return not (isinstance(meta, dict) and meta.get("steer"))
+
+
+class RequestMarks(NamedTuple):
+    """What a run of rows, read newest first, says of the request a Continue goes on with.
+
+    Read down to the prompt that opened the turn, or through all of them without one.
+    """
+
+    #: A prompt or a steer in them is a Dashboard card's.
+    card: bool = False
+    #: Whether the turn took no chat mode: the newest row that says so answers, else that
+    #: prompt's author. ``None`` when nothing in them says.
+    outside: bool | None = None
+    #: The answer of the newest row of the crew's own (a loop's, a cron delivery's) that
+    #: has one.
+    crew: bool | None = None
+    #: The prompt that opened the turn is among them.
+    opened: bool = False
+    #: That prompt was not found and may lie further up than was read.
+    unknown: bool = False
+
+    def above(self, older: RequestMarks) -> RequestMarks:
+        """These, completed from the marks of the rows before them."""
+        if self.opened:
+            return self
+        return RequestMarks(
+            self.card or older.card,
+            older.outside if self.outside is None else self.outside,
+            older.crew if self.crew is None else self.crew,
+            older.opened,
+            older.unknown,
+        )
+
+    def is_card(self) -> bool:
+        """Whether the request takes a card's limits: also when it cannot be found, unless
+        the crew's own row opened the turn and says that it took the chat's mode."""
+        return self.card or (self.unknown and self.crew is not False)
+
+    def is_outside(self) -> bool:
+        """Whether the request takes an outside one's limits: also when nothing says."""
+        return self.unknown if self.outside is None else self.outside
+
+
+def request_marks(rows: Iterable[dict[str, Any]], owner_id: str) -> RequestMarks:
+    """:class:`RequestMarks` of *rows*, newest first. Reads no further than it needs."""
+    from kiro_crew.dashboard import outside_text
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+    card = False
+    outside: bool | None = None
+    crew: bool | None = None
+    for row in rows:
+        user = row.get("role") == "user"
+        if outside is None or (crew is None and not user):
+            said = outside_text._said(row)
+            outside = said if outside is None else outside
+            crew = said if crew is None and not user else crew
+        if not user:
+            continue
+        meta = row.get("meta")
+        card = card or (isinstance(meta, dict) and meta.get(CARD_ORIGIN_META_KEY) is True)
+        if is_opener_row(row):
+            if outside is None:
+                outside = outside_text._another_persons_row(row, owner_id)
+            return RequestMarks(card, outside, crew, opened=True)
+    return RequestMarks(card, outside, crew)
+
+
 def older_request_marks(
     conv_log: ConversationLog, key: str, before: int, owner_id: str
-) -> tuple[bool | None, bool]:
-    """Whether the request older than a Continue's window is a card's, and another person's.
+) -> RequestMarks:
+    """The marks of the rows before a Continue's window, down to the prompt that opened its turn.
 
-    The window starts at *key*'s chained live row *before* and holds no request. Both
-    answers come from the newest one before it: from the live rows for a tab with no
-    archive, else from the one request :func:`_request_before` finds. The first is
-    ``None`` when there is no request. BLOCKING. Raises when the rows cannot be read
-    as far as the answer; the caller then takes the strict one.
+    The window starts at *key*'s chained live row *before* and holds no such prompt. A tab
+    with no archive is read from its live rows, as far as ``PROMPT_ABOVE_SCAN_ROWS``; any
+    other by :func:`_marks_before`. BLOCKING. Raises when the rows cannot be read as far
+    as the answer; the caller then takes every limit.
     """
     from kiro_crew.dashboard import card_send, outside_text
     from kiro_crew.history_archive_tail import live_or_archived, lost_archive
 
-    def live() -> tuple[bool | None, bool]:
-        marks = (
-            card_send.older_request_is_card(conv_log, key, before),
-            outside_text.older_request_is_outside(conv_log, key, before, owner_id),
-        )
+    def live() -> RequestMarks:
+        card = card_send.older_request_is_card(conv_log, key, before)
+        outside = outside_text.older_request_is_outside(conv_log, key, before, owner_id)
         if lost_archive(conv_log, key, chained=True):
             return archived()  # none is left on disk, and the live rows are not the whole chat
-        return marks
+        if card is None:
+            return RequestMarks(unknown=before > prompt_above.PROMPT_ABOVE_SCAN_ROWS)
+        return RequestMarks(card, outside, opened=True)
 
-    def archived() -> tuple[bool | None, bool]:
-        request = _request_before(conv_log, key, before)
-        if not request:
-            return None, False
-        return (
-            card_send.latest_user_row_is_card(request[:1]),
-            outside_text.request_is_outside(request, owner_id),
-        )
+    def archived() -> RequestMarks:
+        return _marks_before(conv_log, key, before, owner_id)
 
     return live_or_archived(conv_log, key, live, archived, chained=True)
 
 
-def _request_before(conv_log: ConversationLog, key: str, before: int) -> list[dict[str, Any]]:
-    """The newest prompt of *key*'s tab past the live rows from *before* on, and its steers.
+def _marks_before(conv_log: ConversationLog, key: str, before: int, owner_id: str) -> RequestMarks:
+    """:func:`older_request_marks` for a tab with an archive.
 
-    Oldest first, so the prompt that opened the turn leads; empty when there is none.
     One walk in transcript order: each file's live rows, then its archive, then the
-    file before it. An archived prompt between the window's own rows counts too.
-    BLOCKING. Raises ``OSError`` when the archive breaks before that prompt is found,
-    or when the files keep changing under the read.
+    file before it, and never past a gap. An archived prompt between the window's own
+    rows counts too. BLOCKING. Raises ``OSError`` when the archive breaks before the
+    prompt that opened the turn is found, or when the files keep changing under the read.
     """
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
     from kiro_crew.history_archive_tail import newest_first, other_role
+    from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY
 
     user = frozenset({"user"})
+    says = tuple(f'"{name}"'.encode() for name in (OUTSIDE_TEXT_META_KEY, CHANNEL_ORIGIN_META_KEY))
+
+    def silent(raw: bytes) -> bool:
+        return other_role(raw, user) and not any(name in raw for name in says)
 
     def state() -> list[Any]:
         keys = conv_log.chained_keys(key) or [key]
         return [(k, conv_log._read_projection._file_stamp(conv_log._path(k))) for k in keys]
 
-    def through_opener(rows: Iterator[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
-        request: list[dict[str, Any]] = []
-        for row in filter(prompt_above.is_prompt_row, rows):
-            request.insert(0, row)
-            if not (row.get("meta") or {}).get("steer"):
-                return request, True
-        return request, False
-
     for _attempt in range(3):
         # *before* and the total it is taken from hold for one state of the files.
         at = state()
         total = conv_log.read_messages_chained_page(key, limit=0).total
-        (request, opened), whole = newest_first(
+        marks, whole = newest_first(
             conv_log,
             key,
-            through_opener,
+            lambda rows: request_marks(rows, owner_id),
             chained=True,
-            skip=lambda raw: other_role(raw, user),
+            skip=silent,
             pass_live=total - before,
             all_recorded=True,
         )
         if state() != at:
             continue
-        if not (opened or whole):
+        if not (marks.opened or whole):
             raise OSError(f"archived rows of {key} could not be read")
-        return request
+        return marks._replace(unknown=not marks.opened)
     raise OSError(f"the transcript of {key} kept changing")
 
 

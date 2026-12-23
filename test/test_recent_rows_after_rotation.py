@@ -704,10 +704,15 @@ def test_an_unreadable_archive_cites_what_was_found(log, caplog):
     assert "could not be read" in caplog.text
 
 
-@pytest.mark.parametrize("rotated", [False, True])
+@pytest.mark.parametrize("rotated", [False, True, "and gone"])
 def test_a_chat_whose_speech_is_archived_is_not_said_to_have_none(log, rotated):
     rows = _asked_then_worked(1)
     _write_rows(log, rows if rotated else rows[2:], drop=2 if rotated else 0)
+    if rotated == "and gone":
+        for path in rotated_segment_paths(log._dir, log._path(_KEY).stem):
+            path.unlink()
+        assert log.last_speech_row_ts(_KEY) == rows[-1]["ts"]
+        return
 
     preview, _, _, whole = log.last_speech_info(_KEY)
 
@@ -742,8 +747,31 @@ def _tools(start: int, count: int) -> list[dict]:
     return [_row(start + n, "tool", f"read page {n}") for n in range(count)]
 
 
-async def _continue(state, monkeypatch) -> dict:
-    """The queue entry a Continue of the reopened tab ``chat-1`` makes."""
+def _segments_a_second_apart(monkeypatch) -> None:
+    """A segment's name is its second, and one that is gone frees it for the next."""
+    from datetime import datetime, timedelta
+
+    from kiro_crew import history_files
+
+    seconds = iter(range(100))
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 1) + timedelta(seconds=next(seconds))
+
+    monkeypatch.setattr(history_files, "datetime", Clock)
+
+
+def _steered(row: dict) -> bool:
+    return bool(row["meta"].get("steer"))
+
+
+async def _continue(state, monkeypatch, window: list[bool] | None = []) -> dict:  # noqa: B006
+    """The queue entry a Continue of the reopened tab ``chat-1`` makes.
+
+    *window* says of each user row its window holds whether it is a steer.
+    """
     from unittest.mock import AsyncMock, MagicMock
 
     from kiro_crew.dashboard import chat_handlers
@@ -752,7 +780,8 @@ async def _continue(state, monkeypatch) -> dict:
     monkeypatch.setattr(chat_handlers, "sel", MagicMock())
     monkeypatch.setattr(chat_handlers, "_start_next_queued_turn", AsyncMock(return_value=True))
     slot = await asyncio.to_thread(_rehydrate_slot_from_history, state, "chat-1")
-    assert not any(m["role"] == "user" for m in slot.messages)
+    if window is not None:
+        assert [_steered(m) for m in slot.messages if m["role"] == "user"] == window
     await chat_handlers.continue_slot_turn(
         state, slot, directive_user_origin=True, directive_owner_origin=True
     )
@@ -824,10 +853,11 @@ async def test_a_continue_whose_archived_request_cannot_be_read_takes_every_limi
     assert _limits(await _continue(state, monkeypatch)) == _STRICT
 
 
-def _marks(log: ConversationLog, before: int) -> tuple[bool | None, bool]:
+def _marks(log: ConversationLog, before: int) -> tuple[bool, bool]:
     from kiro_crew.dashboard.archived_prefix import older_request_marks
 
-    return older_request_marks(log, _KEY, before, "")
+    marks = older_request_marks(log, _KEY, before, "")
+    return marks.is_card(), marks.is_outside()
 
 
 def test_an_archived_request_between_the_windows_own_rows_is_not_passed_over(log):
@@ -1002,22 +1032,9 @@ async def test_a_continue_asks_for_its_request_when_the_load_counted_no_older_ro
 @pytest.mark.parametrize("gone", ["the segment before it", "its own segment"])
 async def test_a_missing_segment_counts_where_it_was(tmp_path, monkeypatch, small, gone):
     """A request newer than the gap is still read; a rotation after the loss hides no gap."""
-    from datetime import datetime, timedelta
-
     from chat_test_helpers import _make_state
 
-    from kiro_crew import history_files
-
-    seconds = iter(range(100))
-
-    class Clock(datetime):
-        """A second later on each call: a segment's name is its second, freed by the loss."""
-
-        @classmethod
-        def now(cls, tz=None):
-            return datetime(2026, 1, 1) + timedelta(seconds=next(seconds))
-
-    monkeypatch.setattr(history_files, "datetime", Clock)
+    _segments_a_second_apart(monkeypatch)
     state = _make_state(tmp_path)
     log = state.conversation_log
     path = log._path(_KEY)
@@ -1047,3 +1064,513 @@ async def test_a_continue_asks_an_earlier_file_whose_archive_is_gone(tmp_path, m
         path.unlink()
 
     assert _limits(await _continue(state, monkeypatch)) == _STRICT
+
+
+def _steer(i: int, sender: str) -> dict:
+    row = _request(i, sender)
+    row["meta"]["steer"] = True
+    return row
+
+
+def _completion(i: int) -> dict:
+    """A sub-agent's completion, stored under ``user`` as older builds did."""
+    row = _row(i, "user", "[Subagent completion event]\nAgent a1 (helper)\n\nDone")
+    row["meta"]["subagentCompletion"] = {"kind": "single", "agentId": "a1", "outcome": "ok"}
+    return row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", list(_LIMITS))
+@pytest.mark.parametrize("archived", [False, True])
+@pytest.mark.parametrize("joined", ["a steer", "a completion"])
+async def test_a_row_that_opened_no_turn_does_not_answer_for_the_request(
+    tmp_path, monkeypatch, small, sender, archived, joined
+):
+    """The window holds a user row, but the prompt that opened its turn lies before it."""
+    from chat_test_helpers import _make_state
+
+    state = _make_state(tmp_path)
+    count = 5 if archived else 600
+    rows = [_request(0, sender), *_tools(1, count)]
+    rows.append(_steer(count + 1, "owner") if joined == "a steer" else _completion(count + 1))
+    rows += [*_tools(count + 2, 5), _row(count + 7, "assistant", "so far")]
+    _write_rows(state.conversation_log, rows, drop=2 if archived else 0)
+
+    entry = await _continue(state, monkeypatch, [joined == "a steer"])
+
+    assert _limits(entry) == _LIMITS[sender]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["the window", "the archive"])
+@pytest.mark.parametrize("sender", ["another person", "card"])
+async def test_a_steer_keeps_its_own_stricter_mark(tmp_path, monkeypatch, small, sender, where):
+    from chat_test_helpers import _make_state
+
+    state = _make_state(tmp_path)
+    rows = [_request(0, "owner"), *_tools(1, 1), _steer(2, sender), *_tools(3, 20)]
+    rows += [_steer(23, "owner"), _row(24, "assistant", "so far")]
+    _write_rows(state.conversation_log, rows, drop=2 if where == "the window" else 3)
+
+    entry = await _continue(state, monkeypatch, [True] * (2 if where == "the window" else 1))
+
+    assert _limits(entry) == _LIMITS[sender]
+
+
+@pytest.mark.asyncio
+async def test_a_mark_of_the_crews_own_archived_row_counts(tmp_path, monkeypatch, small):
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+    state = _make_state(tmp_path)
+    wake = _row(1, "inject", "a loop woke the chat")
+    wake["meta"][OUTSIDE_TEXT_META_KEY] = True
+    rows = [_request(0, "owner"), wake, *_tools(2, 20), _row(22, "assistant", "so far")]
+    _write_rows(state.conversation_log, rows, drop=3)
+
+    assert _limits(await _continue(state, monkeypatch)) == _LIMITS["another person"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opened_by", ["nobody seen", "the crew", "another after the crew"])
+@pytest.mark.parametrize("lost", ["its segment", "its text", "its reach", "its trace"])
+async def test_a_request_that_cannot_be_found_takes_both_limits(
+    tmp_path, monkeypatch, small, opened_by, lost
+):
+    """Unless the window says that the crew's own row opened the turn, in the chat's mode."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import card_send, prompt_above
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    count = 700 if lost == "its reach" else 20
+    wake = _row(count + 1, "inject", "a loop woke the chat")
+    later = _row(count + 2, "inject", "another loop woke it")
+    if opened_by != "nobody seen":
+        wake["meta"][OUTSIDE_TEXT_META_KEY] = False
+    if opened_by == "another after the crew":
+        later["meta"][OUTSIDE_TEXT_META_KEY] = True
+    first = _tools(0, 1)[0] if lost == "its trace" else _request(0, "owner")
+    rows = [first, *_tools(1, count), wake, later, _steer(count + 3, "owner")]
+    rows.append(_row(count + 4, "assistant", "so far"))
+    _write_rows(log, rows, drop=0 if lost == "its reach" else 3)
+    if lost == "its segment":
+        rotated_segment_paths(log._dir, log._path(_KEY).stem)[0].unlink()
+    elif lost == "its text":
+        _damage(log, 0)
+    for module in (card_send, prompt_above):
+        monkeypatch.setattr(module, "PROMPT_ABOVE_SCAN_ROWS", 50)
+
+    entry = await _continue(state, monkeypatch, [True])
+
+    assert _limits(entry) == (_LIMITS["owner"] if opened_by == "the crew" else _STRICT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["another person", "card"])
+async def test_a_window_that_lets_go_of_its_request_keeps_its_limits(
+    tmp_path, monkeypatch, small, sender
+):
+    """An idle chat's window may shrink while Continue asks about its sub-agents."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import chat_handlers
+
+    state = _make_state(tmp_path)
+    rows = [_request(0, sender), *_tools(1, 20), _row(21, "assistant", "so far")]
+    _write_rows(state.conversation_log, rows)
+
+    async def shrinks(_state, slot, *_args):
+        del slot.messages[:5]
+        return None
+
+    monkeypatch.setattr(chat_handlers, "_subagents_attached_response", shrinks)
+
+    assert _limits(await _continue(state, monkeypatch, [False])) == _LIMITS[sender]
+
+
+def _said(i: int, outside: bool, role: str = "inject") -> dict:
+    """A row of the crew's own that says whether its run took no chat mode."""
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+    row = _row(i, role, "a loop woke the chat")
+    row["meta"][OUTSIDE_TEXT_META_KEY] = outside
+    return row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", ["in the window", "in the archive"])
+@pytest.mark.parametrize("sender", list(_LIMITS))
+async def test_the_newest_row_that_says_so_answers_across_window_and_archive(
+    tmp_path, monkeypatch, small, newer, sender
+):
+    """The crew's row says its run took the chat's mode; an older mark does not override it.
+    A card's mark still counts."""
+    from chat_test_helpers import _make_state
+
+    state = _make_state(tmp_path)
+    rows = [_request(0, sender), _said(1, True), _said(2, False), *_tools(3, 20)]
+    rows.append(_row(23, "assistant", "so far"))
+    _write_rows(state.conversation_log, rows, drop=2 if newer == "in the window" else 3)
+
+    limits = _limits(await _continue(state, monkeypatch))
+
+    assert limits == _LIMITS["card" if sender == "card" else "owner"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "gone, kept",
+    [("missing", True)]
+    + [(how, kept) for how in ("damaged", "emptied", "all but its header") for kept in (0, 1)],
+)
+async def test_a_continue_takes_no_request_from_the_file_before_a_gap(
+    tmp_path, monkeypatch, small, gone, kept
+):
+    """A record that is *kept* names what is gone; without it the file left tells."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.history_archive_text import _record_file
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    newer = [_request(2, "card"), *_tools(3, 20), _row(23, "assistant", "so far")]
+    _two_files(log, [_request(0, "owner"), _row(1, "assistant", "ok")], newer, drop=(0, 2))
+    stem = log._path(_KEY).stem
+    (path,) = rotated_segment_paths(log._dir, stem)
+    if gone == "missing":
+        path.unlink()
+    elif gone == "damaged":
+        _damage(log, 0)
+    elif gone == "emptied":
+        path.write_bytes(b"")
+    else:
+        _cut(path, "no row holds this")
+    if not kept:
+        _record_file(log._dir, stem).unlink()
+
+    # The window does not reach over the gap into the older file.
+    assert _limits(await _continue(state, monkeypatch)) == _STRICT
+
+
+# -- a segment that is not what was written ------------------------------------
+
+
+def _cut(path, kept: str) -> None:
+    """Drop every row of the segment *path* that does not hold *kept*; its header stays."""
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join([lines[0], *(x for x in lines[1:] if kept.encode() in x)]))
+
+
+@pytest.mark.parametrize("read", ["streamed", "parsed", "settled"])
+@pytest.mark.parametrize("told_by", ["header", "record"])
+def test_a_shortened_segment_gives_out_no_row(log, monkeypatch, read, told_by):
+    """The rows it still holds may be older than those it lost."""
+    from kiro_crew import history_archive_tail
+
+    rows = [_request(0, "owner"), *_tools(1, 5), _request(6, "card"), *_tools(7, 100)]
+    _write_rows(log, rows, drop=7)
+    (path,) = rotated_segment_paths(log._dir, log._path(_KEY).stem)
+    _cut(path, '"m0"')
+    if told_by == "record":
+        header, rest = path.read_text(encoding="utf-8").split("\n", 1)
+        fields = {k: v for k, v in json.loads(header).items() if k != "count"}
+        path.write_text(json.dumps(fields) + "\n" + rest, encoding="utf-8")
+    if read == "parsed":
+        monkeypatch.setattr(history_archive_tail, "rotated_row_count", lambda *_a: None)
+    elif read == "settled":
+        monkeypatch.setattr(history_archive_tail, "_ATTEMPTS", 0)
+
+    def seen(rows):
+        return [row["meta"]["mid"] for row in rows if row["role"] == "user"]
+
+    given = history_archive_tail.newest_first(log, _KEY, seen, all_recorded=True)
+
+    assert given == ([], False)
+
+
+def test_a_shortened_segment_leaves_other_reads_as_they_were(log):
+    from kiro_crew import history_archive_tail
+
+    rows = [_request(0, "owner"), *_tools(1, 5), _request(6, "card"), *_tools(7, 100)]
+    _write_rows(log, rows, drop=7)
+    _cut(rotated_segment_paths(log._dir, log._path(_KEY).stem)[0], '"m0"')
+
+    given, whole = history_archive_tail.newest_first(log, _KEY, lambda rows: sum(1 for _ in rows))
+
+    assert (given, whole) == (101, True)
+
+
+# -- what retention says of a segment it removes --------------------------------
+
+
+def _sensitive(log: ConversationLog) -> bool:
+    from kiro_crew.history_consolidation_skills import _rotated_session_touched_sensitive
+
+    return _rotated_session_touched_sensitive(log, _KEY)
+
+
+def _expire(log: ConversationLog, count: int | None = None) -> int:
+    """A retention sweep that finds the oldest *count* segments due; how many it removed."""
+    from kiro_crew.history_archive_text import remove_expired_segments
+
+    stem = log._path(_KEY).stem
+    due = rotated_segment_paths(log._dir, stem)[:count]
+    return remove_expired_segments(log._dir, {stem: due}, time.time() + 60)
+
+
+def _worked(log: ConversationLog, tool: str = "ls", *, drops: tuple[int, ...] = (20,)) -> None:
+    rows = [_row(0, "tool", tool), *(_row(n, "user", f"message {n}") for n in range(1, 60))]
+    _write_rows(log, rows)
+    for drop in drops:
+        assert log._maybe_rotate(log._path(_KEY), _KEY, drop_at_most=drop) == drop
+
+
+@pytest.mark.parametrize("tool, sensitive", [("ls", False), ("read ~/.aws/credentials", True)])
+def test_the_guard_keeps_its_answer_past_retention(log, monkeypatch, tool, sensitive):
+    _segments_a_second_apart(monkeypatch)
+    _worked(log, tool, drops=(20, 10))
+    assert _sensitive(log) is sensitive
+
+    assert _expire(log, 1) == 1
+    assert _sensitive(log) is sensitive
+    # The note outlives what rewrites the record: a rotation and a full read.
+    log._maybe_rotate(log._path(_KEY), _KEY, drop_at_most=5)
+    log.read_rotated_messages(_KEY)
+    assert _sensitive(ConversationLog(base_dir=log._dir)) is sensitive
+
+    assert _expire(log) == 2
+    assert rotated_segment_paths(log._dir, log._path(_KEY).stem) == []
+    assert _sensitive(log) is sensitive
+
+
+@pytest.mark.parametrize(
+    "lost", ["by hand", "shortened", "emptied, never counted", "the record too"]
+)
+def test_the_guard_takes_a_segment_lost_without_a_note_as_not_clear(log, monkeypatch, caplog, lost):
+    from kiro_crew.history_archive_text import _record_file
+
+    _segments_a_second_apart(monkeypatch)
+    _worked(log, drops=(20, 10))
+    stem = log._path(_KEY).stem
+    first = rotated_segment_paths(log._dir, stem)[0]
+    if lost == "shortened":
+        _cut(first, "message 1")
+    elif lost == "emptied, never counted":
+        first.write_bytes(b"")
+        _record_file(log._dir, stem).unlink()
+    else:
+        first.unlink()
+    if lost == "the record too":
+        _record_file(log._dir, stem).write_text("{", encoding="utf-8")
+
+    with caplog.at_level("INFO", logger="kiro_crew.history"):
+        assert _sensitive(log) and _sensitive(log)
+        log.read_rotated_messages(_KEY)
+        log._maybe_rotate(log._path(_KEY), _KEY, drop_at_most=5)
+        assert _sensitive(log)
+
+    told = caplog.text.count("dashboard:chat-1 is taken as sensitive")
+    assert told == (0 if lost in ("shortened", "emptied, never counted") else 1)
+
+
+@pytest.mark.parametrize("fails", ["the read", "the note", "the note's file"])
+def test_a_segment_that_could_not_be_noted_stays_for_the_next_sweep(log, monkeypatch, fails):
+    import errno
+
+    from kiro_crew import history_archive_tail, history_archive_text
+
+    def refuse(*_a, **_k):
+        raise OSError(errno.EIO, "disk")
+
+    _worked(log)
+    target = {
+        "the read": (history_archive_tail, "segment_rows_newest_first"),
+        "the note": (history_archive_text, "_write_record"),
+        "the note's file": (history_archive_text, "atomic_write"),
+    }[fails]
+    with monkeypatch.context() as patch:
+        patch.setattr(*target, refuse)
+        assert _expire(log) == 0
+    assert len(rotated_segment_paths(log._dir, log._path(_KEY).stem)) == 1
+    assert _sensitive(log) is False
+
+    assert _expire(log) == 1
+    assert _sensitive(log) is False
+
+
+def test_a_segment_that_goes_during_the_check_is_still_seen(log, monkeypatch):
+    """Retention writes its note, then removes: the check must not read them the other way."""
+    from kiro_crew import history_archive_tail
+
+    _worked(log, "read ~/.aws/credentials")
+    for name in ("has_archive", "lost_archive"):
+        real = getattr(history_archive_tail, name)
+
+        def then_expires(*args, _real=real, **kwargs):
+            found = _real(*args, **kwargs)
+            _expire(log)
+            return found
+
+        monkeypatch.setattr(history_archive_tail, name, then_expires)
+
+    assert _sensitive(log) is True
+
+
+def test_a_segment_that_goes_while_the_archive_is_listed_is_still_seen(log, monkeypatch):
+    """The walk lists the segments, then asks the record which are gone."""
+    from kiro_crew import history_archive_tail
+
+    _worked(log, "read ~/.aws/credentials", drops=(20, 10))
+    for name in ("recorded_segments", "rotated_segment_paths"):
+        real = getattr(history_archive_tail, name)
+
+        def then_expires(*args, _real=real, **kwargs):
+            found = _real(*args, **kwargs)
+            _expire(log, 1)
+            return found
+
+        monkeypatch.setattr(history_archive_tail, name, then_expires)
+
+    def touched(rows):
+        return any("credentials" in row["content"] for row in rows)
+
+    found, whole = history_archive_tail.newest_first(
+        log, _KEY, touched, all_recorded=True, clear_gone=True
+    )
+    assert found or not whole
+
+
+def test_a_late_write_does_not_replace_a_record_it_could_not_read(log, monkeypatch):
+    from kiro_crew import history_archive_text
+
+    _worked(log)
+    record = history_archive_text._record_file(log._dir, log._path(_KEY).stem)
+    before = record.read_bytes()
+    unread = {"dashboard_chat-1__00000000-000000.jsonl": history_archive_text._NOT_READ}
+    monkeypatch.setattr(history_archive_text, "_load_record", lambda _path: ("", unread))
+
+    history_archive_text._save_record(record, "mid:m1", {})
+
+    assert record.read_bytes() == before
+
+
+def test_a_segment_only_the_record_shows_as_cut_is_noted_as_not_clear(log):
+    _worked(log)
+    (path,) = rotated_segment_paths(log._dir, log._path(_KEY).stem)
+    header, rest = path.read_text(encoding="utf-8").split("\n", 1)
+    fields = {k: v for k, v in json.loads(header).items() if k != "count"}
+    path.write_text(json.dumps(fields) + "\n" + rest.split("\n", 1)[1], encoding="utf-8")
+
+    assert _expire(log) == 1
+    assert _sensitive(log) is True
+
+
+@pytest.mark.parametrize("tool, sensitive", [("ls", False), ("read ~/.aws/credentials", True)])
+def test_a_late_write_of_an_older_reading_keeps_the_note(log, tool, sensitive):
+    from kiro_crew.history_archive_text import _load_record, _record_file, _save_record
+
+    _worked(log, tool)
+    record = _record_file(log._dir, log._path(_KEY).stem)
+    head, segments = _load_record(record)
+    assert _expire(log) == 1
+
+    _save_record(record, head, segments)
+
+    assert _sensitive(log) is sensitive
+
+
+def test_a_record_that_failed_to_read_once_is_not_replaced(log, monkeypatch):
+    import errno
+    from pathlib import Path
+
+    from kiro_crew.history_archive_text import _record_file
+
+    _worked(log, drops=(20, 10))
+    assert _expire(log, 1) == 1
+    record = _record_file(log._dir, log._path(_KEY).stem)
+    real, before = Path.read_text, record.read_bytes()
+
+    def fails(self, *args, **kwargs):
+        if self == record:
+            raise OSError(errno.EIO, "disk")
+        return real(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", fails)
+        assert _expire(log) == 0
+        log.read_rotated_messages(_KEY)
+        assert _sensitive(log) is True
+
+    assert record.read_bytes() == before
+    assert _sensitive(log) is False
+
+
+@pytest.mark.parametrize("damage", ["a cut row", "an odd row"])
+def test_a_damaged_segment_still_expires_and_is_not_clear(log, damage):
+    _worked(log)
+    if damage == "a cut row":
+        _damage(log, 0)
+    else:
+        (path,) = rotated_segment_paths(log._dir, log._path(_KEY).stem)
+        with open(path, "a", encoding="utf-8") as segment:
+            segment.write(json.dumps({"role": ["tool"], "content": "ls"}) + "\n")
+
+    assert _expire(log) == 1
+    assert _sensitive(log) is True
+
+
+def test_a_segment_the_record_never_counted_is_noted_too(log):
+    from kiro_crew.history_archive_text import _record_file, rotated_row_count
+
+    _worked(log, "read ~/.aws/credentials")
+    live = log._path(_KEY)
+    _record_file(log._dir, live.stem).unlink()
+
+    assert _expire(log) == 1
+    assert _sensitive(log) is True
+    assert rotated_row_count(log._dir, live.stem, live) == 0
+
+
+def test_a_noted_segment_that_stayed_is_read_as_before(log, monkeypatch):
+    from kiro_crew import history_archive_text
+    from kiro_crew.history_archive_rows import read_rotated_range
+
+    _worked(log)
+    live = log._path(_KEY)
+    with monkeypatch.context() as patch:
+        patch.setattr(history_archive_text, "_unlink_all", lambda _paths: 0)
+        assert _expire(log) == 0
+
+    assert history_archive_text.rotated_row_count(log._dir, live.stem, live) == 20
+    assert [r["meta"]["mid"] for r in read_rotated_range(log._dir, live, 18, 20)] == ["m18", "m19"]
+    history_archive_text.retain_segments(
+        log._dir, live.stem, rotated_segment_paths(log._dir, live.stem)
+    )
+    assert history_archive_text.rotated_row_count(log._dir, live.stem, live) == 20
+
+
+def test_a_note_does_not_stand_for_the_request_of_a_continue(log):
+    """Clear says nothing about who asked."""
+    rows = [_request(0, "owner"), *_tools(1, 5), _request(6, "card"), *_tools(7, 100)]
+    _write_rows(log, rows, drop=7)
+    assert _expire(log) == 1
+
+    with pytest.raises(OSError):
+        _marks(log, 50)
+
+
+@pytest.mark.asyncio
+async def test_the_chats_delete_takes_its_notes_along(log):
+    from kiro_crew.history_archive_text import _record_file
+
+    _worked(log)
+    assert _expire(log) == 1
+    record = _record_file(log._dir, log._path(_KEY).stem)
+    assert record.exists()
+
+    assert await asyncio.to_thread(log.delete_session, _KEY)
+    assert not record.exists()

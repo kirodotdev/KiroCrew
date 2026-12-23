@@ -142,6 +142,8 @@ def read_window_tail(conv_log: ConversationLog, key: str, window: int) -> Window
         # The full read finds where the rows after the last archived one start.
         if counts is None or any(counts[1:]):
             return None
+        if any(restored_rows.archive_gap(conv_log, k) for k in keys[1:]):
+            return None
         if any(_may_hold_transient_rows(conv_log, k) for k in keys):
             return None
     except Exception:  # noqa: BLE001 -- the full read is the authority; let it answer
