@@ -18,11 +18,13 @@ from __future__ import annotations
 import hashlib
 import hmac as _hmac
 import logging
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import artifacts_source_link as _source_link
-from kiro_crew import milestones
+from kiro_crew import hooks, milestones
 from kiro_crew.artifact_store import dashboard_package as _dashboard
 from kiro_crew.artifact_store import records as _records
 from kiro_crew.artifact_store import rules as _rules
@@ -156,6 +158,73 @@ def _note_created(store: ArtifactStore, stamp: str) -> None:
     mark, when = _created_high_water.get(key), _instant(stamp)
     if mark is not None and when is not None and when > mark:
         _created_high_water[key] = when
+
+
+def _write_back_can_replace(real: str) -> bool:
+    """True when the write-back could replace *real*: the file is writable and its folder
+    can be opened and written."""
+    folder = os.path.dirname(real)
+    return os.access(real, os.W_OK) and os.access(folder, os.R_OK | os.W_OK | os.X_OK)
+
+
+def refuse_source_over_cap(
+    store: ArtifactStore, source_path: str, source_root: str = "", *, for_save: bool = True
+) -> None:
+    """Refuse to replace a linked file larger than :data:`MAX_CONTENT_BYTES`.
+
+    The live read of such a file stops at the cap, so any text built from it (a
+    save from the page, an agent's update, a revert to a version a Snapshot read)
+    holds only the first part, and writing it back would cut off the rest. The
+    size is read off the file now, so a file that grew after it was read is
+    refused too.
+
+    The size is the opened descriptor's, through the same descriptor-pinned read
+    the live read uses, so only a file that read would accept is measured: a
+    regular file with one link, opened without following a link, whose real path
+    lies inside the allowed roots and is not sensitive, and whose pointer as given
+    the live read does not refuse as written. Any other is left to the
+    write-back, which does not replace it and keeps the save as the artifact's own
+    copy, so nothing about it is reported. With *for_save* (the default) the file
+    and its folder must also be writable, since the write-back renames a new file
+    into that folder and keeps a save it cannot write as a copy; relocate passes
+    ``for_save=False``, because linking any file over the cap serves only its first
+    part.
+    """
+    from kiro_crew.platform_compat import names_a_verbatim_only_file, strip_extended_length_prefix
+    from kiro_crew.security import as_written_refusal
+
+    try:
+        resolved = Path(source_path).expanduser().resolve()
+        if names_a_verbatim_only_file(resolved):
+            return
+        p = strip_extended_length_prefix(resolved)
+        handed = os.path.abspath(os.path.expanduser(source_path))
+        if as_written_refusal(str(p), pre_resolved=True, handed=handed):
+            return
+        allowed = store.allowed_source_roots(source_root)
+        containing = next((r for r in allowed if p == r or p.is_relative_to(r)), None)
+        if containing is None:
+            return
+        # A zero-byte limit reads at most one byte, and a file holding more is
+        # answered with the opened descriptor's size.
+        hooks.safe_read_file_bytes_nolink(
+            str(p),
+            within_root=str(containing),
+            max_bytes=0,
+            opened_path_allowed=_write_back_can_replace if for_save else None,
+        )
+        return
+    except hooks.FileTooLargeError as exc:
+        size = exc.size
+    except (OSError, ValueError, RuntimeError):
+        # RuntimeError: a symlink loop, which ``resolve`` raises before Python 3.13.
+        return
+    if size is not None and size > MAX_CONTENT_BYTES:
+        raise ArtifactValidationError(
+            f"the linked file {Path(source_path).name} is over the {MAX_CONTENT_BYTES}-byte "
+            "limit for a file Kiro Crew can save back to: only its first part can be read, "
+            "so saving would cut off the rest; nothing was written"
+        )
 
 
 def _checked_fields(
@@ -637,6 +706,12 @@ def update(
                     f"artifact {slug!r} changed since it was read; refetch and re-base",
                     current_token=art.content_token,
                 )
+        # Before anything is written: new content for a live pointer replaces the
+        # whole file, so a file past the read cap is refused here, under the lock.
+        # A pending mirror's write-back is a compare-and-swap on a capped read, which
+        # refuses a file past the cap and keeps the save as the artifact's own copy.
+        if content is not None and live_pointer and not art.source_mirror_pending:
+            refuse_source_over_cap(self, art.source_path, art.source_root)
         changed_content = False
         # True when this call READ art.content off source_path (snapshot path), so
         # it must not be written back; see the snapshot branch below.
