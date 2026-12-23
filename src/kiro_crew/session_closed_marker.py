@@ -17,7 +17,7 @@ def persisted_session_closed(
     """*slot_key*'s saved closed marker: True closed, False open, None unknown.
 
     The transcript is found the way the open-tab restore finds it
-    (``restore_drivers._open_slot_transcript_key``): the one the open-tab snapshot
+    (``chat_persistence._open_slot_transcript_key``): the one the open-tab snapshot
     recorded, else by name (``slot_transcript_key``: a cron tab's ``cron:<id>``, a
     channel tab's stem). *transcripts* is that snapshot's map; None reads it.
 
@@ -26,13 +26,12 @@ def persisted_session_closed(
     """
     if conv_log is None:
         return None
-    from kiro_crew.dashboard.chat_persistence_parts.restore_drivers import (
-        _open_slot_transcript_key,
-    )
+    from kiro_crew.dashboard import chat_persistence  # the facade owns the parts
 
     if transcripts is None:
         transcripts = _open_slot_transcripts()
-    meta, readable = conv_log.get_metadata_status(_open_slot_transcript_key(transcripts, slot_key))
+    key = chat_persistence._open_slot_transcript_key(transcripts, slot_key)
+    meta, readable = conv_log.get_metadata_status(key)
     if not readable or not meta:
         return None
     return bool(meta.get("closed"))
