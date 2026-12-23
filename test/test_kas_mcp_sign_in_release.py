@@ -296,8 +296,13 @@ def shared_engine(runtime_fabric_on, monkeypatch, tmp_path):
     """An engine two chats share, each reset it is sent, and the answer to the next one."""
     from kiro_crew.acp import kas_mcp_sign_in_line_fabric
 
-    monkeypatch.setattr(kas_mcp_sign_in_line_fabric, "_waits_for_sign_in", lambda *_a: True)
     api = SimpleNamespace(sent=[], answer=asyncio.Event(), secrets=None, signs_in=True)
+    # A session waits until a sign-in of its own was sent, which connects it.
+    monkeypatch.setattr(
+        kas_mcp_sign_in_line_fabric,
+        "_waits_for_sign_in",
+        lambda _runtime, sid, _name: (sid, True) not in api.sent,
+    )
 
     async def send_and_await(method, params, timeout=0):
         api.sent.append((params["sessionId"], params["startOAuth"]))
@@ -363,3 +368,37 @@ async def test_a_server_of_the_same_name_elsewhere_still_gets_its_sign_in(shared
     await _all_ended(runtime)
     assert shared_engine.sent == [("s1", True), ("s2", True)]
     assert held[-1], "its reset must not delete the saved sign-in"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["ready", "failed"])
+async def test_a_chat_in_line_waits_for_a_consent_still_open(shared_engine, monkeypatch, ends):
+    """The engine answers 60 s in with the page still open: no grant exists yet."""
+    from kiro_crew.acp import kas_mcp_sign_in_line_fabric as line
+
+    states = {"s1": "awaiting_auth", "s2": "awaiting_auth", "s3": "awaiting_auth"}
+
+    def listed(_runtime: Any, session_id: str, _server: str, bucket: str) -> bool:
+        if session_id != "s1" and (session_id, True) in shared_engine.sent:
+            return bucket == "ready"
+        return states[session_id] == bucket
+
+    monkeypatch.setattr(line, "_CONSENT_POLL_SECS", 0)
+    monkeypatch.setattr(line, "_listed", listed)
+    monkeypatch.setattr(
+        line, "_waits_for_sign_in", lambda r, s, n: listed(r, s, n, "awaiting_auth")
+    )
+    runtime = await shared_engine.start()
+    first, second, third = (_asks(runtime, sid) for sid in ("s1", "s2", "s3"))
+    first._offer_mcp_sign_in()
+    second._offer_mcp_sign_in()
+    shared_engine.answer.set()
+    await async_wait_until(lambda: line._OPEN.get(runtime))
+    third._offer_mcp_sign_in()  # one that asks now waits too, with the slot free
+    assert shared_engine.sent == [("s1", True)] and runtime._mcp_sign_in is None
+    states["s1"] = ends
+    await _all_ended(runtime)
+    if ends == "ready":
+        assert sorted(shared_engine.sent[1:]) == [("s2", False), ("s3", False)]
+    else:
+        assert shared_engine.sent[1] == ("s2", True)
