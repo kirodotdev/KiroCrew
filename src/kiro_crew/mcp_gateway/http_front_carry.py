@@ -208,7 +208,7 @@ def note_handshake(grant: Any, session: Any, reply: Any) -> None:
     """*session*'s client was given *reply* to its ``initialize``."""
     if isinstance(reply, dict) and isinstance(reply.get("result"), dict):
         session.told = digest(reply["result"])
-        session.on_stateful = functools.partial(changed, grant)
+        session.on_state_changed = functools.partial(changed, grant)
         changed(grant)
 
 
