@@ -15292,8 +15292,8 @@ publishing its slot (`chat_sandbox_floor`). `open(sandbox=...)` accepts `auto`,
 `standard`, `cc`, `strict` or `off`, ordered by governance's sandbox scale
 (`off < standard < cc < strict`, `auto` read as `standard`). Unknown requests raise
 `SandboxFloorRefused(code="unknown_sandbox")`. A new chat cannot request less than
-the gateway (`sandbox_looser_than_gateway`). An omitted floor preserves ordinary
-open behavior; `off` adds no record.
+the gateway (`sandbox_looser_than_gateway`). An omitted floor (`None`) preserves
+ordinary open behavior; `off` adds no record; an empty name is unknown.
 
 A live slot, saved app metadata **even without messages**, or a saved floor makes
 this an existing chat. Its saved floor must already cover the request; otherwise
@@ -15306,8 +15306,8 @@ Records live in `vouched-executions/<sha256>.floor.json`, separate from executio
 vouches. The digest names the canonical session-key stem without its letter case,
 and the payload the stem it was made for: on macOS and Windows two spellings name
 one transcript, so both are held to one record, on every volume. `open` refuses the
-other spelling, and a floor for a key a live slot has in another letter case
-(`live_case_alias_reason`). This existing
+other spelling, and a floor for a key a live slot (`live_case_alias_reason`) or a
+saved transcript has in another letter case. This existing
 directory is hidden from sandboxes and refused by agent file tools. `save_floor`
 creates an absent record with an atomic write, synced with its directory, or checks
 an existing record without overwriting it. A process lock is enough: `GatewayLock`
@@ -15331,7 +15331,7 @@ guard without marking restoration complete. Starts recheck bad records skipped
 at boot. Every start reads its saved floor and linked source records off-loop.
 `bind_transcript` carries cached source floors to a linked key without IO. Restore
 can seed a missing linked target record but never overwrite an existing one;
-the effective cached floor includes the stricter linked source. Sub-agents snapshot
+the effective cached floor includes the stricter linked source while its slot is live. Sub-agents snapshot
 their parent's floor at start, with no live parent chain. Finished runs drop only
 unowned child cache entries. A later start restores and inherits again.
 

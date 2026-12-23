@@ -172,6 +172,8 @@ async def test_cancelled_open_finishes_floor_and_slot(tmp_path, monkeypatch):
     write = chat_sandbox_floor.save_floor
 
     def parked(*args, **kwargs):
+        if args[0] != SESSION:
+            return write(*args, **kwargs)
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(30), "floor write never released"
         result = write(*args, **kwargs)
@@ -303,6 +305,8 @@ async def test_refused_open_io_leaves_cache_unlocked_and_keeps_a_live_raise(tmp_
         assert acquired == [True], "floor I/O holds the loop's cache lock"
 
     def parked(*args, **kwargs):
+        if args[0] != SESSION:
+            return write(*args, **kwargs)
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(30), "floor write never released"
         return write(*args, **kwargs)
@@ -776,6 +780,8 @@ async def test_pending_open_survives_delete_between_write_and_mint(tmp_path, mon
     write = chat_sandbox_floor.save_floor
 
     def parked(*args, **kwargs):
+        if args[0] != SESSION:
+            return write(*args, **kwargs)
         written = write(*args, **kwargs)
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(10), "the open was never released"
@@ -1149,6 +1155,13 @@ async def test_a_floor_is_not_set_beside_a_live_chat_in_another_letter_case(tmp_
     with pytest.raises(ChatSlotRefused, match="up to letter case"):
         await sdk.open(state, f"{APP}-Job-1", sandbox="strict")
     assert not _path().exists() and list(state._slots) == [KEY]
+    # The same for a chat that is only saved: it stays open to its app.
+    await asyncio.to_thread(state.conversation_log.update_metadata, SESSION, {"app": APP})
+    state._slots.clear()
+    with pytest.raises((ChatSlotRefused, chat_sandbox_floor.SandboxFloorRefused)):
+        await sdk.open(state, f"{APP}-Job-1", sandbox="strict")
+    assert not _path().exists()
+    assert (await sdk.open(state, KEY))[1]
 
 
 @pytest.mark.asyncio
@@ -1161,6 +1174,9 @@ async def test_a_transcript_with_unreadable_metadata_gets_no_floor(tmp_path, mon
         await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
     assert refused.value.code == "sandbox_floor_fixed"
     assert state.get_slot(KEY) is None and not _path().exists()
+    with pytest.raises(chat_sandbox_floor.SandboxFloorRefused) as empty:
+        await ChatSlotSDK(APP).open(state, f"{APP}-job-2", sandbox="")
+    assert empty.value.code == "unknown_sandbox"
 
 
 @pytest.mark.asyncio
@@ -1175,6 +1191,8 @@ async def test_a_delete_during_a_reopen_refuses_the_reopen(tmp_path, monkeypatch
     read = chat_sandbox_floor.read_floor
 
     def parked(key):
+        if key != SESSION:
+            return read(key)
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(30), "floor read never released"
         return read(key)

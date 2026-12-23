@@ -88,8 +88,8 @@ def strictest(*modes: object) -> str:
 
 
 def judged_floor(value: object, gateway_mode: str) -> str:
-    """Validate a new chat's requested floor; an omitted floor raises nothing."""
-    if value is None or value == "":
+    """Validate a new chat's requested floor; ``None`` asks for none."""
+    if value is None:
         return ""
     scale = _scale()
     name = tier_name(value)
@@ -150,6 +150,13 @@ def read_floor(session_key: str) -> str:
 def other_spelling(session_key: str) -> bool:
     """Whether the saved record was made for this key in another letter case. Blocking."""
     return _read_record(session_key)[0] not in ("", _stem(session_key))
+
+
+def saved_in_another_case(log: Any, session_key: str) -> bool:
+    """Whether *log* holds a transcript of this key in another letter case. Blocking."""
+    stem, key = _stem(session_key), _key(session_key)
+    names = (path.stem for path in log._dir.glob("*.jsonl"))
+    return any(name != stem and name.casefold() == key for name in names)
 
 
 def _read_record(session_key: str) -> tuple[str, str]:
@@ -286,7 +293,7 @@ async def restore_saved_floor(session_key: str) -> None:
 
     sources = _sources(session_key)
 
-    def restore() -> None:
+    def restore() -> str:
         with _WRITE_LOCK:
             saved = {key: read_floor(key) for key in sources}
             for key, floor in saved.items():
@@ -295,14 +302,21 @@ async def restore_saved_floor(session_key: str) -> None:
             if not saved[_key(session_key)] and inherited:
                 save_floor(session_key, inherited)
             note_floor(session_key, inherited)
+            return inherited
 
     while True:
         try:
-            await asyncio.to_thread(restore)
+            inherited = await asyncio.to_thread(restore)
         except OSError as exc:
             raise UnknownMemoryStore(f"{exc}; the session was not started") from exc
         current = _sources(session_key)
         if current.issubset(sources):
+            # Every link is read now, so a slot that left the session no longer counts.
+            with _CACHE_LOCK:
+                if inherited:
+                    _FLOORS[_key(session_key)] = inherited
+                else:
+                    _FLOORS.pop(_key(session_key), None)
             return
         sources.update(current)
 
@@ -333,9 +347,11 @@ def applied_tier(runtime: Any) -> str:
 def refuse_below_floor(runtime: Any, session_key: str | None) -> None:
     """Refuse a too-loose process; never restart it or tighten the operator's opt-in.
 
-    A process that asked for the floor passes even with no recorded tier: that is a host
-    whose operator allows unsandboxed runs. It cannot follow one that was confined, since
-    ``sandbox_wrap.detect_backend`` keeps a working backend for the gateway's life.
+    A process that asked for the floor passes even with no recorded tier: a host whose
+    operator allows unsandboxed runs, or a gateway that itself runs in a looser sandbox.
+    ``agent.sandbox: strict`` runs there too; ``status`` reports ``""`` and the app
+    decides. It cannot follow a confined process, since ``sandbox_wrap.detect_backend``
+    keeps a working backend for the gateway's life.
     """
     from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
 

@@ -536,6 +536,24 @@ async def test_link_after_restore_before_factory_keeps_warmed_floor(tmp_path, mo
 
 
 @pytest.mark.asyncio
+async def test_a_closed_links_floor_leaves_the_session_it_was_on(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.transcript_binding import bind_transcript
+
+    state = _make_state(tmp_path)
+    share_store(monkeypatch, state)
+    target = "cron:own-floor"
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, target, "standard")
+    await _strict_record(state, "dashboard:linked")
+    slot = state.get_or_create_slot(name="linked")
+    slot.linked_session_key = target
+    bind_transcript(state, slot)
+    assert await started_tier(target) == "strict"
+    state._slots.clear()
+    assert chat_sandbox_floor.tier_name(await started_tier(target)) == "standard"
+    assert chat_sandbox_floor.read_floor(target) == "standard"
+
+
+@pytest.mark.asyncio
 async def test_a_linked_floor_never_reads_as_none_while_it_is_saved(tmp_path, monkeypatch):
     """A start that reads the floor during the record's slow write still sees it."""
     from kiro_crew import atomic_write

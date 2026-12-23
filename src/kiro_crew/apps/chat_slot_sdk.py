@@ -533,7 +533,7 @@ class ChatSlotSDK:
         existing = state.get_slot(key)
         if existing is not None:
             self._require_own(existing)
-            if not sandbox:
+            if sandbox is None:
                 await _load_window(existing)
                 return existing, False
         log = state.conversation_log
@@ -591,18 +591,20 @@ class ChatSlotSDK:
                     raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
                 known = existing is not None or provider is not None or saved_meta or saved
                 # A transcript whose metadata cannot be read is still a chat.
-                if known or (requested and log is not None and log.has_log(own_key)):
+                if known or (sandbox is not None and log is not None and log.has_log(own_key)):
                     floors.check_fixed_floor(saved, requested)
                     return saved
                 if self.is_legacy_key(key):
                     raise ChatSlotRefused(f"{key!r} is a legacy key: its saved chat is gone")
                 floor = (
-                    floors.judged_floor(
+                    ""
+                    if sandbox is None
+                    else floors.judged_floor(
                         sandbox, _host("kiro_crew.sandbox", "configured_sandbox_mode")()
                     )
-                    if sandbox
-                    else ""
                 )
+                if floor and log is not None and floors.saved_in_another_case(log, own_key):
+                    raise ChatSlotRefused(f"a saved chat has the key {key!r} up to letter case")
                 if floor:
                     # Cache publication waits for the winning slot's mint on the loop.
                     created_floor = floor
@@ -675,7 +677,7 @@ class ChatSlotSDK:
                         await asyncio.to_thread(floors.discard_open_floor, own_key, created_floor)
                     raise
 
-        result = await run_to_completion(publish()) if sandbox else await publish()
+        result = await (publish() if sandbox is None else run_to_completion(publish()))
         if result is not None:
             return result
         # The lock is released before retrying the ordinary ownership/legacy checks.
