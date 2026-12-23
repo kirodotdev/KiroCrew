@@ -6976,7 +6976,9 @@ The mechanism is one extra window plus one env value, applied at three seams:
   the fabric off) keeps the directory itself, so its files stay where it left them:
   `open_folder(recorded=True)`, asked by its own process's launch or its join of one on
   that directory, puts a plain file at the
-  folder's name, and every later start reads that. A session that stays on the directory is
+  folder's name, and every later start reads that. It also records the files at the top of
+  the directory as the chat's, before another chat can join the process; they move only
+  once no session is on that process, whose temporary files are there too. A session that stays on the directory is
   sent it by name too, since the process's own environment holds the folder of the chat that
   started it (the ownership check below still hands back no directory two chats'
   trees recorded). A chat placed on a process that does not mount the directory it was
@@ -6986,8 +6988,9 @@ The mechanism is one extra window plus one env value, applied at three seams:
   AWS helper's folder. So a gateway restart, which hands a shared engine's directory back to
   none of its chats, does not empty their folders. The resume says which directory it was
   (`note_earlier`, from `_recorded_tree_of_own_session_tree`); loose files in a directory
-  several chats recorded go to nobody. The moves follow no link and replace no file: an
-  entry whose name is taken arrives as `<name>.from-<directory>`. One durable record says
+  several chats recorded go to nobody. The moves follow no link and replace no file: when
+  the chat already has a folder in the new window, what comes from another directory goes
+  into `earlier-<directory>` inside it, a name the host itself says is free. One durable record says
   where a chat's files are: the index row `\x00files` (session key to the directories that
   hold its files, `agent_scratch_trees_fabric.Place`). It is written for every owner with a
   folder before a shared directory's bindings are weighed (`note_owners`), so the first
@@ -6997,8 +7000,11 @@ The mechanism is one extra window plus one env value, applied at three seams:
   second start of it or a sub-agent it started may be using now (`_in_use`: the live
   processes its owner marker names) is left as it is and recorded the same way; a
   sub-agent whose process has ended holds nothing back. Before each scratch sweep
-  `hold_from_sweep` marks in use the directories of hibernated chats, until their idle
-  timeout passes, and those a move is still owed from, for seven days. With the fabric off
+  `sweep_scratch` marks in use the directories of hibernated chats, until their idle
+  timeout passes, and those a move is still owed from, for seven days; when they cannot be
+  told, that pass sweeps nothing. An index that cannot be read is never taken for an empty
+  one: what a chat's start wants recorded waits in the process and is laid over the index
+  by the next write that lands. No entry is dropped for size. With the fabric off
   the row is not read, and the next index write drops it. An absolute path into the old directory, written down before the move, no
   longer resolves; `$KIROCREW_SCRATCH` does. A folder that cannot be made (a link at its name, a window that
   is gone) leaves the session on the window. Limits: only the Kiro engine takes a
