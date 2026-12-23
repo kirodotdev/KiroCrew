@@ -139,7 +139,6 @@ async def test_channel_adoption_restores_the_transcripts_floor(tmp_path, monkeyp
     assert slot is not None
     assert effective_session_key(slot) == target
     assert await started_tier(target) == "strict"
-    assert chat_sandbox_floor.read_floor(target) == "strict"
 
 
 @pytest.mark.asyncio
@@ -599,30 +598,21 @@ async def test_a_closed_links_floor_leaves_the_session_it_was_on(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_a_linked_floor_never_reads_as_none_while_it_is_saved(tmp_path, monkeypatch):
-    """A start that reads the floor during the record's slow write still sees it."""
-    from kiro_crew import atomic_write
+async def test_a_link_lends_its_floor_and_writes_none(tmp_path, monkeypatch):
     from kiro_crew.dashboard.transcript_binding import bind_transcript
 
     state = _make_state(tmp_path)
     share_store(monkeypatch, state)
-    own, target = "dashboard:linked", "cron:busy-target"
+    own, target = "dashboard:linked", "cron:no-floor"
     await _strict_record(state, own)
     slot = state.get_or_create_slot(name="linked")
     slot.linked_session_key = target
     bind_transcript(state, slot)
-    seen = []
-    write = atomic_write.atomic_write
-
-    def observed(path, *args, **kwargs):
-        if path == chat_sandbox_floor.floor_path(target):
-            seen.append(chat_sandbox_floor.session_tier("auto", target))
-        return write(path, *args, **kwargs)
-
-    monkeypatch.setattr(atomic_write, "atomic_write", observed)
-    await chat_sandbox_floor.restore_saved_floor(target)
-    assert seen == ["strict"]
-    assert chat_sandbox_floor.read_floor(target) == "strict"
+    assert await started_tier(target) == "strict"
+    assert not chat_sandbox_floor.floor_path(target).exists()
+    state._slots.clear()
+    assert await started_tier(target) == "auto"
+    assert chat_sandbox_floor.read_floor(own) == "strict"
 
 
 def _handoff_manager(monkeypatch, *, shared=False):
@@ -953,7 +943,7 @@ async def test_below_floor_claim_refuses_without_restarting_or_holding_a_permit(
             ) as caught:
                 await manager.get_or_create(key)
             assert caught.value.code == "chat_below_sandbox_floor"
-            assert "message was not sent" in str(caught.value)
+            assert "needs the strict sandbox" in str(caught.value)
             for shown in (_transport_error_text, _user_safe_failure_reason):
                 assert "Open a new chat" in (shown(caught.value) or "")
             slot = SimpleNamespace(key="floor-refusal", _app="floor", append=Mock())
@@ -969,11 +959,7 @@ async def test_below_floor_claim_refuses_without_restarting_or_holding_a_permit(
             )
             await _on_error(turn, caught.value)
             assert "Open a new chat" in slot.append.call_args.args[1]
-            assert slot.append.call_args.kwargs["meta"] == {
-                "code": "chat_below_sandbox_floor",
-                "notice": "chat_below_sandbox_floor",
-                "notice_args": {"level": "strict"},
-            }
+            assert slot.append.call_args.kwargs["meta"] == {"code": "chat_below_sandbox_floor"}
             record_failure.assert_not_awaited()
         else:
             assert (await manager.get_or_create(key))[0] is provider

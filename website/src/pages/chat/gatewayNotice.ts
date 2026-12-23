@@ -127,7 +127,6 @@ const NOTICE_FAMILIES = {
   first_event_wait: { role: 'notice', card: 'notice', tone: 'info' },
   workflow_no_reply: { role: 'notice', card: 'notice', tone: 'info' },
   crew_name_undispatchable: { role: 'error', card: 'error' },
-  chat_below_sandbox_floor: { role: 'error', card: 'error' },
   code_channel_worktree_not_ready: { role: 'error', card: 'error' },
   remote_crew_read_only: { role: 'error', card: 'error' },
   cron_run_read_only: { role: 'error', card: 'error' },
@@ -246,7 +245,6 @@ const COPY_KEY = {
   first_event_wait: 'pages.chat.gatewayNotice.first_event_wait',
   workflow_no_reply: 'pages.chat.gatewayNotice.workflow_no_reply',
   crew_name_undispatchable: 'pages.chat.gatewayNotice.crew_name_undispatchable',
-  chat_below_sandbox_floor: 'pages.chat.gatewayNotice.chat_below_sandbox_floor',
   code_channel_worktree_not_ready: 'pages.chat.gatewayNotice.code_channel_worktree_not_ready',
   remote_crew_read_only: 'pages.chat.gatewayNotice.remote_crew_read_only',
   cron_run_read_only: 'pages.chat.gatewayNotice.cron_run_read_only',
@@ -609,10 +607,6 @@ const LEGACY: readonly Legacy[] = [
   },
   { re: /^This thread's crew name cannot be dispatched\. Rename or recreate the Crew Member\.$/u, token: 'crew_name_undispatchable' },
   { re: /^This thread's crew name cannot be dispatched\. Rename or recreate the Bot\.$/u, token: 'crew_name_undispatchable' },
-  {
-    re: /^This chat needs sandbox level (?<level>\w+), but its running session has a looser one, so the message was not sent\. Open a new chat\.$/u,
-    token: 'chat_below_sandbox_floor',
-  },
   {
     re: /^This code channel's worktree is not ready, so the message was not run\. Send it again in a moment\.$/u,
     token: 'code_channel_worktree_not_ready',

@@ -6507,7 +6507,7 @@ Decision + lifecycle:
   session creation and the bounded MCP wait, `refuse_below_floor` checks the
   returned client's runtime against the parent's floor. A lower requested mode
   with an unknown or insufficient applied tier raises `ChatBelowSandboxFloor`,
-  naming the required level and saying “Open a new chat.” Only that returned session is
+  saying to open a new chat and naming the required level. Only that returned session is
   closed; the host is not killed, replaced or retried. A governance-clamped
   sufficient runtime passes, as does a sufficient request with an unmeasured or
   `off` applied tier under the operator's opt-in. Dedicated starts pass through

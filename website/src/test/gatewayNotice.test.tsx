@@ -378,10 +378,6 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
     expect(resolveGatewayNotice(row('error', 'session_reconnect_give_up'), [], 0)).toEqual({ card: 'error', text: GN.session_reconnect_give_up })
     expect(resolveGatewayNotice(row('error', 'compaction_retrying'), [], 0)).toEqual({ card: 'error', text: GN.compaction_retrying })
     expect(resolveGatewayNotice(row('error', 'crew_name_undispatchable'), [], 0)).toEqual({ card: 'error', text: GN.crew_name_undispatchable })
-    expect(resolveGatewayNotice(row('error', 'chat_below_sandbox_floor', { level: 'strict' }), [], 0)).toEqual({
-      card: 'error',
-      text: 'This chat needs sandbox level strict, but its running session has a looser one, so the message was not sent. Open a new chat.',
-    })
     expect(resolveGatewayNotice(row('error', 'code_channel_worktree_not_ready'), [], 0)).toEqual({ card: 'error', text: GN.code_channel_worktree_not_ready })
   })
 

@@ -349,7 +349,6 @@ def test_every_unresolved_site_has_its_wording_pinned() -> None:
 
 def _run_time_wording() -> dict[str, list[str]]:
     """The wording of each token whose site picks its text at run time."""
-    from kiro_crew.chat_sandbox_floor import ChatBelowSandboxFloor
     from kiro_crew.dashboard.chat_runner import (
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_RETRY_TEXT,
@@ -360,7 +359,6 @@ def _run_time_wording() -> dict[str, list[str]]:
     # The acp_recovery module reads the give-up text through chat_runner at run
     # time, so the source scan above cannot resolve it.
     return {
-        "chat_below_sandbox_floor": [str(ChatBelowSandboxFloor("strict"))],
         "session_reconnect_give_up": [SESSION_NOT_FOUND_GIVE_UP_TEXT],
         "session_reconnecting": [SESSION_NOT_FOUND_RETRY_TEXT],
         "credentials_reloading": [CREDENTIAL_RELOAD_RETRY_NOTICE],

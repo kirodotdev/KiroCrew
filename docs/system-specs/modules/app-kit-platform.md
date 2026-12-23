@@ -15330,9 +15330,9 @@ Boot restore warms valid records before publishing slots, off-loop in the async
 driver while `restoring_open_slots` is held. Failure or cancellation clears that
 guard without marking restoration complete. Starts recheck bad records skipped
 at boot. Every start reads its saved floor and linked source records off-loop.
-`bind_transcript` carries cached source floors to a linked key without IO. Restore
-can seed a missing linked target record but never overwrite an existing one;
-the effective cached floor includes the stricter linked source while its slot is live. Sub-agents snapshot
+`bind_transcript` carries cached source floors to a linked key without IO. A link
+lends its floor while its slot is live and writes no record: only a creating `open`
+does, so the session it was linked to returns to its own floor. Sub-agents snapshot
 their parent's floor at start, with no live parent chain. Finished runs drop only
 unowned child cache entries. A later start restores and inherits again.
 
@@ -15342,17 +15342,15 @@ live-process decision: refuse only when the floor exceeds the **requested**
 `sandbox_mode` and the normalized recorded `sandbox_level` is unknown or lower.
 A governance-clamped sufficient process passes. A sufficient requested mode with
 an empty or `off` applied tier still honors the operator's unwrapped-exec opt-in.
-The exception is `ChatBelowSandboxFloor(code="chat_below_sandbox_floor")`; it names
-the required level, says the message was not sent, and ends with
-“Open a new chat.” It never restarts, evicts or retries the process. Allocation
+The exception is `ChatBelowSandboxFloor(code="chat_below_sandbox_floor")`: “Open a new
+chat to send this. This one needs the strict sandbox.” It never restarts, evicts or retries the process. Allocation
 return gates release the turn permit and leave the process registered; a refused
 shared child closes only its own newly returned session. `try_acquire` returns
 False without acquiring a permit. Its channel compaction callers retain their
 busy response, and deferred model switches remain deferred; `is_retiring` keeps
 its account-change meaning.
 
-The dashboard appends the typed diagnostic, localized through the
-`chat_below_sandbox_floor` notice, without recording a runtime failure or
+The dashboard appends the typed diagnostic without recording a runtime failure or
 triggering recovery. A turn an app started with
 `chat_slots.send` ends the same way: its task finishes and the row carries the code. The chat
 channels show the same sentence. A steer into a running turn is not written to such

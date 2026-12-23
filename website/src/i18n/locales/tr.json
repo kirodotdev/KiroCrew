@@ -11682,7 +11682,6 @@
         "credentials_reload_failed": "Ajan, yeniden başlatmanın ardından bulut kimlik bilgilerini yine yükleyemedi. Önce bunları düzeltin, ardından mesajınızı yeniden gönderin. Sağlayıcının iletisi: {{detail}}",
         "credentials_reloading": "Ajan bulut kimlik bilgilerini yükleyemedi — bunları yeniden yüklemek için ajan yeniden başlatılıyor…",
         "crew_name_undispatchable": "Bu ileti dizisinin ekip adı gönderilemiyor. Botu yeniden adlandırın veya yeniden oluşturun.",
-        "chat_below_sandbox_floor": "Bu sohbet için {{level}} korumalı alan düzeyi gerekiyor, ancak çalışan oturumun düzeyi daha gevşek olduğundan mesaj gönderilmedi. Yeni bir sohbet açın.",
         "crew_turn_no_permit": "Bu ekibin turu hiç başlamadı: boş bir arka plan turu yuvası bekledi ve vazgeçti. Hiçbir şey çalıştırılmadı ve hiçbir şey geri alınmadı. Ekip, bir sonraki sinyalinde veya boşta döngüsünde yeni bir tur alır; filo sınırda kuyruğa giriyorsa `dashboard.max_background_turns` değerini yükseltin.",
         "cron_run_read_only": "Bu zamanlanmış görev çalıştırmasının dökümü burada okunabilir ancak yanıtlanamaz. Devamını getirmek için yeni bir sohbet başlatın.",
         "deferred_followup": "Yanıt bir güncelleme vaat ediyor, ancak ajanı uyandıracak hiçbir şey kurulmadı. O güncellemeyi istediğinizde bir mesaj gönderin veya ajandan bir izleyici kurmasını isteyin.",

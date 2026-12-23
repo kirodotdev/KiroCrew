@@ -4978,7 +4978,6 @@
         "harness_api_retry_status": "HTTP {{status}}",
         "first_event_wait": "The model sent nothing back for {{seconds}} s after the message was sent.",
         "crew_name_undispatchable": "This thread's crew name cannot be dispatched. Rename or recreate the bot.",
-        "chat_below_sandbox_floor": "This chat needs sandbox level {{level}}, but its running session has a looser one, so the message was not sent. Open a new chat.",
         "code_channel_worktree_not_ready": "This code channel’s worktree is not ready yet. Send the message again in a moment.",
         "remote_crew_read_only": "This chat ran on a remote crew and is read-only now. Open the crew's own session to keep going.",
         "cron_run_read_only": "This cron run's transcript can be read here but not replied to. Start a new chat to follow up on it.",

@@ -58,11 +58,7 @@ class ChatBelowSandboxFloor(UnknownMemoryStore):
     code = "chat_below_sandbox_floor"
 
     def __init__(self, floor: str) -> None:
-        super().__init__(
-            f"This chat needs sandbox level {floor}, but its running session has a looser one, "
-            "so the message was not sent. Open a new chat."
-        )
-        self.floor = floor
+        super().__init__(f"Open a new chat to send this. This one needs the {floor} sandbox.")
 
 
 def _scale() -> tuple[str, ...]:
@@ -209,13 +205,11 @@ def warm_saved_floors() -> None:
             logger.warning("Cannot warm sandbox floor %s", path, exc_info=True)
 
 
-def save_floor(
-    session_key: str, floor: str, sources: Iterable[str] = (), *, cache: bool = True
-) -> str:
+def save_floor(session_key: str, floor: str, *, cache: bool = True) -> str:
     """Create one absent record, or check the existing immutable record. Blocking.
 
-    Linked sources can seed an absent target, never overwrite one. Cache refresh
-    follows a successful read/write, so a refused request changes nothing.
+    Only a creating ``open`` calls it. Cache refresh follows a successful read/write,
+    so a refused request changes nothing.
     """
     from kiro_crew import atomic_write, platform_compat
 
@@ -225,7 +219,7 @@ def save_floor(
         if saved:
             check_fixed_floor(saved, floor)
         else:
-            saved = strictest(floor, *(read_floor(source) for source in sources))
+            saved = floor
             if saved:
                 path = floor_path(key)
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -299,7 +293,7 @@ def opening(state: Any, keys: Iterable[str]) -> Iterator[None]:
 
 
 async def restore_saved_floor(session_key: str) -> None:
-    """Read the key and linked records, creating only an absent linked target."""
+    """Read the key's record and those of the chats linked to it now; write none."""
     if not session_key or session_key.startswith("subagent:"):
         return
 
@@ -325,8 +319,6 @@ async def restore_saved_floor(session_key: str) -> None:
                     _FLOORS[key] = inherited
                 else:
                     _FLOORS.pop(key, None)
-            if inherited and not saved[key]:
-                await asyncio.to_thread(save_floor, session_key, "", sources)
     except OSError as exc:
         raise UnknownMemoryStore(f"{exc}; the session was not started") from exc
 

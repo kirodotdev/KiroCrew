@@ -11040,7 +11040,6 @@
         "harness_api_retry_status": "HTTP {{status}}",
         "first_event_wait": "Das Modell hat {{seconds}} s lang nach dem Senden der Nachricht nichts zurückgeschickt.",
         "crew_name_undispatchable": "Der Crew-Name dieses Threads kann nicht verwendet werden. Benenne den Bot um oder erstelle ihn neu.",
-        "chat_below_sandbox_floor": "Dieser Chat braucht die Sandbox-Stufe {{level}}, aber seine laufende Sitzung hat eine lockerere. Die Nachricht wurde deshalb nicht gesendet. Öffne einen neuen Chat.",
         "code_channel_worktree_not_ready": "Der Worktree dieses Code-Kanals ist noch nicht bereit. Sende die Nachricht gleich noch einmal.",
         "remote_crew_read_only": "Dieser Chat lief auf einer entfernten Crew und ist jetzt schreibgeschützt. Öffne die eigene Sitzung der Crew, um weiterzumachen.",
         "cron_run_read_only": "Das Transkript dieses Cron-Laufs kann hier gelesen, aber nicht beantwortet werden. Starte einen neuen Chat, um daran anzuknüpfen.",

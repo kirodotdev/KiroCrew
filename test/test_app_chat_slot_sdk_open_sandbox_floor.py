@@ -1052,7 +1052,8 @@ async def test_cancelled_retirement_finishes_every_alias(tmp_path, monkeypatch):
 
     state = _state(tmp_path, monkeypatch)
     keys = (SESSION, "cron:retired-alias")
-    await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, "strict", keys)
+    for key in keys:
+        await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
     entered, release = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
     unlink = Path.unlink

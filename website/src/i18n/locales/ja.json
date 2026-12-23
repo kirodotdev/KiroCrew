@@ -10795,7 +10795,6 @@
         "harness_api_retry_status": "HTTP {{status}}",
         "first_event_wait": "メッセージの送信後 {{seconds}} 秒間、モデルから何も返ってきませんでした。",
         "crew_name_undispatchable": "このスレッドのクルー名は使用できません。Bot の名前を変更するか、作り直してください。",
-        "chat_below_sandbox_floor": "このチャットにはサンドボックスレベル {{level}} が必要ですが、実行中のセッションのレベルはそれより緩いため、メッセージは送信されませんでした。新しいチャットを開いてください。",
         "code_channel_worktree_not_ready": "このコードチャンネルの worktree はまだ準備できていません。少し待ってからメッセージをもう一度送信してください。",
         "remote_crew_read_only": "このチャットはリモートのクルーで実行されたため、現在は読み取り専用です。続けるにはクルー自身のセッションを開いてください。",
         "cron_run_read_only": "この cron 実行の記録はここで読めますが、返信はできません。続けるには新しいチャットを開始してください。",

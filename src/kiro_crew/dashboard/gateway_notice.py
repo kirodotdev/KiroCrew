@@ -114,9 +114,6 @@ GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_CREW_MODE = "agent_switch_blocked_crew_mode"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_CHANNEL = "agent_switch_blocked_channel"
 GATEWAY_NOTICE_CHANNEL_MESSAGE_NOT_RUN = "channel_message_not_run"
 GATEWAY_NOTICE_CREW_NAME_UNDISPATCHABLE = "crew_name_undispatchable"
-# A message to a process below the chat's fixed sandbox floor (``chat_sandbox_floor``).
-# ``notice_args``: ``level``, the floor.
-GATEWAY_NOTICE_CHAT_BELOW_SANDBOX_FLOOR = "chat_below_sandbox_floor"
 GATEWAY_NOTICE_CODE_CHANNEL_WORKTREE_NOT_READY = "code_channel_worktree_not_ready"
 GATEWAY_NOTICE_REMOTE_CREW_READ_ONLY = "remote_crew_read_only"
 GATEWAY_NOTICE_CRON_RUN_READ_ONLY = "cron_run_read_only"
