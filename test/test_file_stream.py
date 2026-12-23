@@ -569,3 +569,202 @@ async def test_an_open_past_its_ceiling_answers_and_closes_the_late_file_off_the
         assert closed.wait(5)
     assert [t.name for t in closed_on] == ["file-stream-close"]
     assert closed_on[0] is not loop_thread
+
+
+# --- a mount that stops answering mid-stream ---
+
+_FILES = "kiro_crew.dashboard.handlers.files"
+
+
+async def _get_stream_body(path, *, read_started=None, **kwargs):
+    """GET a media stream; returns (status, bytes received, ended short)."""
+    import asyncio
+
+    import aiohttp
+
+    from kiro_crew.testing.wait import async_wait_until, finished
+
+    real_wait_for = asyncio.wait_for
+    stall_timeout = 1234.0
+
+    async def wait_for(awaitable, timeout):
+        if read_started is None or timeout is not stall_timeout:
+            return await real_wait_for(awaitable, timeout)
+        task = asyncio.ensure_future(awaitable)
+        try:
+            # Admission must finish before the chunk deadline can expire.
+            await async_wait_until(
+                read_started.is_set,
+                describe=lambda: "the stalled chunk read never started",
+            )
+            return await real_wait_for(task, timeout=0)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def get():
+        received = bytearray()
+        short = False
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get("/api/file-stream", params={"path": str(path)}, **kwargs)
+            try:
+                async for chunk in resp.content.iter_any():
+                    received.extend(chunk)
+            except aiohttp.ClientPayloadError:
+                short = True
+            return resp.status, bytes(received), short
+
+    with (
+        patch(
+            "kiro_crew.dashboard.handlers._validate_dashboard_path",
+            return_value=str(path),
+        ),
+        patch(f"{_FILES}._DOWNLOAD_CHUNK_STALL_SECS", stall_timeout),
+        patch("asyncio.wait_for", wait_for),
+    ):
+        return await finished(get(), "media stream response and close")
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_chunk_read_holds_no_default_worker_and_ends_the_stream(
+    tmp_path, mock_sel
+):
+    """A seek-and-read that never returns runs on the transfer pool and is cut off.
+
+    On the shared default executor each abandoned stream would park a worker
+    every ``asyncio.to_thread`` caller in the gateway needs.
+    """
+    import threading
+
+    f = tmp_path / "demo.mp4"
+    f.write_bytes(_MP4_BYTES)
+    release = threading.Event()
+    read_started = threading.Event()
+    expired: list[str] = []
+    ran_on: list[str] = []
+
+    def hung_read(fobj, offset, n):
+        ran_on.append(threading.current_thread().name)
+        read_started.set()
+        if not release.wait(90):
+            expired.append("stalled chunk read was not released")
+        return b""
+
+    try:
+        with patch(f"{_FILES}._media_read_chunk", hung_read):
+            status, body, short = await _get_stream_body(
+                f, read_started=read_started, headers={"Range": "bytes=512-"}
+            )
+    finally:
+        release.set()
+        assert not expired, expired
+    assert status == 206
+    assert short and body == b""
+    assert ran_on and ran_on[0].startswith("mc-pathxfer")
+    errors = [c.kwargs.get("error") for c in mock_sel.log_tool_invocation.call_args_list]
+    assert "read_stalled" in errors
+
+
+@pytest.mark.asyncio
+async def test_after_a_stall_the_close_is_deferred_to_its_own_thread(tmp_path, mock_sel):
+    """The abandoned read still holds the file, so its close is never awaited.
+
+    The fake close blocks until released, as a close does behind a read stuck
+    holding the buffer lock: a handler that awaited it would never return.
+    """
+    import io
+    import threading
+
+    from kiro_crew.dashboard.handlers import files
+
+    f = tmp_path / "demo.mp4"
+    f.write_bytes(_MP4_BYTES)
+    release = threading.Event()
+    read_started = threading.Event()
+    closing = threading.Event()
+    expired: list[str] = []
+    close_threads: list[str] = []
+    real_fdopen = os.fdopen
+
+    class _Locked(io.BufferedReader):
+        def close(self):
+            close_threads.append(threading.current_thread().name)
+            closing.set()
+            if not release.wait(90):
+                expired.append("deferred close was awaited before release")
+            super().close()
+
+    def locked_fdopen(fd, mode="r", *a, **k):
+        if mode == "rb":
+            return _Locked(io.FileIO(fd, "r"))
+        return real_fdopen(fd, mode, *a, **k)
+
+    def hung_read(fobj, offset, n):
+        read_started.set()
+        if not release.wait(90):
+            expired.append("stalled chunk read was not released")
+        return b""
+
+    real_probe = files._run_path_probe
+    pooled_closes: list[object] = []
+
+    async def spy_probe(fn, *args, **kwargs):
+        if getattr(fn, "__name__", "") == "close":
+            pooled_closes.append(fn)
+        return await real_probe(fn, *args, **kwargs)
+
+    try:
+        with (
+            patch(f"{_FILES}._media_read_chunk", hung_read),
+            patch(f"{_FILES}._run_path_probe", spy_probe),
+            patch("os.fdopen", locked_fdopen),
+        ):
+            status, body, short = await _get_stream_body(f, read_started=read_started)
+        assert status == 200 and short and body == b""
+        assert pooled_closes == []
+        assert closing.wait(30), "deferred close never started"
+        assert close_threads == ["file-stream-close"]
+    finally:
+        release.set()
+        assert not expired, expired
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_stream_reads_and_closes_on_the_transfer_pool(tmp_path, mock_sel):
+    """Every seek, read and the close of a stream stay off the default executor."""
+    import io
+    import threading
+
+    payload = b"\x00\x00\x00\x20ftypisom" + bytes(range(256)) * 1200
+    f = tmp_path / "long.mp4"
+    f.write_bytes(payload)
+    threads: list[str] = []
+    real_fdopen = os.fdopen
+
+    class _Spy(io.BufferedReader):
+        def seek(self, *a, **k):
+            threads.append(threading.current_thread().name)
+            return super().seek(*a, **k)
+
+        def read(self, *a, **k):
+            threads.append(threading.current_thread().name)
+            return super().read(*a, **k)
+
+        def close(self):
+            threads.append(threading.current_thread().name)
+            super().close()
+
+    def spy_fdopen(fd, mode="r", *a, **k):
+        if mode == "rb":
+            return _Spy(io.FileIO(fd, "r"))
+        return real_fdopen(fd, mode, *a, **k)
+
+    with patch("os.fdopen", spy_fdopen):
+        status, body, short = await _get_stream_body(f, headers={"Range": "bytes=100-"})
+    assert status == 206 and not short
+    assert body == payload[100:]
+    # The open-and-sniff runs on the probe pool; everything after it on the
+    # transfer pool. No call lands on the loop's default executor.
+    assert threads
+    assert all(n.startswith(("mc-pathprobe", "mc-pathxfer")) for n in threads), threads
+    assert threads[-1].startswith("mc-pathxfer")
