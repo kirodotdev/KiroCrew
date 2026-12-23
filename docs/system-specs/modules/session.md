@@ -7776,12 +7776,12 @@ vs Windows `msvcrt`). On POSIX the behavior is unchanged.
 
 ## Bytecode-Cache GC (periodic sweep hook)
 
-The desktop app launches an unpackaged or Linux gateway with
-`PYTHONPYCACHEPREFIX` pointed at `<data home>/cache/pycache`; a packaged macOS or
-Windows build passes an empty prefix instead (adjacent caches), and macOS also sets
+The desktop app starts every gateway with an empty `PYTHONPYCACHEPREFIX`
+(adjacent caches), and a packaged macOS build also sets
 `PYTHONDONTWRITEBYTECODE=1` so nothing is written inside the signed bundle
-(`website/electron/gateway-env.js`). CPython only ever adds to that PEP 3147 mirror, so the
-periodic sweep in `_cleanup_loop()` owns eviction: it calls
+(`website/electron/gateway-env.js`). `<data home>/cache/pycache` holds the PEP 3147
+mirror of installs whose gateway kept its bytecode there. CPython only ever adds to
+such a mirror, so the periodic sweep in `_cleanup_loop()` owns eviction: it calls
 `pycache_gc.prune_pycache` (mtime TTL + oldest-first total-size cap; limits
 owned by `pycache_gc.py`) on the maintenance executor, gated to at most once
 per `PYCACHE_GC_INTERVAL_SECS` because the prune walks the whole cache tree —
@@ -8009,7 +8009,7 @@ Each computation samples `kirocrew.taskq.depth{state}`,
 `kirocrew.taskq.pressure_reason{reason}` -- every attribute a closed-set value.
 
 **Refresh signal.** The verdict is not only computed on request. Every
-computation goes through `handlers/sessions.py::refresh_session_health` (the
+computation goes through `handlers/sessions_parts/health.py::refresh_session_health` (the
 one owner of the payload cache and of the signal), which digests the verdict
 with `health_verdict_fingerprint` and, when the digest differs from the one last
 signalled, broadcasts the WS frame `session_health_changed` with the payload

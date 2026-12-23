@@ -26,6 +26,7 @@ import secrets
 import socket
 import sys
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -244,14 +245,7 @@ class ServerProcess:
 
     def add_bot(self, bot: BotSpec) -> None:
         """Mint *bot*'s keys and restart the server so it knows them."""
-        self.spec = ServerSpec(
-            self.spec.name,
-            self.spec.command,
-            self.spec.env,
-            self.spec.account,
-            (*self.spec.bots, bot),
-            self.spec.channel_type,
-        )
+        self.spec = replace(self.spec, bots=(*self.spec.bots, bot))
         self.action_keys[bot.name] = secrets.token_urlsafe(32)
         self.event_keys[bot.name] = secrets.token_urlsafe(32)
         self.keys_version += 1
@@ -270,14 +264,7 @@ class ServerProcess:
         # Dropped first, so no posting push (``_push_posting``) for it follows the no.
         self.action_keys.pop(name, None)
         self.posted.pop(name, None)
-        self.spec = ServerSpec(
-            self.spec.name,
-            self.spec.command,
-            self.spec.env,
-            self.spec.account,
-            tuple(b for b in self.spec.bots if b.name != name),
-            self.spec.channel_type,
-        )
+        self.spec = replace(self.spec, bots=tuple(b for b in self.spec.bots if b.name != name))
         if self.ready.is_set():
             # Best-effort: the restart below drops the key in any case, and until
             # then the server refuses the Bot's model tools.
@@ -430,6 +417,10 @@ class ServerProcess:
                 ),
             }
         )
+        if self.spec.shared:
+            env["CHANNEL_CONVERSATIONS"] = json.dumps(
+                {b.name: list(b.allow_conversations) for b in self.spec.bots}
+            )
         env.update(self.host_env)
         return env
 

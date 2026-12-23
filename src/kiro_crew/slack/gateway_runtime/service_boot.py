@@ -1334,6 +1334,12 @@ async def run(self: GatewayOrchestrator) -> None:
             self._background_tasks.add(_warn_task)
             _warn_task.add_done_callback(self._background_tasks.discard)
 
+        # An existing Windows workspace root outside the profile becomes owner-only, in a
+        # daemon thread a stopping gateway does not wait for (its next start finishes it).
+        from kiro_crew.workspace_root_lock import start_workspace_root_lock
+
+        start_workspace_root_lock()
+
         # Same contract: name files another account owns, with the repair line.
         from kiro_crew.data_home_owner import warn_if_data_home_not_owned
 

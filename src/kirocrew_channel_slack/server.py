@@ -29,6 +29,8 @@ Environment (all set by the channel host):
   another member's policy, outside an administrator's Slack deny and posture.
 * ``CHANNEL_ACTION_KEYS`` / ``CHANNEL_EVENT_KEYS``: JSON ``{key: bot}``.
 * ``CHANNEL_ALLOW_SENDERS``: JSON ``{bot: [slack user id, ...]}``; deny by default.
+* ``CHANNEL_CONVERSATIONS``: shared servers only, JSON ``{bot: [conversation id, ...]}``;
+  an empty list takes conversations no bot lists. Unset leaves admission sender-only.
 * ``CHANNEL_WORK_DIRS``: JSON ``{bot: absolute dir}``, each bot's session work dir
   under the workspace root. ``download_file`` writes only to its ``received/``, and
   a relative ``upload_file`` path is read from it. A bot not named gets a refusal.
@@ -484,6 +486,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         # Over the relay the queue waits for the gateway's workspace gate: the
         # messages restored just above would otherwise start a turn before it ran.
         held=relay,
+        conversations=(
+            _json_env(env, "CHANNEL_CONVERSATIONS") if "CHANNEL_CONVERSATIONS" in env else None
+        ),
     )
     if relay:
         from kirocrew_channel_slack.relay_feed import RelayFeed
