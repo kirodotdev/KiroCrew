@@ -1407,7 +1407,7 @@ prints the second policy for this build's host policies.
 - **get** — prints full effective config (with defaults resolved) or a single dot-path value
 - **set key value** — sets a value with auto type detection (bool/int/float/JSON/string). Rejects unknown leaf keys.
 - **set --file path** — replaces entire config from a JSON file. File read routed through `hooks.safe_read_file()` (blocks sensitive paths).
-- **edit** — opens a copy of `config.json` in `$EDITOR` (one program name, no arguments; it must wait until the file is closed; on Windows a bare name that `PATH` resolves to a `.cmd` or `.bat` starts by its absolute path, so a launcher such as `code` starts, and an editor that `CreateProcess` cannot start prints one line naming it and exits 1) and saves the result as Kiro Crew's own write, so it takes effect at once. An unchanged copy writes nothing and says the editor must wait until the file is closed (a GUI launcher such as `code` returns at once). Refuses while `config.json` has a pending outside edit, and keeps the edited copy (printing its path) when the result is refused or the editor exits non-zero. Creates default config if missing.
+- **edit** — opens a copy of `config.json` in `$EDITOR` (one program name, no arguments; it must wait until the file is closed; on Windows a bare name that `PATH` resolves to a `.cmd` or `.bat` starts by its absolute path, so a launcher such as `code` starts; on every platform an editor that cannot start prints one line naming it and the rule and exits 1) and saves the result as Kiro Crew's own write, so it takes effect at once. An unchanged copy writes nothing and says the editor must wait until the file is closed (a GUI launcher such as `code` returns at once). Refuses while `config.json` has a pending outside edit, and keeps the edited copy (printing its path) when the result is refused or the editor exits non-zero. Creates default config if missing.
 - **pending** — lists, applies or discards a settings file held for review after an outside edit, with the same writer as Settings > Security (see the table above and [config.md](config.md)).
 
 All write paths emit SEL audit events (`config_get`, `config_set`, `config_set_file`, `config_edit`, and `security.config_pending.apply` / `security.config_pending.discard` with caller `cli`).
@@ -3696,6 +3696,9 @@ pins the contract.
     Linux 2 runs `npx` servers on an nvm Node that does not load.
     `PATH` is the installer's, behind `~/.local/bin`, mise's shims, the nvm
     version bin dirs found on it, and the system dirs (`service_path()`).
+    An installer entry that is not absolute (`.`, `node_modules/.bin`), or
+    that has a control character, is left out, as the cutover's `PATH` leaves
+    it out (`inheritable_path_entry()`).
     Under `sudo`, whose `secure_path` names no nvm dir, entries under root's
     home are dropped and the `SUDO_USER` account's nvm Node is read from its
     passwd home instead: `~/.nvm`, then `~/.config/nvm`, the version

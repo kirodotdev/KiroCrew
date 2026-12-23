@@ -380,6 +380,7 @@ from kiro_crew.subagent_parts.model_choice import (  # noqa: F401
     _resolved_model_of,
     _route_unpinned_start,
     _spawn_effective_model,
+    _spawn_pin_out_of_scope,
     _subagent_default_effort,
     _subagent_default_model,
     _task_kind_pins_model,

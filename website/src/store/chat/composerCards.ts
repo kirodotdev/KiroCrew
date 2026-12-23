@@ -3,6 +3,7 @@
  *  map is keyed by slot and guarded the same way; the frame-driven retirement
  *  of a stateless question card lives with the chat-frame reducer in
  *  chatSlice.ts. */
+import type { DraftAnswers } from '../../utils/questionAnswers'
 import type { PayloadAction } from '@reduxjs/toolkit'
 import type { ChatState, FollowupItem, QuestionNotice } from './state'
 import { isUnsafeKey, safeKey } from './wire'
@@ -242,7 +243,7 @@ export const composerCardReducers = {
     dropReleaseFailedNotice(state, action.payload.slot)
   },
   /** Publish component-local answers for retirement recovery and stateless draft protection. */
-  setQuestionDraft(state: ChatState, action: PayloadAction<{ slot: string; answers: Record<string, string> }>) {
+  setQuestionDraft(state: ChatState, action: PayloadAction<{ slot: string; answers: DraftAnswers }>) {
     if (isUnsafeKey(action.payload.slot)) return
     const key = safeKey(action.payload.slot)
     const card = state.pendingQuestions?.[key]

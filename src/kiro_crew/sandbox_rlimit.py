@@ -772,9 +772,10 @@ async def create_subprocess_limited(
 
     ``group_anchor_fd`` is the read end of a pipe whose write end the caller
     keeps. The shim forks a process that stays in the child's process group,
-    outside the command's own tree, until that pipe reads EOF, so the group's id
-    still names that group when the caller signals it after the command was
-    reaped. It needs the shim; without one the spawn goes ahead with no anchor,
+    outside the command's own tree, until the caller writes the shim's release
+    line, so the group's id still names that group when the caller signals it
+    after the command was reaped. End of file with no release line (the caller
+    died) makes it kill that group. It needs the shim; without one the spawn goes ahead with no anchor,
     which the caller sees as a pipe that nothing reads.
 
     A spawn landing while the launcher interpreter's install tree is being

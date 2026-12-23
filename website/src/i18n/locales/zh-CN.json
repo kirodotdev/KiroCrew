@@ -2239,7 +2239,13 @@
       "copy_user_id": "复制用户 ID",
       "user_id_copied": "已复制",
       "user_id_copy_failed": "复制失败",
-      "usage_window_not_started": "从你的下一个请求开始"
+      "usage_window_not_started": "从你的下一个请求开始",
+      "see_plans": "在 app.kiro.dev 查看套餐",
+      "using_add_on_credits": "正在使用额外额度",
+      "using_bonus_credits": "正在使用赠送额度",
+      "usage_limit_reached": "{{name}} 已用完。{{time}} 后可以继续。",
+      "see_add_on_credits": "在 app.kiro.dev 查看额外额度",
+      "other_add_on_credits": "其他额外额度"
     },
     "agentDropdownList": {
       "active_in_this_session": "在此会话中使用",
@@ -3329,6 +3335,7 @@
       "remove": "移除",
       "save": "保存",
       "submit_all": "全部提交",
+      "submit_all_hint": "{{shortcut}} 发送",
       "toggle_additional_prompt": "添加整体指令",
       "write_a_comment": "写下评论…",
       "comment_on_the_boxed_area": "对框选区域添加评论",
@@ -5344,6 +5351,8 @@
       "custom_answer": "自定义回答",
       "dismiss": "忽略",
       "dismiss_hint": "忽略问题后，智能体将不再等待回答。",
+      "dismiss_hint_short": "忽略后，智能体继续工作，不再等待回答。",
+      "dismiss_hint_short_all_other": "忽略后，智能体跳过全部 {{n}} 个问题，继续工作。",
       "dismiss_question_without_answering": "忽略问题而不回答",
       "n_still_unanswered": "{{count}} 个未回答",
       "next": "下一步",
@@ -8631,6 +8640,7 @@
       "switch_to_remote_crew": "切换到远程 Crew {{n}}",
       "walk_back_mru_history": "回溯 MRU 历史",
       "stop_speaking": "停止朗读",
+      "submit_all_comments": "提交全部评论",
       "toggle_focus_mode": "切换专注模式",
       "toggle_left_sidebar": "切换左侧边栏",
       "toggle_session_panel": "切换会话面板",
@@ -23029,10 +23039,17 @@
       "voice_setup": "请在设置中设置语音输入",
       "take_heard_words": "发送“{{words}}”",
       "not_sent": "未发送",
+      "not_sent_dropped": "未发送。几秒内不点“发送”就会丢弃。",
+      "kept_goes": "{{time}}后丢弃",
+      "allow_at_end": "要允许，请滚动到末尾",
+      "card_needs_ok": "需要你允许",
+      "card_has_question": "有一个问题",
+      "answer_not_sent": "你的回答没有送达。请重新回答。",
       "stop_listening": "停止聆听",
       "stop_voice": "停止朗读",
       "listening_ended": "聆听已停止",
-      "status_speaking": "正在朗读"
+      "status_speaking": "正在朗读",
+      "voice_failed": "语音输入失败"
     },
     "step": {
       "an_app": "某个应用",

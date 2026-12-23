@@ -322,6 +322,7 @@ from kiro_crew.dashboard.file_api.transfer import (  # noqa: F401
     _close_late_media,
     _close_off_loop,
     _download_read_chunk,
+    _media_read_chunk,
     _parse_range_header,
     _stream_unscanned_download,
     api_file_download,

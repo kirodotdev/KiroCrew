@@ -98,6 +98,81 @@ describe('useIslandFit', () => {
     expect(fit.placed).toBe(true)
   })
 
+  it('a yes that names a smaller room keeps the face to it, until a zoom the display holds', async () => {
+    let gives: IslandSize | true = true
+    const report = vi.fn<IslandReport>(async () => gives)
+    content = MARK
+    render(<Content report={report} />)
+    settle(MARK)
+    await act(async () => { await drain() })
+    gives = { width: 480, height: 200 }
+    resize(ISLAND)
+    await act(async () => { await drain() })
+    expect(fit.clamp).toEqual(gives)
+    expect(fit.box).toEqual(gives)
+    report.mockClear()
+    gives = true
+    // The window's own new size, at the same zoom.
+    vi.stubGlobal('innerHeight', 200)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(report).not.toHaveBeenCalled()
+    vi.stubGlobal('devicePixelRatio', window.devicePixelRatio * 0.5)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    await act(async () => { await drain() })
+    expect(report.mock.calls).toEqual([[ISLAND]])
+    expect(fit.clamp).toBeNull()
+    expect(fit.box).toEqual(ISLAND)
+  })
+
+  it('a clamped face follows its display\'s room at one zoom, larger and smaller, and a steady window is told nothing', async () => {
+    // As the shell does: the window takes what the display holds of the size,
+    // the page hears a resize only when it changed, and the answer comes after.
+    let display = 200
+    let asked = MARK
+    const place = () => {
+      const [width, height] = [asked.width, Math.min(asked.height, display)]
+      if (window.innerWidth === width && window.innerHeight === height) return
+      vi.stubGlobal('innerWidth', width)
+      vi.stubGlobal('innerHeight', height)
+      window.dispatchEvent(new Event('resize'))
+    }
+    const report = vi.fn<IslandReport>(async size => {
+      asked = size
+      place()
+      return size.height > display ? { width: size.width, height: display } : true
+    })
+    const displayHolds = async (height: number) => {
+      display = height
+      report.mockClear()
+      await act(async () => { place(); await drain() })
+    }
+    content = MARK
+    render(<Content report={report} />)
+    settle(MARK)
+    await act(async () => { await drain() })
+    report.mockClear()
+    resize(ISLAND)
+    await act(async () => { await drain() })
+    expect(fit.clamp).toEqual({ width: 480, height: 200 })
+    // Its own growth, which the page hears before the answer, asks for nothing more.
+    expect(report.mock.calls).toEqual([[ISLAND]])
+    for (const [height, clamp] of [[250, 250], [1000, null], [220, 220], [180, 180]] as const) {
+      await displayHolds(height)
+      expect(fit.clamp).toEqual(clamp === null ? null : { width: 480, height: clamp })
+      expect(fit.box).toEqual({ width: 480, height: Math.min(height, ISLAND.height) })
+      expect(report.mock.calls).toEqual([[ISLAND]])
+    }
+    // Room the face has no use for, and the same room again, ask for nothing.
+    report.mockClear()
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    await displayHolds(1000)
+    vi.stubGlobal('innerHeight', 900)
+    report.mockClear()
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    await act(async () => { await drain() })
+    expect(report).not.toHaveBeenCalled()
+  })
+
   it('never takes a content with no size', () => {
     const report = vi.fn()
     render(<Content report={report} />)
