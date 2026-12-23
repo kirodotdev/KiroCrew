@@ -32,7 +32,7 @@ vi.mock('../store/chatSlice', async () => {
 
 import EmbedTabStrip from '../components/EmbedTabStrip'
 import { createSlot, setActiveSlot } from '../store/chatSlice'
-import { removeSlotOptimistic, sseSlotsPartial, sseSlotsRestoring } from '../store/dashboardSlice'
+import { removeSlotOptimistic, sseSlots, sseSlotsPartial, sseSlotsRestoring } from '../store/dashboardSlice'
 
 const STORAGE_KEY = 'kirocrew-embed-tabs'
 const STORAGE_INDEX_KEY = 'kirocrew-embed-active-index'
@@ -369,6 +369,17 @@ describe('EmbedTabStrip — deleted slots', () => {
     mockNavigate.mockClear()
     expect(tabTitles()).toEqual(['First Chat'])
     expect(mockNavigate).not.toHaveBeenCalledWith('/embed/sessions')
+  })
+
+  it('drops a closed tab also when the list was empty for a moment while sessions are restored', () => {
+    seed(['chat-9', 'chat-1', 'chat-2'], 2)
+    const store = makeStore({ slots: DEFAULT_SLOTS.filter(s => s.key === 'chat-1') })
+    act(() => { store.dispatch(sseSlotsPartial(true)); store.dispatch(sseSlotsRestoring([1, 4])) })
+    wrap(store)
+    act(() => { store.dispatch(removeSlotOptimistic('chat-1')) })
+    expect(storedTabs()).toEqual(['chat-9', 'chat-1', 'chat-2'])
+    act(() => { store.dispatch(sseSlots([{ key: 'chat-2', title: 'Two', messages: 1, running: false }])) })
+    expect(storedTabs()).toEqual(['chat-9', 'chat-2'])
   })
 
   it('keeps tabs whose sessions are still being restored, and drops one closed meanwhile', () => {

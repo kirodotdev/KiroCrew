@@ -201,9 +201,11 @@ export function useSessionTabs(
   // sessions, only one that was listed and has left it is gone.
   const prevLiveRef = useRef(liveKeys)
   useEffect(() => {
+    // An empty list prunes nothing, so what was listed before it still counts next time.
+    if (liveKeys.size === 0) return
     const prevLive = prevLiveRef.current
     prevLiveRef.current = liveKeys
-    if (!enabled || liveKeys.size === 0) return
+    if (!enabled) return
     // The old session leaving the list is NOT the commit: a delete removes the
     // row before the server answers, and a failed delete brings it back.
     const h = handoffRef.current

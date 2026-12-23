@@ -971,10 +971,9 @@ const dashboardSlice = createSlice({
       // A frame the socket drops as an exact repeat never reaches here, so the
       // mark keeps its hold until the next differing frame; that errs toward
       // keeping a dot.
-      if (!state.unreadDrainHeld) {
-        for (const mark of Object.values(state.slotFetchWriteMark ?? {})) {
-          mark.completeKeys = action.payload.map(s => s.key)
-        }
+      for (const mark of Object.values(state.slotFetchWriteMark ?? {})) {
+        mark.listedKeys = action.payload.map(s => s.key)
+        if (!state.unreadDrainHeld) mark.completeKeys = mark.listedKeys
       }
       // Read before `slotsLoaded` is set: an empty frame is ambiguous, and this
       // is what disambiguates it. Not yet loaded means a reconnect delivered it
@@ -1586,6 +1585,7 @@ const dashboardSlice = createSlice({
           heldKeys: [...(state.slotsHeldKeys ?? [])],
           holdChannels: state.slotsHoldChannels,
           completeKeys: null,
+          listedKeys: [],
         }
         // This request is newer than every add tracked so far, so it is the
         // read a kept session was waiting for.
@@ -1680,13 +1680,13 @@ const dashboardSlice = createSlice({
         // unread drain still runs — that is this path's documented job, and a
         // badge self-heals — but eviction is withheld once the stream is live.
         const fresh = !state.slotsLoaded
-        // A complete frame that arrived while this request was in flight outranks
-        // the reply, so its rows still on screen stay when the reply omits them.
+        // A frame that arrived while this request was in flight outranks the reply,
+        // so its rows still on screen stay when the reply omits them.
         // Kept out of `replyKeys`: the reply did not list them.
         const completeKeys = requestMark?.completeKeys ?? null
         const replyKeys = new Set(rows.map(s => s.key))
-        const complete = new Set(completeKeys)
-        const kept = (state.slots ?? []).filter(s => complete.has(s.key) && !replyKeys.has(s.key))
+        const listed = new Set(requestMark?.listedKeys)
+        const kept = (state.slots ?? []).filter(s => listed.has(s.key) && !replyKeys.has(s.key))
         const applied = retainUnrestored(state, [...rows, ...kept])
         // `awaitCloseOutcome` pairs every fetch already in flight at the 404, so
         // an unfiltered reply was requested afterwards and serialized after the

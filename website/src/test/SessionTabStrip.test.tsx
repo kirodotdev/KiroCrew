@@ -672,6 +672,17 @@ describe('useSessionTabs', () => {
     expect(result.current.tabs).toEqual(['chat-1', 'chat-2'])
   })
 
+  it('drops a closed tab also when the list was empty for a moment while sessions are restored', () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-3', 'chat-1', 'chat-2']))
+    const { result, rerender } = renderHook(
+      ({ live }: { live: { key: string }[] }) => useSessionTabs('chat', 'chat-2', live, true, null, false, null, true),
+      { initialProps: { live: [{ key: 'chat-1' }] } },
+    )
+    rerender({ live: [] })
+    rerender({ live: [{ key: 'chat-2' }] })
+    expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+  })
+
   it('keeps a tab whose session is still being restored, and its pin, and drops one closed meanwhile', () => {
     localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-3', 'chat-1', 'chat-2']))
     localStorage.setItem('mc-session-tabs-pinned-chat', JSON.stringify(['chat-3']))

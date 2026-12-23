@@ -1173,6 +1173,15 @@ describe('a partial slot list', () => {
     expect(keys(state).sort()).toEqual(['chat-1', 'chat-2'])
   })
 
+  it('keeps the rows of a partial list that arrived while an older GET was in flight', () => {
+    // One chat could not be read, so the list stays partial after the restore.
+    let state = run(initial, sseConnected(), fetchSlots.pending('r1'), ...restoring, sseSlots([a, b, c]),
+      sseSlotListHolds({ heldKeys: ['chat-4'], holdChannels: false }), sseSlotsRestoring(null), sseSlots([a, b, c]))
+    // Removed after that list, so the late reply must not bring it back.
+    state = run(state, sseSlotPatch({ slots: [], removed: ['chat-3'] }), fetchSlots.fulfilled([a], 'r1'))
+    expect(keys(state).sort()).toEqual(['chat-1', 'chat-2'])
+  })
+
   it('does not bring back a chat closed meanwhile', () => {
     const state = run(reconnected(), ...restoring, sseSlots([b]),
       sseSlotPatch({ slots: [], removed: ['chat-3'] }), sseSlots([b]))

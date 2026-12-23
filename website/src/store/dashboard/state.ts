@@ -122,14 +122,16 @@ export interface DashboardState extends CloseWatchState {
    *  merely because a complete WebSocket frame arrives before it: the reply may
    *  predate that frame and omit a session it lists. Once such a frame HAS
    *  arrived, its key set (`completeKeys`) is the authority the reply's drain
-   *  defers to, so the reply drains only what both lists omit. Entries leave
-   *  when the request settles. */
+   *  defers to, so the reply drains only what both lists omit. `listedKeys` is
+   *  the key set of the last frame, complete or not: its rows still on screen stay
+   *  when the reply omits them. Entries leave when the request settles. */
   slotFetchWriteMark: Record<string, {
     writeSeq: number
     unreadDrainHeld: boolean
     heldKeys: string[]
     holdChannels: boolean
     completeKeys: string[] | null
+    listedKeys: string[]
   }>
   // Slot keys in the order the session sidebar actually DISPLAYS them
   // (pinned-first + the user's sort, flat-view aware). Published by

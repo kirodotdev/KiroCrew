@@ -205,9 +205,10 @@ export default function EmbedTabStrip() {
   const listWaiting = useAppSelector(selectSlotListWaiting)
   const prevKeysRef = useRef<ReadonlySet<string>>(new Set())
   useEffect(() => {
+    // An empty list prunes nothing, so what was listed before it still counts next time.
+    if (slots.length === 0) return
     const prevKeys = prevKeysRef.current
     prevKeysRef.current = new Set(slots.map(s => s.key))
-    if (slots.length === 0) return
     const currentTabs = tabsRef.current
     const currentIndex = activeIndexRef.current
     const slotKeys = new Set(slots.map(s => s.key))
