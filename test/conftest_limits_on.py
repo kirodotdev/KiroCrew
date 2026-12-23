@@ -64,6 +64,14 @@ def reading_lands(monkeypatch):
     monkeypatch.setattr(agent_budget, "READING_WAIT_SECS", default_timeout())
 
 
+@pytest.fixture
+def drain_open(monkeypatch) -> None:
+    """A stopping gatewayd's drain never runs out: only the end of its work ends it."""
+    from kiro_crew.mcp_gateway import gatewayd
+
+    monkeypatch.setattr(gatewayd, "_SHUTDOWN_DRAIN_SECS", 3600.0)  # flake-ok: never waited out
+
+
 @pytest.fixture(params=["off", "on"])
 def fabric_off_and_on(request) -> bool:
     """Run the test twice, off as on main and on; the value says which."""
