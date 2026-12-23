@@ -77,7 +77,7 @@ def _make_room() -> bool:
     if len(front._GRANTS) < front._MAX_GRANTS:
         return True
     for digest, grant in list(front._GRANTS.items()):
-        if grant.opened and not grant.sessions:
+        if grant.opened and not grant.sessions and not grant.opening:
             front._drop(digest, "idle, room needed")
             if len(front._GRANTS) < front._MAX_GRANTS:
                 return True

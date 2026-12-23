@@ -635,6 +635,17 @@ async def _create(request: web.Request) -> web.Response:
         patrol, reason = await conductor_patrol.ensure_patrol(
             state, caller, has_ledger=ledger, source="session-create", attested_caller=attested
         )
+        if runtime_fabric_on():
+            from kiro_crew.dashboard import dispatch_handover_fabric
+
+            await dispatch_handover_fabric.watch(
+                state,
+                _read_session_key(request),
+                body,
+                result,
+                fence=_carried_fence(request),
+                attested=attested,
+            )
         result = {**result, "patrol": patrol, "patrol_reason": reason}
         note = conductor_patrol.patrol_note(state, caller, reason, has_ledger=ledger)
         if note:

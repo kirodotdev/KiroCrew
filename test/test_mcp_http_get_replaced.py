@@ -21,7 +21,7 @@ import pytest
 import pytest_asyncio
 from mcp_http_front_helpers import release, start_front
 
-from kiro_crew.mcp_gateway import http_front
+from kiro_crew.mcp_gateway import http_front, http_front_events
 from kiro_crew.testing.wait import async_wait_until, finished
 
 TOKEN = "e" * 64
@@ -160,7 +160,7 @@ async def test_of_three_live_gets_the_newest_gets_every_event_and_the_others_end
 def _session() -> Any:
     refused: list[dict[str, Any]] = []
     return SimpleNamespace(
-        events=asyncio.Queue(maxsize=8),
+        events=http_front_events.EventQueue(),
         ended=asyncio.Event(),
         closed=False,
         refused=refused,

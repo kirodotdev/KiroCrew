@@ -260,10 +260,18 @@ class Ask:
         #: first judgement carried: the audit row names only what this answer waived.
         self.deny_pass_keys: frozenset[str] = frozenset()
         #: Whether a person allowed that pass on an override card, set by the
-        #: pass; False for a live YOLO's, which no person answered.
+        #: pass; False when no person answered.
         self.deny_waived_by_person = False
-        #: The scope that person chose (``"once"`` / ``"session"``), for the audit row.
+        #: What passed a rule with no person (``"yolo"``, or ``"session"`` for an earlier
+        #: yes to its kind), for the audit row.
+        self.deny_answered_by: set[str] = set()
+        #: The widest scope that person chose (``"once"`` / ``"session"``), for the audit row.
         self.deny_waiver_scope = "once"
+        #: The deny-rule kinds that person's yes covers (``dashboard.session_approvals``),
+        #: so another rule of one passes this call too.
+        self.deny_kinds: frozenset[str] = frozenset()
+        #: The held Bot limits no answer covers yet, which a rule's card then asks for too.
+        self.deny_limits: tuple[str, ...] = ()
         #: Set by a pass whose grant must still hold once the second judgement
         #: allowed the call: run then, with no await before the allow, it re-checks
         #: what the grant rests on and keeps a session scope; False refuses the call.
@@ -402,7 +410,8 @@ class ChildRule:
     or content grant would judge is agent-authored. Under an enforced rule it
     walks :attr:`grants` instead of the policy's (a surface may order them
     differently for such a request), a grant on :attr:`Evidence.NONE` stands only
-    when the event is eligible for an unconditional grant, one on
+    when the event is eligible for an unconditional grant or the surface's mode is on
+    (:attr:`Policy.mode`), one on
     :attr:`Evidence.IDENTITY` stands, and no other grant does; no program name is
     vouched for. The person is asked through :attr:`responder`, with the title
     rewritten by :attr:`annotate` so the prompt says what is missing, and with
@@ -447,6 +456,14 @@ class Policy:
     #: Whether the run is being stopped, read live by :func:`settle` and handed
     #: to the wire with each approval; None for a surface with no stop of its own.
     stopping: Callable[[], bool] | None = None
+    #: The approval mode of the chat or job this surface follows, read per request:
+    #: ``"yolo"``, ``"trust"`` or ``""``. It answers what the mode answers there: a first
+    #: AWS use (``person_ask.held_past_trust``), a held Bot limit under YOLO, and a
+    #: low-fidelity child's request. None: no such chat.
+    mode: Callable[[], str] | None = None
+    #: The kinds that chat's person already said yes to for the session
+    #: (``dashboard.session_approvals``). None: no such chat.
+    session_kinds: Callable[[], frozenset[str]] | None = None
     #: Whether a cloud command that cannot be undone is held for this surface's
     #: attended responder (``security.soft_confirm``): set by a surface a person
     #: drives, such as a sub-agent of a dashboard chat. Never under YOLO.
@@ -510,17 +527,20 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
     low = _low_fidelity(ask, policy)
     held: Hit | None = None
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
-    # no grant answers a call it covers; only a person can. A call only a person
-    # may approve (``person_ask``: an LTS organisation's ``ask`` on a KAS web call,
-    # the AWS access tool, a Kiro Agent plan handoff) is held the same way.
-    from kiro_crew import mate_held_rules, person_ask
+    # no grant answers a call it covers; YOLO, an earlier yes to that limit in the chat,
+    # or a person can. A call no rule may approve (``person_ask``: an LTS organisation's
+    # ``ask`` on a KAS web call, the AWS access tool, a Kiro Agent plan handoff) is held
+    # the same way, and the followed chat's mode answers the last two.
+    from kiro_crew import person_ask
 
-    bot_held = (
-        mate_held_rules.current_held()
-        or await asyncio.to_thread(
-            mate_held_rules.held_for, ask.event, session_key=ask.session_key, agent=ask.agent
-        )
-    ) + await person_ask.held_phrases(ask.event, soft_confirm=_soft_asks(ask, policy, low))
+    mode = _mode_of(policy)
+    phrases = await person_ask.held_phrases(
+        ask.event, soft_confirm=_soft_asks(ask, policy, low), allowed=_allowed_services(policy)
+    )
+    if mode:
+        phrases = person_ask.held_past_trust(phrases)
+    person_ask.answered_by_mode(ask.event, mode)
+    bot_held = await _limits_on(ask, policy, mode) + phrases
     if not _soft_asks(ask, policy, low):
         # A cloud command that cannot be undone that this surface does not hold
         # (unattended, not opted in, or under YOLO) runs as before and leaves an
@@ -543,71 +563,98 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
         return await _allow(ask, policy, held.reason, "auto_approved", "rule")
     responder = policy.child.responder if low else _first_attended(policy.responders)
     if responder is not None and responder.attended:
-        if _stopping(policy):
-            return await bail(ask, policy, "stopped")
-        if low and policy.child.annotate is not None:
-            ask.event.title = policy.child.annotate(ask.event.title)
-        if bot_held:
-            # The responder is asked as a person's: an approver that would answer
-            # on its own (``turn_approvals._interactive_approval``) reads this.
-            with mate_held_rules.held_call(bot_held):
-                answer = await responder.ask(ask)
-        else:
-            answer = await responder.ask(ask)
-        if answer.approved:
-            return await _allow(ask, policy, responder.name, "approved", "person")
-        if answer.expired:
-            return await _refuse(ask, policy, _APPROVAL_EXPIRED)
-        return await _refuse(ask, policy, Refusal.person(responder.name))
+        return await _ask_person(ask, policy, responder, bot_held)
     if low:
         assert policy.child.unattended is not None  # Policy.__post_init__
         return await _refuse(ask, policy, policy.child.unattended)
     return await _refuse(ask, policy, policy.otherwise)
 
 
+async def _ask_person(ask: Ask, policy: Policy, responder: Responder, held: list[str]) -> Settled:
+    """Settle *ask* by *responder*'s answer, telling it the limits the call is *held* under."""
+    from contextlib import nullcontext
+
+    from kiro_crew import mate_held_rules
+
+    if _stopping(policy):
+        return await bail(ask, policy, "stopped")
+    if policy.child.annotate is not None and _low_fidelity(ask, policy):
+        ask.event.title = policy.child.annotate(ask.event.title)
+    # The responder is asked as a person's: an approver that would answer on its own
+    # (``turn_approvals._interactive_approval``) reads the held marks.
+    with mate_held_rules.held_call(held) if held else nullcontext():
+        answer = await responder.ask(ask)
+    if answer.approved:
+        return await _allow(ask, policy, responder.name, "approved", "person")
+    if answer.expired:
+        return await _refuse(ask, policy, _APPROVAL_EXPIRED)
+    return await _refuse(ask, policy, Refusal.person(responder.name))
+
+
 async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled | None:
     """Allow *ask* once past the unlocked deny rule *refusal* names: under a live
-    YOLO, or on a person's override card (``Ask.deny_waived_by_person``).
+    YOLO, for a kind allowed earlier in the chat's session, or on a person's override
+    card (``Ask.deny_waived_by_person``).
 
     ``None`` when the pass does not apply: no :attr:`Policy.deny_pass`, a refusal
-    that is not the gate's, no key it waives, or a call only a person may approve
-    (a held Bot limit, an organisation's web ``ask``). A plan approval held for
-    nothing else gets the pass any other call gets (``person_ask.held_past_trust``):
-    a live YOLO passes it, and otherwise the owner's deny-rule override prompt asks.
-    Otherwise the gate judges the call again with only those keys waived, so any
-    other rule still refuses and each waiver writes its ``deny_exception`` audit
-    event, and the wire's approval carries the same keys to the transport floor.
+    that is not the gate's, no key it waives, or a call only a person may approve: an
+    organisation's web ``ask``, or a held Bot limit the mode leaves where nobody can
+    answer. With a person there the limit is asked too: on the rule's own card under
+    Trust (``Ask.deny_limits``), else on a card of its own. A plan approval
+    held for nothing else gets the pass any other call gets
+    (``person_ask.held_past_trust``): a live YOLO passes it, and otherwise the owner's
+    deny-rule override prompt asks. The gate judges the call again with only those keys
+    waived, so any other rule still refuses and each waiver writes its
+    ``deny_exception`` audit event, and the wire's approval carries the same keys to the
+    transport floor. A further rule the command breaks is asked of the same pass: YOLO
+    passes each it may, a person's yes covers another rule of its kind, and a rule that
+    needs its own yes gets its own card. A pass no person answered leaves a cloud command
+    that cannot be undone to the surface's responder, as the rest of the ladder does.
     """
     if policy.deny_pass is None or refusal.rung != "hook_deny" or ask.low_fidelity:
         return None
-    from kiro_crew import mate_held_rules, person_ask
+    from kiro_crew import person_ask
 
-    if person_ask.held_past_trust(mate_held_rules.current_held()) or await asyncio.to_thread(
-        mate_held_rules.held_for, ask.event, session_key=ask.session_key, agent=ask.agent
-    ):
+    limits = await _limits_on(ask, policy, _mode_of(policy))
+    responder = _first_attended(policy.responders)
+    if limits and responder is None:
         return None
     if person_ask.held_past_trust(await person_ask.held_phrases(ask.event, soft_confirm=False)):
         return None
-    keys = await policy.deny_pass(ask, refusal)
-    if not keys:
-        return None
-    # Added to the session overrides the first judgement already carried.
-    ask.deny_pass_keys = keys
-    ask.deny_waivers = ask.deny_waivers | keys
-    again = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
-    if isinstance(again, Refusal):
-        return await _refuse(ask, policy, again)
+    ask.deny_limits = tuple(limits)
+    again: Refusal | Hit | None = refusal
+    while isinstance(again, Refusal):
+        overridable = again.rung == "hook_deny"
+        keys = await policy.deny_pass(ask, again) if overridable else frozenset()
+        if not keys - ask.deny_waivers:
+            # The first refusal is the caller's to settle; a later one is settled here.
+            return None if again is refusal else await _refuse(ask, policy, again)
+        # Added to the session overrides the first judgement already carried.
+        ask.deny_pass_keys = ask.deny_pass_keys | keys
+        ask.deny_waivers = ask.deny_waivers | keys
+        again = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
     if ask.deny_commit is not None and not ask.deny_commit():
         return await _refuse(ask, policy, refusal)
-    if ask.deny_waived_by_person:
-        return await _allow(ask, policy, "deny_override", "approved", "person")
+    from kiro_crew.dashboard.session_approvals import limit_kind
     from kiro_crew.security import soft_confirm
 
-    # Under YOLO no soft-confirm row holds the call, so it leaves its audit row,
-    # as the rest of the ladder writes for one (``settle``).
-    await soft_confirm.audit_unattended(
-        ask.event, session_key=ask.session_key, agent=ask.agent, surface="unattended"
-    )
+    # What no yes to the rule covered: a Bot limit its card did not name, or, when an
+    # earlier yes to the rule's kind answered, this cloud service.
+    left = [limit for limit in limits if limit_kind(limit) not in ask.deny_kinds]
+    soft = responder is not None and _soft_asks(ask, policy, False)
+    if soft and not ask.deny_waived_by_person:
+        if await soft_confirm.held(ask.event, _allowed_services(policy)):
+            left.append(soft_confirm.HELD_PHRASE)
+    if left and responder is not None:
+        return await _ask_person(ask, policy, responder, left)
+    if ask.deny_waived_by_person:
+        return await _allow(ask, policy, "deny_override", "approved", "person")
+    if not soft:
+        # No soft-confirm row holds the call here, so it leaves its audit row, as the
+        # rest of the ladder writes for one (``settle``).
+        await soft_confirm.audit_unattended(
+            ask.event, session_key=ask.session_key, agent=ask.agent, surface="unattended"
+        )
     return await _allow(ask, policy, "deny_override", "auto_approved", "rule")
 
 
@@ -619,6 +666,39 @@ async def bail(ask: Ask, policy: Policy, why: BailReason) -> Settled:
     turn for a deny notice to correct.
     """
     return await _refuse(ask, policy, Refusal.teardown(why))
+
+
+def _mode_of(policy: Policy) -> str:
+    """The mode of the chat or job *policy* follows now (:attr:`Policy.mode`), else ``""``."""
+    return policy.mode() if policy.mode is not None else ""
+
+
+def _kept_kinds(policy: Policy) -> frozenset[str]:
+    """What the owner already said yes to in the followed chat's session
+    (:attr:`Policy.session_kinds`): nothing while no mode answers."""
+    if policy.session_kinds is None or not _mode_of(policy):
+        return frozenset()
+    return policy.session_kinds()
+
+
+def _allowed_services(policy: Policy) -> frozenset[str]:
+    """The cloud services among :func:`_kept_kinds`."""
+    kinds = _kept_kinds(policy)
+    return frozenset(k.partition(":")[2] for k in kinds if k.startswith("cloud:"))
+
+
+async def _limits_on(ask: Ask, policy: Policy, mode: str) -> list[str]:
+    """The held Bot limits on *ask* that neither YOLO nor an earlier yes answers."""
+    from kiro_crew import mate_held_rules, person_ask
+    from kiro_crew.dashboard.session_approvals import limit_kind
+
+    limits = person_ask.held_past_trust(mate_held_rules.current_held()) or await asyncio.to_thread(
+        mate_held_rules.held_for, ask.event, session_key=ask.session_key, agent=ask.agent
+    )
+    if mode == "yolo":
+        return mate_held_rules.past_yolo(limits)
+    kinds = _kept_kinds(policy)
+    return [limit for limit in limits if limit_kind(limit) not in kinds]
 
 
 def _soft_asks(ask: Ask, policy: Policy, low: bool) -> bool:
@@ -654,7 +734,9 @@ async def _admitted(ask: Ask, policy: Policy, hit: Hit, low: bool) -> bool:
     """Whether *hit* may stand: the child rule, else the program-name check."""
     if low:
         if hit.evidence is Evidence.NONE:
-            return ask.grant_eligible
+            # A chat's or job's Trust or YOLO reads nothing of the request, so it answers
+            # one that brought neither its arguments nor a verified identity too.
+            return ask.grant_eligible or bool(_mode_of(policy))
         return hit.evidence is Evidence.IDENTITY
     if not hit.vouch:
         return True
@@ -1090,7 +1172,7 @@ _SUBAGENT_APPROVALS: Mapping[str, str] = MappingProxyType(
     {
         "parent_policy_auto": "parent_policy_auto",
         "hook_auto_approve": "hook_auto_approve",
-        # A live YOLO's pass of an unlocked deny rule (``_deny_rule_pass``).
+        # The pass of an unlocked deny rule (``_deny_rule_pass``).
         "deny_override": "deny_override",
         "child": "child_interactive_approved",
         "factory": "",
@@ -1103,9 +1185,10 @@ _SUBAGENT_APPROVALS: Mapping[str, str] = MappingProxyType(
 class SubagentRows:
     """The subagent surface's SEL rows (``source="subagent"``).
 
-    A grant that stood for a low-fidelity child is recorded with the verified
-    identity it rested on and ``child_args_unverified``, and the gate's grant
-    there is the identity-keyed one, ``hook_identity_auto_approve``.
+    A grant that stood for a low-fidelity child is recorded with ``child_args_unverified``
+    and the verified identity it rested on, or ``unverified_child`` where a mode answered
+    a request that brought none. The gate's grant there is the identity-keyed one,
+    ``hook_identity_auto_approve``.
     """
 
     subagent_id: str
@@ -1137,14 +1220,17 @@ class SubagentRows:
         if reason:
             metadata["reason"] = reason
         if settled.rung == "deny_override":
-            # The fields the chat's own card records: ``answered_by`` only for a
-            # live YOLO's pass (``grant_override``), none for the owner's click.
+            # The fields the chat's own card records: ``answered_by`` only for a pass no
+            # person clicked (``grant_override``), none for the owner's click.
             metadata.update(scope=ask.deny_waiver_scope, rule=" ".join(sorted(ask.deny_pass_keys)))
             if settled.by != "person":
-                metadata["answered_by"] = "yolo"
+                metadata["answered_by"] = " ".join(sorted(ask.deny_answered_by))
         if child_grant:
             event = ask.event
-            metadata["child_mcp_identity"] = f"{event.mcp_server_name}/{event.tool_name}"
+            if ask.grant_eligible:
+                metadata["child_mcp_identity"] = f"{event.mcp_server_name}/{event.tool_name}"
+            else:
+                metadata["unverified_child"] = "1"
             metadata["child_args_unverified"] = True
         if settled.outcome == "floor_refused":
             outcome = OUTCOME_REJECTED_TRANSPORT_FLOOR

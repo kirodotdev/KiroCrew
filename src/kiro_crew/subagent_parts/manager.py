@@ -418,6 +418,10 @@ class SubagentManager:
         # ``_QUEUED_SPAWN_ATTEMPT_LIMIT``, oldest first (``carry_spawn_attempt``);
         # a restart forgets it and that member holds nothing.
         self._queued_spawn_attempts: dict[str, tuple[str, Any, int]] = {}
+        # Member id -> True for a queued member whose spawn follows its chat's approval
+        # mode, and the dashboard state that chat lives in (``carry_spawn_follows``).
+        self._queued_spawn_follows: dict[str, bool] = {}
+        self.spawn_dashboard_state: Any = None
         self._pressure_recheck_handle: asyncio.TimerHandle | None = None
         # One-shot timers, one per held wave result, that run the hold-deadline
         # sweep at ``DIGEST_HOLD_SECS`` (``arm_digest_hold_deadline``). Each
@@ -947,6 +951,8 @@ class SubagentManager:
     _forget_pending_start = _admission_surface._forget_pending_start
     carry_spawn_attempt = _admission_surface.carry_spawn_attempt
     _take_spawn_attempt = _admission_surface._take_spawn_attempt
+    carry_spawn_follows = _admission_surface.carry_spawn_follows
+    _take_spawn_follows = _admission_surface._take_spawn_follows
     _drain_queue = _admission_surface._drain_queue
     _admit_released_start = _admission_surface._admit_released_start
     _release_admitted_start = _admission_surface._release_admitted_start

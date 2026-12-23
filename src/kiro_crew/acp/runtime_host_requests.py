@@ -699,6 +699,8 @@ async def _answer_open_external_url(self: AcpRuntime, request_id: int | str, par
             logger.info("MCP consent URL not opened: %s", refusal)
             await self.send_error(request_id, _MCP_URL_NOT_OPENED, refusal)
         else:
+            if self._mcp_secret_server is not None and isinstance(url, str):
+                self._mcp_secret_server.link_shown(url)
             await self.send_response(request_id, {"success": True})
     except AcpRuntimeDead:
         return

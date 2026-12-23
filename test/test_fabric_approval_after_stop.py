@@ -65,7 +65,10 @@ async def test_on_a_request_after_the_stop_is_refused_at_once(runtime_fabric_on:
 
 
 @pytest.mark.asyncio
-async def test_off_a_request_after_the_stop_is_asked_as_on_main() -> None:
+async def test_off_a_request_after_the_stop_is_asked_as_on_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     record = await _stopped_turn()
     [card] = record.approval_cards
     assert "resolved" not in card["meta"]
@@ -161,7 +164,10 @@ async def test_on_a_stale_turn_probe_is_no_stop(runtime_fabric_on: None) -> None
 
 
 @pytest.mark.asyncio
-async def test_off_the_loop_shows_a_request_read_after_the_cancel_as_on_main() -> None:
+async def test_off_the_loop_shows_a_request_read_after_the_cancel_as_on_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     kinds, rejected = await _events_after_cancel()
     assert rejected == []
     assert EVENT_PERMISSION_REQUEST in kinds

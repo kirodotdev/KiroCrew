@@ -843,10 +843,13 @@ async def test_a_stalled_turn_s_late_request_opens_no_turn_and_is_rejected(mode,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
-async def test_a_request_read_before_a_stop_s_answer_is_the_stopped_turn_s_own(mode, monkeypatch):
+async def test_a_request_read_before_a_stop_s_answer_is_refused_in_the_stopped_turn(
+    mode, monkeypatch
+):
     """A person's Stop: the turn reads every frame until the engine answers the
-    cancel, so a request 64 queued before that answer is shown in the stopped turn,
-    as on main, and nothing is left queued for a later turn to start at."""
+    cancel, so a request 64 queued before that answer is refused there in every mode
+    (shown, it would hold that answer), and nothing is left queued for a later turn to
+    start at."""
     monkeypatch.setattr(
         session_handle_dispatch, "QUEUE_POLL_SECS", 0.05
     )  # flake-ok: a poll interval shortened so the test runs fast; no assertion rides on it
@@ -862,7 +865,8 @@ async def test_a_request_read_before_a_stop_s_answer_is_the_stopped_turn_s_own(m
     asks = await _read_and_decide(
         rt, handle, handle.prompt("work", timeout=FALLBACK_TIMEOUT_SECS), mode
     )
-    assert asks == [64] and queue.qsize() == 0 and calls == []
+    assert asks == [] and queue.qsize() == 0 and calls == []
+    assert _outcomes(proc) == [(64, "reject_once")]
 
 
 @pytest.mark.asyncio

@@ -20,7 +20,7 @@ import pytest
 import pytest_asyncio
 from mcp_http_front_helpers import release, start_front
 
-from kiro_crew.mcp_gateway import http_front, http_per_chat
+from kiro_crew.mcp_gateway import http_front, http_front_events, http_per_chat
 from kiro_crew.testing.wait import async_wait_until, finished
 
 TOKEN = "c" * 64
@@ -211,7 +211,7 @@ async def test_a_keepalive_tick_never_takes_an_event_from_the_queue(monkeypatch)
     # pending would have that wait take a later event and drop it.
     monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", 0)
     session = type("S", (), {})()
-    session.events = asyncio.Queue()
+    session.events = http_front_events.EventQueue()
     session.ended = asyncio.Event()
     for _ in range(3):
         assert await finished(http_front._next_event(session), "an idle tick") is None

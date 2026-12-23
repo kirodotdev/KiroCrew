@@ -166,7 +166,7 @@ const SECURITY_SECTIONS: readonly SecuritySectionDef[] = [
   { key: 'layers', icon: <Layers size={15} />, group: 'enforced' },
   { key: 'governance', icon: <Gavel size={15} />, group: 'enforced' },
   { key: 'docs', icon: <BookOpen size={15} />, group: 'reference' },
-  // YOLO, at the bottom on its own: it approves everything.
+  // YOLO, at the bottom on its own: it approves nearly everything.
   { key: 'approval', icon: <Rocket size={15} className="text-danger" />, group: 'danger' },
 ]
 
