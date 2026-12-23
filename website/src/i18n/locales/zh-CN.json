@@ -10728,7 +10728,8 @@
         "kas_route_lead": "{{route}}{{message}}",
         "resource_wake_budget_paused": "{{server}} 上的资源订阅 {{subscription}} 已达到 {{day}}（UTC）的 {{limit}} 次唤醒上限，将暂停到下一个 UTC 日。期间的更新会在暂停结束后合并为一次唤醒。",
         "terminal_output_not_queued_full": "如果智能体需要，请把命令输出粘贴到你的消息里。",
-        "terminal_output_not_queued_secret": "如果智能体需要，请自己粘贴输出。它看起来像密码或密钥。"
+        "terminal_output_not_queued_secret": "如果智能体需要，请自己粘贴输出。它看起来像密码或密钥。",
+        "program_wake_failed": "此 Bot 未能完成你的程序发来的请求（ref: {{ref}}），且不会重试。请先检查它已经做了什么，再让你的程序重新发送。"
       },
       "turnBlock": {
         "earlier_step_other": "之前的 {{count}} 个步骤",

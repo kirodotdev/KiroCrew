@@ -75,7 +75,8 @@ MAX_TITLE_GENERATIONS_PER_WINDOW = 1
 #: An app waking a Bot (``app_bot_wake``), keyed ``"<app>/<bot slug>"``: each wake
 #: spends one of the Bot's turns. A proposal, not a measured value: it covers a chat
 #: app's bursts, and a Bot woken more often spends its turns on wakes. Confirm before
-#: the App SDK's Bot hooks leave preview.
+#: the App SDK's Bot hooks leave preview. The owner's own program has the same number
+#: under its own key, which no app name can spell (``crew_api_owner_bot_wake``).
 APP_BOT_WAKE = "app_bot_wake"
 MAX_APP_BOT_WAKES_PER_WINDOW = 20
 #: A pod asking the host for a lent access token or saying one was refused

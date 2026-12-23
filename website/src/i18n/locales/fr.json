@@ -11220,7 +11220,8 @@
         "kas_route_lead": "{{route}} {{message}}",
         "resource_wake_budget_paused": "L’abonnement à la ressource {{subscription}} sur {{server}} a atteint ses {{limit}} réveils pour le {{day}} (UTC) et reste en pause jusqu’au jour UTC suivant. Les mises à jour d’ici là sont regroupées en un seul réveil après la pause.",
         "terminal_output_not_queued_full": "Colle la sortie de la commande dans ton message si l'agent en a besoin.",
-        "terminal_output_not_queued_secret": "Colle toi-même la sortie si l'agent en a besoin. Elle ressemblait à un mot de passe ou une clé."
+        "terminal_output_not_queued_secret": "Colle toi-même la sortie si l'agent en a besoin. Elle ressemblait à un mot de passe ou une clé.",
+        "program_wake_failed": "Ce bot a échoué sur la demande de ton programme (ref : {{ref}}) et ne réessaiera pas. Vérifie ce qu'il a déjà fait, puis demande à ton programme de la renvoyer."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} étapes précédentes",

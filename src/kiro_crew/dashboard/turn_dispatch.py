@@ -62,6 +62,8 @@ _TURN_DEADLINE: ContextVar[float | None] = ContextVar("kirocrew_turn_deadline", 
 _TURN_LIMIT_HOLD: ContextVar[Callable[[], Callable[[], None]] | None] = ContextVar(
     "kirocrew_turn_limit_hold", default=None
 )
+# Whether the running turn's own deadline fired, for code the turn itself runs.
+TURN_CUT: ContextVar[Callable[[], bool]] = ContextVar("kirocrew_turn_cut", default=lambda: False)
 
 _NativeTimeoutCancel = Callable[["asyncio.Task[Any]"], Awaitable["CancelOutcome | None"]]
 
@@ -782,9 +784,11 @@ async def _bounded_turn(
     previous_deadline = _TURN_DEADLINE.get()
     previous_limit = TURN_LIMIT_SECS.get()
     previous_hold = _TURN_LIMIT_HOLD.get()
+    previous_cut = TURN_CUT.get()
     _TURN_DEADLINE.set(loop.time() + timeout_secs)
     TURN_LIMIT_SECS.set(float(timeout_secs))
     _TURN_LIMIT_HOLD.set(_hold_limit)
+    TURN_CUT.set(lambda: deadline_fired)
     _generator_exit = False
     try:
         try:
@@ -852,6 +856,7 @@ async def _bounded_turn(
         _TURN_DEADLINE.set(previous_deadline)
         TURN_LIMIT_SECS.set(previous_limit)
         _TURN_LIMIT_HOLD.set(previous_hold)
+        TURN_CUT.set(previous_cut)
         if task is not None and not task.done():
             # The wrapper itself was cancelled, or setup failed after Task
             # creation.  Cancel AND join it: cancellation alone can leave an
