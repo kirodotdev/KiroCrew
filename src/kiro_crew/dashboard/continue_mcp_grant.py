@@ -45,8 +45,10 @@ def _grant(conv_key: str, conv_id: str, names: tuple[str, ...], parent: str) -> 
     from kiro_crew import worker_mcp_selection as sel
     from kiro_crew.automated_mcp_scope import read_child_spec
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, crew_for_member_id
     from kiro_crew.execution_context import read_session_execution
-    from kiro_crew.mate_worker import subagent_start_backend
+    from kiro_crew.fabric_worker_mcp_servers import _child_spec
+    from kiro_crew.mate_worker import is_own_worker_execution, subagent_start_backend
     from kiro_crew.subagent_persistence import read_state
 
     row = read_state(conv_id) or {}
@@ -60,13 +62,17 @@ def _grant(conv_key: str, conv_id: str, names: tuple[str, ...], parent: str) -> 
         )
     recorded = row.get("backend")
     execution = read_session_execution(conv_key)
-    backend = (
-        subagent_start_backend(
-            KiroCrewConfig.load(), execution, recorded if isinstance(recorded, str) else None
-        )
-        if execution is not None
-        else ""
-    )
+    backend, crew = "", None
+    if execution is not None:
+        cfg = KiroCrewConfig.load()
+        try:
+            backend = subagent_start_backend(
+                cfg, execution, recorded if isinstance(recorded, str) else None
+            )
+        except CrewmateHarnessUnavailable as exc:
+            raise sel.SelectionRefused(str(exc), exc.code) from exc
+        if is_own_worker_execution(execution):
+            crew = crew_for_member_id(cfg, str(execution.member_id or ""))
     cwd = str(row.get("cwd") or "") or None
     agent = str(row.get("agent") or "")
     return (
@@ -75,8 +81,11 @@ def _grant(conv_key: str, conv_id: str, names: tuple[str, ...], parent: str) -> 
             names,
             granter=parent,
             backend=backend,
-            spec_of=lambda record: read_child_spec(
-                agent or record.template_id, backend, cwd, named=True
+            # A Bot's own worker runs the template plus that Bot's kit.
+            spec_of=lambda record: (
+                _child_spec(record, backend, cwd, crew)
+                if crew
+                else read_child_spec(agent or record.template_id, backend, cwd, named=True)
             ),
         ),
         backend,
