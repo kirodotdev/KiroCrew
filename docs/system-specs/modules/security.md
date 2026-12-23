@@ -7881,7 +7881,11 @@ traversable. The policy is every file under the data home `0600` and every direc
   component below the home, so a symlinked directory planted there is left alone instead
   of redirecting a create or a `chmod` elsewhere.
 - **The root.** `ensure_data_home()` makes the data home itself `0700` in every CLI
-  prologue, and `config_dir()` creates it `0700`. On Windows the owner-only DACL it
+  prologue, and `config_dir()` creates it `0700`. On POSIX it reads the mode back after
+  the `chmod`: a mount that takes its modes from its mount options (FAT, exFAT) accepts
+  the call and keeps the mode it had, so a home that still has a group or other bit gets
+  the `Cannot restrict the data home` warning, and the process starts. `.env` is read
+  back the same way (`enforce_env_permissions`). On Windows the owner-only DACL it
   applies reaches only what is created inside from then on, so once that write holds
   it runs `data_home_owner.repair_trust_root_acls`: each regular file named in
   `sandbox_leaves._CREW_READONLY_LEAVES` that sits directly in the home, plus
@@ -7922,7 +7926,9 @@ traversable. The policy is every file under the data home `0600` and every direc
   `O_NOFOLLOW` at every level, so a store reached through a link is skipped. It skips
   hard-linked files, other owners and other filesystems, stops on `EROFS` or repeated
   refusals, reads directories incrementally, is bounded by time and entry count (30 s,
-  1,000,000 entries), and logs one summary line rather than one per entry. Low-value
+  1,000,000 entries), and logs one summary line rather than one per entry. It reads each
+  mode back, so an entry whose mode the mount kept is counted as not tightened and the
+  summary is the `could not tighten` warning, which a sweep that stopped early logs too. Low-value
   leftovers an older version wrote outside the list (pid files, locks, migration
   markers) keep their modes inside the `0700` home, and a database a converted store
   opens is narrowed again on every open. There is no switch to keep wider modes on the
@@ -7941,7 +7947,8 @@ file that is already owner-only is only `lstat`-ed.
 The process umask is deliberately not changed: children inherit it, so files agents
 write into users' own repositories would become `0600` too. Windows is unchanged; the
 data home's inheritable owner-only DACL is what new files there receive.
-`test/test_owner_only_files.py` pins each layer and
+`test/test_owner_only_files.py` pins each layer,
+`test/test_owner_only_mode_readback.py` pins the read-back, and
 `test/integration/test_owner_only_boot.py` boots a fresh gateway and asserts no file or
 directory it creates (outside `skills/`) carries a group/other bit.
 

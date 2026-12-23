@@ -330,6 +330,14 @@ SEED_DECLINED_NOTICE_KIND = "seed_declined"
 #: it is the only sign that such a server never connects in this session.
 MCP_SIGN_IN_UNSUPPORTED_NOTICE_KIND = "mcp_sign_in_unsupported"
 
+#: ``meta.kind`` of the session-start notice when one of its lines says a tool, or a
+#: setting a tool server needs, was refused or withheld from the agent
+#: (``AcpProvider.withheld_notice_names_refusal``), and of the notice that the session
+#: lacks Kiro Crew's own servers (``mcp_session._notice_unresolved_control_plane``).
+#: Kept out of the collapsed steps the same way; a session-start notice without such a
+#: line has no kind and folds.
+TOOLS_WITHHELD_NOTICE_KIND = "tools_withheld"
+
 
 #: Row-level kind for the terminal `error` row a prompt-time MODEL ENTITLEMENT
 #: rejection produces ("Your account does not have access to model 'X'"), so

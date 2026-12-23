@@ -24,7 +24,7 @@ import pytest
 from loopback_servers import LoopbackThreadingHTTPServer
 from test_browser_walker_shadow import CHROMIUM_ENV, chromium_relay
 
-from kiro_crew.browser_harness import dom_census, ops, screencast
+from kiro_crew.browser_harness import dom_census, helper_worker, ops, screencast
 from kiro_crew.browser_harness.frames import (
     TOP_WALKER_WORLD,
     FrameOps,
@@ -123,11 +123,43 @@ def _held(holder: str, name: str, inner: str) -> str:
     return f"<title>Page</title>{page}{roots}"
 
 
+class _Harness:
+    """What the worker's own helpers call, on *tab*'s session."""
+
+    def __init__(self, tab: _Tab, loop: asyncio.AbstractEventLoop) -> None:
+        self.tab, self.loop = tab, loop
+
+    def cdp(self, method: str, session_id: str | None = None, **params: Any) -> Any:
+        sid = None if method.startswith("Target.") else session_id or self.tab.sid
+        sent = self.tab.relay.send(method, params, sid)
+        return asyncio.run_coroutine_threadsafe(sent, self.loop).result(30)
+
+    def drain_events(self) -> list[dict[str, Any]]:
+        async def take() -> list[dict[str, Any]]:  # on the loop that adds them
+            events, self.tab.events[:] = list(self.tab.events), []
+            return events
+
+        return asyncio.run_coroutine_threadsafe(take(), self.loop).result(30)
+
+    def click_at_xy(self, x: float, y: float) -> None:
+        helper_worker._local_click(self, x, y)
+
+    def page_info(self) -> dict[str, Any]:
+        view = self.cdp("Page.getLayoutMetrics")["cssLayoutViewport"]
+        return {"w": view["clientWidth"], "h": view["clientHeight"]}
+
+    def scroll(self, x: float, y: float, dy: float, dx: float) -> None:
+        wheel = {"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy}
+        self.cdp("Input.dispatchMouseEvent", **wheel)
+
+
 class _Tab:
     """One tab as the gateway drives it: its live session, its frames and the helpers."""
 
     def __init__(self, relay: Any, sid: str, registry: FrameRegistry) -> None:
         self.relay, self.sid = relay, sid
+        #: What the browser said of the tab, as the worker drains it.
+        self.events: list[dict[str, Any]] = []
         self.frames = FrameOps(relay, sid, registry, ops.WALKER_SOURCE)
         self.ctx = ops.OpContext(
             helper=self.helper, sleep=asyncio.sleep, frames=lambda: self.frames
@@ -174,7 +206,10 @@ class _Tab:
             return None
         if name == "type_text":
             return await self.relay.send("Input.insertText", {"text": kw["text"]}, self.sid)
-        raise AssertionError(name)
+        if name == "goto":
+            raise AssertionError(name)  # the tab stays, for the test to look at
+        run, _accepted = helper_worker._resolve(_Harness(self, asyncio.get_running_loop()), name)
+        return await asyncio.to_thread(run, **kw)
 
     async def answers(self) -> dict[str, Any]:
         """What each reader answers about the page now."""
@@ -203,8 +238,10 @@ async def _tab(tmp_path: Path) -> AsyncIterator[_Tab]:
         target = (await relay.send("Target.createTarget", {"url": "about:blank"}))["targetId"]
         registry = FrameRegistry()
         waiting: set[asyncio.Task[None]] = set()
+        events: list[dict[str, Any]] = []
 
         async def seen(msg: dict[str, Any]) -> None:
+            events.append(msg)
             child = registry.handle(msg)
             if child:
                 task = asyncio.ensure_future(enable_auto_attach(relay, child))
@@ -213,7 +250,9 @@ async def _tab(tmp_path: Path) -> AsyncIterator[_Tab]:
 
         registry.parent = await relay.attach(target, seen)
         await enable_auto_attach(relay, registry.parent)
-        yield _Tab(relay, registry.parent, registry)
+        tab = _Tab(relay, registry.parent, registry)
+        tab.events = events
+        yield tab
 
 
 def _sessions(hosts: tuple[str, ...]) -> int:

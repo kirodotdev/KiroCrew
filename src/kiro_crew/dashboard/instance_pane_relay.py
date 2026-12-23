@@ -64,8 +64,9 @@ PANE_SLOT_MAX_CHARS = 512
 
 def _hash_capability(capability: str) -> str:
     """The store key for a capability: its SHA-256, so the plaintext is never a
-    key and a store dump never reveals a live capability."""
-    return hashlib.sha256(capability.encode("utf-8")).hexdigest()
+    key and a store dump never reveals a live capability. ``surrogatepass`` because
+    the renew body's JSON can hold a lone surrogate, which must miss, not raise."""
+    return hashlib.sha256(capability.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 @dataclass
