@@ -431,6 +431,128 @@ async def test_a_credential_failure_of_an_earlier_steer_fails_the_turn_with_its_
         assert client._orphan_steers == {second}
 
 
+def _hold_writes(client: AcpClient, wire: _Wire) -> asyncio.Future[None]:
+    """Hold each later write in its drain, its frame already with the adapter, until the
+    returned future is done; an exception set on it fails the write."""
+    drained: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    async def _write(data: bytes, request_id: int, method: str) -> None:
+        wire.sent.append(json.loads(data))
+        await asyncio.shield(drained)
+
+    client._write_request_bounded = _write  # type: ignore[method-assign]
+    return drained
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("earlier", [False, True], ids=["own-answer", "earlier-steers-answer"])
+async def test_the_turn_goes_on_as_a_steer_still_being_written_when_it_would_end(earlier: bool):
+    """Claude has the frame before its write returns, so the answer that would end the
+    turn can come first. The steer's reply still belongs to this turn."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        last = PROMPT_ID
+        if earlier:
+            last = await _steer(client, wire, "first change")
+            wire.answer(PROMPT_ID)
+            await _read_all(wire)
+        before = len(wire.prompts())
+        drained = _hold_writes(client, wire)
+        steering = asyncio.ensure_future(client.steer("late change"))
+        spawned.append(steering)
+        await async_wait_until(lambda: len(wire.prompts()) == before + 1)
+        late = int(wire.prompts()[-1]["id"])
+        wire.answer(last)
+        await _read_all(wire)
+        wire.put(_text("Changed.", "msg-1"))
+        wire.answer(late)
+        drained.set_result(None)
+        assert await await_until(steering, what="the steer") is True
+        events = await turn.done()
+        assert [e.text for e in events if e.kind == EVENT_TEXT_CHUNK] == ["Changed."]
+        assert turn.consumed()[-1] == _wrapped("late change")
+        assert turn.kinds().count(EVENT_COMPLETE) == 1
+        assert not getattr(client, "_orphan_steers", None)
+
+
+@pytest.mark.asyncio
+async def test_a_steer_sent_during_the_look_at_a_background_agents_calls_keeps_the_turn_open():
+    """The last steer's answer waits for that look, and the new steer's write outlasts it."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        first = await _steer(client, wire, "first change")
+        steering: list[asyncio.Future[bool]] = []
+        drained = _hold_writes(client, wire)
+
+        async def _look(msg: JsonRpcMessage) -> JsonRpcMessage:
+            steering.append(asyncio.ensure_future(client.steer("late change")))
+            spawned.append(steering[0])
+            await async_wait_until(lambda: len(wire.prompts()) == 2)
+            wire.put(_text("Changed.", "msg-1"))
+            wire.answer(int(wire.prompts()[-1]["id"]))
+            # Runs once the read loop awaits again: after a decision that did not wait.
+            asyncio.get_running_loop().call_soon(drained.set_result, None)
+            return JsonRpcMessage(id=first, result={"stopReason": "end_turn"})
+
+        client._settle_background_only = _look  # type: ignore[method-assign]
+        wire.answer(PROMPT_ID)
+        wire.put(JsonRpcMessage(id=first, error={"code": -32603, "message": "unfinished"}))
+        events = await turn.done()
+        assert await await_until(steering[0], what="the steer") is True
+        assert [e.text for e in events if e.kind == EVENT_TEXT_CHUNK] == ["Changed."]
+        assert turn.consumed() == [_wrapped("first change"), _wrapped("late change")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("steered", [False, True], ids=["own-answer", "last-steers-answer"])
+async def test_a_turn_that_is_ending_takes_no_more_steers(steered: bool):
+    """Claude would run it as a turn of its own that nothing reads, so it is queued."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        late: list[bool] = []
+
+        async def _results() -> list[Any]:
+            # The turn's end is decided, and its last tool results are still being read.
+            late.append(await client.steer("late change"))
+            return []
+
+        client._read_new_tool_results = _results  # type: ignore[method-assign]
+        turn = await _start(client, spawned)
+        last = await _steer(client, wire, "first change") if steered else PROMPT_ID
+        sent = len(wire.prompts())
+        if steered:
+            wire.answer(PROMPT_ID)
+        wire.answer(last)
+        events = await turn.done()
+        assert late == [False]
+        assert len(wire.prompts()) == sent
+        assert events[-1].kind == EVENT_COMPLETE
+
+
+@pytest.mark.asyncio
+async def test_a_steer_whose_write_fails_as_the_turn_ends_does_not_keep_the_turn_open():
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        drained = _hold_writes(client, wire)
+        steering = asyncio.ensure_future(client.steer("late change"))
+        spawned.append(steering)
+        await async_wait_until(lambda: len(wire.prompts()) == 1)
+        wire.answer(PROMPT_ID)
+        await _read_all(wire)
+        drained.set_exception(AcpError("write failed"))
+        await asyncio.wait({steering})
+        events = await turn.done()
+        assert events[-1].kind == EVENT_COMPLETE
+        assert turn.consumed() == []
+
+
 @pytest.mark.asyncio
 async def test_a_steer_answered_cleanly_stays_reported_when_the_next_one_fails():
     """Its text was the last output before the later steer's error, and its own answer

@@ -133,6 +133,9 @@ class _ConcurrentSteerTurn:
     unanswered (``acp.claude_queued_steer``): ``handed_off`` says it did,
     ``reported`` holds the receipt of each steer already reported consumed, and
     ``next_unreported`` says a hand-off came and no cycle output has been read since.
+    ``writing`` holds a future per ``steer()`` call still sending its frame, done once
+    the steer is in ``accepted`` or will not be. ``ending`` says the turn's end was
+    decided, so it takes no more steers.
     """
 
     steers: dict[int, str] = field(default_factory=dict)
@@ -142,6 +145,8 @@ class _ConcurrentSteerTurn:
     handed_off: bool = False
     reported: dict[int, AcpEvent] = field(default_factory=dict)
     next_unreported: bool = False
+    writing: set[asyncio.Future[None]] = field(default_factory=set)
+    ending: bool = False
 
 
 # Named by the path callers import it from, as it was before the split.
@@ -1342,7 +1347,7 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
     answered steer as owed.
     """
     turn = getattr(self, "_steer_turn", None)
-    if turn is None or turn.closed or not self.has_active_turn():
+    if turn is None or turn.closed or turn.ending or not self.has_active_turn():
         return False
     if len(text) > _MAX_CONCURRENT_STEER_CHARS or len(turn.steers) >= _MAX_CONCURRENT_STEERS:
         return False
@@ -1356,21 +1361,26 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
         steers[rid] = wrapped
 
     batch_guard.note_prompt(getattr(self, "_batch_window", None), text)
+    settled: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    turn.writing.add(settled)
     try:
         await self._send_request(
             METHOD_PROMPT,
             {"sessionId": self._session_id, "prompt": [{"type": "text", "text": text}]},
             on_id=_register,
         )
+        if turn.closed or self._steer_turn is not turn or not self.has_active_turn():
+            return False
+        turn.accepted.add(sent[0])
+        self._last_steer_monotonic = time.monotonic()
+        return True
     except BaseException:
         if sent and not turn.closed:
             turn.steers.pop(sent[0], None)
         raise
-    if turn.closed or self._steer_turn is not turn or not self.has_active_turn():
-        return False
-    turn.accepted.add(sent[0])
-    self._last_steer_monotonic = time.monotonic()
-    return True
+    finally:
+        turn.writing.discard(settled)
+        settled.set_result(None)
 
 
 def _note_active_run(self: AcpClient, msg: JsonRpcMessage) -> None:

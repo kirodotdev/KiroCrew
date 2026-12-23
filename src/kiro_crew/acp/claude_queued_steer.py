@@ -48,6 +48,7 @@ frame of a prompt turn to :func:`read`.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -109,6 +110,15 @@ def _report(turn: _ConcurrentSteerTurn, rid: int, text_id: str = "") -> tuple[Ac
     return (receipt,)
 
 
+async def _writes_settled(client: AcpClient, turn: _ConcurrentSteerTurn) -> None:
+    """Wait until each steer being written is accepted or failed; a Stop needs no wait.
+
+    Bounded by the write itself, which fails when the adapter stops reading.
+    """
+    while turn.writing and not client._cancelled:
+        await asyncio.wait(set(turn.writing))
+
+
 async def read(
     client: AcpClient, action: str, msg: JsonRpcMessage, req_id: int
 ) -> tuple[str, JsonRpcMessage, tuple[AcpEvent, ...]]:
@@ -124,15 +134,24 @@ async def read(
       answer would, ``complete`` with its result or ``error`` with its error. So
       does a credential failure of an earlier one, which every later one would meet
       too: the turn's exit owes those a cancel, and the caller queues them.
+
+    Both decisions wait for a steer still being written: Claude can have it already,
+    so a turn that ended here would drop its reply. Once one of them ends the turn it
+    takes no more steers, for the same reason: the caller queues those.
     """
     turn = getattr(client, "_steer_turn", None) if client.backend == ACP_BACKEND_CLAUDE else None
     if turn is None:
         return action, msg, _NO_EVENTS
+    events = _NO_EVENTS
     if action == "complete":
-        return _own_answer(client, turn, action, msg, req_id)
-    if turn.handed_off and action == "steer_answer":
-        return await _steer_answer(client, turn, action, msg, req_id)
-    return action, msg, _NO_EVENTS
+        await _writes_settled(client, turn)
+        action, msg, events = _own_answer(client, turn, action, msg, req_id)
+    elif turn.handed_off and action == "steer_answer":
+        await _writes_settled(client, turn)
+        action, msg, events = await _steer_answer(client, turn, action, msg, req_id)
+    if action in ("complete", "error"):
+        turn.ending = True
+    return action, msg, events
 
 
 def read_output(client: AcpClient, msg: JsonRpcMessage) -> tuple[AcpEvent, ...]:
@@ -196,6 +215,8 @@ async def _steer_answer(
     if msg.error is not None and client._ends_background_only_turns:
         # Only a background Agent's calls are unfinished: the prompt itself is done.
         msg = await client._settle_background_only(msg) or msg
+        # A steer can have been sent during that look. No await follows until the decision.
+        await _writes_settled(client, turn)
     turn.answers[rid] = (msg, False)
     result = _result(msg)
     reason = result.get("stopReason") if msg.error is None else None
