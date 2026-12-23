@@ -333,11 +333,13 @@ async def retry_unbound_as(
     write, bind = _batch_writers(state, key, attested_caller)
     board = await asyncio.to_thread(work_ledger.conductor_dir, key)  # resolves paths: a stat
     # Under the board's lock: a close whose record is still on its way may be undone, and a
-    # batch whose items are all closed is removed by the second read.
+    # batch whose items are all closed is removed by the second read. A dirty board refuses
+    # every bind, so a start there would only open and close a session.
     async with routes._board_lock(key):
+        if await asyncio.to_thread(work_ledger.cache_dirty, key):
+            return 0, len(batch.queued_item_ids(key))
         items = await asyncio.to_thread(work_ledger.list_work_items, key)
-        dirty = await asyncio.to_thread(work_ledger.cache_dirty, key)
-        closed = frozenset(item.item_id for item in items if item.is_terminal and not dirty)
+        closed = frozenset(item.item_id for item in items if item.is_terminal)
         batch.unfinished(key, closed=closed)  # a closed item's goes
         stored = await asyncio.to_thread(batch.stored_specs, board, closed, unreadable)
     # A damaged record stops the restart pass, whose bound it is, not a retry asked for.
@@ -354,6 +356,9 @@ async def retry_unbound_as(
         and not item.retired_bindings
         and item.item_id in stored
         and item.item_id not in queued
+        # Reported on: a worker had it and its chat was deleted since. Only a conductor
+        # that asks has the work done again.
+        and not (max_starts and item.last_report_at)
     ]
     # The restart pass's bound on starts; the route's own retry has none.
     spent = {i for i in retry if max_starts and starts.get(i, 0) >= max_starts}
@@ -531,6 +536,9 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     attested = await conductor_patrol.attested_caller_slot(request, state)
     _write, _bind = _batch_writers(state, key, attested)
     if body.get("retry_unbound") is True:
+        dirty = await routes._refuse_if_dirty(key, key, "work_dispatch_batch")
+        if dirty is not None:
+            return dirty
         # Read before this call queues them, which drops them; current items only.
         items = await asyncio.to_thread(work_ledger.list_work_items, key)
         kept = batch.unfinished(key, {i.item_id for i in items if not i.is_terminal})

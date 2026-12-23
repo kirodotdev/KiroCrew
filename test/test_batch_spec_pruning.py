@@ -46,7 +46,7 @@ def _close(item_id: str) -> None:
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
 
 
-def _retry_unbound(gateway: _Gateway) -> dict:
+def _retry_unbound(gateway: _Gateway, status: int = 200) -> dict:
     """``work_dispatch retry_unbound=true`` through the route, as the conductor."""
     app = web.Application()
     app["state"] = gateway.state
@@ -64,7 +64,7 @@ def _retry_unbound(gateway: _Gateway) -> dict:
         return resp
 
     resp = asyncio.run(run())
-    assert resp.status == 200, resp.text
+    assert resp.status == status, resp.text
     return json.loads(resp.text)
 
 
@@ -133,6 +133,27 @@ def test_a_close_that_may_be_undone_removes_no_batch(monkeypatch, how):
 
     asyncio.run(main())
     assert len(_files()) == 1
+
+
+def test_a_retry_on_a_dirty_board_is_refused_and_starts_nothing(monkeypatch):
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 1)
+    wl.mark_cache_dirty(CONDUCTOR, "an unrecorded write could not be undone")
+    assert _restart(gateway) == 0
+    assert _retry_unbound(gateway, status=409)["code"] == wl.CODE_CACHE_DIRTY
+    assert batch.start_counts(wl.conductor_dir(CONDUCTOR)) == {}
+    assert batch.queued_item_ids(CONDUCTOR) == frozenset() and ids
+
+
+def test_a_restart_does_not_redo_what_a_deleted_worker_reported(monkeypatch):
+    gateway = _Gateway(monkeypatch)
+    (item_id,) = _dispatch(gateway, 1)
+    assert _restart(gateway) == 1
+    worker = wl.read_work_item(CONDUCTOR, item_id).worker_session_key
+    wl.apply_worker_report(CONDUCTOR, item_id, status="done", summary="shipped", pr=1)
+    wl.apply_local_release(CONDUCTOR, item_id, worker_session_key=worker)
+    assert _restart(gateway) == 0
+    assert _retry_unbound(gateway)["retried"] == 1  # the conductor asks for it
 
 
 def test_a_retry_that_queues_nothing_keeps_no_entry_for_its_conductor(monkeypatch):
