@@ -19181,9 +19181,10 @@ ends with no answer is a bad reply: the stream is not resumed and `tools/call` i
 again, since the tool may have run. The whole call is bounded at 60 seconds, which on the
 route start before the body is read, so a stalled upload ends there too. `tools/call` going
 out splits the outcome: a timeout or a dropped connection before it is 504 / 502
-`connection_unreachable` (nothing ran), after it 504 / 502 `connection_bad_reply`. Every bad
-reply to `tools/call`, and an internal error after it, says in its message that the tool may
-have run and in its audit row "outcome unknown". A connection
+`connection_unreachable` (nothing ran), after it 504 / 502 `connection_bad_reply`. Every
+failure after it (a bad reply, an HTTP 5xx, an MCP error, an internal error) says in its
+message that the tool may have run and in its audit row "outcome unknown"; an HTTP 4xx
+refused the call, so it says neither. A connection
 that could not be opened for `tools/call` counts as before it. A vendor 401 renews the sign-in once, naming the revision it
 refused (`usable_grant(refused=...)`, so a pair another call renewed since is sent as it
 is), and runs the session once more; a second 401 is 409 `connection_sign_in_required`.
@@ -19227,8 +19228,9 @@ unexpected error leaves as 500 `connection_call_internal_error` naming only its 
 runs in the gateway process (SEC-012), so `ctx.connection_call` is a convenience, not a
 boundary: the boundary is the backend route. Every way out of a call writes exactly one SEL
 row (`connection_call`, `connection_calls.audit_connection_call`): `success`; `denied` for a
-refusal before the session; `error` with the code for a `ConnectionCallError`, a timeout
-once the sign-in was read marked "outcome unknown"; `cancelled`, "outcome unknown"; `error` with the type name for
+refusal before the session; `error` with the code for a `ConnectionCallError`,
+marked "outcome unknown" when it came after `tools/call` went out and was no refusal;
+`cancelled`, always "outcome unknown"; `error` with the type name for
 anything else. A row that cannot be written is logged at error level. One log line per call
 names app, connection, tool, status, duration and byte counts; a refused caller, a body the
 route refuses (by its code, never the body) and a refused approval write `denied` rows, and a value that is not a valid name is recorded as

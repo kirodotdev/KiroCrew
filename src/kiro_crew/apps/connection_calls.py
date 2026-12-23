@@ -86,7 +86,7 @@ TOOLS_CACHE_S = 300.0
 #: Most ``tools/list`` pages read for one Connection.
 MAX_TOOL_PAGES = 10
 SIGN_IN_HINT = "Connect it in Settings → Connections."
-#: Ends the message of a call that sent ``tools/call`` and has no usable answer.
+#: Ends the message of a call that sent ``tools/call`` and was not refused before the tool ran.
 _MAY_HAVE_RUN = " The tool may have run: check before you call again."
 
 _CLIENT_INFO = {"name": "kirocrew-app-connection-call", "version": "1"}
@@ -307,6 +307,7 @@ _NOT_SENT = (aiohttp.ClientConnectorError, aiohttp.ClientHttpProxyError)
 class _Sent(list[str]):
     """Every token a call sent, and whether its ``tools/call`` is out."""
 
+    #: False again once the vendor refused that request (a 4xx) or it never left.
     tool_call = False
 
 
@@ -389,9 +390,11 @@ class _Session:
                 proxy=self._proxy,
             ) as resp:
                 self.last_status = resp.status
-                if resp.status == 401:
-                    # Refused before the tool ran: the session runs again with a new token.
+                if 400 <= resp.status < 500:
+                    # Refused before the tool ran.
                     self._sent.tool_call = False
+                if resp.status == 401:
+                    # The session runs again with a new token.
                     raise _Unauthorized
                 if notify:
                     if not 200 <= resp.status < 300:
@@ -411,12 +414,16 @@ class _Session:
             # The type only: the message can carry the URL or a header.
             if method == "tools/call" and not isinstance(exc, _NOT_SENT):
                 raise _bad_reply(f"was lost ({type(exc).__name__})") from None
+            self._sent.tool_call = False
             raise ConnectionCallError(
                 502,
                 "connection_unreachable",
                 f"The Connection could not be reached ({type(exc).__name__}).",
             ) from None
         except ValueError as exc:
+            if method == "tools/call":
+                # Its headers passed on the requests before it, so this is its reply.
+                raise _bad_reply(f"was lost ({type(exc).__name__})") from None
             # A header value with a newline is refused; the value is the credential.
             raise ConnectionCallError(
                 502,
@@ -734,10 +741,10 @@ async def call_connection_tool(
         failure = _redacted_error(refused.error, sent)
     except ConnectionCallError as exc:
         detail = exc.code
-        if sent.tool_call and exc.code == "connection_bad_reply":
-            # Never ``connection_unreachable`` here, which an app may send again.
+        if sent.tool_call:
+            # A vendor's 5xx or MCP error too: either can come once the tool ran.
             detail += " (outcome unknown)"
-            exc.message += _MAY_HAVE_RUN
+            exc.message += ("" if exc.message.endswith((".", "!", "?")) else ".") + _MAY_HAVE_RUN
         audit_connection_call(app, slug, tool, caller, "error", detail)
         failure = _redacted_error(exc, sent)
     except asyncio.CancelledError:

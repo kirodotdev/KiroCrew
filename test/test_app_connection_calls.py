@@ -1106,14 +1106,17 @@ async def test_a_refusal_before_the_session_writes_one_row(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approved")
-async def test_a_vendor_error_writes_one_row(
+async def test_a_vendor_error_writes_one_row_and_says_the_tool_may_have_run(
     mcp: tuple[FakeMcp, FakeSeams], rows: list[tuple[str, str]]
 ) -> None:
     fake, _seams = mcp
     fake.error = {"code": -32603, "message": "boom"}
-    with pytest.raises(calls.ConnectionCallError):
+    with pytest.raises(calls.ConnectionCallError) as err:
         await _call()
-    assert rows == [("error", "connection_call_failed")] and calls._in_flight == {}
+    assert err.value.message == f"boom. {_MAY_HAVE_RUN}"
+    assert err.value.upstream == {"status": 200, "type": "-32603", "message": "boom"}
+    assert rows == [("error", "connection_call_failed (outcome unknown)")]
+    assert calls._in_flight == {}
 
 
 @pytest.mark.asyncio
@@ -1242,17 +1245,21 @@ async def test_a_malformed_tool_result_says_the_tool_may_have_run(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approved")
-@pytest.mark.parametrize("status", [202, 204, 303])
-async def test_a_tool_call_answered_with_no_result_may_have_run(
+@pytest.mark.parametrize("status", [202, 204, 303, 403, 429, 500, 504])
+async def test_a_tool_call_answered_with_no_result_may_have_run_unless_refused(
     mcp: tuple[FakeMcp, FakeSeams], rows: list[tuple[str, str]], status: int
 ) -> None:
+    """A front end can answer 5xx once the tool ran; a 4xx refused the call before it."""
     fake, _seams = mcp
     fake.status_for = {"tools/call": status}
     with pytest.raises(calls.ConnectionCallError) as err:
         await _call()
-    assert (err.value.status, err.value.code) == (502, "connection_bad_reply")
-    assert err.value.message.endswith(_MAY_HAVE_RUN)
-    assert rows == [("error", "connection_bad_reply (outcome unknown)")]
+    code = "connection_bad_reply" if status < 400 else "connection_call_failed"
+    code = "connection_permission_denied" if status == 403 else code
+    ran = not 400 <= status < 500
+    assert (err.value.status, err.value.code) == (403 if status == 403 else 502, code)
+    assert err.value.message.endswith(_MAY_HAVE_RUN) is ran
+    assert rows == [("error", f"{code} (outcome unknown)" if ran else code)]
 
 
 @pytest.mark.asyncio

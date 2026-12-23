@@ -217,6 +217,22 @@ async def test_an_error_with_no_id_is_the_answer(
 
 
 @pytest.mark.asyncio
+async def test_a_reply_the_client_cannot_read_is_not_safe_to_retry(
+    server: tuple[Server, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _unreadable(resp: Any, ident: Any, on_request: Any) -> Any:
+        if ident == CALL_ID:
+            raise ValueError("chunk too big")
+        return await mcp_reply.read_answer(resp, ident, on_request)
+
+    _fake, url = server
+    monkeypatch.setattr(calls, "read_answer", _unreadable)
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call(url)
+    assert err.value.code == "connection_bad_reply"
+
+
+@pytest.mark.asyncio
 async def test_a_ping_is_answered_while_the_call_waits(server: tuple[Server, str]) -> None:
     """The server sends its answer only once it has the reply to its ping."""
     fake, url = server
