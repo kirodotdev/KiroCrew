@@ -22362,7 +22362,7 @@
       },
       "defaultApprovalMode": {
         "label": "Mode d’approbation par défaut",
-        "description": "Les nouvelles conversations démarrent dans ce mode. « Appliquer aux conversations ouvertes » change aussi toutes les conversations ouvertes, les tiennes et celles des autres, même celles réglées à la main. Les conversations de Bot ne changent pas. Les conversations qui ne peuvent pas utiliser Approuver pour moi sont en Normal.",
+        "description": "Les nouvelles conversations démarrent dans ce mode. « Appliquer aux conversations ouvertes » change aussi les conversations ouvertes de tout le monde, même celles réglées à la main. Les conversations de Bot, d’apps, planifiées et Slack gardent leur mode. Les conversations qui ne peuvent pas utiliser Approuver pour moi utilisent Normal.",
         "apply_to_open_chats": "Appliquer aux conversations ouvertes",
         "apply_failed": "Impossible de changer les conversations ouvertes. Réessaie.",
         "applied_not_saved_one": "Appliqué à {{count}} conversation ouverte, mais {{productName}} n’a pas pu enregistrer le mode par défaut.",

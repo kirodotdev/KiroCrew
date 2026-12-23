@@ -1435,7 +1435,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.default-approval-mode",
     "label": "Default Approval Mode",
     "labelKey": "settings.chat.defaultApprovalMode.label",
-    "hint": "New chats start on this mode. Apply to open chats changes every open chat too, yours and others', even ones set by hand. Bot chats don't change. Chats that can't use Approve for me are on Normal.",
+    "hint": "New chats start on this mode. Apply to open chats also changes everyone's open chats, even ones set by hand. Bot, app, scheduled and Slack chats keep their mode. Chats that can't use Approve for me use Normal.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,

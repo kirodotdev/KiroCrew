@@ -891,7 +891,8 @@ from a session and reaches every plain session on the machine, the owner's and o
 teammates' too, never a Bot's or another chat that is not a session
 (`mode_scope.all_chats_plan`'s `sessions_only` checks the kind of chat, not who
 started it; a maintainer's call, 2026-12-23), and the row's help says that reach to
-everyone: every open chat, yours and other people's, never a Bot's. `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
+everyone: everyone's open chats change, and Bot, app, scheduled and Slack chats keep
+their mode (`test_all_chats_press_reach_kinds`). `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
 gate (`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
 them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
 Default Approval Mode row with that session named (`?session=`). There a teammate's
