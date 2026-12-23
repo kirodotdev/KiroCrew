@@ -27,11 +27,12 @@ import logging
 import os
 import stat
 import time
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import model_registry, pinned_fs
+from kiro_crew import model_registry, pinned_fs, platform_compat
 from kiro_crew.acp import seed_provenance
 from kiro_crew.acp.claude_settings_sources import (
     a_source_chooses_default_mode,
@@ -52,7 +53,8 @@ from kiro_crew.acp.session_mcp import session_mcp_deny_rules
 from kiro_crew.acp.spec_tools_allowlists import claude_ask_rules, session_allowlist_spec
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
 from kiro_crew.agent_sdk.claude_worker_tools import claude_builtin_deny_rules
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, pinned_parent_replace_supported
+from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.security import is_sensitive_canonical_path
 
 if TYPE_CHECKING:
@@ -92,18 +94,85 @@ SEED_FOLDER_IGNORE_NAME = ".gitignore"
 SEED_FOLDER_IGNORE_BYTES = b"/settings.local.json\n/.gitignore\n"
 
 
-def _write_seed_folder_ignore(folder: Path) -> None:
+def _seed_folder_entry(folder: Path, name: str, pin: int) -> tuple[str, dict[str, int]]:
+    """How to reach *name* in the pinned ``.claude`` *folder*: ``(target, dir_fd keywords)``.
+
+    *pin* is :func:`platform_compat.pin_directory` on *folder*, which refuses a link at
+    the folder's own name. Where the platform opens and renames through a directory
+    descriptor (Linux, macOS) the target is the bare name under *pin*, so a folder swapped
+    for a link after the pin cannot move the call. Windows has no ``dir_fd``: there the
+    pin is a handle that refuses a rename or a delete of the folder and of every folder
+    above it while it is open, so the path keeps naming the pinned folder and is used as
+    it is, inside :func:`_seed_folder_held` when the caller keeps no pin (*pin* ``-1``).
+    """
+    if pin >= 0 and pinned_parent_replace_supported():
+        return name, {"dir_fd": pin}
+    return os.path.join(folder, name), {}
+
+
+@contextmanager
+def _seed_folder_held(folder: Path, pin: int) -> Iterator[None]:
+    """Hold *folder* still for one by-path call when the seed write keeps no pin on it.
+
+    Nothing to do with a descriptor in hand (*pin* is not ``-1``): the call goes through
+    it. Without one, this pins the folder for the call alone, refusing a link at its
+    name. A Windows pin kept from the folder step to the write would refuse a sibling
+    teardown's removal of its own empty folder, which the create then makes again.
+    """
+    if pin >= 0:
+        yield
+        return
+    held = platform_compat.pin_directory(folder, links_only=True)
+    try:
+        yield
+    finally:
+        os.close(held)
+
+
+def _pinned_entry_holds(pin: int, name: str, expectation: tuple[int, str] | None) -> bool:
+    """Whether *name* under the pinned folder holds exactly the ``(size, sha256)`` *expectation*.
+
+    The checks of ``client_seed_ownership._settings_path_bytes`` (no link followed, no
+    FIFO waited on, a regular file of that size, one byte past it at most), made through
+    the folder's descriptor rather than by path, so they read the entry the pin holds.
+    """
+    if expectation is None:
+        return False
+    size, sha = expectation
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(name, flags, dir_fd=pin)
+    except OSError:
+        return False
+    try:
+        found = os.fstat(fd)
+        if not stat.S_ISREG(found.st_mode) or found.st_size != size:
+            return False
+        chunk = bounded_read_fd(fd, size + 1)
+        return len(chunk) == size and hashlib.sha256(chunk).hexdigest() == sha
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _write_seed_folder_ignore(folder: Path, pin: int | None = None) -> None:
     """Put the ignore file in the ``.claude`` *folder* the seed write just created.
 
     Created exclusively and never through a link, so nothing already at the name is
-    touched. Never raises: without the file the seed still governs the session, and git
-    merely lists it as untracked.
+    touched; through *pin* when the caller holds one (:func:`_seed_folder_entry`). Never
+    raises: without the file the seed still governs the session, and git merely lists it
+    as untracked.
     """
+    target: str | Path = folder / SEED_FOLDER_IGNORE_NAME
+    at: dict[str, int] = {}
+    if pin is not None:
+        target, at = _seed_folder_entry(folder, SEED_FOLDER_IGNORE_NAME, pin)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     # Binary on Windows too, so the bytes on disk are the ones teardown compares.
     flags |= getattr(os, "O_BINARY", 0)
     try:
-        fd = os.open(folder / SEED_FOLDER_IGNORE_NAME, flags, 0o644)
+        fd = os.open(target, flags, 0o644, **at)
     except OSError:
         logger.debug("left %s without an ignore file", folder, exc_info=True)
         return
@@ -136,24 +205,46 @@ def _remove_seed_folder_ignore(folder: Path) -> bool:
     return True
 
 
-def _create_seed_folder(folder: Path) -> tuple[int, int] | None:
-    """Make *folder* when it is missing: its ``(st_dev, st_ino)`` when this call created it.
+def _open_seed_folder(folder: Path) -> tuple[int, tuple[int, int] | None]:
+    """Make *folder* when it is missing and pin it: ``(pin, identity when created here)``.
 
-    ``None`` when the folder was already there, so only the session that created it
-    removes it again (``_remove_folder_if_empty``). A folder made here also gets the
-    ignore file that keeps the seed out of ``git status`` (``_write_seed_folder_ignore``);
-    nothing but the seed is written into a folder that was already there. Raises as
-    ``mkdir`` does when something other than a folder holds the name.
+    The pin is the one handle the seed write reaches the folder through
+    (:func:`_seed_folder_entry`); the caller closes it. It is ``-1`` where the platform
+    has no ``dir_fd``: the pin is still taken here, so a link is refused, and each write
+    then takes its own (:func:`_seed_folder_held`). The identity is the folder's
+    ``(st_dev, st_ino)`` when this call created it and ``None`` when it was already
+    there, so only the session that created it removes it again
+    (``_remove_folder_if_empty``). A folder made here also gets the ignore file that
+    keeps the seed out of ``git status`` (``_write_seed_folder_ignore``); nothing but the
+    seed is written into a folder that was already there. Raises as ``mkdir`` does when
+    something other than a folder holds the name, and ``OSError`` when the name holds a
+    link, which the usable check passed only because the link arrived after it.
     """
     try:
         folder.mkdir(parents=True)
+        made = True
     except FileExistsError:
         if not folder.is_dir():
             raise
-        return None
-    made = os.lstat(folder)
-    _write_seed_folder_ignore(folder)
-    return (made.st_dev, made.st_ino)
+        made = False
+    # ``links_only``: a cloud-files folder is pinned as the folder it is.
+    pin = platform_compat.pin_directory(folder, links_only=True)
+    created: tuple[int, int] | None = None
+    try:
+        if made:
+            # The pinned folder's own identity where a descriptor names it; Windows
+            # reads the path, which the pin holds still.
+            found = os.fstat(pin) if platform_compat.IS_POSIX else os.lstat(folder)
+            created = (found.st_dev, found.st_ino)
+            _write_seed_folder_ignore(folder, pin)
+        if not pinned_parent_replace_supported():
+            os.close(pin)
+            pin = -1
+    except BaseException:
+        if pin >= 0:
+            os.close(pin)
+        raise
+    return pin, created
 
 
 def _claude_settings_usable(path: Path) -> bool:
@@ -812,10 +903,15 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     # The re-seed moves Crew's current file aside before overwriting, so this
     # holds it for the ``except`` to restore if the write does not land.
     reseed_aside: tuple[Path, tuple[int, int]] | None = None
+    # The ONE handle on ``.claude`` that the move-aside, the re-seed and the create
+    # below all go through, so a folder swapped for a link after the usable check
+    # above cannot send any of them somewhere else (``_seed_folder_entry``). ``-1``
+    # where there is no ``dir_fd``: each of them then pins the folder for itself.
+    seed_dir = -1
     try:
         # The teardown removes the folder this session created once it is empty,
         # so a session leaves no ``.claude`` entry in a folder that had none.
-        created = _create_seed_folder(local_settings.parent)
+        seed_dir, created = _open_seed_folder(local_settings.parent)
         if created is not None:
             self._claude_settings_dir_identity = created
         # BYTES on both branches, never text mode: Python's text layer rewrites
@@ -868,7 +964,9 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
             # only proceeds when the MOVED inode is still Crew's, so a replacement
             # that raced in is detected and left in place instead.
             reseed_aside = self._claim_pathname_if_ours(
-                local_settings, self._expected_settings_fingerprint()
+                local_settings,
+                self._expected_settings_fingerprint(),
+                parent_fd=seed_dir if seed_dir >= 0 else None,
             )
             if reseed_aside is None:
                 logger.info(
@@ -904,7 +1002,13 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
                 self._claude_settings_written = None
                 self._invalidate_session_mcp_projection()
                 return
-            atomic_write(local_settings, payload.encode("utf-8"), mode=0o600)
+            with _seed_folder_held(local_settings.parent, seed_dir):
+                atomic_write(
+                    local_settings,
+                    payload.encode("utf-8"),
+                    mode=0o600,
+                    parent_dir_fd=seed_dir if seed_dir >= 0 else None,
+                )
             # Re-checked AFTER the write, because registration races it: a
             # sharer arriving between the pre-write probes and the
             # atomic_write validated the OLD bytes. An ADOPTION stands down
@@ -990,15 +1094,22 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
             try:
                 for attempt in range(1, _SEED_CREATE_ATTEMPTS + 1):
+                    target, at = _seed_folder_entry(
+                        local_settings.parent, local_settings.name, seed_dir
+                    )
                     try:
-                        fd = os.open(local_settings, flags, 0o600)
+                        with _seed_folder_held(local_settings.parent, seed_dir):
+                            fd = os.open(target, flags, 0o600, **at)
                         break
                     except FileNotFoundError:
                         # A sibling's teardown removed the folder as empty after
                         # the folder step above: make it again, as this session's.
                         if attempt == _SEED_CREATE_ATTEMPTS:
                             raise
-                        created = _create_seed_folder(local_settings.parent)
+                        if seed_dir >= 0:
+                            os.close(seed_dir)
+                            seed_dir = -1
+                        seed_dir, created = _open_seed_folder(local_settings.parent)
                         if created is not None:
                             self._claude_settings_dir_identity = created
             except FileExistsError:
@@ -1056,6 +1167,9 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
                     local_settings,
                 )
         raise
+    finally:
+        if seed_dir >= 0:
+            os.close(seed_dir)
     # Durable half of the same claim, so the NEXT process can still recognize
     # this file as Crew's after a kill that skips the reset path.
     #

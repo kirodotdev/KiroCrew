@@ -419,7 +419,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "__init__": ("function", False, "79ccca4df994", "client_claude"),
     "_adopted_substitute_model": ("annotation", False, "", ""),
     "_apply_claude_requested_mode": ("function", True, "4d0ed6879afd", "client_claude_mode"),
-    "_claim_pathname_if_ours": ("staticmethod", False, "af30c5c7e262", "client_claude"),
+    "_claim_pathname_if_ours": ("staticmethod", False, "9dfacdb8633a", "client_claude"),
     "_claims_native_compaction": ("function", False, "c19e582b2edc", "client_claude_turn"),
     "_claude_adapter_argv": ("annotation", False, "", ""),
     "_claude_adapter_below_setting_sources_floor": (

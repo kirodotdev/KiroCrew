@@ -1,0 +1,196 @@
+"""A claude session's seed write reaches ``.claude`` through one pin, never by name again.
+
+The seed is ``<work_dir>/.claude/settings.local.json`` and the work dir is often a
+checked-out project. The write refuses a ``.claude`` that is a link, then pins the folder
+and creates, re-seeds and moves the seed aside through that pin. So a ``.claude`` swapped
+for a link after the check cannot send any of the three somewhere else: each still lands
+in the folder that was pinned. Where the platform has no ``dir_fd`` the pin holds the
+folder's path still instead (Windows refuses the swap itself), and the calls go by path.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import pytest
+from acp_client_helpers import _native_projection_for_fake_processes  # noqa: F401 - fixture
+from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401 - fixture
+from acp_seed_provenance_helpers import _empty_claude_settings_tiers  # noqa: F401 - fixture
+
+from conftest import requires_symlinks
+from kiro_crew.acp import client_claude_seed, seed_provenance
+from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
+from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+_SERVED = ["global.anthropic.claude-opus-5[1m]"]
+_SEED = "settings.local.json"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_provenance(_floor_monkeypatch):
+    """Per-test provenance registries and a warm advertised-model cache."""
+    from kiro_crew import model_registry
+
+    _floor_monkeypatch.setattr(seed_provenance, "_RECORDS", {})
+    _floor_monkeypatch.setattr(seed_provenance, "_LIVE", {})
+    _floor_monkeypatch.setattr(seed_provenance, "_SHARERS", {})
+    _floor_monkeypatch.setattr(model_registry, "_ADVERTISED_MODELS", {"claude_code": _SERVED})
+
+
+def _client(work_dir: Path) -> AcpClient:
+    work_dir.mkdir(exist_ok=True)
+    return AcpClient(work_dir=work_dir, acp_backend=ACP_BACKEND_CLAUDE, permission_mode="default")
+
+
+def _outside(tmp_path: Path, held: bytes | None = None) -> Path:
+    """A folder beside the work dir, holding someone else's settings file when *held*."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if held is not None:
+        (outside / _SEED).write_bytes(held)
+    return outside
+
+
+def _swap_for_a_link(folder: Path, outside: Path) -> Path:
+    """Put a link to *outside* where *folder* is; the folder the seed write pinned.
+
+    Windows refuses to rename a folder that is pinned, which keeps the name on it.
+    """
+    moved = folder.with_name(".claude.moved")
+    try:
+        folder.rename(moved)
+    except OSError:
+        return folder
+    folder.symlink_to(outside, target_is_directory=True)
+    return moved
+
+
+def _mode(folder: Path) -> str:
+    return json.loads((folder / _SEED).read_text(encoding="utf-8"))["permissions"]["defaultMode"]
+
+
+@requires_symlinks
+@pytest.mark.parametrize("folder_is_there", [True, False], ids=["folder_there", "folder_missing"])
+def test_a_folder_swapped_before_the_create_keeps_the_seed_in_the_pinned_folder(
+    tmp_path, monkeypatch, folder_is_there
+):
+    work, outside = tmp_path / "work", _outside(tmp_path)
+    client = _client(work)
+    folder = work / ".claude"
+    if folder_is_there:
+        folder.mkdir()
+    pinned: list[Path] = []
+    real_held = seed_provenance.held_by_another
+
+    def swap_after_the_folder_step(path, owner):
+        if not pinned:
+            pinned.append(_swap_for_a_link(folder, outside))
+        return real_held(path, owner)
+
+    monkeypatch.setattr(seed_provenance, "held_by_another", swap_after_the_folder_step)
+    client._write_claude_local_settings()
+
+    assert os.listdir(outside) == []
+    assert _mode(pinned[0]) == "default"
+
+
+@requires_symlinks
+@pytest.mark.parametrize("swap", ["before_the_move_aside", "after_the_move_aside"])
+def test_a_folder_swapped_during_a_reseed_keeps_it_in_the_pinned_folder(
+    tmp_path, monkeypatch, swap
+):
+    work = tmp_path / "work"
+    client = _client(work)
+    client._write_claude_local_settings()
+    folder = work / ".claude"
+    # Before the move-aside the other folder holds Crew's own bytes, so a move-aside
+    # that reached it by name would take that file for the seed and overwrite it.
+    held = (folder / _SEED).read_bytes() if swap == "before_the_move_aside" else b"THEIRS"
+    outside = _outside(tmp_path, held)
+    pinned: list[Path] = []
+    real_claim = ClaudeAcpClient._claim_pathname_if_ours
+
+    def swap_around_the_move_aside(path, expectation, **pin):
+        if swap == "before_the_move_aside":
+            pinned.append(_swap_for_a_link(folder, outside))
+        claimed = real_claim(path, expectation, **pin)
+        if swap == "after_the_move_aside":
+            pinned.append(_swap_for_a_link(folder, outside))
+        return claimed
+
+    monkeypatch.setattr(
+        ClaudeAcpClient, "_claim_pathname_if_ours", staticmethod(swap_around_the_move_aside)
+    )
+    client._permission_mode = "acceptEdits"
+    client._write_claude_local_settings()
+
+    assert os.listdir(outside) == [_SEED]
+    assert (outside / _SEED).read_bytes() == held
+    if swap == "after_the_move_aside" or pinned[0] == folder:
+        assert _mode(pinned[0]) == "acceptEdits"
+    else:
+        # The moved seed's byte check also reads it by path, which now ends at the
+        # link: it reads as not Crew's, so the re-seed stands down and the seed stays
+        # beside its name in the pinned folder.
+        (kept,) = pinned[0].glob("*.crew-gc")
+        assert kept.read_bytes() == held
+        assert client._claude_settings_authored is False
+
+
+@requires_symlinks
+def test_a_folder_swapped_before_the_pin_is_refused(tmp_path, monkeypatch):
+    work, outside = tmp_path / "work", _outside(tmp_path)
+    client = _client(work)
+    folder = work / ".claude"
+    folder.mkdir()
+    real_render = ClaudeAcpClient._render_claude_settings_payload
+
+    def swap_after_the_link_check(self):
+        _swap_for_a_link(folder, outside)
+        return real_render(self)
+
+    monkeypatch.setattr(
+        ClaudeAcpClient, "_render_claude_settings_payload", swap_after_the_link_check
+    )
+    with pytest.raises(OSError):
+        client._write_claude_local_settings()
+
+    assert os.listdir(outside) == []
+    assert client._claude_settings_authored is False
+
+
+@requires_symlinks
+def test_the_move_aside_refuses_a_linked_folder(tmp_path):
+    outside = _outside(tmp_path, b"crew-bytes")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / ".claude").symlink_to(outside, target_is_directory=True)
+    expectation = (len(b"crew-bytes"), seed_provenance.digest("crew-bytes"))
+
+    claimed = ClaudeAcpClient._claim_pathname_if_ours(work / ".claude" / _SEED, expectation)
+
+    assert claimed is None
+    assert os.listdir(outside) == [_SEED]
+    assert (outside / _SEED).read_bytes() == b"crew-bytes"
+
+
+def test_a_platform_without_dir_fd_seeds_reseeds_and_tears_down_by_path(tmp_path, monkeypatch):
+    """No ``dir_fd``: the pin is still taken and every call goes by path beneath it."""
+    monkeypatch.setattr(client_claude_seed, "pinned_parent_replace_supported", lambda: False)
+    client = _client(tmp_path)
+    folder = tmp_path / ".claude"
+
+    client._write_claude_local_settings()
+    assert _mode(folder) == "default"
+    assert sorted(os.listdir(folder)) == [".gitignore", _SEED]
+    client._permission_mode = "acceptEdits"
+    client._write_claude_local_settings()
+    assert _mode(folder) == "acceptEdits"
+    assert sorted(os.listdir(folder)) == [".gitignore", _SEED]
+
+    asyncio.run(client._discard_claude_settings_seed())
+    client._reset_state()
+    assert not folder.exists()

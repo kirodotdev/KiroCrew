@@ -20,13 +20,12 @@ from __future__ import annotations
 
 import asyncio
 import os
-import tempfile
 import uuid
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import pinned_fs
+from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.acp import client_claude_mode as _client_claude_mode
 from kiro_crew.acp import client_claude_mode_seams as _client_claude_mode_seams
 from kiro_crew.acp import client_claude_seed as _client_claude_seed
@@ -280,7 +279,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
 
     @staticmethod
     def _claim_pathname_if_ours(
-        path: Path, expectation: tuple[int, str] | None
+        path: Path, expectation: tuple[int, str] | None, *, parent_fd: int | None = None
     ) -> tuple[Path, tuple[int, int]] | None:
         """Atomically move *path* aside into a fresh name; return it IFF it is Crew's.
 
@@ -293,7 +292,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         match is Crew's own seed (the caller deletes or replaces the moved file); a
         mismatch is a replacement that raced in, and it is put back untouched.
 
-        The capture destination is a FRESH name created by ``mkstemp`` (``O_EXCL``) in
+        The capture destination is a FRESH random name created with ``O_EXCL`` in
         the same directory, so it is a pathname this process just created and provably
         did NOT pre-exist. A fixed sibling name (e.g. ``<name>.crew-gc``) could name a
         file the project already owns, and ``os.replace`` onto it would clobber that
@@ -301,41 +300,66 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         pathname over. ``os.replace`` onto our own fresh temp destroys only the empty
         temp we just made.
 
+        Both names are reached through ONE pin on the parent folder
+        (``client_claude_seed._seed_folder_entry``): *parent_fd* when the caller already
+        holds it, as the seed write does across its move-aside and its write, and a pin
+        taken here otherwise. A parent that is a link is refused, and one swapped for a
+        link after the pin cannot move the temp, the rename or the byte check elsewhere.
+
         ``(aside, identity)`` -- the moved file and ``(st_dev, st_ino)`` captured at
         the move, which every later restore and cleanup pins against. ``None``
-        (nothing for the caller to mutate) when the path is gone, cannot be moved, or
-        holds a file that is not Crew's. A crash between the move and the caller's
-        follow-up leaves at most one such ``.crew-gc`` temp beside the target, which
-        the next session's fresh seed ignores.
+        (nothing for the caller to mutate) when the path is gone, cannot be moved, its
+        folder cannot be pinned, or it holds a file that is not Crew's. A crash between
+        the move and the caller's follow-up leaves at most one such ``.crew-gc`` temp
+        beside the target, which the next session's fresh seed ignores.
         """
+        aside = path.with_name(f"{path.name}.{uuid.uuid4().hex}.crew-gc")
+        own_pin = parent_fd is None
+        if parent_fd is None:
+            try:
+                # ``links_only``: a cloud-files folder is pinned as the folder it is.
+                parent_fd = platform_compat.pin_directory(path.parent, links_only=True)
+            except OSError:
+                return None
         try:
-            fd, tmp_name = tempfile.mkstemp(
-                dir=str(path.parent), prefix=path.name + ".", suffix=".crew-gc"
-            )
-        except OSError:
-            return None
-        tmp_st = os.fstat(fd)
-        os.close(fd)
-        aside = Path(tmp_name)
-        try:
-            os.replace(path, aside)
-        except OSError:
-            # Nothing to capture (path gone, or it cannot be moved): drop the empty
-            # temp so a refusal never litters a stray file beside the target.
-            with suppress(OSError):
-                pinned_fs.unlink_verified_by_name(
-                    path.parent, aside.name, (tmp_st.st_dev, tmp_st.st_ino)
-                )
-            return None
-        try:
-            moved = os.lstat(aside)
-            moved_ident = (moved.st_dev, moved.st_ino)
-        except OSError:
-            # The moved entry vanished under us (a racing unlink): nothing left
-            # to validate or restore. The empty temp name is gone with it.
-            return None
-        if ClaudeAcpClient._settings_path_holds(aside, expectation):
-            return aside, moved_ident
+            target, at = _client_claude_seed._seed_folder_entry(path.parent, aside.name, parent_fd)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                fd = os.open(target, flags, 0o600, **at)
+            except OSError:
+                return None
+            tmp_st = os.fstat(fd)
+            os.close(fd)
+            try:
+                if at:
+                    os.replace(path.name, target, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                else:
+                    os.replace(path, aside)
+            except OSError:
+                # Nothing to capture (path gone, or it cannot be moved): drop the empty
+                # temp so a refusal never litters a stray file beside the target.
+                with suppress(OSError):
+                    pinned_fs.unlink_verified_by_name(
+                        path.parent, aside.name, (tmp_st.st_dev, tmp_st.st_ino)
+                    )
+                return None
+            try:
+                moved = os.stat(target, follow_symlinks=False, **at)
+                moved_ident = (moved.st_dev, moved.st_ino)
+            except OSError:
+                # The moved entry vanished under us (a racing unlink): nothing left
+                # to validate or restore. The empty temp name is gone with it.
+                return None
+            # The byte check opens the aside by path, so where a descriptor names the
+            # folder its answer stands only for the entry the pin holds under that name.
+            if ClaudeAcpClient._settings_path_holds(aside, expectation) and (
+                not at
+                or _client_claude_seed._pinned_entry_holds(parent_fd, aside.name, expectation)
+            ):
+                return aside, moved_ident
+        finally:
+            if own_pin:
+                os.close(parent_fd)
         # Not Crew's after all: a replacement raced in, or the user's own file --
         # a different regular file, a symlink the verifying open refuses to
         # follow, a file of any size. Put the moved entry back AS IT IS, without
