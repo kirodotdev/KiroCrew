@@ -7,6 +7,7 @@ it. Those chats sent nothing yet: ``chat_share_fabric`` marks the failure and
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -101,3 +102,23 @@ async def test_a_second_death_reaches_the_caller(monkeypatch: pytest.MonkeyPatch
 async def test_any_other_failure_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
     refused = RuntimeError("signed out")
     assert await _claim(monkeypatch, [refused]) == (refused, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_message_already_sent_is_never_sent_again_by_the_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the start is made again. Once the claim handed the session over, the engine's
+    death belongs to the turn's own recovery: the claim neither starts nor sends again."""
+    sent: list[str] = []
+
+    class _Provider:
+        async def prompt(self, text: str) -> None:
+            sent.append(text)
+            raise _died()
+
+    opened, starts, _claims = await _claim(monkeypatch, [_died(), (_Provider(), True, False)])
+    assert starts == 2 and sent == []  # the start was made again with nothing sent
+    with pytest.raises(RuntimeError):
+        await opened[0].prompt("hello")
+    assert sent == ["hello"]
