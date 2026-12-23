@@ -169,7 +169,11 @@ from kiro_crew.cron_service.fields import (  # noqa: F401
     approval_wait_marker,
     auto_job_approver,
     cancelled_wait_raises,
+    current_job,
     effective_job_approval_mode,
+    job_session_approval_policy,
+    reads_job_holds,
+    settle_job_session_policy,
 )
 from kiro_crew.cron_service.grant_resurface import resurface_stale_grant
 from kiro_crew.cron_service.schedule import jitter_bound
@@ -882,6 +886,8 @@ class GatewayOrchestrator:
     _force_exit_claimed: threading.Event
     # Set only by the first Ctrl-C (exit_path); read with getattr(..., None).
     _ctrl_c_marking: threading.Thread
+    # The shutdown step running now (exit_path), named by its deadline warning.
+    _shutdown_step: str
     _dashboard_runner: web.AppRunner | None
     _handler_tasks: set[asyncio.Task]
     _session_tasks: dict[str, asyncio.Task]
@@ -1104,6 +1110,7 @@ class GatewayOrchestrator:
     _start_dashboard_wake_turn = _nudge_dash._start_dashboard_wake_turn
     _work_ledger_wake_loop = _nudge_dash._work_ledger_wake_loop
     _work_ledger_wake_text = _nudge_dash._work_ledger_wake_text
+    _work_ledger_needs_you = _nudge_dash._work_ledger_needs_you
     _steer_work_ledger_wake = _nudge_dash._steer_work_ledger_wake
     _dashboard_mode_admits = staticmethod(_nudge_dash._dashboard_mode_admits)
     _audit_fire_refused = staticmethod(_nudge_dash._audit_fire_refused)

@@ -233,6 +233,7 @@ class AcpSessionHandle:
     _sync_effort_levels = _sh_models._sync_effort_levels
     # Steering a live turn: ``kiro_crew.acp.session_handle_steering``.
     steer = _sh_steering.steer
+    forget_refused_steer = _sh_steering.forget_refused_steer
     clear_pending_steers = _sh_steering.clear_pending_steers
     _steer_via_steering_request = _sh_steering._steer_via_steering_request
     _settle_abandoned_steering = _sh_steering._settle_abandoned_steering
@@ -383,8 +384,9 @@ class AcpSessionHandle:
         # terminal; reported consumed only if the turn ends cleanly
         # (``_release_proven_steers``).
         self._steers_proven: list[str] = []
-        # Wrapped text of this turn's codex steers whose ``steer()`` call has
-        # already returned True. Only these are released as consumed: the
+        # Wrapped text of this turn's codex and claude steers whose ``steer()`` call
+        # has already returned True and which are not reported consumed yet
+        # (``read_steers``). Only these are released as consumed: the
         # caller persists the steer's row synchronously on that return, so a
         # consumption report can never clear a pending entry whose row does
         # not exist yet. Matched by identity (``_release_proven_steers``).
@@ -494,6 +496,11 @@ class AcpSessionHandle:
         # Each of those servers' declared url: the sign-in probe asks only a
         # discovery row at that url (``_probe_mcp_sign_in``).
         self._mcp_network_urls: dict[str, str] = {}
+        # The servers whose entry names an OAuth client id, recorded beside them
+        # (``mcp_reattempt.mcp_pre_registered``): a chat message never takes one
+        # for a sign-in (``_take_asked_sign_ins``), since its tokens may be keyed
+        # by a client secret that the sign-in's hold cannot keep apart.
+        self._mcp_pre_registered: frozenset[str] = frozenset()
         # The calls this session's native sub-agents have open this turn, of any
         # kind (``_note_child_calls``), keyed by the child-scoped call and naming
         # the call's own id: while one is open, a sub-agent call is not judged by
@@ -872,14 +879,24 @@ class AcpSessionHandle:
         # Waiting servers a call found disconnected, until their reset starts:
         # KAS still lists them ``connected``, which must not end the wait.
         self._mcp_reattempt_dropped: set[str] = set()
-        # Failed servers whose error is the SSE fallback's non-200 answer, each
-        # probed once for whether it wants a sign-in (``_probe_mcp_sign_in``), at most
-        # ``BUCKET_CAP`` names; those whose probe said so and that have not
-        # connected since; and those that connected or were disabled this session,
-        # whose probe answer is spent.
+        # Where each waiting server's re-attempt stands since it last connected:
+        # ``"connecting"`` (the host's own connect listed), ``"sent"`` (sent after a
+        # ``failed`` entry), ``"acting"`` (its connect listed) or ``"failed"`` (that
+        # connect timed out). Only names in ``_mcp_reattempt_waiting``.
+        self._mcp_reattempt_phase: dict[str, str] = {}
+        # Failed servers whose error is the SSE fallback's non-200 answer or a start
+        # timeout, each probed once for whether it wants a sign-in
+        # (``_probe_mcp_sign_in``), at most ``BUCKET_CAP`` names; those whose probe
+        # said so (a start timeout's once ``_take_asked_sign_ins`` took it) and
+        # that have not connected since; and those that connected or were
+        # disabled this session, which are not probed again.
         self._mcp_sign_in_probes: dict[str, asyncio.Task[bool]] = {}
         self._mcp_sign_in_probed: set[str] = set()
         self._mcp_sign_in_spent: set[str] = set()
+        # Probed servers ``_take_asked_sign_ins`` took since they last connected or
+        # were disabled: their sign-in keeps the saved one apart from the vault,
+        # until it completes or its attempt ends (``_run_mcp_sign_in``).
+        self._mcp_sign_in_kept_apart: set[str] = set()
         # What THIS session's MCP servers reported — parity with
         # AcpClient._mcp_report. The runtime creates it together with this
         # session's queue and folds each frame that names the session into it
@@ -988,6 +1005,9 @@ class AcpSessionHandle:
         # part of their env or headers, by key name only
         # (``kas_agents.withheld_credentials_notice``); "" otherwise.
         self.kas_withheld_credentials_notice: str = ""
+        # The part of it saying the agent's own file refuses every shell command, for
+        # a sub-agent's new session (``SessionExtras.shell_refused_notice``).
+        self.shell_refused_notice: str = ""
         # The telemetry notice for this session (``kas_cli_settings.session_telemetry_notice``);
         # "" otherwise.
         self.kas_telemetry_notice: str = ""

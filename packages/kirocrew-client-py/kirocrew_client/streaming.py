@@ -57,12 +57,14 @@ def _resume(response_id: str, starting_after: int | None) -> dict[str, Any]:
     }
 
 
-def _instance(conversation: str | None, bot: list[str] | None, since: int | None) -> dict[str, Any]:
+def _instance(conversation: str | None, chat: str | None, bot: list[str] | None, since: int | None) -> dict[str, Any]:
+    if conversation is not None and chat is not None:
+        raise ValueError("conversation and chat cannot be combined")
     return {
         "method": "GET",
         "path": "/v1/crew/events",
         "path_params": {},
-        "query": {"conversation": conversation, "bot": bot, "since": since},
+        "query": {"conversation": conversation, "chat": chat, "bot": bot, "since": since},
         "headers": {"Crew-API-Version": None},
         "body": None,
         "body_kind": None,
@@ -179,15 +181,29 @@ def stream_response(
 
 
 def resume_response(t: Transport, response_id: str, *, starting_after: int | None = None) -> Iterator[m.ResponseStreamEvent]:
-    """GET /v1/responses/{id}?stream=true: pick a stream up after event ``starting_after``."""
+    """GET /v1/responses/{id}?stream=true: pick a stream up after event ``starting_after``.
+
+    A stream that starts with ``response.created`` (or at a ``sequence_number`` not
+    past ``starting_after``) is the whole stream again, as the server sends for a cursor
+    taken after a tool call: drop the text gathered so far and rebuild it from this one.
+    """
     return _events(t, _resume(response_id, starting_after), m.ResponseStreamEvent)
 
 
 def stream_events(
-    t: Transport, *, conversation: str | None = None, bot: list[str] | None = None, since: int | None = None
+    t: Transport,
+    *,
+    conversation: str | None = None,
+    chat: str | None = None,
+    bot: list[str] | None = None,
+    since: int | None = None,
 ) -> Iterator[m.Event]:
-    """GET /v1/crew/events as an event stream. Pass the last ``seq`` you handled as ``since`` to resume."""
-    return _events(t, _instance(conversation, bot, since), m.Event)
+    """GET /v1/crew/events as an event stream: one conversation's or one dashboard chat's events when named, else the instance's.
+
+    Pass the last ``seq`` you handled as ``since`` to resume. Naming both ``conversation``
+    and ``chat`` raises ``ValueError`` and sends nothing.
+    """
+    return _events(t, _instance(conversation, chat, bot, since), m.Event)
 
 
 def stream_chat(
@@ -215,10 +231,15 @@ def aresume_response(
 
 
 def astream_events(
-    t: AsyncTransport, *, conversation: str | None = None, bot: list[str] | None = None, since: int | None = None
+    t: AsyncTransport,
+    *,
+    conversation: str | None = None,
+    chat: str | None = None,
+    bot: list[str] | None = None,
+    since: int | None = None,
 ) -> AsyncIterator[m.Event]:
     """The asyncio form of ``stream_events``."""
-    return _aevents(t, _instance(conversation, bot, since), m.Event)
+    return _aevents(t, _instance(conversation, chat, bot, since), m.Event)
 
 
 def astream_chat(

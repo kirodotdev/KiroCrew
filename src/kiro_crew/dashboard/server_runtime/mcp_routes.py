@@ -274,8 +274,8 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/crew-board/action",
         _deferred("work_ledger_board", "api_work_ledger_board_action"),
     )
-    # The conductor chat's worker guidance chip (``conductor_worker_guidance``
-    # preview). Cookie-authed and owner-only like the board, for the same reason.
+    # The conductor chat's worker guidance chip (``kiro_crew.worker_guidance``).
+    # Cookie-authed and owner-only like the board, for the same reason.
     app.router.add_get(
         "/api/crew-board/guidance",
         _deferred("worker_guidance_chip", "api_worker_guidance_get"),
@@ -795,7 +795,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/browser/handback", handlers.api_browser_handback)
     # The parked ``ask`` op's poll: an outcome word, never what the person typed.
     app.router.add_post("/api/browser/ask/poll", handlers.api_browser_ask_poll)
-    # The live-view (PiP) frame ingress. Registered alongside ``invoke`` (not in
+    # The live-view frame ingress. Registered alongside ``invoke`` (not in
     # the dashboard-only block) because the capture that produces a frame runs on
     # BOTH entrypoints — a ``--slack-only`` gateway drives the desktop too, and its
     # dashboard-less state simply has no owner sockets to deliver to.

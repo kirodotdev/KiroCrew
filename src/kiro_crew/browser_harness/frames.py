@@ -33,6 +33,7 @@ check (:meth:`FrameOps.coverage`) reach it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -212,6 +213,186 @@ async def enable_auto_attach(relay: Any, session_id: str) -> None:
         await relay.send("Target.setAutoAttach", params, session_id)
 
 
+def _cuts() -> Any:
+    """``credential_cut``, imported on use: every chat's helper server loads this module,
+    and none of them cuts."""
+    from kiro_crew import credential_cut
+
+    return credential_cut
+
+
+class LongText:
+    """A page text over its cap, as the walker sends it (``cut`` in ``snapshot_walker.js``).
+
+    Not a string, so nothing sends it as it is: :func:`cut_text` turns it into what a
+    decision request may hold, :func:`shown_text` into what the agent reads. Its own
+    text is the ellipsis alone, so a rendering that skips both shows nothing of it."""
+
+    __slots__ = ("head", "after")
+
+    def __init__(self, head: Any, after: Any) -> None:
+        self.head = head if isinstance(head, str) else ""
+        #: The text past the cap, or ``None`` when the walker had no room left for it.
+        self.after = after if isinstance(after, str) else None
+
+    def __repr__(self) -> str:
+        return str(_cuts().MARK)
+
+    def cut(self, folded: bool = False) -> str:
+        if self.after is None:
+            return str(self)
+        return str(_cuts().cut_field(self.head, self.after, folded))
+
+    def shown(self) -> str:
+        text, end = _cuts().rejoined(self.head, self.after or "")
+        return str(text[:end] + str(self))
+
+    def whole(self) -> str:
+        return str(_cuts().rejoined(self.head, self.after or "")[0])
+
+
+#: The one field of a walker answer whose keys the agent chose: a ``read`` answer under
+#: each probe's name. No name in it says what its value is.
+READ_FIELD = "read"
+
+
+def _long_texts(value: Any, named: bool = False) -> Any:
+    """A walker answer with each long field as a :class:`LongText`. The answers of a
+    ``read`` (*named*) are decoded one by one, whatever the agent called them."""
+    if isinstance(value, dict):
+        if "cutHead" in value and not named:
+            return LongText(value["cutHead"], value.get("cutAfter"))
+        return {k: _long_texts(v, k == READ_FIELD and not named) for k, v in value.items()}
+    return [_long_texts(v) for v in value] if isinstance(value, list) else value
+
+
+def _each_long(value: Any, turn: Callable[[LongText], str]) -> Any:
+    if isinstance(value, LongText):
+        return turn(value)
+    if isinstance(value, dict):
+        return {k: _each_long(v, turn) for k, v in value.items()}
+    return [_each_long(v, turn) for v in value] if isinstance(value, list) else value
+
+
+def shown_text(value: Any) -> Any:
+    """*value* as the agent reads it: a long field is its first characters, as the page
+    wrote them. That can end inside a credential, so no decision request holds it."""
+    return _each_long(value, LongText.shown)
+
+
+def whole_text(value: Any) -> Any:
+    """*value* with all the walker sent of each long field: to look a text up in this
+    process, never to show or send."""
+    return _each_long(value, LongText.whole)
+
+
+#: The fields whose white space the page or its browser folds to single spaces: an
+#: element's name (``snapshot_walker.js`` ``labelText``), a dropdown's option and what it
+#: holds, the page's title.
+FOLDED_FIELDS = ("name", "label", "value", "title")
+
+
+#: What :func:`cut_text` may spend on one page read: characters the detector is given, each
+#: reading of a text counted. About 0.5 s on a plain machine. A text past it is left out of
+#: the request, never sent unread.
+SCAN_CHARS = 600_000
+
+
+class Scans:
+    """What is left of :data:`SCAN_CHARS` for one page read."""
+
+    def __init__(self) -> None:
+        self.left = SCAN_CHARS
+
+    def take(self, chars: int) -> bool:
+        if chars > self.left:
+            return False
+        self.left -= chars
+        return True
+
+
+async def cut_text(value: Any, scans: Scans | None = None) -> Any:
+    """*value* as a decision request may hold it: a long field is cut where no credential
+    is parted (``credential_cut.cut_field``), and in a folded field a key is replaced
+    that the fold hides (``credential_cut.without_folded_keys``), or that the words and
+    quotes a request puts around a name would (``without_unread_keys``). So whatever
+    carries the name after this carries no key the gate would miss. Off the event loop
+    when there is a text to read. *scans* is shared by the calls for one page read."""
+    folded: list[Any] = []
+    _each_folded(value, folded.append)
+    if folded or _holds_long(value):
+        return await asyncio.to_thread(_request_form, value, folded, scans or Scans())
+    return value
+
+
+def _request_form(value: Any, folded: list[Any], scans: Scans) -> Any:
+    cuts = _cuts()
+    #: The request form of each name, so that one a page repeats is read once.
+    forms: dict[Any, str] = {}
+    short = [t for t in dict.fromkeys(t for t in folded if isinstance(t, str))]
+    # One scan of three readings over all of them; then only those with a hit are read.
+    fits = [t for t in short if scans.take(3 * (len(t) + 2))]
+    held = cuts.texts_with_keys(fits, folded=True)
+    forms.update((t, cuts.well_formed(t)) for t in fits if t not in held)
+
+    def read(text: Any) -> str:
+        long = isinstance(text, LongText)
+        if long:
+            if text.after is None or not scans.take(3 * (len(text.head) + cuts.NEAR)):
+                return str(cuts.MARK)
+            settled = cuts.settled_cut(text.head, text.after)
+            if settled is not None:
+                return str(settled)
+        elif text not in held:
+            return str(cuts.MARK)
+        # The exact work: up to eight readings of the whole text.
+        if not scans.take(8 * len(text.whole() if long else text)):
+            return str(cuts.MARK)
+        text = text.cut(True) if long else cuts.without_folded_keys(cuts.well_formed(text))
+        return str(cuts.without_unread_keys(text, quoted=True))
+
+    def turn(text: Any) -> str:
+        key = (text.head, text.after) if isinstance(text, LongText) else text
+        if key not in forms:
+            forms[key] = read(text)
+        return forms[key]
+
+    return _each_long(_each_folded(value, turn), LongText.cut)
+
+
+def _each_folded(value: Any, turn: Callable[[Any], Any]) -> Any:
+    """*value* with *turn* of each text in one of the :data:`FOLDED_FIELDS`, which is no
+    name the agent gave a ``read``."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if k in FOLDED_FIELDS and v and isinstance(v, (str, LongText)):
+                v = turn(v)
+            elif k != READ_FIELD:
+                v = _each_folded(v, turn)
+            out[k] = v
+        return out
+    return [_each_folded(v, turn) for v in value] if isinstance(value, list) else value
+
+
+def _holds_long(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(_holds_long(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_holds_long(v) for v in value)
+    return isinstance(value, LongText)
+
+
+async def walker_answer(value: Any, long: bool) -> Any:
+    """What a walker call answers: its long fields cut, or with *long* each one a
+    :class:`LongText`, for a caller that also shows them to the agent. A caller that
+    sends a folded field passes the answer through :func:`cut_text`."""
+    value = _long_texts(value)
+    if long or not _holds_long(value):
+        return value
+    return await asyncio.to_thread(_each_long, value, LongText.cut)
+
+
 class FrameOps:
     """What ``ops.py`` asks of the cross-origin frames of the stream's tab."""
 
@@ -237,9 +418,13 @@ class FrameOps:
             return None
         return (out.get("result") or {}).get("value")
 
-    async def _walker(self, where: tuple[str, int | None], method: str, *args: Any) -> Any:
+    async def _walker(
+        self, where: tuple[str, int | None], method: str, *args: Any, long: bool = False
+    ) -> Any:
         rendered = ", ".join(json.dumps(a) for a in args)
-        return await self._eval(where, f"{self.walker}.{method}({rendered})")
+        return await walker_answer(
+            await self._eval(where, f"{self.walker}.{method}({rendered})"), long
+        )
 
     async def _children(self) -> dict[str, str]:
         """``{frame id: url}`` of the frames directly under the tab's top frame."""
@@ -464,7 +649,7 @@ class FrameOps:
             if where is None:
                 return None
             url = await self.frame_url(frame_id, where)
-            data = await self._walker(where, "snapshot", budget)
+            data = await self._walker(where, "snapshot", budget, long=True)
         except Exception:  # noqa: BLE001 - the frame navigated or went away
             return None
         if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):

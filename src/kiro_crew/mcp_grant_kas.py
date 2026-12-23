@@ -36,8 +36,10 @@ enter it (kiro-agent ``credential-storage-manager.ts`` ``connectionHash``, check
 c321b1e), and a ``kiro-path-tokens`` entry shares it. From KAS 0.66.135 a browser
 sign-in made with a stored client secret (``_kiro/mcp/oauth/setClientSecret``)
 appends ``|secret:<sha256 of the secret>``, which this check does not mirror: a
-change that sends a secret must key the lookup on it too. An engine upgrade that re-keys this makes the
-check miss; ``test_mcp_grant_kas.py`` pins a recorded hash so that change has to
+change that sends a secret must key the lookup on it too. So a chat message never
+takes a server whose entry names a ``clientId`` for a kept-apart sign-in
+(``session_handle_mcp._take_asked_sign_ins``). An engine upgrade that re-keys this
+makes the check miss; ``test_mcp_grant_kas.py`` pins a recorded hash so that change has to
 be made on purpose.
 """
 
@@ -107,16 +109,6 @@ def persistence_enabled() -> bool:
     the field defaults, and the default here says "store tokens" -- the opposite of
     a ``false`` the owner may have written in the file that could not be read.
     """
-    return persistence_setting() is True
-
-
-def persistence_setting() -> bool | None:
-    """The switch :func:`persistence_enabled` reads, or ``None`` when the read failed.
-
-    ``False`` only from a healthy read that holds it off, so a caller that names the
-    setting to the owner does not send them to turn on a switch that is already on.
-    Blocking; call off the loop.
-    """
     try:
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
@@ -124,7 +116,7 @@ def persistence_setting() -> bool | None:
         cfg = KiroCrewConfig.load()
     except Exception as exc:  # noqa: BLE001
         _warn_saving_off(f"the config could not be read ({type(exc).__name__})")
-        return None
+        return False
     degraded = cfg.degraded_sections
     if (
         cfg._base_unreadable
@@ -133,7 +125,7 @@ def persistence_setting() -> bool | None:
         or DEGRADED_WHOLE_CONFIG in degraded
     ):
         _warn_saving_off("the config read was degraded")
-        return None
+        return False
     return cfg.agent.kas_persist_mcp_sign_in is True
 
 
@@ -156,6 +148,14 @@ def kas_connection_hash(mcp_url: str) -> str:
 def kas_tokens_entry_name(mcp_url: str) -> str:
     """The vault entry name an engine before 0.66.121 stores this server's tokens under."""
     return f"{_KEY_PREFIX}.{kas_connection_hash(mcp_url)}.{_TOKENS_KIND}"
+
+
+def kas_client_entry_name(mcp_url: str) -> str:
+    """The vault entry name the engine stores this server's client registration under.
+
+    The ``client`` kind, which goes with the ``tokens`` of :func:`kas_tokens_entry_name`.
+    """
+    return f"{_KEY_PREFIX}.{kas_connection_hash(mcp_url)}.{_CLIENT_KIND}"
 
 
 def kas_tokens_entry_names(mcp_url: str) -> tuple[str, ...]:
@@ -182,6 +182,21 @@ def _vault_entries(mcp_url: str, store_root: Path | None) -> dict[str, object] |
     """
     if not mcp_url.isascii():
         return None
+    return _store_entries(store_root)
+
+
+def kas_vault_names(*, store_root: Path | None = None) -> frozenset[str] | None:
+    """Every entry name the grant vault holds; empty with no vault yet, ``None`` when unknowable.
+
+    Unknowable as for :func:`kas_grant_presence`: a linked store directory or an
+    envelope that cannot be read. Names only; the key file is never opened. Blocking.
+    """
+    entries = _store_entries(store_root)
+    return None if entries is None else frozenset(entries)
+
+
+def _store_entries(store_root: Path | None) -> dict[str, object] | None:
+    """:func:`_vault_entries` for any url: the store half of that read."""
     if store_root is None:
         store_root = grant_store_root(data_home())
     for path in (store_root.parent, store_root, store_root / ".vault"):

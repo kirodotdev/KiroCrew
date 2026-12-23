@@ -598,7 +598,7 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     gives it, so ``off`` on a half-read config.
     """
     from kiro_crew import pinned_memory
-    from kiro_crew.edition_locks import feature_previews, locked_controls
+    from kiro_crew.edition_locks import effective_previews, locked_controls
     from kiro_crew.managed_env import settings as managed_env_settings
     from kiro_crew.platform.governance import registry_mode_set_by_policy
 
@@ -617,8 +617,8 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     body["managed_env_available"] = managed_env_settings.available(cfg)
     dashboard = body.get("dashboard")
     if isinstance(dashboard, dict) and "feature_previews" in dashboard:
-        # Unchanged on oss; {} in LTS, whatever the Debug tools lock does.
-        dashboard["feature_previews"] = feature_previews(dashboard["feature_previews"])
+        # {} in LTS, whatever the Debug tools lock does; on oss what the gateway acts on.
+        dashboard["feature_previews"] = effective_previews(cfg, dashboard["feature_previews"])
     locked = [c for c in locked_controls() if c in _DASHBOARD_LOCKS]
     if locked:
         body["locked_controls"] = locked

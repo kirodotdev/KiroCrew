@@ -1028,6 +1028,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _display_transport,
         _encoding_reason,
         _mcp_names_from_file,
+        _rebuild_merged_spec,
         _server_from_spec,
         configured_mcp_aliases,
     )
@@ -1114,7 +1115,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_bearer_challenge,
         _needs_authorization,
         _probe_remote,
+        _read_crew_custody,
         _read_jsonrpc_response,
+        _record_crew_custody,
         _record_grant_presence,
         _redirect_error,
         _runtime_grant_present,
@@ -1137,6 +1140,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mcp_json_paths,
         _mcp_sources,
         _scope_priority,
+        crew_grant_refused,
         redact_mcp_error,
         redact_mcp_headers,
     )

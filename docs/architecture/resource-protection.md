@@ -71,13 +71,18 @@ its persisted `timeout_secs` supplies a per-wake deadline.
 `_spawn_exec_shim.py` applies **after `exec`**, in the single-threaded child.
 `sandbox.create_subprocess_limited()` is the accessor every agent-influenced ASYNC spawn
 uses: it prepends the shim via `spawn_shim_argv()` and passes `preexec_fn=None`. The
-shim's interpreter is `supervised_tree.supervisor_interpreter()`: on Linux
+shim's interpreter is `supervised_tree.supervisor_interpreter_prefix()`: on Linux
 `/proc/self/exe`, the program the gateway runs, never a virtual environment's
 `bin/python` or a standard library its `pyvenv.cfg` names, both writable to the
-sandbox; `sys.executable` where there is no `/proc`, and `sys.executable` with
-its symlinks resolved where `/proc/self/exe` names the dynamic loader that started
-Python ([security](../system-specs/modules/security.md), "On Linux the interpreters a
-sandboxed spawn starts outside the sandbox").
+sandbox; `sys.executable` where there is no `/proc`. Where `/proc/self/exe` names the
+dynamic loader that started Python, it is that loader by `/proc/self/exe` with its
+library options (`--argv0` dropped; only absolute, non-empty library-path entries, each
+root-owned down its whole path unless the program is the account's own file; no preload
+or audit library; no hwcaps-prepend name with a `/`; no value or program with a `$`) and
+the program resolved at import; with a value or program it does not carry it is
+`sys.executable` with its symlinks resolved, as before
+([security](../system-specs/modules/security.md), "On Linux the interpreters a sandboxed
+spawn starts outside the sandbox").
 
 Seven profiles:
 
@@ -435,7 +440,9 @@ slice is at or under, and those at or under the slice, so a tool server inside a
 scope counts its own scope (`subagent.CGROUP_SCOPE_AGENTS`). Levels are left out only while
 this process wraps its spawns into the slice (`_agent_spawns_wrapped`, the checks
 `cgroup_scope_argv` makes); an unwrapped spawn inherits the gateway's cgroup, so every
-level counts then. Before the first scope brings the slice up, its directory is absent, and the
+level counts then. Every level also counts while an agent started unwrapped still runs,
+after scopes came back (`unscoped_agents`: the ACP launch and the knowledge pool's CLI
+worker record each by pid and start time; one-off tool subprocesses are not recorded). Before the first scope brings the slice up, its directory is absent, and the
 walk places it at its systemd path (`sandbox._agents_slice_expected_cgroup_dir`). A level that does not, such as a dev-fleet pod unit's
 `MemoryMax=4G` on `kirocrew-pod@<name>.service` beside `kirocrew.slice`, bounds the gateway
 and not one agent, so stopping agents frees nothing under it. Counting it read a 247 GB
@@ -754,7 +761,7 @@ slice's aggregate ceiling OOM-kills rather than throttles). xdist honors the
 environment variable when resolving `auto`, so the launch tail both agent spawn
 boundaries share (`acp/launch.py`, for `acp/client.py` and `acp/runtime.py`) seeds it via
 `resource_status.inject_xdist_auto_cap()`:
-`min(cpus, floor(available_gb * 0.5 / per_worker_gb))`, floored at 1, where `per_worker_gb` is the assumed steady-state footprint of one worker (5 GB on Linux and Windows, 16 GB on macOS; `_DEFAULT_XDIST_PER_WORKER_GB` / `_MACOS_XDIST_PER_WORKER_GB`, constants rather than config keys) and `cpus` is the process CPU allowance (`cpu_affinity.affinity_cpu_count()`, or 1 when unknown), computed from the same
+`min(cpus, floor(available_gb * 0.5 / per_worker_gb))`, floored at 1, where `per_worker_gb` is the assumed steady-state footprint of one worker (5 GB on Linux and Windows, 16 GB on macOS; `_DEFAULT_XDIST_PER_WORKER_GB` / `_MACOS_XDIST_PER_WORKER_GB`, constants rather than config keys) and `cpus` is the agent child's CPU allowance (`cpu_affinity.affinity_cpu_count()` capped by the cgroup v2 `cpu.max` quota on the cgroup namespace root, the limit a container sets, through `session_start_sizing.quota_capped_cpus`; a quota on the gateway's own unit, the agents slice or an agent scope is not counted; 1 when unknown), computed from the same
 cgroup-clamped memory probe the advisory `resource_status` tool uses. Half of the
 *currently available* memory, so two sessions sizing themselves at the same instant cannot
 jointly commit more than what was free. This shapes **only** `auto`/`logical` resolution:

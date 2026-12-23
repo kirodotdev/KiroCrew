@@ -45,6 +45,8 @@ async def _launch_argv(
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", fake_launch)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", fake_launch, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", fake_launch)
     monkeypatch.setattr(supervisor.platform_compat, "effective_uid", lambda: 501)
     sup = HarnessSupervisor(tmp_path / "home", base_env={})

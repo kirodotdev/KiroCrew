@@ -124,6 +124,9 @@ def plane_driver(tmp_path, monkeypatch):
     monkeypatch.setattr(scenarios_conftest, "_plane_root", lambda *_args: scratch)
     monkeypatch.setattr(scenarios_conftest, "_resolve_backend", lambda _scratch: None)
     monkeypatch.setattr(scenarios_conftest, "_run_cli", run_cli)
+    monkeypatch.setattr(
+        scenarios_conftest, "_opt_windows_pod_into_unsandboxed_exec", lambda _home: None
+    )
     monkeypatch.setattr(scenarios_conftest, "_remove_plane_unit_template", remove_template)
     monkeypatch.setattr(scenarios_conftest.shutil, "rmtree", record_rmtree)
     monkeypatch.setattr(scenarios_conftest.PodClient, "health", lambda _self: 200)

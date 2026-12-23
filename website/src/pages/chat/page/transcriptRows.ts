@@ -1,10 +1,10 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react'
 
 import { useLatchedRunning } from '../../../hooks/useLatchedRunning'
-import { useBackgroundTasksPreview } from '../backgroundTasks/preview'
 import { useLiveWakeTurn } from '../backgroundTasks/backgroundTasksData'
 import { useSlotDeferredValue } from '../../../hooks/useSlotDeferredValue'
 import { getCrewItemsPreviewGeneration, mcpAppKey } from '../../../store/chatSlice'
+import type { RootState } from '../../../store'
 import type { ChatMessage } from '../../../types'
 import { anchorAltIdFor, stableAnchorIdFor, uniqueRowKeys, virtualKeyFor } from '../ChatPageMessageContent'
 import { applyRunningState, createTurnGrouper, isTurnEnd, opensDisplayTurn, opensRunTurn } from '../groupDisplayItems'
@@ -80,6 +80,10 @@ interface TranscriptRowsOptions {
   slotRunning: boolean
   activeSlot: string | null
   crewItemsPreview?: boolean
+  /** The Crew API items overlay `messages` were drawn with. It rides in the
+   *  deferred frame, so the tool rows build their indexes with the overlay
+   *  of the rows on screen. */
+  crewItemsOverlay?: RootState['chat']['crewItemsOverlay']
   /** Tool-call ids with a live MCP App payload in this slot. */
   appToolCallIds: ReadonlySet<string>
   /** Kept on the rendered rows for the pinned-prompt recompute. */
@@ -93,7 +97,7 @@ interface TranscriptRowsOptions {
  * typing responsive while a landed page renders, and the promotion that keeps an
  * MCP App iframe in one stable turn.
  */
-export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, activeSlot, crewItemsPreview, appToolCallIds, displayItemsRef, scrollerRef }: TranscriptRowsOptions) {
+export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay, appToolCallIds, displayItemsRef, scrollerRef }: TranscriptRowsOptions) {
   // Grouping depends ONLY on `messages`; `slotRunning` decides one boolean on the
   // trailing turn. Bundling both in one memo re-ran the whole O(N) grouping pass on
   // every turn start/stop just to flip that flag, and the new identity cascaded into
@@ -104,16 +108,13 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
   // streaming flush replaces `messages`, so this memo re-runs per flush — the
   // grouper reconciles against the previous result so settled turns keep their
   // object identity and memo(TurnBlock) / mergeTurnThinking bail out.
-  // The background-tasks preview splits a turn the agent started on its own
-  // from the turn above; off, the grouping is main's.
-  const backgroundTasks = useBackgroundTasksPreview()
   // A wake turn announced and still running splits off, divider included,
   // before its first reply. Read only while the chat runs: a missed
   // `chat_done` must not move an idle chat's rows. A new grouper twice per
   // wake turn (start, end) costs one regroup each.
   const announcedWake = useLiveWakeTurn(activeSlot)
   const liveWake = slotRunning ? announcedWake : null
-  const groupTurns = useMemo(() => createTurnGrouper({ backgroundTasks, liveWake }), [backgroundTasks, liveWake])
+  const groupTurns = useMemo(() => createTurnGrouper({ backgroundTasks: true, liveWake }), [liveWake])
   const groupedTurns = useMemo(() => groupTurns(messages), [groupTurns, messages])
 
   // LATCHED running for the DISPLAY layer only, scoped to the slot that raised
@@ -149,7 +150,7 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
   // `loaded` rides along so the first turn of an empty chat (a send) is told
   // apart from the first rows of a chat still loading (its page): the first
   // turn is drawn at once, see isFirstTurnOfEmptyChat.
-  const liveTranscript = useMemo(() => ({ messages, displayItems, loaded: transcriptLoaded }), [messages, displayItems, transcriptLoaded])
+  const liveTranscript = useMemo(() => ({ messages, displayItems, loaded: transcriptLoaded, crewItemsOverlay }), [messages, displayItems, transcriptLoaded, crewItemsOverlay])
   // A preview toggle must discard old frames, even if React batches off and on.
   const itemsGeneration = crewItemsPreview ? getCrewItemsPreviewGeneration() : null
   const renderedTranscript = useSlotDeferredValue(JSON.stringify([activeSlot, !!crewItemsPreview, itemsGeneration]), liveTranscript, grewOnlyAtTail, isFirstTurnOfEmptyChat)

@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import time
 from pathlib import Path
@@ -381,6 +382,8 @@ class ServiceUrlStore:
             try:
                 seen_at = float(seen) if isinstance(seen, (int, float)) else 0.0
             except OverflowError:  # an integer too large for a float
+                seen_at = 0.0
+            if not math.isfinite(seen_at):  # NaN or +-Infinity would corrupt the eviction order
                 seen_at = 0.0
             out[conversation_id] = (url, seen_at)
         if len(out) > _MAX_ENTRIES:

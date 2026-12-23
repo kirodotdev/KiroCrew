@@ -201,6 +201,7 @@ class ProcessSession(Protocol):
     _unasked_shell_tripwire: bool
     _copilot_mcp_config_path: str
     _launch_mcp_servers: list[Any] | None
+    _mcp_launch_left_out: tuple[Any, ...]
     _mcp_relaunch_pending: bool
 
     @property
@@ -301,9 +302,8 @@ class SpawnPlan:
     sandbox_mode: str | None = field(default=None, kw_only=True)
     """The tier this plan's process is wrapped at, when the harness sets one.
 
-    ``None``, the default, is the session's own ``sandbox_mode``. KAS sets it only
-    where its engine takes over the confinement kiro-cli's internal sandbox gave
-    the relay (``kas.kiro_cli_confinement_carried_mode``); it never loosens a tier.
+    ``None``, the default, is the session's own ``sandbox_mode``. KAS never sets it:
+    its engine runs at the session's tier, ``"off"`` included.
     """
 
     kiro_cli_internal_sandbox: bool = field(default=False, kw_only=True)
@@ -518,6 +518,11 @@ class SessionExtras:
     when nothing was withheld. On KAS it also carries the line for a ``file://``
     prompt the session runs without (``kas_prompt.prompt_unread_notice``).
     """
+
+    shell_refused_notice: str = ""
+    """The part of that notice saying the agent's own file refuses every shell
+    command (``kas_shell_refused``), for a sub-agent run, which carries no other
+    part. ``""`` on every other host and when no such rule was found."""
 
 
 # ── Seam 5: notification aliases ──

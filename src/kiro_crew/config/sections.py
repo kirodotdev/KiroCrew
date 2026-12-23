@@ -111,6 +111,7 @@ from kiro_crew.config.sections_agent import (  # noqa: F401
     coerce_fallback_model,
     yolo_duration_to_secs,
 )
+from kiro_crew.config.sections_agent_capacity import CAPACITY_META  # noqa: F401
 from kiro_crew.config.sections_agent_env import (  # noqa: F401
     _PRIVATE_NETWORKS,
     AGENT_ENV_CREDENTIAL_CLASS,
@@ -301,8 +302,13 @@ from kiro_crew.config.sections_computer_use import (  # noqa: F401
 )
 from kiro_crew.config.sections_dashboard import (  # noqa: F401
     _MANAGED_SERVICE_ENV,
+    ALL_CHATS_CHOICES,
+    ALL_CHATS_NORMAL,
+    ALL_CHATS_OFF,
+    ALL_CHATS_VALUES,
     DEFAULT_APPROVAL_MODES,
     EXTERNAL_TERMINAL_APPS,
+    FEATURE_PREVIEW_DEFAULT_ON,
     FEATURE_PREVIEW_FLAGS,
     FEATURE_PREVIEW_REQUIRES,
     LEGACY_FEATURE_PREVIEW_ALIASES,
@@ -321,7 +327,11 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
     DashboardConfig,
     JiraAuthEntry,
     LinkPatternRule,
+    all_chats_choice,
+    all_chats_stored,
+    dashboard_replacing_non_object,
     normalize_verbosity,
+    previews_replacing_non_object,
 )
 from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
     _BITBUCKET_CLOUD_HOSTS,
@@ -476,8 +486,15 @@ from kiro_crew.config.sections_limits import (  # noqa: F401
     parse_autocompact_pct,
     read_warm_task_brief_away_minutes,
 )
+from kiro_crew.config.sections_pods import (  # noqa: F401
+    POD_SIGN_IN_API_KEY,
+    POD_SIGN_IN_HOST,
+    POD_SIGN_IN_HOST_LOGIN,
+    POD_SIGN_IN_MODES,
+    PodsConfig,
+    coerce_pod_sign_in,
+)
 from kiro_crew.config.sections_session import (  # noqa: F401
-    BOT_MAX_WORKERS_CONDUCTING,
     BOT_MAX_WORKERS_DEFAULT,
     BOT_MAX_WORKERS_MAX,
     BOT_MAX_WORKERS_MIN,
@@ -654,6 +671,7 @@ logger = logging.getLogger("kiro_crew.config.loader")
 #: Owner modules, lowest layer first: the first one binding a name answers a read of it.
 _OWNERS = (
     "kiro_crew.config.sections_defaults",
+    "kiro_crew.config.sections_agent_capacity",
     "kiro_crew.config.sections_agent_env",
     "kiro_crew.config.sections_agent_fields",
     "kiro_crew.config.sections_agent",
@@ -669,6 +687,7 @@ _OWNERS = (
     "kiro_crew.config.sections_stt",
     "kiro_crew.config.sections_browser",
     "kiro_crew.config.sections_computer_use",
+    "kiro_crew.config.sections_pods",
     "kiro_crew.config.sections_files",
     "kiro_crew.config.sections_decisions",
     "kiro_crew.config.sections_telemetry",

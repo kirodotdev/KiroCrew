@@ -24,6 +24,7 @@ from kirocrew_client import (
     aio,
     api,
     astream_chat,
+    astream_events,
     astream_response,
     models,
     stream_chat,
@@ -222,6 +223,21 @@ def test_an_undocumented_status_still_raises_with_the_status() -> None:
     assert (caught.value.status, caught.value.code, caught.value.body) == (418, None, None)
 
 
+def test_a_refusal_message_with_its_code_beside_it_is_no_oauth_error() -> None:
+    prune = {"error": "Bots are being tidied; retry shortly.", "code": "prune_in_progress"}
+    with pytest.raises(CrewApiError) as caught:
+        api.list_models(_crew(lambda request: httpx.Response(503, json=prune)))
+    error = caught.value
+    assert (error.status, error.code, error.type, error.message) == (503, "prune_in_progress", None, prune["error"])
+
+    # The local authorization routes repeat the OAuth error name as `code`.
+    oauth = {"error": "invalid_grant", "error_description": "used", "code": "invalid_grant"}
+    with pytest.raises(CrewApiError) as caught:
+        api.list_models(_crew(lambda request: httpx.Response(400, json=oauth)))
+    error = caught.value
+    assert (error.code, error.type, error.message) == ("invalid_grant", "oauth_error", "used")
+
+
 def test_a_success_body_off_the_spec_is_reported_as_such() -> None:
     crew = _crew(lambda request: httpx.Response(200, json={"object": "list"}))
     with pytest.raises(CrewResponseError):
@@ -360,6 +376,33 @@ def test_an_event_stream_that_ends_in_an_error_frame_raises_resync_required() ->
             seen.append(event.seq)
     assert (caught.value.status, caught.value.code, caught.value.raw["error"]["latest_seq"]) == (410, "resync_required", 9)
     assert seen == [4]
+
+
+def test_stream_events_names_one_chat_or_one_conversation_and_refuses_both_without_sending() -> None:
+    seen: list[tuple[str, list[tuple[str, str]]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.url.params.multi_items()))
+        return httpx.Response(200, text="", headers={"content-type": "text/event-stream"})
+
+    filters: list[dict[str, Any]] = [{"chat": "chat 1&x", "bot": ["bot_1", "bot_2"], "since": 42}, {"conversation": "conv_1"}, {}]
+    both = {"conversation": "conv_1", "chat": "chat_1"}
+    crew = _crew(handler, token="t")
+    for chosen in filters:
+        assert list(stream_events(crew, **chosen)) == []
+    with pytest.raises(ValueError, match="cannot be combined"):
+        stream_events(crew, **both)
+
+    async def run() -> None:
+        async with _acrew(handler, token="t") as acrew:
+            for chosen in filters:
+                assert [event async for event in astream_events(acrew, **chosen)] == []
+            with pytest.raises(ValueError, match="cannot be combined"):
+                astream_events(acrew, **both)
+
+    asyncio.run(run())
+    queries = [[("chat", "chat 1&x"), ("bot", "bot_1"), ("bot", "bot_2"), ("since", "42")], [("conversation", "conv_1")], []]
+    assert seen == [("/v1/crew/events", query) for query in queries] * 2
 
 
 def test_a_responses_stream_error_event_is_yielded_not_raised() -> None:

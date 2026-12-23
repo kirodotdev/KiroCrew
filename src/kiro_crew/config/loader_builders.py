@@ -222,8 +222,13 @@ def _default_memory_mode_from(raw: object) -> str:
 
 
 def _default_approval_mode_from(raw: object) -> str:
-    """The stored start mode for the owner's new chats; anything else reads as ``normal``."""
-    return raw if isinstance(raw, str) and raw in _sections.DEFAULT_APPROVAL_MODES else "normal"
+    """The stored All chats mode; an absent or unknown value, or a bare legacy
+    ``normal`` (the old default every full save wrote), reads as All chats off."""
+    return (
+        raw
+        if isinstance(raw, str) and raw in _sections.ALL_CHATS_VALUES
+        else _sections.ALL_CHATS_OFF
+    )
 
 
 def _folder_sort_from(raw: object, default: str) -> str:
@@ -536,8 +541,12 @@ def _read_backend_choice(
     read the field default: Crew bots follow the Settings harness through
     :func:`~kiro_crew.agent_sdk.backends.crewmate_inherited_backend` (Kiro CLI
     reads as KAS; a harness Crew bots cannot run on runs them on KAS, logged).
-    So the loaded field is the one answer every reader of the Crew bot backend
-    gets, and a stored value, the legacy setting, still wins over inheritance.
+    Where a policy denies KAS they land where a Bot pin does
+    (:func:`~kiro_crew.crewmate_harness.bot_fallback_backend`): the gate's own
+    fallback when it carries a Bot, else the first selectable harness that does,
+    and the gate's fallback anyway when none here does. So the loaded field is
+    the one answer every reader of the Crew bot backend gets, and a stored value,
+    the legacy setting, still wins over inheritance.
     """
     from kiro_crew.acp_backends import backend_from_stored, selectable_backends
     from kiro_crew.config.validation import MALFORMED_BACKEND_FLOOR
@@ -553,9 +562,14 @@ def _read_backend_choice(
         from kiro_crew.agent_sdk.backends import crewmate_inherited_backend
 
         inherited, fell_back = crewmate_inherited_backend(inherit)
-        if fell_back:
-            _note_member_fallback(inherit, inherited)
-        value = inherited if inherited in selectable_backends() else None
+        landed: str | None = inherited
+        if inherited not in selectable_backends():
+            from kiro_crew.crewmate_harness import bot_fallback_backend
+
+            landed = bot_fallback_backend()
+        if fell_back and landed is not None:
+            _note_member_fallback(inherit, landed)
+        value = landed
     elif value is None:
         default = section.default(key)
         value = default if default in selectable_backends() else None
@@ -594,15 +608,16 @@ def _note_kas_bundle_ignored(stored: object) -> None:
     )
 
 
-#: The inherited harnesses whose Crew bot fallback was logged in this process.
-_member_fallback_logged: set[str] = set()
+#: ``(inherited, used)`` pairs whose Crew bot fallback was logged in this process. A
+#: load before a policy narrows the registry can land elsewhere than a later one.
+_member_fallback_logged: set[tuple[str, str]] = set()
 
 
 def _note_member_fallback(inherited: str, used: str) -> None:
-    """Say once per process per harness that Crew bots cannot follow ``agent.acp_backend``."""
-    if inherited in _member_fallback_logged:
+    """Say once per process per landing that Crew bots cannot follow ``agent.acp_backend``."""
+    if (inherited, used) in _member_fallback_logged:
         return
-    _member_fallback_logged.add(inherited)
+    _member_fallback_logged.add((inherited, used))
     logger.warning(
         "agent.acp_backend is %r, which Crew bots cannot run on (no saved spec, dispatch "
         "tools or worker kit there); Crew bot chats and their workers run on %r instead. "
@@ -1410,22 +1425,31 @@ def _chat_runtime_sharing_harnesses(value: object) -> dict:
 def _feature_previews(value: object, default: dict) -> dict:
     """``dashboard.feature_previews`` as ``{name: bool}`` over the known preview names.
 
-    A non-object reads as *default* (nothing on). Inside it, a name this build does
-    not know and a value that is not a literal ``true``/``false`` are dropped, so a
-    hand-edited ``"yes"`` or ``1`` reads as absent (off) rather than as on.
+    A non-object reads as every preview off. Inside it, a
+    name this build does not know and a value that is not a literal ``true``/``false``
+    are dropped, so a hand-edited ``"yes"`` or ``1`` reads as absent rather than as on.
+    A name absent then reads as off, except one of
+    ``FEATURE_PREVIEW_DEFAULT_ON``, which reads as on until the person saves ``false``;
+    such a name saved with a value that is not a boolean reads as off, since it may be
+    the person's own attempt to turn it off.
     """
     if not isinstance(value, dict):
-        return default
+        # A stored value that is not an object may be the person's attempt to turn the
+        # previews off, so the default-on ones read as off too.
+        return {name: False for name in _sections.FEATURE_PREVIEW_DEFAULT_ON}
     value = dict(value)
     for old, new in _sections.LEGACY_FEATURE_PREVIEW_ALIASES.items():
         # A renamed preview keeps the person's saved switch under its new name.
         if new not in value and isinstance(value.get(old), bool):
             value[new] = value[old]
-    return {
+    previews = {
         name: flag
         for name, flag in value.items()
         if name in _sections.FEATURE_PREVIEW_FLAGS and isinstance(flag, bool)
     }
+    for name in _sections.FEATURE_PREVIEW_DEFAULT_ON:
+        previews.setdefault(name, name not in value)
+    return previews
 
 
 def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> DashboardConfig:
@@ -1632,6 +1656,8 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         tips_model=str(section.get("tips_model")),
         tips_explore_ratio=section.read("tips_explore_ratio", _safe_float, lo=0.0, hi=1.0),
         tips_contextual=section.read("tips_contextual", _safe_bool),
+        tips_generated=section.read("tips_generated", _safe_bool),
+        tips_rotation=section.read("tips_rotation", _safe_bool),
         github_hosts=github_hosts,
         gitlab_hosts=gitlab_hosts,
         jira_hosts=jira_hosts,

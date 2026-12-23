@@ -86,8 +86,8 @@ docker exec -it kirocrew kirocrew kas login
 If you omit `-it`, the login prompt has no TTY to read from and fails.
 
 Login is therefore a **one-time interactive step**. The one non-interactive
-alternative is `KIRO_API_KEY` with `agent.kas_api_key_sign_in` set to `true`
-([docker.md → Configuration](docker.md#configuration)). Credentials persist in the volume
+alternative is `KIRO_API_KEY`, which the engine uses while `agent.kas_api_key_sign_in`
+is on, its default ([docker.md → Configuration](docker.md#configuration)). Credentials persist in the volume
 ([docker.md → State and upgrades](docker.md#state-and-upgrades)), so a
 CI-driven deployment logs in once against the volume it will keep reusing —
 don't try to bake the login into the pipeline itself.
@@ -384,8 +384,8 @@ agent execution is disabled by design. See [section 4](#4-sandbox-related-errors
 
 ### Missing tools in the container
 
-The image ships `git`, `curl`, `ripgrep` and `unzip` alongside Python and
-Kiro Crew's own KAS engine. The engine's Node runtime is private to it and not
+The image ships `git`, `curl`, `ripgrep`, `unzip`, `diff`, `hostname` and `which`
+alongside Python and Kiro Crew's own KAS engine. The engine's Node runtime is private to it and not
 on `PATH`, and the image carries no compiler toolchain, so `node`, `gcc` and
 `npm` are not available by default (`pip` and `dnf` are
 there, being Python's and Amazon Linux 2023's own; the image is based on

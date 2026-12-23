@@ -9,7 +9,7 @@ The gateway runs the OAuth chain itself instead of handing it to the harness
 * the code is swapped for tokens with the operator's ``client_secret``; the pair
   is stored in the user vault (:class:`TokenStore`), never in config, a spec, a
   transcript, a log or the sandbox.
-* :func:`access_token` refreshes before expiry with a single-flight lock per
+* :func:`access_grant` refreshes before expiry with a single-flight lock per
   connection. GitHub refresh tokens are single-use, so the new pair is committed
   to the vault (compare-and-set on the revision that was read) BEFORE the new
   access token is used, and a failed refresh never deletes the stored pair.
@@ -178,12 +178,17 @@ class CrewOAuthError(Exception):
     """A failure with a coarse, value-free code (``needs_auth``, ``exchange_failed``…).
 
     *port* is set only on ``callback_port_busy``: the loopback port that would not bind.
+    *revision* is set by :func:`access_grant`: the stored grant it could not renew.
+    *rejected* is set when the provider's token endpoint refused that grant's
+    refresh token, not when Crew had none to send.
     """
 
     def __init__(self, code: str, *, port: int | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.port = port
+        self.revision: str | None = None
+        self.rejected = False
 
 
 _NOT_CODE_CHARS = re.compile(r"[^A-Za-z0-9_.-]")
@@ -1004,6 +1009,12 @@ class SignIn:
             # RFC 9207 mix-up defence: the answer came from another server.
             self._done.set_exception(CrewOAuthError("issuer_mismatch"))
             return web.Response(status=400, text="This sign-in answer is not trusted.")
+        if self._dcr is not None and self._dcr.registered and not self._dcr.staged:
+            from kiro_crew.connections.crew_oauth_dcr import sign_in_answered
+
+            # Any trusted answer for this sign-in's state: the server took the redirect.
+            # A staged or owner-supplied client says nothing of the stored one, even under its id.
+            sign_in_answered(self.slug, self._dcr.client.client_id)
         if not code or "error" in request.query:
             # An error response is a refusal even beside a code. access_denied
             # is either the user declining or an organization policy blocking the
@@ -1060,7 +1071,7 @@ class SignIn:
                 tokens = dataclasses.replace(
                     tokens_from_response(doc, time.time()), client=issued_to
                 )
-                if self._custom is not None:
+                if self._custom is not None or self._dcr is not None and self._dcr.staged:
                     from kiro_crew.connections.crew_oauth_dcr import keep_client
 
                     # The client and the pair it issued land in one vault write.
@@ -1092,10 +1103,11 @@ class SignIn:
         except CrewOAuthError as exc:
             if exc.code in ("invalid_client", "unauthorized_client"):
                 # The next Connect registers again instead of reusing the dead one.
-                # Only the stored client is forgotten: an owner's replacement that
-                # was never stored must not take the working one with it.
+                # Only the stored client is forgotten: a replacement that was
+                # never stored must not take the working one with it.
                 stored = (await asyncio.to_thread(ClientStore().read, self.slug))[0]
-                if self._custom is None or stored == self._dcr.client:
+                unstored = self._custom is not None or self._dcr.staged
+                if not unstored or stored == self._dcr.client:
                     await forget_client(self.slug)
             raise
 
@@ -1119,8 +1131,8 @@ class SignIn:
             await asyncio.wait({write})
 
 
-async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> Tokens:
-    """Rotate the pair once; commit before returning the new access token."""
+async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> tuple[Tokens, str]:
+    """Rotate the pair once; commit before returning the new pair and its revision."""
     tokens, revision = held
     if not tokens.refresh:
         if tokens.expiring(time.time()):
@@ -1152,15 +1164,18 @@ async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> To
         # single-use token first: re-read once before calling the grant dead.
         again = await asyncio.to_thread(store.read, slug)
         if again is not None and again[1] != revision:
-            return again[0]
+            return again
         if client is None and exc.code == "invalid_client":
             # The vendor dropped Crew's registration: the next Connect registers
             # again, and the pair bound to the dead client goes with it.
             await dcr.forget_client(slug)
             await store.delete_if(slug, revision)
             raise CrewOAuthError("needs_auth") from None
-        code = "needs_auth" if exc.code in _DEAD_GRANT_ERRORS else exc.code
-        raise CrewOAuthError(code) from None
+        if exc.code not in _DEAD_GRANT_ERRORS:
+            raise CrewOAuthError(exc.code) from None
+        dead = CrewOAuthError("needs_auth")
+        dead.rejected = True
+        raise dead from None
     # Google and Asana keep their refresh token; the account and issuing client
     # never change on a refresh.
     fresh = dataclasses.replace(
@@ -1170,27 +1185,38 @@ async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> To
         client=tokens.client,
     )
     # Persist BEFORE use: the old refresh token is already spent server-side.
-    if await asyncio.to_thread(store.commit, slug, fresh, revision) is None:
+    committed = await asyncio.to_thread(store.commit, slug, fresh, revision)
+    if committed is None:
         again = await asyncio.to_thread(store.read, slug)
         if again is None:
             raise CrewOAuthError("needs_auth")
-        return again[0]
+        return again
     _audit("connections_crew_oauth_refresh", "ok", slug)
-    return fresh
+    return fresh, committed
 
 
-async def access_token(slug: str, *, force: bool = False, store: TokenStore | None = None) -> str:
-    """A usable access token for *slug*; refreshes single-flight when it is expiring.
+async def access_grant(
+    slug: str,
+    *,
+    force: bool = False,
+    refused: str | None = None,
+    store: TokenStore | None = None,
+) -> tuple[str, str]:
+    """A usable access token for *slug* and its vault revision; refreshes single-flight.
 
-    *force* refreshes even before expiry (the vendor answered 401). Raises
-    ``needs_auth`` when nothing usable is stored.
+    *force* refreshes even before expiry. *refused* is the revision the vendor
+    answered 401 for: it is refreshed only while it is still the stored one, under
+    the refresh lock, so a grant stored since is returned as it is. Raises
+    ``needs_auth`` when nothing usable is stored, carrying the revision it could
+    not renew (``None`` when nothing was stored).
     """
     store = store or TokenStore()
     held = await asyncio.to_thread(store.read, slug)
     if held is None:
         raise CrewOAuthError("needs_auth")
+    force = force or (refused is not None and held[1] == refused)
     if not force and not held[0].expiring(time.time()):
-        return held[0].access
+        return held[0].access, held[1]
     lock = _refresh_locks.setdefault(slug, asyncio.Lock())
     async with lock:
         current = await asyncio.to_thread(store.read, slug)
@@ -1198,12 +1224,14 @@ async def access_token(slug: str, *, force: bool = False, store: TokenStore | No
             raise CrewOAuthError("needs_auth")
         if current[1] != held[1] or (not force and not current[0].expiring(time.time())):
             # Someone rotated it while this caller waited for the lock.
-            return current[0].access
+            return current[0].access, current[1]
         try:
-            return (await _refresh(slug, store, current)).access
+            fresh, revision = await _refresh(slug, store, current)
         except CrewOAuthError as exc:
             _audit("connections_crew_oauth_refresh", "error", slug, exc.code)
+            exc.revision = current[1]
             raise
+        return fresh.access, revision
 
 
 #: How many replacement pairs one Disconnect chases before it gives up revoking.
@@ -1532,6 +1560,11 @@ async def _start_mint_row(
     ):
         watcher.cancel()
         await sign_in.shutdown()
+    elif sign_in._dcr is not None and sign_in._dcr.registered and not sign_in._dcr.staged:
+        from kiro_crew.connections.crew_oauth_dcr import sign_in_opened
+
+        # The stored client, once its link is on the row: a failed start says nothing.
+        sign_in_opened(slug, sign_in._dcr.client.client_id)
     _audit("connections_crew_oauth_sign_in", "started", slug)
     return token
 

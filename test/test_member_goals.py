@@ -58,6 +58,7 @@ from kiro_crew.dashboard import goal_reminder, mate_welcome
 from kiro_crew.dashboard.handlers import guide as guide_routes
 from kiro_crew.dashboard.handlers import member_goals as goal_routes
 from kiro_crew.dashboard.handlers import member_self as self_routes
+from kiro_crew.testing.links import make_dir_link
 
 # ── the record ──
 
@@ -200,9 +201,9 @@ def test_a_symlinked_goal_directory_never_redirects_the_gateways_write(
             child.rename(home / f"moved-{child.name}")
         records.rmdir()
         (sealed / member_goals.GOALS_DIR_NAME).mkdir()
-        records.symlink_to(sealed, target_is_directory=True)
+        make_dir_link(records, sealed)
     else:
-        (records / member_goals.GOALS_DIR_NAME).symlink_to(sealed, target_is_directory=True)
+        make_dir_link(records / member_goals.GOALS_DIR_NAME, sealed)
     with pytest.raises(member_goals.GoalsUnreadable):
         member_goals.set_goal(slug, ORDINARY, "Ship it", by="user")
     with pytest.raises(member_goals.GoalsUnreadable):
@@ -1568,6 +1569,8 @@ def test_the_daily_reminder_asks_for_a_page_only_while_there_is_none(
 
     _floor_monkeypatch.setattr(dashboard_agentic, "bound_package", _bound)
     _floor_monkeypatch.setattr(dashboard_agentic, "tab_shows_suggestions", lambda _s: True)
+    # The out-of-date line reads the page too; test_dashboard_stale_fields.py owns it.
+    _floor_monkeypatch.setattr(dashboard_agentic, "stale_fields_enabled", lambda: False)
 
     class Job:
         managed_by = goal_reminder.managed_key(slug)

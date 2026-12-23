@@ -20,7 +20,8 @@ purpose AND holding it is harmful: the two agent timeout budgets (a stored
 ``agent.subagent_timeout_secs: 1800`` reaps every subagent at 30 minutes), the spawn
 memory floor (``agent.spawn_min_memory_gb: 4.0`` stalls the queue on a 16 GB laptop),
 ``agent.kas_persist_mcp_sign_in: false`` (every remote MCP sign-in asked again per
-session), ``memory.index.mode: "off"`` in a file a pre-0.16 build wrote (every
+session), ``agent.kas_api_key_sign_in: false`` (a ``KIRO_API_KEY`` signs nothing
+in), ``memory.index.mode: "off"`` in a file a pre-0.16 build wrote (every
 recall on a large store reads the whole store) and, on Windows only,
 ``agent.sandbox_allow_unsandboxed_exec: false`` (it refuses every KAS spawn there,
 where an undeclared key resolves to true). A wide
@@ -100,6 +101,11 @@ class SupersededDefault:
     on this install (``None`` means everywhere), for when another field decides
     whether the change is observable. It reads that field's EFFECTIVE value, overlay
     included, because that is what runs.
+
+    ``stamp_bounded``: ``applies`` reads only ``meta.lastTouchedVersion``. Every
+    ``config.json`` write that acks a value stamps this build, and a value in
+    ``config.local.json`` is never adopted, so when ``applies`` is False for this
+    build's stamp an explicit write needs no ack (:func:`ack_explicit_write`).
     """
 
     dotted_key: str
@@ -111,6 +117,7 @@ class SupersededDefault:
     note: str | None = None
     meaning_moved: bool = False
     applies: Callable[[dict], bool] | None = None
+    stamp_bounded: bool = False
 
 
 _ABSENT = object()
@@ -147,19 +154,79 @@ def _stamp_before_release(stamp: str, release: tuple[int, int, int]) -> bool:
     is False: a file no build is known to have written holds choices.
     """
     parts = stamp.split(".")
-    if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+    version = _stamp_release_line(stamp)
+    if version is None:
         return False
-    patch = parts[2]
-    digits = len(patch) - len(patch.lstrip("0123456789"))
-    if not digits:
-        return False
-    version = (int(parts[0]), int(parts[1]), int(patch[:digits]))
     if version != release:
         return version < release
-    tail = patch[digits:]
+    patch = parts[2]
+    tail = patch[len(patch) - len(patch.lstrip("0123456789")) :]
     if tail:
         return tail.startswith(("-", "rc"))  # a semver pre-release, or PEP 440 rc
     return len(parts) > 3 and parts[3].startswith("dev")
+
+
+def _stamp_release_line(stamp: str) -> tuple[int, int, int] | None:
+    """The ``major.minor.patch`` a stamp names, its pre-release tail dropped, or None.
+
+    ``0.17.0-rc.3``, ``0.17.0rc3`` and ``0.17.0.dev20261203120000`` all name
+    ``(0, 17, 0)``; a stamp none of :func:`_stamp_before_release`'s shapes reads as is
+    None.
+    """
+    parts = stamp.split(".")
+    if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+        return None
+    patch = parts[2]
+    digits = len(patch) - len(patch.lstrip("0123456789"))
+    if not digits:
+        return None
+    return (int(parts[0]), int(parts[1]), int(patch[:digits]))
+
+
+#: The 0.17.0 pre-releases cut before Settings had the key controls: release/0.17.0
+#: was cut again from main for rc.4, which carries Stop using key and Remove key, and
+#: so does the 0.17.0 stable built from it.
+_PRE_KEY_CONTROL_0170_RCS = frozenset({1, 2, 3})
+
+
+def _stamp_0170_lacks_key_controls(stamp: str) -> bool:
+    """Whether a ``0.17.0`` stamp names a build without the key controls.
+
+    Before them: rc.1 to rc.3 (``0.17.0-rc.3``, ``0.17.0rc3``), and the 0.17.0
+    nightlies (``0.17.0.dev...``, ``0.17.0-nightly...``), built while main said
+    0.17.0. With them: rc.4 and later, and the bare ``0.17.0`` release. A
+    ``BUILD_VERSION`` build (``0.17.0.7``) names no RC, so it keeps its ``false``,
+    the safe side.
+    """
+    rest = stamp[len("0.17.0") :]
+    if rest.startswith((".dev", "-nightly")):
+        return True
+    for prefix in ("-rc.", "rc"):
+        if rest.startswith(prefix) and rest[len(prefix) :].isdigit():
+            return int(rest[len(prefix) :]) in _PRE_KEY_CONTROL_0170_RCS
+    return False
+
+
+def _written_before_key_controls(base: dict) -> bool:
+    """Whether a build without Settings' key controls last wrote *base*.
+
+    Only such a file can hold ``agent.kas_api_key_sign_in: false`` as the default a
+    whole-document save materialized: v0.14.0 to v0.16 and the 0.17.0 builds before
+    rc.4 wrote it on every one (:func:`_stamp_0170_lacks_key_controls`). A 0.17.0
+    build from rc.4 on and a 0.18.0 build, a nightly or insider one included, carry
+    Stop using key and Remove key, whose ``false`` an earlier pre-release wrote with
+    no ack. Such a file may also hold a ``false`` an earlier pre-release wrote on its
+    own; the two cannot be told apart, so it keeps its ``false``, the safe side. So
+    does a file with no stamp: a hand-written or mounted ``config.json``. The stamp
+    sits in ``config.json``, which the agent sandbox seals, unlike the ack sidecar.
+    """
+    stamp = _stamp(base)
+    version = _stamp_release_line(stamp)
+    if version is None:
+        return False
+    if version == (0, 17, 0):
+        return _stamp_0170_lacks_key_controls(stamp)
+    return version < (0, 17, 0)
 
 
 def _written_before_memory_index_on(base: dict) -> bool:
@@ -585,6 +652,27 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         new_default=True,
         changed_in="#28630",
         auto_adopt=True,
+    ),
+    # A stored false leaves a KIRO_API_KEY the gateway starts with unused, and every
+    # release from v0.14.0 to v0.17.0-rc.3 wrote it on a whole-document save, the
+    # first start included. auto_adopt, by owner decision (the ``docs/decisions/``
+    # entry ``a-kiro-api-key-signs-kiro-crew-in-on-every-install-unless-the-owner-turned-it-off``):
+    # while false was the
+    # default, Settings' key controls were in no release, so a stored false in a file
+    # a build before the key controls last wrote is the materialized default. A false
+    # in a file a build with them wrote (a nightly's Stop using key wrote it with no ack, and an
+    # owner's choice cannot be told from an earlier nightly's default), or in one with
+    # no stamp, is kept. One-shot: the false Stop using key, Remove key or a
+    # config write saves goes into a file stamped by this build, and a false set
+    # back after the adoption is kept.
+    SupersededDefault(
+        dotted_key="agent.kas_api_key_sign_in",
+        old_default=False,
+        new_default=True,
+        changed_in="#56424",
+        auto_adopt=True,
+        applies=_written_before_key_controls,
+        stamp_bounded=True,
     ),
     # A stored false refuses every KAS agent spawn on Windows. Old full saves
     # (``asdict(agent)``) wrote it on every host without asking, and a stored key
@@ -1172,7 +1260,10 @@ def ack_explicit_write(dotted_key: str, value: object) -> bool:
     the filter :func:`auto_adoptable` applies first.
 
     Only ``auto_adopt`` rows are acked. A report-only row loses nothing on load, so
-    its report keeps working the way it always has.
+    its report keeps working the way it always has. Nor is a ``stamp_bounded`` row
+    whose ``applies`` is False for this build's stamp: the write itself keeps the
+    value, so the ledger is not touched, and one that cannot be read does not stop
+    the write.
 
     The caller must hold the config write lock and call this BEFORE the config
     write, the same config-then-ack order :func:`record_acks` uses. A failure
@@ -1188,9 +1279,18 @@ def ack_explicit_write(dotted_key: str, value: object) -> bool:
             continue
         if type(value) is not type(entry.old_default) or value != entry.old_default:
             return False
+        if entry.stamp_bounded and not _applies_to_this_build(entry):
+            return False
         _update_acked(lambda existing: {**existing, dotted_key: value})
         return True
     return False
+
+
+def _applies_to_this_build(entry: SupersededDefault) -> bool:
+    """Whether *entry* can adopt a value from a ``config.json`` this build stamped."""
+    from kiro_crew import __version__
+
+    return entry.applies is None or entry.applies({"meta": {"lastTouchedVersion": __version__}})
 
 
 def ack_explicit_write_tree(dotted_key: str, value: object) -> None:

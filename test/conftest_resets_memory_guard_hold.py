@@ -1,4 +1,4 @@
-"""Per-test reset of the memory guard inputs the loop watchdog's step reads.
+"""Per-test reset of the memory guard inputs: the loop watchdog's step and the memory walk.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -44,6 +44,26 @@ def _no_stall_signal_carried():
         module = sys.modules.get("kiro_crew.dashboard.loop_watchdog")
         if module is not None:
             module._last_stall_signal = module.DEFAULT_STALL_SIGNAL
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _no_unscoped_agent_carried():
+    """No test's memory walk counts an agent an earlier test recorded.
+
+    ``acp.launch`` and the knowledge pool's ``CCWorker`` record each agent they start
+    without a cgroup scope in ``unscoped_agents._UNSCOPED_AGENTS``, and while one runs the
+    walk keeps every level of this process's own cgroup in the agent figure. Read by
+    name: the record may not be loaded.
+    """
+
+    def clear():
+        getattr(sys.modules.get("kiro_crew.unscoped_agents"), "_UNSCOPED_AGENTS", {}).clear()
 
     clear()
     try:

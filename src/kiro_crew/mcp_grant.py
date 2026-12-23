@@ -25,9 +25,13 @@ nothing here pulls the agent or ACP layers in.
 
 Nothing in this module OPENS a token file: the artifacts are stat-ed for
 presence and unlinked by name, so no credential material can enter the process
-through it. Deleting them is grant LIFECYCLE management rather than credential
-access, and it lives here for the same reason the layout does -- the disconnect
-handler is a fourth caller, and it cannot import ``connections.mint`` at all.
+through it. The one reader of the pair is :mod:`kiro_crew.mcp_grant_import`, which
+copies it into Kiro Crew's grant vault once per install that used Kiro CLI, read
+only and audited per file, through :func:`grant_artifact_paths`.
+
+Deleting them is grant LIFECYCLE management rather than credential access, and it
+lives here for the same reason the layout does -- the disconnect handler is a
+fourth caller, and it cannot import ``connections.mint`` at all.
 """
 
 from __future__ import annotations
@@ -240,7 +244,8 @@ def revoke_local_grant(mcp_url: str, *, cache_dir: Path | None = None) -> list[s
     Grant LIFECYCLE management, not credential access: each artifact is removed
     with ``unlink`` and never opened, so no token or refresh-token byte can enter
     this process. That is the boundary this module keeps -- kiro-cli owns the OAuth
-    chain and its store, and the gateway may observe and delete but never read.
+    chain and its store, and this module may observe and delete but never read
+    (the once-per-install copy in :mod:`kiro_crew.mcp_grant_import` is the one reader).
 
     Deleting is what makes Disconnect mean something locally. Taking the entry
     out of the MCP config alone leaves a usable refresh token on disk, so a later

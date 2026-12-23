@@ -7,40 +7,78 @@
  * One parser means the reading the modal shows after a click can never be
  * normalized differently from the reading the pill polls thirty seconds later.
  */
-import type { KiroCreditUsage, KiroUsageBar, KiroUsagePayload, KiroUsageWindow } from './client'
+import type { KiroAddOnCredits, KiroAmounts, KiroAmountsPayload, KiroCreditPool, KiroCreditUsage, KiroUsagePayload, KiroUsageWindow } from './client'
 
 const MAX_KIRO_BONUS_GRANT_NAME_CHARS = 100
 // Matches the gateway's usage API credit cap; well below 2**53.
 const MAX_KIRO_BONUS_CREDITS = 1_000_000_000
 const MAX_KIRO_BONUS_DAYS_LEFT = 3_650
-// Bounds on the gateway's usage windows: a share used past ten times the limit,
-// or more bars than any plan has, is a malformed reading, not one to draw.
-const MAX_KIRO_WINDOW_PERCENT = 1_000
-const MAX_KIRO_WINDOWS = 8
-const KIRO_WINDOW_KINDS: readonly KiroUsageWindow['window'][] = ['five_hour', 'weekly', 'monthly']
+// Bounds on the gateway's usage windows (the service sends at most five, each
+// 0 to 100 used, with a short name).
+const MAX_KIRO_WINDOWS = 5
+const MAX_KIRO_WINDOW_NAME_CHARS = 60
 
-/** One validated bar, or `undefined` for a malformed one. */
-function parseUsageBar(raw: unknown): KiroUsageBar | undefined {
+/** One validated window, or `undefined` for a malformed one. */
+function parseUsageWindow(raw: unknown): KiroUsageWindow | undefined {
   if (!raw || typeof raw !== 'object') return undefined
-  const { percent, resets_at: resetsAt } = raw as { percent?: unknown; resets_at?: unknown }
-  if (typeof percent !== 'number' || !Number.isFinite(percent) || percent < 0 || percent > MAX_KIRO_WINDOW_PERCENT) return undefined
+  const { name, percent, resets_at: resetsAt } = raw as { name?: unknown; percent?: unknown; resets_at?: unknown }
+  // Counted in code points, as the gateway caps it, so an emoji name is not dropped.
+  if (typeof name !== 'string' || !name || [...name].length > MAX_KIRO_WINDOW_NAME_CHARS) return undefined
+  if (typeof percent !== 'number' || !Number.isFinite(percent) || percent < 0 || percent > 100) return undefined
   const resets = typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0
     ? resetsAt * 1000
     : undefined
-  return { percent, resetsAt: resets }
+  return { name, percent, resetsAt: resets }
 }
 
-/** The gateway's usage windows, validated; empty when it sent none. A window of a
- *  kind this view does not name is dropped, as the gateway drops one. */
+/** The gateway's usage windows, validated, in its order; empty when it sent none. */
 function parseUsageWindows(raw: unknown): KiroUsageWindow[] {
   if (!Array.isArray(raw)) return []
   return raw.slice(0, MAX_KIRO_WINDOWS).flatMap(entry => {
-    const bar = parseUsageBar(entry)
-    const kind = (entry as { window?: unknown } | null)?.window
-    if (!bar) return []
-    const window = KIRO_WINDOW_KINDS.find(k => k === kind)
-    return window ? [{ window, ...bar }] : []
+    const window = parseUsageWindow(entry)
+    return window ? [window] : []
   })
+}
+
+/** Money used and granted, when both are sent and sane; `{}` otherwise, so the view shows credits. */
+function parseAmounts(raw: KiroAmountsPayload): KiroAmounts {
+  const { used_amount: used, limit_amount: limit } = raw
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+  return ok(used) && ok(limit) && limit > 0 ? { usedAmount: used, limitAmount: limit } : {}
+}
+
+/** The reading's currency: a three-letter code, or `undefined`. */
+function parseCurrency(raw: unknown): string | undefined {
+  return typeof raw === 'string' && /^[A-Z]{3}$/.test(raw) ? raw : undefined
+}
+
+/** A credit count within the gateway's bound, or `undefined`. */
+function credits(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= MAX_KIRO_BONUS_CREDITS
+    ? raw
+    : undefined
+}
+
+/** The purchased credit packs, summed and validated; `undefined` when the gateway sent none. */
+function parseAddOnCredits(raw: unknown): KiroAddOnCredits | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const { left, total } = raw as { left?: unknown; total?: unknown }
+  // A sum, so not held to the one-pack bound `credits()` applies.
+  const finite = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
+  const l = finite(left)
+  const t = finite(total)
+  if (l === undefined || t === undefined || t <= 0) return undefined
+  return { left: Math.min(l, t), total: t, ...parseAmounts(raw as KiroAmountsPayload) }
+}
+
+/** The organization's shared credit pool, validated; `undefined` when the gateway sent none. */
+function parseCreditPool(raw: unknown): KiroCreditPool | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const { used, total } = raw as { used?: unknown; total?: unknown }
+  const u = credits(used)
+  if (u === undefined) return undefined
+  const t = credits(total)
+  return t !== undefined && t > 0 ? { used: u, total: t } : { used: u }
 }
 
 /**
@@ -74,14 +112,14 @@ export const isAccountOnly = (state: unknown): state is KiroAccountOnly =>
   typeof state === 'object' && state !== null && (state as { accountOnly?: unknown }).accountOnly === true
 
 /**
- * The gateway sends `windows` (and `pack`) only while the `usage_limit_windows`
- * Feature Preview is on and the usage service reports windows, so a payload
- * without them parses exactly as it did before they existed.
+ * The gateway sends `windows` only when the usage service reports them, and such a
+ * reading carries no monthly credit fields; a payload without them parses as the
+ * monthly reading it always was.
  */
 export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefined): KiroUsageState {
   const u: KiroUsagePayload = d?.usage || {}
   const windows = parseUsageWindows(u.windows)
-  const pack = parseUsageBar(u.pack)
+  const currency = parseCurrency(u.currency)
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
   const identity = {
     stale: u.stale === true,
@@ -93,8 +131,17 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
   }
   const bars = {
     ...(windows.length > 0 ? { windows } : {}),
-    ...(windows.length > 0 && pack ? { pack } : {}),
+    ...(currency ? { currency } : {}),
   }
+  const addOnCredits = parseAddOnCredits(u.add_on_credits)
+  const creditPool = parseCreditPool(u.credit_pool)
+  const packs = {
+    ...(addOnCredits ? { addOnCredits } : {}),
+    ...(creditPool ? { creditPool } : {}),
+  }
+  // Bonus grants come from untrusted CLI output. Validate every field so
+  // one malformed grant cannot poison the readout or account panel.
+  const bonusCredits = parseBonusCredits(u.bonus_credits)
   // Kiro credit plan (internal) — the only usage this pill surfaces.
   // Number.isFinite guards against a stray NaN ever rendering as "NaN / NaN".
   if (typeof u.credits_plan === 'number' && Number.isFinite(u.credits_plan)) {
@@ -108,37 +155,6 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
     const overage = typeof u.credits_overage === 'number' && Number.isFinite(u.credits_overage)
       ? u.credits_overage
       : Math.max(0, used - limit)
-    // Bonus grants come from untrusted CLI output. Validate every field so
-    // one malformed grant cannot poison the readout or account panel.
-    const bonusCredits = Array.isArray(u.bonus_credits)
-      ? u.bonus_credits.flatMap(grant => {
-          if (
-            !grant
-            || typeof grant.name !== 'string'
-            || !grant.name
-            || grant.name.length > MAX_KIRO_BONUS_GRANT_NAME_CHARS
-            || typeof grant.used !== 'number'
-            || !Number.isFinite(grant.used)
-            || grant.used < 0
-            || grant.used > MAX_KIRO_BONUS_CREDITS
-            || typeof grant.total !== 'number'
-            || !Number.isFinite(grant.total)
-            || grant.total <= 0
-            || grant.total > MAX_KIRO_BONUS_CREDITS
-            || (grant.days_left !== undefined
-              && (typeof grant.days_left !== 'number'
-                || !Number.isFinite(grant.days_left)
-                || grant.days_left < 0
-                || grant.days_left > MAX_KIRO_BONUS_DAYS_LEFT))
-          ) return []
-          return [{
-            name: grant.name,
-            used: grant.used,
-            total: grant.total,
-            daysLeft: grant.days_left,
-          }]
-        })
-      : []
     const parsedOverageRate = typeof u.overage_rate === 'number'
       ? u.overage_rate
       : Number.parseFloat(u.overage_rate ?? '')
@@ -151,21 +167,91 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
       costUsd: u.cost_usd,
       overageRate: Number.isFinite(parsedOverageRate) ? parsedOverageRate : undefined,
       bonusCredits,
+      ...packs,
       ...bars,
       ...identity,
     }
     return normalized
   }
-  // A reading of usage windows with no credit plan: the windows are the whole
-  // reading, so the credit fields are zero and the views draw only the bars.
-  if (windows.length > 0 && u.available !== false) {
-    return { used: 0, limit: 0, overage: 0, plan: str(u.plan), bonusCredits: [], ...bars, ...identity }
+  // A shared credit pool's user with no personal limit: the used amount is the
+  // reading. There is no balance, so `limit` is 0 and the views draw no bar.
+  const poolUsed = credits(u.credits_used)
+  if (u.credits_no_limit === true && poolUsed !== undefined) {
+    return {
+      // Not rounded here: a used amount under one credit stays visible, and each
+      // view rounds when it formats the figure.
+      used: poolUsed,
+      limit: 0,
+      overage: 0,
+      noLimit: true,
+      resets: u.resets,
+      plan: str(u.plan),
+      bonusCredits,
+      ...packs,
+      ...bars,
+      ...identity,
+    }
   }
+  // A reading of usage windows: the gateway sends no monthly credit numbers beside
+  // them, so the credit fields are zero and the views draw the window bars, the
+  // bonuses and the packs.
+  if (windows.length > 0 && u.available !== false) {
+    return {
+      used: 0,
+      limit: 0,
+      overage: 0,
+      plan: str(u.plan),
+      costUsd: u.cost_usd,
+      bonusCredits,
+      ...packs,
+      ...bars,
+      ...identity,
+    }
+  }
+  return parseNoReading(u)
+}
+
+/** The bonus grants of a reading, validated; empty when the gateway sent none. */
+function parseBonusCredits(raw: KiroUsagePayload['bonus_credits']): KiroCreditUsage['bonusCredits'] {
+  return Array.isArray(raw)
+    ? raw.flatMap(grant => {
+        if (
+          !grant
+          || typeof grant.name !== 'string'
+          || !grant.name
+          || grant.name.length > MAX_KIRO_BONUS_GRANT_NAME_CHARS
+          || typeof grant.used !== 'number'
+          || !Number.isFinite(grant.used)
+          || grant.used < 0
+          || grant.used > MAX_KIRO_BONUS_CREDITS
+          || typeof grant.total !== 'number'
+          || !Number.isFinite(grant.total)
+          || grant.total <= 0
+          || grant.total > MAX_KIRO_BONUS_CREDITS
+          || (grant.days_left !== undefined
+            && (typeof grant.days_left !== 'number'
+              || !Number.isFinite(grant.days_left)
+              || grant.days_left < 0
+              || grant.days_left > MAX_KIRO_BONUS_DAYS_LEFT))
+        ) return []
+        return [{
+          name: grant.name,
+          used: grant.used,
+          total: grant.total,
+          daysLeft: grant.days_left,
+          ...parseAmounts(grant),
+        }]
+      })
+    : []
+}
+
+/** The terminal sentinel, or `null`, for an envelope that carries no reading. */
+function parseNoReading(u: KiroUsagePayload): KiroUsageState {
   // No reading (kiro-cli absent, or neither the API nor the /usage scrape
-  // produced a plan) -> 'none': on a Kiro harness a dash whose modal carries
-  // the Refresh that can fill it, so the segment stays on screen; on any other
-  // harness shell/topbar/kiroUsageReadout.tsx hides the segment (see
-  // isKiroHarness). No readable Kiro credential -> terminal, with its remedy
+  // produced a plan) -> 'none': on a Kiro harness or beside a Bot on KAS a dash
+  // whose modal carries the Refresh that can fill it, so the segment stays on
+  // screen; elsewhere shell/topbar/kiroUsageReadout.tsx hides the segment (see
+  // isKiroHarness and kasInUse). No readable Kiro credential -> terminal, with its remedy
   // named: sign in again. Empty cache (Kiro warming) -> spinner. On kiro-cli,
   // API-key auth with no stored login is not a terminal state: the /usage scrape
   // returns the real balance for it just as it does for an SSO sign-in, so it

@@ -72,7 +72,7 @@ from kiro_crew.acp.install_removed import (
     is_own_install_removed,
     restart_available,
 )
-from kiro_crew.acp.launch import LaunchRequest, launch, refuse_moved_workspace
+from kiro_crew.acp.launch import AcpNodeMissing, LaunchRequest, launch, refuse_moved_workspace
 from kiro_crew.acp.launch_child_stop import admitted_until_resume
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
@@ -194,7 +194,7 @@ PROTOCOL_VERSION_MIMOCODE = launch_for(ACP_BACKEND_MIMOCODE).protocol_version
 # verified off its own wire; its own literal for the same H10 reason.
 PROTOCOL_VERSION_PI = 1
 # goose answers ``initialize`` with an integer ``protocolVersion`` of 1, measured on
-# goose 1.62.0's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
+# goose 1.63.0's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
 # its own literal for the same H10 reason.
 PROTOCOL_VERSION_GOOSE = launch_for(ACP_BACKEND_GOOSE).protocol_version
 # DeepSeek Harness answers ``initialize`` with an integer ``protocolVersion`` of 1,
@@ -1493,6 +1493,12 @@ async def ensure_ready(self: AcpClient) -> None:
                 # user-worded reason instead of paying a second preflight / probe / digest
                 # / git scan. Before the generic handler, which would retry it once.
                 _startup_outcome = "project_config_held"
+                await self._cleanup_failed_live_spawn()
+                self._reset_state()
+                raise
+            except AcpNodeMissing:
+                # No node.exe for an npm harness's script: a respawn finds the same answer.
+                # Before the generic handler, which would retry it once.
                 await self._cleanup_failed_live_spawn()
                 self._reset_state()
                 raise

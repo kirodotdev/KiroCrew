@@ -179,11 +179,14 @@ can reorder strictness or redefine matching):
   spelling with `_fold_windows_namespace` (the keystone's `_fold_windows_alias`
   less its loopback step): `\\?\C:\x`, `\\.\C:\x`, `//?/C:/x`, `\??\C:\x` and
   `C:\x::$DATA` all open `C:\x`, so none of them dodges a deny naming `C:\x`.
-  A loopback admin share (`\\localhost\C$\x`) opens `C:\x` too, and a deny
-  meets it as that path: `_match_path` folds it before and again after
-  anchoring the item (before, because Win32 `abspath` re-roots `\??\UNC\...`
-  under the CWD's drive; after, so a relative item under a loopback-share CWD
-  counts). The pattern is matched as written. The anchored item is also
+  An admin share on this machine, named through a loopback host or through
+  one of this machine's own names or addresses, in each notation Windows opens
+  (`\\localhost\C$\x`, `\\[::1]\C$\x`, `\\;LanmanRedirector\localhost\C$\x`,
+  `\\MYHOST\C$\x`), opens `C:\x` too, and a deny meets it as that path:
+  `_match_path` folds it before and again after anchoring the item
+  (before, because Win32 `abspath` re-roots `\??\UNC\...` under the CWD's
+  drive; after, so a relative item under a loopback-share CWD counts). The
+  pattern is matched as written. The anchored item is also
   matched as written, which is the comparison made without the loopback fold, so
   a rule naming the share (`\\localhost\C$\x\**`, `\\*\C$\x\**`,
   `\\localhost\[CD]$\x\**`, `\\?\UNC\localhost\C$\x\**`) meets everything it
@@ -521,7 +524,12 @@ every wheel apply checks the pin again under the update lock before downloading
   ERROR.
   One run may take `_APPLY_TIMEOUT_SECS` (600 s), its exit included: a command
   still running past it, even one that redirects its own output, is stopped and
-  the apply reported failed.
+  the apply reported failed. Both commands are waited for until they exit, not
+  until everything they started ends: their stdout and stderr each go to an
+  unlinked temporary file, not a pipe, so a command that exits 0 and leaves a
+  process running (`sleep 30 &`, an installer helper) gets its exit status as
+  the verdict, and
+  the process is left running with an output it can still write to.
   Applying needs both. They run unsandboxed as the gateway through a trusted
   `sh -c` with a system-only `PATH`, so name binaries absolutely. On Windows they
   never run (`_shell_exec_args` returns `None`), so a Windows host with a
@@ -2227,11 +2235,22 @@ enforcement chokepoint reads `current_context().governance`.
 Under *"secure by default, not by mandate"* there is **no compiled-in floor** —
 the entire posture is operator-editable. The only invariant is the
 **agent-vs-operator split**: the agent cannot edit the policy/profile files.
-This is enforced solely by adding them to `security._SENSITIVE_HOME_DIRS`
+This is enforced by adding them to `security._SENSITIVE_HOME_DIRS`
 (`~/.kiro/crew/security_policy.json`, `~/.kiro/crew/profiles`,
 `~/.kiro/crew/admission_policy.json`) — `is_sensitive_path` is the shared
-read+write gate across every surface. `assert_governance_paths_protected()` is a
-boot integrity check that fails closed if a refactor ever drops them.
+read+write gate across every surface. The file `KIROCREW_SECURITY_POLICY` or
+`KIROCREW_ADMISSION_POLICY` names, read as its loader reads it, is fenced with the
+home leaf it replaces (`security._POLICY_FILE_ENVS`): the read and write gates cover
+its resolved path, a missing file included, while every folder on the loader's own
+spelling exists and the value names no folder; while that spelling reaches an existing
+regular file (a missing name, a folder, or a `..` the kernel cannot walk, is left out
+until a later start finds a file there), an enforced
+harness's credential mask covers that path too, and the native sandbox seals it
+read-only as the loader spells it and resolved, as a file in the person's own folder:
+the entries on its path as written are guarded against rename, and an operator write
+exception that holds it stays writable around the seal.
+`assert_governance_paths_protected()` is a boot integrity check that fails closed
+if a refactor ever drops a home leaf or a variable from those tables.
 
 **`~/.kiro/agents/*.json` and `~/.kiro/settings/mcp.json` are on the WRITE-ONLY
 tier of the file-tool floor, and the shell route is open** — the split is
@@ -2933,7 +2952,16 @@ read-your-writes should add it deliberately, with its own tests.
   `<agent>/<Event>/<name>` (`hook_stable_name`; never the normalizer's
   `<Trigger>-<n>` default, never all digits, never holding `/`, `\`, `*`, `?`
   or `[`, never shared by two of the spec's documents other than a `PreCompact`,
-  `PostCompact` or `SubagentStop` one, see `with_stable_names`).
+  `PostCompact` or `SubagentStop` one, see `with_stable_names`); an object-form
+  entry a Bot's move or repair wrote for such a document is also the name its old
+  agent knew it by, kept in the entry's `_crewHookName` key (`CARRIED_NAME_KEY`),
+  honoured only on that Bot's worker session and only when the Bot-move ledger's
+  rows for that Bot list the name with the entry's event, command and matcher
+  (`carried_identity`, `mate_restriction_carry.session_hook_names`; every other
+  reader, and every entry the rows do not list, reads by its own number). While the
+  ledger is damaged on disk, or the session's record or its member id cannot be
+  read, such a `preToolUse` entry blocks the turn's tool calls and one on another
+  event does not run. Its old number is not kept.
   Each name is asked once through `vet_and_audit`, so policy and profile
   together, with one audit row per name: an explicit deny of either, or an LTS
   evaluation error on either, refuses, and short of that a permit of either
@@ -3221,8 +3249,10 @@ decision as a `{channel_type: bool | null}` map (`true` = permitted, `false` =
 denied by policy, `null` = governance evaluation transiently FAILED → the UI shows
 "policy status unavailable", NOT "Off by admin"), for example (illustrative, not
 the full member list) `{"slack": true, "discord": false, "telegram": false}`. It calls
-`governance_permits("channels", <member>, session_key=HOST_SESSION_KEY,
-fail_closed=True)` per member, reading `Decision.permitted`
+`governance_permits_each("channels", <members>, session_key=HOST_SESSION_KEY,
+fail_closed=True)` once, which resolves the ceiling and profile one time (one read of
+the profiles folder, not one per member) and judges each member as
+`governance_permits` would, reading `Decision.permitted`
 (default-missing-to-`False`); a fail-closed **evaluation-error** Decision (marked
 by `rule == "default"` + a "governance error" reason) is surfaced as `null` rather
 than `false`, so a transient failure is never mislabeled as an explicit admin
@@ -4692,9 +4722,14 @@ edition rules included), to the lowest stop that rule may sit at while it is on:
 `security.deny_scope`, without `off`; `parsing.DENY_RULE_MIN_STOPS`, pinned equal
 to it). Any other key or stop, or a value that is not an object, fails the load,
 and a profile carrying it is rejected. Example: `{"deny_rule_min_stop": {"*":
-"trust", "git-publish-push-protected-branch-name": "yolo"}}` keeps every rule's
+"trust", "iac-teardown-terraform-destroy": "yolo"}}` keeps every rule's
 card from being answered by Trust or Approve for me, and that one rule's card
-(a push to a protected branch name) from being answered even by YOLO. Read through `deny_scope.policy_min_stop`, a memory read of the
+from being answered even by YOLO. This minimum is the only thing that holds an
+ordinary rule at `yolo`: a stop the owner saves for one ends at `trust`, and a rule
+held for a person (a disk or home wipe, a refused protected-branch push, a reverse
+shell) sits at `yolo` with no entry
+([2026-12-21](../../decisions/2026-12-21-only-the-class-held-for-a-person-reaches-the-yolo-stop.md)).
+Read through `deny_scope.policy_min_stop`, a memory read of the
 installed ceiling (the higher of the rule's entry and `*`; `normal`, no minimum,
 when it names neither; `yolo` when the ceiling cannot be read). A rule's stop is
 the higher of its saved stop and this minimum, everywhere the stop is read.
@@ -4703,7 +4738,9 @@ other than `off` with 409 `policy_min_stop`, Set all rules writes each rule's ow
 minimum when it is higher, and the snapshot names each row's `scope_min`, which the
 Settings slider uses to snap up and show a lock line, and its `scope_after` (the
 stop the row shows once Set all rules moved every rule to each stop, the strictest
-of every rule with its pattern), which the Set all rules dialog counts by. It never turns a rule on and
+of every rule with its pattern), which the Set all rules dialog counts by, and its
+`scope_after_held` (whether a policy minimum sets that stop, read for every rule the
+pattern names), which names the rules the policy holds. It never turns a rule on and
 never stops the owner turning one off: a policy that needs a rule on in every chat
 pins it with `commands`, which also takes its card away. Two tiers fold key by key
 to the higher stop, a key one tier names standing (the restriction class of
@@ -5241,7 +5278,8 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   `allowedTools` writers (`mcp_agent_sync`, app agents, doctor's auto-fix) still drop
   the whole server.
 - `platform/governance_profiles.py` — `ProfileStore` (hot-reload),
-  `resolve_active_scope`, `governance_permits`, `governance_floor_ordinal`,
+  `resolve_active_scope`, `governance_permits`, `governance_permits_each`,
+  `governance_floor_ordinal`,
   `GOVERNANCE_ERROR_REASON` (the eval-error marker consumers match on),
   `vet_and_audit`.
 - `security/paths_lists.py` — `_SENSITIVE_HOME_DIRS` keystone entries.

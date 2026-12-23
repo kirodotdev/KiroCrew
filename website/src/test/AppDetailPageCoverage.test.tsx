@@ -849,7 +849,8 @@ describe('AppDetailPage — uncovered surfaces', () => {
     }))
     renderDetail()
     await loaded()
-    await waitFor(() => expect(getAppBotGrants).toHaveBeenCalledTimes(1))
+    const card = await screen.findByTestId('app-bot-grants')
+    await waitFor(() => expect(card).toHaveTextContent('not approved'))
     getAppBotGrants.mockResolvedValue({ bots: [], declaredScopes: ['read'], scopes: ['read'] })
     getApp.mockResolvedValue(installedApp({
       manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], bots: ['read'] } },
@@ -857,7 +858,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     }))
     fireEvent.click(screen.getByRole('button', { name: 'Approve these permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ bots: ['read'] })))
-    await waitFor(() => expect(getAppBotGrants).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(card).not.toHaveTextContent('not approved'))
   })
 
   it('names the per-tool switches, not disabling the app, when held-back agent tools are shown', async () => {

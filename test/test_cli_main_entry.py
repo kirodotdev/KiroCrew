@@ -435,6 +435,7 @@ class TestGatewayLockRefusalExit:
 
         (tmp_path / gateway_lock.LOCK_FILENAME).write_text("4242\n", encoding="utf-8")
         monkeypatch.setattr(platform_compat, "try_acquire_lock", lambda *a, **k: False)
+        monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", lambda *a, **k: False)
         monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: None)
         monkeypatch.setattr(platform_compat, "pids_holding_file", lambda _p: None)
         monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid == 4242)
@@ -470,6 +471,7 @@ class TestGatewayLockRefusalExit:
 
         (tmp_path / gateway_lock.LOCK_FILENAME).write_text("16968\n", encoding="utf-8")
         monkeypatch.setattr(platform_compat, "try_acquire_lock", lambda *a, **k: False)
+        monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", lambda *a, **k: False)
         monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: 16968)
         monkeypatch.setattr(platform_compat, "pid_exists", lambda _p: True)
         monkeypatch.setattr(platform_compat, "pid_liveness", lambda _p: platform_compat.PID_ALIVE)
@@ -674,6 +676,7 @@ class TestGatewayLockRefusalExit:
             )
         else:
             monkeypatch.setattr(platform_compat, "try_acquire_lock", lambda *a, **k: False)
+            monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", lambda *a, **k: False)
         monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: owner)
         monkeypatch.setattr(platform_compat, "pids_holding_file", lambda _p: None)
         monkeypatch.setattr(platform_compat, "parent_pid", lambda _p: 1)

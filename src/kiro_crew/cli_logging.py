@@ -244,9 +244,11 @@ def _redirect_fds_to(path: Path, fds: tuple[int, ...] = (1, 2)) -> None:
         # Windows: append-only access, so these raw writes and every other
         # process's records on gateway.log never land on each other. Text mode,
         # as the os.open below gives, so the raw writes keep their line endings.
+        # Shared for delete: fds 1 and 2 hold this handle for the gateway's whole
+        # run, and without it Windows refuses the next rollover's rename.
         from kiro_crew.owner_only_files import open_append_only_fd
 
-        raw_fd = open_append_only_fd(path, text=True)
+        raw_fd = open_append_only_fd(path, text=True, share_delete=True)
         if raw_fd is None:
             # 0o600: this is gateway.log, which is owner-only like the rest of the data
             # home (kiro_crew.owner_only_files). Only applies when this creates it.

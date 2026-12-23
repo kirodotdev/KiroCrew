@@ -183,8 +183,8 @@ Current status:
   stub start on a per-machine install the user cannot write to compiles nothing.
   Windows consumes those caches directly,
   avoiding the thousand-file cache-population burst that otherwise overlaps
-  Defender's post-install scanning. Linux redirects bytecode out of its
-  read-only app tree, and macOS forbids writing any into its signed one. The Windows caches are **unchecked**-hash,
+  Defender's post-install scanning. Linux consumes the checked-hash caches it
+  ships for its whole tree, and macOS forbids writing any into its signed one. The Windows caches are **unchecked**-hash,
   not checked. Both modes ignore mtime, which is the property that survives
   extraction restamping the sources, but a checked-hash pyc makes the loader read
   and hash each `.py` in *addition* to reading the `.pyc`, which costs many
@@ -320,8 +320,8 @@ kirocrew gateway
 ```
 
 `kirocrew kas install` downloads the KAS engine this release pins into the data
-home, so the built-in engine route (`agent.kas_bundle`, off by default) can be
-turned on with no further download. A source build does not run it for you; the
+home, so the first KAS chat starts with no further download. KAS always runs
+this engine; `agent.kas_bundle` is ignored. A source build does not run it for you; the
 desktop installer already carries the engine inside the app. `install.ps1` is
 the cloud path's thin client and runs no gateway on this machine: the instance
 it launches installs with `install.sh`, which downloads the engine by default.
@@ -418,8 +418,8 @@ default:
 - Turn on the built-in rule `credential-exfil-kirocrew-token` in **Settings →
   Security**. It is a command check on what the agent's shell runs, not a fence
   around the files, so it does not stop a read of either file.
-- Use Codex, OpenCode or Copilot CLI, behind the
-  [harness mask](#codex-opencode-and-copilot-cli-the-harness-mask), which keeps
+- Use Codex, OpenCode, Copilot CLI or Strands, behind the
+  [harness mask](#codex-opencode-copilot-cli-and-strands-the-harness-mask), which keeps
   the data folder's secrets unreadable. The copy of the local secret that a
   script cron run puts in `%TEMP%` is unreadable to it too, unless its folder
   cannot be labelled; the gateway log then warns.
@@ -461,11 +461,11 @@ while the other 503s. Concretely:
   an explicit `"off"` logs a one-time `SECURITY` warning where no OS-level
   isolation ends up active.
 
-### Codex, OpenCode and Copilot CLI: the harness mask
+### Codex, OpenCode, Copilot CLI and Strands: the harness mask
 
-These three harnesses approve some of their own file reads, so Kiro Crew starts
+These four harnesses approve some of their own file reads, so Kiro Crew starts
 them only where it can keep them away from your credential files. Windows still
-has no Kiro Crew sandbox backend. For these three, Kiro Crew uses a narrower
+has no Kiro Crew sandbox backend. For these four, Kiro Crew uses a narrower
 mechanism, the Windows harness mask:
 
 - The harness, and everything it starts, runs as a standard user at **Low
@@ -476,7 +476,7 @@ mechanism, the Windows harness mask:
   own programs run at Medium or higher and read them as before. No access list
   on a credential file is edited.
 - The harness can write only its project folder, its own state folder
-  (`%USERPROFILE%\.codex`, `.copilot`, OpenCode's four folders), its session
+  (`%USERPROFILE%\.codex`, `.copilot`, OpenCode's four folders, `.strands`), its session
   scratch and its temp folder. Those folders get a Low label.
 
 What to know before you rely on it:
@@ -500,7 +500,7 @@ What to know before you rely on it:
   keep the linked file inside a masked folder.
 - Once two of these harnesses have run, each can read the other's state folder,
   sign-in file included: one integrity level cannot keep them apart.
-- `agent.sandbox` must not be `"off"`. With `"off"` the three harnesses are
+- `agent.sandbox` must not be `"off"`. With `"off"` the four harnesses are
   refused, and the message names the setting.
 - A session whose project folder is your user folder, the Kiro Crew data folder, a
   folder that contains either, or a drive root is refused. Start it in a folder
@@ -509,6 +509,10 @@ What to know before you rely on it:
   is installed from, or a folder with Kiro Crew's Python environment inside it.
   The harness could rewrite Kiro Crew there. Use another folder; a git worktree
   of the checkout works.
+- So is Kiro's own folder (`%USERPROFILE%\.kiro`, or `KIRO_HOME` when it is set),
+  and a project folder that is, or sits in, its `agents`, `hooks` or `settings`
+  folder. Kiro runs what it loads from there outside the mask. Use another folder;
+  its `skills` folder opened on its own works.
 - Kiro Crew's own tools that call the gateway (schedules, messages to other
   sessions) are refused inside these sessions: the channel that carries their
   credential into a masked child exists on Linux and macOS only. The harness's own
@@ -526,6 +530,24 @@ What to know before you rely on it:
 - To take a label off by hand, as yourself:
   `icacls "<path>" /setintegritylevel M /T` returns a folder and everything below
   it to the default; leave out `/T` for a single file.
+- If Codex, OpenCode or Copilot CLI ran on this machine before Strands joined the
+  mask, they labelled Kiro Crew's `pi-gate` folder, and a Strands chat then
+  reports that its gate did not load. Take that label off once, in PowerShell:
+  `icacls "$env:USERPROFILE\.kiro\crew\pi-gate" /setintegritylevel M /T` (use
+  your data folder's path if you moved it). Kiro Crew no longer labels this folder.
+- A Strands chat cannot be given provider keys on Windows yet, from Kiro Crew's
+  vault or a provider preset: another masked session could read the file that
+  carries them. Use a provider that needs no key, such as a local model. For the
+  same reason a Strands chat on Windows starts without its remote (URL) MCP
+  servers and those whose headers or environment carry values, which can include Kiro Crew's own; its MCP
+  report names each one. A private handoff for both is tracked in
+  [#56055](https://github.com/kirodotdev/KiroCrew/issues/56055).
+- OpenCode's own mask exposes no file in `%USERPROFILE%\.aws`, so do not rely on an
+  AWS profile there for its Amazon Bedrock provider. Use a Bedrock API key: run
+  `opencode auth login`, choose Amazon Bedrock and save the key, then start a new
+  chat. OpenCode's own sign-in file stays readable to it. While a Codex session is
+  running, `.aws\config` is readable to OpenCode too, because these sessions share
+  one set of labels.
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
 - A program that reads the Windows certificate store, such as a credential
@@ -575,7 +597,7 @@ on native Windows.
 
 | Feature | Status on Windows |
 |---------|-------------------|
-| OpenAI Codex, OpenCode and GitHub Copilot CLI harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-and-copilot-cli-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
+| OpenAI Codex, OpenCode, GitHub Copilot CLI and Strands harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-copilot-cli-and-strands-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
 | Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); a saved Kiro CLI pick runs on KAS too, unconfined or refused like any KAS chat, and no chat is confined by Kiro CLI's sandbox (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |
@@ -641,9 +663,9 @@ they are.
    then set up your profile there with `aws configure sso` or `aws configure`.
    Ubuntu has its own `~/.aws` and does not read the Windows one.
 4. Install Kiro Crew inside Ubuntu with the
-   [one-line installer](install.md#a-one-line-install-fastest), install Kiro CLI
-   as [First run](install.md#first-run) describes, then run `kirocrew setup` and
-   `kirocrew gateway`.
+   [one-line installer](install.md#a-one-line-install-fastest), then run
+   `kirocrew setup` and `kirocrew gateway`, and sign in to Kiro as
+   [First run](install.md#first-run) describes.
 5. Open the dashboard URL the gateway prints in your Windows browser. WSL 2
    forwards `localhost` to Windows by default. Then open **Settings → Remote Crew
    → Add Crew → Set up a new Crew**.
@@ -752,6 +774,39 @@ and `kirocrew doctor` name it and say to move your data to a new folder your own
 account created, copying only files you trust. An entry owned by SYSTEM, the
 local Administrators group (an elevated run) or TrustedInstaller is left as it
 is, without a warning. Create a relocated home empty, or let Kiro Crew create it.
+
+### A workspace folder outside your profile
+
+On a local NTFS drive, a workspace folder outside your profile is open only to SYSTEM,
+Administrators, the folder's owner and your account. The files and folders in it take that
+access, except one that does not take its access from the folder above it or whose access
+your account may not change (often one another account made there): that one keeps what it
+had. An entry set by hand on one of them stays. The gateway gives a folder that
+already exists this list at its next start, in the background. When the workspace folder
+is set to a link, the gateway gives the list to the folder the link points to.
+After that, another account that could open the folder only because a folder above it
+gives access cannot open it.
+
+To give one account access again, give it access on the workspace folder itself:
+
+```text
+icacls <folder> /grant "<account>:(OI)(CI)M"
+```
+
+Kiro Crew keeps this grant, and the gateway logs one warning about it at each start. A
+folder whose own list already gives another account access (a folder shared on purpose)
+is left as it is in the same way.
+
+To give the folder its parent's access again, run `icacls <folder> /reset /t`. Kiro Crew
+keeps this change too, and logs one warning about it at each start, while its data folder
+keeps the record of the first pass. A gateway with another data folder (`KIROCREW_HOME`)
+closes the folder again: use the grant above for an account that must keep access.
+
+The gateway also logs one warning and uses the folder as it is when another account owns
+the folder, when the folder's list denies an account some access, when the folder is a
+reparse point that is not a link (such as a cloud-files folder), when the folder is on a
+network drive, and when it cannot change the folder's list. The full list is in the
+[config module spec](../system-specs/modules/config.md).
 
 ### The memory store: why a per-file pass, not just the directory
 

@@ -1184,16 +1184,15 @@ def interactive_guidance(
                         "status artifact.)"
                     )
                 # A conductor's offer to let workers grill a costly choice, and the
-                # ``[GRILL:]`` card line it answers a pick with: only while the
-                # ``worker_grill`` feature preview is on. Off, nothing is added.
-                from kiro_crew.worker_grill_preview import guidance_for
+                # ``[GRILL:]`` card line it answers a pick with. The LTS edition,
+                # which does not offer conductor mode, adds nothing.
+                from kiro_crew.worker_grill import guidance_for
 
-                _grill = guidance_for(agent, current_config)
+                _grill = guidance_for(agent)
                 if _grill:
                     _interactive_guidance.append(_grill)
-                # The worker guidance files a conductor may pick from: only while
-                # the ``conductor_worker_guidance`` preview is on and at least one
-                # file is usable. Off, nothing is read or added.
+                # The worker guidance files a conductor may pick from: only when at
+                # least one file is usable. The LTS edition reads and adds nothing.
                 from kiro_crew.worker_guidance import conductor_note
 
                 _worker_guidance = conductor_note(agent, project)

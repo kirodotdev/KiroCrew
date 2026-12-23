@@ -978,6 +978,20 @@ def _inside_app_trees(folder: str, home: Path) -> bool:
     return False
 
 
+def _owner_workspace_roots() -> tuple[str, ...]:
+    """The machine owner's work folder: the workspace root, where the Bots' projects
+    are, when it is a real directory; else none. The owner's turn runs at the owner's
+    own tier, so the folder only says where it starts."""
+    from kiro_crew.config.loader_locations import workspace_root
+
+    try:
+        # The root the gateway works in, its fallback included: ``create=False`` only
+        # resolves the saved path and would miss a fallback.
+        return session_mounts.checked_roots((str(workspace_root()),))
+    except (OSError, ValueError):
+        return ()
+
+
 def workspace_roots(credential: Any) -> tuple[str, ...]:
     """The folders *credential*'s grant gives a conversation to work in; ``()`` for none.
 
@@ -985,12 +999,29 @@ def workspace_roots(credential: Any) -> tuple[str, ...]:
     which the gateway makes for it: outside the Kiro Crew data home, where a Bot's
     project may live, and given to no other App. The owner approved the App; the folder
     holds only what that App puts there, so a working directory in it starts its session
-    in nothing another App or the owner keeps. No other caller has a folder yet. Blocking; makes
-    the folder when it is missing, and ``GET /v1/crew/grant`` reports it.
-    """
-    from kiro_crew.dashboard.local_authorization import KIND_INSTALLED
+    in nothing another App or the owner keeps. Blocking; makes the folder when it is
+    missing, and ``GET /v1/crew/grant`` reports it.
 
-    if credential is None or getattr(credential, "kind", "") != KIND_INSTALLED:
+    A local grant gives the folders the owner gave it on the consent decision, each
+    while it is still the real directory the owner gave (``local_authorization_roots``).
+    The machine owner (*credential* ``None``) has the workspace root, the folder that
+    holds the Bots' projects.
+    """
+    from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.local_authorization import KIND_INSTALLED, KIND_LOCAL
+
+    if credential is None:
+        return _owner_workspace_roots()
+    if getattr(credential, "kind", "") == KIND_LOCAL:
+        try:
+            return la.gateway_local_authorization().workspace_roots(
+                str(getattr(credential, "grant_id", "") or "")
+            )
+        except (OSError, ValueError):
+            raise session_mounts.WorkspaceRefused(
+                "workspace_not_granted", "this grant's work folders cannot be read now"
+            ) from None
+    if getattr(credential, "kind", "") != KIND_INSTALLED:
         return ()
     app = str(getattr(credential, "app", "") or "")
     if not app or os.sep in app or app in (".", ".."):
@@ -1135,7 +1166,26 @@ def workspace_requested(crew: Any, credential: Any) -> session_mounts.SessionWor
     # A field that is given is judged, a null included: nothing given is dropped.
     if not isinstance(crew["workdir"], str):
         raise session_mounts.WorkspaceRefused("invalid_request", "crew.workdir must be a path")
-    return session_mounts.check_workspace(crew["workdir"], workspace_roots(credential))
+    return still_granted(
+        session_mounts.check_workspace(crew["workdir"], workspace_roots(credential)), credential
+    )
+
+
+def still_granted(
+    workspace: session_mounts.SessionWorkspace, credential: Any
+) -> session_mounts.SessionWorkspace:
+    """*workspace*, admitted, once its roots are read again after its working directory
+    was pinned. Blocking.
+
+    A granted folder replaced between the first read and the pin would otherwise give a
+    working directory in a folder the owner did not give; read after the pin, the
+    replacement is caught and the working directory pinned before it is the one kept.
+    """
+    if not set(workspace.roots) <= set(workspace_roots(credential)):
+        raise session_mounts.WorkspaceRefused(
+            "workspace_not_granted", "this grant does not give the conversation's folder now"
+        )
+    return workspace
 
 
 def _at_limit(store: ConversationStore, caller: Caller) -> bool:

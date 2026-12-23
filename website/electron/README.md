@@ -49,21 +49,15 @@ The app will:
    extended cold-start window on every platform; a child that actually exits
    still fails immediately with its launch-log cause.
 5. Load the dashboard
-6. Point the user at Kiro CLI installation and sign-in on the gateway host when
-   either prerequisite is missing
+6. On a first run, or on a locked LTS gateway, show the gateway's Kiro sign-in
+   screen when Kiro Crew is not signed in. Outside a locked LTS gateway, an
+   install that finished setup opens the dashboard even when signed out; sign in
+   again from Settings → Kiro account.
 
 The Electron shell uses the same gateway-hosted setup screen as every browser;
-it has no separate installer or login runner, and it performs neither step. The
-screen links out to <https://kiro.dev/cli/> for the CLI, and names the commands
-the user runs to sign in: `kiro-cli login` for a personal account, or
-`kiro-cli login --use-device-flow --license pro` for organization SSO. Both are
-shown because the portal the bare command opens offers a free Builder ID
-alongside organization SSO, and picking the wrong one still succeeds — the
-mismatch only surfaces later as missing models. The app observes completion
-through the read-only `kiro-cli whoami` probe. Candidate selection is
-fail-closed: a broken higher-priority Kiro CLI is shown as needing repair and is
-not skipped in favor of a later candidate. Remote tunnel sessions check the
-remote gateway host.
+it has no separate installer or login runner. The screen signs Kiro Crew in to
+Kiro, or says why the engine cannot start; kiro-cli is not needed. Remote tunnel
+sessions check the remote gateway host.
 
 A user who will only use crews on other machines can connect to one instead of
 that setup: the screen's "Connect to a crew on another machine" link opens the
@@ -193,8 +187,8 @@ runs the gateway, so a reserved chord can always be given back.
   app, while the panel shows and after it hides: the panel's
   `setVisibleOnAllWorkspaces` call passes `skipTransformProcessType`, because
   without it Electron turns the app into an accessory, which takes the tile out
-  of the Dock and hands activation to the next app (`app-window-host.js` still
-  makes the call without it and puts the tile back with `keep-in-dock.js`). A shortcut press
+  of the Dock and hands activation to the next app (`app-window-host.js` passes
+  it too). A shortcut press
   or the tray's Ask with nothing live also calls `focus()`, so typing reaches
   the panel; a panel-type window takes
   key without activating the app (a click in the panel does activate it, as a
@@ -259,14 +253,18 @@ runs the gateway, so a reserved chord can always be given back.
   once. A claim sends `desktop-agent:stop-other-voice` to every other dashboard
   document. The setup step asks macOS only right after a real click
   (`watchRealInput` in `computer-use-grant.js`, shared with the grant asks).
-- `ask-app.js` and `native/ask-app/`: the Ask app, a small launcher nested at
+- `ask-app.js` and `native/ask-app/`: the Ask app, which no build ships now
+  ([desktop-app](../../docs/build/desktop-app.md)), a small launcher nested at
   `Contents/Applications/Ask <display name>.app` that shows the panel. It opens
   `kirocrew://ask` at the app it sits in, and `deep-link-handler.js` hands that
   to the owner's `ask()`, which shows the panel as the tray's Ask does but sends
   `desktop-agent:summon`, which the panel answers by focusing its field, never
   by listening, sending or stopping, since any program can open the link; when
   the panel may not show, the link opens Settings > Computer Use. Quitting the
-  Ask app only quits it. A launch that an `ask` link started (the link arrives
+  Ask app opens `kirocrew://ask/quit` at the app it sits in while that app runs,
+  and the handler hands it to the owner's `askAppQuit()`: the panel's document
+  hears `desktop-agent:panel-hidden` and ends its listening, and nothing else
+  changes. A launch that an `ask` link started (the link arrives
   before `ready`) builds the main window hidden, unless a Dock click, a
   relaunch (`noteShowRequest`) or a bare `kirocrew://` came before the window
   existed, loads the
@@ -276,11 +274,7 @@ runs the gateway, so a reserved chord can always be given back.
   Settings' Open sends
   `desktop-agent:open-ask-app`, and the owner opens, with `shell.openPath`, the
   one `.app` in its own bundle's `Contents/Applications`, the rule both signing
-  lanes use, so the name staging gave it is never computed. Every macOS
-  electron-builder run builds it (`scripts/ask-app-stage.js`, the `beforePack`
-  hook, which runs `bash packaging/desktop-ask-app.sh`), so the builds below
-  carry it with no extra step. How it is built and signed:
-  [desktop-app](../../docs/build/desktop-app.md).
+  lanes use, so the name staging gave it is never computed.
 
 Settings are electron-store `desktopAgent.enabled` (default false) and
 `desktopAgent.hotkey` (default empty; setup suggests
@@ -373,9 +367,6 @@ APP_DIR=$([ "$(uname -m)" = "arm64" ] && echo "dist/mac-arm64" || echo "dist/mac
 sudo rm -rf /Applications/KiroCrew.app
 sudo cp -R "$APP_DIR/KiroCrew.app" /Applications/KiroCrew.app
 ```
-
-The build also stages the nested Ask app (`Contents/Applications`), which needs
-the Xcode command line tools (`xcode-select --install`).
 
 Launch via Spotlight (Cmd+Space → "KiroCrew"), Dock, or `open /Applications/KiroCrew.app`.
 Right-click the Dock icon → Options → Keep in Dock to pin it.
@@ -555,7 +546,7 @@ each launch to get a fresh JWT — no manual paste required.
    families covered by different secrets, means refuse, not fall back: the
    home-wide `.local_secret` is not consulted here.
 2. If remote host configured for this port:
-   SSH: export PATH=<remotePath> KIROCREW_PORT=<port>; <bin> token
+   SSH: sh -c 'export PATH="<remotePath>" KIROCREW_PORT=<port>; <bin> token'
 3. Fallback: show manual token prompt
 ```
 
@@ -741,8 +732,9 @@ left as the user set it.
   the user's machines can hand one over) and
   `kirocrew://members[?member=<name>]` (open the Bots page, on the Bot whose
   roster `name`, its config key, is `<name>` when one is given), and the Ask
-  app's `kirocrew://ask` (see [Desktop agent](#desktop-agent)), which takes no
-  query, fragment or path and never reaches the dashboard. The route is rebuilt from the validated pieces, never copied from the URL, and a
+  app's `kirocrew://ask` and `kirocrew://ask/quit` (see
+  [Desktop agent](#desktop-agent)), which take no query or fragment, no path but
+  the quit's, and never reach the dashboard. The route is rebuilt from the validated pieces, never copied from the URL, and a
   link only navigates: the detail page takes its install, update and enable
   trigger from router state, never from a URL, and the add link's values reach
   the form through the store, never the dashboard's URL, so the click stays the

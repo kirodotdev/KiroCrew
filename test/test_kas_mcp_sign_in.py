@@ -23,6 +23,7 @@ import pytest
 from kas_stub_engine_helpers import run_stub_as_kas_engine
 from session_handle_helpers import bare_session_handle
 
+from kiro_crew.acp import kas_secret_storage as kss
 from kiro_crew.acp import session_handle_dispatch
 from kiro_crew.acp.mcp_session_report import STATUS_CAP
 from kiro_crew.acp.runtime import AcpRuntime
@@ -314,6 +315,30 @@ async def test_the_url_goes_to_the_session_that_started_the_sign_in(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_only_a_link_that_reaches_the_chat_ends_the_sharing_of_its_client(
+    monkeypatch, tmp_path
+):
+    """The link's client is handed to later engines until a person sees the link."""
+    url = "https://auth.example.com/authorize?client_id=C1&state=explicit"
+    key = f"kiro.mcp.{'ab' * 32}.client"
+    runtime = _runtime()
+    _capture_answers(runtime, monkeypatch)
+    runtime._mcp_secret_server = kss.SecretStorageServer(kss.McpGrantStore(tmp_path))
+    value = json.dumps({"client_id": "C1"})
+    await runtime._mcp_secret_server.answer(kss.METHOD_SECRET_STORE, {"key": key, "value": value})
+
+    async def next_engine_reads():
+        later = kss.SecretStorageServer(kss.McpGrantStore(tmp_path))
+        return await later.answer(kss.METHOD_SECRET_GET, {"key": key})
+
+    await runtime._answer_open_external_url(8, {"url": url})  # no sign-in in flight
+    assert await next_engine_reads() == {"value": value}
+    runtime._mcp_sign_in = ("s2", "remote")
+    await runtime._answer_open_external_url(9, {"url": url})
+    assert await next_engine_reads() == {}
+
+
+@pytest.mark.asyncio
 async def test_a_url_the_banner_gate_refuses_still_reaches_the_chat_and_ends_the_attempt(
     monkeypatch,
 ):
@@ -578,6 +603,9 @@ def _handle(begun: list, accept: bool = True) -> AcpSessionHandle:
     handle._mcp_reattempt_waiting = set()
     handle._mcp_reattempt_counts = {}
     handle._mcp_reattempt_dropped = set()
+    handle._mcp_reattempt_phase = {}
+    handle._mcp_sign_in_kept_apart = set()
+    handle._mcp_pre_registered = frozenset()
     handle._mcp_seen_starting = set()
     handle._mcp_sign_in_probes = {}
     handle._mcp_sign_in_probed = set()
@@ -731,8 +759,8 @@ _GW_URL = "https://gw.example.edu/mcp"
     [
         pytest.param({"url": _GW_URL}, False, False, "needs_auth", True, True, id="oauth"),
         pytest.param({"url": _GW_URL}, False, False, "ok", True, False, id="no-auth"),
-        # KAS holds a grant for the url, so the server failed for another reason.
-        pytest.param({"url": _GW_URL}, False, True, "needs_auth", True, False, id="kas-grant"),
+        # A grant KAS holds for the url is one the server refused at connect.
+        pytest.param({"url": _GW_URL}, False, True, "needs_auth", True, True, id="kas-grant"),
         pytest.param(
             {"command": "gw-server"}, False, False, "needs_auth", False, False, id="stdio"
         ),
@@ -787,8 +815,9 @@ async def test_a_failed_server_is_signed_in_only_when_its_remote_probe_asks(
     assert (report["awaiting_auth"], report["failed"]) == (
         (["gw"], []) if signs_in else ([], ["gw"])
     )
-    # The vault is read only for a needs_auth answer.
-    assert vault == ([_GW_URL] if probed and answer == "needs_auth" else [])
+    # After a fallback status that does not pass, the probe's answer alone decides:
+    # the vault is never read.
+    assert vault == []
 
 
 _SSE_ERROR = "SSE error: Non-200 status code (405)"
