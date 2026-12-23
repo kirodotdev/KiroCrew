@@ -7,7 +7,9 @@ import { describe, it, expect, vi } from 'vitest'
 import { cloneElement, useRef, type ReactElement } from 'react'
 import { render, fireEvent } from '@testing-library/react'
 
-import { useReadOnlyTranscriptGuard } from './ChatPaneReadOnly'
+import { ERROR_CARD_READERS, ERROR_CARD_WRITERS, useReadOnlyTranscriptGuard } from './ChatPaneReadOnly'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 function Pane({ on, onApply, onCopy }: { on: boolean; onApply: () => void; onCopy: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -99,6 +101,31 @@ describe('useReadOnlyTranscriptGuard', () => {
     expect(onRead).toHaveBeenCalledTimes(2)
   })
 
+  it('lets an error card\'s copy and open controls through: they read or navigate, and write nothing', () => {
+    const onWrite = vi.fn()
+    const onRead = vi.fn()
+    const readers = [...ERROR_CARD_READERS]
+    function ErrorRow() {
+      const ref = useRef<HTMLDivElement>(null)
+      useReadOnlyTranscriptGuard(ref, true, 'slot')
+      return (
+        <div ref={ref}>
+          <div data-testid="error-card">
+            {readers.map(id => <button key={id} type="button" data-testid={id} onClick={onRead}>{id}</button>)}
+            <button type="button" data-testid="error-card-fresh-session" onClick={onWrite}>Fresh session</button>
+            <button type="button" data-testid="error-card-pick-model" onClick={onWrite}>Pick model</button>
+          </div>
+        </div>
+      )
+    }
+    const view = render(<ErrorRow />)
+    for (const id of readers) fireEvent.click(view.getByTestId(id))
+    expect(onRead).toHaveBeenCalledTimes(readers.length)
+    fireEvent.click(view.getByTestId('error-card-fresh-session'))
+    fireEvent.click(view.getByTestId('error-card-pick-model'))
+    expect(onWrite).not.toHaveBeenCalled()
+  })
+
   it('holds every card kind\'s writers by one rule and lets each one\'s readers through', () => {
     // Each card root with one writer it really draws and one reader.
     const cards: [root: string, writer: string, reader: ReactElement<{ onClick?: () => void }>][] = [
@@ -142,3 +169,51 @@ describe('useReadOnlyTranscriptGuard', () => {
     expect(onApply).toHaveBeenCalledTimes(1)
   })
 })
+
+/** The opening tag of each control a file draws, braces balanced. */
+function controlTags(source: string): string[] {
+  const tags: string[] = []
+  const start = /<(button|Btn|Clickable|motion\.button)\b/g
+  for (let m = start.exec(source); m; m = start.exec(source)) {
+    let depth = 0
+    let i = m.index
+    for (; i < source.length; i++) {
+      const ch = source[i]
+      if (ch === '{') depth++
+      else if (ch === '}') depth--
+      else if (ch === '>' && depth === 0) break
+    }
+    tags.push(source.slice(m.index, i + 1))
+  }
+  return tags
+}
+
+describe('the error-card family in a read-only transcript', () => {
+  const FILES = ['pages/chat/ErrorCard.tsx', 'pages/chat/HostSandboxUnavailableCard.tsx', 'pages/chat/AgentSpecChoiceCard.tsx', 'pages/chat/KiroCliSignInRow.tsx']
+  const sorted = new Set<string>([...ERROR_CARD_READERS, ...ERROR_CARD_WRITERS])
+
+  it('sorts every control those cards draw as a reader or a writer, so a new one is caught here', () => {
+    const unsorted: string[] = []
+    const seen = new Set<string>()
+    for (const file of FILES) {
+      const source = readFileSync(join(__dirname, '..', file), 'utf-8')
+      for (const tag of controlTags(source)) {
+        const attr = /data-testid=(\{[^}]*\}|"[^"]*")/.exec(tag)
+        const ids = attr ? [...attr[1].matchAll(/'([^']+)'|"([^"]+)"/g)].map(x => x[1] ?? x[2]) : []
+        if (!ids.length) unsorted.push(`${file}: a control with no data-testid`)
+        for (const id of ids) {
+          seen.add(id)
+          if (!sorted.has(id)) unsorted.push(`${file}: ${id}`)
+        }
+      }
+    }
+    expect(unsorted).toEqual([])
+    // Every sorted id is still drawn by one of those files.
+    expect([...sorted].filter(id => !seen.has(id))).toEqual([])
+  })
+
+  it('a reader and a writer are never the same control', () => {
+    expect(ERROR_CARD_READERS.filter(id => (ERROR_CARD_WRITERS as readonly string[]).includes(id))).toEqual([])
+  })
+})
+

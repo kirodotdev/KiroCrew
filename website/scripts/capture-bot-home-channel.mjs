@@ -25,6 +25,8 @@
  *   bot-home-kept-draft         the read-only transcript holding an unsent draft (an
  *                               answer handed back): its footer shows the text to copy
  *   bot-home-phone              a 390px window: the stream and its composer
+ *   bot-home-phone-scrolled     the same, scrolled a little: rows fade out above the
+ *                               header card, none prints through it
  *   bot-home-short-wide / -phone  a two-post stream at rest, 2200px and 390px: the
  *                               first date stamp and row clear the floating header
  *   bot-home-flag-off-before    the Feature Preview off: today's Bot chat, unchanged
@@ -320,6 +322,28 @@ for (const theme of ['light', 'dark']) {
   check('phone', !!stream && stream.width >= 380, `stream ${stream?.width}px`)
   await page.waitForTimeout(300)
   await page.screenshot({ path: `${OUT}/bot-home-phone.png` })
+  await page.close()
+}
+
+// The fade under the floating header reaches below its card, narrow and wide,
+// light and dark, at the top, scrolled a little and scrolled far.
+for (const [name, viewport, theme] of [['phone-dark', { width: 390, height: 844 }, 'dark'], ['phone-light', { width: 390, height: 844 }, 'light'], ['wide-dark', { width: 2200, height: 1000 }, 'dark'], ['wide-light', { width: 2200, height: 1000 }, 'light']]) {
+  const page = await newPage({ viewport, theme })
+  await page.getByTestId('bot-home-stream').getByText('Bump the version and push.').waitFor()
+  const pane = page.getByTestId('bot-messaging-messages')
+  const card = await page.getByTestId('member-identity-pill').first().boundingBox()
+  const fade = await page.getByTestId('bot-home-top-fade').boundingBox()
+  const cardBottom = card ? card.y + card.height : 0
+  check(`fade ${name}`, !!fade && fade.y + fade.height > cardBottom, `card bottom=${Math.round(cardBottom)} fade bottom=${fade && Math.round(fade.y + fade.height)}`)
+  for (const [where, to] of [['top', 0], ['a little', 'little'], ['far', 'far']]) {
+    await pane.evaluate((el, t) => { el.scrollTop = t === 'far' ? el.scrollHeight : t === 'little' ? 60 : 0 }, to)
+    await page.waitForTimeout(150)
+    if (to === 0) {
+      const first = await page.getByTestId('bot-home-rows').locator(':scope > *').first().boundingBox()
+      check(`first row ${name}`, !!first && first.y >= cardBottom, `first row top=${first && Math.round(first.y)}`)
+    }
+    if (name === 'phone-dark' && where === 'a little') await page.screenshot({ path: `${OUT}/bot-home-phone-scrolled.png` })
+  }
   await page.close()
 }
 

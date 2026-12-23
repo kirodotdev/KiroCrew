@@ -43,11 +43,31 @@ const cardRoots = [
   '[data-testid="grill-card"]',
 ]
 
+/** Every control the error-card family draws (`ErrorCard.tsx`,
+ *  `HostSandboxUnavailableCard.tsx`, `AgentSpecChoiceCard.tsx`,
+ *  `KiroCliSignInRow.tsx`), sorted: readers only copy, expand or open a page or
+ *  file and change nothing; writers change the chat, the session, a setting
+ *  or a sign-in, or open where one is changed. `ChatPaneReadOnly.test.tsx`
+ *  fails on a control of those files in neither list. */
+export const ERROR_CARD_READERS = [
+  'error-card-copy-details', 'error-card-run-toggle',
+  // Openers that only navigate: the Bot's capabilities or Profile, its agent
+  // harness setting's page, the shadowed template file.
+  'error-card-open-capabilities', 'error-card-open-file', 'error-card-open-bot', 'error-card-open-agent-harness',
+] as const
+export const ERROR_CARD_WRITERS = [
+  'error-card-switch-project', 'error-card-continue', 'error-card-repair-images', 'error-card-repair-images-resume',
+  'error-card-repair-images-fresh-session', 'error-card-fresh-session', 'error-card-pick-model', 'error-card-default-model',
+  'error-card-turn-limit', 'agent-spec-choice-use', 'kiro-sign-in-open',
+] as const
+
 /** The only controls a card keeps in a read-only pane: they read, and change
  *  nothing. A disclosure or a menu trigger, Copy, the memory pager, a pinned
- *  memory's Open, a send outcome's re-read, and a blocked link's one-time open
- *  and its confirm panel's Cancel. */
+ *  memory's Open, a send outcome's re-read, a blocked link's one-time open and
+ *  its confirm panel's Cancel, and the error-card family's readers. Any other
+ *  card control stays held: the safe side, as nothing is changed from here. */
 const readerControls = [
+  ...ERROR_CARD_READERS.map(id => `[data-testid="${id}"]`),
   '[aria-expanded]', '[aria-haspopup]', '[data-testid="copy-command-button"]', '[data-testid="browser-live-copy-url"]',
   '[data-testid="change-card-memory-prev"]', '[data-testid="change-card-memory-next"]',
   '[data-testid="pinned-memory-open"]', '[data-testid="change-card-send-read-retry"]',

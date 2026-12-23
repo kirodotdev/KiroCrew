@@ -803,9 +803,17 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
       </div>
       {/* relative: each row's offsetTop is measured from this pane. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {/* A home stream's top edge fades as the Bot chat's does (ChatPane's
-            top EdgeFade), dissolving rows that scroll under the page header. */}
-        {home && <div className="relative z-[1]"><EdgeFade side="top" /></div>}
+        {/* A home stream's rows dissolve under the page's floating header: the
+            band under the header card is the page's own colour, and the fade
+            (ChatPane's EdgeFade, 24px) starts below the card, so no row prints
+            through it on a narrow window. With no header over it, the plain fade. */}
+        {home && (
+          <div className="relative z-[1]">
+            {home.topInset > 0 && !insetNotices ? (
+              <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0" style={{ height: home.topInset + 24, background: `linear-gradient(to bottom, var(--bg) ${home.topInset}px, transparent)` }} data-testid="bot-home-top-fade" />
+            ) : <EdgeFade side="top" />}
+          </div>
+        )}
         <div ref={pane} onScroll={onPaneScroll} className="relative min-h-0 flex-1 overflow-y-auto px-3 py-3" style={home ? { paddingTop: insetNotices ? 12 : home.topInset + 12 } : undefined} aria-live="polite" data-testid="bot-messaging-messages">
           {older}
           {home ? (
