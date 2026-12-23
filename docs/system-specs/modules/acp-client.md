@@ -4575,8 +4575,10 @@ and set again once it binds; a guard that gives up logs it, leaves the flag clea
 and the gateway running. Its probe always answers, so only the failed accept and a
 closed socket count as a loss, and `stop` stops it before it closes the listener.
 `_attest` caches one
-peer lookup per transport (`_ATTESTED`, re-checked against `recorded_engines()`
-on every request), runs at most `_ATTEST_CONCURRENCY` lookups at once (a
+peer lookup per transport (`_ATTESTED`, the engine's pid and start id, re-checked
+against `recorded_engines()` on every request, so a pid recorded again for a later
+process is not served from the cache; `_launch` asks `resolve` or `resolve_token` for
+that pid and start id together, for the same reason), runs at most `_ATTEST_CONCURRENCY` lookups at once (a
 connection past the cap waits for a slot) and gives the slot wait and the lookup
 `_ATTEST_TIMEOUT_SECS` each; a slot is freed when the lookup's executor work
 ends, not when the request gives up on it. `register` reads the start id itself when none is
@@ -4624,11 +4626,19 @@ reload of the same chat, which mints a new token, replaces its record, and so do
 start that never finished; any other second record makes the engine host two
 sessions.
 
-The process table is read in one place, `candidate_pids`, which the site runs in the
-subprocess executor. It prunes a started pid whose process ended or that now names
+The recorded runtimes are checked against the process table in one place,
+`candidate_pids`, which the site runs in the subprocess executor. It answers each
+engine pid with the start id recorded for it.
+The peer lookup reads the process table after that, and the host may by then have
+handed an engine's pid to another process, so `_engine_behind` reads the start id of
+the pid the lookup names (`get_process_start_id`, same executor call) and takes it for
+the engine only when it equals the recorded one; a start id that cannot be read
+refuses. `candidate_pids` prunes a started pid whose process ended or that now names
 another process, and for each one left finds the engine (`loopback_peer.engine_pid`):
 the one `node` process at or below the started pid, found by a walk that stops at
-every `node` process and kept for as long as that process lives. That passes Crew's
+every `node` process and kept for as long as that process lives. Its start id is read
+after the walk and kept only when a second walk names the same pid; a started pid that
+names another process once the walks are done is pruned with what they found. That passes Crew's
 Linux sandbox launcher, kiro-cli on the relay and a host's kiro-cli shims, and never
 names a process the engine started. Where the walk finds none or several, or the host
 lists neither another process's children nor its executable (a kernel without the
