@@ -42,6 +42,7 @@ from typing import Any
 
 from kiro_crew import agent_scratch
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.aws_vend.helper import CONFIG_DIR_NAME
 
 logger = logging.getLogger(__name__)
@@ -122,7 +123,7 @@ def _bring_files(session_key: str, window: Path, folder: Path) -> None:
     for source in (last, tree / folder.name if tree is not None else None):
         if source is not None and source.parent != window and agent_scratch._is_plain_dir(source):
             try:
-                os.rename(source, folder)
+                rename_with_retry(source, folder)
                 return
             except OSError:
                 logger.warning(
@@ -150,7 +151,7 @@ def _move_entries(tree: Path, folder: Path) -> None:
     names = [n for n in os.listdir(tree) if n not in _PROCESS_ENTRIES and not n.startswith("chat-")]
     if os.rename not in os.supports_dir_fd:  # Windows: no descriptor form, and no sandbox
         for name in names:
-            os.rename(tree / name, folder / name)
+            rename_with_retry(tree / name, folder / name)
         return
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     src = os.open(tree, flags)
@@ -158,7 +159,7 @@ def _move_entries(tree: Path, folder: Path) -> None:
         dst = os.open(folder, flags)
         try:
             for name in names:
-                os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)
+                os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)  # rename-ok: POSIX only
         finally:
             os.close(dst)
     finally:

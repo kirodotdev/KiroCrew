@@ -483,6 +483,8 @@ class TestQueuedDepthReachesZero:
             _running, queued_stopped = await mgr.cancel_for_parent("dashboard:s1")
             released.set()
             await settle_store_writes(mgr._taskq, rounds=4)
+            # The pump may have more reads left than the store has writes to wait on.
+            await async_wait_until(lambda: not mgr._dispatching_ids)
         assert queued_stopped == 1, "Stop all did not reach the popped row"
         row = mgr._taskq.get(second.id)
         assert row is not None and row.state not in (
