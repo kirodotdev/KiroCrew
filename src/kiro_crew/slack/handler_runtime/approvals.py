@@ -257,6 +257,9 @@ def _grant_linked_trust(linked_entry: _LinkedApproval, sessions: SessionManager 
         # fallible half, and the default grant swallows its failure, which would
         # report a partial grant to the clicker as "Trusted".
         add_trusted_session(linked_entry.session_key, sessions, strict=True)
+        from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
+
+        note_mode_pick(_dashboard_state, slots[0])
         for slot in slots:
             slot._trust = True
             slot._trust_owner_set = False

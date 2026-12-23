@@ -564,6 +564,35 @@ class TestARecordItCannotTrustKeepsNothing:
             await _settle(after)
 
     @pytest.mark.asyncio
+    async def test_a_later_chat_of_the_session_brings_back_no_mode_the_first_one_lost(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The kept Trust was taken away without a pick (a ceiling, say) before another
+        # chat of the session came back: the record must not write it again.
+        before = await _booted_with_mode(home, "trust")
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+        real = chat_trust_restart.restore_or_report
+
+        async def _lost_then_another_chat_came_back(state, held):
+            slot = state.get_slot(KEY)
+            assert slot._trust is True
+            slot._trust = False
+            other = state.get_or_create_slot("chat-7-late")
+            other.linked_session_key = effective_session_key(slot)
+            other._mode_own_pick = not slot._mode_own_pick
+            await real(state, held)
+
+        monkeypatch.setattr(
+            chat_trust_restart, "restore_or_report", _lost_then_another_chat_came_back
+        )
+        after = await _boot(home)
+        try:
+            assert after.get_slot(KEY)._trust is False
+            assert after.get_slot("chat-7-late")._trust is False
+        finally:
+            await _settle(after)
+
+    @pytest.mark.asyncio
     async def test_a_mode_turned_off_before_the_restore_ends_stays_off_and_owes_no_notice(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

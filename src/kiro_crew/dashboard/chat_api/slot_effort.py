@@ -1132,6 +1132,10 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         if enabled:
             keys.add(session_key)
         else:
+            from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
+
+            # Turning it on recorded the pick in ``apply_approval_mode``.
+            note_mode_pick(state, slot)
             keys.discard(session_key)
         if not await _restart_for_approve_for_me(state, slot, session_key):
             # A turn started after the busy check: put the record back.

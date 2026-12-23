@@ -419,10 +419,13 @@ class TestLinkedTrustGrant:
         other = _FakeSlot(key="chat-9", request_id="99", grantable=True)
         other.linked_session_key = _SESSION_KEY
         slot = _FakeSlot(request_id="99", grantable=True)
-        result, _ = await self._click(_make_state(slot, other), MagicMock())
+        dstate = _make_state(slot, other)
+        result, _ = await self._click(dstate, MagicMock())
         assert result == _ACTION_TRUST
         assert slot._trust is True
         assert other._trust is True
+        # A pick, so a mode kept from before a restart is not written over it.
+        assert dstate._chat_trust_picks == {_SESSION_KEY}
         # A person's Trust is explicit: a later change on the creator leaves it.
         assert slot._posture_inherited is False
         assert other._posture_inherited is False

@@ -1157,6 +1157,9 @@ async def _on_permission_prompt(
         )
         return _Flow.CONTINUE
     if outcome == "approved_trust_reads":
+        from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
+
+        note_mode_pick(state, slot)
         slot._trust_reads = True
         # A person chose this slot's mode: its creator's changes stop reaching it.
         slot._posture_inherited = False

@@ -22,7 +22,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
-from kiro_crew.dashboard import mode_scope
+from kiro_crew.dashboard import chat_trust_restart, mode_scope
 from kiro_crew.dashboard.state import _ChatSlot
 
 
@@ -91,6 +91,19 @@ async def test_a_card_pick_that_took_effect_leaves_no_provisional_share(
     assert await _press(state, action) == 200
     assert slot._mode_own_pick is True
     assert mode_scope._provisional_picks(state) == {}
+
+
+def _kept_before_the_restart(slot) -> chat_trust_restart.HeldMode:
+    return chat_trust_restart.HeldMode(slot.key, "trust_reads", mode_scope._session_of(slot), True)
+
+
+@pytest.mark.asyncio
+async def test_a_card_trust_during_the_boot_restore_wins_over_the_kept_mode(tmp_path) -> None:
+    state, slot, _fut = _chat_with_a_card(tmp_path)
+    assert await _press(state, "trust") == 200
+    # The restore reaches this chat, or another one of its session, after the press.
+    assert chat_trust_restart._restore_kept(state, slot, _kept_before_the_restart(slot)) is False
+    assert slot._trust is True and slot._trust_reads is False
 
 
 @pytest.mark.asyncio
@@ -201,5 +214,7 @@ async def test_a_card_reads_is_on_disk_once_the_turn_takes_the_answer(
     await _drive(state, slot)
     # Written while the chat held Reads; a refused write still approves the call.
     assert seen == [True] and slot._trust_reads is True
+    # A pick, so a mode kept from before a restart is not written over it.
+    assert chat_trust_restart._picked_since_boot(state, _kept_before_the_restart(slot)) is True
     client.approve_tool.assert_awaited_once_with("req-cov-1")
     assert _not_saved(state) == ([] if disk_ok else [kept_grants.NOT_SAVED])

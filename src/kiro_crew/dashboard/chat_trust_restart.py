@@ -717,8 +717,9 @@ def arm(state: Any) -> tuple[HeldMode, ...]:
 def note_mode_pick(state: Any, slot: Any) -> None:
     """Record an explicit approval-mode pick on *slot* (every chat when ``None``).
 
-    Called by ``apply_approval_mode``, the one path every mode pick takes, before it
-    writes anything. A kept mode the boot restore has not applied yet to that session
+    Called before anything is written by ``apply_approval_mode``, and by the picks that
+    do not go through it: an approval card's Trust or Reads, in the dashboard or in
+    Slack, and Approve for me turned off. A kept mode the boot restore has not applied yet to that session
     is then not applied: the owner's newer choice wins, even a Normal picked on a chat
     that is still Normal. Never raises.
     """
@@ -971,10 +972,14 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
 
 
 def _keep_for_late_sharers(state: Any, slot: Any, entry: HeldMode) -> None:
-    """Give *slot*'s kept mode to the chats of its session that were rebuilt after it."""
+    """Give *slot*'s kept mode to the chats of its session that were rebuilt after it.
+
+    Only while *slot* still holds that mode and nobody picked one since the boot, so
+    the record never writes over what came after it.
+    """
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-    if _picked_since_boot(state, entry):
+    if _picked_since_boot(state, entry) or _recorded_mode(state, slot) != entry.mode:
         return
     holds = (_held_mode(slot), slot._mode_own_pick)
     if any(
@@ -988,8 +993,8 @@ def _keep_for_late_sharers(state: Any, slot: Any, entry: HeldMode) -> None:
 def _hand_to_workers(state: Any, entry: HeldMode) -> None:
     """Hand *entry*'s mode to its chat's inheriting workers, while the chat holds it.
 
-    Not once a mode was picked since the boot, even the same one: that pick handed on
-    what it may, and an app's pick may not raise a worker.
+    Not once a mode was picked since the boot, even the same one: a pick decides for
+    itself whether it reaches the workers, and an app's may not raise one.
     """
     from kiro_crew.dashboard.chat_handlers import _apply_inherited_postures
 

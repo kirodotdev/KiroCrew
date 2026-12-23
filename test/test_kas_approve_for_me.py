@@ -771,6 +771,41 @@ def test_the_route_refuses_to_turn_it_on_where_a_profile_binds(monkeypatch):
     assert app["state"]._approve_for_me_keys == set()
 
 
+def test_turning_it_off_is_a_pick_the_boot_restore_does_not_undo(monkeypatch):
+    """The kept mode of a chat still being restored never comes back over the owner's off."""
+    from unittest.mock import AsyncMock
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import chat_handlers, chat_trust_restart, mode_scope
+    from kiro_crew.dashboard.chat_api import slot_effort
+    from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        slot_effort,
+        "_configured_backend_for_slot",
+        AsyncMock(return_value=next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))),
+    )
+    monkeypatch.setattr(chat_handlers, "_switch_target_busy", lambda *_a: False)
+    monkeypatch.setattr(mode_scope, "after_pick", AsyncMock())
+    slot = _ChatSlot("test")
+    session = chat_handlers.effective_session_key(slot)
+    app = _route_app(slot)
+    state = app["state"]
+    state._approve_for_me_keys = {session}
+
+    async def _run() -> int:
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/slots/test/approve-for-me", json={"enabled": False})
+            return resp.status
+
+    assert asyncio.run(_run()) == 200
+    kept = chat_trust_restart.HeldMode("test", "approve_for_me", session, True)
+    assert chat_trust_restart._restore_kept(state, slot, kept) is False
+    assert state._approve_for_me_keys == set()
+
+
 def test_a_busy_session_is_never_reset_by_a_mode_change(monkeypatch):
     """A turn waiting on a card or a question keeps them; the restart waits for idle."""
     from unittest.mock import AsyncMock, MagicMock

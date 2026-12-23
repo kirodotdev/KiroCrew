@@ -1647,8 +1647,10 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             return _deny_trust_pattern(name, request_id, original_action, "pattern_underivable")
         else:
             from kiro_crew.dashboard import mode_scope
+            from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
 
             mode_scope.begin_pick(state, owner, own=card_owner_set)
+            note_mode_pick(state, owner)
             if card_owner_set:
                 # The card's Trust takes effect here: its own-pick mark is final.
                 mode_scope.note_own_pick(state, owner, True)
