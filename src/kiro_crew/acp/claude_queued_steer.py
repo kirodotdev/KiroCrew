@@ -192,16 +192,22 @@ def read_output(client: AcpClient, msg: JsonRpcMessage) -> tuple[AcpEvent, ...]:
     return _report(turn, waiting[0], text_id)
 
 
+def _cancelled(turn: _ConcurrentSteerTurn, rid: int) -> bool:
+    """Whether steer *rid* was answered ``cancelled``."""
+    answer = turn.answers.get(rid)
+    return answer is not None and _result(answer[0]).get("stopReason") == STOP_REASON_CANCELLED
+
+
 def _note_disposition(client: AcpClient, turn: _ConcurrentSteerTurn, rid: int) -> None:
     """Name steer *rid*, which is leaving *turn*, for the caller: read, may have run, or not.
 
     The default is that it may have run a tool: queued as new, it would run that twice.
     One thing each shows otherwise. A receipt that stands: it was read. A cancel while an
-    older steer was ahead of it: it was never started. An answer in a turn where every tool
-    call of its own counts as its receipt: it ran none. A call goes by without counting in
-    a turn that ran a Workflow, whose agents' calls look the same (seen on the real
-    adapter: a Stop after the steer's first tool call), and while a turn that has ended
-    reads the answers of the steers behind it.
+    older steer still waited, or was cancelled as well: it was never started. An answer in
+    a turn where every tool call of its own counts as its receipt: it ran none. A call goes
+    by without counting in a turn that ran a Workflow, whose agents' calls look the same
+    (seen on the real adapter: a Stop after the steer's first tool call), and while a turn
+    that has ended reads the answers of the steers behind it.
     """
     receipt = turn.reported.get(rid)
     if receipt is not None and (
@@ -211,8 +217,9 @@ def _note_disposition(client: AcpClient, turn: _ConcurrentSteerTurn, rid: int) -
     answer = turn.answers.get(rid)
     if answer is None:
         started = True
-    elif _result(answer[0]).get("stopReason") == STOP_REASON_CANCELLED and rid != min(
-        turn.accepted
+    elif _cancelled(turn, rid) and any(
+        older < rid and (older not in turn.answers or _cancelled(turn, older))
+        for older in turn.accepted
     ):
         started = False
     else:
@@ -228,7 +235,8 @@ def note_unread(client: AcpClient, turn: _ConcurrentSteerTurn) -> None:
     """At the end of *turn*: an accepted steer it did not report waits for the caller.
 
     A receipt that was held and then dropped is counted where it is dropped
-    (``failure_text_hold.hold_read_receipts``). A second call notes nothing.
+    (``failure_text_hold.hold_read_receipts``). A second call notes
+    only a steer accepted since the first.
     """
     if turn.unread or turn.accepted - turn.reported.keys():
         workflow_steer.note_unrun(client)

@@ -83,7 +83,7 @@ class _Chat:
         return [
             (text, bool((item.get("meta") or {}).get(STEER_POSSIBLY_DELIVERED_META)))
             for item in self.slot._queue
-            for text in ("first", "second")
+            for text in ("first", "second", "third")
             if text in item["content"]
         ]
 
@@ -240,7 +240,10 @@ async def test_where_each_steer_goes_after_the_hand_off(
         else:
             state["first"] = "may have run" if workflow or unanswered else "no tool ran"
         if behind:
-            state["second"] = "read" if goes_on else "may have run" if unanswered else "no tool ran"
+            # Behind a failed steer it can have started before its cancel; behind a cancelled
+            # one it cannot.
+            started = unanswered or (end == "sign-in" and workflow)
+            state["second"] = "read" if goes_on else "may have run" if started else "no tool ran"
         told = [text for text in state if state[text] == "may have run"]
         assert chat.queued() == [
             (text, state[text] == "may have run")
@@ -274,7 +277,7 @@ async def test_a_failed_requests_text_does_not_hide_the_tool_before_it(tmp_path:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sender", ["person", "peer"])
-@pytest.mark.parametrize("own_end", ["error", "refusal"])
+@pytest.mark.parametrize("own_end", ["error", "refusal", "max_turn_requests"])
 async def test_a_tool_called_while_a_failed_turn_reads_its_steers_is_not_missed(
     tmp_path: Any, own_end: str, sender: str
 ):
@@ -298,3 +301,32 @@ async def test_a_tool_called_while_a_failed_turn_reads_its_steers_is_not_missed(
         flagged = [("first", True)] if sender == "person" else []
         assert chat.queued() == [*flagged, ("second", False)]
         assert len(chat.notices()) == (sender == "peer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["person", "peer"])
+@pytest.mark.parametrize("own_end", ["error", "refusal", "max_turn_requests"])
+async def test_a_steer_that_started_behind_a_finished_one_may_have_run(
+    tmp_path: Any, own_end: str, sender: str
+):
+    """The first steer finishes while the ended turn reads its answers, so the second one
+    runs and calls a tool before its cancel. The third is cancelled in the queue."""
+    async with _Tasks() as spawned:
+        chat = _Chat(tmp_path)
+        turn = await _start(chat.client, spawned)
+        ids = [await chat.steer(sender, text) for text in ("first", "second", "third")]
+        if own_end == "error":
+            boom = {"code": -32603, "message": "boom"}
+            chat.wire.put(JsonRpcMessage(id=PROMPT_ID, error=boom))
+        else:
+            chat.wire.answer(PROMPT_ID, own_end)
+        chat.wire.answer(ids[0], "end_turn")
+        chat.wire.put(_open_tool("tc-1"))
+        for rid in reversed(ids[1:]):
+            chat.wire.answer(rid, "cancelled")
+        await asyncio.wait([turn.task], timeout=default_timeout())
+        assert turn.task.done()
+        chat.tear_down(turn)
+        flagged = [("first", True), ("second", True)] if sender == "person" else []
+        assert chat.queued() == [*flagged, ("third", False)]
+        assert len(chat.notices()) == (2 if sender == "peer" else 0)
