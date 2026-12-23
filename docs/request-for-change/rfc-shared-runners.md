@@ -445,12 +445,39 @@ starts the real agent in the lease and passes its messages back and forth.
   the lease is its boundary and a container has no nested sandbox. A policy that
   requires a sandbox still refuses.
 - **Sessions and sub-agents** that the chat starts run in the same lease and share its
-  memory. A sub-agent that could never fit there is refused at once, and told to open a
-  session in a copy of the cloud sandbox instead.
+  memory. A sub-agent that could never fit there is refused at once (*Small runners*,
+  below).
 - **Switching.** A chat already on a runner can pick another, which applies to its next
   message. The conversation moves and the files do not. A chat that started on the
   person's computer stays there, because every session environment is fixed once a chat
   has started.
+
+#### Small runners
+
+Kiro Crew normally runs on a workstation or a server with room for several agents. A
+runner can be much smaller, because an organization may size a cloud sandbox or a
+container for one chat. A chat's sub-agents run in its lease and share that memory.
+
+By default a sub-agent starts only when about 3 GB is free: 2 GB that must stay free, and
+about 1 GB for the sub-agent. Otherwise it waits in a queue. That works on a larger
+machine, where other agents finish and free their memory. On a runner with less than that
+in total, no wait can help. The sub-agent would sit in the queue for 30 minutes, the
+default limit, and then fail, while its chat waits for an answer that cannot come.
+
+So a lease's gateway refuses such a sub-agent at once and says why. The chat's agent can
+then do the work itself, or open a session in a copy of its cloud sandbox, which has
+memory of its own (§5.9). Every other gateway keeps the queue as it is today.
+
+- **Only what can never fit is refused.** The test is the runner's total memory, not what
+  is free now. A sub-agent that could fit later still waits. If the total cannot be read,
+  nothing is refused.
+- **A copy needs a cloud sandbox.** On other small runners the agent does the work itself,
+  or the person picks a larger runner.
+- **Passing the test is not a promise.** Leases on one runner share its memory and have no
+  limits of their own (§5.5), so a sub-agent may still wait for a neighbour's work.
+- **Size is the organization's choice.** A pool meant for chats that use sub-agents needs
+  runners with room for them. A pool of small runners is cheaper, and suits chats that
+  work alone.
 
 ### 5.7 Sign-ins and secrets
 
@@ -458,7 +485,7 @@ starts the real agent in the lease and passes its messages back and forth.
 on the server's card sends the sign-ins this computer already has for its harnesses. The
 server seals them per member and harness, never returns a value, and uses them only for
 that sender's own turns. Turning the switch off deletes them. If a sign-in expires, the
-chat offers to sign in again and shares the new one.
+person signs in again on their computer and the new one is shared.
 
 | Harness | What is shared |
 | --- | --- |
@@ -602,8 +629,7 @@ can continue its chats there.
 | Agent tools | Borrow a runner, manage the person's secrets on the server, and open a session in a copy of the chat's cloud sandbox | Session Environments is on. A copy also needs a cloud sandbox |
 | Tools in a lease | Reach the tools on the person's computer | Only in a lease's gateway |
 | Remote crews | A lease's gateway is listed as a remote crew, reached through the server | A chat runs on a runner |
-| Sub-agent admission | A sub-agent that needs more memory than the machine has is refused at once, not queued | **Always** |
-| Harness sign-in | A failed sign-in names the harness and offers to sign in from the chat | **Always** |
+| Sub-agent admission | A sub-agent that needs more memory than the runner has is refused at once, not queued (§5.6) | Only in a lease's gateway |
 | Website | The provider's settings, the run-location picker, sharing, and a separate portal | A server is connected. The portal ships apart |
 
 The client sits behind Session Environments' existing switches: the developer flag and
@@ -626,11 +652,8 @@ web portal. That is the reason for open question 1.
 ## 7. Backward compatibility
 
 Additive. No existing command, config key or provider changes meaning, and a gateway
-with no connected server runs none of the client. Two changes reach every gateway, with
-or without a server (§6): a sub-agent that can never fit in the machine's memory is
-refused instead of waiting, and a failed agent sign-in can be repaired from the chat,
-with a wider match for Claude Code's signed-out message. Either can be split out and
-reviewed alone.
+with no connected server runs none of the client. Its sub-agents queue for memory as they
+do today: refusing one that can never fit happens only in a lease's gateway (§5.6).
 
 A server and its clients can be different versions, so the session channel and the lease
 API become a contract from the first release that ships them. Runners and lease images
