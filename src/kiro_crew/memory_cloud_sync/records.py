@@ -217,6 +217,7 @@ def put_input(
 
     Raises :class:`Unsendable` for an item of a kind that is not sent
     (:attr:`.kinds.Kind.sent`), for one without the meta its kind needs to be restored,
+    for one whose id the outbound redaction would change (a credential in a fact key),
     and for one past the cloud's bounds; it is never cut.
     """
     kind = kinds.classify(item.kind, item_id)
@@ -226,6 +227,12 @@ def put_input(
         raise Unsendable("unsupported_kind")
     if not kind.needs <= item.meta.keys():
         raise Unsendable("unrestorable")
+    from kiro_crew.dashboard.handlers._shared import _redact_memory_field
+
+    if _redact_memory_field(item_id) != item_id:
+        # The id travels in the metadata as written and names the item for a restore,
+        # so it is neither sent holding a credential nor renamed: the item stays here.
+        raise Unsendable("credential_in_id")
     if was_cut(item.text):
         # Read past its kind's cap and shortened: a short copy is never sent as the item.
         raise Unsendable("too_long")

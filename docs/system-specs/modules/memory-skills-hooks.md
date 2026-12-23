@@ -8531,7 +8531,9 @@ kind, the store label, the item's id in that store, its reserved `crew.*` meta, 
 value JSON the store holds for a lesson or a fact (`crew.value`) and the row's own
 timestamps, so a reader can rebuild the row. Every item is sent with credentials and
 exfiltration URLs redacted (`migration.redact_model_written`, the value included),
-whoever wrote it; the local item keeps its text. An item past the service's bounds, or
+whoever wrote it; the local item keeps its text. The item's id travels as written, so an
+item whose id that redaction would change (a credential in a fact key) is held
+(`credential_in_id`) and not sent. An item past the service's bounds, or
 read shortened past its kind's cap, is held by name (`held`) and never sent short. The
 record id is `crew-<40 hex of SHA-256("<store>\0<item id>")>-<generation>`.
 

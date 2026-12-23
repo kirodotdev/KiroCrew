@@ -205,6 +205,30 @@ def test_an_item_of_a_kind_without_both_ways_back_is_never_a_record(kind, item_i
     assert refused.value.reason == "unsupported_kind"
 
 
+def test_an_id_the_outbound_redaction_would_change_is_refused_not_sent_or_renamed() -> None:
+    from kiro_crew.testing.synthetic_credentials import synth
+
+    token = "dop_v1_" + synth(64, "0123456789abcdef", seed=5)
+    item = records.outbound(
+        MemoryItem(id=f"fact:user.{token}", kind="fact", text="v", title=f"user.{token}"), '"v"'
+    )
+    assert token not in (item.title or ""), "the title is redacted; the id is not a field of it"
+
+    with pytest.raises(records.Unsendable) as refused:
+        records.put_input("CREW-" + INSTANCE, "crew-x-0", "global", f"fact:user.{token}", item)
+
+    assert refused.value.reason == "credential_in_id"
+    # An ordinary key of the same namespace is sent with its id as written.
+    plain = records.outbound(
+        MemoryItem(id="fact:user.deploy_host", kind="fact", text="v", title="user.deploy_host"),
+        '"v"',
+    )
+    sent = records.put_input(
+        "CREW-" + INSTANCE, "crew-x-0", "global", "fact:user.deploy_host", plain
+    )
+    assert sent["metadata"][records.META_ITEM_ID] == "fact:user.deploy_host"
+
+
 def test_the_instance_record_names_the_instance_and_its_namespace() -> None:
     payload = records.instance_input(
         INSTANCE, "Work laptop", host="laptop-7", version="1.2.3", synced_at=1_700_000_000.4
