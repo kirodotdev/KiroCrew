@@ -4802,7 +4802,9 @@ resume. Left resident, the engine would keep owning the session and refuse a
 prompt from any other engine ("loaded in another program"); on a shared engine
 that outlives the failed start, that lasted until its last tenant left (a
 1000-worker engine kill, half an hour). An unconfirmed close still unregisters
-locally and is not retried. A load that is stopped, times out or whose answer is
+locally and is not retried. A load stopped after its answer is closed the same way
+(`mcp_gateway/http_session._close_noted`), which ends its HTTP grant. A load that is
+stopped before its answer, times out or whose answer is
 dropped over the frame limit is kept to its end and closed the same way (`acp/abandoned_load_fabric.py`): the next
 load of that id on the engine waits for the close. When the engine confirms neither
 close, the chat's next start goes back there. That close holds only with the runtime fabric on

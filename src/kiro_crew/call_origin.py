@@ -17,6 +17,7 @@ from kiro_crew.agent_files import (
     MATE_CONDUCTOR_AGENT_FILENAME,
     PIPELINE_CONDUCTOR_AGENT_FILENAME,
     SECURITY_CONDUCTOR_AGENT_FILENAME,
+    TEAM_LEAD_AGENT_FILENAME,
 )
 from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON, ORIGINS
 from kiro_crew.start_priority import StartPriority
@@ -34,6 +35,7 @@ CONDUCTOR_AGENTS: frozenset[str] = frozenset(
         MATE_CONDUCTOR_AGENT_FILENAME,
         PIPELINE_CONDUCTOR_AGENT_FILENAME,
         SECURITY_CONDUCTOR_AGENT_FILENAME,
+        TEAM_LEAD_AGENT_FILENAME,
     )
 )
 

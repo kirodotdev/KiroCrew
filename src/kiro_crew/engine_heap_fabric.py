@@ -94,10 +94,10 @@ def _engine_memory_mib(pid: object) -> float:
 
 
 def _heap_bytes(value: object) -> int:
-    """What the strings of a parsed row take in V8: one byte a character, two each once
-    a string holds one outside ASCII."""
+    """What the strings of a parsed row take in V8: one byte a character, UTF-16 once a
+    string holds one outside ASCII."""
     if isinstance(value, str):
-        return len(value) * (1 if value.isascii() else 2)
+        return len(value if value.isascii() else value.encode("utf-16-le", "surrogatepass"))
     if isinstance(value, dict):
         return sum(_heap_bytes(v) for v in value.values())
     if isinstance(value, list):

@@ -174,7 +174,9 @@ def repin(
     after, log = _guard4(g, gu, data, root, held, before)
     g.write_rows(after, rows_path)
     lines, needs, quiet = row_changes(before, after, g.TODO_REASON)
-    lines += [f"skip   {line[5:]}" for line in log if line.startswith("skip ")]
+    skips = [f"skip   {line[5:]}" for line in log if line.startswith("skip ")]
+    lines += skips
+    needs += len(skips)  # a row kept unread: ``off-projection`` is red on it
     twins = _twins(g, gm, root, held, why)
     lines += twins
     needs += len(twins)

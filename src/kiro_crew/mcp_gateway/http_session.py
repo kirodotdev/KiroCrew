@@ -212,6 +212,10 @@ _START_GRANTS: contextvars.ContextVar[Optional[list[str]]] = contextvars.Context
 _START_SENT: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
     "http_start_sent", default=None
 )
+#: The sessions the running start registered, each with its handle (:func:`_close_noted`).
+_START_NOTED: contextvars.ContextVar[Optional[list[tuple[str, Any]]]] = contextvars.ContextVar(
+    "kirocrew_http_start_noted", default=None
+)
 
 
 def stands_for_stub(element: Any) -> bool:
@@ -526,6 +530,8 @@ def note_http_session(
         return
     if handle is not None:
         runtime.__dict__.setdefault(_SESSION_HANDLES, {})[session_id] = handle
+        if (started := _START_NOTED.get()) is not None:
+            started.append((session_id, handle))
     if not stub_session_token:
         return
     tokens = runtime.__dict__.setdefault(_SESSION_STUB_TOKENS, {})
@@ -565,6 +571,19 @@ def _revoke_all_unnoted(runtime: Any, stubs: list[str]) -> None:
         _revoke_unnoted(runtime, stub)
 
 
+async def _close_noted(runtime: Any, noted: list[tuple[str, Any]]) -> None:
+    """Close, with its record kept, each session of *noted* that a failed start left
+    registered: a resume stopped after its answer has no holder. That ends its grant too."""
+    from kiro_crew.acp.abandoned_load_fabric import close_left
+    from kiro_crew.acp.types import ACP_BACKENDS_SESSION_EVICTION
+
+    held = getattr(runtime, "__dict__", {}).get(_SESSION_HANDLES) or {}
+    if getattr(runtime, "acp_backend", None) in ACP_BACKENDS_SESSION_EVICTION:
+        for sid, handle in noted:
+            if held.get(sid) is handle:
+                await asyncio.shield(close_left(runtime, sid, handle._session_key or ""))
+
+
 _Start = TypeVar("_Start", bound=Callable[..., Awaitable[Any]])
 
 
@@ -583,8 +602,10 @@ def revoke_on_failed_start(start: _Start) -> _Start:
     async def wrapper(runtime: Any, *args: Any, **kwargs: Any) -> Any:
         minted: list[str] = []
         sent: list[str] = []
+        noted: list[tuple[str, Any]] = []
         reset = _START_GRANTS.set(minted)
         reset_sent = _START_SENT.set(sent)
+        reset_noted = _START_NOTED.set(noted)
         try:
             return await start(runtime, *args, **kwargs)
         except BaseException as exc:
@@ -593,8 +614,10 @@ def revoke_on_failed_start(start: _Start) -> _Start:
                 task.add_done_callback(lambda _t: _revoke_all_unnoted(runtime, sent))
             else:
                 _revoke_all_unnoted(runtime, sent)
+                await _close_noted(runtime, noted)
             raise
         finally:
+            _START_NOTED.reset(reset_noted)
             _START_SENT.reset(reset_sent)
             _START_GRANTS.reset(reset)
 

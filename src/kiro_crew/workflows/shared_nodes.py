@@ -451,11 +451,17 @@ async def _acquire_step_session(
             # workspace binding): that start carried no model or env, so it is
             # replaced by the dedicated start this step would have had.
             forget(key)
+            if runtime_fabric_on():
+                from kiro_crew.workflow_memory_fabric import parent_of, relink
+
+                run = parent_of(key)
             try:
                 sessions.release(key, cleanup=True)
                 await sessions.destroy(key)
             except Exception:
                 logger.debug("workflow step %s: replacing a fallback start failed", key)
+            if runtime_fabric_on():
+                relink(key, run)  # the release dropped it: the step borrows its run's slot
     return await sessions.get_or_create(
         key,
         agent=agent,

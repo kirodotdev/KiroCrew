@@ -23,6 +23,7 @@ from kiro_crew import _process_group_supervisor, platform_compat, runtime_owners
 from kiro_crew.acp import liveness
 from kiro_crew.acp import session_tool_tree_fabric as tool_tree
 from kiro_crew.cron_service import run_kill_fabric
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -294,6 +295,20 @@ def test_a_pid_used_again_during_the_walk_is_never_a_target(monkeypatch) -> None
     monkeypatch.setattr(tool_tree, "_runs", lambda *_a: False)
     assert tool_tree.end(UNALLOCATABLE_PID, [(root, "s")]) == []
     assert signalled == [(child, "c"), (root, "s")]
+
+
+@pytest.mark.parametrize("leaves", [True, False])
+def test_a_process_is_given_time_to_leave_after_its_sigkill(monkeypatch, leaves) -> None:
+    """Asked at once, one the signal has ended still reads as running."""
+    root = UNALLOCATABLE_PID + 1
+    clock = ManualClock()
+    seen = iter([True, True, False])
+    monkeypatch.setattr(tool_tree, "time", clock)
+    monkeypatch.setattr(tool_tree, "_tree", lambda _pid: {})
+    monkeypatch.setattr(platform_compat, "get_process_start_id", lambda _pid: "s")
+    monkeypatch.setattr(platform_compat, "terminate_pids_pinned", lambda *_a, **_k: 1)
+    monkeypatch.setattr(tool_tree, "_runs", lambda *_a: next(seen) if leaves else True)
+    assert tool_tree.end(UNALLOCATABLE_PID, [(root, "s")]) == ([] if leaves else [root])
 
 
 @pytest.mark.asyncio
