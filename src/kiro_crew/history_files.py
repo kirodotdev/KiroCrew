@@ -21,6 +21,7 @@ from pathlib import Path
 
 from kiro_crew.atomic_write import fsync_dir, rename_with_retry
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
+from kiro_crew.config.unparsed import read_as_defaults
 from kiro_crew.messaging.link import canonical_key, is_legacy_slack_key, legacy_key
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
 from kiro_crew.platform_compat import remove_with_retry
@@ -216,13 +217,22 @@ def _resolve_retention_days() -> int:
     """Read session.archive_retention_days from config.
 
     Returns the configured retention window in days, or ``-1`` when cleanup is
-    disabled.  Falls back to the hardcoded default if config can't be loaded
-    (e.g. during early init or in a stripped test environment).
+    disabled. Also ``-1`` when the setting cannot be read: the load failed, or
+    ``config.json`` or ``config.local.json`` did not parse and the load answered
+    with defaults (:func:`~kiro_crew.config.unparsed.read_as_defaults`). The
+    owner's value is unknown then and may be ``-1``, so the sweep deletes no
+    expired segment and no crew log, and the first sweep after the file is fixed
+    catches up.
     """
     try:
-        return int(KiroCrewConfig.load().session.archive_retention_days)
+        cfg = KiroCrewConfig.load()
+        if read_as_defaults(cfg):
+            logger.info("Archive retention sweep skipped: a config file does not parse")
+            return -1
+        return int(cfg.session.archive_retention_days)
     except Exception:
-        return ARCHIVE_RETENTION_DAYS
+        logger.warning("Archive retention sweep skipped: config unreadable", exc_info=True)
+        return -1
 
 
 def _cleanup_old_archives(retention_days: int | None = None, base: Path | None = None) -> int:
