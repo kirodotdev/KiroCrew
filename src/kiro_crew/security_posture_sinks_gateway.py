@@ -1125,6 +1125,16 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "value, never text written in the chat.",
     ),
     (
+        "Crew API chat change",
+        "dashboard/crew_api_chat_edit.py",
+        "The answer of PATCH /v1/crew/chats/{chat_id}, to the machine owner alone: the "
+        "chat list's row, redacted there, and the name of the chat's language model, which "
+        "passes the exfiltration-URL scanner, then the platform's active credential policy. "
+        "A refusal gives "
+        "the dashboard switch's own message. The audit row and the log hold the changed "
+        "field's name, never its value.",
+    ),
+    (
         "Crew API chat items",
         "dashboard/crew_api_chat_items.py",
         "The text of each message item served by GET /v1/crew/chats/{chat_id}/items to "

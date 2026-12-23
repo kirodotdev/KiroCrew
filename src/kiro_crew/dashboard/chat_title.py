@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
 from dataclasses import dataclass
@@ -58,6 +59,7 @@ from kiro_crew.messaging.outbound_files import angle_destination_close
 from kiro_crew.messaging.split import FENCE_CLOSE, FENCE_OPEN, iter_fence_lines
 from kiro_crew.mrkdwn_title import is_slack_slot, is_slack_text_row, slack_title_text
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.transcript_witness import TranscriptWitness
 
 logger = logging.getLogger(__name__)
 
@@ -1014,6 +1016,8 @@ async def _persist_title(
     slot: _ChatSlot,
     *,
     still_current: Callable[[], bool] | None = None,
+    require_write: bool = False,
+    keeps: TranscriptWitness | None = None,
 ) -> bool:
     """Save the slot title (and its provenance) to the conversation history file.
 
@@ -1036,6 +1040,9 @@ async def _persist_title(
     caller's slot-identity predicate, checked inside the metadata write lock so
     a write for a slot that has left its key is refused; the app request and
     the auto-title and refresh tasks pass it, other callers leave it unset.
+    ``require_write`` answers ``False`` too for a legacy file that starts with a
+    message: it has no metadata line, so the write is skipped until a full save.
+    ``keeps`` refuses a write that would start the file, or land in another one.
 
     WRITE-ORDER GUARD: two concurrent persists (a background titler's and a
     manual rename's) race on worker threads, and flock acquisition order is
@@ -1121,19 +1128,24 @@ async def _persist_title(
             return True
 
         try:
+            write = state.conversation_log.update_metadata_if
+            if keeps is not None:
+                write = functools.partial(keeps.update_metadata_if, state.conversation_log)
             persisted = await asyncio.to_thread(
-                state.conversation_log.update_metadata_if,
+                write,
                 history_key,
                 fields,
                 _fold_memory_mode,
+                require_write=require_write,
                 after_commit_under_lock=lambda: _record_pending_memory_mode(
                     pending_mode_slot, fields.get("memory_mode", "persistent")
                 ),
             )
             if not persisted:
                 logger.debug("Failed to persist title for slot %s", slot.key)
-                # The title is live but not on disk: the next periodic flush owes it.
-                slot._dirty = True
+                if keeps is None or not keeps.gone:
+                    # The title is live but not on disk: the next periodic flush owes it.
+                    slot._dirty = True
                 await restore_replacement_if_handover_did_not_land(
                     state, slot.key, tightening, history_key
                 )
