@@ -4904,7 +4904,8 @@ process.
 Separately, a mode report read after a requested-`auto` start has settled that puts the
 session in a mode it may not hold (`acceptEdits` or `bypassPermissions`, which it never
 requested, or an `auto` Crew withdrew, the ceiling does not permit as `trust`, or that a
-session on the foreign-`settings.local.json` exclusion path reached) schedules the same
+session on the foreign-`settings.local.json` exclusion path reached, unless the file it
+leaves out is another Crew session's seed) schedules the same
 captured-process stop from the existing reader and waits for it before that reader can
 dispatch an agent-started turn. Any other settled `auto`, such as the end of a `plan`
 cycle approved with the adapter's "use auto mode" option, schedules nothing; a report read

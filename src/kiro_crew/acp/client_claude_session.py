@@ -11,7 +11,9 @@ Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` me
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
+Instance fields written: ``_claude_exclusion_keeps_auto``,
+``_claude_exclusion_keeps_auto_pending``,
+``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_held_project_servers``, ``_claude_inline_project_asks``,
 ``_claude_inline_settings``, ``_claude_local_memory_held``,
 ``_claude_local_settings_excluded``, ``_claude_own_asks_past_budget``, ``_claude_own_prompt``,
@@ -28,7 +30,8 @@ Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
 ``_claude_whole_settings_in_flag``, ``_claude_write_asks``, ``_governance_app``,
 ``_include_memory``, ``_model``,
-``_permission_mode``, ``_session_agent_spec``, ``_session_key``, ``_session_mcp_cache``,
+``_permission_mode``, ``_session_agent_spec``, ``_session_id``, ``_session_key``,
+``_session_mcp_cache``,
 ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``, ``_side_read_only``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_zero_tools``,
 ``_work_dir``, ``memory_mode``.
@@ -727,7 +730,8 @@ def _exclude_foreign_local_settings(
     Refused, keeping the array withheld, when this session asked for a
     permission mode other than :data:`_CLAUDE_PINNED_MODE` or one of
     :data:`_CLAUDE_GATE_ESCAPING_MODES` (the pin sets only the asking mode, so a
-    request for that mode is honoured and a request for ``auto`` runs in it), when
+    request for that mode is honoured and a request for ``auto`` runs in it, unless the
+    file is another Crew session's seed: ``_claude_exclusion_keeps_auto``), when
     a project file cannot be examined or sets ``hooks`` or ``sandbox``, when the
     project files' rules do not fit the command line even without Crew's own file
     asks, a launcher already refused those settings over stdin, and the rules the
@@ -757,8 +761,9 @@ def _exclude_foreign_local_settings(
     requested = getattr(self, "_permission_mode", None)
     # A request for the pinned mode is what the pin below sets anyway, so it
     # needs no file of its own. A request for a mode that approves on its own
-    # (``auto``) cannot be kept here, but the pin moves it to the pinned mode, so
-    # the session keeps Crew's tools in the asking mode rather than losing them all.
+    # cannot be kept here (``auto`` can, beside another Crew session's seed), but the
+    # pin moves it to the pinned mode, so the session keeps Crew's tools in the asking
+    # mode rather than losing them all.
     # It says so once, on the log and in the chat (``claude_mode_pinned_notice``),
     # when the exclusion below is taken.
     if (
@@ -870,7 +875,19 @@ def _exclude_foreign_local_settings(
     self._claude_inline_project_asks = frozenset(project_asks)
     self._claude_local_settings_excluded = True
     self._claude_project_tier_by_hold = by_hold
-    if requested in _CLAUDE_GATE_ESCAPING_MODES:
+    # ``session/set_mode`` applies ``auto`` with no file, and every rule in another Crew
+    # session's seed is Crew's: only a file that is not one holds the asking mode.
+    # The next envelope takes this answer; a re-seed of a live session (its model
+    # switched, say) leaves that session on the answer its own envelope took.
+    self._claude_exclusion_keeps_auto_pending = (
+        requested == CC_PERMISSION_MODE_AUTO and self._foreign_settings_is_crew_seed(local_settings)
+    )
+    keeps_auto = (
+        self._claude_exclusion_keeps_auto
+        if getattr(self, "_session_id", None)
+        else self._claude_exclusion_keeps_auto_pending
+    )
+    if requested in _CLAUDE_GATE_ESCAPING_MODES and not keeps_auto:
         logger.warning(
             "%s %s and this session requested permission mode %r, which cannot be "
             "kept without that file; the session runs with Crew's MCP tools in %r "
@@ -1588,6 +1605,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     self._claude_seed_denies_left_out = getattr(
         self, "_claude_seed_denies_left_out_pending", frozenset()
     )
+    # Whether the session this envelope starts may hold ``auto`` on the exclusion path.
+    self._claude_exclusion_keeps_auto = bool(
+        excluded and getattr(self, "_claude_exclusion_keeps_auto_pending", False)
+    )
     # The hold that decided ``settings.json`` for this envelope, if one did.
     self._claude_shipped_hold = shipped_hold
     # The SDK loads the project's CLAUDE.md files only with the ``project`` source.
@@ -1785,5 +1806,12 @@ async def _pin_starting_mode(self: ClaudeAcpClient, resp: dict) -> None:
 
 
 def _session_excludes_local_settings(self: ClaudeAcpClient) -> bool:
-    """Whether this session left a project-owned settings file out (:meth:`_claude_session_excludes_local`)."""
-    return self._claude_session_excludes_local()
+    """Whether this session left a settings file out that holds it to the asking mode.
+
+    The exclusion (:meth:`_claude_session_excludes_local`), less one beside another Crew
+    session's seed that requested ``auto``: that session is moved to ``auto``, may hold
+    it, and gets a row for each unasked call (``_claude_exclusion_keeps_auto``).
+    """
+    return self._claude_session_excludes_local() and not getattr(
+        self, "_claude_exclusion_keeps_auto", False
+    )

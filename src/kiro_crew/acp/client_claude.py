@@ -124,6 +124,12 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # True when that file is another open Crew session's seed and the folder's
         # settings hold decides ``settings.json`` (_exclude_foreign_local_settings).
         self._claude_project_tier_by_hold = False
+        # True when the last exclusion left out another Crew session's seed and this
+        # client requested ``auto``. The envelope takes it for the session it starts
+        # (_claude_session_meta), which keeps ``auto`` on that answer until it is
+        # replaced: no re-seed in between changes it.
+        self._claude_exclusion_keeps_auto_pending = False
+        self._claude_exclusion_keeps_auto = False
         self._claude_inline_settings: dict[str, Any] | None = None
         # The project file's own ask rules among them, which the envelope never drops
         # to fit the command line (client_claude_session._inline_settings_for_delivery).
