@@ -382,3 +382,33 @@ def test_a_spawned_child_of_a_teammates_turn_takes_no_mode_from_its_creator(tmp_
     assert parent._wake_foreign_wrote is True
     with patch("kiro_crew.dashboard.approval_inheritance._verified_child", return_value=True):
         assert background_tasks.creator_vouches(state, child, "chat-1") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "marks",
+    [
+        {"user_origin": True, "channel_origin": True},
+        {"user_origin": False, "app_actor": True},
+        {"user_origin": False},
+    ],
+    ids=["channel", "app", "automation"],
+)
+async def test_a_steer_no_teammate_sent_still_marks_the_chat_for_its_job_wakes(marks) -> None:
+    """Naming teammates on the turn never skips the mark every other outside steer sets."""
+    from kiro_crew.dashboard import chat_delivery
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("chat-1")
+    slot._turn_user_sent = True
+    slot._turn_owner_sent = True
+    slot._wake_foreign_wrote = False
+    client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+    client.steer = AsyncMock(return_value=None)
+    slot._acp_client = client
+    with patch.object(deny_override, "_crew_is_owners_alone", return_value=False):
+        await chat_delivery.steer_into_running_turn(
+            MagicMock(), slot, "go on", owner_origin=False, **marks
+        )
+    assert slot._wake_foreign_wrote is True
+    assert slot._turn_contributors == ()
