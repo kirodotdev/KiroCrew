@@ -4916,8 +4916,11 @@ Two properties of that call, each of which fails silently if broken:
   is the call that ends them. `remove` guarded both the cancel and the release on a live
   provider, which skipped exactly the sequence the reset/remove split makes ordinary.
 - **An ending releases a retained companion even without a parent session.**
-  `remove` and `reset(ends_conversation=True)` capture it in the same lock hold
-  as the session pop and release that exact object after cancelling children.
+  With a parent session, `remove` and `reset(ends_conversation=True)` release
+  by key after teardown, including a companion that was still spawning at the
+  pop and registered during teardown. `remove` also waits behind an in-flight
+  spawn's per-parent lock. Without a parent session, they release only the
+  companion captured in the pop's lock hold, after cancelling children.
   An absent key with no companion triggers no release. A recycling reset keeps
   its existing behavior.
 - **The timeout bounds the parent's WAIT, not the reap.** `_cancel_parent_children` runs

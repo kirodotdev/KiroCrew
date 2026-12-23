@@ -104,6 +104,32 @@ async def test_recycle_releases_only_the_companion_judged_under_the_lock(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["remove", "ending-reset"])
+async def test_ending_a_parent_releases_a_companion_registered_during_shutdown(verb):
+    manager, _, _ = _manager("auto")
+    parent, _, _ = await manager.get_or_create(_KEY)
+    manager.release(_KEY)
+    companion = MagicMock(sandbox_mode="strict", kill=AsyncMock())
+
+    async def register_companion():
+        assert _KEY not in manager._sessions
+        assert _KEY not in manager._subagent_runtimes
+        manager._subagent_runtimes[_KEY] = companion
+
+    parent.shutdown.side_effect = register_companion
+    try:
+        if verb == "remove":
+            await manager.remove(_KEY)
+        else:
+            await manager.reset(_KEY, ends_conversation=True)
+        parent.shutdown.assert_awaited_once()
+        companion.kill.assert_awaited_once()
+        assert _KEY not in manager._subagent_runtimes
+    finally:
+        await manager.close_all()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("verb", ["remove", "ending-reset", "recycling-reset"])
 @pytest.mark.parametrize("replaced", [False, True])
 async def test_ending_without_a_parent_releases_only_its_captured_companion(
