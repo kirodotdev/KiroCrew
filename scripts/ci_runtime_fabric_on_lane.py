@@ -354,6 +354,16 @@ def compare(
     )
 
 
+def _row_lines() -> ModuleType:
+    """``rf_switch_guards_rows``, which words the line a finding asks for."""
+    path = ROOT / "scripts" / "rf_switch_guards_rows.py"
+    spec = importlib.util.spec_from_file_location("rf_switch_guards_rows", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def render(verdict: Verdict) -> str:
     head = "FAIL" if verdict.failed else "PASS"
     lines = [
@@ -376,6 +386,8 @@ def render(verdict: Verdict) -> str:
         if items:
             lines += ["", f"### {title} ({len(items)})", ""]
             lines += [f"- `{item}`" for item in items]
+        if items is verdict.unexplained and items:
+            lines += ["", "```", _row_lines().ledger_hint(items), "```"]
     return "\n".join(lines) + "\n"
 
 

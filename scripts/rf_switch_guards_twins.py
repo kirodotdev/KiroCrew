@@ -395,6 +395,32 @@ def twins_gone(g: ModuleType, repo: Path, row: TwinRow) -> list[str]:
     return gone
 
 
+def missing_row(
+    g: ModuleType,
+    gm: ModuleType,
+    repo: Path,
+    how: Shape,
+    source: str,
+    copies: dict[str, frozenset[str]],
+) -> str:
+    """The table line for *source* (``module:qual``), a function no row lists: in the main
+    table when main binds it, else in the own-source table."""
+    module, _, qual = source.partition(":")
+    main = how.base if how.landed else how.held
+    for own, rev in ((False, main), (True, None)):
+        row = TwinRow(source, "", (), own=own)
+        mine = copies.get(module, frozenset()) if own else frozenset()
+        try:
+            found = source_at(gm, repo, rev, module) if qual and (own or rev) else None
+            digest = body_digest(g, found, row, mine)[0] if found is not None else ""
+        except KeyError:
+            continue
+        if digest:
+            line = g._rows.twin_row(source, digest, (main or "")[:12], own)
+            return str(g._rows.add(OWN_TABLE if own else MAIN_TABLE, line))
+    return f"  {source} names no function of main's or of this tree (module:function)"
+
+
 # ── pin-twins ────────────────────────────────────────────────────────────────────
 
 
@@ -416,7 +442,10 @@ def pin_twins(
     tables = {own: read_table(repo, own) for own in (False, True)}
     known = {row.source for rows in tables.values() for row in rows}
     if names != ["all"] and (unknown := sorted(set(names) - known)):
-        raise RuntimeError(f"pin-twins: no row for {', '.join(unknown)}")
+        raise RuntimeError(
+            f"pin-twins: no row for {', '.join(unknown)}\n"
+            + "\n".join(missing_row(g, gm, repo, how, name, copies) for name in unknown)
+        )
     log: list[str] = []
     for own, rows in tables.items():
         for row in rows:

@@ -722,7 +722,7 @@ RFC D7 moved "Minimum sandbox level" to Green: the organisation's `crew_sandbox_
 
 ## Runtime Fabric switch
 
-`edition_locks.runtime_fabric_on()` is the Runtime Fabric switch. The gateway freezes it once at start (`freeze_runtime_fabric`, see config.md, `dashboard.feature_previews.runtime_fabric`), and an LTS build reads it off. The contract is that **with the switch off, Kiro Crew is main**: the same code paths, served settings, texts and test results as the main commit the branch was cut from. The switch-on code lives beside main's code and is reached only through a read of the switch. This section names the parts of that contract and the guards that hold it. The guards are `scripts/rf_switch_guards.py` and its siblings (`rf_switch_guards_g3.py`, `rf_switch_guards_g4.py`, `rf_switch_guards_merge.py`, `rf_switch_guards_repin.py`, `rf_switch_guards_settings.py`, `rf_switch_guards_twins.py`, `rf_switch_guards_ungated.py`), their data is `test/runtime_fabric_guard_data.py`, and their tests are the `test/test_runtime_fabric_*` files. Every guard failure message names this section. A static pin prints it in the failing test's captured output, because the caller's assert fails after the pin returns.
+`edition_locks.runtime_fabric_on()` is the Runtime Fabric switch. The gateway freezes it once at start (`freeze_runtime_fabric`, see config.md, `dashboard.feature_previews.runtime_fabric`), and an LTS build reads it off. The contract is that **with the switch off, Kiro Crew is main**: the same code paths, served settings, texts and test results as the main commit the branch was cut from. The switch-on code lives beside main's code and is reached only through a read of the switch. This section names the parts of that contract and the guards that hold it. The guards are `scripts/rf_switch_guards.py` and its siblings (`rf_switch_guards_g3.py`, `rf_switch_guards_g4.py`, `rf_switch_guards_merge.py`, `rf_switch_guards_repin.py`, `rf_switch_guards_rows.py`, `rf_switch_guards_settings.py`, `rf_switch_guards_twins.py`, `rf_switch_guards_ungated.py`), their data is `test/runtime_fabric_guard_data.py`, and their tests are the `test/test_runtime_fabric_*` files. Every guard failure message names this section. A static pin prints it in the failing test's captured output, because the caller's assert fails after the pin returns.
 
 ### Seams and twins
 
@@ -746,6 +746,21 @@ The twins stay on purpose: with the switch off the code that runs must be main's
 | Docstring rows | `test_every_main_docstring_the_branch_rewords_is_a_row` | Each docstring of main's (a module's, a class's, a function's) that the tree words otherwise than the main it holds is a row of `test/runtime_fabric_main_docstrings.tsv`, and each row is one. The rows only shrink: a note on what the switch changes goes on the fabric side (a twin, a seam's on branch, a fabric module's docstring), so a new note in main's prose is red, and a docstring put back to main's drops its row. |
 | Twin pins | `test_fabric_copies_follow_main.py` | Main's own function a twin was written from still has the digest it had at the main commit the twin was last reconciled with. So an edit of main's reaches the person who must port it, at every clone shape, and the branch's own edit of that function does not count. |
 | Static pins | `runtime_fabric_main_parent.static_pin` and its callers | A value of main's (a text, a list, a digest) that a switch-off test compares with is main's. |
+
+### The row a finding asks for
+
+A guard that finds something no table lists prints, under the finding, the file and the row to add (`rf_switch_guards_rows.py`):
+
+| Finding | Row and file |
+|---|---|
+| `G1-not-a-seam`, a caller of a switch-valued function | the `SWITCH_SEAMS` entry of `test/runtime_fabric_guard_data.py`; then `off-projection` prints the function's Guard 4 row |
+| `G4-unpinned`, a main function edited without a switch read | the whole line of `test/runtime_fabric_guard4_rows.tsv` that `pin` writes. A clone without `MAIN_BASE` cannot know main's columns, so it prints the command instead |
+| `pin-twins` of a function no row lists | the line of `test/runtime_fabric_twin_sources.tsv`, or of `test/runtime_fabric_twin_own_sources.tsv` where main has no such function. No guard finds a twin nobody listed: name the function when you write the twin |
+| `G2-new-off`, `off-settings`, a longer `__all__` off, a name gone from its old module | the entry of `OFF_BOOT_EXCEPTIONS`, `OFF_SETTINGS_EXTRA` or `OFF_ALL_ADDED` or the line of `test/runtime_fabric_moved_names.tsv`; for the first two, the next line of `test/runtime_fabric_off_exceptions.tsv` too |
+| Guard 3 `new` | the line of `test/runtime_fabric_guard3_ids.tsv` |
+| the ON lane's unexplained red | the line of `test/runtime_fabric_on_differs.tsv` |
+
+The row is a form, not a permission. A part only a person knows is a `TODO` reason or `<...>`, and the check that reads it stays red until it is written: a `shaped` or `ungated` row its reason, a ledger line its row. A finding that is a defect whatever a table says (a drifted digest, a setting main serves and the tree does not, a `NEVER_LEDGER` red) prints no row.
 
 ### MAIN_BASE, the main the tree holds, and S16
 
@@ -784,7 +799,7 @@ Then a person does the rest:
 1. Read each printed row and write its reason.
 2. Port each listed twin, then run `pin-twins` for its row.
 3. Clear each printed Guard 3 line by its key:
-   - `new`: give the id a class in `GUARD3_KNOWN`;
+   - `new`: add the printed row, with the id's class and reason, to `GUARD3_KNOWN`'s file;
    - `now_pass`: drop the row;
    - `must_be_zero`: an `OFF-BEHAVIOUR` or `UNKNOWN` id failed, so switch off differs from main: fix the code, never re-class the id;
    - `not_run`: the file ran no test. Fix a collection error (its id is under `new` too). Where main's copy skips every test on this host by design, add a `GUARD3_ALL_SKIP` row that says why;

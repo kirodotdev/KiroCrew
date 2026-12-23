@@ -140,6 +140,8 @@ def _guard3(g: ModuleType, data: ModuleType, files: list[str], held: str, worker
         for tid in verdict[key]:
             lines.append(f"guard3 {key}: {tid}")
             needs += 1
+    if hint := g._rows.guard3_hint(verdict["new"]):
+        lines.append(hint)
     record = {"main": held, "files": runnable, "pytest_exit": code, "verdict": verdict}
     g._g3.write_artifact(out, g.REPO, {**record, "pytest_args": [], "red": bool(needs)})
     where = g._g3.shown(out, g.REPO)

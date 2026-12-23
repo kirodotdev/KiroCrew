@@ -289,7 +289,8 @@ def test_s6_the_rows_are_every_name_main_binds_and_the_tree_lacks():
         found |= {(module, n) for n in _module_names(body) - here}
     found = {(m, n) for m, n in found if not hasattr(importlib.import_module(f"kiro_crew.{m}"), n)}
     rows = {(old, name) for old, name, _, _ in _rows()}
-    assert sorted(found - rows) == [] and sorted(rows - found) == []
+    hint = _guard_script("rf_switch_guards_rows").moved_hint(found - rows) if found - rows else ""
+    assert sorted(found - rows) == [] and sorted(rows - found) == [], hint
 
 
 @pytest.mark.parametrize("old,name,home", _moved_rows(), ids=lambda v: str(v))
@@ -751,9 +752,11 @@ def test_s15_off_a_helper_loads_mains_modules_plus_only_the_ruled_splits():
 
 
 def _merge_guard():
-    spec = importlib.util.spec_from_file_location(
-        "rf_switch_guards_merge_s16", REPO / "scripts" / "rf_switch_guards_merge.py"
-    )
+    return _guard_script("rf_switch_guards_merge")
+
+
+def _guard_script(name: str):
+    spec = importlib.util.spec_from_file_location(f"{name}_s16", REPO / "scripts" / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
