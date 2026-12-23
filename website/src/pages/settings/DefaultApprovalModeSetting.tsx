@@ -12,7 +12,7 @@
  * Modes the `approval_modes` policy disables are not offered. A stored one shows
  * no value, with a note naming the blocked mode, so picking Normal stores `off`.
  */
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
@@ -66,6 +66,15 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const config = useQuery<DashboardConfig>({
     queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, refetchOnMount: 'always', refetchOnWindowFocus: 'always',
   })
+  // `refetchOnWindowFocus` hears only `visibilitychange`, which a window that stayed
+  // visible beside another never fires. A tab shown again fires both: the read already
+  // in flight is kept, so it is one request.
+  const { refetch } = config
+  useEffect(() => {
+    const reread = () => { void refetch({ cancelRefetch: false }) }
+    window.addEventListener('focus', reread)
+    return () => window.removeEventListener('focus', reread)
+  }, [refetch])
   // Until the first status frame the policy is unknown, not empty: no pick yet.
   const statusKnown = useAppSelector(s => s.dashboard.status != null)
   const policyDisabled = useAppSelector(s => s.dashboard.status?.disabled_approval_modes) ?? []

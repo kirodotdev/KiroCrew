@@ -14,7 +14,7 @@
  *
  * The touch path renders a native <select>, which jsdom can drive directly.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -41,6 +41,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { DefaultApprovalModeSetting } from '../pages/settings/DefaultApprovalModeSetting'
+import { api } from '../api/client'
 
 let lastQc: QueryClient
 function renderSetting(disabled: string[] = [], yoloScope = 'off', client?: QueryClient) {
@@ -223,6 +224,34 @@ describe('DefaultApprovalModeSetting', () => {
     act(() => { focusManager.setFocused(false); focusManager.setFocused(true) })
     await waitFor(() => expect(el.value).toBe('trust_reads'))
     focusManager.setFocused(undefined)
+  })
+
+  it('reads the default again when a window that stayed visible is focused, and applies that one', async () => {
+    renderSetting()
+    const el = await select()
+    expect(el.value).toBe('normal')
+    // Another window beside this one saves Trust: no visibilitychange fires here.
+    server.mode = 'trust'
+    fireEvent.focus(window)
+    await waitFor(() => expect(el.value).toBe('trust'))
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('trust', '', 'trust')
+  })
+
+  it('reads once for a tab shown again, which fires both events, and not at all once the row is gone', async () => {
+    const view = renderSetting()
+    await select()
+    const read = vi.spyOn(api, 'dashboardConfig')
+    onTestFinished(() => { read.mockRestore(); focusManager.setFocused(undefined) })
+    await act(async () => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      fireEvent.focus(window)
+    })
+    expect(read).toHaveBeenCalledTimes(1)
+    view.unmount()
+    fireEvent.focus(window)
+    expect(read).toHaveBeenCalledTimes(1)
   })
 
   it('reads the default again when the row opens, so a save made while it was closed shows', async () => {
