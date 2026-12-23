@@ -52,10 +52,22 @@ class _Gateway:
         self.ahead: list[float] = []
         self._any = threading.Condition()
 
-    def answer(self, ask_id: str) -> None:
+    def answer(self, ask_id: str) -> int:
+        """Answer the card; the log index from which every request sees the answer."""
         with self._any:
+            mark = len(self.log)
             self.answered[ask_id].set()
             self._any.notify_all()
+        return mark
+
+    def _named(self, ask_ids: list[str]) -> int:
+        """A request names *ask_ids*; the log index it began at."""
+        with self._any:  # so a poll noted after an answer was made after it
+            at = len(self.log)
+            for a in ask_ids:
+                self.polls[a].append(time.monotonic())
+                self.log.append(("poll", a))
+        return at
 
     def post(self, path: str, body: Any = None, *, timeout: float = 0, session_key: Any = None):
         body = body or {}
@@ -68,10 +80,7 @@ class _Gateway:
                 return {"error": "not found"}
             names = [t["ask_id"] for t in body["asks"] if t["token"] == f"tok:{t['session_key']}"]
             self.watch_sizes.append(len(names))
-            at = len(self.log)
-            for a in names:
-                self.polls[a].append(time.monotonic())
-                self.log.append(("poll", a))
+            at = self._named(names)
             deadline = time.monotonic() + SLICE
             with self._any:
                 while not any(self.answered[a].is_set() for a in names):
@@ -84,9 +93,7 @@ class _Gateway:
                 self.log.append(("ran_out", (frozenset(names), at)))
             return {"ready": ready, "missing": []}
         ask_id = path.split("/")[3]
-        self.polls[ask_id].append(time.monotonic())
-        at = len(self.log)
-        self.log.append(("poll", ask_id))
+        at = self._named([ask_id])
         done = self.answered[ask_id]
         if not body.get("peek"):
             done.wait(SLICE)
@@ -197,8 +204,7 @@ def measure(monkeypatch, parked: int, *, failing_watches: float = 0, held: int =
             lambda: all(len(p) >= seen[a] + 3 for a, p in gateway.polls.items()),
             timeout=FALLBACK_TIMEOUT_SECS,
         ), "some parked card stopped being polled"
-        mark = len(gateway.log)
-        gateway.answer(ask)
+        mark = gateway.answer(ask)
         assert harness.wait_for(
             lambda: any(r[0] == parked // 2 for r in harness.responses),
             timeout=FALLBACK_TIMEOUT_SECS,

@@ -14,6 +14,7 @@ import sys
 import pytest
 
 from kiro_crew.acp import fabric_liveness, fabric_liveness_proc, liveness, liveness_proc
+from kiro_crew.testing.wait import wait_until
 
 #: Shared readings exist only with the runtime fabric on.
 pytestmark = [
@@ -77,15 +78,15 @@ def test_an_oracle_on_an_injected_clock_walks_each_time(walks: list[int]) -> Non
 def _settled(pid: int) -> None:
     """Wait (bounded) until a new process has finished loading: its byte counter
     stops moving, so a flat subtree is flat from the first sample."""
-    import time
-
     last = None
-    for _ in range(200):
-        now = liveness_proc.read_io_bytes("/proc", pid)
-        if now is not None and now == last:
-            return
+
+    def _quiet() -> bool:
+        nonlocal last
+        now, before = liveness_proc.read_io_bytes("/proc", pid), last
         last = now
-        time.sleep(0.05)  # flake-ok: waiting for a real process to go quiet, bounded
+        return now is not None and now == before
+
+    wait_until(_quiet, interval=0.05, describe=lambda: f"{last} bytes")
 
 
 @pytest.fixture
@@ -107,13 +108,8 @@ def busy_and_idle():
 
 
 def _cpu_advanced(pid: int, after: int) -> None:
-    """Wait (bounded) until *pid*'s CPU ticks pass *after*: the next walk must see it."""
-    deadline = 200
-    while (liveness_proc.read_pid_stat("/proc", pid) or (0, 0, 0))[2] <= after and deadline:
-        deadline -= 1
-        import time
-
-        time.sleep(0.01)  # flake-ok: polling a real process's tick counter, bounded
+    """Wait until *pid*'s CPU ticks pass *after*: the next walk must see it."""
+    wait_until(lambda: _ticks(pid) > after, describe=lambda: f"{_ticks(pid)} of {after} ticks")
 
 
 @pytest.mark.parametrize("sample_min_secs", [0.0, 0.5, 1.0, 3.0])

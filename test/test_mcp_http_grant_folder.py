@@ -35,6 +35,7 @@ from kiro_crew.mcp_gateway import (
     http_session,
 )
 from kiro_crew.mcp_gateway import manager as manager_mod
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -216,7 +217,7 @@ async def test_a_regrant_never_replaces_a_claims_folder_and_keeps_only_an_absolu
     assert folder_scope.session_folder(KEY) == folder
     http_front._GRANTS.clear()
     folder_scope.forget_session_folders()
-    assert http_front.apply_grant(_frame(folder), 4242, ME)["type"] == "http-refused"
+    assert http_front.apply_grant(_frame(folder), UNALLOCATABLE_PID, ME)["type"] == "http-refused"
     assert folder_scope.session_folder(KEY) == "", "only the owner's grant names a folder"
 
 

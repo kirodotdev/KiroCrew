@@ -499,7 +499,7 @@ def test_only_the_owning_gateway_names_a_verdict() -> None:
     grant = _grant()
     http_front._GRANTS["d"] = grant  # type: ignore[assignment]
     frame = {"stub_session_token": STUB, "rule": http_rule.NOT_IN_FORCE}
-    assert http_rule.apply_rule(frame, 4242, os.getpid())["type"] == "http-refused"
+    assert http_rule.apply_rule(frame, UNALLOCATABLE_PID, os.getpid())["type"] == "http-refused"
     assert http_rule.apply_rule(frame, None, os.getpid())["type"] == "http-refused"
     assert http_rule.apply_rule(frame, os.getpid(), 0)["type"] == "http-refused"
     bad = {"stub_session_token": STUB, "rule": "serve-everything"}

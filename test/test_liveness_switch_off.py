@@ -20,6 +20,7 @@ import pytest
 
 from kiro_crew.acp import liveness
 from kiro_crew.acp.liveness import VERDICT_WORKING, LivenessOracle
+from kiro_crew.testing.wait import default_timeout
 
 #: What a Windows child cannot start without when the rest of its environment is the
 #: test's (``ai_review_workflows_helpers._WINDOWS_CHILD_KEEP``): without ``SystemRoot``
@@ -58,7 +59,7 @@ def _loaded_after_oracle(fabric: str, home: Path) -> list[str]:
             "PYTHONPATH": str(Path(liveness.__file__).resolve().parents[2]),
         },
         check=True,
-        timeout=120,  # flake-ok: a bound on a child interpreter, not a wait
+        timeout=default_timeout(),
     ).stdout.splitlines()
     return [out[0], *json.loads(out[1])]
 

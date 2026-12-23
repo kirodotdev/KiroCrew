@@ -237,7 +237,9 @@ def test_only_a_per_account_rate_throttle_teaches_the_cap():
 def test_the_recovery_path_classifies_each_kind(monkeypatch):
     from kiro_crew.dashboard import chat_recovery_fabric
 
-    budget = AgentBudget(read_free=lambda: 64, floor=0, cap_enabled=lambda: True)
+    budget = AgentBudget(
+        read_free=lambda: 64, read_machine=lambda: 0, floor=0, cap_enabled=lambda: True
+    )
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
     monkeypatch.setattr(dependency, "shared_retry_at", lambda scope: None)
     budget._grant("w", agent_budget._Held(1, agent=True))
@@ -250,7 +252,9 @@ def test_the_recovery_path_classifies_each_kind(monkeypatch):
     assert budget.learned_cap == 1 and not budget.throttle_held()
 
     # A quota exhaustion is terminal: it never reaches the budget.
-    budget2 = AgentBudget(read_free=lambda: 64, floor=0, cap_enabled=lambda: True)
+    budget2 = AgentBudget(
+        read_free=lambda: 64, read_machine=lambda: 0, floor=0, cap_enabled=lambda: True
+    )
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget2)
     quota = SimpleNamespace(kind=dependency.KIND_QUOTA_EXHAUSTED, retry_at=None, terminal=True)
     monkeypatch.setattr(dependency, "classify_exception", lambda e: quota)
@@ -345,7 +349,9 @@ def taught(monkeypatch):
 
 
 def test_the_shared_call_teaches_only_a_per_account_throttle(monkeypatch):
-    budget = AgentBudget(read_free=lambda: 64, floor=0, cap_enabled=lambda: True)
+    budget = AgentBudget(
+        read_free=lambda: 64, read_machine=lambda: 0, floor=0, cap_enabled=lambda: True
+    )
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
     budget._grant("w", agent_budget._Held(1, agent=True))
     budget._grant("w2", agent_budget._Held(1, agent=True))
@@ -356,7 +362,9 @@ def test_the_shared_call_teaches_only_a_per_account_throttle(monkeypatch):
     assert not learned_throttle_cap.teach_from_throttle(
         SimpleNamespace(user_rate_limit=False), key="w", signal=sig
     )
-    off = AgentBudget(read_free=lambda: 64, floor=0, cap_enabled=lambda: False)
+    off = AgentBudget(
+        read_free=lambda: 64, read_machine=lambda: 0, floor=0, cap_enabled=lambda: False
+    )
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", off)
     assert not learned_throttle_cap.teach_from_throttle(rate, key="w", signal=sig)
 
@@ -420,7 +428,9 @@ async def test_a_turn_waiting_on_the_cap_after_its_retry_wakes_when_the_cap_lift
 async def test_a_throttle_after_output_teaches_the_cap(monkeypatch):
     """Most agent turns meet a throttle after they streamed something; the continue
     arm reports it like the retry arm does."""
-    budget = AgentBudget(read_free=lambda: 64, floor=0, cap_enabled=lambda: True)
+    budget = AgentBudget(
+        read_free=lambda: 64, read_machine=lambda: 0, floor=0, cap_enabled=lambda: True
+    )
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
     for key in ("w", "w2", "w3", "w4"):
         budget._grant(key, agent_budget._Held(1, agent=True))

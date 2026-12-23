@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew.acp import fabric_liveness_proc, liveness
+from kiro_crew.acp import fabric_liveness_proc, liveness, liveness_proc
 from kiro_crew.acp.liveness import (
     VERDICT_DEAD,
     VERDICT_STUCK_INPUT,
@@ -31,7 +31,7 @@ from kiro_crew.acp.liveness import (
 from kiro_crew.acp.liveness_tool_state import ToolCallState
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"), reason="walks /proc"),
@@ -45,13 +45,13 @@ _IDLE_TARGETS = 16
 
 #: The module's one interpreter child (testing-conventions: a real interpreter child is
 #: started once per module). It forks the walk targets itself: 16 idle ones and one busy
-#: one, each ending by itself after 120 s, writes their pids as one JSON line, then reaps
+#: one, each ending by itself after 900 s (past the module's last test), writes their pids as one JSON line, then reaps
 #: them; on SIGTERM it kills and reaps what is left.
 _TARGETS = """
 import json, os, signal, sys, time
 
 def target(busy):
-    end = time.time() + 120
+    end = time.time() + 900
     while time.time() < end:
         if not busy:
             time.sleep(end - time.time())
@@ -219,16 +219,22 @@ async def test_consults_on_one_runtime_wait_for_its_walk_holding_no_thread(
         await await_until(walking, what="the first walk")
         await await_until(entered, what="every consult at the walk")
         # A consult that found the walk running has left its thread, or is leaving it.
-        deadline = time.monotonic() + 5.0
-        while _threads_in("shared_tree_sample") > 1 and time.monotonic() < deadline:
-            await asyncio.sleep(0.01)  # flake-ok: a bounded poll on the thread table
-        assert _threads_in("shared_tree_sample") == 1
+        await async_wait_until(
+            lambda: _threads_in("shared_tree_sample") == 1,
+            describe=lambda: f"{_threads_in('shared_tree_sample')} threads at the walk",
+        )
     finally:
         release.set()
     verdicts = await await_until(asyncio.gather(*consults), what="every consult")
     # Each one took its baseline from the one walk.
     assert {v for v, _ in verdicts} == {liveness.VERDICT_UNKNOWN}
     assert all(e == liveness.EVIDENCE_SAMPLING for _, e in verdicts)
+
+
+def _cpu_ticks(pid: int) -> int:
+    stat = liveness_proc.read_pid_stat("/proc", pid)
+    assert stat is not None, f"process {pid} is gone"
+    return stat[2]
 
 
 @pytest.mark.asyncio
@@ -256,17 +262,22 @@ async def test_a_full_liveness_pool_makes_a_verdict_late_never_wrong(monkeypatch
         liveness, "OFFLOADED_CONSULT_TIMEOUT_SECS", 30.0
     )
 
-    async def settled(handle: AcpSessionHandle) -> tuple[str, str]:
-        """The first verdict from a real two-sample delta (the watchdog's next ticks)."""
+    async def settled(handle: AcpSessionHandle, busy: int | None = None) -> tuple[str, str]:
+        """The first verdict from a real two-sample delta (the watchdog's next ticks);
+        *busy* names a process the kernel charged a CPU tick between the two samples."""
         while True:
             verdict = await handle._consult_oracle_offloaded(model_wait=False)
             if verdict[0] == VERDICT_WORKING or " cpu " in verdict[1]:
                 return verdict
-            await asyncio.sleep(0.05)  # flake-ok: the next tick
+            if busy is None:
+                await asyncio.sleep(0.05)  # flake-ok: the next tick
+            else:
+                seen = _cpu_ticks(busy)
+                await async_wait_until(lambda: _cpu_ticks(busy) > seen, describe=lambda: seen)
 
-    moved = await asyncio.wait_for(settled(busy_handle), timeout=30)
+    moved = await finished(settled(busy_handle, moving), "the moving tool's verdict")
     assert moved[0] == VERDICT_WORKING
-    still = await asyncio.wait_for(settled(flat_handle), timeout=30)
+    still = await finished(settled(flat_handle), "the flat tool's verdict")
     assert still[0] not in (VERDICT_WORKING, VERDICT_DEAD) and "flat" in still[1]
 
 

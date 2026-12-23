@@ -19,6 +19,7 @@ from typing import Any
 import aiohttp
 import pytest
 from mcp_http_front_helpers import (
+    WindowEnd,
     echo_daemon,
     grant_frame,
     registers_name_only,
@@ -171,14 +172,15 @@ async def test_a_held_request_whose_body_is_still_coming_holds_no_more_than_a_wh
 @pytest.mark.asyncio
 async def test_the_window_ends_at_the_gateways_grant_timeout(held, monkeypatch):
     # The bound is one grant frame's timeout, counted from the front's start.
-    monkeypatch.setattr(
-        http_session, "_GRANT_TIMEOUT_SECS", 0.3
-    )  # flake-ok: the bound under test; its 401 is awaited, never timed
+    end = WindowEnd(monkeypatch)
     port = await start_front(echo_daemon, regrant_pending=True)
     try:
-        status, _ = await finished(_initialize(port), "the request at the window's end")
+        call = asyncio.ensure_future(_initialize(port))
+        assert await end.parked(1) == [http_session._GRANT_TIMEOUT_SECS]
+        assert held.is_set() and not call.done()
+        end.reach(http_session._GRANT_TIMEOUT_SECS)
+        status, _ = await finished(call, "the request at the window's end")
         assert status == 401
-        assert held.is_set()
     finally:
         await http_front.stop()
 

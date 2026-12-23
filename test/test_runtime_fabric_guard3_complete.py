@@ -118,10 +118,12 @@ def planted(tmp_path: Path, monkeypatch) -> SimpleNamespace:
             **{**vars(DATA), "GUARD3_KNOWN": tuple(known), "GUARD3_ALL_SKIP": all_skip or {}}
         )
 
-    def cli(junit: str | None, code: int, capsys, *more: str, **rows) -> tuple[int, str]:
+    def cli(
+        junit: str | None, code: int, capsys, *more: str, paths: tuple[str, ...] = (), **rows
+    ) -> tuple[int, str]:
         state.junit, state.code = junit, code
         monkeypatch.setattr(g, "load_data", lambda: data(**rows))
-        exit_code = g.main(["main-tests", "--paths", *FILES, *more])
+        exit_code = g.main(["main-tests", "--paths", *(paths or FILES), *more])
         return exit_code, capsys.readouterr().out
 
     state.cli, state.data = cli, data
@@ -223,6 +225,57 @@ def test_a_complete_run_is_green_and_leaves_its_main_and_junit(planted, capsys) 
     assert record["pytest_args"] == []
     assert (evidence / "junit.xml").read_text(encoding="utf-8") == _all_pass()
     assert not [p for p in planted.repo.rglob("*__on_main.py")]
+
+
+@pytest.mark.parametrize("given", ["test", "test/", "./test", "."])
+def test_a_directory_runs_the_modified_files_under_it(planted, capsys, given: str) -> None:
+    for rel in FILES:
+        (planted.repo / rel).write_text("def test_c():\n    assert 1\n", encoding="utf-8")
+    _git(planted.repo, "commit", "-q", "-a", "-m", "branch")
+    code, out = planted.cli(_all_pass(), 0, capsys, paths=(given,))
+    assert code == 0, out
+    assert [g.main_copy_name(rel) in planted.argv[0] for rel in FILES] == [True, True]
+
+
+@pytest.mark.parametrize("given", ["test", "test/test_new.py", "test/helper.py"])
+def test_paths_that_select_no_test_are_not_a_green_run(planted, capsys, given: str) -> None:
+    code, out = planted.cli(_all_pass(), 0, capsys, paths=(given,))
+    assert code == 2 and "no file to run" in out, out
+    assert planted.argv == []
+
+
+def test_the_private_tree_reads_a_split_index(planted) -> None:
+    _git(planted.repo, "update-index", "--split-index")
+    (planted.repo / "test" / "staged.py").write_text("", encoding="utf-8")
+    _git(planted.repo, "add", "test/staged.py")
+    with g._g3.private_tree(planted.repo) as tree:
+        assert _git(tree, "ls-files").split() == ["test/staged.py", *FILES]
+
+
+@pytest.mark.parametrize(
+    "given", ["src/kiro_crew/acp", "src/kiro_crew/acp/", "./src/kiro_crew/acp"]
+)
+def test_off_projection_checks_the_seams_under_a_directory(monkeypatch, capsys, given: str) -> None:
+    g4 = sys.modules[g._projection_cli.__module__]
+    seen: list[set] = []
+    monkeypatch.setattr(
+        g4, "check_projection", lambda seams, rows, *_a, **_k: seen.append((seams, rows)) or []
+    )
+    monkeypatch.setattr(g._gm, "landed", lambda root, base: "planted")
+    monkeypatch.setattr(g._gm, "main_in_tree", lambda root, base: (DATA.MAIN_BASE, WHY))
+    monkeypatch.setattr(g._gm, "main_past_pin", lambda root, base: None)
+    assert g.main(["off-projection", "--paths", given]) == 0, capsys.readouterr().out
+    ((seams, rows),) = seen
+    assert seams and rows
+    assert all(f"{m}.".startswith("kiro_crew.acp.") for m, _name in {*seams, *rows})
+
+
+@pytest.mark.parametrize("guard", ["switch-reads", "fabric-imports", "off-projection"])
+def test_a_path_that_is_not_there_is_refused(monkeypatch, capsys, guard: str) -> None:
+    monkeypatch.setattr(g._gm, "landed", lambda root, base: "planted")
+    monkeypatch.setattr(g._gm, "main_in_tree", lambda root, base: (DATA.MAIN_BASE, WHY))
+    assert g.main([guard, "--paths", "src/kiro_crew/no_such_folder"]) == 2
+    assert "no_such_folder" in capsys.readouterr().out
 
 
 def test_a_run_given_pytest_arguments_is_never_green(planted, capsys) -> None:

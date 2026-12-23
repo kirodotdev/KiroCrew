@@ -26,13 +26,12 @@ def fabric(request, monkeypatch) -> str:
 
 @pytest.fixture
 def pipe():
+    """The read end's descriptor and the write end as a file: a test may close that one,
+    and closing it again here never touches a descriptor number reused since."""
     r, w = os.pipe()
-    yield r, w
-    for fd in (r, w):
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+    with os.fdopen(w, "wb", buffering=0) as writer:
+        yield r, writer
+    os.close(r)
 
 
 def _far() -> float:
@@ -48,7 +47,7 @@ _PIPE_WAIT_LINUX_ONLY = pytest.mark.skipif(
 @_PIPE_WAIT_LINUX_ONLY
 def test_two_lines_in_one_write_are_read_one_at_a_time(fabric, pipe) -> None:
     r, w = pipe
-    os.write(w, b'{"a":1}\n{"b":2}\n')
+    w.write(b'{"a":1}\n{"b":2}\n')
     buf = bytearray()
     assert footprint_probe._read_line(r, _far(), buf) == b'{"a":1}'
     assert footprint_probe._read_line(r, _far(), buf) == b'{"b":2}'
@@ -58,14 +57,14 @@ def test_two_lines_in_one_write_are_read_one_at_a_time(fabric, pipe) -> None:
 @_PIPE_WAIT_LINUX_ONLY
 def test_a_closed_pipe_before_the_newline_is_no_line(fabric, pipe) -> None:
     r, w = pipe
-    os.write(w, b'{"partial":')
-    os.close(w)
+    w.write(b'{"partial":')
+    w.close()
     assert footprint_probe._read_line(r, _far(), bytearray()) is None
 
 
 def test_a_passed_deadline_reads_nothing(fabric, pipe) -> None:
     r, w = pipe
-    os.write(w, b"ready\n")
+    w.write(b"ready\n")
     buf = bytearray()
     assert footprint_probe._read_line(r, time.monotonic() - 1, buf) is None
     assert buf == bytearray(), "a read ran past its deadline"
@@ -97,7 +96,7 @@ def test_a_closed_pipe_is_read_once_not_polled_until_the_deadline(
     """EOF ends the read at once. Without that, the loop would read b"" over and over
     until the deadline, which a bounded read count shows without waiting for it."""
     r, w = pipe
-    os.close(w)
+    w.close()
     reads: list[int] = []
     real_read = os.read
 
@@ -117,7 +116,7 @@ def test_the_wait_is_select_off_and_wait_readable_on(fabric, pipe, monkeypatch) 
     from kiro_crew import platform_compat_fdwait
 
     r, w = pipe
-    os.write(w, b"x\n")
+    w.write(b"x\n")
     waited: list[str] = []
     real_wait, real_select = platform_compat_fdwait.wait_readable, footprint_probe.select.select
 

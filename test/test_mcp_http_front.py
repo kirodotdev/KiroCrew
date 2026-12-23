@@ -98,7 +98,10 @@ async def test_the_endpoint_listens_on_loopback_and_refuses_anyone_without_the_t
 
 @pytest.mark.asyncio
 async def test_only_the_owning_gateway_may_grant_and_only_its_own_servers(front):
-    assert http_front.apply_grant(_grant_frame(), 4242, os.getpid())["type"] == "http-refused"
+    assert (
+        http_front.apply_grant(_grant_frame(), UNALLOCATABLE_PID, os.getpid())["type"]
+        == "http-refused"
+    )
     assert http_front.apply_grant(_grant_frame(), None, os.getpid())["type"] == "http-refused"
     # A person's server whose backend is not up (no probe here) is not served: the
     # session keeps its stub and no grant is kept.
@@ -362,7 +365,13 @@ async def test_a_held_call_gets_its_headers_at_once_keepalives_while_held_and_it
                     line = await finished(resp.content.readline(), "a line")
                 answer = json.loads(line[5:])
             assert answer == {"jsonrpc": "2.0", "id": 2, "result": {"method": "tools/call"}}
-            # A quick call still answers as plain JSON.
+            # A call answered inside the window still answers as plain JSON.
+            monkeypatch.setattr(
+                http_front, "_ANSWER_AS_JSON_SECS", 3600.0
+            )  # flake-ok: a window the host cannot outlast
+            monkeypatch.setattr(
+                http_front, "_CALL_AS_JSON_SECS", 3600.0
+            )  # flake-ok: a window the host cannot outlast
             quick = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "x"}}
             async with http.post(url, json=quick, headers=headers) as resp:
                 assert resp.headers["Content-Type"].startswith("application/json")

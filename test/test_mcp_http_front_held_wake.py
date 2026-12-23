@@ -11,11 +11,11 @@ from __future__ import annotations
 import asyncio
 import math
 import os
-import time
 from typing import Any, Optional
 
 import pytest
 from mcp_http_front_helpers import (
+    WindowEnd,
     echo_daemon,
     grant_frame,
     registers_name_only,
@@ -167,11 +167,13 @@ async def test_the_stop_lets_every_one_go(parked):
 
 
 @pytest.mark.asyncio
-async def test_the_windows_end_lets_every_one_go_and_empties_the_table(parked):
-    # The product's own bound under test: its 401s are awaited, never timed.
-    port = await _front(until=time.monotonic() + 0.5)  # flake-ok: the window's end under test
+async def test_the_windows_end_lets_every_one_go_and_empties_the_table(parked, monkeypatch):
+    end = WindowEnd(monkeypatch)
+    port = await _front(until=end.clock.monotonic() + 5)
     try:
         conns = [await _park(port, parked, A), await _park(port, parked, B)]
+        assert await end.parked(2) == [5, 5]
+        end.reach(5)
         assert [await _status(c) for c in conns] == [401, 401]
         assert http_front._STATE["held"] == {}
     finally:

@@ -39,6 +39,7 @@ async def test_a_queued_send_is_logged_with_its_slot_and_queue_id_only(
     slot.task = None
 
     assert receipt.get("queued") is True
-    lines = [r.getMessage() for r in caplog.records if "queued a send" in r.getMessage()]
+    said = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.dashboard.chat_handlers"]
+    lines = [line for line in said if "queued a send" in line]
     assert lines == [f"chat send: queued a send on slot {_SLOT} as {receipt['queue_id']}"]
     assert all(_TEXT not in r.getMessage() for r in caplog.records)

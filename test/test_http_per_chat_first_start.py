@@ -16,6 +16,7 @@ import mcp_http_front_helpers
 import pytest
 
 from kiro_crew.mcp_gateway import http_front, http_per_chat
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
 
 #: The shared fixture, bound here by name so pytest registers it for this module.
@@ -23,6 +24,30 @@ record_dir = mcp_http_front_helpers.record_dir
 
 _INIT = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "kas"}}
 _INIT_RESULT = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}
+
+
+class _Timers:
+    """``asyncio`` as ``http_per_chat`` sees it: a sleep passes on the test's clock."""
+
+    def __init__(self, clock: ManualClock) -> None:
+        self.clock = clock
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
+
+    async def sleep(self, delay: float, result: Any = None) -> Any:
+        self.clock.advance(max(delay, 0.001))  # never less than the clock can show
+        await asyncio.sleep(0)
+        return result
+
+
+@pytest.fixture(autouse=True)
+def clock(_floor_monkeypatch) -> ManualClock:
+    """No start is due until a wait of the product's own moves this clock."""
+    clock = ManualClock()
+    clock.install(_floor_monkeypatch, http_per_chat)
+    _floor_monkeypatch.setattr(http_per_chat, "asyncio", _Timers(clock))
+    return clock
 
 
 class _Virtual:
@@ -65,22 +90,18 @@ async def test_the_handshake_survives_one_failed_first_start(record_dir: Path) -
     assert copy.running
 
 
-class _EarlyTimers:
-    """``asyncio`` as seen by ``http_per_chat``, its timers firing up to 20 ms early (Windows' grain)."""
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(asyncio, name)
+class _EarlyTimers(_Timers):
+    """A timer longer than 20 ms (Windows' grain) fires that much early."""
 
     async def sleep(self, delay: float, result: Any = None) -> Any:
-        await asyncio.sleep(delay - min(0.02, delay / 2))
-        return result
+        return await super().sleep(delay - 0.02 if delay > 0.02 else delay, result)
 
 
 @pytest.mark.asyncio
 async def test_an_early_timer_does_not_answer_the_first_failure(
-    record_dir: Path, monkeypatch: pytest.MonkeyPatch
+    record_dir: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    monkeypatch.setattr(http_per_chat, "asyncio", _EarlyTimers())
+    monkeypatch.setattr(http_per_chat, "asyncio", _EarlyTimers(clock))
     copy = _copy(["backend gone: exit rc=1"], "early-timer")
     session = http_per_chat.PerChatSession(copy, lambda sid: None)
     reply = await finished(
@@ -93,19 +114,20 @@ async def test_an_early_timer_does_not_answer_the_first_failure(
 class _SessionEndsInWait(_EarlyTimers):
     """The chat's session ends while its handshake waits for the copy's next start."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: ManualClock) -> None:
+        super().__init__(clock)
         self.session: Any = None
 
     async def sleep(self, delay: float, result: Any = None) -> Any:
         self.session.close()
-        return result
+        return await super().sleep(delay, result)
 
 
 @pytest.mark.asyncio
 async def test_a_session_that_ended_in_the_wait_starts_nothing(
-    record_dir: Path, monkeypatch: pytest.MonkeyPatch
+    record_dir: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    timers = _SessionEndsInWait()
+    timers = _SessionEndsInWait(clock)
     monkeypatch.setattr(http_per_chat, "asyncio", timers)
     copy = _copy(["backend gone: exit rc=1"], "ended-in-wait")
     timers.session = http_per_chat.PerChatSession(copy, lambda sid: None)
@@ -164,7 +186,8 @@ async def test_a_first_start_that_fails_in_the_stop_is_not_waited_for(
 class _AnotherSessionFails(_EarlyTimers):
     """During the wait, another session's start fails and pushes the copy's retry out."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: ManualClock) -> None:
+        super().__init__(clock)
         self.copy: Any = None
         self.asked: list[float] = []
 
@@ -178,9 +201,9 @@ class _AnotherSessionFails(_EarlyTimers):
 
 @pytest.mark.asyncio
 async def test_the_wait_keeps_the_due_time_it_started_with(
-    record_dir: Path, monkeypatch: pytest.MonkeyPatch
+    record_dir: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    timers = _AnotherSessionFails()
+    timers = _AnotherSessionFails(clock)
     monkeypatch.setattr(http_per_chat, "asyncio", timers)
     copy = timers.copy = _copy(["backend gone: exit rc=1"], "moved-due")
     session = http_per_chat.PerChatSession(copy, lambda sid: None)

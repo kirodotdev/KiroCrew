@@ -98,8 +98,13 @@ async def test_with_no_target_nothing_is_asked(
 
 
 @pytest.mark.asyncio
-async def test_an_ask_before_the_writer_starts_is_answered_once_it_runs(tmp_path: Path) -> None:
+async def test_an_ask_before_the_writer_starts_is_answered_once_it_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """``run_gatewayd`` starts the writer after the front: a copy that starts first waits."""
+    monkeypatch.setattr(  # flake-ok: longer than any wait here, so only a real answer ends the ask
+        backend_record, "PUBLISH_WAIT_SECS", 3600.0
+    )
     record, pool = tmp_path / "gw.sock.backends", _pool([(1234, "s")])
     backend_record.set_target(record, pool)
     asked = asyncio.ensure_future(backend_record.publish())

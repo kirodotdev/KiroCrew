@@ -21,6 +21,9 @@ from kiro_crew.platform.governance_profiles import resolve_active_scope
 from kiro_crew.sel import _infer_source
 from kiro_crew.testing.wait import default_timeout
 
+#: One worker runs the module: its cases share one child interpreter (``fresh_readers``).
+pytestmark = pytest.mark.xdist_group("consolidation_gate_keys")
+
 _LANES = ("_consolidate-2", "_consolidate-8")
 _SRC = os.path.dirname(os.path.dirname(os.path.abspath(kiro_crew.__file__)))
 
@@ -82,7 +85,7 @@ def test_the_lane_keys_are_stateless_only_on(monkeypatch, fabric) -> None:
     assert allocation == lifecycle == want
 
 
-# Each reader called once for a lane key in a fresh interpreter; prints its answer
+# Each reader called once for a lane key with no gate loaded; the child notes its answer
 # and whether ``consolidation_gate`` got loaded.
 _READERS = {
     "sel._infer_source": "from kiro_crew.sel import _infer_source as f; a = f(k)",
@@ -101,18 +104,33 @@ _MAIN_ANSWER = {
 }
 
 
-def _fresh_reader(tmp_path, reader: str, fabric: str) -> dict:
-    code = (
-        "import json, sys\n"
-        "k = '_consolidate-2'\n"
-        f"{_READERS[reader]}\n"
-        "print(json.dumps({'answer': a, 'gate': 'kiro_crew.consolidation_gate' in sys.modules}))\n"
-    )
-    env = {**os.environ, "KIROCREW_HOME": str(tmp_path), "KIROCREW_RUNTIME_FABRIC": fabric}
+# Off first: nothing has loaded the gate yet. Then each case starts with the gate's module
+# and its name on the package gone, as in an interpreter that never imported it.
+_CHILD = """
+import json, os, sys
+import kiro_crew
+gate, k, got = "kiro_crew.consolidation_gate", "_consolidate-2", {}
+for fabric in "01":
+    os.environ["KIROCREW_RUNTIME_FABRIC"] = fabric
+    for name, code in json.loads(sys.argv[1]).items():
+        sys.modules.pop(gate, None)
+        vars(kiro_crew).pop("consolidation_gate", None)
+        ns = {"k": k}
+        exec(code, ns)
+        got[f"{name} {fabric}"] = {"answer": ns["a"], "gate": gate in sys.modules}
+print(json.dumps(got))
+"""
+
+
+@pytest.fixture(scope="module")
+def fresh_readers(tmp_path_factory) -> dict:
+    """What each reader answered with the fabric off (``0``) and on (``1``)."""
+    home = tmp_path_factory.mktemp("home")
+    env = {**os.environ, "KIROCREW_HOME": str(home), "KIROCREW_RUNTIME_FABRIC": "0"}
     # The child imports the same tree this test imported, never an installed copy.
     env["PYTHONPATH"] = os.pathsep.join([_SRC, env.get("PYTHONPATH", "")])
     done = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-c", _CHILD, json.dumps(_READERS)],
         env=env,
         capture_output=True,
         encoding="utf-8",
@@ -123,11 +141,10 @@ def _fresh_reader(tmp_path, reader: str, fabric: str) -> dict:
 
 
 @pytest.mark.parametrize("reader", sorted(_READERS))
-def test_off_a_lane_key_reader_does_not_load_the_gate(tmp_path, reader) -> None:
+def test_off_a_lane_key_reader_does_not_load_the_gate(fresh_readers, reader) -> None:
     """Off, the switch is read before the gate is imported: main's answer, and
     ``consolidation_gate`` stays unloaded, as on main."""
-    got = _fresh_reader(tmp_path, reader, "0")
-    assert got == {"answer": _MAIN_ANSWER[reader], "gate": False}
+    assert fresh_readers[f"{reader} 0"] == {"answer": _MAIN_ANSWER[reader], "gate": False}
 
 
 _ON_ANSWER = {
@@ -138,6 +155,5 @@ _ON_ANSWER = {
 
 
 @pytest.mark.parametrize("reader", sorted(_READERS))
-def test_on_a_lane_key_reader_answers_the_consolidation_session(tmp_path, reader) -> None:
-    got = _fresh_reader(tmp_path, reader, "1")
-    assert got == {"answer": _ON_ANSWER[reader], "gate": True}
+def test_on_a_lane_key_reader_answers_the_consolidation_session(fresh_readers, reader) -> None:
+    assert fresh_readers[f"{reader} 1"] == {"answer": _ON_ANSWER[reader], "gate": True}

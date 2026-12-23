@@ -1052,16 +1052,19 @@ async def test_a_turn_the_engine_starts_after_a_stop_opens_until_it_ends(ended, 
     ]
 
 
+#: The idle window of a case its own turn end closes: no pause of the host reaches it.
+_NO_IDLE_END = 3600.0
+
 #: An observed KAS turn (``observe_turn``) on the queue a KAS session gets: what main
 #: MAIN_BASE answers for each input, from a run of main with the poll at 0.5 s
 #: (/tmp/c1207/r4/obs-f2-main4-off.txt). A turn a request opened ends on a quiet poll;
 #: an observed turn does not, whatever its request id.
 _OBSERVED = {
-    "gap_longer_than_poll": (1.6, "part one; part two.", [("end_turn", False)]),
+    "gap_longer_than_poll": (_NO_IDLE_END, "part one; part two.", [("end_turn", False)]),
     "no_frames": (1.6, "", [("end_turn", True)]),
-    "gap_shorter_than_poll": (1.6, "part one; part two.", [("end_turn", False)]),
-    "turn_end_before_text": (1.6, "", [("end_turn", False)]),
-    "stop_in_gap": (1.6, "part one; ", [("cancelled", False)]),
+    "gap_shorter_than_poll": (_NO_IDLE_END, "part one; part two.", [("end_turn", False)]),
+    "turn_end_before_text": (_NO_IDLE_END, "", [("end_turn", False)]),
+    "stop_in_gap": (_NO_IDLE_END, "part one; ", [("cancelled", False)]),
     "idle_shorter_than_poll": (0.2, "", [("end_turn", True)]),
 }
 
@@ -1116,7 +1119,7 @@ async def test_an_observed_turn_on_a_kas_queue_ends_as_on_main(case, switch, mon
         if case == "stop_in_gap":
             # nosemgrep: kirocrew.test-sleep-as-barrier -- the duration is the input: a gap shorter than the 0.5 s poll, with the Stop inside it
             await asyncio.sleep(0.2)  # flake-ok: the Stop lands inside the gap
-            await asyncio.wait_for(handle.cancel(), 1.0)  # flake-ok: a bound on the cancel
+            await finished(handle.cancel(), "the cancel")
             # nosemgrep: kirocrew.test-sleep-as-barrier -- the duration is the input: one 0.5 s poll passes before the turn end
             await asyncio.sleep(0.65)  # flake-ok: past one poll before the turn end
             _obs_feed(reader, _info(KIND_TURN_END, stopReason="cancelled"))

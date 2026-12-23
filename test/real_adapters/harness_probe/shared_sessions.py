@@ -45,6 +45,10 @@ SESSIONS = ("a", "b")
 #: The session opened while ``a``'s call to ``twin`` is held.
 THIRD = "dashboard:chat-3-1790000000"
 TURN_S = 120.0
+#: How long the third session may take to open.
+START_S = 240.0
+#: The held turn outlasts its own call's arrival, that opening, and the call's end.
+HELD_S = TURN_S + START_S + TURN_S
 #: The tool of the ``note`` server. claude lists no MCP tool before its tool search, so
 #: the stub model calls that one by its full name; elsewhere it finds the listed name.
 TOOL = "mcp__note__note_ok" if BACKEND == "claude" else "note_ok"
@@ -110,9 +114,9 @@ def twin_called() -> bool:
     return log.exists() and '"tools/call"' in log.read_text(encoding="utf-8")
 
 
-async def turn(handle, tool: str = TOOL) -> str:
+async def turn(handle, tool: str = TOOL, secs: float = TURN_S) -> str:
     """One prompt whose scripted reply calls *tool*, the session's ``note`` tool by
-    default; its stop reason."""
+    default, bounded by *secs*; its stop reason."""
     from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST
 
     stop = ""
@@ -121,14 +125,14 @@ async def turn(handle, tool: str = TOOL) -> str:
         nonlocal stop
         async for event in handle.prompt(
             f"SMOKE-MCP[{tool}] call it.",
-            timeout=TURN_S,  # flake-ok: bounds a harness turn, not a test wait
+            timeout=secs,  # flake-ok: bounds a harness turn, not a test wait
         ):
             if event.kind == EVENT_PERMISSION_REQUEST:
                 await handle.approve_tool(event.request_id)
             elif event.kind == EVENT_COMPLETE:
                 stop = event.stop_reason
 
-    await asyncio.wait_for(run(), timeout=TURN_S + 30)
+    await asyncio.wait_for(run(), timeout=secs + 30)
     return stop
 
 
@@ -164,12 +168,12 @@ async def run_sessions() -> dict:
         )
         rec["restored_same_id"] = restored.session_id == sid
         note("b calls after its restore", stop=await turn(restored))
-        held = asyncio.ensure_future(turn(handles["a"], TOOL.replace("note", "twin")))
+        held = asyncio.ensure_future(turn(handles["a"], TOOL.replace("note", "twin"), HELD_S))
         await async_wait_until(twin_called, timeout=FALLBACK_TIMEOUT_SECS)
         before = twin_starts()
         await asyncio.wait_for(
             rt.create_session(agent=agent_of("b"), cwd=drive.WORK, session_key=THIRD),
-            timeout=240,
+            timeout=START_S,
         )
         rec["twins_started_by_the_answer"] = twin_starts() - before
         rec["held_when_answered"] = not held.done()

@@ -33,7 +33,9 @@ def held_subprocess_pool():
     """Every subprocess-pool worker busy, and more work queued behind them."""
     release = threading.Event()
     pool = executors.subprocess_executor()
-    futures = [pool.submit(release.wait, 30) for _ in range(executors._MAX_SUBPROCESS_WORKERS * 2)]
+    # No bound of their own: a hold that ran out would free the pool under the check. The
+    # check has its deadline (``finished``), and the ``finally`` lets every worker go.
+    futures = [pool.submit(release.wait) for _ in range(executors._MAX_SUBPROCESS_WORKERS * 2)]
     try:
         yield
     finally:

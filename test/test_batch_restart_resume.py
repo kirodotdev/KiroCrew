@@ -466,7 +466,8 @@ def test_a_board_the_tool_gate_refuses_is_left_unstarted_and_said_once(monkeypat
     assert gateway.created == [] and [a for a, _f in writes.writes] == ["decide", "decide"]
     assert all("(needs a person)" in f["decision"] for _a, f in writes.writes)
     assert audits == [("denied", "restart 2", "needs a person")]
-    said = [r.getMessage() for r in caplog.records if "left unstarted" in r.getMessage()]
+    said = [r.getMessage() for r in caplog.records if r.name == batch.__name__]
+    said = [line for line in said if "left unstarted" in line]
     assert said == ["batch dispatch: 2 item(s) of a board left unstarted: needs a person"]
 
 
@@ -584,7 +585,11 @@ def test_a_board_with_nothing_to_start_asks_and_records_nothing(
     wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item, worker_session_key="chat-9-w")
     calls, audits = _quiet_pass(monkeypatch, caplog, verdict)
     assert calls == [] and audits == []
-    noted = [r.getMessage() for r in caplog.records if "board" in r.getMessage()]
+    noted = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == batch.__name__ and "board" in r.getMessage()
+    ]
     assert noted == []
 
 

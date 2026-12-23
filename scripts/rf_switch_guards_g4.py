@@ -758,8 +758,8 @@ def _projection_cli(args: argparse.Namespace, data: ModuleType, paths: list[str]
     rows = read_rows()
     if paths:
         mods = {module_of(p) for p in paths if p.endswith(".py")}
-        dirs = tuple(module_of(p) + "." for p in paths if not p.endswith(".py"))
-        keep = lambda m: m in mods or m.startswith(dirs)  # noqa: E731
+        dirs = tuple("" if p == "." else f"{p}/" for p in paths if not p.endswith(".py"))
+        keep = lambda m: m in mods or f"src/{m.replace('.', '/')}/".startswith(dirs)  # noqa: E731
         seams = {s for s in seams if keep(s[0])}
         rows = {k: r for k, r in rows.items() if keep(k[0])}
     if args.guard == "pin":
