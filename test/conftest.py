@@ -610,6 +610,7 @@ from conftest_resets_memory_total import (  # noqa: E402,F401 -- bound for pytes
 )
 from conftest_resets_memory_undecodable import _forget_memory_utf8_verdicts  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_the_last_wsl_profile_listing,
     _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
 )

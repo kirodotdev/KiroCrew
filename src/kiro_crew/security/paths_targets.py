@@ -223,7 +223,8 @@ class _BuiltTargets(set[str]):
     roots themselves cannot either: ``_resolve_root_anchors`` canonicalises every
     root first, so the symlink has to sit BELOW the resolved root -- which is why
     relocating the exported config root alone does not trip it while a symlinked
-    ``goose`` directory under it does.
+    ``goose`` directory under it does. Nor can a WSL Windows profile that is a link: the
+    listing resolves it with the roots, and it keys the set as they do.
 
     The LEAF-BEARING override roots are ``KIROCREW_HOME``, ``KIRO_HOME``, and every
     variable in ``host_auth.home_override_env_vars()``. That table is the
@@ -468,10 +469,13 @@ def _anchor_targets(
         sensitive_targets |= {_anchor(logical_home, d) for d in home_dirs}
     # Each WSL Windows profile is one more home for the floor entries and the publish-artifact
     # parents (not a write-only row): each is anchored there and resolved, as under ``$HOME``.
+    # A profile that is a link is resolved under the folder the listing resolved it to.
     anchored = _SENSITIVE_HOME_DIRS + _KEYSTONE_ARTIFACT_PARENTS
-    for p in _wsl_windows_profiles():
-        for full in (_spelled_under(p, d) for d in anchored if d in listed):
-            sensitive_targets |= {full.casefold(), (resolve_target(full) or full).casefold()}
+    for p, real in resolved.wsl_profiles:
+        for d in anchored:
+            if d in listed:
+                full, under = _spelled_under(p, d), _spelled_under(real, d)
+                sensitive_targets |= {full.casefold(), (resolve_target(under) or under).casefold()}
     # When KIROCREW_HOME points to a non-default path, the keystone secrets
     # (token_signing.key, refresh_chains.json, .local_secret, sel_hmac.key,
     # security_policy.json etc.) live directly under it — NOT under either of
@@ -697,7 +701,10 @@ _HOME_TARGETS_TTL_SECS = 0.1
 # both repoint an ANCHOR and every anchor is part of the cache KEY: a repointed
 # ``$HOME`` or ``KIROCREW_HOME`` re-keys and misses the cache at any expiry,
 # which ``test_repointed_home_symlink_is_not_served_from_cache_at_the_longest_expiry``
-# pins at the maximum expiry as well as at the floor.
+# pins at the maximum expiry as well as at the floor. So does a repointed WSL Windows
+# profile link: the listing, with the folder each profile resolves to, is in the key,
+# and one listing answers for at most ``_WSL_LISTING_TTL_SECS`` after it returned,
+# unless a later one fails and answers with it.
 #
 # Both inputs are NAMED constants, each pinned by a test, and each an OPERATOR
 # KNOB read once at import and fail-soft to its reviewed default:
@@ -1017,6 +1024,9 @@ class _ResolvedRoots(NamedTuple):
     #: The resolved file each ``_POLICY_FILE_ENVS`` variable names; ``None`` when unset, or
     #: when its loader's spelling walks to no folder or names one.
     policy_files: tuple[str | None, ...] = ()
+    #: Each WSL Windows profile and the folder it resolves to (``_wsl_windows_profiles``),
+    #: so a profile link repointed after a build re-keys the set; ``()`` off WSL.
+    wsl_profiles: tuple[tuple[str, str], ...] = ()
 
 
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
@@ -1059,7 +1069,7 @@ _OVERRIDE_ROOT_ENVS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
+def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _ResolvedRoots:
     """Resolve every root the target set anchors on, in ONE child round trip.
 
     ``$HOME``, the override roots and every declared harness home travel in one
@@ -1069,8 +1079,10 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     as :func:`_resolved_env_root` does.  The stall bookkeeping is charged to the
     logical home's prefix: that is the mount every root ordinarily lives under,
     and it is the one the crash dumps named.  A named policy file is a second request,
-    sent only while one is set (:func:`_realpaths_of_files_in_folders`).
+    sent only while one is set (:func:`_realpaths_of_files_in_folders`). The WSL Windows
+    profiles are listed first, under the same deadline, unless *profiles* is False.
     """
+    wsl_profiles = _wsl_windows_profiles() if profiles else ()
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     adapters = tuple((env, _expanded_env_root(env)) for env in _ADAPTER_ROOT_ENVS)
     wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters)]
@@ -1094,6 +1106,7 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
         **{field: _root(root) for field, root in overrides.items()},
         policy_files=tuple(found[path] if path else None for path in files),
+        wsl_profiles=wsl_profiles,
     )
 
 
@@ -1178,7 +1191,9 @@ def _decision_roots(*, inline: bool = False) -> _ResolvedRoots:
     masks, the keystone artifact parents). A gate resolves the roots here once
     and hands the answer to every :func:`_home_dir_targets` lookup, so no lookup
     resolves them on its own. Nothing is kept past the decision, so the
-    roots are still fresh for each one. *inline* is :func:`_home_dir_targets`'s.
+    roots are still fresh for each one; the WSL profile listing among them was
+    read at most ``_WSL_LISTING_TTL_SECS`` ago, or is the last one, which a read
+    that failed answers with. *inline* is :func:`_home_dir_targets`'s.
     """
     if inline:
         return _resolve_root_anchors(str(Path.home()))
@@ -1207,7 +1222,8 @@ def _home_dir_targets(
 
     *roots* is :func:`_decision_roots`'s answer, from a gate that looks up several
     lists for one decision; ``None`` resolves them here. Either way they were
-    resolved for this decision, never kept across decisions.
+    resolved for this decision, never kept across decisions (the WSL profile listing in
+    them answers for ``_WSL_LISTING_TTL_SECS``, and again while later ones fail).
 
     ponytail: the returned set is the cached instance, not a copy — both
     callers only iterate it. A future caller that MUTATES the result would
