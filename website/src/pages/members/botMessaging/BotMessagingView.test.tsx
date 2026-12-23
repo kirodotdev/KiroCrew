@@ -685,6 +685,18 @@ describe('Bot messaging channel pane', () => {
     expect(box.value).toBe('nihao')
   })
 
+  it('a Ctrl+Enter that commits an IME candidate in the new-line mode leaves the draft to the IME', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ sendOnEnter: 'enter-ctrl-newline' }))
+    onTestFinished(() => { localStorage.removeItem('mc-chat-config') })
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue(msg({}))
+    renderPane()
+    const box = await typeInBox('nihao')
+    fireEvent.compositionStart(box)
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true, keyCode: 229, isComposing: true }) })
+    expect(post).not.toHaveBeenCalled()
+    expect(box.value).toBe('nihao')
+  })
+
   it('an edit made while a message is sending stays in the box', async () => {
     let finish: (m: Msg) => void = () => {}
     vi.spyOn(botMessagingApi, 'postMessage').mockImplementation(() => new Promise(r => { finish = r }))

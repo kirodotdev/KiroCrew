@@ -405,7 +405,8 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
             // phone): with Ctrl/Cmd+Enter chosen, a plain Return is a new line;
             // with Ctrl/Cmd+Enter as the new-line key, it adds one and never sends.
             if (sendMode === 'enter-ctrl-newline' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-              e.preventDefault()
+              // An Enter that commits an IME candidate is the IME's.
+              if (!ime.claimEnter(e)) return
               const box = e.currentTarget
               const at = box.selectionStart
               const next = box.value.slice(0, at) + '\n' + box.value.slice(box.selectionEnd)
