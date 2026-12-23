@@ -7,7 +7,7 @@
  * test drives the real ChatPage handler with original === modified and asserts
  * the markdown panel (file viewer) appears instead of the diff panel.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -140,6 +140,10 @@ const fileReadStub = () => vi.fn().mockResolvedValue({
 globalThis.fetch = fileReadStub()
 
 import ChatPage from '../pages/ChatPage'
+
+// The first click opens the lazy side panel. Its chunk is loaded here, so no wait
+// below also has to cover the import on a busy machine.
+beforeAll(async () => { await import('../pages/chat/SidePanel') }, 30_000)
 
 const ASSISTANT_MSG = {
   role: 'assistant',
