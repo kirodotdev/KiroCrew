@@ -39,6 +39,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP, PROVIDER_CLAUDE_CODE
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard.handlers import chat_steering
 from kiro_crew.dashboard.state import _ChatSlot
@@ -499,14 +500,14 @@ def _put_the_link_back(home: Path) -> None:
 
 def _put_the_folder_back(home: Path) -> None:
     rules = home / ".claude/rules"
-    rules.rename(home / ".claude/off")
-    (home / ".claude/off").rename(rules)
+    rename_with_retry(rules, home / ".claude/off")
+    rename_with_retry(home / ".claude/off", rules)
 
 
 def _put_the_files_folder_back(home: Path) -> None:
     steering = home / ".kiro/steering"
-    steering.rename(home / ".kiro/off")
-    (home / ".kiro/off").rename(steering)
+    rename_with_retry(steering, home / ".kiro/off")
+    rename_with_retry(home / ".kiro/off", steering)
 
 
 def _write_the_settings_again(home: Path) -> None:
