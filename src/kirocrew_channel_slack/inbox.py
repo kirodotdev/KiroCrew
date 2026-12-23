@@ -81,12 +81,14 @@ class Inbox:
         log: Callable[..., None] = lambda event, /, **kw: None,
         on_event: Callable[[dict[str, Any]], None] = lambda event: None,
         held: bool = False,
+        conversations: dict[str, list[str]] | None = None,
     ):
         self.channel, self.account, self.fetch = channel, account, fetch
         #: While True no bot is shown an event, restored or new (``visible``,
         #: ``stops``). The relay feed lifts and sets it (``admit``).
         self.held = held
         self.allow = {bot: frozenset(users) for bot, users in allow.items()}
+        self.conversations = conversations
         self.state_file = state_file
         self.own = own_user_ids
         self.log = log
@@ -138,6 +140,19 @@ class Inbox:
                     # them cannot push a held message past the cap.
                     self.log("dropped_sender", eventId=event["eventId"])
                     continue
+                if self.conversations is not None:
+                    conversation = event["data"]["conversation_id"]
+                    # Match ServerSpec.takes: listed bots first, otherwise no-list bots.
+                    takers = [b for b, ids in self.conversations.items() if conversation in ids]
+                    if not takers:
+                        takers = [b for b, ids in self.conversations.items() if not ids]
+                    if not any(
+                        _hears(self.allow.get(bot, frozenset()), event["data"]) for bot in takers
+                    ):
+                        # Reply-only grants still follow senders, not conversation ownership.
+                        self.on_event(event)
+                        self.log("dropped_conversation", eventId=event["eventId"])
+                        continue
                 self.events.append(event)
                 if u.get("live") is True:
                     self._live.append((event, _frozen(event)))
