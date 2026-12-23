@@ -181,12 +181,12 @@ _ANNOTATION_SCHEMA_KEYWORDS = frozenset(
 #: What :func:`validate_mcp_tool_arguments` applies itself before the subset above. Kept out
 #: of that set, which other callers use to refuse a schema before any value exists.
 _APPLIED_SCHEMA_KEYWORDS = frozenset({"$defs", "definitions", "$ref", "anyOf", "oneOf"})
-#: Most steps one call may take past a ``$ref`` or an alternative, where a small schema can name
-#: itself many times over. A subschema visit is one step, plus the work that grows with the value.
+#: Most steps one call may take below a ``$ref`` or an alternative, where a small schema can name
+#: itself many times over. A visit is one step, plus the work that grows with schema or value.
 _MCP_ARGS_MAX_STEPS = 100_000
 #: How many members, or characters that ``uniqueItems`` compares, take as long as one step.
 _MCP_ARGS_STEP_SIZE = 32
-#: What one pattern child costs: at most 500 of them past a ``$ref`` or an alternative.
+#: What one pattern child costs: at most 500 of them below a ``$ref`` or an alternative.
 _MCP_ARGS_PATTERN_STEPS = 200
 #: Most ``$ref`` and alternatives followed in a row for one value; past it is a loop.
 _MCP_ARGS_MAX_HOPS = 16
@@ -201,7 +201,11 @@ _JSON_POINTER_SEPARATOR = "/"
 
 
 class SchemaUnusable(ValidationError):
-    """The tool's own schema cannot be checked, so no arguments can pass it."""
+    """The tool's own schema cannot be checked, whatever the arguments are."""
+
+
+class _Mismatch(ValidationError):
+    """The schema itself forbids the value. The only error by which an alternative can lose."""
 
 
 class _Walk:
@@ -210,6 +214,10 @@ class _Walk:
     def __init__(self, root: Any) -> None:
         self.root = root
         self.left = _MCP_ARGS_MAX_STEPS
+        #: Below a ``$ref`` or an alternative, at any depth: the work is charged.
+        self.metered = False
+        #: How many values each container holds, itself included, by its id.
+        self.sizes: dict[int, int] = {}
         #: Inside an alternative, whose failure need not refuse the call.
         self.trying = False
         #: Why the alternative being tried has no verdict so far: :meth:`doubt`.
@@ -221,18 +229,51 @@ class _Walk:
         #: Each pattern's verdict on a string, so alternatives start no second child for it.
         self.matched: dict[tuple[str, str], bool | None] = {}
 
+    def measure(self, value: Any, path: str, depth: int) -> int:
+        """Refuse a value past the depth and string caps, whatever the schema says of it."""
+        if depth > _MCP_ARGS_MAX_DEPTH:
+            raise ValidationError(path, "exceeds max nesting depth")
+        if isinstance(value, str) and len(value) > _MCP_ARGS_MAX_STRING:
+            raise ValidationError(path, "string exceeds max length")
+        size = 1
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise ValidationError(path, "object keys must be strings")
+                size += self.measure(item, f"{path}.{key}", depth + 1)
+        elif isinstance(value, list):
+            for i, item in enumerate(value):
+                size += self.measure(item, f"{path}[{i}]", depth + 1)
+        else:
+            return size
+        self.sizes[id(value)] = size
+        return size
+
     def spend(self, steps: int, path: str) -> None:
+        if not self.metered:
+            return
         self.left -= steps
         if self.left < 0:
-            raise SchemaUnusable(path, "takes too many steps to check")
+            raise ValidationError(path, "takes too many steps to check")
+
+    def spend_visit(self, value: Any, schema: Any, path: str) -> None:
+        """Charge one visit of *value* by *schema*, before any of its work."""
+        if not self.metered:
+            return
+        work = len(value) if isinstance(value, (dict, list)) else 0
+        if isinstance(schema, dict):
+            work += len(schema)
+            work += sum(len(part) for part in schema.values() if isinstance(part, (dict, list)))
+            enum = schema.get("enum")
+            compared = (len(enum) if isinstance(enum, list) else 0) + ("const" in schema)
+            work += compared * self.sizes.get(id(value), 1)
+        self.spend(1 + work // _MCP_ARGS_STEP_SIZE, path)
 
     def doubt(self, error: ValidationError) -> None:
-        """Refuse for a reason that does not show the value breaks the schema.
+        """Refuse for a reason that does not show the schema forbids the value.
 
-        ``oneOf`` accepts a value because the other schemas do NOT match it, so an alternative
-        that was not decided must not count as one that failed. The check goes on, since a rule
-        the value does break settles it. The depth and string caps need no doubt: outside the
-        alternatives every part of the value meets them again.
+        In an alternative the check goes on, since a rule the value does break makes it lose
+        whatever came first. Without one, *error* refuses the call.
         """
         if not self.trying:
             raise error
@@ -298,7 +339,11 @@ def _check_composed(
     closed = False
     if "$ref" in schema:
         target = _local_ref(schema["$ref"], walk, path)
-        keys, closed = _check(value, target, path, depth, walk, hops)
+        metered, walk.metered = walk.metered, True
+        try:
+            keys, closed = _check(value, target, path, depth, walk, hops)
+        finally:
+            walk.metered = metered
     for keyword in ("anyOf", "oneOf"):
         if keyword not in schema:
             continue
@@ -309,33 +354,29 @@ def _check_composed(
             and all(isinstance(b, (dict, bool)) for b in branches)
         ):
             raise SchemaUnusable(path, f"malformed `{keyword}` keyword shape")
-        outer = walk.whole, walk.trying, walk.unsure, walk.ints
+        outer = walk.whole, walk.metered, walk.trying, walk.unsure, walk.ints
         accepted = []
         doubts: list[ValidationError] = []
-        walk.trying = True
+        walk.metered = walk.trying = True
         try:
             for branch in branches:
                 walk.whole, walk.unsure, walk.ints = False, None, {}
                 try:
                     found = _check(value, branch, path, depth, walk, hops)
-                except SchemaUnusable:
-                    raise
-                except ValidationError:
+                except _Mismatch:
                     continue
                 if walk.unsure:
                     doubts.append(walk.unsure)
                 else:
                     accepted.append((found, walk.whole, walk.ints))
         finally:
-            whole, walk.trying, walk.unsure, walk.ints = outer
+            whole, walk.metered, walk.trying, walk.unsure, walk.ints = outer
         walk.whole = whole
-        exact = keyword == "oneOf"
-        if (exact and len(accepted) > 1) or not (accepted or doubts):
+        if (keyword == "oneOf" and len(accepted) > 1) or not (accepted or doubts):
             count = len(accepted) or "none"
-            raise ValidationError(path, f"matches {count} of the `{keyword}` schemas")
-        if doubts and (exact or not accepted):
-            two = ValidationError(path, "may match more than one of the `oneOf` schemas")
-            walk.doubt(two if accepted else doubts[0])
+            raise _Mismatch(path, f"matches {count} of the `{keyword}` schemas")
+        if doubts and (keyword == "oneOf" or not accepted):
+            walk.doubt(doubts[0])
             continue
         walk.whole = whole or all(took for _, took, _ in accepted)
         # Only what every schema that took the value calls an ``integer``.
@@ -453,8 +494,10 @@ def validate_mcp_tool_arguments(
       :class:`SchemaUnusable` — constraints are never silently dropped.
       Annotation-only keywords (``title``, ``description``, ``format``, any
       ``x-`` extension, …) are ignored.
-    * An alternative this check cannot decide (a pattern on too long a string, a
-      key nobody lists) is not one that failed: ``oneOf`` refuses the value.
+    * An alternative loses only when the schema itself forbids the value. One this
+      check cannot decide (a pattern on too long a string, a key nobody lists)
+      refuses the value, unless it is in an ``anyOf`` that another one accepts.
+      Any other reason (a cap, the budget, an unusable schema) refuses the call.
     * ``$ref`` is followed inside the schema only (``#/...``); a remote one, a
       dangling one and a loop reject the call.
     * A key counts as declared when the object's own schema, its ``$ref`` or an
@@ -465,13 +508,15 @@ def validate_mcp_tool_arguments(
     ``additionalProperties``, ``items``, ``enum``, ``const``, ``pattern``,
     ``minimum``/``maximum`` (+ exclusive forms), ``minLength``/``maxLength``,
     ``minItems``/``maxItems``, ``uniqueItems``, ``$ref``, ``anyOf``, ``oneOf``.
-    Transport-level caps bound depth and string size regardless of schema.
+    Transport-level caps bound depth and string size regardless of schema, in one
+    pass before it is read.
 
     A float with no fraction (``3.0``) satisfies ``integer``, as in JSON
     Schema. In an ``integer``-only slot it is rewritten IN PLACE to ``int``
     inside ``arguments``, so the tool receives ``3``.
     """
     walk = _Walk(input_schema)
+    walk.measure(arguments, _path, _depth)
     _check(arguments, input_schema, _path, _depth, walk)
     for (_, key), holder in walk.ints.items():
         holder[key] = int(holder[key])
@@ -485,11 +530,7 @@ def _check(
     Returns the keys the schema lists for an object, and whether it is closed to others.
     With *hops* a key it does not list is left for the schema that led here to refuse.
     """
-    if _depth > _MCP_ARGS_MAX_DEPTH:
-        raise ValidationError(_path, "exceeds max nesting depth")
-    if isinstance(arguments, str) and len(arguments) > _MCP_ARGS_MAX_STRING:
-        raise ValidationError(_path, "string exceeds max length")
-
+    walk.spend_visit(arguments, input_schema, _path)
     # JSON Schema boolean subschemas: `true` accepts anything, `false` accepts
     # nothing. Handle explicitly — otherwise a `false` subschema (e.g.
     # `properties.x: false`, or `items: false`) falls through the dict gate and
@@ -497,7 +538,7 @@ def _check(
     if input_schema is True:
         return set(), False
     if input_schema is False:
-        raise ValidationError(_path, "value forbidden by `false` schema")
+        raise _Mismatch(_path, "value forbidden by `false` schema")
 
     if _depth == 0 and not hops:
         if not isinstance(arguments, dict):
@@ -513,10 +554,6 @@ def _check(
     schema = input_schema if isinstance(input_schema, dict) else None
     if schema is None:
         return set(), False  # nested position with no subschema — nothing more to check
-    metered = bool(hops or walk.trying)
-    if metered:
-        size = len(arguments) if isinstance(arguments, (dict, list)) else 0
-        walk.spend(1 + size // _MCP_ARGS_STEP_SIZE, _path)
     composed = schema
     schema = {
         k: v
@@ -528,36 +565,31 @@ def _check(
     listed, closed = _check_composed(arguments, composed, _path, _depth, walk, hops + 1)
 
     declared_type = schema.get("type")
-    if isinstance(declared_type, str):
-        if not _json_type_ok(arguments, declared_type):
-            raise ValidationError(
-                _path, f"expected {declared_type}, got {type(arguments).__name__}"
-            )
-    elif isinstance(declared_type, list):
-        if not any(isinstance(t, str) and _json_type_ok(arguments, t) for t in declared_type):
-            raise ValidationError(
-                _path,
-                f"expected one of {declared_type}, got {type(arguments).__name__}",
-            )
+    names = declared_type if isinstance(declared_type, list) else [declared_type]
+    if "type" in schema and not any(_json_type_ok(arguments, name) for name in names):
+        wanted = declared_type if isinstance(declared_type, str) else f"one of {declared_type}"
+        # A list that names a type we know still takes a value of it.
+        if not names or any(name not in _JSON_SCHEMA_TYPES for name in names):
+            raise SchemaUnusable(_path, f"expected {wanted}, an unknown type")
+        raise _Mismatch(_path, f"expected {wanted}, got {type(arguments).__name__}")
 
     enum = schema.get("enum")
     if isinstance(enum, list) and not any(_json_equal(arguments, e) for e in enum):
-        raise ValidationError(_path, "not in enum")
+        raise _Mismatch(_path, "not in enum")
     if "const" in schema and not _json_equal(arguments, schema["const"]):
-        raise ValidationError(_path, "does not equal const")
+        raise _Mismatch(_path, "does not equal const")
 
     if isinstance(arguments, str):
         min_len = schema.get("minLength")
         max_len = schema.get("maxLength")
         if isinstance(min_len, int) and len(arguments) < min_len:
-            raise ValidationError(_path, f"shorter than minLength {min_len}")
+            raise _Mismatch(_path, f"shorter than minLength {min_len}")
         if isinstance(max_len, int) and len(arguments) > max_len:
-            raise ValidationError(_path, f"exceeds maxLength {max_len}")
+            raise _Mismatch(_path, f"exceeds maxLength {max_len}")
         pattern = schema.get("pattern")
         if isinstance(pattern, str):
             if (pattern, arguments) not in walk.matched:
-                if metered:
-                    walk.spend(_MCP_ARGS_PATTERN_STEPS, _path)
+                walk.spend(_MCP_ARGS_PATTERN_STEPS, _path)
                 walk.matched[pattern, arguments] = _bounded_pattern_search(pattern, arguments)
             verdict = walk.matched[pattern, arguments]
             if verdict is None:
@@ -568,7 +600,7 @@ def _check(
                     ValidationError(_path, "pattern constraint could not be safely evaluated")
                 )
             elif not verdict:
-                raise ValidationError(_path, "does not match pattern")
+                raise _Mismatch(_path, "does not match pattern")
 
     if isinstance(_integral_float_as_int(arguments, schema), int) and isinstance(arguments, float):
         walk.whole = True
@@ -577,23 +609,23 @@ def _check(
         minimum = schema.get("minimum")
         maximum = schema.get("maximum")
         if isinstance(minimum, (int, float)) and arguments < minimum:
-            raise ValidationError(_path, f"must be >= {minimum}")
+            raise _Mismatch(_path, f"must be >= {minimum}")
         if isinstance(maximum, (int, float)) and arguments > maximum:
-            raise ValidationError(_path, f"must be <= {maximum}")
+            raise _Mismatch(_path, f"must be <= {maximum}")
         exc_min = schema.get("exclusiveMinimum")
         exc_max = schema.get("exclusiveMaximum")
         if isinstance(exc_min, (int, float)) and arguments <= exc_min:
-            raise ValidationError(_path, f"must be > {exc_min}")
+            raise _Mismatch(_path, f"must be > {exc_min}")
         if isinstance(exc_max, (int, float)) and arguments >= exc_max:
-            raise ValidationError(_path, f"must be < {exc_max}")
+            raise _Mismatch(_path, f"must be < {exc_max}")
 
     if isinstance(arguments, list):
         max_items = schema.get("maxItems")
         if isinstance(max_items, int) and len(arguments) > max_items:
-            raise ValidationError(_path, f"exceeds maxItems {max_items}")
+            raise _Mismatch(_path, f"exceeds maxItems {max_items}")
         min_items = schema.get("minItems")
         if isinstance(min_items, int) and len(arguments) < min_items:
-            raise ValidationError(_path, f"fewer than minItems {min_items}")
+            raise _Mismatch(_path, f"fewer than minItems {min_items}")
         items = schema.get("items")
         if isinstance(items, (dict, bool)):
             # dict subschema OR a boolean schema (`items: false` rejects every
@@ -601,10 +633,6 @@ def _check(
             for i, item in enumerate(arguments):
                 _check(item, items, f"{_path}[{i}]", _depth + 1, walk)
                 _rewrite_whole(arguments, i, walk)
-        elif not walk.trying:
-            # No item schema: still bound depth/size of each element, once per call.
-            for i, item in enumerate(arguments):
-                _check(item, {}, f"{_path}[{i}]", _depth + 1, walk)
         if schema.get("uniqueItems") is True:
             # Runs after the item pass, so ``[3, 3.0]`` under ``integer`` items
             # compares as the ``[3, 3]`` the tool would receive.
@@ -629,10 +657,9 @@ def _check(
                     key = json.dumps(_json_key(item), sort_keys=True, separators=(",", ":"))
                 except (TypeError, ValueError):
                     key = repr(item)
-                if metered:
-                    walk.spend(len(key) // _MCP_ARGS_STEP_SIZE, _path)
+                walk.spend(len(key) // _MCP_ARGS_STEP_SIZE, _path)
                 if key in seen_keys:
-                    raise ValidationError(_path, "items not unique")
+                    raise _Mismatch(_path, "items not unique")
                 seen_keys.add(key)
 
     if isinstance(arguments, dict):
@@ -642,15 +669,13 @@ def _check(
         if isinstance(required, list):
             for key in required:
                 if isinstance(key, str) and key not in arguments:
-                    raise ValidationError(f"{_path}.{key}", "required")
+                    raise _Mismatch(f"{_path}.{key}", "required")
         additional = schema.get("additionalProperties")
         allow_extra = additional is True or isinstance(additional, dict)
         if isinstance(properties, dict) or allow_extra:
             closed = True
             listed = listed.union(props, arguments if allow_extra else ())
         for key, value in list(arguments.items()):
-            if not isinstance(key, str):
-                raise ValidationError(_path, "object keys must be strings")
             sub = props.get(key)
             if sub is not None:
                 _check(value, sub, f"{_path}.{key}", _depth + 1, walk)
@@ -659,7 +684,7 @@ def _check(
                 # Fail-closed: an explicit ``additionalProperties: false``
                 # rejects every undeclared key even when the schema declares
                 # NO ``properties`` map at all (i.e. it accepts only ``{}``).
-                raise ValidationError(f"{_path}.{key}", "unknown field")
+                raise _Mismatch(f"{_path}.{key}", "unknown field")
             elif closed and not hops and key not in listed:
                 # Schemas that enumerate properties reject unlisted keys
                 # unless additionalProperties opts in or a schema composed
@@ -668,9 +693,5 @@ def _check(
             elif isinstance(additional, dict):
                 _check(value, additional, f"{_path}.{key}", _depth + 1, walk)
                 _rewrite_whole(arguments, key, walk)
-            elif not walk.trying:
-                # Listed elsewhere or no properties map at all: bound depth/size of the blob,
-                # once per call: the schema that holds the alternatives walks it too.
-                _check(value, {}, f"{_path}.{key}", _depth + 1, walk)
         return listed, closed
     return set(), False

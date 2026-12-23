@@ -111,7 +111,7 @@ def test_alternatives_that_multiply_end_at_the_step_cap(monkeypatch):
     monkeypatch.setattr(jsa, "_MCP_ARGS_MAX_STEPS", 50)
     wide = {f"l{i}": {"anyOf": [{"$ref": f"#/$defs/l{i + 1}"}] * 4} for i in range(3)}
     schema = _one({"$ref": "#/$defs/l0"}, **{"$defs": {**wide, "l3": _INT}})
-    with pytest.raises(jsa.SchemaUnusable, match="too many steps"):
+    with pytest.raises(ValidationError, match="too many steps"):
         validate_mcp_tool_arguments({"a": 1}, schema)
 
 
@@ -296,33 +296,152 @@ def _nest(levels: int) -> dict:
     return value
 
 
-@pytest.mark.parametrize(
-    "unsure, value",
-    [
-        pytest.param(_ADMIN, _LONG, id="value-too-long-for-a-pattern"),
-        pytest.param({"type": "string", "pattern": "("}, "a", id="invalid-pattern"),
-        pytest.param({"anyOf": [_ADMIN, {"type": "null"}]}, _LONG, id="inside-anyOf"),
-        pytest.param({"oneOf": [_ADMIN, {"type": "null"}]}, _LONG, id="inside-oneOf"),
-        pytest.param(_one(_props("p")), {"a": {"q": 1}}, id="key-nobody-lists"),
-    ],
-)
-def test_one_of_does_not_count_a_branch_it_cannot_decide_as_a_miss(unsure, value):
-    with pytest.raises(ValidationError) as caught:
-        validate_mcp_tool_arguments({"a": value}, _one({"oneOf": [unsure, {}]}))
-    assert not isinstance(caught.value, jsa.SchemaUnusable)
+_BOTH = pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
 
 
+@_BOTH
 @pytest.mark.parametrize(
     "branch, value, says",
     [
-        pytest.param(_DEEP, _nest(jsa._MCP_ARGS_MAX_DEPTH + 1), "nesting depth", id="deep"),
-        pytest.param({}, "x" * (jsa._MCP_ARGS_MAX_STRING + 1), "max length", id="long"),
+        pytest.param({"type": "string"}, 1, "", id="type"),
+        pytest.param({"type": ["string", "null"]}, 1, "", id="type-list"),
+        pytest.param(False, 1, "", id="false-schema"),
+        pytest.param({"enum": [2]}, 1, "", id="enum"),
+        pytest.param({"const": 2}, 1, "", id="const"),
+        pytest.param({"minLength": 2}, "x", "", id="minLength"),
+        pytest.param({"maxLength": 0}, "x", "", id="maxLength"),
+        pytest.param({"pattern": "^y"}, "x", "", id="pattern"),
+        pytest.param({"minimum": 2}, 1, "", id="minimum"),
+        pytest.param({"maximum": 0}, 1, "", id="maximum"),
+        pytest.param({"exclusiveMinimum": 1}, 1, "", id="exclusiveMinimum"),
+        pytest.param({"exclusiveMaximum": 1}, 1, "", id="exclusiveMaximum"),
+        pytest.param({"minItems": 1}, [], "", id="minItems"),
+        pytest.param({"maxItems": 0}, [1], "", id="maxItems"),
+        pytest.param({"uniqueItems": True}, [1, 1], "", id="uniqueItems"),
+        pytest.param({"required": ["k"]}, {}, "", id="required"),
+        pytest.param({"additionalProperties": False}, {"k": 1}, "", id="closed-by-the-author"),
+        pytest.param({"anyOf": [{"type": "null"}]}, 1, "", id="nested-none"),
+        pytest.param({"oneOf": [{}, {}]}, 1, "", id="nested-two"),
+        pytest.param(_ADMIN, _LONG, "safely evaluated", id="value-too-long-for-a-pattern"),
+        pytest.param({"pattern": "("}, "a", "safely evaluated", id="invalid-pattern"),
+        pytest.param({"anyOf": [_ADMIN, {"type": "null"}]}, _LONG, "safely", id="in-anyOf"),
+        pytest.param({"oneOf": [_ADMIN, {"type": "null"}]}, _LONG, "safely", id="in-oneOf"),
+        pytest.param(_one(_props("p")), {"a": {"q": 1}}, "unknown field", id="key-nobody-lists"),
+        pytest.param({"type": "int"}, "a", "unknown type", id="unknown-type"),
+        pytest.param({"type": ["int", "null"]}, "a", "unknown type", id="unknown-type-in-list"),
+        pytest.param({"type": []}, "a", "unknown type", id="no-type-in-list"),
+        pytest.param({"type": 7}, "a", "malformed", id="malformed"),
+        pytest.param({"not": {}}, "a", "unsupported", id="unsupported"),
+        pytest.param({"$ref": "#/$defs/none"}, "a", "names nothing", id="dangling-ref"),
+        pytest.param({"$ref": "#/$defs/loop"}, "a", "loop", id="loop"),
+        pytest.param({"anyOf": []}, "a", "malformed", id="empty-alternatives"),
     ],
 )
-def test_a_branch_that_takes_anything_does_not_lift_the_size_caps(branch, value, says):
-    schema = _one({"oneOf": [branch, {"type": ["object", "string"]}]}, **_DEEP_DEFS)
+def test_only_a_value_the_schema_forbids_is_a_miss(keyword, branch, value, says):
+    loop = {"$defs": {"loop": {"$ref": "#/$defs/loop"}}}
+    # ``anyOf`` needs one match, so a branch only this check cannot decide changes nothing.
+    undecided = says.startswith("safely") or says == "unknown field"
+    schema = _one({keyword: [branch, {}]}, **loop)
+    if not says or (undecided and keyword == "anyOf"):
+        validate_mcp_tool_arguments({"a": value}, schema)
+        schema = _one({"anyOf": [branch, {"const": 0}]}, **loop)
+        says = says or "matches none"
     with pytest.raises(ValidationError, match=says):
         validate_mcp_tool_arguments({"a": value}, schema)
+
+
+@pytest.mark.parametrize("undecided_first", [True, False])
+@pytest.mark.parametrize(
+    "keyword, other, says",
+    [
+        pytest.param("anyOf", {"type": "string"}, "", id="anyOf-another-accepts"),
+        pytest.param("anyOf", {"type": "null"}, "safely evaluated", id="anyOf-none-accepts"),
+        pytest.param("oneOf", {"type": "string"}, "safely evaluated", id="oneOf-another-accepts"),
+        pytest.param("oneOf", {"type": "null"}, "safely evaluated", id="oneOf-none-accepts"),
+    ],
+)
+def test_a_pattern_not_run_on_a_long_text(keyword, other, says, undecided_first):
+    branches = [_ADMIN, other] if undecided_first else [other, _ADMIN]
+    schema = _one({keyword: branches})
+    if not says:
+        validate_mcp_tool_arguments({"a": "x" * 5000}, schema)
+        return
+    with pytest.raises(ValidationError, match=says):
+        validate_mcp_tool_arguments({"a": "x" * 5000}, schema)
+
+
+@pytest.mark.parametrize(
+    "value, says",
+    [
+        pytest.param(_nest(jsa._MCP_ARGS_MAX_DEPTH), "nesting depth", id="deep"),
+        pytest.param({"s": ["x" * (jsa._MCP_ARGS_MAX_STRING + 1)]}, "max length", id="long"),
+    ],
+)
+@pytest.mark.parametrize(
+    "sub",
+    [
+        pytest.param(True, id="true"),
+        pytest.param({"type": "object"}, id="plain"),
+        pytest.param({"additionalProperties": True}, id="extra"),
+        pytest.param({"anyOf": [{"additionalProperties": {}}, True]}, id="anyOf"),
+        pytest.param({"oneOf": [{"additionalProperties": _DEEP}, True]}, id="oneOf"),
+        pytest.param({"$ref": "#/$defs/deep"}, id="ref"),
+    ],
+)
+def test_the_size_caps_hold_whatever_the_schema_says(sub, value, says):
+    root = {"properties": {"o": sub}, **_DEEP_DEFS}
+    with pytest.raises(ValidationError, match=says):
+        validate_mcp_tool_arguments({"o": value}, root)
+
+
+def test_a_type_list_with_an_unknown_name_still_takes_what_a_known_one_names():
+    schema = _one({"type": ["int", "string"]})
+    validate_mcp_tool_arguments({"a": "s"}, schema)
+    with pytest.raises(jsa.SchemaUnusable, match="unknown type"):
+        validate_mcp_tool_arguments({"a": 1}, schema)
+
+
+_WORDS = {"type": "array", "items": {"type": "string", "pattern": "^x"}}
+
+
+@pytest.mark.parametrize(
+    "sub, metered",
+    [
+        pytest.param({"$ref": "#/$defs/o"}, True, id="ref"),
+        pytest.param({"anyOf": [{"$ref": "#/$defs/o"}, {"type": "null"}]}, True, id="branch"),
+        pytest.param({"properties": {"words": _WORDS}}, False, id="plain"),
+    ],
+)
+def test_the_budget_holds_below_a_ref_through_properties_and_items(monkeypatch, sub, metered):
+    asked = []
+    monkeypatch.setattr(jsa, "_bounded_pattern_search", lambda p, v: asked.append(v) or True)
+    most = jsa._MCP_ARGS_MAX_STEPS // jsa._MCP_ARGS_PATTERN_STEPS
+    schema = _one(sub, **{"$defs": {"o": {"properties": {"words": _WORDS}}}})
+    value = {"a": {"words": [f"x{i}" for i in range(most + 1)]}}
+    if not metered:
+        validate_mcp_tool_arguments(value, schema)
+        assert len(asked) == most + 1
+        return
+    with pytest.raises(ValidationError, match="too many steps"):
+        validate_mcp_tool_arguments(value, schema)
+    assert len(asked) <= most
+
+
+@pytest.mark.parametrize("sub", [{"$ref": "#/$defs/i"}, {"anyOf": [_INT, {"type": "null"}]}])
+def test_the_budget_ends_with_the_ref_or_alternatives_it_was_opened_for(monkeypatch, sub):
+    monkeypatch.setattr(jsa, "_MCP_ARGS_MAX_STEPS", 20)
+    schema = {
+        "properties": {"r": sub, "plain": {"type": "array", "items": _INT}},
+        "$defs": {"i": _INT},
+    }
+    validate_mcp_tool_arguments({"r": 1, "plain": [1] * 60}, schema)
+
+
+def test_a_true_schema_below_a_ref_is_charged(monkeypatch):
+    monkeypatch.setattr(jsa, "_MCP_ARGS_MAX_STEPS", 20)
+    schema = _one({"$ref": "#/$defs/l"}, **{"$defs": {"l": {"type": "array", "items": True}}})
+    with pytest.raises(ValidationError, match="too many steps"):
+        validate_mcp_tool_arguments({"a": [1] * 30}, schema)
 
 
 @pytest.mark.parametrize(
@@ -331,23 +450,20 @@ def test_a_branch_that_takes_anything_does_not_lift_the_size_caps(branch, value,
         pytest.param({"type": "object"}, {f"k{i}": 0 for i in range(3200)}, id="members"),
         pytest.param({"uniqueItems": True}, ["x" * 3200], id="compared"),
         pytest.param({"type": "string", "pattern": "^x"}, "x", id="pattern-child"),
+        pytest.param({"enum": [*range(3200), "x"]}, "x", id="long-enum"),
+        pytest.param({"properties": {f"k{i}": {} for i in range(3200)}}, {}, id="long-schema"),
+        pytest.param({"const": [[0] * 3200]}, [[0] * 3200], id="const"),
     ],
 )
 def test_a_step_that_grows_with_the_value_costs_more_steps(monkeypatch, branch, value):
     monkeypatch.setattr(jsa, "_bounded_pattern_search", lambda p, v: True)
     schema = _one({"anyOf": [branch, {"type": "null"}]})
     monkeypatch.setattr(jsa, "_MCP_ARGS_MAX_STEPS", 90)
-    with pytest.raises(jsa.SchemaUnusable, match="too many steps"):
+    with pytest.raises(ValidationError, match="too many steps"):
         validate_mcp_tool_arguments({"a": value}, schema)
     validate_mcp_tool_arguments({"a": value}, _one(branch))
     monkeypatch.setattr(jsa, "_MCP_ARGS_MAX_STEPS", 210)
     validate_mcp_tool_arguments({"a": value}, schema)
-
-
-def test_any_of_takes_a_value_another_branch_accepts_beside_an_undecided_one():
-    validate_mcp_tool_arguments({"a": _LONG}, _one({"anyOf": [_ADMIN, {"type": "string"}]}))
-    with pytest.raises(ValidationError, match="could not be safely evaluated"):
-        validate_mcp_tool_arguments({"a": _LONG}, _one({"anyOf": [_ADMIN, {"type": "null"}]}))
 
 
 def test_a_branch_that_also_breaks_a_rule_is_a_miss_whatever_came_first():
