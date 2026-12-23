@@ -38,6 +38,7 @@ import logging
 import re
 import time
 from collections import Counter
+from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from kiro_crew import routing_core
@@ -161,6 +162,54 @@ def watch_identity(loop: Any) -> str:
     if monitor is not None and not getattr(loop, "gate", False):
         return monitor_watch_id(kind, str(getattr(monitor, "target", "") or ""))
     return PROMPT_WATCH
+
+
+def screen_closed(svc: Any, rows: list[Any], render: Callable[[object], str]) -> list[Any]:
+    """The stored extra watches that may arm now, judged by each session's saved state.
+
+    A close drops its slot's held rows only after it committed (``forget_held``); a
+    failed write, a crash between the two, or an older build can still leave one on
+    disk. So the decision is taken where a row becomes live, from the PERSISTED
+    closed marker the close commits (``session_closed`` reads it; a reopen clears it):
+
+    - closed: the row is dropped and the store marked for a write, never armed;
+    - open (loaded or not): it arms;
+    - unknown (an unreadable or missing marker): it stays held, unarmed, and is
+      logged; a row is never deleted on a state that could not be read.
+    """
+    resolver = getattr(svc, "_session_closed_resolver", None)
+    if resolver is None:
+        return rows
+    from kiro_crew.autonudge_service.model import is_channel_key
+
+    keep: list[Any] = []
+    for raw in rows:
+        slot = str(raw.get("slot_key") or "") if isinstance(raw, dict) else ""
+        if not slot or is_channel_key(slot):
+            keep.append(raw)
+            continue
+        try:
+            closed = resolver(slot)
+        except Exception:  # noqa: BLE001 - an unknown state holds the row
+            closed = None
+        if closed is False:
+            keep.append(raw)
+        elif closed is True:
+            svc._store_dirty = True
+            logger.info(
+                "autonudge: watch %s on %s dropped: its session was closed",
+                render(raw.get("id")),
+                render(slot),
+            )
+        else:
+            svc._store.held_watches.append(deepcopy(raw))
+            logger.warning(
+                "autonudge: watch %s on %s is held: its session's closed state could not "
+                "be read; it will not run until a restart can read it",
+                render(raw.get("id")),
+                render(slot),
+            )
+    return keep
 
 
 def warn_held(rows: list[Any], render: Callable[[object], str]) -> None:

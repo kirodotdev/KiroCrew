@@ -479,6 +479,7 @@ class AutoNudgeService:
         pull_remote_reports: Callable[[str], Awaitable[Any]] | None = None,
         worker_background: Callable[[str], float | None] | None = None,
         slot_running: Callable[[str], bool] | None = None,
+        session_closed: Callable[[str], bool | None] | None = None,
     ) -> None:
         self._base_dir = base_dir or config_dir()
         # The durable store's state and file protocol (see autonudge_service.store).
@@ -511,6 +512,11 @@ class AutoNudgeService:
         #: different question: a closed worker is stale AT ONCE, where an idle one waits
         #: out the staleness window. Absent means "not closed", which keeps the window.
         self._worker_closed_resolver = worker_closed
+        #: ``slot_key -> its session's PERSISTED closed marker``: True closed, False
+        #: open, None unknown (unreadable or missing). Read only when a stored extra
+        #: watch is about to arm (``autonudge_watches.screen_closed``). ``None``
+        #: (no resolver, as in a tool process) arms them as stored.
+        self._session_closed_resolver = session_closed
         #: ``session_key -> seconds since its harness last launched background work``.
         #: Injected for the same reason; read only for a stall wake's text, so it
         #: never changes whether that wake fires. ``None`` leaves the text without it.

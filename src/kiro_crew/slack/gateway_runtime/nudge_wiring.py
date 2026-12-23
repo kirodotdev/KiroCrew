@@ -655,6 +655,15 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
 
         return session_background_launch_secs(self.dashboard_state, session_key)
 
+    def _session_closed(slot_key: str) -> bool | None:
+        """The PERSISTED closed marker of *slot_key*'s session: what a close commits
+        and a reopen clears, read from the transcript's metadata (not the slot
+        table). None when it cannot be read or there is no transcript. BLOCKING:
+        the service asks it from its load, which runs off the event loop."""
+        from kiro_crew.session_closed_marker import persisted_session_closed
+
+        return persisted_session_closed(getattr(self, "conv_log", None), slot_key)
+
     def _slot_turn_running(slot_key: str) -> bool:
         """Whether the dashboard slot *slot_key* has a turn running or admitted.
 
@@ -691,6 +700,7 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         pull_remote_reports=_pull_remote_reports,
         worker_background=_worker_slot_background,
         slot_running=_slot_turn_running,
+        session_closed=_session_closed,
     )
 
     def _monitor_owner_session_id(loop: NudgeLoop) -> str:

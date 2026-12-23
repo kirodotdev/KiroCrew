@@ -684,3 +684,112 @@ async def test_a_stopped_pr_watch_is_met_again_under_another_capitalization(svc,
     )
     assert existing is mixed
     assert mixed.monitor.target == "https://github.com/Acme/Widgets/pull/1"
+
+
+async def _armed_then_held(svc, monkeypatch, tmp_path):
+    """A primary PR watch plus a sibling prompt watch, held by a restart with watches
+    off; answers the sibling's id."""
+    _mode(monkeypatch, "on")
+    await svc.start()
+    await _arm(svc, PR_A)
+    sibling = await svc.add(
+        slot_key=SLOT, message="check", idle_secs=1800, max_cycles=48, replace_existing=False
+    )
+    svc.stop()
+    return sibling.id
+
+
+async def _restart_on(monkeypatch, tmp_path, closed):
+    _mode(monkeypatch, "on")
+    service = AutoNudgeService(base_dir=tmp_path, session_closed=closed)
+    await service.start()
+    return service
+
+
+@pytest.mark.asyncio
+async def test_a_failed_held_drop_cannot_reopen_a_closed_session(svc, monkeypatch, tmp_path):
+    sibling = await _armed_then_held(svc, monkeypatch, tmp_path)
+    _mode(monkeypatch, "off")
+    held = AutoNudgeService(base_dir=tmp_path)
+    try:
+        await held.start()
+
+        async def refuse(*a, **k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(held, "_persist_locked", refuse)
+        with pytest.raises(OSError):
+            await held.forget_held(SLOT)
+        assert len(held._store.held_watches) == 1  # still on disk, as the close left it
+    finally:
+        held.stop()
+    reopened = await _restart_on(monkeypatch, tmp_path, lambda slot: True)
+    try:
+        assert reopened.get_by_id(sibling) is None
+        assert reopened._store.held_watches == []
+    finally:
+        reopened.stop()
+    reread = await _restart_on(monkeypatch, tmp_path, lambda slot: True)
+    try:
+        assert reread.get_by_id(sibling) is None  # dropped from disk, not just skipped
+    finally:
+        reread.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_crash_between_close_and_drop_leaves_no_live_row(svc, monkeypatch, tmp_path):
+    sibling = await _armed_then_held(svc, monkeypatch, tmp_path)
+    # The close committed and the process died before forget_held ran.
+    reopened = await _restart_on(monkeypatch, tmp_path, lambda slot: slot == SLOT)
+    try:
+        assert reopened.get_by_id(sibling) is None
+    finally:
+        reopened.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_reopened_or_unloaded_session_still_arms_its_watch(svc, monkeypatch, tmp_path):
+    sibling = await _armed_then_held(svc, monkeypatch, tmp_path)
+    reopened = await _restart_on(monkeypatch, tmp_path, lambda slot: False)
+    try:
+        assert reopened.get_by_id(sibling).active is True
+    finally:
+        reopened.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_closed_marker_holds_the_watch_unarmed(
+    svc, monkeypatch, tmp_path, caplog
+):
+    sibling = await _armed_then_held(svc, monkeypatch, tmp_path)
+
+    def unreadable(slot):
+        raise OSError("transcript locked")
+
+    for closed in (lambda slot: None, unreadable):
+        reopened = await _restart_on(monkeypatch, tmp_path, closed)
+        try:
+            assert reopened.get_by_id(sibling) is None
+            assert [row["id"] for row in reopened._store.held_watches] == [sibling]
+        finally:
+            reopened.stop()
+    assert "closed state could not be read" in caplog.text
+    reopened = await _restart_on(monkeypatch, tmp_path, lambda slot: False)
+    try:
+        assert reopened.get_by_id(sibling).active is True  # never deleted on unknown
+    finally:
+        reopened.stop()
+
+
+def test_the_gateway_reads_the_closed_marker_the_close_commits(tmp_path):
+    from kiro_crew.history import ConversationLog
+    from kiro_crew.session_closed_marker import persisted_session_closed
+
+    log = ConversationLog(base_dir=tmp_path)
+    assert persisted_session_closed(None, SLOT) is None
+    assert persisted_session_closed(log, SLOT) is None  # no transcript yet
+    log.append("dashboard:" + SLOT, "user", "hi")
+    log.update_metadata("dashboard:" + SLOT, {"closed": True})
+    assert persisted_session_closed(log, SLOT) is True
+    log.update_metadata("dashboard:" + SLOT, {"closed": False})
+    assert persisted_session_closed(log, SLOT) is False

@@ -249,4 +249,8 @@ async def _forget_held_watches(name: str) -> None:
         if svc is not None:
             await svc.forget_held(name)
     except Exception:
+        # Safe to report the close as done: a held row left on disk can never arm
+        # into this session, because the load that would arm it first reads the
+        # session's persisted closed marker and drops the row
+        # (``autonudge_watches.screen_closed``).
         logger.warning("held watch drop after slot close failed", exc_info=True)

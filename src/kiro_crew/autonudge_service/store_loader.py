@@ -572,6 +572,10 @@ def _load(self: AutoNudgeService) -> None:
         self._store.held_watches = deepcopy(watch_rows)
         watches.warn_held(watch_rows, redact_store_value)
         watch_rows = []
+    if watch_rows:
+        # About to arm: a row whose session the user closed is dropped here, so a
+        # close whose own held-row drop never reached the disk cannot reopen it.
+        watch_rows = watches.screen_closed(self, watch_rows, redact_store_value)
     watch_row_ids = {id(raw) for raw in watch_rows}
     store_rows = store_rows + watch_rows
     # The store is agent-writable, so only a row whose digest the gateway recorded at
