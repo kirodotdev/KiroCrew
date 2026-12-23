@@ -800,7 +800,7 @@ def test_a_stop_during_the_throttle_hold_drops_the_held_retry(monkeypatch) -> No
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
     started: list[str] = []
 
-    async def start_next(state, slot):
+    async def start_next(state, slot, **_kw):
         started.append(slot.key)
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", start_next)
@@ -890,7 +890,7 @@ def test_a_signed_out_release_whose_trace_fails_waits_with_the_signed_out(monkey
     rec.state.push_slots_update = lambda: None
     released: list[str] = []
 
-    async def start_next(_state, slot):
+    async def start_next(_state, slot, **_kw):
         released.append(slot.key)
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", start_next)

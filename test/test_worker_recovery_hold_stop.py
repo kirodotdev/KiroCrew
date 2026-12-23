@@ -60,7 +60,7 @@ def _setup(tmp_path, monkeypatch, clock: ManualClock | None = None):
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
     started: list[str] = []
 
-    async def start_next(_state, s):
+    async def start_next(_state, s, **_kw):
         started.append(s.key)
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", start_next)
@@ -231,7 +231,7 @@ def test_a_stop_while_a_retry_is_held_again_drops_it(tmp_path, monkeypatch):
 
     state, slot, turn, _started = _setup(tmp_path, monkeypatch)
 
-    async def fails(_state, _slot):
+    async def fails(_state, _slot, **_kw):
         raise RuntimeError("drain failed")
 
     async def main() -> dict:
@@ -256,7 +256,7 @@ def test_a_handled_stop_never_drops_a_persons_resume_at_a_later_release(tmp_path
 
     state, slot, turn, started = _setup(tmp_path, monkeypatch)
 
-    async def dequeue_then_raise(_state, s):
+    async def dequeue_then_raise(_state, s, **_kw):
         s.queue_pop(0)
         raise RuntimeError("raised after the dequeue")
 
@@ -281,7 +281,7 @@ def test_a_handled_stop_never_drops_a_persons_resume_at_a_later_release(tmp_path
 
 
 def _record_start(started):
-    async def start(state, s):
+    async def start(state, s, **_kw):
         if not s._queue or wr.holding(state, s):
             return False  # held, or nothing queued: as the real drain answers
         started.append(s._queue[0].get("kind"))
@@ -385,9 +385,9 @@ async def _row_release_running(clock, state, slot, rec, replies):
 
     drain = ch._start_next_queued_turn
 
-    async def stopped_during_the_drain(st, s):
+    async def stopped_during_the_drain(st, s, **kw):
         await _stop(st, s, replies)  # at the drain's own awaits, before its dequeue
-        return await drain(st, s)
+        return await drain(st, s, **kw)
 
     ch._start_next_queued_turn = stopped_during_the_drain
     try:
@@ -403,7 +403,7 @@ async def _row_held_again(clock, state, slot, rec, replies):
 
     drain = ch._start_next_queued_turn
 
-    async def fails(_st, _s):
+    async def fails(_st, _s, **_kw):
         raise RuntimeError("drain failed")
 
     ch._start_next_queued_turn = fails
@@ -427,7 +427,7 @@ async def _row_miss_reads_the_item(clock, state, slot, rec, replies):
     drain, read = ch._start_next_queued_turn, wr.open_item
     loop = asyncio.get_running_loop()
 
-    async def fails(_st, _s):
+    async def fails(_st, _s, **_kw):
         raise RuntimeError("drain failed")
 
     sent: list[bool] = []
@@ -480,7 +480,7 @@ def test_a_stop_at_every_point_of_a_held_retry(point, tmp_path, monkeypatch):
     started: list[str] = []
     record = _record_start(started)
 
-    async def start(st, s) -> bool:
+    async def start(st, s, **_kw) -> bool:
         if not await record(st, s):
             return False
         task = MagicMock()
@@ -544,7 +544,7 @@ def _failing_releases(monkeypatch, rec, slot, n, *, before_raise=None):
     rung: list[int] = []
     monkeypatch.setattr(chat_runner, "_ring_turn_died", lambda *_a: rung.append(1))
 
-    async def fails(st, s):
+    async def fails(st, s, **_kw):
         if before_raise is not None:
             before_raise(st, s)
         raise RuntimeError("drain failed")
