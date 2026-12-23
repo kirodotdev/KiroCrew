@@ -52,7 +52,9 @@ from aiohttp import web
 # The work-ledger routes' facade, never one of its owners or the store: the caller
 # gate, the refusals and the item read and decide all come through it.
 from kiro_crew.dashboard.handlers import fabric_work_ledger_grant as grant_routes
+from kiro_crew.dashboard.handlers import fabric_work_ledger_read
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.work_board_summary import steer_pending
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
@@ -405,7 +407,7 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
         # A grant whose reload failed is on the record and not in the running worker: asked
         # for again, it is delivered again.
         failed = _undelivered(state)
-        names = added or failed.get(getattr(slot, "key", ""), [])
+        names = list(dict.fromkeys([*failed.get(getattr(slot, "key", ""), []), *added]))
         if not names:
             return web.json_response(
                 {"ok": True, "item_id": item_id, "servers_added": [], "already_granted": held}
@@ -491,7 +493,8 @@ async def _answer(state: Any, key: str, item: Any, names: list[str]) -> str:
 
     Best-effort: ``""`` when written, else why not; the grant stands either way. Skipped
     when, under the board lock, the item is closed or bound to another worker, holds an
-    ask, or was decided or reported on since the grant read it: no answer replaces another.
+    ask or a person's steer the conductor has not decided on, or was decided or reported on
+    since the grant read it: no answer replaces another.
     """
 
     async def same() -> web.Response | None:
@@ -502,6 +505,10 @@ async def _answer(state: Any, key: str, item: Any, names: list[str]) -> str:
             return routes._refuse_409(ITEM_CHANGED, "the item closed or holds an ask")
         if [getattr(now, m) for m in marks] != [getattr(item, m) for m in marks]:
             return routes._refuse_409(ITEM_CHANGED, "the item was decided, reported on or rebound")
+        # A steer moves no field, and a decide would mark it as read.
+        tails = await asyncio.to_thread(fabric_work_ledger_read.open_tails, key, [now])
+        if steer_pending(tails[now.item_id]):
+            return routes._refuse_409(ITEM_CHANGED, "a person's steer waits for your own decide")
         return None
 
     try:

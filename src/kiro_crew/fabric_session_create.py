@@ -291,7 +291,8 @@ def take_back_edge(child: Any) -> None:
 
     A second ``session/spawned`` marked ``withdrawn`` goes to the creator's log behind the
     first, so the session tree and the creator's workers panel drop the child, after a
-    restart too. Queued, not waited for: the caller is already answering a failure.
+    restart too. Queued, not waited for: the caller is already answering a failure. A
+    follow-on job, which the writer never refuses for memory: a lost one leaves the child.
     """
     if child not in _EDGE_WRITTEN:
         return
@@ -299,19 +300,20 @@ def take_back_edge(child: Any) -> None:
     creator_sid = str(getattr(child, "_created_by_sid", "") or "")
     child_slot = child.key
 
-    def settled(wrote: bool) -> None:
-        if wrote:
-            from kiro_crew.crew_log.spawn_eviction_fabric import withdraw_spawned
+    def write() -> None:
+        from kiro_crew.crew_log.spawn_eviction_fabric import withdraw_spawned
 
-            withdraw_spawned(creator_sid, child_slot)
+        if (log := crew_log_emit._handle(creator_sid)) is None:
+            return
+        entry = log.append("session/spawned", data, src="gateway")
+        crew_log_emit._note_eager(entry, "session/spawned", creator_sid, data)
+        withdraw_spawned(creator_sid, child_slot)
 
-    crew_log_emit._write(
-        creator_sid,
-        "session/spawned",
-        {"child": {"slot": child_slot}, "withdrawn": True},
-        src="gateway",
-        on_settled=settled,
-    )
+    if creator_sid and crew_log_emit.enabled():
+        from kiro_crew.crew_log.writer import WriteJob
+
+        data = {"child": {"slot": child_slot}, "withdrawn": True}
+        crew_log_emit._hand_over(creator_sid, WriteJob.follow_on(write, "withdrawing a spawn"))
 
 
 async def fork_edge(landed: list[bool], caller_key: str, child: Any) -> bool:
