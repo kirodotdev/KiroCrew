@@ -844,10 +844,11 @@ commands cannot reach the user service manager or the session and accessibility
 buses, because their sockets are masked when the sandbox starts. A host process
 that removes the session bus socket and binds a new one at the same name makes
 the new one reachable to a sandbox started earlier (the manager's own socket sits
-in a directory masked whole, which that does not undo), and a session bus on an
-abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
-signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
-covered by this control.
+in a directory masked whole, which that does not undo). A session bus or an
+accessibility bus on an abstract socket has no name to mask, and the sandbox
+shares the host's network namespace, so either stays reachable. Scoping the
+sandbox's abstract sockets and signals with Landlock (kernel 6.12+) would close
+both abstract-socket cases; the macOS backend is not covered by this control.
 
 **Windows interop stays on inside the sandbox under WSL 2.** WSL 2 lets a Linux
 program start a Windows program (`explorer.exe`, `clip.exe`, `code`, any `.exe`

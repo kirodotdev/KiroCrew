@@ -132,6 +132,15 @@ WIDENING_MODES = frozenset({"trust", "trust_reads", "approve_for_me"})
 NOT_SAVED_CODE = "mode_not_saved"
 
 
+def notify_may_not_be_saved(state: Any) -> None:
+    """Ring the safety notice for an approval-mode change the disk did not confirm."""
+    from kiro_crew import kept_grants
+
+    state.notify(
+        "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
+    )
+
+
 def not_saved_response() -> web.Response:
     """503 for a widening pick refused because its record could not be saved."""
     return web.json_response(

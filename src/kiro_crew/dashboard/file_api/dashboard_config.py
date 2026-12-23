@@ -804,6 +804,9 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 section[_field] = _value
             return data
 
+        # False once a refused directory sync leaves the replaced file's survival
+        # across a power loss unconfirmed.
+        synced = True
         try:
             async with _get_config_lock():
                 durable = "default_approval_mode" in updates
@@ -816,10 +819,13 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                             lambda: fsync_dir(_lock_target(config_path()).parent)
                         )
                     except OSError:
+                        # The file is already replaced and the config cache
+                        # invalidated, so the new default is in effect: answered
+                        # as saved but unconfirmed, as the All chats press answers.
                         logger.warning(
                             "Could not sync the new-chat default's directory", exc_info=True
                         )
-                        raise
+                        synced = False
         except asyncio.CancelledError:
             # Cancellation (client disconnect / gateway shutdown) during the
             # off-thread write does NOT hit the `except Exception` below
@@ -877,9 +883,22 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=500,
             )
-        _sel().log_tool_invocation(
-            session_key="dashboard", tool_name="dashboard_config_write", outcome="success"
-        )
+        if synced:
+            _sel().log_tool_invocation(
+                session_key="dashboard", tool_name="dashboard_config_write", outcome="success"
+            )
+        else:
+            from kiro_crew.dashboard import mode_scope
+
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="success",
+                error="dir_sync_refused",
+            )
+            state = request.app.get("state")
+            if state is not None:
+                mode_scope.notify_may_not_be_saved(state)
         chips_written = updates.get("session_card_source_links")
         if isinstance(chips_written, bool):
             # Publish the new value NOW instead of leaving it to the next
@@ -912,7 +931,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 # round picks the value up within one TTL. Failing the request
                 # here would report a saved setting as unsaved.
                 logger.debug("chip-switch snapshot publish failed", exc_info=True)
-        return web.json_response({"ok": True})
+        return web.json_response({"ok": True} if synced else {"ok": True, "saved": False})
     _sel().log_tool_invocation(
         session_key="dashboard", tool_name="dashboard_config_read", outcome="success"
     )

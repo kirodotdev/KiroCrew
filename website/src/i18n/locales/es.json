@@ -22367,6 +22367,7 @@
         "applied_not_saved_one": "Se aplicó a {{count}} chat abierto, pero {{productName}} no pudo guardar el valor predeterminado.",
         "applied_not_saved_many": "Se aplicó a {{count}} chats abiertos, pero {{productName}} no pudo guardar el valor predeterminado.",
         "applied_not_saved_other": "Se aplicó a {{count}} chats abiertos, pero {{productName}} no pudo guardar el valor predeterminado.",
+        "saved_not_synced": "El valor predeterminado cambió, pero un corte de luz podría deshacerlo.",
         "apply_changed": "Otra ventana cambió el predeterminado. Esta página ahora lo muestra.",
         "apply_loading": "Disponible cuando se hayan cargado tus chats.",
         "policy_fallback": "La política de tu organización bloquea {{mode}}, así que los chats nuevos empiezan en Normal.",

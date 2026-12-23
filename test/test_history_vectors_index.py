@@ -11,6 +11,7 @@ while it still prunes a store that an earlier flag-on pass filled.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import time
@@ -58,7 +59,9 @@ def _pass(base: Path) -> dict[str, int]:
     log = ConversationLog(base_dir=base)
     store = chunking.vector_store_for(base)
     try:
-        return chunking.backfill_chunks(log, store, _TOKENIZER)
+        return chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
     finally:
         store.close()
 
@@ -180,7 +183,9 @@ class TestChunkPass:
         log = ConversationLog(base_dir=tmp_path)
         store = chunking.vector_store_for(tmp_path)
         try:
-            report = chunking.backfill_chunks(log, store, None)
+            report = chunking.backfill_chunks(
+                log, store, None, budget_secs=math.inf  # flake-ok: no budget, not a wait
+            )
         finally:
             store.close()
 
@@ -224,14 +229,22 @@ class TestChunkPass:
         _write(tmp_path, "s", "some words")
         log = ConversationLog(base_dir=tmp_path)
         store = chunking.vector_store_for(tmp_path)
-        chunking.backfill_chunks(log, store, _TOKENIZER)
+        chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
         _write(tmp_path, "s", "some words", mode="incognito")
         monkeypatch.setattr(history_vectors, "wal_truncated", lambda conn: False)
 
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["remaining"] == 1
+        report = chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
+        assert report["remaining"] == 1
 
         monkeypatch.setattr(history_vectors, "wal_truncated", lambda conn: True)
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["remaining"] == 0
+        report = chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
+        assert report["remaining"] == 0
         store.close()
 
     def test_a_session_still_being_written_is_deferred(self, tmp_path: Path) -> None:
@@ -278,7 +291,9 @@ class TestChunkPass:
         store = chunking.vector_store_for(tmp_path)
 
         other = chunking.Tokenizer(_TOKENIZER.count_tokens, "words-2")
-        report = chunking.backfill_chunks(log, store, other)
+        report = chunking.backfill_chunks(
+            log, store, other, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
 
         assert report["indexed"] == 1
         store.close()

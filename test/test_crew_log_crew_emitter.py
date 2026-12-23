@@ -311,29 +311,25 @@ def test_a_dispatch_far_behind_the_newest_entry_is_still_found():
 
 
 def test_the_anchor_lookup_makes_one_pass_even_when_it_finds_nothing(monkeypatch):
-    """A miss must not read the log twice.
-
-    ``CrewLog.iter_from`` walks from the first segment and decodes every entry,
-    dropping the ones below its seq afterwards, so a "recent entries" start is not
-    a cheaper read -- and a two-step window whose first step misses pays for that
-    same full parse twice, on the common path for an aged anchor.
-    """
+    """A miss must not read the log twice, and a later miss resumes at the last point."""
     _seed_session()
     emit.on_crew_dispatch(CREW, DISPATCH_DATA)
     for name in ("a", "b", "c"):
         emit.on_crew_dispatch(
             CREW, {"item": f"it_{name}", "target": {"kind": "crew", "name": name}}
         )
-    calls: list[int] = []
-    real = emit._newest_dispatch_for
+    calls: list[tuple[int, bool]] = []
+    real = emit._walk_dispatches
 
-    def counted(log, item, start):
-        calls.append(start)
-        return real(log, item, start)
+    def counted(log, start, resume, *rest):
+        calls.append((start, resume is not None))
+        return real(log, start, resume, *rest)
 
-    monkeypatch.setattr(emit, "_newest_dispatch_for", counted)
+    monkeypatch.setattr(emit, "_walk_dispatches", counted)
     emit.on_crew_report(CREW, {"item": "it_absent", "status": "done"}, cite_unit=WORKER_UNIT)
-    assert calls == [1], f"one pass from seq 1, never a second: {calls}"
+    assert calls == [(1, False)], f"one pass from seq 1, never a second: {calls}"
+    emit.on_crew_report(CREW, {"item": "it_absent", "status": "done"}, cite_unit=WORKER_UNIT)
+    assert calls[1:] == [(4, True)], f"a resumed walk from the last entry read: {calls}"
 
 
 def test_a_report_for_an_item_no_dispatch_named_stays_unthreaded():

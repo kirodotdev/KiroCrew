@@ -783,7 +783,8 @@ class DashboardState:
         # waiter that arrives after it still sees it. From then on, every tab the
         # startup restore and the channel reconciler's first complete pass rebuilt
         # is in ``_slots`` and published to the surface registry. The gateway
-        # holds the boot orphan sweep's notices until it is set (``run()``).
+        # holds the boot orphan sweep's notices until it is set (``run()``), and
+        # ``dashboard.saved_chats_gate`` holds the walks of the user's history.
         self.startup_tabs_rebuilt: asyncio.Event = asyncio.Event()
         # The slot each connected owner dashboard reports in the foreground, by
         # connection (``slot_retention.note_foreground``). The idle sweep never

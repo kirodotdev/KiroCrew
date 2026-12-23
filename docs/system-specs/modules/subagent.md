@@ -3524,9 +3524,11 @@ calls -- the restore of a continuation's protected memory mode (`restore_memory_
 the inherited approval policy, the shared or dedicated session acquisition,
 the cleanup identity, the refusal of a run whose model pin the session withheld
 (`refuse_withheld_pin`), the child's memory and folder steering, the spawn records,
-the `AgentSpawn`/`UserPromptSubmit` hooks, and on a new claude session the line
-naming a named agent's `model` pin it does not apply, prepended to
-the prompt and logged as a warning (`spec_builtin_tools_notice`) -- are plain functions in `turn_session.py`,
+the `AgentSpawn`/`UserPromptSubmit` hooks, and on a new session the line
+naming a named agent's `model` pin a claude session does not apply, or the KAS start
+notice's line that the agent's own file refuses every shell command (also added to the
+run's `guard_note`, so its completion and `spawn_status` carry it), prepended to
+the prompt and logged as a warning (`session_start_notice`) -- are plain functions in `turn_session.py`,
 which read the names tests patch on `kiro_crew.subagent` through a call-time
 `sys.modules` lookup, and which is not an owner: every `run_*.py` sibling is one),
 `run_yields.py` (the

@@ -530,11 +530,17 @@ def settle_cancelled_requeue(
     _mark_retracted(state, slot, record)
 
 
-def forget_refused_steer(slot: "_ChatSlot") -> None:
-    """A queued message was cancelled: with none left, the client ends no turn for the
-    steer it refused. Only a client whose turn can end for one has the method."""
+def forget_refused_steer(slot: "_ChatSlot", text: str) -> None:
+    """The queued message *text* was cancelled: the client ends no turn for the steer of it
+    that it refused, nor for any other once no message is left. Only a client whose turn
+    can end for one has the method."""
     forget = getattr(slot._acp_client, "forget_refused_steer", None)
-    if forget is not None and not slot._queue and not slot._pending_steers:
+    if forget is None:
+        return
+    if slot._queue or slot._pending_steers or slot._deferred_steers:
+        # The queue holds the raw text; the client may have been handed the guided form.
+        forget(text, responsive_chat.RESPONSE_GUIDANCE + text)
+    else:
         forget()
 
 

@@ -87,6 +87,8 @@ const HOTKEY_KEY = "desktopAgent.hotkey";
  *   (front-app.js `readFrontApp`)
  * @param {() => Promise<boolean>} [deps.openAskApp] open the nested Ask app
  *   (ask-app.js `createAskAppOpener`); answers whether it was opened
+ * @param {() => boolean} [deps.hasAskApp] whether this app's bundle holds one:
+ *   a build may ship without it, and Settings then draws no Open button
  * @param {(url: string, init: object) => Promise<object>} [deps.fetchFn] the
  *   shell's own requests to the gateway (run-stop.js)
  * @param {(line: string) => void} [deps.log]
@@ -114,6 +116,7 @@ function init({
   openExternal = () => {},
   frontApp = async () => null,
   openAskApp = async () => false,
+  hasAskApp = () => false,
   fetchFn,
   log = () => {},
 }) {
@@ -336,7 +339,7 @@ function init({
   async function getConfig() {
     await refresh();
     const settings = stored();
-    return { enabled: settings.enabled, hotkey: settings.hotkey, suggested: SUGGESTED_HOTKEY, offered };
+    return { enabled: settings.enabled, hotkey: settings.hotkey, suggested: SUGGESTED_HOTKEY, offered, askApp: hasAskApp() };
   }
 
   function setConfig(cfg) {
