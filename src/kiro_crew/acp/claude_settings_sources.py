@@ -36,6 +36,10 @@ from kiro_crew.user_json import loads_user_json, loads_user_jsonc
 #: Ceiling on a Claude Code settings file read only to inspect a few keys.
 CLAUDE_SETTINGS_MAX_BYTES = 1 << 20
 
+#: The same for Claude Code's global config, which also holds a record per project, so it
+#: grows with use. It guards the gateway's memory: the whole file is parsed.
+_GLOBAL_CONFIG_MAX_BYTES = 16 << 20
+
 
 def claude_config_dir() -> Path | None:
     """The user's Claude config directory, or None when no home directory resolves.
@@ -52,7 +56,9 @@ def claude_config_dir() -> Path | None:
         return None
 
 
-def read_claude_settings_bytes(path: Path, *, follow_links: bool) -> bytes | None:
+def read_claude_settings_bytes(
+    path: Path, *, follow_links: bool, max_bytes: int = CLAUDE_SETTINGS_MAX_BYTES
+) -> bytes | None:
     """The bytes of a Claude Code settings file, read bounded and non-blocking.
 
     ``O_NONBLOCK`` so a FIFO cannot block the open, a regular-file check on the
@@ -83,17 +89,17 @@ def read_claude_settings_bytes(path: Path, *, follow_links: bool) -> bytes | Non
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > CLAUDE_SETTINGS_MAX_BYTES:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
             return None
         chunks: list[bytes] = []
         total = 0
-        while total <= CLAUDE_SETTINGS_MAX_BYTES:
-            chunk = os.read(fd, CLAUDE_SETTINGS_MAX_BYTES + 1 - total)
+        while total <= max_bytes:
+            chunk = os.read(fd, max_bytes + 1 - total)
             if not chunk:
                 break
             chunks.append(chunk)
             total += len(chunk)
-        if total > CLAUDE_SETTINGS_MAX_BYTES:
+        if total > max_bytes:
             return None
         return b"".join(chunks)
     except OSError:
@@ -430,6 +436,9 @@ def _settings_withhold_user_memory(data: object) -> bool:
     if not isinstance(data, dict):
         return True
     env = data.get("env")
+    if platform_compat.IS_WINDOWS and isinstance(env, dict):
+        # Windows takes a variable's name in any letter case.
+        env = {name.upper(): value for name, value in env.items()}
     return (
         bool(data.get("claudeMdExcludes") or data.get("policyHelper"))
         or (
@@ -440,13 +449,15 @@ def _settings_withhold_user_memory(data: object) -> bool:
     )
 
 
-def _withholds_user_memory(path: Path, *, follow_links: bool = True) -> bool:
+def _withholds_user_memory(
+    path: Path, *, follow_links: bool = True, max_bytes: int = CLAUDE_SETTINGS_MAX_BYTES
+) -> bool:
     """:func:`_settings_withhold_user_memory` for the settings file or plist at *path*.
 
     False when there is none, True when one exists and cannot be read.
     """
     try:
-        raw = read_claude_settings_bytes(path, follow_links=follow_links)
+        raw = read_claude_settings_bytes(path, follow_links=follow_links, max_bytes=max_bytes)
     except FileNotFoundError:
         return False
     if raw is None:
@@ -533,16 +544,24 @@ def a_source_withholds_user_memory(project: str | None) -> bool:
 
     True when a settings file does what :func:`_withholds_user_memory` looks for: the
     files :func:`_a_source_decides` reads, the server-managed copy in the config
-    directory, and the ``settings.local.json`` of a folder above, which Claude Code reads
-    at the repository's root (it reads no ``settings.json`` there); or the device's own
-    policy does (:func:`_device_policy_withholds_user_memory`). The environment is the
-    process's, not the session's: :func:`environment_loads_user_memory`.
+    directory, Claude Code's own global config (``~/.claude.json``, or the older
+    ``.config.json``), whose ``env`` it applies too, and the ``settings.local.json`` of a
+    folder above, which Claude Code reads at the repository's root (it reads no
+    ``settings.json`` there); or the device's own policy does
+    (:func:`_device_policy_withholds_user_memory`). The environment is the process's, not
+    the session's: :func:`environment_loads_user_memory`.
     """
     if _device_policy_withholds_user_memory():
         return True
     config_dir = claude_config_dir()
-    if config_dir is not None and _withholds_user_memory(config_dir / "remote-settings.json"):
-        return True
+    if config_dir is not None:
+        if _withholds_user_memory(config_dir / "remote-settings.json"):
+            return True
+        if any(
+            _withholds_user_memory(path, max_bytes=_GLOBAL_CONFIG_MAX_BYTES)
+            for path in (config_dir / ".config.json", Path.home() / ".claude.json")
+        ):
+            return True
     work_dir = Path(project).expanduser() if project else None
     if work_dir is not None and any(
         _withholds_user_memory(folder / ".claude" / "settings.local.json", follow_links=False)

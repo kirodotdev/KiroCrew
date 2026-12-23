@@ -445,8 +445,11 @@ def _claude_whole_rule(path: Path) -> bytes | None:
     if head is None or len(head) > _CLAUDE_MEMORY_READ_BYTES:
         return None
     opened = head.decode("utf-8", errors="replace").removeprefix("\ufeff").lstrip()
-    if opened.startswith("---") and "paths" in opened[3:].partition("\n---")[0]:
-        return None
+    if opened.startswith("---"):
+        # A quoted key can spell the name with escapes, so a backslash is a doubt.
+        front = opened[3:].partition("\n---")[0]
+        if "paths" in front or "\\" in front:
+            return None
     return head
 
 

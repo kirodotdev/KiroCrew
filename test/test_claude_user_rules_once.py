@@ -51,6 +51,7 @@ RULE = "TEAM-RULE-71c3"
 BODY = f"# Team rule\n\n{RULE}\n"
 PATHS_BODY = f"---\npaths:\n  - '**/*.py'\n---\n{BODY}"
 QUOTED_PATHS_BODY = f'---\n"paths": ["src/**/*.ts"]\n---\n{BODY}'
+ESCAPED_PATHS_BODY = f'---\n"p\\x61ths": ["src/**/*.ts"]\n---\n{BODY}'
 NO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_CLAUDE_MDS"
 BARE_ENV = "CLAUDE_CODE_SIMPLE"
 SAFE_ENV = "CLAUDE_CODE_SAFE_MODE"
@@ -336,6 +337,16 @@ def _settings(payload: str):
     return build
 
 
+def _global_config(name: str, config=None):
+    """Claude Code's own config file, whose ``env`` it applies as it does a setting's."""
+
+    def build(home, monkeypatch):
+        _linked_rule(home)
+        _write(home / name, json.dumps(config or {"env": {SAFE_ENV: "1"}}))
+
+    return build
+
+
 _MANAGED_ONLY = {
     "pluginConfigs": {
         "cc-plugin-agents-md@builtin": {"options": {"instructionFiles": "managed-only"}}
@@ -368,6 +379,7 @@ _LAYOUTS = {
     "same-text": (_same_text, 1),
     "paths-rule": (lambda home, mp: _linked_rule(home, PATHS_BODY), 1),
     "quoted-paths-key": (lambda home, mp: _linked_rule(home, QUOTED_PATHS_BODY), 1),
+    "escaped-paths-key": (lambda home, mp: _linked_rule(home, ESCAPED_PATHS_BODY), 1),
     "excludes": (_settings(json.dumps({"claudeMdExcludes": ["**/team.md"]})), 1),
     "settings-env": (_settings(json.dumps({"env": {NO_MEMORY_ENV: "1"}})), 1),
     "settings-safe-mode": (_settings(json.dumps({"env": {SAFE_ENV: "1"}})), 1),
@@ -377,6 +389,13 @@ _LAYOUTS = {
         1,
     ),
     "other-settings": (_settings(json.dumps({"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}})), 0),
+    "global-config-env": (_global_config(".claude.json"), 1),
+    "older-global-config-env": (_global_config(".claude/.config.json"), 1),
+    "large-global-config": (
+        _global_config(".claude.json", {"projects": "x" * (2 << 20)}),
+        0,
+    ),
+    "global-config": (_global_config(".claude.json", {"numStartups": 3, "env": {}}), 0),
     # Crew's sandbox can hide both folders from the Claude Code process.
     "in-a-masked-folder": (_kept_in(".docker"), 1),
     "through-a-masked-folder": (_through_a_masked_folder, 1),
@@ -989,6 +1008,42 @@ def test_a_windows_policy_that_can_exclude_a_rule_keeps_crews_copy(
     assert not claude_settings_sources._device_policy_withholds_user_memory()
     values[hive] = "{not json" if policy is None else json.dumps(policy)
     assert claude_settings_sources._device_policy_withholds_user_memory() is withheld
+
+
+@pytest.mark.parametrize("windows", [True, False])
+@pytest.mark.parametrize(
+    "env",
+    [
+        {NO_MEMORY_ENV: "1"},
+        {BARE_ENV: "1"},
+        {SAFE_ENV: "1"},
+        {RESTRICTED_ENV: "1"},
+        {"CLAUDE_CODE_ENTRYPOINT": "local-agent"},
+        {"CLAUDE_CONFIG_DIR": "/x"},
+        {"HOME": "/x"},
+        {"USERPROFILE": "/x"},
+    ],
+    ids=lambda env: next(iter(env)),
+)
+def test_windows_takes_a_settings_variable_in_any_letter_case(home, monkeypatch, env, windows):
+    steering = _linked_rule(home).resolve()
+    _write(
+        home / ".claude/settings.json",
+        json.dumps({"env": {name.title(): value for name, value in env.items()}}),
+    )
+    # Only the reading of the settings asks this; the host's own paths stay as they are.
+    monkeypatch.setattr(
+        claude_settings_sources,
+        "platform_compat",
+        types.SimpleNamespace(
+            IS_WINDOWS=windows,
+            claude_code_managed_settings_dir=platform_compat.claude_code_managed_settings_dir,
+        ),
+    )
+    monkeypatch.setattr(
+        claude_settings_sources, "_device_policy_withholds_user_memory", lambda: False
+    )
+    assert (steering in plan.claude_user_memory_files(None)) is not windows
 
 
 def test_a_rule_past_a_bound_keeps_crews_copy(home, monkeypatch):
