@@ -12087,6 +12087,7 @@
       "sessionSummary": {
         "empty_body": "Özet, bir tur bittiğinde yazılır. Bu oturumun özetini almak için bir mesaj gönderin.",
         "empty_generate_body": "Bu oturum henüz özetlenmedi.",
+        "empty_private": "Gizli ve geçici sohbetler özetlenmez.",
         "empty_title": "Henüz özet yok",
         "empty_too_few": "Önce birkaç mesaj gönderin — burada özetlenecek kadar içerik yok.",
         "failed": "Yeniden deneyin; sorun sürerse sayfayı yeniden yükleyin.",

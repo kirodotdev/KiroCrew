@@ -11450,6 +11450,7 @@
       "sessionSummary": {
         "empty_body": "El resumen se escribe cuando termina un turno. Envía un mensaje para obtener uno de esta sesión.",
         "empty_generate_body": "Esta sesión aún no se ha resumido.",
+        "empty_private": "Los chats de incógnito y temporales no se resumen.",
         "empty_title": "Aún no hay resumen",
         "empty_too_few": "Envía un par de mensajes primero — aquí no hay suficiente para resumir.",
         "failed": "Inténtalo de nuevo o recarga la página si sigue fallando.",
