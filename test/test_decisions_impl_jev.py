@@ -321,6 +321,23 @@ class TestSuccessfulParse:
         assert answer.value == "technical"
         assert answer.p == pytest.approx(0.85), "p is the mass behind the chosen option"
         assert answer.confidence == pytest.approx(0.82)
+        assert answer.probabilities == (0.08, 0.85, 0.07)
+
+    def test_a_partial_distribution_keeps_no_vector(self):
+        rec = _Recorder(
+            body=_ok_body(
+                {
+                    "department": {
+                        "type": "choice",
+                        "choice": "technical",
+                        "probabilities": {"technical": 0.85, "sales": 0.07},
+                    }
+                }
+            )
+        )
+        answer = asyncio.run(_run(rec, [CHOICE]))["department"]
+        assert answer.p == pytest.approx(0.85)
+        assert answer.probabilities is None
 
     def test_confidence_is_optional_and_absent_means_none(self):
         """``confidence`` is provider metadata; missing must not read as 0.0."""
@@ -894,6 +911,7 @@ class TestNoulAndScoreParse:
         assert answer.value == pytest.approx(0.2)
         assert answer.p == pytest.approx(0.8), "p is the more likely side's probability"
         assert answer.confidence is None
+        assert answer.probabilities is None
 
     def test_score_value_is_the_weighted_level_and_p_the_likeliest_level(self):
         rec = _Recorder(body=_ok_body({"frustration": _score_body()}))
@@ -901,6 +919,15 @@ class TestNoulAndScoreParse:
         assert answer.value == pytest.approx(1.05)
         assert answer.p == pytest.approx(0.95)
         assert answer.confidence == pytest.approx(0.92)
+        assert answer.probabilities == (0.0, 0.95, 0.05)
+
+    def test_a_score_naming_some_levels_keeps_no_vector(self):
+        rec = _Recorder(
+            body=_ok_body({"frustration": _score_body(probabilities={"1": 0.9, "2": 0.1})})
+        )
+        answer = asyncio.run(_run(rec, [FRUSTRATION]))["frustration"]
+        assert answer.p == pytest.approx(0.9)
+        assert answer.probabilities is None
 
     @pytest.mark.parametrize(
         "raw",
