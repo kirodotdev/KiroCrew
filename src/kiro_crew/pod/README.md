@@ -709,8 +709,10 @@ build will not boot:
      `ExecStopPost=`, see the teardown paragraph above)
    - the unit lacks a directive this build requires (`unit._REQUIRED_DIRECTIVES`:
      `RestartPreventExitStatus=`, which makes a boot refusal terminal, `LimitCORE=`,
-     which keeps a crashed pod from waiting minutes on its core file, and
-     `TimeoutStopSec=`, which bounds a stop; see [Stop timeout](#stop-timeout))
+     which keeps a crashed pod from waiting minutes on its core file,
+     `TimeoutStopSec=`, which bounds a stop; see [Stop timeout](#stop-timeout), and
+     `SyslogLevelPrefix=`, which stops a logged line that starts with `<N>` from
+     setting its own journal priority)
 2. Re-renders the unit with a currently-valid binary (`unit.install_unit(cfg)`)
 3. Runs `daemon-reload`
 4. Audits the self-heal event

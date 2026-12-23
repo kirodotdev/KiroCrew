@@ -33,6 +33,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
@@ -53,8 +54,15 @@ from kiro_crew.computer_use import service, x11_discovery, x11_wire
 from kiro_crew.computer_use.backend import UnsupportedBackend
 from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
-from kiro_crew.computer_use.types import PLATFORM_LINUX, PLATFORM_MACOS
+from kiro_crew.computer_use.types import (
+    PLATFORM_LINUX,
+    PLATFORM_MACOS,
+    AppRef,
+    DriverResult,
+    SnapshotRequest,
+)
 from kiro_crew.computer_use.x11_windows import X11Window
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import default_timeout
 
@@ -213,7 +221,7 @@ def test_a_read_with_the_key_off_or_no_owner_starts_nothing(key_off, monkeypatch
 
 def test_the_live_view_reads_the_desktop_and_only_a_call_starts_it(key_on, monkeypatch) -> None:
     from kiro_crew.computer_use import enable_state, gate, live_source
-    from kiro_crew.computer_use.types import OBS_SCREENSHOT, AppRef, SnapshotRequest
+    from kiro_crew.computer_use.types import OBS_SCREENSHOT
 
     monkeypatch.setattr(enable_state, "load_state", lambda: {"virtual_desktop": True})
     monkeypatch.setattr(enable_state, "is_enabled", lambda *_a, **_k: True)
@@ -221,10 +229,12 @@ def test_the_live_view_reads_the_desktop_and_only_a_call_starts_it(key_on, monke
         gate, "permitted_observation_channels", lambda **_k: frozenset({OBS_SCREENSHOT})
     )
     key_on.snapshot = pd.Snapshot(pd.STATE_IDLE, pd.TEXT_STOPPED)
+    # What the owner gives while it does not run: no display to open.
+    monkeypatch.setattr(key_on, "session_env", lambda _base: {})
     svc = service.ComputerUseService(backend=LinuxBackend())
     app = AppRef(name="gedit", pid=UNALLOCATABLE_PID)
     frame = svc.live_frame(app, SnapshotRequest(max_nodes=50), session_key="dashboard:main")
-    assert frame.reason == live_source.REASON_NO_DESKTOP_SESSION
+    assert frame.reason == live_source.REASON_WINDOW_UNAVAILABLE
     assert key_on.ensured == []
     assert svc.session_refusal_for_call({"virtual_desktop": True}) == pd.TEXT_STOPPED
     assert key_on.ensured == [pd.TRIGGER_DISPATCH]
@@ -324,6 +334,128 @@ def test_status_answers_nothing_off_linux_or_when_the_owner_fails(key_off, monke
 
 
 # The offer a call gets.
+
+
+@pytest.fixture
+def no_owner(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A Linux gateway with no owner made yet; the data home its files would go to."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(backend_mod, "platform_id_for_current_os", lambda: PLATFORM_LINUX)
+    monkeypatch.setattr("kiro_crew.computer_use.lifecycle_hooks._gateway", True)
+    monkeypatch.setattr(pd, "_shared", None)
+    return home
+
+
+def _keystone(home: Path, **state: bool) -> None:
+    (home / "computer_use.json").write_text(json.dumps({"enabled": True, **state}))
+
+
+@pytest.mark.parametrize("none_found", [True, False])
+def test_the_live_view_looks_for_a_desktop_and_starts_nothing(
+    no_owner: Path, monkeypatch, none_found: bool
+) -> None:
+    _keystone(no_owner)
+    looks: list[int] = []
+    monkeypatch.setattr(pd, "_no_desktop_found", lambda: bool(looks.append(1)) or none_found)
+    svc = service.ComputerUseService(backend=LinuxBackend())
+    files, threads = sorted(no_owner.rglob("*")), set(threading.enumerate())
+    for _ in range(3):
+        block = svc.live_block(session_key="chat-1")
+        assert block == ("no_desktop_session" if none_found else "")
+    assert pd.peek_shared() is None
+    assert set(threading.enumerate()) <= threads
+    assert sorted(no_owner.rglob("*")) == files
+    assert looks == [1], "one look serves the checks of the next 30 s"
+    # A forwarded display is the one the driver keeps to, and it cannot use it.
+    monkeypatch.setenv("DISPLAY", "localhost:10.0")
+    assert svc.live_block(session_key="chat-1") == "no_desktop_session"
+
+
+def test_a_desktop_that_appears_ends_the_line(no_owner: Path, monkeypatch) -> None:
+    _keystone(no_owner)
+    clock = ManualClock()
+    monkeypatch.setattr(pd, "time", clock.as_time_module())
+    found = [True]
+    monkeypatch.setattr(pd, "_no_desktop_found", lambda: found[0])
+    svc = service.ComputerUseService(backend=LinuxBackend())
+    assert svc.live_block(session_key="chat-1") == "no_desktop_session"
+    found[0] = False
+    clock.advance(pd.OFFER_CACHE_SECS)
+    assert svc.live_block(session_key="chat-1") == ""
+
+
+@pytest.mark.parametrize("read", [True, False])
+def test_a_window_the_driver_reads_ends_the_line(no_owner: Path, monkeypatch, read: bool) -> None:
+    _keystone(no_owner)
+    found = [True]
+    monkeypatch.setattr(pd, "_no_desktop_found", lambda: found[0])
+    backend = LinuxBackend()
+    svc = service.ComputerUseService(backend=backend)
+    assert svc.live_block(session_key="chat-1") == "no_desktop_session"
+    found[0] = False
+    monkeypatch.setattr(backend, "_frames_lane", lambda: True)
+    monkeypatch.setattr(backend, "_frame_snapshot", lambda _app, _req: DriverResult(ok=read))
+    app = AppRef(name="gedit", pid=UNALLOCATABLE_PID)
+    backend.snapshot(app, SnapshotRequest(max_nodes=50))
+    assert svc.live_block(session_key="chat-1") == ("" if read else "no_desktop_session")
+
+
+def test_a_window_read_during_a_look_outdates_it(no_owner: Path, monkeypatch) -> None:
+    _keystone(no_owner)
+
+    def look() -> bool:
+        pd.window_seen()
+        return True
+
+    monkeypatch.setattr(pd, "_no_desktop_found", look)
+    svc = service.ComputerUseService(backend=LinuxBackend())
+    assert svc.live_block(session_key="chat-1") == ""
+
+
+@pytest.mark.parametrize(
+    "state, block",
+    [
+        ("idle", ""),
+        ("starting", ""),
+        ("failed", ""),
+        ("running", ""),
+        ("latched", "no_desktop_session"),
+        ("stuck", "no_desktop_session"),
+        ("unavailable", "no_desktop_session"),
+    ],
+)
+def test_a_private_desktop_is_out_of_reach_only_where_no_call_starts_it(
+    no_owner: Path, monkeypatch, state: str, block: str
+) -> None:
+    _keystone(no_owner, virtual_desktop=True)
+
+    def looked() -> bool:
+        raise AssertionError("looked for a desktop session while the private one is on")
+
+    monkeypatch.setattr(pd, "_no_desktop_found", looked)
+    svc = service.ComputerUseService(backend=LinuxBackend())
+    assert svc.live_block(session_key="chat-1") == ""
+    assert pd.peek_shared() is None, "a desktop no call asked for yet"
+    made = pd.Owner()
+    made._snapshot = pd.Snapshot(state, "why")
+    monkeypatch.setattr(pd, "_shared", made)
+    assert svc.live_block(session_key="chat-1") == block
+    assert not made.armed()
+
+
+@pytest.mark.parametrize("refusal, block", [(None, ""), ("no session", "no_desktop_session")])
+def test_another_driver_answers_for_its_own_desktop(
+    no_owner: Path, monkeypatch, refusal: "str | None", block: str
+) -> None:
+    _keystone(no_owner)
+    other = UnsupportedBackend(PLATFORM_LINUX, "no driver")
+    monkeypatch.setattr(other, "session_refusal", lambda: refusal)
+    svc = service.ComputerUseService(backend=other)
+    assert svc.live_block(session_key="chat-1") == block
+    assert pd.peek_shared() is None
 
 
 @pytest.mark.parametrize(

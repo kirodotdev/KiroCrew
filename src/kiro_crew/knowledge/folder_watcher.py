@@ -18,7 +18,7 @@ from kiro_crew import _sqlite_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.embeddings import PRIORITY_NORMAL
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import as_written_refusal, is_sensitive_path
 from kiro_crew.sel import sel
 
 from .chunker import CHUNK_TOKEN_SIZE, MAX_CHUNKS_PER_FILE
@@ -182,6 +182,18 @@ def _within(candidate: str, base: str) -> bool:
     except ValueError:
         # Different drives on Windows -- definitionally not contained.
         return False
+
+
+def _is_restricted(resolved: str, walked: str) -> bool:
+    """Whether the file the walk found at *walked*, which resolves to *resolved*, is protected.
+
+    The walk goes into a Windows folder junction, so a store in a moved application data
+    folder can resolve to a path no rule names: it is judged by *walked* too.
+    """
+    if is_sensitive_path(resolved):
+        return True
+    walked = os.path.abspath(walked)
+    return as_written_refusal(resolved, pre_resolved=True, handed=walked) is not None
 
 
 def _resolve_at_ingest(file_path: str, root: str, confined: bool) -> tuple[str, str]:
@@ -977,7 +989,7 @@ class FolderWatcher:
                 if include_extensions is not None and ext not in include_extensions:
                     continue
                 resolved = str(Path(full_path).resolve())
-                if is_sensitive_path(resolved):
+                if _is_restricted(resolved, full_path):
                     continue
                 if confine_to_root and not _within(resolved, root_real):
                     logger.debug("Skipping %s: resolves outside %s", full_path, root_real)
@@ -1422,7 +1434,7 @@ class FolderWatcher:
                                           json.dumps(old_item_ids), now, "failed",
                                           "path resolved outside the source root")
                 return None, "failed"
-        if is_sensitive_path(resolved):
+        if _is_restricted(resolved, file_path):
             logger.warning("TOCTOU: sensitive path blocked at ingest time: %s -> %s", file_path, resolved)
             sel().log_tool_invocation(
                 session_key="watcher", agent="folder-watcher",

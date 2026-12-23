@@ -354,6 +354,20 @@ setting; the import-graph test pins
 `pasteEditor.ts`, `undoHistory.ts`, `composerPastes.ts` and both layers as
 store-free.
 
+Home and End on macOS follow one rule in `ChatInput` (both its editors) and
+`ChatEmbed`, `lineEdgeForKey` (`website/src/components/lineEdgeKey.ts`): they move the caret to the start or
+end of its visual (wrapped) line, and Shift extends the selection there. The
+browser finds the line through `Selection.modify`. The key stays native on other
+platforms (iPadOS included), with Cmd, Ctrl or Alt held, during IME composition,
+and in an engine without `Selection.modify`. The two textarea composers,
+`ChatInput` and `ChatEmbed`, call `handleTextareaLineEdgeKey` after the paste-token
+handler. A caret that lands inside a token snaps to its edge in the same keydown,
+so the next letter typed cannot split the token. The handler does not scroll the box. They also leave the key native in Firefox, whose `Selection.modify` does not move a
+textarea's caret, and `ChatInput` does while it is locked against typing. The
+rich-text composer applies the rule through `MacLineEdgePlugin`
+(`composerLineEdge.ts`). `lineEdgeKey.ts` never imports Lexical, which loads on
+demand. `lineEdgeKey.textarea.test.tsx` and `composerLineEdge.test.tsx` cover it.
+
 The host owns session attribution. Chat hosts bind their session; routed app
 pages bind the established `dashboard:ui` page identity. A provided host key
 wins over caller headers; an unbound host rejects caller-selected session keys.
@@ -13191,7 +13205,10 @@ once, in the gateway, and sent fully qualified, because the backend starts in an
 working directory and maybe on another drive: the checkout and each home through
 `provider_check_settings.qualify_path` (joined to the gateway's working directory, so a relative
 path keeps that directory and a Windows drive-less `\x` that drive, an absolute or UNC
-path kept, nothing normalized; a drive-relative `D:x` through `abspath`), and the workspace
+path kept, nothing normalized; a drive-relative `D:x` through `abspath`; on Windows
+`APPDATA` and `LOCALAPPDATA` as the gateway's file floor holds them,
+`paths_resolver._qualified_env_root`: no `~` expanded, then normalized, and, where expanding
+a `~` moves `APPDATA`, its expanded root as `KIROCREW_ADAPTER_ROOT_APPDATA` for goose's rows), and the workspace
 root the gateway checks against, `workspace_root()` exactly as `agent_writable_roots` calls
 it (so a saved root that cannot be created is replaced by the default there as here), sent
 even when no variable names it, since that reader takes a relative or drive-less value as
@@ -17319,7 +17336,11 @@ pointer on every platform. What differs is whether the gateway can also bounce i
   or none, the choice is a file stat that runs off the loop, so a pointer poll starts no
   `systemctl` for it. `systemctl --user cat` still decides whether the manager knows that
   unit. Before the restart the cutover restages the unit's `make-live.conf` drop-in, so
-  `WorkingDirectory` and `ExecStart` name the target. The drop-in's `PATH` is the target's
+  `WorkingDirectory` and `ExecStart` name the target. systemd does not unquote
+  `WorkingDirectory`, so it is written bare, as `service install` writes it, with only `%`
+  doubled; a target path with a control character, a leading or trailing space or a
+  trailing backslash cannot be written that way, and the cutover refuses it with
+  `unsafe_path`. The drop-in's `PATH` is the target's
   venv `bin`, then the gateway's own `PATH` (the unit's entries, because the cutover runs
   in the gateway the unit started), then `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and
   `/bin`. Each entry is kept once, in its first place. An inherited entry that is not

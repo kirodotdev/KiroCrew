@@ -74,16 +74,19 @@ class TestTheUnitFileNeverOutlivesAFailedLoad:
         assert rt.unit_mod.unit_is_current(cfg) is True
         assert "installed pod template unit" in msg
 
-    @pytest.mark.parametrize("directive", ["RestartPreventExitStatus=", "LimitCORE="])
+    @pytest.mark.parametrize(
+        "directive", ["RestartPreventExitStatus=", "LimitCORE=", "SyslogLevelPrefix="]
+    )
     def test_a_unit_missing_a_required_directive_is_stale(
         self, cfg: PodConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directive: str
     ) -> None:
         """The upgrade path for a directive that was ADDED rather than removed.
 
         `RestartPreventExitStatus` makes a boot refusal terminal instead of a 5s loop,
-        `LimitCORE` keeps a crashed pod from waiting on its core, and an installed unit
-        lacking either must be refreshed: systemd runs the installed unit, not the
-        template."""
+        `LimitCORE` keeps a crashed pod from waiting on its core, `SyslogLevelPrefix`
+        stops a logged line that starts with `<N>` from setting its own journal
+        priority, and an installed unit lacking any of them must be refreshed: systemd
+        runs the installed unit, not the template."""
         unit_file = self._plane(tmp_path, monkeypatch)
         monkeypatch.setattr(rt, "systemctl", lambda *a, **k: _cp())
         rt.install_backend(cfg)
@@ -106,6 +109,15 @@ class TestTheUnitFileNeverOutlivesAFailedLoad:
         rendered = unit_mod.render_unit(cfg).splitlines()
         for required in unit_mod._REQUIRED_DIRECTIVES:
             assert any(line.startswith(required) for line in rendered), required
+
+    def test_the_rendered_template_turns_the_journal_level_prefix_off(self, cfg: PodConfig) -> None:
+        """With the prefix on, a logged line that starts with ``<N>`` sets its own
+        journal priority. A pod never writes that prefix itself."""
+        rendered = unit_mod.render_unit(cfg)
+        service_block = rendered.split("\n[Service]\n", 1)[1].split("\n[Install]\n", 1)[0]
+        assert "SyslogLevelPrefix=no" in service_block.splitlines()
+        # An installed unit without it is stale, so the next start re-renders it.
+        assert "SyslogLevelPrefix=" in unit_mod._REQUIRED_DIRECTIVES
 
 
 class TestHostStateIsFenced:
