@@ -419,7 +419,8 @@ quiet tick spends no wake but still runs the probe and still advances the quiet
 streak whose floor delivers a turn anyway. One item may pull its conductor's
 loop forward at most 12 times in a sliding hour (`ITEM_PULLS_PER_HOUR` in
 `conductor_wake`); a push that coalesces into a tick already armed, or into a
-cycle already holding a deferred pull-forward, is not counted. Past the cap the
+cycle already holding a deferred pull-forward, is not counted, nor is one a loop
+backing off after failed cycles refuses. Past the cap the
 write still lands and the scheduled tick still reads it; only the push is
 dropped, and one INFO line says so per item per window. The number is a first
 guess matched to the QA bar, not derived; the count lives in the service beside
