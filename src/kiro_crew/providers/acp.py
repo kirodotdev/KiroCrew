@@ -21,6 +21,7 @@ from kiro_crew.acp.client import (  # noqa: F401
     AcpAuthRequired,
     AcpClient,
     AcpError,
+    _claude_adapter_honours_setting_sources,
     _is_config_value_rejection,
     advertised_model_ids,
     catalog_row_would_drop,
@@ -1185,6 +1186,25 @@ class AcpProvider(LLMProvider):
         if isinstance(client, AcpSessionProvider):
             return bool(client._harness_state_text("project_memory_source"))
         return isinstance(client, AcpClient) and client.loads_project_memory
+
+    @property
+    def user_memory_loaded(self) -> frozenset[str]:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            process: AcpClient | AcpRuntime = client._runtime
+            stamps = client._harness_state_text("user_memory_stamps")
+            loaded = frozenset(stamps.split("\0")) if stamps else frozenset()
+        elif isinstance(client, AcpClient):
+            process, loaded = client, client.user_memory_loaded
+        else:
+            return frozenset()
+        # A process with folders of its own hidden may not read the files Crew reads, and an
+        # adapter below the floor can bring a Claude Code that loads no user rules.
+        if process._sandbox_hidden_dirs or not _claude_adapter_honours_setting_sources(
+            process._agent_version
+        ):
+            return frozenset()
+        return loaded
 
     @property
     def local_memory_held(self) -> bool | None:

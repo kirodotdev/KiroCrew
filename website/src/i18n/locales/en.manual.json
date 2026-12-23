@@ -1798,9 +1798,12 @@
       "comments_load_failed": "Couldn't load comments."
     },
     "computerUseLive": {
+      "agent_screenshot": "Agent's screenshot {{time}}",
+      "last_live_picture": "Last live picture {{time}}",
       "live_view_off": "Live view is off",
-      "not_updating": "Not updating",
       "reason_another_window": "Paused: waiting for another chat's window",
+      "allow_screenshots_in_settings": "Allow screenshots in Settings",
+      "turn_on_computer_use_in_settings": "Turn on Computer Use in Settings",
       "turn_on_in_settings": "Turn on in Settings"
     },
     "computerUseLiveView": {
@@ -1810,7 +1813,6 @@
       "no_picture_yet": "No picture yet.",
       "password_windows_never_shown": "Windows with a password field are never shown.",
       "read_only": "Read-only",
-      "updated": "updated",
       "view_full_screen": "View full screen"
     },
     "contextBar": {
@@ -5130,6 +5132,7 @@
       "switch_to_remote_crew": "Switch to remote crew {{n}}",
       "walk_back_mru_history": "Walk back MRU history",
       "stop_speaking": "Stop speaking",
+      "submit_all_comments": "Submit all comments",
       "toggle_focus_mode": "Toggle focus mode",
       "jump_to_chat_letters": "Jump to chat 10 and beyond (hold the modifier to see each chat’s letter; on macOS, not while a text field is focused)",
       "toggle_left_sidebar": "Toggle left sidebar",

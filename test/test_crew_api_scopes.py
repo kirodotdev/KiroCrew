@@ -190,6 +190,15 @@ def test_every_row_that_names_an_entitlement_is_refused_with_every_scope_held() 
         assert refusal is not None and refusal.code == "entitlement_required", key
 
 
+@pytest.mark.parametrize("step", ["bind", "reports", "decision", "verdict", "close"])
+def test_a_board_item_step_no_scope_reaches_is_owner_only_as_the_spec_says(step) -> None:
+    path = "/v1/crew/boards/{board_id}/items/{item_id}/" + step
+    refusal = refusal_for(("POST", path), set(la.SCOPES), OWNER_ONLY_TODAY, la.ENTITLEMENTS)
+    assert refusal is not None and (refusal.code, refusal.reason) == ("owner_only", "no-scope")
+    spec = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))
+    assert "403 owner_only whatever its scopes" in spec["paths"][path]["post"]["description"]
+
+
 def test_the_owner_only_list_is_read_before_the_table() -> None:
     """``GET /v1/models`` is Public for any credential in the spec, and owner-only today."""
     assert ROUTES[MODELS] == RouteScope(PUBLIC, ANY)
