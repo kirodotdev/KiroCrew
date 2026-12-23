@@ -19,6 +19,9 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PORT="${SMOKE_PORT:-6797}"
 HOME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/routing-core-smoke.XXXXXX")"
 BASE="http://127.0.0.1:$PORT"
+# Every request here is to this host's own loopback gateway: no proxy may see it,
+# the owner token included.
+export no_proxy='*' NO_PROXY='*'
 LOG="$HOME_DIR/gateway.log"
 OUT="$HOME_DIR/stdout.log"
 FAILS=0
@@ -171,9 +174,14 @@ else
 fi
 
 # 7. Slack v2 on the fake Slack: the channel host and its events shim end to end.
+# GNU timeout bounds the driver where it exists (gtimeout on macOS with coreutils);
+# without either it runs unbounded rather than failing to start.
+TIMEOUT=""
+if command -v timeout >/dev/null 2>&1; then TIMEOUT="timeout 300"
+elif command -v gtimeout >/dev/null 2>&1; then TIMEOUT="gtimeout 300"; fi
 if "$ROOT/.venv/bin/python" -c 'import mcp' 2>/dev/null; then
   if KIROCREW_HOME="$HOME_DIR" SERVER_PYTHON="$ROOT/.venv/bin/python" PYTHONPATH="$ROOT/src" \
-    timeout 300 "$ROOT/.venv/bin/python" scripts/channel_slack/e2e_fake_slack.py --out "$HOME_DIR/slack" \
+    $TIMEOUT "$ROOT/.venv/bin/python" scripts/channel_slack/e2e_fake_slack.py --out "$HOME_DIR/slack" \
     >"$HOME_DIR/slack.log" 2>&1; then
     # The fake-Slack driver starts its own ChannelHost with no live config, so it
     # runs the legacy poll: this proves the server and shim, not the routed path
