@@ -13,9 +13,9 @@ Instance fields written: ``_bound_workspace_fd``, ``_child_pids``, ``_descendant
 ``_scope_unit``, ``_start_tree_scans``, ``_spawn_work_dir``, ``_unreaped_pids``, ``_windows_cleanup_receipt``.
 
 Instance fields read: ``_KILL_TREE_WAIT_SECS``, ``_close_remote_workspace``, ``_descendant_scan_lock``,
-``_exit_watch_task``, ``_native_skill_projection``, ``_pid``, ``_reader_task``,
+``_exit_watch_task``, ``_held_logs``, ``_native_skill_projection``, ``_pid``, ``_reader_task``,
 ``_rescan_descendants_later``, ``_spawn_skill_projection``, ``_spawn_start_token``,
-``_start_time``, ``_stderr_task``, ``_work_dir``, ``wait_tree_recorded``.
+``_spawn_wall``, ``_start_time``, ``_stderr_task``, ``_work_dir``, ``wait_tree_recorded``.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Awaitable, Callable
 
-from kiro_crew import agent_scratch, platform_compat
+from kiro_crew import agent_scratch, diagnostics_kiro_home_logs, platform_compat
 from kiro_crew.acp import runtime_process_tree
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
 from kiro_crew.edition_locks import runtime_fabric_on
@@ -472,6 +472,19 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 replace=True,
                 keep_unwalked=_escapee_is_still_ours,
             )
+            # A written record is published before the hold's file work, so a kill that
+            # cancels this pass there still sees every descendant the write recorded.
+            if result.outcome == "written":
+                self._child_pids = result.record
+            # Before the other branches; a refused pass, whose root is gone or not ours,
+            # holds none. A stale record entry is held only while its start id reads back.
+            if result.outcome != "refused":
+                await diagnostics_kiro_home_logs.off_loop(
+                    diagnostics_kiro_home_logs.hold,
+                    getattr(self, "_held_logs", {}),
+                    {pid: self._start_time, **{p: rec[0] for p, rec in self._child_pids.items()}},
+                    getattr(self, "_spawn_wall", None),
+                )
             if result.outcome == "empty" and retry_when_empty and observes:
                 pending = getattr(self, "_descendant_rescan_task", None)
                 if pending is None or pending.done():
@@ -488,7 +501,6 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 return
             if result.outcome != "written":
                 return
-            self._child_pids = result.record
         logger.info(
             "AcpRuntime: tracking %d descendant PID(s) of root %d (%d outside the tree)",
             len(result.record),
@@ -743,6 +755,12 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
         await self._discard_bound_workspace()
         await self._close_remote_workspace()
         await _end_remaining_session_states(self)
+        # Last, so a cancel landing here skips no cleanup; a thread already running finishes.
+        # A teardown that kept a live root leaves its logs held for the kill that ends it.
+        if self._process is None or self._process.returncode is not None:
+            await diagnostics_kiro_home_logs.off_loop(
+                diagnostics_kiro_home_logs.keep_exited, getattr(self, "_held_logs", {})
+            )
 
 
 async def _end_remaining_session_states(runtime: AcpRuntime) -> None:

@@ -95,8 +95,10 @@ def summarize(
     *closed*, *looping* and *held* answer for a worker's session key. Per listed item:
     ``worker`` (the bound session's slot key, ``""`` for a remote or unbound worker)
     and ``stale_at_ms`` (epoch ms it is stale from while its worker's turn is not
-    running; ``0`` for never). Both answers come from ``is_stale``. ``person_workers``
-    names the worker each person-waiting item belongs to, the same way.
+    running; ``0`` for never). Both answers come from ``is_stale``, except for a remote
+    worker's item and one not started (no worker, no report), which are never stale
+    here. ``person_workers`` names the worker each person-waiting item belongs to, the
+    same way.
     """
     from kiro_crew.dashboard.handlers.work_ledger_board import awaits_person
     from kiro_crew.session_ledger_layout import ledger_key
@@ -155,6 +157,11 @@ def summarize(
             # A peer's worker reports its own liveness to the stored record, which
             # this frame does not read: never flag it, rather than call a running
             # peer turn stalled. Its board's own badge still can.
+            stale_at = 0
+        elif not key and item.status is None:
+            # No worker and no report: the Board's "Not started". Nobody owes the
+            # next report, so there is no crew member to call stalled. An item that
+            # reported and then lost its worker keeps the ledger's rule below.
             stale_at = 0
         elif stale(moment):
             stale_at = int(moment.timestamp() * 1000)

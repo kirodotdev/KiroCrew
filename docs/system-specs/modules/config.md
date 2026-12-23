@@ -73,7 +73,6 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/migration.py` | The write-back migration ids, the document transform `apply_document_migrations`, the one-shot `connections_ui` marker name and its pre-launch cohort test, the legacy `skills.lazy_load` cohort test, superseded-default reporting, and the in-memory half of an adoption. |
 | `config/resolution.py` | Raw overlay merging, top-level section classification, and degraded-input tracking. |
 | `config/validation.py`, `config/schema.py` | Schema validation with the validated-data cache, and the JSON schema and restart registry built from the DTOs. |
-| `config/floor_hooks.py` | The permission floor's `hooks` read: the validated-data cache entry's section on a hit, the full `load()` otherwise (see "Hot-path cache"). Imports the loader owners; nothing in `config/` imports it. |
 | `config/paths.py`, `config/live.py`, `config/unstatable.py`, `config/superseded_defaults.py` | Pure path primitives, the one live-config watcher and applier registry, the watcher's warn-once for a config file that is listed but cannot be stat'ed, and the superseded-default registry with its acknowledgment ledger. |
 | `config/loader.py` and `config/loader_*.py` | The loader facade and its nine owners: `KiroCrewConfig` (load, serialize, save, model and provider resolution) and the load core, one responsibility per owner (see "The loader owners" below). |
 
@@ -722,9 +721,47 @@ be built, this user) in the create call, so no list is written by path afterward
 session folders and the outbox made in it inherit that list. On an earlier 3.12 it is
 a plain mkdir, and the root inherits its parent's grants. A FAT or exFAT drive keeps
 no access list, so a root there is open as before. `kirocrew setup` creates
-the folder it saves the same way. A root that already exists keeps its access list,
-and the folders created in it inherit that list. The folders above the root, a root
-under the profile and every POSIX root are created as before.
+the folder it saves the same way. The folders above the root, a root under the profile
+and every POSIX root are created as before.
+
+A root that already exists outside the profile on Windows gets the same list from the
+gateway (`workspace_root_lock.start_workspace_root_lock`): once per gateway process, past
+`KIROCREW_READY`, in a daemon thread nothing waits for. The root is the one the lookup
+resolves (a link configured as the root is followed there). A `\\?\X:\` root is opened as
+given, so a long path still opens, and is judged, recorded and logged as `X:\`. The profile
+is told apart by folder identity, not by name: a folder whose name differs from it only in
+case is not under it. The root is then opened once without
+following a link (a link put in its place after that is left alone), and the owner and list
+it reads and the list it writes all go through that handle
+(`windows_acl.lock_directory_owner_only`). The open's final path must be the resolved root,
+so a root reached through a link put above it after the lookup is left as it is, with a
+warning. The first time, Windows rewrites the inherited
+entries of every object already in the root that takes its parent's list and whose list this
+account may change (about 0.24 ms each); an object it has not
+reached yet keeps the access it had. A finished pass is recorded in the data home
+(`run/workspace-root-lock/`, one record per root, keyed by its path as given with its case
+kept, naming that path and the folder's volume serial and file index); the record is removed
+before every write, so a pass a stop, a crash or a refused write cut runs again in full at
+the next start, and a recorded root whose list
+is unchanged costs one read. Left as they are, with one warning: a root another account owns
+(an Administrators-owned root on a local volume counts as this user's), a root whose own list
+grants another account explicitly, a root whose list denies an account some access or holds
+an entry of a kind the check cannot read (a conditional grant; the new list would drop
+either), a root this account may not change the list of (an
+Administrators-owned root that gives it no Full control, under a gateway that is not
+elevated), a recorded root whose list was
+changed after its pass (`icacls <root> /reset /t` or a new grant stays), a root on a network
+volume, a root with no access list (a FAT or exFAT drive), a drive root or Windows system
+folder, a root that is not a plain directory when it is opened (a link put in its place after
+the lookup, or a reparse point that is not a link, such as a cloud-files folder), and every
+root when this account's SID cannot be read. Without its record (another data home, a lost record,
+or a record that could not be written, which logs a warning) a reset root is locked again; a
+grant on the root itself is kept either way. A folder deleted and made
+again at a recorded path is a new folder, and is locked. A root whose list was set by hand
+and grants no other account and denies no account is left as it is, silently. A file or
+folder another account made in the root before the first pass stays theirs. A standalone
+`kirocrew chat` or `kirocrew run` with no gateway does not lock a root, and a root saved
+while the gateway runs is locked at its next start.
 
 ## Project Directory Resolution
 
@@ -2388,15 +2425,6 @@ every later load in the process serve the base settings at their defaults until
 a file happened to change. A file whose bytes read fine but would not parse is a
 stable fact about those bytes and is still cached. Pinned by
 `test_config_overlay.py::TestConfigOverlayLoad::test_a_transient_base_read_failure_is_not_cached`.
-
-The permission floor reads only the `hooks` section, from this same entry
-(`config/floor_hooks.live_hooks_section`, `ConfigCache.section`): when the files'
-fingerprint names the entry, under the cache's lock, it returns that entry's `hooks`
-coerced as `build_config` does (`_coerced_section`, with its warning and the degraded
-set); on any miss, and whenever `KiroCrewConfig.load` is not the class's own, it runs
-the full `load()`. It keeps nothing of its own, so its staleness is exactly this
-cache's, and a miss still runs the write-back and the publishes. On a hit those wait
-for the next other `load()`. Pinned by `test_permission_floor_config_read.py`.
 
 **Derived-value memo** (`config/load_memo.py`). The cache above skips the read and
 validation, but every `load()` still rebuilds each section dataclass with the GIL

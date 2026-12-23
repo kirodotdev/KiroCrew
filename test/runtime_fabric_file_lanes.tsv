@@ -102,7 +102,6 @@ src/kiro_crew/channel_containment.py	L5b-2
 src/kiro_crew/cold_start_sizing.py	L3
 src/kiro_crew/conductor_patrol.py	L8a
 src/kiro_crew/conductor_wake.py	L8a
-src/kiro_crew/config/floor_hooks.py	L1
 src/kiro_crew/config/integration_sections.py	L1
 src/kiro_crew/config/live.py	L1
 src/kiro_crew/config/loader_builders.py	L1
@@ -340,7 +339,6 @@ src/kiro_crew/messaging/link.py	L7a
 src/kiro_crew/metrics/chat_runtime_share.py	L1
 src/kiro_crew/metrics/inventory_gauges.py	L1
 src/kiro_crew/notifications/memory_sharing_hint.py	L1
-src/kiro_crew/permission_floor.py	L1
 src/kiro_crew/platform_compat_fdwait.py	L5a
 src/kiro_crew/pod/limits.py	L2
 src/kiro_crew/probes/work_ledger.py	L8a

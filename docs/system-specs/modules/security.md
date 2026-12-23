@@ -7695,7 +7695,13 @@ conversation, so `read_kiro_cli_logs` reads those and names neither of the other
 kiro-cli 3.x also writes a per-process `mcp.log` to `<kiro home>/logs/<stamp>-<pid>/`, and
 the source list takes that `mcp.log` from the three newest such folders that hold
 a non-empty one (`diagnostics_kiro_home_logs.py`), and nothing else there (`kiro.log`,
-`powers.log`). Measured on kiro-cli 3.5.0, that `mcp.log` holds one JSON event per line,
+`powers.log`). After those it takes the three newest copies of that `mcp.log` the gateway
+keeps under the data home's `logs/exited-runtimes/` for a runtime it saw exit, read through
+a descriptor a process-tree pass opened while that process's start id read back as recorded,
+never looked up at exit. None is older than a day; copies are written and swept only through
+folders opened without following a link, and none is read through a linked `logs` or
+`logs/exited-runtimes`, as with `gateway-boots`.
+Measured on kiro-cli 3.5.0, that `mcp.log` holds one JSON event per line,
 which counts as a record by its `timestamp` field, and a tool call appears only as an
 `mcp.callTool.ok` record of ids, with no arguments or result.
 

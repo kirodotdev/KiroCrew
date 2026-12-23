@@ -39,7 +39,6 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.automated_mcp_scope": "L5b-2",
     "kiro_crew.budget_report": "L3",
     "kiro_crew.call_origin": "L3",
-    "kiro_crew.config.floor_hooks": "L1",
     "kiro_crew.cpu_lane": "L3",
     "kiro_crew.crew_log.slot_index_file": "L7a",
     "kiro_crew.dashboard.continue_mcp_grant": "L5b-2",
@@ -279,7 +278,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.config.schema", "served"),
         ("kiro_crew.metrics.chat_runtime_share", "record_refused"),
         ("kiro_crew.metrics.chat_runtime_share", "tenants_bucket"),
-        ("kiro_crew.permission_floor", "refusal_for"),
         ("kiro_crew.session_idle_clock", "hibernate_limit"),
         # L2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.agent_materialization.conductor_agents", "_governed_grants"),
