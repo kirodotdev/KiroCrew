@@ -16,7 +16,13 @@ from typing import Any, Iterator
 
 import pytest
 
-from kiro_crew.mcp_gateway import backend_routing, http_per_chat, per_chat_copy, per_chat_record
+from kiro_crew.mcp_gateway import (
+    backend_routing,
+    http_front_events,
+    http_per_chat,
+    per_chat_copy,
+    per_chat_record,
+)
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("runtime_fabric_on")]
@@ -480,3 +486,143 @@ async def test_a_closed_copy_checks_no_list_behind_a_call(servers, monkeypatch):
     await asyncio.wait([late])
     assert late.cancelled()
     assert session.events.empty()
+
+
+class _Scripted(_Server):
+    """A server whose answer to a request naming a key of ``script`` the test decides."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.script: dict[str, Any] = {}
+
+    async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
+        reply = await super().request(msg)
+        step = self.script.get((msg.get("params") or {}).get("uri") or msg["method"])
+        return reply if step is None else await step(msg, reply)
+
+
+def _no_answer(*_: Any) -> Any:
+    return asyncio.Event().wait()
+
+
+async def _an_error(msg: dict[str, Any], _reply: Any) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": "busy"}}
+
+
+async def test_a_subscription_granted_after_its_client_cancelled_it_is_given_back(servers):
+    server = _Scripted()
+    copy = _copy([server])
+    chat, agent = _session(copy), _session(copy)
+    cancelled = asyncio.Event()
+
+    async def cancel_first(msg: dict[str, Any], _reply: Any) -> dict[str, Any]:
+        await cancelled.wait()  # as ``_VirtualSession.send`` ends the wait
+        return {"jsonrpc": "2.0", "id": msg["id"], "error": http_front_events.CANCELLED}
+
+    server.script["page://1"] = cancel_first
+    asked = asyncio.ensure_future(chat.request(_resource("subscribe", "page://1")))
+    await async_wait_until(lambda: len(server.calls("resources/subscribe")) == 1)
+    cancelled.set()
+    assert "error" in await await_until(asked, what="the cancelled subscribe")
+    (sent,) = server.calls("resources/subscribe")
+    server.events.put_nowait({"jsonrpc": "2.0", "id": sent["id"], "result": {}})
+    await async_wait_until(lambda: len(server.calls("resources/unsubscribe")) == 1)
+    assert copy._subscribing == {} and copy._subscribers == {}
+
+    # Granted late too, but another session asked for it meanwhile: its subscription stays.
+    asked = asyncio.ensure_future(chat.request(_resource("subscribe", "page://1")))
+    await await_until(asked, what="the second cancelled subscribe")
+    del server.script["page://1"]
+    assert "result" in await agent.request(_resource("subscribe", "page://1"))
+    late = server.calls("resources/subscribe")[1]["id"]
+    server.events.put_nowait({"jsonrpc": "2.0", "id": late, "result": {}})
+    await async_wait_until(lambda: copy._subscribing == {})
+    server.events.put_nowait({"jsonrpc": "2.0", "method": "notifications/message"})
+    await async_wait_until(lambda: agent.events.qsize() == 1)  # the relay is past the late one
+    assert len(server.calls("resources/unsubscribe")) == 1
+
+
+async def test_a_session_that_subscribes_as_the_last_holder_closes_keeps_its_subscription(servers):
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    assert "result" in await chat.request(_resource("subscribe", "page://1"))
+    chat.close()  # its unsubscribe is written from a task, behind the subscribe below
+    assert "result" in await agent.request(_resource("subscribe", "page://1"))
+    await asyncio.gather(*copy._closing)
+    assert servers[0].calls("resources/unsubscribe") == []
+
+
+async def test_a_restart_subscribes_nothing_whose_last_holder_left_meanwhile(servers):
+    first, again = servers[0], _Scripted()
+    copy = _copy([first, again])
+    chat, gone = _session(copy), _session(copy)
+    assert "result" in await chat.request(_resource("subscribe", "page://1"))
+    assert "result" in await gone.request(_resource("subscribe", "page://2"))
+    assert "result" in await gone.request(_resource("subscribe", "page://3"))
+
+    async def leave(_msg: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
+        gone.close()
+        return reply
+
+    again.script["page://1"] = leave
+    first.close()
+    await await_until(_call(chat, 9, "navigate"), what="the call that starts it again")
+    assert copy._late is not None
+    await await_until(copy._late, what="the restore")
+    assert [m["params"]["uri"] for m in again.calls("resources/subscribe")] == ["page://1"]
+
+
+async def test_a_restored_subscription_whose_holder_left_before_its_grant_is_given_back(servers):
+    first, again = servers[0], _Scripted()
+    copy = _copy([first, again])
+    chat, gone = _session(copy), _session(copy)
+    await chat.request(_resource("subscribe", "page://1"))
+    await gone.request(_resource("subscribe", "page://2"))
+
+    async def leave(_msg: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
+        del again.script["page://2"]
+        # Its unsubscribe, written ahead of this subscribe, is answered only now.
+        copy._subscription_answered(gone, _resource("unsubscribe", "page://2"), True)
+        return reply
+
+    again.script["page://2"] = leave
+    first.close()
+    await await_until(_call(chat, 9, "navigate"), what="the call that starts it again")
+    assert copy._late is not None
+    await await_until(copy._late, what="the restore")
+    asked = [m["method"] for m in again.sent if (m.get("params") or {}).get("uri") == "page://2"]
+    assert asked == ["resources/subscribe", "resources/unsubscribe"]
+    assert list(copy._subscribers) == ["page://1"]
+
+
+@pytest.mark.parametrize("answer", [_no_answer, _an_error])
+async def test_a_list_the_copy_does_not_answer_for_is_announced(servers, monkeypatch, answer):
+    server = _Scripted()
+    server.script["tools/list"] = answer
+    copy = _copy([server])
+    session = _session(copy)
+    copy._note_given("tools/list", "{}", "digest")
+    monkeypatch.setattr(http_per_chat, "_START_ANSWER_SECS", 0)
+    if answer is _no_answer:
+        monkeypatch.setattr(http_per_chat, "_LATE_ANSWER_SECS", 0)
+    assert (await await_until(_call(session, 1, "navigate"), what="the call"))["result"] == {}
+    await async_wait_until(lambda: session.events.qsize() == 1)
+    assert session.events.get_nowait()["method"] == "notifications/tools/list_changed"
+    assert copy.given_lists == {("tools/list", "{}"): "digest"}  # compared again next start
+
+
+async def test_a_list_another_session_asked_meanwhile_does_not_hide_the_change(servers):
+    server = _Scripted()
+    copy = _copy([server])
+    chat, agent = _session(copy), _session(copy)
+    copy._note_given("tools/list", "{}", "digest")
+
+    async def ask_live(_msg: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
+        del server.script["tools/list"]
+        listing = {"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {}}
+        assert (await agent.request(listing))["result"] == reply["result"]
+        return reply
+
+    server.script["tools/list"] = ask_live
+    await await_until(_call(chat, 1, "navigate"), what="the call")
+    assert chat.events.get_nowait()["method"] == "notifications/tools/list_changed"

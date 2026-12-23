@@ -16,7 +16,7 @@ from typing import Any, Iterator
 import pytest
 
 from kiro_crew.mcp_gateway import http_front_events, http_per_chat, per_chat_record
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 _CAP = http_front_events.MAX_QUEUED_EVENTS
 
@@ -119,3 +119,33 @@ async def test_a_request_answered_during_the_refusal_its_delivery_awaits_leaves_
 
     assert virtual.sent[-1] == {"jsonrpc": "2.0", "id": "srv-2", "result": {}}
     assert copy._owner_of == {}
+
+
+@pytest.mark.asyncio
+async def test_a_burst_ahead_of_the_relay_evicts_no_answer_the_copy_waits_for(
+    copy: http_per_chat.PerChatCopy,
+) -> None:
+    """The ping behind a closed session's cancels clears its calls, however much follows it."""
+    virtual = _Virtual()
+    virtual.events = queue = http_front_events.EventQueue()
+    copy.virtual = virtual
+    copy.orphaned, copy._barriers = {"call-1"}, {http_per_chat._key("ping-1"): {"call-1"}}
+    queue.admit(_note(-1))
+    queue.admit({"jsonrpc": "2.0", "id": "ping-1", "result": {}})
+    dropped = [frame for i in range(_CAP) for frame in queue.admit(_note(i))]
+
+    assert dropped == [_note(-1), _note(0)] and queue.qsize() == _CAP
+    assert queue.held_bytes == sum(map(http_front_events.frame_bytes, queue._queue))
+    relay = asyncio.ensure_future(copy._relay(virtual))
+    try:
+        await async_wait_until(lambda: queue.empty())
+    finally:
+        relay.cancel()
+    assert copy.orphaned == set() and copy._barriers == {}
+
+
+def test_a_queue_of_answers_alone_still_keeps_its_bound() -> None:
+    queue = http_front_events.EventQueue()
+    answers = [{"jsonrpc": "2.0", "id": n, "result": {}} for n in range(_CAP + 1)]
+    assert [old for each in answers for old in queue.admit(each)] == answers[:1]
+    assert queue.qsize() == _CAP
