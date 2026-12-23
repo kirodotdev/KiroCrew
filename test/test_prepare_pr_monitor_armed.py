@@ -171,15 +171,29 @@ class TestASiblingWatch:
         if routing is not None:
             (home / "config.json").write_text(json.dumps({"routing": routing}), encoding="utf-8")
 
-    def test_an_armed_sibling_watch_counts_while_the_part_is_on(self, tmp_path: Path) -> None:
-        self._sibling_only(tmp_path, {"core": "on", "fallback": []})
-        rc, out = _run(tmp_path, "--pr", "6712")
-        assert rc == 0, out
-
     @pytest.mark.parametrize(
-        "routing", [None, {"core": "off"}, {"core": "on", "fallback": ["watches"]}]
+        "routing",
+        [
+            None,
+            {"core": "off"},
+            {"core": "on", "fallback": []},
+            {"core": "on", "fallback": ["watches"]},
+        ],
     )
-    def test_a_held_sibling_watch_is_not_armed(self, tmp_path: Path, routing) -> None:
+    def test_a_stored_sibling_watch_is_unverified_never_armed(
+        self, tmp_path: Path, routing
+    ) -> None:
+        # The store cannot show whether the running gateway armed it: config may have
+        # changed since its last restart, and it holds a watch it cannot screen.
         self._sibling_only(tmp_path, routing)
-        rc, _ = _run(tmp_path, "--pr", "6712")
-        assert rc == 20
+        rc, out = _run(tmp_path, "--pr", "6712")
+        assert rc == 21, out
+        assert "UNVERIFIED" in out and "ARMED:" not in out
+        rc, out = _run(tmp_path, "--pr", "6712", "--json")
+        assert rc == 21
+        assert json.loads(out)["armed"] is False
+
+    def test_a_primary_loop_still_reports_armed_beside_a_stored_watch(self, tmp_path: Path) -> None:
+        self._sibling_only(tmp_path, None)
+        rc, out = _run(tmp_path, "--pr", "1")
+        assert rc == 0, out

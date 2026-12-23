@@ -23,6 +23,11 @@ Usage:  python3 monitor_armed.py [--pr N] [--match TEXT] [--json]
                        (case-insensitive); repeatable
           --json       print the matching loops as JSON instead of text
 Exit:   0  an active loop is present (and matches, when a filter was given)
+       21  UNVERIFIED: only a session's stored extra watch (``watches``) matches.
+           Whether the running gateway armed it is not in the store (it applies
+           the routing mode at its last restart and holds a watch whose session
+           state it could not read). Not a failure: check it on a later turn with
+           monitor_inspect, and arm again only if that lists no loop for this work
        20  nothing armed - but an acknowledged monitor_start applies only after
            the turn ends, so run this on a LATER turn (or monitor_inspect); re-arm
            once only if no loop is pending, never in the same turn and never
@@ -73,42 +78,25 @@ def store_path():
     return root / STORE_NAME
 
 
-def watches_on(store):
-    """Whether the gateway arms a session's extra watches (routing part ``watches``).
-
-    Read from ``config.json`` beside the store; unreadable reads as off, so a held
-    watch is never reported armed.
-    """
-    try:
-        with open(os.path.join(os.path.dirname(store), "config.json"), "r", encoding="utf-8") as fh:
-            routing = (json.load(fh) or {}).get("routing") or {}
-    except (OSError, ValueError, AttributeError):
-        return False
-    if not isinstance(routing, dict):
-        return False
-    fallback = routing.get("fallback")
-    if not isinstance(fallback, list):
-        fallback = []
-    return routing.get("core") == "on" and "watches" not in fallback
-
-
 def load_loops(path):
-    """Return the store's loop dicts, or raise OSError/ValueError.
+    """Return the store's ``(loops, watches)`` dicts, or raise OSError/ValueError.
 
-    A session's extra watches are stored under ``watches``; they count only while
-    the gateway arms them (:func:`watches_on`), else they are held and fire nothing.
+    A session's extra watches are stored under ``watches``. The store cannot say
+    whether the running gateway armed one, so they are returned apart and never
+    reported armed.
     """
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
     if isinstance(data, list):  # tolerate a bare-list store
-        raw = data
+        raw, stored = data, []
     elif isinstance(data, dict):
         raw = list(data.get("loops") or [])
-        if watches_on(str(path)):
-            raw += data.get("watches") or []
+        stored = data.get("watches") or []
+        if not isinstance(stored, list):
+            stored = []
     else:
         raise ValueError("unexpected store shape: {}".format(type(data).__name__))
-    return [lp for lp in raw if isinstance(lp, dict)]
+    return [lp for lp in raw if isinstance(lp, dict)], [w for w in stored if isinstance(w, dict)]
 
 
 def pr_patterns(pr):
@@ -141,7 +129,7 @@ def main(argv):
 
     path = store_path()
     try:
-        loops = load_loops(path)
+        loops, watches = load_loops(path)
     except FileNotFoundError:
         err(
             "ERROR: no auto-nudge store at {} - nothing has ever armed a loop "
@@ -154,6 +142,29 @@ def main(argv):
 
     active = [lp for lp in loops if lp.get("active")]
     hits = [lp for lp in active if matches(lp, args.pr, args.match)]
+
+    unverified = [w for w in watches if w.get("active") and matches(w, args.pr, args.match)]
+    if not hits and unverified:
+        if args.as_json:
+            print(
+                json.dumps(
+                    {"armed": False, "unverified": [project(w) for w in unverified]},
+                    indent=2,
+                    default=str,
+                )
+            )
+        else:
+            for w in unverified:
+                print(
+                    "UNVERIFIED: "
+                    + " ".join("{}={}".format(k, w.get(k)) for k in REPORT_FIELDS if k in w)
+                )
+            err(
+                "A stored extra watch matches, but the store cannot show the running "
+                "gateway armed it. Check with monitor_inspect on a later turn; arm again "
+                "only if it lists no loop for this work."
+            )
+        return 21
 
     if not hits:
         if args.as_json:

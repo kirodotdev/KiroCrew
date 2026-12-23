@@ -25,7 +25,9 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 3 step 5). Th
      do not retry because no loop is visible before the turn ends. On a later
      turn verify it with `monitor_inspect()` or
      `python3 $SKILL_DIR/scripts/monitor_armed.py --pr <n>` (**0** armed, **20**
-     not, **2** unreadable — not proof of absence), and confirm `cycle_count`
+     not, **21** unverified: only a stored extra watch matches, so check it with
+     `monitor_inspect()` and arm again only if no loop is listed, never retry in a
+     loop; **2** unreadable — not proof of absence), and confirm `cycle_count`
      advances. Keep pending cycles to one status poll.
 
 ## Which mechanism drives the loop
