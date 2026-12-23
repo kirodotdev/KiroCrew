@@ -83,7 +83,7 @@ class CancellationCoordinator(ManagerComponent):
         recovery_key = f"{info.id}:recovery"
 
         async def _resume() -> None:
-            from kiro_crew.subagent_manager import process_state, recovery_reasons
+            from kiro_crew.subagent_manager import recovery_reasons
 
             try:
                 # Explicit handshake: wait for the original task's finally
@@ -173,7 +173,7 @@ class CancellationCoordinator(ManagerComponent):
                     # it earlier would make the original teardown treat a
                     # shared runtime as a dedicated session and reset the
                     # wrong lifecycle boundary.
-                    process_state.forget_run_pid(info)
+                    info._pid = None
                     info._session_sharing = False
                     info._shared_provider = None
                 if reason == "backend_failover":

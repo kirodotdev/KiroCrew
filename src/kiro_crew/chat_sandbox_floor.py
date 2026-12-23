@@ -1,9 +1,8 @@
-"""Raise-only chat sandbox floors, stored outside agent-writable transcripts.
+"""Creation-time chat sandbox floors, stored outside agent-writable transcripts.
 
-The gateway owns ``vouched-executions/*.floor.json`` independently of execution
-vouches. Every session start restores its record and the records of slots that
-run on that key. Restore copies a stricter source floor into the target record.
-The history delete routes retire unowned records inside their deletion window.
+Records are immutable until the conversation is deleted. Starts restore their
+own record and linked sources; a process that cannot meet the floor is refused,
+never restarted by this module.
 
 Owning spec: ``docs/system-specs/modules/app-kit-platform.md`` § 41.
 """
@@ -22,25 +21,35 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.loop_lock import LoopBoundLock
+
 UNKNOWN_SANDBOX = "unknown_sandbox"
 SANDBOX_LOOSER_THAN_GATEWAY = "sandbox_looser_than_gateway"
+SANDBOX_FLOOR_FIXED = "sandbox_floor_fixed"
 
 _FLOORS: dict[str, str] = {}
-_PARENTS: dict[str, str] = {}
 _STATES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 _OPENING: Counter[str] = Counter()
-_OPEN_CLAIMS: dict[str, object] = {}
 _WRITE_LOCK = threading.RLock()
 _CACHE_LOCK = threading.RLock()
+# SDK publication is loop-affine; serialize it through the disk read/write and
+# mint so simultaneous SDK opens agree which one creates the chat.
+_OPEN_LOCK = LoopBoundLock()
 logger = logging.getLogger(__name__)
 
 
 class SandboxFloorRefused(ValueError):
-    """An unknown floor or one looser than the gateway's ``agent.sandbox``."""
+    """An invalid requested floor, or an attempt to change a chat's fixed floor."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+class ChatBelowSandboxFloor(ValueError):
+    """The message cannot use this chat's existing process."""
+
+    code = "chat_below_sandbox_floor"
 
 
 def _scale() -> tuple[str, ...]:
@@ -66,7 +75,7 @@ def strictest(*modes: object) -> str:
 
 
 def judged_floor(value: object, gateway_mode: str) -> str:
-    """Validate an app's request against the gateway; an omitted floor raises nothing."""
+    """Validate a new chat's requested floor; an omitted floor raises nothing."""
     if value is None or value == "":
         return ""
     scale = _scale()
@@ -83,6 +92,16 @@ def judged_floor(value: object, gateway_mode: str) -> str:
             "a chat opens at the gateway's tier or a stricter one",
         )
     return "" if name == scale[0] else name
+
+
+def check_fixed_floor(saved: str, requested: str) -> None:
+    """An existing chat only accepts requests already covered by its saved floor."""
+    if strictest(saved, requested) != saved:
+        raise SandboxFloorRefused(
+            SANDBOX_FLOOR_FIXED,
+            f"This chat's sandbox floor is fixed at {saved or 'none'}; "
+            f"open a new chat to request sandbox level {requested}.",
+        )
 
 
 def _key(session_key: str) -> str:
@@ -143,65 +162,47 @@ def warm_saved_floors() -> None:
                 logger.warning("Cannot warm sandbox floor %s", path, exc_info=True)
 
 
-def save_floor(session_key: str, floor: str, sources: Iterable[str] = ()) -> str:
-    """Stage every changed record before publishing and refreshing the cache. Blocking.
+def save_floor(
+    session_key: str, floor: str, sources: Iterable[str] = (), *, cache: bool = True
+) -> str:
+    """Create one absent record, or check the existing immutable record. Blocking.
 
-    A publish failure keeps stricter records already replaced and caches what disk holds.
+    Linked sources can seed an absent target, never overwrite one. Cache refresh
+    follows a successful read/write, so a refused request changes nothing.
     """
     from kiro_crew import atomic_write, platform_compat
 
-    keys = tuple(dict.fromkeys(_key(k) for k in (session_key, *sources) if k))
+    key = _key(session_key)
     with _WRITE_LOCK:
-        saved = {key: read_floor(key) for key in keys}
-        raised = strictest(floor, *saved.values())
-        paths = {key: floor_path(key) for key in keys}
-        # The lock serializes these names; a later save also removes crash leftovers.
-        staged = {key: path.with_suffix(".json.stage") for key, path in paths.items()}
-        try:
-            for key, path in paths.items():
-                if raised != saved[key]:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    platform_compat.restrict_dir_to_owner(path.parent)
+        saved = read_floor(key)
+        if saved:
+            check_fixed_floor(saved, floor)
+        else:
+            saved = strictest(floor, *(read_floor(source) for source in sources))
+            if saved:
+                path = floor_path(key)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                platform_compat.restrict_dir_to_owner(path.parent)
+                try:
                     atomic_write.atomic_write(
-                        staged[key], json.dumps({"session_key": key, "floor": raised}), fsync=True
+                        path, json.dumps({"session_key": key, "floor": saved}), fsync=True
                     )
-            try:
-                for key, path in paths.items():
-                    if raised != saved[key]:
-                        atomic_write.publish_replacement(str(staged[key]), path)
-                        atomic_write.fsync_dir(path.parent)
-            except OSError:
-                for key in keys:
-                    _cache_floor(key, read_floor(key))
-                raise
-            # After the writes, so a floor a link already noted never reads as none meanwhile.
-            for key in keys:
-                _cache_floor(key, raised)
-            with _CACHE_LOCK:
-                raised = strictest(raised, *(_FLOORS.get(key, "") for key in keys))
-                if raised:
-                    _FLOORS.update(dict.fromkeys(keys, raised))
-                return raised
-        finally:
-            for stage in staged.values():
-                atomic_write.discard_replacement(str(stage))
+                finally:
+                    atomic_write.discard_replacement(str(path.with_suffix(".json.stage")))
+        if cache:
+            _cache_floor(key, saved)
+        return saved
 
 
 def note_floor(session_key: str, floor: str) -> None:
-    """Publish a committed or inherited floor without lowering a live one."""
+    """Publish a saved or inherited floor without losing another linked source."""
     if session_key and tier_name(floor):
         _cache_floor(_key(session_key), floor)
 
 
 def floor_for(session_key: str | None) -> str:
-    """The strictest floor on the live inheritance chain, without IO."""
-    key, floor = _key(session_key) if session_key else "", ""
-    seen: set[str] = set()
-    while key and key not in seen:
-        seen.add(key)
-        floor = strictest(floor, _FLOORS.get(key, ""))
-        key = _PARENTS.get(key, "")
-    return floor
+    """The cached floor for this process key, without IO or live parent traversal."""
+    return _FLOORS.get(_key(session_key), "") if session_key else ""
 
 
 def _slot_keys(slot: Any) -> tuple[str, ...]:
@@ -231,8 +232,7 @@ def _sources(session_key: str) -> set[str]:
 
 @contextmanager
 def opening(state: Any, keys: Iterable[str]) -> Iterator[None]:
-    """Reserve an open's keys through durable write and no-yield publication."""
-    _STATES[id(state)] = state
+    """Reserve a creating open's keys through durable write and publication."""
     held = {_key(key) for key in keys}
     _OPENING.update(held)
     try:
@@ -245,7 +245,7 @@ def opening(state: Any, keys: Iterable[str]) -> Iterator[None]:
 
 
 async def restore_saved_floor(session_key: str) -> None:
-    """Refresh the chat's cache from disk and persist a stricter bound source on its key."""
+    """Read the key and linked records, creating only an absent linked target."""
     if not session_key or session_key.startswith("subagent:"):
         return
     from kiro_crew.memory_stores import UnknownMemoryStore
@@ -255,9 +255,12 @@ async def restore_saved_floor(session_key: str) -> None:
     def restore() -> None:
         with _WRITE_LOCK:
             saved = {key: read_floor(key) for key in sources}
-            for key in sources - {_key(session_key)}:
-                _cache_floor(key, saved[key])
-            save_floor(session_key, strictest(*saved.values()))
+            for key, floor in saved.items():
+                _cache_floor(key, floor)
+            inherited = strictest(*saved.values())
+            if not saved[_key(session_key)] and inherited:
+                save_floor(session_key, inherited)
+            note_floor(session_key, inherited)
 
     while True:
         try:
@@ -271,12 +274,8 @@ async def restore_saved_floor(session_key: str) -> None:
 
 
 def inherit_floor(child_key: str, parent_key: str | None) -> None:
-    """Keep a parent's floor and follow its later raises, in memory only."""
+    """Snapshot the parent's fixed floor when the child starts."""
     note_floor(child_key, floor_for(parent_key))
-    if child_key.startswith("subagent:") and parent_key:
-        child, parent = _key(child_key), _key(parent_key)
-        if child != parent:
-            _PARENTS[child] = parent
 
 
 def session_tier(mode: str, session_key: str | None) -> str:
@@ -290,42 +289,25 @@ def session_tier(mode: str, session_key: str | None) -> str:
 
 
 def applied_tier(runtime: Any) -> str:
-    """The live process's recorded tier, or empty when unknown or unreadable.
-
-    The launch already clamped this record to every applicable floor. Reading
-    policy again here would do IO on the loop and rejudge an existing process.
-    """
+    """The live process's recorded tier, or empty when unknown or unreadable."""
     try:
         return tier_name(getattr(runtime, "sandbox_level", ""))
     except Exception:
         return ""
 
 
-def applied_tier_meets(runtime: Any, required: str | None) -> bool:
-    """Whether the recorded applied tier is known and sufficient."""
+def refuse_below_floor(runtime: Any, session_key: str | None) -> None:
+    """Refuse a too-loose process; never restart it or tighten the operator's opt-in."""
     from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
 
-    applied = applied_tier(runtime)
-    return bool(applied) and not sandbox_tier_tightened(applied, required)
-
-
-def runtime_needs_restart(runtime: Any, required: str | None) -> bool:
-    """A looser request needs replacement unless the live process already meets the tier.
-
-    With no sufficient applied record, keep the requested-mode decision. An
-    operator allowing an unwrapped spawn must not acquire a new refusal here.
-    """
-    from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
-
-    return sandbox_tier_tightened(
-        getattr(runtime, "sandbox_mode", None), required
-    ) and not applied_tier_meets(runtime, required)
-
-
-def below_floor(runtime: Any, session_key: str | None) -> bool:
-    """Whether the chat's floor requires a restart of this process."""
     floor = floor_for(session_key)
-    return bool(floor) and runtime_needs_restart(runtime, floor)
+    applied = applied_tier(runtime)
+    if floor and sandbox_tier_tightened(getattr(runtime, "sandbox_mode", None), floor):
+        if not applied or sandbox_tier_tightened(applied, floor):
+            raise ChatBelowSandboxFloor(
+                f"This chat needs sandbox level {floor}, but its running session is at "
+                f"{applied or 'unknown'}, so the message was not sent. Open a new chat."
+            )
 
 
 def slot_floor(slot: Any) -> str:
@@ -334,16 +316,9 @@ def slot_floor(slot: Any) -> str:
 
 
 def forget_floor(session_key: str, *, live_keys: Iterable[str]) -> None:
-    """Drop only an unowned sub-agent's in-memory inheritance."""
+    """Drop only a finished sub-agent's unowned in-memory floor."""
     key = _key(session_key)
     if session_key.startswith("subagent:") and all(_key(live) != key for live in live_keys):
-        floor = floor_for(key)
-        parent = _PARENTS.pop(key, "")
-        for child, source in tuple(_PARENTS.items()):
-            if source == key:
-                # A surviving child keeps the floor and follows later ancestor raises.
-                note_floor(child, floor)
-                _PARENTS[child] = parent
         _FLOORS.pop(key, None)
 
 
@@ -358,35 +333,11 @@ def _unlink_floor(key: str, *, expected: str | None = None) -> None:
             logger.warning("Cannot retire sandbox floor %r", key, exc_info=True)
 
 
-def discard_open_floors(slot: Any, records: dict[str, str], claim: object) -> None:
-    """Undo only this refused open's unchanged, unshared writes. Blocking."""
+def discard_open_floor(session_key: str, created: str) -> None:
+    """Undo only the unchanged record this creating open wrote. Blocking."""
     with _WRITE_LOCK:
-        try:
-            sources = set(_slot_keys(slot))
-            for key in (*sources, *records):
-                sources |= _sources(key)
-            other_sources = sources - records.keys()
-            if any(read_floor(k) for k in other_sources):
-                return
-            for key, floor in records.items():
-                if _OPEN_CLAIMS.get(key) is not claim or read_floor(key) != floor:
-                    continue
-                with _CACHE_LOCK:
-                    if any(_FLOORS.get(k) for k in other_sources):
-                        return
-                    if _FLOORS.get(key, "") not in {"", floor}:
-                        continue
-                _unlink_floor(key, expected=floor)
-        except OSError:
-            logger.warning("Cannot retire sandbox floor for refused open", exc_info=True)
-
-
-def forget_open_claims(keys: Iterable[str], claim: object) -> None:
-    """Release a finished open's claims without discarding another open's. Blocking."""
-    with _WRITE_LOCK:
-        for key in keys:
-            if _OPEN_CLAIMS.get(key) is claim:
-                del _OPEN_CLAIMS[key]
+        if read_floor(session_key) == created:
+            _unlink_floor(_key(session_key), expected=created)
 
 
 async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
@@ -399,7 +350,6 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
 
     async def retire() -> None:
         for key in {_key(k) for k in session_keys if k}:
-            # The slot's own key may differ from the route's transcript key.
             with log.delete_in_flight_window(key):
                 live = {_key(k) for k in state.sessions.session_keys()} if state.sessions else set()
                 for slot in tuple(state._slots.values()):

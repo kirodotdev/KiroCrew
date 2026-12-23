@@ -35,12 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import agent_scratch_trees
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
-from kiro_crew.chat_sandbox_floor import (
-    floor_for,
-    restore_saved_floor,
-    runtime_needs_restart,
-    session_tier,
-)
+from kiro_crew.chat_sandbox_floor import session_tier
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.platform.governance import _ORDINAL_SCALES
 from kiro_crew.sandbox_tiers import _SANDBOX_MODE_ALIASES, _SANDBOX_MODE_FALLBACK
@@ -77,34 +72,17 @@ def _collect_parent_runtime_kwargs(
     client = getattr(provider, "client", None) or getattr(provider, "_client", None)
     if client is None:
         return {}
-    from kiro_crew.agent_sdk import kas_approve_for_me
-
-    # A started session adapter keeps launch settings on its shared process.
-    launch = getattr(client, "runtime", None) or client
     kwargs: dict[str, Any] = {}
     for attribute, key in (
-        ("_work_dir", "work_dir"),
-        ("_crew_agent", "crew_agent"),
-        ("_member_context", "member_context"),
-        ("_governance_scope", "governance_scope"),
         ("_sandbox_mode", "sandbox_mode"),
         ("_extra_env", "extra_env"),
         ("_mcp_gateway_overlay", "mcp_gateway_overlay"),
         ("_mcp_gateway_socket", "mcp_gateway_socket"),
+        ("backend", "acp_backend"),
     ):
-        value = getattr(launch, attribute, None)
+        value = getattr(client, attribute, None)
         if value is not None:
             kwargs[key] = value
-    if "work_dir" in kwargs:
-        # shortcut: the reclaim probe sees no companions; leave residue to the
-        # predecessor sweep until work-dir claims cover companion runtimes too.
-        provider.disown_work_dir()
-    if "extra_env" in kwargs:
-        # The companion hosts other sessions, not the chat that opted in.
-        kwargs["extra_env"] = kas_approve_for_me.session_env("", kwargs["extra_env"])
-    backend = getattr(client, "backend", None)
-    if backend is not None:
-        kwargs["acp_backend"] = backend
     # The MCP Tool Search choice rides the runtime constructor on a wire-settings
     # host, so a companion runtime built without it would run with the setting
     # left to the host's default rather than the explicit value the parent sent.
@@ -221,9 +199,6 @@ async def get_subagent_runtime(
                 START_QUEUE_COMPANION,
             )
         try:
-            # A parent with no session of its own yet has not had its saved floor read.
-            # Before the lock check, so nothing read below is older than this wait.
-            await restore_saved_floor(parent_session_key)
             if self._subagent_runtime_locks.get(parent_session_key) is not lock:
                 # release_subagent_runtime removed the lock while we waited;
                 # retry under the newly-canonical lock without spending a
@@ -231,35 +206,20 @@ async def get_subagent_runtime(
                 continue
             existing = self._subagent_runtimes.get(parent_session_key)
             kwargs = self._owner._parent_runtime_kwargs(parent_session_key)
-            # A companion keeps a stricter parent tier and follows a gateway raise.
+            # With no tier to mirror, a stricter configured tier than the default
+            # is the one a fresh runtime spawns under.
             configured = self._owner._cfg.agent.sandbox
-            if sandbox_tier_tightened(
-                kwargs.get("sandbox_mode", _SANDBOX_MODE_FALLBACK), configured
+            if "sandbox_mode" not in kwargs and sandbox_tier_tightened(
+                _SANDBOX_MODE_FALLBACK, configured
             ):
                 kwargs["sandbox_mode"] = configured
-            if floor_for(parent_session_key):
-                from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
-                from kiro_crew.mcp_gateway.session_confinement import (
-                    PER_CHAT_ENV,
-                    uses_shared_backends,
-                )
-
-                kwargs["sandbox_mode"] = session_tier(
-                    kwargs.get("sandbox_mode", _SANDBOX_MODE_FALLBACK), parent_session_key
-                )
-                if kwargs.get("mcp_gateway_overlay") is not None and not await asyncio.to_thread(
-                    uses_shared_backends,
-                    kwargs.get("acp_backend", ACP_BACKEND_KIRO),
-                    kwargs["sandbox_mode"],
-                ):
-                    kwargs["extra_env"] = {**(kwargs.get("extra_env") or {}), PER_CHAT_ENV: "1"}
-            # A looser request is replaced unless the live process already meets
-            # the tier; its runs are stopped first so each reads its death as that stop.
+            # A live runtime spawned looser than a fresh one would be is replaced,
+            # its runs stopped first so each reads its death as that stop.
             alive = existing is not None and existing.is_alive()
             looser = (
                 alive
                 and existing is not None
-                and runtime_needs_restart(existing, kwargs.get("sandbox_mode"))
+                and sandbox_tier_tightened(existing.sandbox_mode, kwargs.get("sandbox_mode"))
             )
             if alive and not looser:
                 return existing
@@ -302,6 +262,9 @@ async def get_subagent_runtime(
             # task run that starts it (FOREGROUND). shortcut: a person's task run
             # that reuses a runtime a sub-agent started stays marked; a per-turn
             # switch would fix that, if measurement shows it matters.
+            kwargs["sandbox_mode"] = session_tier(
+                kwargs.get("sandbox_mode", _SANDBOX_MODE_FALLBACK), parent_session_key
+            )
             runtime = runtime_type(
                 agent=selected_agent,
                 background_qos=start_priority is StartPriority.BACKGROUND,
@@ -359,18 +322,9 @@ async def get_subagent_runtime(
                         )
                     raise
                 self._subagent_runtimes[parent_session_key] = runtime
-                parent = self._owner.get_provider(parent_session_key)
-                if parent is not None and parent.cwd == str(getattr(runtime, "_work_dir", "")):
-                    parent.disown_work_dir()
             finally:
                 if starting_pid is not None:
                     self._starting_pids.discard(starting_pid)
-            # The configured tier can rise while spawn or identity stamping waits.
-            # Re-enter the existing replacement path under the per-parent lock.
-            if runtime_needs_restart(
-                runtime, session_tier(self._owner._cfg.agent.sandbox, parent_session_key)
-            ):
-                continue
             return runtime
         finally:
             lock.release()

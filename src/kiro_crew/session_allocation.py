@@ -38,7 +38,7 @@ from kiro_crew import keepalive_route as _keepalive_route
 from kiro_crew.agent_sdk.kas_default_model import serve_kiro_cli_default_model
 from kiro_crew.agent_spec_format import iter_agent_spec_files
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
-from kiro_crew.chat_sandbox_floor import below_floor
+from kiro_crew.chat_sandbox_floor import ChatBelowSandboxFloor, refuse_below_floor
 from kiro_crew.messaging.queue_drain import entry_channel, wake_other_drains
 from kiro_crew.metrics.sessions import discard_session_start, record_session_started
 from kiro_crew.runtime_ownership import PidRefcount
@@ -48,7 +48,6 @@ from kiro_crew.session_allocation_parts.errors import (
     SessionEndingError,
     TaskSessionModelError,
 )
-from kiro_crew.session_allocation_parts.handoff import retire_below_floor
 from kiro_crew.session_idle_clock import release_ends_a_turn, turn_was_automated
 from kiro_crew.session_lifecycle import adopt_parked_queue
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
@@ -340,8 +339,6 @@ class _AllocationOwner(Protocol):
     def adopt_turn(self, key: str) -> None: ...
 
     def retire_turn_permit(self, key: str, session: Any) -> None: ...
-
-    def rearm_first_turn(self, key: str, provider: Any, *, resumed: bool) -> None: ...
 
     def _lifecycle_boundary(self) -> Any: ...
 
@@ -766,15 +763,6 @@ class SessionAllocationService:
             return value if isinstance(value, str) else ""
 
         target_cwd = provider_cwd(provider)
-        companion = self._subagent_runtimes.get(key)
-        if (
-            target_cwd
-            and companion is not None
-            and target_cwd == str(getattr(companion, "_work_dir", ""))
-        ):
-            # shortcut: a kept companion has no work-dir claim; as at its birth,
-            # leave reclaim to the predecessor sweep until companions carry claims.
-            provider.disown_work_dir()
 
         @contextlib.asynccontextmanager
         async def claim():
@@ -798,19 +786,23 @@ class SessionAllocationService:
             setter(provider, claim)
 
     async def try_acquire(self, key: str) -> bool:
-        """Acquire only an exact-key idle session; alias folding is intentionally absent.
+        """Acquire only an exact-key idle session; alias folding is intentional absent.
 
         A session the Kiro account check flagged (``retire_on_identity_change``) is
         refused, not taken, so the caller never runs on the wrong account's
         credential. It is not evicted here: the sweep also flags an idle parent it
         spared because its sub-agents are still running, and an eviction would shut
         the provider down under them. The next real turn's claim retires it.
-        A process below its chat floor is likewise refused without eviction.
         """
         session = self._sessions.get(key)
         if session is None or session.semaphore.locked():
             return False
-        if session.retire_on_identity_change or below_floor(session.provider, key):
+        if session.retire_on_identity_change:
+            return False
+        try:
+            refuse_below_floor(session.provider, key)
+        except ChatBelowSandboxFloor:
+            # Lease probes also serve deferred model switches and channel commands.
             return False
         registering = session.registering_task
         if registering is not None and not registering.done():
@@ -823,15 +815,14 @@ class SessionAllocationService:
         return True
 
     def is_retiring(self, key: str) -> bool:
-        """Whether an account change or chat sandbox floor requires this session to restart.
+        """Whether the exact-key session is one ``try_acquire`` refuses for the account check.
 
-        The same exact-key lookup as ``try_acquire``, no alias folding: a refused
-        caller asks this to distinguish a restart from a running reply.
+        The same lookup as ``try_acquire``, no alias folding: a caller refused by
+        ``try_acquire`` asks this to tell a session waiting to restart on the
+        current Kiro account from one a running reply holds.
         """
         session = self._sessions.get(key)
-        return session is not None and (
-            session.retire_on_identity_change or below_floor(session.provider, key)
-        )
+        return session is not None and session.retire_on_identity_change
 
     def capability_runtime_view(self, member: str, saved_revision: str) -> dict[str, Any]:
         """Read capability adoption from this boundary's registry on the event loop."""
@@ -1282,16 +1273,6 @@ class SessionAllocationService:
             # Gives the permit back unless a teardown during the call already did.
             self._release_reacquired(key, session)
             raise
-        if await retire_below_floor(self, key, session, _won_race_retries, resumed=False):
-            # A shared host cannot raise its spawn tier; retry on a dedicated provider.
-            return await owner.get_or_create(
-                key,
-                agent=agent,
-                cwd=cwd,
-                approval_policy=approval_policy,
-                _won_race_retries=_won_race_retries + 1,
-                start_priority=start_priority,
-            )
         return session.provider, True, False
 
     def record_success(self, key: str) -> None:
@@ -1871,7 +1852,6 @@ _ALLOCATION_OWNERS: tuple[str, ...] = (
     "kiro_crew.session_allocation_parts.companions",
     "kiro_crew.session_allocation_parts.memory_policy",
     "kiro_crew.session_allocation_parts.eviction",
-    "kiro_crew.session_allocation_parts.handoff",
     "kiro_crew.session_allocation_parts.pool_claim",
     "kiro_crew.session_allocation_parts.scratch_cwd",
     "kiro_crew.session_allocation_parts.joined_start",

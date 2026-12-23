@@ -1837,9 +1837,9 @@ def test_a_channels_login_policy_follows_its_live_chat_floor():
         )
         for key in (chat, other, child)
     ]
-    inherit_floor(child, chat)
     assert all(channel._logins_lent() for channel in channels)
     note_floor(chat, "strict")
+    inherit_floor(child, chat)
     assert not channels[0]._logins_lent()
     assert channels[1]._logins_lent()
     assert not channels[2]._logins_lent()

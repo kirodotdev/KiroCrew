@@ -1595,11 +1595,11 @@ session. It does not evict one: the sweep also flags an idle parent it spared fo
 running sub-agents, and an eviction would shut the provider down under them. The next
 real turn's claim retires it. Until then the session stays registered, so `has_session`
 answers True for a session no reply holds. `is_retiring` (the same exact-key lookup as
-`try_acquire`, no alias folding) identifies either an account-flagged session or a
-process below its chat sandbox floor: the ten channel `/compact` handlers answer it with
+`try_acquire`, no alias folding) tells a refused caller which case it has: the ten
+channel `/compact` handlers answer a flagged session with
 `messaging.commands.COMPACT_ACCOUNT_CHANGED_TEXT` (`COMPACT_ACCOUNT_CHANGED_REPLY_ZH`
-on WeCom, Feishu and Weixin), which says the next message restarts the session and
-asks for a message before compaction, without naming the cause. The Discord,
+on WeCom, Feishu and Weixin), which says the Kiro account changed and the next message
+restarts the conversation, not that a reply is still running, and the Discord,
 Telegram and Webex model pickers treat it as the retired session they already handle.
 So a task-runner step, a workflow agent, a channel turn or `/compact`, a heartbeat or
 Slack-thread auto-nudge cycle, a sub-agent completion and an agent cron run (`_acquire_with_model_fallback`
@@ -1608,10 +1608,10 @@ acquire path added later cannot leave the check out. A warm workflow worker
 (`workflows/agent_pool.py`) acquires once and keeps its lease until its last task, so
 it never acquires again: before each reused task it runs the check alone
 (`run_identity_check`, the same rules as before an acquire) and takes its hard reset
-when the check flagged its session or its process is below its chat sandbox floor
-(`is_retiring`), so its next task starts on the current account at the required tier. A dashboard channel member (`channel.py` `run_channel_agent`) keeps
+when the check flagged its session (`is_retiring`), so its next task starts on the
+current account. A dashboard channel member (`channel.py` `run_channel_agent`) keeps
 its lease from spawn to death the same way: it runs the check before each inbox
-message and replaces a flagged or below-floor session through `_reset_busy_session`. An acquire the same task makes
+message and replaces a flagged session through `_reset_busy_session`. An acquire the same task makes
 inside an acquire (a won-race retry, a task session's fallback to a dedicated one)
 does not check again; a task started meanwhile checks its own, because the marker
 (`_ACQUIRING_TASK`) holds a weak reference to the task, not a flag. No check runs
@@ -3483,23 +3483,51 @@ Two more reads on this area follow config without a restart:
 (`_effective_prompt_timeout_async`), so `agent.chat_turn_timeout_secs` needed no
 applier — a raised turn budget is in force on the next prompt.
 
+### A fixed chat floor refuses a looser process
+
+App-created chat floors are immutable records restored before every session
+start (`chat_sandbox_floor.restore_saved_floor`). A key with a floor bypasses the
+warm pool, and the provider factory applies `session_tier` after the harness floor.
+The `get_or_create` return boundary calls `refuse_below_floor` after registration
+and all awaited setup. `session_parts/runtimes.open_task_session` applies the same
+check once to every task-allocation return path. Refusal releases the caller's
+turn permit while leaving the process, session id and queue registered; it never
+restarts or evicts the process. Linked sources are read at start too.
+
+The single refusal function compares the floor with the process's requested
+`sandbox_mode`. Only a lower request with an unknown or insufficient recorded
+`sandbox_level` is refused. A sufficient launch-time governance clamp passes,
+and a sufficient request keeps the operator's unsandboxed opt-in even when the
+applied record is empty or `off`. The diagnostic names both levels and says the
+message was not sent, followed by “Open a new chat.” `try_acquire` returns False
+without taking the permit; compaction probes retain their busy response and model
+switch probes remain deferred. `is_retiring` continues to mean account retirement.
+
+The dashboard's terminal error handler writes a `chat_below_sandbox_floor` row
+without recording a runtime failure or scheduling recovery. App SDK sends reject
+an already-live below-floor provider before appending a user row; allocation-time
+refusals reach that same terminal error row through the returned turn task.
+Companion creation applies `session_tier` only when constructing a new runtime;
+existing-runtime reuse and the configured-tier restart behavior below are unchanged.
+The complete storage, deletion and SDK contract is [App Kit §41](app-kit-platform.md).
+
 ### A stricter `agent.sandbox` recycles a session at its next turn
 
-A process keeps the tier its launch applied. The session and chat-floor paths use
-`chat_sandbox_floor.applied_tier` to read its normalized `sandbox_level`, without
-rereading governance policy. A looser requested `sandbox_mode` requires a restart
-only when the applied record is not known to meet the required configured/chat
-tier (`runtime_needs_restart`). A governance-clamped process already running at
-that tier therefore stays live. With an empty, unreadable or insufficient applied
-record, the requested-mode decision is unchanged; a sufficient requested mode
-still permits the operator's unwrapped-exec opt-in. `auto` is read as `standard`
-on the governance `sandbox` scale. A looser required value changes nothing.
-Both provider capabilities are declared on `LLMProvider` (H14): `sandbox_mode`
-defaults to `None` (no requested-tier recycle), and `sandbox_level` defaults to
-`""` (unmeasured). ACP providers report the record of the process they use.
+A process keeps the `agent.sandbox` tier it was spawned under, so rebuilding the
+factory alone would leave every running session at the old tier. A tightening
+(`off`, then `auto`, then `strict`, ordered by the governance `sandbox` scale with
+`auto` read as `standard`) therefore recycles each holder of a looser process at
+its next turn boundary. A looser value changes nothing for a running session. The
+check compares configured values, so a tightening that changes nothing where
+Crew's own sandbox does not confine the spawn (Windows, a macOS spawn delegated to
+kiro-cli's sandbox) still costs one restart. Each provider reports the tier its
+process was spawned under (`LLMProvider.sandbox_mode`, harness-parity H14):
+`AcpClient` its own, `AcpSessionProvider` its runtime's, owned or shared, and the
+ABC default `None` (never recycled for its tier), so the check reads the provider
+and never the harness.
 
-- **A claim.** `_reacquire_and_validate` rejects a session only when
-  `runtime_needs_restart` requires it. It decides after it holds the
+- **A claim.** `_reacquire_and_validate` counts a session whose spawn tier is
+  looser than `_cfg.agent.sandbox` as not valid. It decides after it holds the
   session's permit, so a turn already running finishes on the old process.
   `_evict_stale_session` then pops it, parks its queued follow-ups for the
   successor as `reset` does, and records `end_reason=retired`. As a hard Stop's
@@ -3515,28 +3543,12 @@ defaults to `None` (no requested-tier recycle), and `sandbox_level` defaults to
   shared runtime (the `chat_runtime_sharing` preview) skips the release and the
   kill: its own shutdown evicts it and kills the process, through
   `AcpRuntime.kill` and its cleanup, only when it held the last lease, as a failed
-  start's `_end_started_provider` does. Under the pop's lock, each shared run
-  is kept only if its own hosting process is alive and reports a known applied
-  tier at least as strict as the recycled chat requires (`_runtime_meets_tier`).
-  A sufficient request alone cannot keep it: empty, unreadable, dead or lower
-  applied records stop the run. A parent whose applied tier already suffices
-  is not recycled, so its own-process runs are not spared ahead of a parent kill.
-  A companion meeting the keep test
-  stays registered. After the parent's shutdown, the registered companion is
-  judged again and its runs stopped if its tier is insufficient or unknown;
-  each release names the exact object judged, so a sufficient successor survives.
-  A companion still spawning rechecks the configured and chat tiers before being
-  handed out and takes the existing replacement path if either rose.
-  A successor sharing the kept companion's disposable work directory disowns it.
-  Companion publication also disowns that directory on the then-current parent,
-  covering a successor that registered before the companion finished spawning.
-  Under the pop's lock,
-  a tier recycle clears a `FRESH` session's mapped id only if it is still that
-  session's own id, preserving a deferred predecessor and every used or resumed
-  conversation. The claim's cold start under the new factory therefore starts
-  an unprompted session fresh and otherwise resumes the conversation as any
-  process recycle does (a stateless key starts a fresh one, as it always does).
-  That cold start fills each argument the claim leaves unset from the ended session's
+  start's `_end_started_provider` does. After the
+  shutdown it releases the parent's companion runtime. The session map
+  keeps its entry, so the claim's cold
+  start under the new factory resumes the conversation as any process recycle
+  does (a stateless key starts a fresh one, as it always does). That cold start
+  fills each argument the claim leaves unset from the ended session's
   `allocation_identity`, so an agentless claim (a subagent completion) does not
   restart the conversation as the default agent, and a claim that names its own
   model or agent keeps it. A turn that took
@@ -3547,27 +3559,6 @@ defaults to `None` (no requested-tier recycle), and `sandbox_level` defaults to
   session gone and re-enters the claim, so the eviction does not wait for it. A
   session the Kiro account check also flagged (`retire_on_identity_change`) keeps that
   retirement's eviction (`end_reason=evicted`).
-- **A new chat session.** After warm-pool claim or cold start, the allocator
-  checks the provider against the key's current chat floor at the final handoff
-  (`session_allocation_parts/handoff.retire_below_floor`). Registration, lease
-  acquisition, scratch persistence, the start crumb, SID promotion and queue
-  adoption have finished, and the caller holds the turn permit. Checking before
-  registration would miss raises during those awaited writes. The passing check
-  reads memory only and returns without yielding; a raise completed before this
-  boundary is seen, and a raise after it belongs to the next claim.
-  A looser provider takes the same `_evict_stale_session` recycle as a live
-  session, with `held_by_caller=True`: the queue is parked, the permit and lease
-  are returned, the crumb is consumed, and shutdown finishes before retry. A start
-  that did not resume re-arms `FRESH` before eviction, applying the same unused-id
-  rule as an eager prewarm recycled on its first claim. The startup PID shield has
-  already been removed. Shared chat runtimes use their own shutdown, leaving
-  co-tenants alive.
-  Retry uses the existing `won_race_max_retries` budget; exhaustion raises a
-  sandbox-floor error after retirement and never hands out the looser provider.
-  `open_task_session` makes the same check after its final model-setup await and
-  retries through `get_or_create` on a dedicated provider, because the chosen
-  shared host cannot change its launch tier. Unfloored chats incur no new IO.
-  Linked floor records are fully staged before any replacement or cache update; write failures change neither, while a publish failure retains already replaced stricter records, refreshes the cache from disk and raises.
 - **A claim held for life.** A channel member and a workflow pool worker claim
   once and reuse the session, so they never meet that check. The member's
   listening loop calls `SessionManager.recycle_if_sandbox_tightened` before each
@@ -3589,33 +3580,20 @@ defaults to `None` (no requested-tier recycle), and `sandbox_level` defaults to
   (`park_only=True`, `mark_identity_parked`); its in-flight sessions finish first
   and the slot respawns at the configured tier. A tightening that lands while the
   runtime is spawning is met at the next reuse.
-- **A shared chat.** A chat whose process needs a restart is recycled by its
-  claim like any other; a sufficient applied tier keeps the parent and its
-  own-process runs alive. The release leaves the runtime to its other leases.
-  A required replacement's placement keys on the raw requested tier as well as
-  the effective one (`ChatRuntimeKey.spawn_sandbox_mode`), so it cannot repeatedly
-  rejoin the process the claim rejected when governance makes effective tiers equal.
-- **A shared runtime.** `get_subagent_runtime` uses `runtime_needs_restart` for
-  companion reuse and its post-spawn recheck. A sufficient applied record keeps
-  it despite a looser request. `_get_or_bootstrap_run_runtime` keeps its separate
-  configured-mode rule for run runtimes; chat floors do not reach that comparison.
-  A companion follows a configured
-  tier stricter than its parent's launch tier, or the default when there is no
-  parent tier to mirror. The mirror reads launch settings from the client's
-  runtime when it wraps one: work directory, crew identity, member-context flag,
-  governance scope, sandbox tier, caller environment (including the project AWS
-  profile), MCP overlay and socket. The child still supplies its own session key,
-  agent, memory mode and cwd; the inherited directory resolves project resources,
-  the crew identity supplies watchdog and hook defaults, and the governance scope
-  preserves the parent process's folder masks without adopting its MCP identity.
-  Before sharing the work directory, the parent disowns its shutdown reclaim:
-  the claim probe sees registered providers, not companion runtimes, so a
-  disposable directory's residue waits for the predecessor-gateway sweep instead
-  of disappearing under a live companion.
-  It drops the parent's session-specific approve-for-me engine switch. The chat
-  floor can raise the copied tier, never lower it; a raised tier that needs
-  per-chat MCP backends adds their environment marker without changing the parent.
-  Before the companion's kill, the runs on it are stopped through the same stop step and
+- **A shared chat.** A chat on a runtime it shares (the `chat_runtime_sharing`
+  preview) is recycled by its claim like any other; the release leaves the runtime
+  to the chats still leasing it. Its successor's placement keys on the raw spawn
+  tier as well as the effective one (`ChatRuntimeKey.spawn_sandbox_mode`), so it
+  founds a process of its own instead of rejoining the looser one, even where a
+  governance floor or the LTS floor makes both tiers effectively equal. Each chat
+  on the old runtime moves with one restart, and the next to recycle joins the
+  successor.
+- **A shared runtime.** `get_subagent_runtime` does not reuse a live companion
+  runtime spawned looser than a fresh one would be, and
+  `_get_or_bootstrap_run_runtime` does not reuse a run runtime looser than
+  `agent.sandbox`; each is killed and replaced. A companion with no parent tier to
+  mirror spawns at a configured tier stricter than the default. Before the
+  companion's kill, the runs on it are stopped through the same stop step and
   origin as a claim's recycle. A task step mid-turn on the old run runtime holds a
   tenancy, so that kill is refused until the turn ends, and the last tenant to
   leave completes it (`runtime_ownership`).
@@ -4918,14 +4896,6 @@ Two properties of that call, each of which fails silently if broken:
   follows arrives with `session is None` while the children are still running — and that
   is the call that ends them. `remove` guarded both the cancel and the release on a live
   provider, which skipped exactly the sequence the reset/remove split makes ordinary.
-- **An ending releases a retained companion even without a parent session.**
-  With a parent session, `remove` and `reset(ends_conversation=True)` release
-  by key after teardown, including a companion that was still spawning at the
-  pop and registered during teardown. `remove` also waits behind an in-flight
-  spawn's per-parent lock. Without a parent session, they release only the
-  companion captured in the pop's lock hold, after cancelling children.
-  An absent key with no companion triggers no release. A recycling reset keeps
-  its existing behavior.
 - **The timeout bounds the parent's WAIT, not the reap.** `_cancel_parent_children` runs
   the verb as a task registered in `_background_tasks` and waits on
   `asyncio.shield(task)`, so `_CHILD_CANCEL_TIMEOUT_SECS` expiring leaves the reap

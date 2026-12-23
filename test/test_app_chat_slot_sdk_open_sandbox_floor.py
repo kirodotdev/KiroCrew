@@ -153,7 +153,9 @@ async def test_open_is_durable_before_birth_and_raise_only(tmp_path, monkeypatch
     monkeypatch.setattr(state, "get_or_create_slot", checked_mint)
     slot, created = await sdk.open(state, KEY, sandbox="strict")
     assert created
+    fixed = _path().read_bytes()
     assert await sdk.open(state, KEY, sandbox="standard") == (slot, False)
+    assert _path().read_bytes() == fixed
     assert chat_sandbox_floor.floor_for(SESSION) == "strict"
     assert json.loads(_path().read_text())["floor"] == "strict"
     assert chat_sandbox_floor.slot_floor(slot) == "strict"
@@ -161,11 +163,9 @@ async def test_open_is_durable_before_birth_and_raise_only(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("existing", [False, True])
-async def test_cancelled_open_finishes_floor_and_slot(tmp_path, monkeypatch, existing):
+async def test_cancelled_open_finishes_floor_and_slot(tmp_path, monkeypatch):
     state = _state(tmp_path, monkeypatch)
     sdk = ChatSlotSDK(APP)
-    slot = (await sdk.open(state, KEY, sandbox="standard"))[0] if existing else None
     entered, committed, checkpoint = asyncio.Event(), asyncio.Event(), asyncio.Event()
     release = threading.Event()
     loop = asyncio.get_running_loop()
@@ -195,7 +195,7 @@ async def test_cancelled_open_finishes_floor_and_slot(tmp_path, monkeypatch, exi
             await await_until(task)
         await await_until(committed)
     live = state.get_slot(KEY)
-    assert live is not None and (not existing or live is slot)
+    assert live is not None
     assert list(state._slots) == [KEY]
     assert chat_sandbox_floor.read_floor(SESSION) == "strict"
     assert chat_sandbox_floor.slot_floor(live) == "strict"
@@ -203,111 +203,70 @@ async def test_cancelled_open_finishes_floor_and_slot(tmp_path, monkeypatch, exi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("previous", ["", "strict"])
 @pytest.mark.parametrize(
-    "case",
-    [
-        "plain",
-        "restored",
-        "prior-disk",
-        "prior-cache",
-        "confirmed",
-        "confirmed-unfloored",
-        "raised",
-        "linked-disk",
-        "linked-cache",
-        "unlink-fails",
-        "winner-deleted",
-    ],
+    "winner_kind", ["person", "same-app", "runtime", "saved-app", "saved-person"]
 )
-async def test_refused_open_removes_only_its_unshared_floor(tmp_path, monkeypatch, caplog, case):
-    from pathlib import Path
-
+async def test_refused_open_removes_only_its_unshared_floor(
+    tmp_path, monkeypatch, previous, winner_kind
+):
     from kiro_crew.apps import chat_slot_sdk
     from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
 
     state = _state(tmp_path, monkeypatch)
-    if case == "prior-disk":
-        _record()
-    elif case == "prior-cache":
-        chat_sandbox_floor.note_floor(SESSION, "strict")
-    entered, removing = asyncio.Event(), asyncio.Event()
-    release, unlink_release = threading.Event(), threading.Event()
-    loop = asyncio.get_running_loop()
-    write, unlink = chat_sandbox_floor.save_floor, Path.unlink
-    requested = "cc" if case == "raised" else "strict"
-    first_write = True
-
-    def parked(*args, **kwargs):
-        nonlocal first_write
-        if first_write:
-            first_write = False
-            loop.call_soon_threadsafe(entered.set)
-            assert release.wait(30), "floor write never released"
-        return write(*args, **kwargs)
-
-    first_result = True
+    if previous:
+        _record(floor=previous)
+    entered, release = asyncio.Event(), asyncio.Event()
+    first = True
 
     async def hop(fn, *args, **kwargs):
-        nonlocal first_result
+        nonlocal first
         result = await asyncio.to_thread(fn, *args, **kwargs)
-        if fn.__name__ == "save_floor" and first_result:
-            first_result = False
-            if case == "restored":
-                await chat_sandbox_floor.restore_saved_floor(SESSION)
-            elif case in {"confirmed", "confirmed-unfloored", "raised"}:
-                # A second registry lets the other open finish before this one's
-                # ownership recheck, without changing the person's winning slot.
-                other = _make_state(tmp_path / "other")
-                tier = None if case == "confirmed-unfloored" else "strict"
-                await ChatSlotSDK(APP).open(other, KEY, sandbox=tier)
+        if fn.__name__ == "prepare" and first:
+            first = False
+            entered.set()
+            await await_until(release)
         return result
 
-    def fail_unlink(path, *args, **kwargs):
-        if path == _path() and case in {"unlink-fails", "winner-deleted"}:
-            loop.call_soon_threadsafe(removing.set)
-            assert unlink_release.wait(30), "floor removal never released"
-            raise OSError("floor removal failed")
-        return unlink(path, *args, **kwargs)
-
-    monkeypatch.setattr(chat_sandbox_floor, "save_floor", parked)
     monkeypatch.setattr(
         chat_slot_sdk, "asyncio", SimpleNamespace(**{**vars(asyncio), "to_thread": hop})
     )
-    monkeypatch.setattr(Path, "unlink", fail_unlink)
-    task = asyncio.create_task(ChatSlotSDK(APP).open(state, KEY, sandbox=requested))
+    task = asyncio.create_task(ChatSlotSDK(APP).open(state, KEY, sandbox="strict"))
+    winner = None
     try:
         await await_until(entered)
-        winner = state.get_or_create_slot(name=KEY)
-        if case.startswith("linked-"):
-            linked = "cron:winner-floor"
-            if case == "linked-disk":
-                _record(linked)
-            else:
-                chat_sandbox_floor.note_floor(linked, "strict")
-            winner.linked_session_key = linked
+        if winner_kind == "runtime":
+            state.sessions.get_provider.return_value = SimpleNamespace(sandbox_mode="auto")
+        elif winner_kind.startswith("saved-"):
+            await asyncio.to_thread(
+                state.conversation_log.update_metadata,
+                SESSION,
+                {"app": APP if winner_kind == "saved-app" else "other"},
+            )
+        else:
+            winner = state.get_or_create_slot(
+                name=KEY, app=APP if winner_kind == "same-app" else ""
+            )
         release.set()
-        if case in {"unlink-fails", "winner-deleted"}:
-            await await_until(removing)
-            if case == "winner-deleted":
-                state._slots.pop(KEY)
-            unlink_release.set()
-        with pytest.raises(ChatSlotRefused):
-            await await_until(task)
+        if winner_kind in {"person", "saved-person"}:
+            with pytest.raises(ChatSlotRefused):
+                await await_until(task)
+        elif not previous:
+            with pytest.raises(chat_sandbox_floor.SandboxFloorRefused) as refused:
+                await await_until(task)
+            assert refused.value.code == "sandbox_floor_fixed"
+        else:
+            slot, created = await await_until(task)
+            assert created is (winner_kind in {"runtime", "saved-app"})
+            if winner is not None:
+                assert slot is winner
     finally:
         release.set()
-        unlink_release.set()
         await await_until(asyncio.gather(task, return_exceptions=True))
-    assert state.get_slot(KEY) is (None if case == "winner-deleted" else winner)
-    kept = case not in {"plain", "restored"}
-    assert _path().exists() is kept
-    assert chat_sandbox_floor.floor_for(SESSION) == ("strict" if kept else "")
-    assert await started_tier(SESSION) == ("strict" if kept else "auto")
-    if case.startswith("linked-"):
-        assert chat_sandbox_floor.floor_for(linked) == "strict"
-    if case in {"unlink-fails", "winner-deleted"}:
-        assert "Cannot retire sandbox floor" in caplog.text
+    assert chat_sandbox_floor.read_floor(SESSION) == previous
+    if winner is not None:
+        assert state.get_slot(KEY) is winner
     assert not chat_sandbox_floor._OPENING
-    assert not getattr(chat_sandbox_floor, "_OPEN_CLAIMS", {})
 
 
 @pytest.mark.asyncio
@@ -374,12 +333,11 @@ async def test_refused_open_io_leaves_cache_unlocked_and_keeps_a_live_raise(tmp_
     finally:
         release.set()
         await await_until(asyncio.gather(task, return_exceptions=True))
-    assert {chat_sandbox_floor._key(key) for key in (SESSION, linked)} <= reads
+    assert chat_sandbox_floor._key(SESSION) in reads
     assert removed == [path] and not path.exists()
     assert state.get_slot(KEY) is winner
     assert chat_sandbox_floor._FLOORS[chat_sandbox_floor._key(SESSION)] == "strict"
     assert not chat_sandbox_floor._OPENING
-    assert not chat_sandbox_floor._OPEN_CLAIMS
 
 
 @pytest.mark.asyncio
@@ -407,23 +365,21 @@ async def test_failed_slot_birth_retires_only_new_floor(tmp_path, monkeypatch, p
             "birth": "slot birth failed",
         }[failure]
         with pytest.raises(ValueError, match=message):
-            await sdk.open(state, key, sandbox="strict")
+            await sdk.open(state, key, sandbox=previous or "strict")
     assert state.get_slot(key) is None
-    assert chat_sandbox_floor.read_floor(session) == ("strict" if previous else "")
+    assert chat_sandbox_floor.read_floor(session) == previous
     assert not chat_sandbox_floor._OPENING
     monkeypatch.setattr("kiro_crew.apps.hidden_sessions.may_hide_sessions", lambda app: True)
     await sdk.open(state, key, hidden=failure == "reserved")
-    assert await started_tier(session) == ("strict" if previous else "auto")
+    assert await started_tier(session) == (previous or "auto")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("existing", [False, True])
-async def test_failed_write_publishes_nothing(tmp_path, monkeypatch, existing):
+async def test_failed_write_publishes_nothing(tmp_path, monkeypatch):
     from kiro_crew import atomic_write
 
     state = _state(tmp_path, monkeypatch)
     sdk = ChatSlotSDK(APP)
-    slot = (await sdk.open(state, KEY))[0] if existing else None
 
     def fail(*args, **kwargs):
         raise OSError("floor write failed")
@@ -431,95 +387,9 @@ async def test_failed_write_publishes_nothing(tmp_path, monkeypatch, existing):
     monkeypatch.setattr(atomic_write, "atomic_write", fail)
     with pytest.raises(OSError, match="floor write failed"):
         await sdk.open(state, KEY, sandbox="strict")
-    assert state.get_slot(KEY) is slot
+    assert state.get_slot(KEY) is None
     assert chat_sandbox_floor.floor_for(SESSION) == ""
     assert not _path().exists()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("initial", ["", "standard"])
-async def test_linked_open_stages_every_record_before_publishing(tmp_path, monkeypatch, initial):
-    import errno
-
-    from kiro_crew import atomic_write
-
-    state = _state(tmp_path, monkeypatch)
-    linked = "cron:linked-floor"
-    slot = state.get_or_create_slot(name=KEY, app=APP, linked_session_key=linked)
-    sdk = ChatSlotSDK(APP)
-    await sdk.open(state, KEY, sandbox=initial or None)
-    paths = [_path(linked), _path()]
-    before = [path.read_bytes() if path.exists() else None for path in paths]
-    cache = dict(chat_sandbox_floor._FLOORS)
-    status = sdk.status(state, KEY)
-    write = atomic_write.atomic_write
-    writes = []
-
-    def fail_second(path, content, **kwargs):
-        writes.append(path)
-        if len(writes) == 2:
-            raise OSError(errno.ENOSPC, "floor record disk full")
-        return write(path, content, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(atomic_write, "atomic_write", fail_second)
-        with pytest.raises(OSError, match="floor record disk full"):
-            await sdk.open(state, KEY, sandbox="strict")
-    assert len(writes) == 2
-    assert [path.read_bytes() if path.exists() else None for path in paths] == before
-    assert chat_sandbox_floor._FLOORS == cache
-    assert sdk.status(state, KEY) == status
-    assert state.get_slot(KEY) is slot
-    assert set(paths[0].parent.iterdir()) == {path for path in paths if path.exists()}
-
-    await sdk.open(state, KEY, sandbox="strict")
-    assert [chat_sandbox_floor.read_floor(key) for key in (SESSION, linked)] == ["strict"] * 2
-    assert [chat_sandbox_floor.floor_for(key) for key in (SESSION, linked)] == ["strict"] * 2
-    assert chat_sandbox_floor.slot_floor(slot) == "strict"
-    assert set(paths[0].parent.iterdir()) == set(paths)
-
-
-@pytest.mark.asyncio
-async def test_linked_open_keeps_stricter_records_after_a_publish_failure(tmp_path, monkeypatch):
-    from kiro_crew import atomic_write
-
-    state = _state(tmp_path, monkeypatch)
-    linked = "cron:linked-floor"
-    state.get_or_create_slot(name=KEY, app=APP, linked_session_key=linked)
-    sdk = ChatSlotSDK(APP)
-    await sdk.open(state, KEY, sandbox="standard")
-    publish = atomic_write.publish_replacement
-    replaced = []
-
-    def fail_second(staged, path, **kwargs):
-        if path.name.endswith(".floor.json"):
-            if replaced:
-                raise OSError("floor replace failed")
-            replaced.append(path)
-        return publish(staged, path, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(atomic_write, "publish_replacement", fail_second)
-        with pytest.raises(OSError, match="floor replace failed"):
-            await sdk.open(state, KEY, sandbox="strict")
-    assert replaced == [_path()]
-    assert [chat_sandbox_floor.read_floor(key) for key in (SESSION, linked)] == [
-        "strict",
-        "standard",
-    ]
-    assert [chat_sandbox_floor.floor_for(key) for key in (SESSION, linked)] == [
-        "strict",
-        "standard",
-    ]
-    assert chat_sandbox_floor.slot_floor(state.get_slot(KEY)) == "strict"
-    assert set(_path().parent.iterdir()) == {_path(), _path(linked)}
-    slot = state.get_slot(KEY)
-    assert await sdk.archive(state, slot)
-    await sdk.open(state, KEY)
-    assert await started_tier(SESSION) == "strict"
-    state.get_slot(KEY).linked_session_key = linked
-    await sdk.open(state, KEY, sandbox="strict")
-    assert [chat_sandbox_floor.read_floor(key) for key in (linked, SESSION)] == ["strict"] * 2
 
 
 @pytest.mark.asyncio
@@ -528,14 +398,13 @@ async def test_a_save_removes_unpublished_stage_leftovers(tmp_path, monkeypatch,
     from kiro_crew import atomic_write
 
     _state(tmp_path, monkeypatch)
-    await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, "standard")
     staged = _path().with_suffix(".json.stage")
     atomic_write.atomic_write(
         staged, json.dumps({"session_key": transcript_stem(SESSION), "floor": "cc"}), fsync=True
     )
     monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
     await asyncio.to_thread(chat_sandbox_floor.warm_saved_floors)
-    assert chat_sandbox_floor.floor_for(SESSION) == "standard"
+    assert chat_sandbox_floor.floor_for(SESSION) == ""
     await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, requested)
     assert chat_sandbox_floor.read_floor(SESSION) == requested
     assert chat_sandbox_floor.floor_for(SESSION) == requested
@@ -550,16 +419,34 @@ async def test_concurrent_raises_are_serialized_off_loop(tmp_path, monkeypatch):
     sdk = ChatSlotSDK(APP)
     write = atomic_write.atomic_write
     threads = []
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
 
     def checked(*args, **kwargs):
         threads.append(threading.current_thread() is threading.main_thread())
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(30), "creating write never released"
         return write(*args, **kwargs)
 
     monkeypatch.setattr(atomic_write, "atomic_write", checked)
-    await asyncio.gather(*(sdk.open(state, KEY, sandbox=t) for t in ("cc", "strict", "standard")))
-    assert json.loads(_path().read_text())["floor"] == "strict"
-    assert chat_sandbox_floor.floor_for(SESSION) == "strict"
-    assert threads and not any(threads)
+    first = asyncio.create_task(sdk.open(state, KEY, sandbox="cc"))
+    others = []
+    try:
+        await await_until(entered)
+        others = [
+            asyncio.create_task(sdk.open(state, KEY, sandbox=t)) for t in ("strict", "standard")
+        ]
+    finally:
+        release.set()
+        results = await await_until(asyncio.gather(first, *others, return_exceptions=True))
+    slot, created = results[0]
+    assert created
+    assert isinstance(results[1], chat_sandbox_floor.SandboxFloorRefused)
+    assert results[1].code == "sandbox_floor_fixed"
+    assert results[2] == (slot, False)
+    assert chat_sandbox_floor.read_floor(SESSION) == "cc"
+    assert chat_sandbox_floor.floor_for(SESSION) == "cc"
+    assert threads == [False]
 
 
 @pytest.mark.asyncio
@@ -735,29 +622,31 @@ async def test_unchanged_write_refreshes_cache_without_fs_work(tmp_path, monkeyp
 async def test_failed_reopen_retires_only_new_floor(tmp_path, monkeypatch, previous, failure):
     from contextlib import nullcontext
 
+    from kiro_crew.apps import chat_slot_sdk
     from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
 
     state = _state(tmp_path, monkeypatch)
     sdk = ChatSlotSDK(APP)
     await sdk.open(state, KEY, sandbox=previous or None)
-    entered, release = asyncio.Event(), threading.Event()
-    loop = asyncio.get_running_loop()
-    write = chat_sandbox_floor.save_floor
+    before = _path().read_bytes() if previous else None
+    entered, release = asyncio.Event(), asyncio.Event()
+    first = True
 
-    def parked(*args, **kwargs):
-        loop.call_soon_threadsafe(entered.set)
-        assert release.wait(30), "floor write never released"
-        return write(*args, **kwargs)
+    async def hop(fn, *args, **kwargs):
+        nonlocal first
+        result = await asyncio.to_thread(fn, *args, **kwargs)
+        if fn.__name__ == "prepare" and first:
+            first = False
+            entered.set()
+            await await_until(release)
+        return result
 
-    monkeypatch.setattr(chat_sandbox_floor, "save_floor", parked)
-
-    def no_permission(app):
-        assert not chat_sandbox_floor._OPENING, "the prior attempt must release before retrying"
-        return False
-
-    monkeypatch.setattr("kiro_crew.apps.hidden_sessions.may_hide_sessions", no_permission)
+    monkeypatch.setattr(
+        chat_slot_sdk, "asyncio", SimpleNamespace(**{**vars(asyncio), "to_thread": hop})
+    )
+    monkeypatch.setattr("kiro_crew.apps.hidden_sessions.may_hide_sessions", lambda app: False)
     task = asyncio.create_task(
-        sdk.open(state, KEY, hidden=failure == "permission", sandbox="strict")
+        sdk.open(state, KEY, hidden=failure == "permission", sandbox=previous or None)
     )
     window = (
         state.conversation_log.delete_in_flight_window(SESSION)
@@ -773,13 +662,12 @@ async def test_failed_reopen_retires_only_new_floor(tmp_path, monkeypatch, previ
                 await await_until(task)
     finally:
         release.set()
-        if not task.done():
-            await await_until(asyncio.gather(task, return_exceptions=True))
+        await await_until(asyncio.gather(task, return_exceptions=True))
     assert state.get_slot(KEY) is None
-    assert chat_sandbox_floor.read_floor(SESSION) == ("strict" if previous else "")
+    assert (_path().read_bytes() if _path().exists() else None) == before
     assert not chat_sandbox_floor._OPENING
     await sdk.open(state, KEY)
-    assert await started_tier(SESSION) == ("strict" if previous else "auto")
+    assert await started_tier(SESSION) == (previous or "auto")
 
 
 @pytest.mark.asyncio
@@ -891,7 +779,6 @@ async def test_boot_floor_read_holds_restore_guard(tmp_path, monkeypatch, outcom
 @pytest.mark.asyncio
 async def test_pending_open_survives_delete_between_write_and_mint(tmp_path, monkeypatch):
     state = _state(tmp_path, monkeypatch)
-    await asyncio.to_thread(state.conversation_log.update_metadata, SESSION, {"app": APP})
     entered, release = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
     write = chat_sandbox_floor.save_floor
@@ -908,6 +795,7 @@ async def test_pending_open_survives_delete_between_write_and_mint(tmp_path, mon
         await await_until(entered)
         assert json.loads(_path().read_text())["floor"] == "strict"
         assert state.get_slot(KEY) is None
+        await asyncio.to_thread(state.conversation_log.update_metadata, SESSION, {"app": APP})
         assert await delete_chat(state, SESSION)
         assert _path().exists()
     finally:
@@ -945,6 +833,7 @@ async def test_delete_during_floor_save_rechecks_legacy_ownership(
 ):
     from contextlib import ExitStack
 
+    from kiro_crew.apps import chat_slot_sdk
     from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
 
     state = _state(tmp_path, monkeypatch)
@@ -956,17 +845,23 @@ async def test_delete_during_floor_save_rechecks_legacy_ownership(
     log = state.conversation_log
     for saved_key in {session, deleted}:
         await asyncio.to_thread(log.update_metadata, saved_key, {"app": APP})
-    entered, release = asyncio.Event(), threading.Event()
-    loop = asyncio.get_running_loop()
-    write = chat_sandbox_floor.save_floor
+    if requested:
+        await asyncio.to_thread(chat_sandbox_floor.save_floor, session, requested)
+    entered, release = asyncio.Event(), asyncio.Event()
+    first = True
 
-    def parked(*args, **kwargs):
-        result = write(*args, **kwargs)
-        loop.call_soon_threadsafe(entered.set)
-        assert release.wait(30), "floor save never released"
+    async def hop(fn, *args, **kwargs):
+        nonlocal first
+        result = await asyncio.to_thread(fn, *args, **kwargs)
+        if fn.__name__ == "prepare" and first:
+            first = False
+            entered.set()
+            await await_until(release)
         return result
 
-    monkeypatch.setattr(chat_sandbox_floor, "save_floor", parked)
+    monkeypatch.setattr(
+        chat_slot_sdk, "asyncio", SimpleNamespace(**{**vars(asyncio), "to_thread": hop})
+    )
     task = asyncio.create_task(ChatSlotSDK(APP).open(state, key, hidden=hidden, sandbox=requested))
     try:
         await await_until(entered)
@@ -979,7 +874,7 @@ async def test_delete_during_floor_save_rechecks_legacy_ownership(
             else:
                 assert await delete_chat(state, deleted)
             release.set()
-            if legacy and deletion != "unrelated":
+            if deletion == "in-flight" or (legacy and deletion != "unrelated"):
                 with pytest.raises(ChatSlotRefused, match="legacy key|being deleted"):
                     await await_until(task)
                 assert state.get_slot(key) is None
@@ -1004,7 +899,7 @@ async def test_retirement_holds_alias_windows_and_never_blocks_the_loop(tmp_path
 
     state = _state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot(name=KEY, app=APP, linked_session_key="cron:linked-floor")
-    await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, "strict")
     # The claim names the retired slot's own key as well as its transcript key.
     from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import _HistoryDeleteClaim
     from kiro_crew.dashboard.handlers.sessions_parts.slot_teardown import (
@@ -1034,7 +929,7 @@ async def test_retirement_holds_alias_windows_and_never_blocks_the_loop(tmp_path
             assert state.conversation_log.delete_in_flight(SESSION)
             task.cancel()
             with pytest.raises(ChatSlotRefused, match="being deleted"):
-                await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
+                await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, "strict")
         finally:
             release.set()
             with pytest.raises(asyncio.CancelledError):
@@ -1204,3 +1099,38 @@ async def test_cancelled_retirement_finishes_every_alias(tmp_path, monkeypatch):
         assert not _path(key).exists()
         assert chat_sandbox_floor.floor_for(key) == ""
         assert not state.conversation_log.delete_in_flight(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["live", "closed", "metadata-only", "record-only"])
+@pytest.mark.parametrize("saved", ["", "standard", "cc", "strict"])
+async def test_existing_chat_only_accepts_a_request_covered_by_its_fixed_floor(
+    tmp_path, monkeypatch, kind, saved
+):
+    state = _state(tmp_path, monkeypatch)
+    if saved:
+        await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, saved)
+    if kind == "live":
+        state.get_or_create_slot(name=KEY, app=APP)
+    elif kind in {"closed", "metadata-only"}:
+        await asyncio.to_thread(state.conversation_log.update_metadata, SESSION, {"app": APP})
+        if kind == "closed":
+            await asyncio.to_thread(state.conversation_log.append, SESSION, "user", "saved")
+    elif not saved:
+        # No record and no slot/metadata is a genuine birth, not an existing chat.
+        slot, created = await ChatSlotSDK(APP).open(state, KEY, sandbox="cc")
+        assert created and state.get_slot(KEY) is slot
+        assert chat_sandbox_floor.read_floor(SESSION) == "cc"
+        return
+    before = _path().read_bytes() if _path().exists() else None
+    cache = dict(chat_sandbox_floor._FLOORS)
+    slots = dict(state._slots)
+    if saved in {"cc", "strict"}:
+        await ChatSlotSDK(APP).open(state, KEY, sandbox="cc")
+    else:
+        with pytest.raises(chat_sandbox_floor.SandboxFloorRefused) as refused:
+            await ChatSlotSDK(APP).open(state, KEY, sandbox="cc")
+        assert refused.value.code == "sandbox_floor_fixed"
+        assert dict(state._slots) == slots
+        assert chat_sandbox_floor._FLOORS == cache
+    assert (_path().read_bytes() if _path().exists() else None) == before

@@ -201,11 +201,11 @@ async def try_acquire(self: SessionManager, key: str) -> bool:
 
 
 def is_retiring(self: SessionManager, key: str) -> bool:
-    """Whether an account change or chat sandbox floor makes the exact-key session retire.
+    """Return whether ``try_acquire`` refuses the exact-key session for a Kiro account change.
 
-    ``try_acquire`` refuses it, but it stays registered until the next real turn's
-    claim retires it, so ``has_session`` still answers True; a refused caller asks
-    this first, so it does not tell the user a reply is still running.
+    Such a session stays registered until the next real turn's claim retires it,
+    so ``has_session`` still answers True for it; a refused caller asks this
+    first, so it does not tell the user a reply is still running.
     """
     return self._allocation_boundary().is_retiring(key)
 
@@ -345,7 +345,7 @@ async def recycle_if_sandbox_tightened(self: SessionManager, key: str) -> bool:
     allocation = self._allocation_boundary()
     folded = self._fold_key(key)
     session = allocation._sessions.get(folded)
-    if session is None or not allocation._sandbox_tightened(session.provider, folded):
+    if session is None or not allocation._sandbox_tightened(session.provider):
         return False
     await allocation._evict_stale_session(folded, session, held_by_caller=True)
     return True

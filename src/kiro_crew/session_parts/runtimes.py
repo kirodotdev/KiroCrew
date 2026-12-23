@@ -201,8 +201,15 @@ async def open_task_session(
     rule ``kiro_crew.start_priority``), after the Kiro account check
     (:meth:`_acquire_after_identity_check`). *runtime*: a live process the
     caller chose instead (``SessionAllocationService.open_task_session``)."""
+    from kiro_crew.chat_sandbox_floor import (
+        ChatBelowSandboxFloor,
+        refuse_below_floor,
+        restore_saved_floor,
+    )
+
+    await restore_saved_floor(session_key)
     async with self._acquire_after_identity_check(identity_checked=False):
-        return await self._allocation_boundary().open_task_session(
+        result = await self._allocation_boundary().open_task_session(
             parent_session_key,
             session_key,
             agent=agent,
@@ -212,6 +219,12 @@ async def open_task_session(
             start_priority=start_priority,
             runtime=runtime,
         )
+        try:
+            refuse_below_floor(result[0], session_key)
+        except ChatBelowSandboxFloor:
+            self.release(session_key)
+            raise
+        return result
 
 
 async def _fill_warm_pool(self: SessionManager) -> None:

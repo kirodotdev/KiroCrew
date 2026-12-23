@@ -44,7 +44,8 @@ ACP client, runtime and providers reports the live launch's recorded tier, or `"
 when absent, ended or unmeasured. `LLMProvider` declares the capability with the
 safe empty default (H14). A shared session reads its runtime's record. Live
 chat-floor comparisons normalize it through `chat_sandbox_floor.applied_tier`;
-requested mode remains the restart fallback when the applied record is unknown.
+a lower request with an unknown or insufficient applied tier is refused, never
+restarted for a chat floor. A sufficient request keeps the operator's unwrapped-exec opt-in.
 Member memory requires no extra OS filesystem view, HMAC capability or platform
 isolation admission. See [the memory contract](memory-skills-hooks.md).
 

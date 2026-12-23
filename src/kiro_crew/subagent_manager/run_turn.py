@@ -826,7 +826,6 @@ async def _run_inner_impl(
         _read_wake = False
         # Whether a native sub-agent of this session reported in: it may have acted.
         _child_activity = False
-        _first_prompt = True
 
         while True:
             if await _lb.over_budget(self._manager, info, usage, result_text, _limit_bailed):
@@ -848,9 +847,22 @@ async def _run_inner_impl(
                     from kiro_crew.messaging.identity import publish_turn_identity
 
                     await publish_turn_identity(self._manager._sessions, session_key)
-                # Recovery continuations keep this session and its first-prompt decision.
-                # Recoverable completions and gateway-capacity waits yield the slot
-                # before continuing; STOP_RECOVERY_MAX_RETRIES bounds stop recovery.
+                # A completion whose stop reason classifies as RECOVERABLE (tool stall,
+                # stale_recover) is withheld from the run loop while budget remains: the
+                # slot is yielded, re-admitted, and a continue-nudge is sent on the SAME
+                # session so the preserved partial is finished in place, never a verbatim
+                # re-run of the original task. A stale_recover of a run that streamed nothing
+                # (no text, tool call or sub-agent activity) sends the probed prompt again: the
+                # agent may not hold a prompt it never answered. Mirrors chat_runner's stall
+                # continuations and shares their budget (STOP_RECOVERY_MAX_RETRIES). Once
+                # spent, the completion is surfaced and the run ends `failed`, partial flagged.
+                #
+                # A completion that ended NORMALLY right after a tool call
+                # the MCP gateway refused for capacity (``last_infra_error``
+                # on the session handle) is the ladder's L1 case: withheld
+                # the same way, the slot yielded to the gateway-capacity
+                # scope's shared schedule, and the refused call re-issued
+                # by a continuation on the same session.
                 _withheld: LLMEvent | None = None
                 _infra: Any = None
                 # A completion that ends the turn ON the host's refusal: codex's
@@ -873,16 +885,6 @@ async def _run_inner_impl(
                 )
                 _prompt_text_start = len(result_text)
                 _wake_now, _read_wake = _read_wake, False
-                if _first_prompt:
-                    from kiro_crew.chat_sandbox_floor import below_floor
-
-                    runtime = getattr(client, "_runtime", None) if use_session_sharing else client
-                    if runtime is not None and below_floor(runtime, info.parent_session_key):
-                        raise RuntimeError(
-                            "The chat's sandbox level was raised while the sub-agent was starting; "
-                            "start it again."
-                        )
-                    _first_prompt = False
                 if _wake_now:
                     _source = client.stream_unsolicited(prompt_timeout)
                 elif prompt_timeout is None:

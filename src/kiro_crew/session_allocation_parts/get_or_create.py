@@ -56,7 +56,12 @@ from kiro_crew.aws_project_profiles import (
     bound_profile_env,
     configured_project_profiles,
 )
-from kiro_crew.chat_sandbox_floor import floor_for, restore_saved_floor
+from kiro_crew.chat_sandbox_floor import (
+    ChatBelowSandboxFloor,
+    floor_for,
+    refuse_below_floor,
+    restore_saved_floor,
+)
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.mcp_gateway.claim import await_rekey_handoff
@@ -90,7 +95,6 @@ from kiro_crew.session_allocation_parts.errors import (
     SpeculativeResumeRefused,
 )
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
-from kiro_crew.session_allocation_parts.handoff import retire_below_floor
 from kiro_crew.session_allocation_parts.joined_start import _start_is_ending
 from kiro_crew.session_allocation_parts.pool_claim import (
     _model_is_a_launch_argument,
@@ -215,7 +219,7 @@ async def _reacquire_and_validate(
                 and not session.retire_on_identity_change
                 and self._deps.provider_effectively_alive(session.provider)
                 # After the permit is held, so a running turn finishes first.
-                and not (refuse_looser_tier and self._sandbox_tightened(session.provider, key))
+                and not (refuse_looser_tier and self._sandbox_tightened(session.provider))
             )
     except BaseException:
         # The held-semaphore contract was never returned to the caller
@@ -510,6 +514,11 @@ async def get_or_create(
         # session on this key (a replay), the release it will make is for THIS
         # permit and must not be swallowed as the old one's.
         self._owner.adopt_turn(reserved_key)
+        try:
+            refuse_below_floor(result[0], reserved_key)
+        except ChatBelowSandboxFloor:
+            self.release(reserved_key)
+            raise
         return result
 
 
@@ -582,7 +591,6 @@ async def _get_or_create_impl(
     scratch_parent = str(extra_factory_kwargs.pop("scratch_parent", "") or "")
     from kiro_crew.execution_context import read_session_execution
 
-    # Before live-session reuse and every cold-start allocation decision.
     await restore_saved_floor(key)
     execution = await asyncio.to_thread(read_session_execution, key)
     member_context = execution is not None and execution.member_id is not None
@@ -758,7 +766,7 @@ async def _get_or_create_impl(
                 for name, value in allocation_identity(owner, key, session).items()
                 if value not in (None, "")
             }
-            if self._sandbox_tightened(session.provider, key)
+            if self._sandbox_tightened(session.provider)
             else {}
         )
         await owner._evict_stale_session(key, session)
@@ -1005,7 +1013,6 @@ async def _get_or_create_impl(
         # A pooled child was spawned as the pool's agent, never as this copy.
         pool_decision = "bypass_app_launch"
     elif floor_for(key):
-        # A pooled child was spawned for no key, at the gateway's tier, not the chat's floor.
         pool_decision = "bypass_sandbox_floor"
     elif memory_mode != "persistent" or extra_factory_kwargs.get("include_memory") is False:
         # A pooled child's session/new went out without what such a session
@@ -1938,33 +1945,32 @@ async def _get_or_create_impl(
                 first_turn.is_new,
                 first_turn.resumed,
             )
-    elif not await retire_below_floor(self, key, session, _won_race_retries, resumed=resumed):
-        return result
-
-    maximum = constants.won_race_max_retries
-    if _won_race_retries >= maximum:
-        raise RuntimeError(
-            f"get_or_create({key!r}) exceeded {maximum} won-race retries — "
-            "session kept going stale between acquire and re-validate"
+        maximum = constants.won_race_max_retries
+        if _won_race_retries >= maximum:
+            raise RuntimeError(
+                f"get_or_create({key!r}) exceeded {maximum} won-race retries — "
+                "session kept going stale between acquire and re-validate"
+            )
+        return await owner.get_or_create(
+            key,
+            agent=session_agent,
+            channel_id=channel_id,
+            approval_policy=approval_policy,
+            model=model,
+            cwd=cwd,
+            extra_env=caller_env,
+            speculative=speculative,
+            speculative_resume=speculative_resume,
+            wait_if_busy=wait_if_busy,
+            _won_race_retries=_won_race_retries + 1,
+            start_priority=start_priority,
+            focus_resume=focus_resume,
+            app_name=app_name,
+            app_launch_agent=app_launch_agent,
+            owning_app=owning_app,
+            fallback_hidden_cwd=fallback_hidden_cwd,
+            scratch_parent=scratch_parent,
+            **extra_factory_kwargs,
         )
-    return await owner.get_or_create(
-        key,
-        agent=session_agent,
-        channel_id=channel_id,
-        approval_policy=approval_policy,
-        model=model,
-        cwd=cwd,
-        extra_env=caller_env,
-        speculative=speculative,
-        speculative_resume=speculative_resume,
-        wait_if_busy=wait_if_busy,
-        _won_race_retries=_won_race_retries + 1,
-        start_priority=start_priority,
-        focus_resume=focus_resume,
-        app_name=app_name,
-        app_launch_agent=app_launch_agent,
-        owning_app=owning_app,
-        fallback_hidden_cwd=fallback_hidden_cwd,
-        scratch_parent=scratch_parent,
-        **extra_factory_kwargs,
-    )
+
+    return result

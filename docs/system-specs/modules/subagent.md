@@ -6448,38 +6448,27 @@ Decision + lifecycle:
 - `_create_shared_session()` resolves the parent's `AcpRuntime` via
   `_get_parent_runtime()` (falling back to `SessionManager.get_subagent_runtime()`
   — a companion runtime), calls `runtime.create_session()`, and wraps the handle
-  in `AcpSessionProvider`. A parent awaiting an account or chat sandbox-floor
-  restart (`is_retiring`) hosts no new
-  session: `_create_shared_session()` checks before
+  in `AcpSessionProvider`. A parent marked to restart on the current sign-in
+  (`is_retiring`) hosts no new session: `_create_shared_session()` checks before
   `create_session()`, and `turn_session._start_session` checks again once the session
   comes back, answered at once or adopted late (`_await_late_start`). A session it
   finds on the parent runtime the start was planned on, while the parent is marked or
   no longer on that runtime (its next turn replaced it), is shut down before any turn
   and `_create_shared_session()` runs once more, which opens it on the companion
-  runtime or the parent's new one. After stale-session replacement and the bounded MCP
-  wait, every returned process is checked against the parent's current sandbox floor.
-  Inheritance is live and memory-only through the parent chain, including later root
-  raises for nested runs. The floor check reads `applied_tier`, the process's own
-  normalized `sandbox_level`, without rereading governance. A looser requested
-  mode requires a restart only without a known sufficient applied tier. Unknown
-  applied records keep the requested-mode decision, so an operator's allowed
-  unwrapped spawn with a sufficient request acquires no new refusal.
-  A shared session needing a restart is shut down and created
-  again through the initial start's recovery: an unavailable runtime falls back to
-  a dedicated process, a request timeout waits for its late session, and a scope
-  admission timeout ends with `start_timeout:`. An adopted late session passes the
-  floor check too. Before a dedicated fallback waits for pricing or admission,
-  it advances the run's RSS generation, clears the shared PID (`forget_run_pid`,
-  shared with cancel recovery), the RSS sample count and the last reading; the
-  peak remains a high-water mark. The fallback starts fresh execution and queue-wait
-  clocks. A dedicated start, including a
-  shared-start fallback, releases
-  and reclaims its session so the allocator replaces the looser process. Before
-  releasing a new session it re-arms the fresh or resumed first-turn state, so the recycle drops
-  an unprompted start's id without dropping a resumed conversation. The replacement
-  repeats the MCP wait and floor check. Immediately before its first prompt, the run checks
-  again without an intervening await and fails with a restart message if the floor rose
-  during context or hook preparation; later prompts on that session continue unchanged.
+  runtime or the parent's new one.
+  At start, saved parent/root chat floors are restored and the child snapshots its
+  parent's floor (`inherit_floor`); there is no live parent chain. After shared
+  session creation and the bounded MCP wait, `refuse_below_floor` checks the
+  returned client's runtime against the parent's floor. A lower requested mode
+  with an unknown or insufficient applied tier raises `ChatBelowSandboxFloor`,
+  naming the levels and saying “Open a new chat.” Only that returned session is
+  closed; the host is not killed, replaced or retried. A governance-clamped
+  sufficient runtime passes, as does a sufficient request with an unmeasured or
+  `off` applied tier under the operator's opt-in. Dedicated starts pass through
+  the allocator's same refusal gate. New companions request `session_tier` while
+  preserving the ordinary environment and MCP copying. Run finalization forgets
+  only unowned child cache entries, including a finished sub-agent parent's
+  temporary snapshot; chat records remain. Continuations inherit again at start.
   `SubagentInfo._session_sharing` / `_shared_provider`
   record the shared path. That provider is outside the session registry, and
   the run's turn goes on after its parent's has ended, so when no registered

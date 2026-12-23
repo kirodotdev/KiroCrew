@@ -1313,7 +1313,8 @@ side is the irreversible false positive, which nothing undoes.
   transcript lock stem (every spelling of one session shares it). Non-blocking,
   so it is safe on the event loop. A single process-wide `delete_generation()` counter
   advances under the same guard on every window's entry and exit, so an app's legacy-key
-  open retries stale saved ownership even when the delete finished during its floor save.
+  open retries stale saved ownership even when the delete finished during its floor read
+  or creating write. Existing floor records are checked, never raised.
   `delete_session` holds it for its whole
   transaction, and `DELETE /api/sessions/{key}` opens it before it captures the
   slot to remove. History resume does not publish while it is held: the

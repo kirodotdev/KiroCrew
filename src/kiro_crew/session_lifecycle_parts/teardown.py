@@ -289,7 +289,6 @@ async def reset(
         if scope is not None and current is not None:
             scope.note_pop(key, current)
         session = owner._sessions.pop(key, None)
-        ending_companion = owner._subagent_runtimes.get(key) if ends_conversation else None
         drop_sid = session is not None and (
             clear_conversation
             or (
@@ -522,11 +521,6 @@ async def reset(
             await owner.release_subagent_runtime(key)
         except Exception:
             logger.debug("Reset %s: subagent runtime cleanup failed", key, exc_info=True)
-    elif session is None and ending_companion is not None:
-        try:
-            await owner.release_subagent_runtime(key, expected=ending_companion)
-        except Exception:
-            logger.debug("Reset %s: subagent runtime cleanup failed", key, exc_info=True)
     if rescued and session is not None and scope is not None and scope.take_fence():
         # Closed during the teardown: ``remove`` left the follow-ups parked for the
         # key's next session, and ``destroy`` dropped them.
@@ -630,7 +624,6 @@ async def remove(
             # A closed respawn's ending whose successor already left the key.
             return
         session = owner._sessions.pop(key, None)
-        companion = owner._subagent_runtimes.get(key)
         drop_sid = (
             forget_unused_start
             and session is not None
@@ -682,19 +675,16 @@ async def remove(
         await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)
         await shutdown_retiring_unused(owner._session_map, key, session.provider)
         # INSIDE the guard, unlike the cancel above, and the asymmetry is this verb's
-        # own contract: ``remove`` on a key with neither session nor companion must
-        # touch nothing (`test_missing_key_teardown_persistence_matrix[remove]` pins
-        # zero `clear_sid`, zero `delete`, zero release). ``destroy`` and
+        # own contract: ``remove`` on a key it never held must touch nothing
+        # (`test_missing_key_teardown_persistence_matrix[remove]` pins zero
+        # `clear_sid`, zero `delete`, zero release). ``destroy`` and
         # ``discard_conversation`` release unconditionally because they answer a
         # different question -- they are told to forget the key, whether or not a
         # process is behind it. Cancelling children is safe unconditionally because
-        # the snapshot answers empty for an unheld key; releasing by key is not,
-        # because it is the observable that contract names.
+        # the snapshot answers empty for an unheld key; releasing is not, because it
+        # is the observable that contract names.
         await owner.release_subagent_runtime(key)
         self._deps.logger.info("Removed session (map preserved): %s", key)
-    elif companion is not None:
-        # Without a parent, only the captured companion belongs to this ending.
-        await owner.release_subagent_runtime(key, expected=companion)
 
 
 async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:

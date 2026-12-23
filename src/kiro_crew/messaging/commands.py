@@ -816,16 +816,20 @@ def compact_unsupported_reply_zh(backend: str) -> str:
 COMPACT_TIMED_OUT_REPLY_ZH = "⚠️ 压缩超时。"
 
 
-#: The manual ``/compact`` refusal for a session awaiting an account or sandbox
-#: restart (``SessionManager.is_retiring``). ``try_acquire`` refuses it while it
-#: stays registered, so it would otherwise read as busy. The next message's claim
-#: restarts the session; a sandbox restart can resume the conversation. Plain text,
-#: so every surface can send it, with or without a glyph.
+#: The manual ``/compact`` refusal for a session the Kiro account check flagged
+#: (``SessionManager.is_retiring``). ``try_acquire`` refuses it while it stays
+#: registered, so it would otherwise read as busy, yet waiting would not help even
+#: when a reply is still finishing on it: the next message's claim retires it and
+#: starts a new conversation on the current account. Plain text, so every surface
+#: can send it, with or without a glyph.
 COMPACT_ACCOUNT_CHANGED_TEXT = (
-    "This session restarts with your next message. Send a message first, then compact."
+    "The Kiro account changed, so this conversation restarts with your next message. "
+    "There is nothing to compact until then."
 )
 #: :data:`COMPACT_ACCOUNT_CHANGED_TEXT` for the three Chinese-language surfaces.
-COMPACT_ACCOUNT_CHANGED_REPLY_ZH = "ℹ️ 会话将在你发下一条消息时重启。请先发一条消息，再压缩上下文。"
+COMPACT_ACCOUNT_CHANGED_REPLY_ZH = (
+    "ℹ️ Kiro 账号已变更，这段对话会在你发下一条消息时重新开始，在此之前没有可压缩的内容。"
+)
 
 _EMPTY_TURN_RESEND_ZH = "请重新发送你的消息以继续。"
 _EMPTY_TURN_CONTINUE_ZH = "发一条消息即可从中断处继续，已完成的步骤不会重新运行。"

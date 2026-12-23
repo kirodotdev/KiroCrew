@@ -21,7 +21,7 @@ def _forget_chat_sandbox_floors():
 
     def clear():
         module = sys.modules.get("kiro_crew.chat_sandbox_floor")
-        for name in ("_FLOORS", "_PARENTS", "_STATES", "_OPENING", "_OPEN_CLAIMS"):
+        for name in ("_FLOORS", "_STATES", "_OPENING"):
             entries = getattr(module, name, None)
             if entries is not None:
                 entries.clear()

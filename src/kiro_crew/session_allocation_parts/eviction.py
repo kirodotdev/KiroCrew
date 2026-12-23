@@ -22,36 +22,21 @@ import asyncio
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.chat_sandbox_floor import (
-    applied_tier_meets,
-    runtime_needs_restart,
-    session_tier,
-)
 from kiro_crew.metrics.sessions import (
     END_REASON_EVICTED,
     END_REASON_RETIRED,
     record_session_ended,
 )
 from kiro_crew.runtime_ownership import is_shared_chat_runtime, release_session_lease
+from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
 
 if TYPE_CHECKING:
     from kiro_crew.session_allocation import LLMProvider, SessionAllocationService
 
 
-def _sandbox_tightened(
-    self: SessionAllocationService, provider: Any, key: str | None = None
-) -> bool:
-    """Whether the configured/chat tier requires a restart of this provider's process."""
-    current = session_tier(self._owner._cfg.agent.sandbox, key)
-    return runtime_needs_restart(provider, current)
-
-
-def _runtime_meets_tier(runtime: Any, required: str) -> bool:
-    """Only a live process with a known sufficient applied tier may survive a recycle."""
-    try:
-        return bool(runtime.is_alive() and applied_tier_meets(runtime, required))
-    except Exception:
-        return False
+def _sandbox_tightened(self: SessionAllocationService, provider: Any) -> bool:
+    """Whether ``agent.sandbox`` is now stricter than the tier *provider* was spawned under."""
+    return sandbox_tier_tightened(provider.sandbox_mode, self._owner._cfg.agent.sandbox)
 
 
 async def _drain_despite_cancellation(work: Coroutine[Any, Any, None]) -> None:
@@ -77,9 +62,8 @@ async def _evict_stale_session(
     tier is a recycle: its queued follow-ups are parked for the successor, the runs
     sharing its process are stopped, its whole process tree is killed before the
     shutdown, unless an incognito or temporary shutdown must first delete its record
-    or the process is a shared chat runtime. Only runs on live processes reporting
-    a known sufficient tier survive; a companion meeting that test stays registered.
-    A turn that took its permit since the claim refused it (``try_acquire``
+    or the process is a shared chat runtime, and its companion runtime is released
+    after. A turn that took its permit since the claim refused it (``try_acquire``
     needs no claim) keeps it: the next claim recycles it. That turn is named in
     ``turn_owner``; a permit the refusing claim's release handed on to a parked
     claimant names no one and does not keep it. ``held_by_caller`` says the permit
@@ -88,14 +72,13 @@ async def _evict_stale_session(
     dead: LLMProvider | None = None
     tightened = False
     shared: tuple[Any, ...] = ()
-    retire_companion: Any = None
     async with self._lock:
         if self._sessions.get(key) is session:
             # An identity retirement keeps its own eviction, whatever the tier.
             tightened = (
                 not session.retire_on_identity_change
                 and self._deps.provider_effectively_alive(session.provider)
-                and self._sandbox_tightened(session.provider, key)
+                and self._sandbox_tightened(session.provider)
             )
             # A locked permit naming no holder was just handed to a parked claimant,
             # which finds the session gone (``_orphan_turn_holder``); only a turn keeps it.
@@ -110,31 +93,10 @@ async def _evict_stale_session(
             self.advance_ownership_generation(key)
             dead = session.provider
             if tightened:
-                if session.first_turn is self._deps.first_turn_fresh:
-                    provider = session.provider
-                    sid = (
-                        provider.client._session_id
-                        if self._deps.is_acp_provider(provider)
-                        else provider.session_id
-                    )
-                    session_map = self._owner._session_map
-                    # Drop only this unused start's id, not a deferred predecessor.
-                    if sid and session_map.mapped_sid(key) == sid:
-                        session_map.clear_sid(key)
                 # Same lock hold as the pop, as ``reset`` parks and selects them.
                 lifecycle = self._owner._lifecycle_boundary()
                 lifecycle._park_reset_queue(key, session)
-                required = session_tier(self._owner._cfg.agent.sandbox, key)
-                shared = tuple(
-                    info
-                    for info in lifecycle._select_shared_children(key)
-                    if not _runtime_meets_tier(
-                        getattr(info._shared_provider, "_runtime", None), required
-                    )
-                )
-                companion = self._subagent_runtimes.get(key)
-                if companion is not None and not _runtime_meets_tier(companion, required):
-                    retire_companion = companion
+                shared = lifecycle._select_shared_children(key)
             # Same lock hold as the removal, before any await: a turn still
             # holding this permit is recorded and its parked claimants woken,
             # exactly as every lifecycle teardown verb does.
@@ -174,29 +136,11 @@ async def _evict_stale_session(
             await provider.shutdown()
         except Exception:
             deps.logger.warning("Failed to shut down stale provider for %s", key, exc_info=True)
-        if retire_companion is not None:
+        if tightened and key in self._subagent_runtimes:
             try:
-                await self.release_subagent_runtime(key, expected=retire_companion)
+                await self.release_subagent_runtime(key)
             except Exception:
                 deps.logger.debug("Recycle %s: subagent runtime cleanup failed", key, exc_info=True)
-        if tightened:
-            # A spawn may have registered while the parent's shutdown awaited.
-            async with self._lock:
-                companion = self._subagent_runtimes.get(key)
-                required = session_tier(self._owner._cfg.agent.sandbox, key)
-                if companion is not None and not _runtime_meets_tier(companion, required):
-                    children = tuple(
-                        info
-                        for info in lifecycle._select_shared_children(key)
-                        if getattr(info._shared_provider, "_runtime", None) is companion
-                    )
-                else:
-                    companion = None
-            if companion is not None:
-                await lifecycle._stop_shared_children(
-                    key, children, origin="stopped by a stricter agent.sandbox"
-                )
-                await self.release_subagent_runtime(key, expected=companion)
 
     if dead is not None:  # nothing but this close reaches the popped process
         await _drain_despite_cancellation(teardown(dead))

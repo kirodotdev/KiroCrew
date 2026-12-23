@@ -41,8 +41,12 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
-from kiro_crew.chat_sandbox_floor import below_floor, inherit_floor, restore_saved_floor
-from kiro_crew.subagent_manager.process_state import forget_run_pid
+from kiro_crew.chat_sandbox_floor import (
+    ChatBelowSandboxFloor,
+    inherit_floor,
+    refuse_below_floor,
+    restore_saved_floor,
+)
 
 if TYPE_CHECKING:
     from ..subagent import SubagentInfo
@@ -606,22 +610,15 @@ async def _start_session(
 ) -> tuple[Any, bool, bool, bool, bool]:
     """``acquire_session``'s start, shared or dedicated, with the same arguments and result."""
     _sa = _facade()
-    # Inheritance stays live through the first prompt, without IO.
-    # The run's teardown retires both sub-agent entries and links noted here.
     root_key = getattr(info, "root_session_key", "") or ""
     for chat_key in (info.parent_session_key or "", root_key):
         await restore_saved_floor(chat_key)
-    # A finished sub-agent parent has no entry, and a companion process is its parent's.
     inherit_floor(info.parent_session_key or "", root_key)
     inherit_floor(session_key, info.parent_session_key)
     # Each arm judges the backend it is about to start on before the session is
     # asked for; ``run_turn`` judges the session that came back once more.
     from kiro_crew import subagent_backend_guards as guards
 
-    claim: Callable[[], Any]
-    is_new: bool
-    _resumed: bool
-    is_cc: bool
     if use_session_sharing:
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout as _StartTimeout
         from kiro_crew.agent_sdk.drivers.acp_vocab import (
@@ -632,135 +629,102 @@ async def _start_session(
         await guards.check_start(self, info, session_key, agent, host)
         # The parent's process this start is planned on; re-checked once the session is back.
         planned_own = self._manager._get_parent_runtime(info.parent_session_key)
+        try:
+            client = await self._manager._create_shared_session(info, session_key, agent)
+        except _StartTimeout as exc:
+            # CONGESTION is never a reason for a dedicated process (RFC
+            # §4.4): a timed-out session/new may still create its session,
+            # and a second runtime here would double the load that caused
+            # the timeout. The StartCollector attached to the exception
+            # owns the outstanding request; wait for its verdict and either
+            # continue on the adopted session or end this attempt.
+            client = await self._manager._await_late_start(info, session_key, exc)
+            is_new = True
+            _resumed = False
+            is_cc = False
+        except _ScopeAdmissionTimeout as exc:
+            # The companion runtime's spawn waited past its bound for the user
+            # systemd manager to admit its scope. That is congestion too: a
+            # dedicated process would ask the same manager for one more scope. The
+            # attempt ends the way ``_await_late_start`` ends an ``initialize``
+            # timeout that has no collector. No L3 failure is counted: the runtime
+            # never started, and an L4 escalation cannot make the manager faster.
+            raise RuntimeError(f"start_timeout: {exc}") from exc
+        except Exception as exc:
+            # The shared runtime itself is unavailable (dead, spawn failed):
+            # not congestion. The failure is counted on the ladder's L3
+            # rung for the parent's runtime (two inside the cooldown
+            # escalate to L4, one notice); the dedicated process stays the
+            # per-run recovery because the shared runtime's rebuild belongs
+            # to the session that owns it, not to a child run.
+            from kiro_crew.recovery.ladder import L3_ACP_RUNTIME, default_ladder
 
-        async def _shared_start() -> Any:
-            nonlocal use_session_sharing, claim, is_new, _resumed, is_cc
             try:
-                client = await self._manager._create_shared_session(info, session_key, agent)
-            except _StartTimeout as exc:
-                # CONGESTION is never a reason for a dedicated process (RFC
-                # §4.4): a timed-out session/new may still create its session,
-                # and a second runtime here would double the load that caused
-                # the timeout. The StartCollector attached to the exception
-                # owns the outstanding request; wait for its verdict and either
-                # continue on the adopted session or end this attempt.
-                client = await self._manager._await_late_start(info, session_key, exc)
-                is_new = True
-                _resumed = False
-                is_cc = False
-            except _ScopeAdmissionTimeout as exc:
-                # The companion runtime's spawn waited past its bound for the user
-                # systemd manager to admit its scope. That is congestion too: a
-                # dedicated process would ask the same manager for one more scope. The
-                # attempt ends the way ``_await_late_start`` ends an ``initialize``
-                # timeout that has no collector. No L3 failure is counted: the runtime
-                # never started, and an L4 escalation cannot make the manager faster.
-                raise RuntimeError(f"start_timeout: {exc}") from exc
-            except Exception as exc:
-                # The shared runtime itself is unavailable (dead, spawn failed):
-                # not congestion. The failure is counted on the ladder's L3
-                # rung for the parent's runtime (two inside the cooldown
-                # escalate to L4, one notice); the dedicated process stays the
-                # per-run recovery because the shared runtime's rebuild belongs
-                # to the session that owns it, not to a child run.
-                from kiro_crew.recovery.ladder import L3_ACP_RUNTIME, default_ladder
-
-                try:
-                    default_ladder().observe_failure(
-                        L3_ACP_RUNTIME,
-                        f"runtime:{info.parent_session_key or 'companion'}",
-                        reason=f"shared runtime unavailable: {exc}"[:200],
-                        task_id=info.id,
-                    )
-                except Exception:
-                    _sa.logger.debug("ladder L3 observe_failure failed", exc_info=True)
-                _sa.logger.warning(
-                    "Subagent %s: shared runtime unavailable (%s), using a dedicated process",
-                    info.id,
-                    exc,
+                default_ladder().observe_failure(
+                    L3_ACP_RUNTIME,
+                    f"runtime:{info.parent_session_key or 'companion'}",
+                    reason=f"shared runtime unavailable: {exc}"[:200],
+                    task_id=info.id,
                 )
-                # A dedicated start owns no part of the old shared process's RSS
-                # or startup clock. Reset before the first pricing/admission await,
-                # generation first: an off-loop RSS sweep rechecks it before it writes.
-                info._rss_generation = getattr(info, "_rss_generation", 0) + 1
-                forget_run_pid(info)
-                info._rss_samples = 0
-                info.last_rss_gb = 0.0
-                info._session_sharing = False
-                info._shared_slot_reserved = False
-                info._shared_provider = None
-                now = _sa.time.time()
-                now_mono = _sa.time.monotonic()
-                info._exec_started = now
-                info._exec_started_mono = now_mono
-                info._exec_paused_secs = 0.0
-                info._exec_pause_started_mono = None
-                info._start_queue_wait_ms = 0.0
-                info._start_queue_wait_mono_ms = 0.0
-                info._gate_wait_started = None
-                info._gate_wait_started_mono = None
-                info.last_activity = now
-                info._last_activity_mono = now_mono
-                use_session_sharing = False
-                # Admitted at the shared price; the process this launches was
-                # never reserved. Top up (and re-check the floor) first.
-                await self._manager._ensure_dedicated_start_priced(info)
-                planned = await guards.planned_dedicated_backend(info)
-                await guards.check_start(self, info, session_key, agent, planned)
+            except Exception:
+                _sa.logger.debug("ladder L3 observe_failure failed", exc_info=True)
+            _sa.logger.warning(
+                "Subagent %s: shared runtime unavailable (%s), using a dedicated process",
+                info.id,
+                exc,
+            )
+            info._session_sharing = False
+            info._shared_slot_reserved = False
+            info._shared_provider = None
+            use_session_sharing = False
+            # Admitted at the shared price; the process this launches was
+            # never reserved. Top up (and re-check the floor) first.
+            await self._manager._ensure_dedicated_start_priced(info)
+            planned = await guards.planned_dedicated_backend(info)
+            await guards.check_start(self, info, session_key, agent, planned)
 
-                def _fallback_claim():
-                    return self._manager._sessions.get_or_create(
-                        session_key,
-                        agent=agent or None,
-                        approval_policy=parent_policy,
-                        on_gate_acquired=self._manager._gate_exit_reset(info),
-                        on_gate_queued=self._manager._gate_wait_mark(info),
-                        **extra_kwargs,
-                    )
-
-                # Same claim-time re-check as the dedicated arm below.
-                claim = _claim_with_one_retry(self, info, _fallback_claim)
-                client, is_new, _resumed = await _sa.reproject_claimed_session(
-                    self._manager._sessions, session_key, agent, await claim(), claim
+            def _fallback_claim():
+                return self._manager._sessions.get_or_create(
+                    session_key,
+                    agent=agent or None,
+                    approval_policy=parent_policy,
+                    on_gate_acquired=self._manager._gate_exit_reset(info),
+                    on_gate_queued=self._manager._gate_wait_mark(info),
+                    **extra_kwargs,
                 )
-                is_cc = self._manager._is_cc_provider(client)
-            else:
-                is_new = True
-                _resumed = False
-                is_cc = False
-            return client
 
-        client = await _shared_start()
+            # Same claim-time re-check as the dedicated arm below.
+            fallback_claim = _claim_with_one_retry(self, info, _fallback_claim)
+            client, is_new, _resumed = await _sa.reproject_claimed_session(
+                self._manager._sessions, session_key, agent, await fallback_claim(), fallback_claim
+            )
+            is_cc = self._manager._is_cc_provider(client)
+        else:
+            is_new = True
+            _resumed = False
+            is_cc = False
         if use_session_sharing:
-
-            async def _recheck_shared_start(client: Any, planned_own: Any) -> Any:
-                # The parent can be marked to restart on the current sign-in while this start
-                # waits, and its next turn then replaces it: a session opened on the planned
-                # process is ended and opened again while the parent is marked or moved off it.
-                retiring = getattr(self._manager._sessions, "is_retiring", None)
-                if planned_own is not None and getattr(client, "_runtime", None) is planned_own:
-                    if (
-                        callable(retiring) and retiring(info.parent_session_key) is True
-                    ) or self._manager._get_parent_runtime(
-                        info.parent_session_key
-                    ) is not planned_own:
-                        await client.shutdown()
-                        client = await _shared_start()
-                if not use_session_sharing:
-                    return client
-                # A shared session's batch is built during its session/new; a
-                # PreToolUse hook added meanwhile is not in it, and nothing else
-                # re-checks a session this run owns outright. Replaced if stale.
-                return await _sa.replace_stale_shared_session(
-                    client,
-                    agent,
-                    lambda: self._manager._create_shared_session(info, session_key, agent),
-                )
-
-            client = await _recheck_shared_start(client, planned_own)
+            # The parent can be marked to restart on the current sign-in while this start
+            # waits, and its next turn then replaces it: a session opened on the planned
+            # process is ended and opened again while the parent is marked or moved off it.
+            retiring = getattr(self._manager._sessions, "is_retiring", None)
+            if planned_own is not None and getattr(client, "_runtime", None) is planned_own:
+                if (
+                    callable(retiring) and retiring(info.parent_session_key) is True
+                ) or self._manager._get_parent_runtime(info.parent_session_key) is not planned_own:
+                    await client.shutdown()
+                    client = await self._manager._create_shared_session(info, session_key, agent)
+            # A shared session's batch is built during its session/new; a
+            # PreToolUse hook added meanwhile is not in it, and nothing else
+            # re-checks a session this run owns outright. Replaced if stale.
+            client = await _sa.replace_stale_shared_session(
+                client,
+                agent,
+                lambda: self._manager._create_shared_session(info, session_key, agent),
+            )
             # A shared plan carries an effort only when the run's own process would
             # drop it; the factory that logs such a drop never ran for this session.
-            if use_session_sharing and extra_kwargs.get("reasoning_effort_override"):
+            if extra_kwargs.get("reasoning_effort_override"):
                 _sa.logger.warning(
                     "reasoning effort '%s' will not be applied (session %s) — the model "
                     "or harness the sub-agent resolves to takes no effort level, so it "
@@ -809,33 +773,20 @@ async def _start_session(
             self._manager._sessions, session_key, agent, await claim(), claim
         )
         is_cc = self._manager._is_cc_provider(client)
-    while True:
-        if is_new:
-            # A spawn prompts the moment its session opens, and nobody reconnects a
-            # slow server mid-run: hold the first prompt (bounded) for the agent
-            # spec's servers, as every other unattended run does. Not for one the
-            # parent's session on this host has given up on (failed, or hung): a
-            # dead server would cost every spawn the whole bound.
-            parent = _parent_provider(self._manager, info.parent_session_key)
-            await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
-        # The parent's floor can rise during any start or MCP wait, on either arm.
-        runtime = getattr(client, "_runtime", None) if use_session_sharing else client
-        if runtime is None or not below_floor(runtime, info.parent_session_key):
-            break
-        if use_session_sharing:
+    if is_new:
+        # A spawn prompts the moment its session opens, and nobody reconnects a
+        # slow server mid-run: hold the first prompt (bounded) for the agent
+        # spec's servers, as every other unattended run does. Not for one the
+        # parent's session on this host has given up on (failed, or hung): a
+        # dead server would cost every spawn the whole bound.
+        parent = _parent_provider(self._manager, info.parent_session_key)
+        await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
+    if use_session_sharing:
+        try:
+            refuse_below_floor(getattr(client, "_runtime", None), info.parent_session_key)
+        except ChatBelowSandboxFloor:
             await client.shutdown()
-            planned_own = self._manager._get_parent_runtime(info.parent_session_key)
-            client = await _shared_start()
-            if use_session_sharing:
-                client = await _recheck_shared_start(client, planned_own)
-        else:
-            if is_new:
-                self._manager._sessions.rearm_first_turn(session_key, client, resumed=_resumed)
-            self._manager._sessions.release(session_key)
-            client, is_new, _resumed = await _sa.reproject_claimed_session(
-                self._manager._sessions, session_key, agent, await claim(), claim
-            )
-            is_cc = self._manager._is_cc_provider(client)
+            raise
     return client, is_new, _resumed, is_cc, use_session_sharing
 
 

@@ -253,8 +253,8 @@ with no engine call: this switch on (an unreadable config counts as off),
 `crew_reachable_by_others()` false, `kas_bundle.crew_sign_in_lapsed()` (through `agent_sdk.kas_bundle`) false, and a
 borrowable runtime. `kiro_memory_engine.borrow` takes a live KAS runtime of the
 owner's own personal chat (a session whose provider stated `read_only`, on an
-owner-minted, non-member key, and not awaiting an account or chat sandbox-floor
-restart (`is_retiring`); an idle one first, then the most recent), then the
+owner-minted, non-member key, and not marked to restart on the current sign-in
+(`is_retiring`); an idle one first, then the most recent), then the
 gateway's background runtime (`SessionManager.peek_background_runtime`), and only
 one `spawned_under` the account signed in now. It never starts a process. A read
 holds a tenancy claim on the runtime for the call. Answers pass the memory
