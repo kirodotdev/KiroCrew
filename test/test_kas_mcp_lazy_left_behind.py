@@ -233,3 +233,14 @@ def test_a_call_stopped_before_it_was_sent_never_reaches_the_server(relay: _Rela
     assert called == [6]
     assert relay.out.find(4) is None and relay.out.find(5) is None
     assert relay.lazy.cancelled == set() and relay.lazy.owed == {}
+
+
+def test_a_huge_handshake_answer_leaves_the_record_small(relay: _Relay, tmp_path: Path) -> None:
+    """The generation reader stops at a bound the lists alone must fit in."""
+    relay.lazy._record(None, {"icons": "x" * (4 << 20)})
+    relay.lazy.init_key = "k"
+    relay.lazy._record(None, {"icons": "x" * (4 << 20)})
+    relay.lazy._keep_list(_TOOLS, {"tools": []})
+    assert (tmp_path / "k1.json").stat().st_size < 4096
+    relay.lazy._record(None, {"icons": "y"})
+    assert relay.lazy.disk["lists"] == {}, "another answer may come with other lists"

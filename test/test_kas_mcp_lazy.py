@@ -315,7 +315,7 @@ def test_a_new_engine_process_waits_for_its_server_and_writes_the_file_owner_onl
     first.handshake()
     assert first.close() == 0
     recorded = json.loads((cache / f"{_KEY}.json").read_text())
-    assert recorded["init"]["result"]["serverInfo"]["name"] == "fake"
+    assert len(recorded["init"]["result"]) == 64, "a digest of the handshake answer"
     assert (cache / f"{_KEY}.json").stat().st_mode & 0o077 == 0
     first.log.unlink()
 
