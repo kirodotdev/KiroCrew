@@ -29,8 +29,8 @@ from kiro_crew import kept_grants
 from kiro_crew.dashboard import chat_persistence, chat_trust_restart, chat_yolo, mode_scope
 from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard import token_secret
-from kiro_crew.dashboard.chat_api import resume
 from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+from kiro_crew.dashboard.chat_api import resume
 from kiro_crew.dashboard.chat_utils import _history_key_for
 from kiro_crew.testing.wait import async_wait_until
 

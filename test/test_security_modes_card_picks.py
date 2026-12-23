@@ -29,8 +29,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
 from kiro_crew.crew_log import session_tree_projection
-from kiro_crew.dashboard import chat_handlers, chat_trust_restart, mode_scope
-from kiro_crew.dashboard import yolo_migration
+from kiro_crew.dashboard import chat_handlers, chat_trust_restart, mode_scope, yolo_migration
 from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
 from kiro_crew.dashboard.chat_handlers import apply_approval_mode
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
