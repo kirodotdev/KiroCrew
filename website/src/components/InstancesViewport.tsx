@@ -98,7 +98,7 @@ import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_I
 import { isEmbeddedPane } from '../lib/embedded'
 import { PANE_ACTIVE_SLOT_TYPE, readPaneSlot, rememberPaneSlot } from '../lib/paneLastSlot'
 import ErrorNotice from './ErrorNotice'
-import { KeptPaneCard, armHold, holdKeptSrc, keptPaneView, releaseKept, useKeptOfflineState, useKeptPaneRecovery } from './KeptOfflinePane'
+import { KeptPaneCard, armHold, forgetKept, holdKeptSrc, keptPaneView, releaseKept, useKeptOfflineState, useKeptPaneRecovery } from './KeptOfflinePane'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
 import { instancesPollInterval } from '../utils/instancesDisabled'
@@ -1224,13 +1224,14 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           })
         } else {
           iframeRefs.current.delete(id)
+          forgetKept(keptRefs, id)
           paneLog('iframe-unmounted', { id })
         }
       }
       iframeRefCallbacks.current.set(id, cb)
     }
     return cb
-  }, [])
+  }, [keptRefs]) // stable: one object for the viewport's life
 
   const retry = useCallback(
     (id: string) => {

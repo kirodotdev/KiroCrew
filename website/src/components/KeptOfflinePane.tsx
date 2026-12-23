@@ -114,6 +114,15 @@ export function releaseKept(kept: KeptRefs, id: string): void {
   delete kept.heldReady[id]
 }
 
+/** The pane's iframe went away (evicted by the warm cap, or remounted): its
+ *  page is gone, so nothing armed for it may hold or mark ready the next
+ *  iframe, which has to load and announce for itself. */
+export function forgetKept(kept: KeptRefs, id: string): void {
+  delete kept.hold[id]
+  delete kept.until[id]
+  delete kept.heldReady[id]
+}
+
 /** Keep a held pane ready across its re-mint (setWarm drops readiness, but the
  *  page never left), and show the card again on a new outage the hub sees
  *  first. */

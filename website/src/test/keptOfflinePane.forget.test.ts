@@ -1,0 +1,30 @@
+/**
+ * A kept pane's hold belongs to its iframe: once that iframe is gone (evicted
+ * by the warm cap), a replacement on the same port must load the new mint and
+ * announce readiness itself, so the load watchdog still covers it.
+ */
+import { describe, it, expect } from 'vitest'
+import { forgetKept, holdKeptSrc } from '../components/KeptOfflinePane'
+
+const refs = () => ({ hold: {} as Record<string, string>, until: {} as Record<string, number>, heldReady: {} as Record<string, string>, recovering: {} as Record<string, boolean> })
+const cached = { load: '7779|old||0', src: 'http://127.0.0.1:7779/?t=old' }
+
+describe('forgetKept', () => {
+  it('a held pane keeps its src across a same-port mint', () => {
+    const kept = refs()
+    kept.hold.p = cached.src
+    expect(holdKeptSrc(kept, 'p', cached, '7779|new||0', 7779, 0, false)).toEqual({ load: '7779|new||0', src: cached.src })
+    expect(kept.heldReady.p).toBe(cached.src)
+  })
+
+  it('once its iframe detaches, a replacement on the same port navigates and is not marked ready', () => {
+    const kept = refs()
+    kept.hold.p = cached.src
+    kept.until.p = Date.now() + 10_000
+    kept.heldReady.p = cached.src
+    forgetKept(kept, 'p')
+    expect(holdKeptSrc(kept, 'p', cached, '7779|new||0', 7779, 0, false)).toBeNull()
+    expect(kept.heldReady.p).toBeUndefined()
+    expect(kept.until.p).toBeUndefined()
+  })
+})
