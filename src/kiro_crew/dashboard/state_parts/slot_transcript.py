@@ -389,6 +389,17 @@ def append(
             owed_cut()
         except Exception:
             logger.warning("owed segment cut failed for slot %s", self.key, exc_info=True)
+    # A turn with no prompt row has its first durable row open it, after any
+    # row the cut above wrote first. A transient row (a permission or
+    # elicitation card) is never saved and a refresh rebuilds its meta, so it
+    # would carry the mark away: the first saved row takes it instead. A
+    # system row is a card about something a person did (a Stop, a confirmed
+    # request), written by that request and not by the turn, so it is skipped
+    # like a user row.
+    owed_opener = getattr(self, "_owed_turn_opener", None)
+    if owed_opener is not None and role not in _TRANSIENT_ROLES and role not in ("user", "system"):
+        self._owed_turn_opener = None
+        meta = owed_opener(meta)
     # A live row the person typed makes any in-flight return summary stale.
     # The local import avoids a state -> warm_task_brief -> state cycle, and
     # replay appends (broadcast=False) deliberately do not cancel current work.

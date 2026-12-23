@@ -10787,6 +10787,8 @@
         "program_wake_failed": "이 봇이 프로그램의 요청(ref: {{ref}})을 처리하지 못했으며 다시 시도하지 않습니다. 이미 수행한 작업을 확인한 다음 프로그램에서 요청을 다시 보내세요."
       },
       "turnBlock": {
+        "agent_started": "에이전트가 시작함",
+        "agent_started_tooltip": "에이전트가 스스로 답했습니다. 예를 들어 시작한 백그라운드 작업이 끝난 뒤입니다.",
         "earlier_step_other": "이전 단계 {{count}}개",
         "folded_message_other": "메시지 {{count}}개",
         "hide_earlier_steps": "이전 단계 숨기기",

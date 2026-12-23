@@ -11035,6 +11035,8 @@
         "program_wake_failed": "Dieser Bot ist an der Anfrage deines Programms (ref: {{ref}}) gescheitert und versucht es nicht erneut. Prüfe, was er bereits getan hat, und lass dein Programm die Anfrage dann erneut senden."
       },
       "turnBlock": {
+        "agent_started": "Vom Agenten gestartet",
+        "agent_started_tooltip": "Der Agent hat von sich aus geantwortet, zum Beispiel nachdem eine von ihm gestartete Hintergrundaufgabe fertig war.",
         "earlier_step_one": "{{count}} früherer Schritt",
         "earlier_step_other": "{{count}} frühere Schritte",
         "folded_message_one": "{{count}} Nachricht",

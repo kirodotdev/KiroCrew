@@ -10787,6 +10787,8 @@
         "program_wake_failed": "此 Bot 未能完成你的程序发来的请求（ref: {{ref}}），且不会重试。请先检查它已经做了什么，再让你的程序重新发送。"
       },
       "turnBlock": {
+        "agent_started": "由助手主动发起",
+        "agent_started_tooltip": "助手主动作答，例如它启动的后台任务完成之后。",
         "earlier_step_other": "之前的 {{count}} 个步骤",
         "folded_message_other": "{{count}} 条消息",
         "hide_earlier_steps": "隐藏之前的步骤",
