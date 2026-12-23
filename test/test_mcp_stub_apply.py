@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew.config.integration_sections import MANAGED_STUB_LEADER
 from kiro_crew.slack.gateway import GatewayOrchestrator
 from kiro_crew.testing.wait import finished, until_parked
 
@@ -579,16 +581,43 @@ async def test_a_sharing_apply_publishes_a_broker_that_failed_to_start_as_down(
 
 @pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.asyncio
+@pytest.mark.parametrize("served", [True, False])
+async def test_sharing_off_that_ends_the_broker_moves_every_open_session_off_it(
+    monkeypatch, served
+) -> None:
+    """A stub waits for a daemon that never comes, then fails each call. A chat that
+    re-sends its servers does so at its next turn; any other session starts again."""
+    orch = _orch([])
+    orch._mcp_gateway_manager = MagicMock()
+    orch._mcp_stub_servers_started = frozenset({MANAGED_STUB_LEADER} if served else ())
+    _pin_broker_calls(monkeypatch, orch)
+    kas = MagicMock(mcp_config_wire_reinject=True, mcp_config_relaunch_reload=False)
+    kiro = MagicMock(mcp_config_wire_reinject=False, mcp_config_relaunch_reload=True)
+    other = MagicMock(mcp_config_wire_reinject=False, mcp_config_relaunch_reload=False)
+    chats = {"dashboard:kas": kas, "dashboard:kiro": kiro, "dashboard:other": other}
+    orch.sessions._sessions = {k: SimpleNamespace(provider=p) for k, p in chats.items()}
+    orch.sessions.active_providers = lambda: list(chats.values())
+    order: list[Any] = []
+    orch.sessions.refresh_defaults = AsyncMock(side_effect=lambda: order.append("refreshed"))
+    orch.sessions.reset_after_turns = AsyncMock(side_effect=order.append)
+
+    await orch._apply_mcp_gateway_enabled(False)
+
+    assert order == (["refreshed", ["dashboard:other"]] if served else ["refreshed"])
+    kas.mark_mcp_config_changed.assert_called_once_with()
+    assert kiro.mark_mcp_config_changed.call_count == int(served)
+    other.mark_mcp_config_changed.assert_not_called()
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
 async def test_sharing_off_that_leaves_nothing_served_clears_the_served_set(
     monkeypatch,
 ) -> None:
     """Kiro Crew's own servers leave with sharing. When they were all that was
     served, nothing is served after the stop: the page must not read a broker that
     is down, and the next stub apply must not see a change and reset open chats."""
-    from kiro_crew.config.integration_sections import (
-        MANAGED_STUB_FOLLOWERS,
-        MANAGED_STUB_LEADER,
-    )
+    from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS
 
     monkeypatch.setattr("kiro_crew.slack.gateway.is_gateway_supported", lambda: True)
     orch = _orch([])

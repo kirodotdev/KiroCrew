@@ -1131,6 +1131,7 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
             if fabric and not serving:
                 mcp_broker_fabric.mark_open_chats(self.sessions)
         if fabric and not serving:
+            stubs_ended = bool(self._mcp_stub_servers_started)
             # Nothing is served now, as the stub apply records when it stops.
             self._mcp_stub_servers_started = serving
         if serving:
@@ -1176,6 +1177,8 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
             await self.sessions.refresh_defaults()
     if self.sessions is not None and configured == serving:
         await self.sessions.refresh_defaults()
+    if fabric and not serving and stubs_ended:
+        await mcp_broker_fabric.leave_ended_stubs(self.sessions)
     return {
         "enabled": enabled,
         "running": running,

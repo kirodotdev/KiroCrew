@@ -3196,8 +3196,12 @@ same socket, and on a liveness pong from that daemon; never to another daemon. W
 turning sharing off stops gatewayd and starts none (no server left routed), every open
 chat that re-sends its MCP projection (KAS) is marked to do so at its next turn
 (`mcp_broker._apply_mcp_gateway_enabled`): its `http` elements name a port nothing
-serves, and the re-sent projection gets no grant, so it keeps its stubs. After a
-spawn the restarted daemon learns from a session's claim alone the token binding a stub's
+serves, and the re-sent projection gets no grant, so it keeps its stubs.
+When stubs were served, a session of another harness runs stubs that would wait for a
+daemon that never comes and then fail each call: one that relaunches for an MCP change
+is marked too, and any other is reset, a busy one when its turn ends
+(`mcp_broker_fabric.leave_ended_stubs`).
+After a spawn the restarted daemon learns from a session's claim alone the token binding a stub's
 identity rests on, the session's confinement and its folder (which a third-party server's
 paths are scoped to), while a grant names its own caller and the restarted front holds
 requests only for one grant frame's timeout from listen, moved by each re-grant it takes.
