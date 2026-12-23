@@ -11047,7 +11047,7 @@
         "batch_restart_unstarted_other": "{{count}}টি কাজের আইটেম শুরু হওয়ার আগে {{productName}} রিস্টার্ট হয়েছে ({{reason}})। এই চ্যাটকে সেগুলো আবার শুরু করতে বলো, অথবা ক্রু বোর্ডে সেগুলো বন্ধ করো।",
         "batch_restart_close_only_one": "{{count}}টি কাজের আইটেম শুরু হওয়ার আগে {{productName}} রিস্টার্ট হয়েছে ({{reason}})। ক্রু বোর্ডে সেটি বন্ধ করো।",
         "batch_restart_close_only_other": "{{count}}টি কাজের আইটেম শুরু হওয়ার আগে {{productName}} রিস্টার্ট হয়েছে ({{reason}})। ক্রু বোর্ডে সেগুলো বন্ধ করো।",
-        "batch_restart_reason_needs_person": "তোমার অনুমোদন দরকার, আর এই চ্যাটে YOLO বা “সব টুল বিশ্বাস করুন” কোনোটিই চালু নেই",
+        "batch_restart_reason_needs_person": "তোমার অনুমোদন দরকার, আর এই চ্যাটে YOLO বা “সব টুল বিশ্বাস” কোনোটিই চালু নেই",
         "batch_restart_reason_hook": "আগে একটি PreToolUse হুক চালাতে হবে",
         "batch_restart_reason_denied": "এই চ্যাটের একটি নিয়ম কাজ শুরু করতে দেয় না",
         "batch_restart_reason_held": "এই চ্যাটের একটি Bot নিয়ম কাজ শুরু করাকে একজন মানুষের সিদ্ধান্ত পর্যন্ত আটকে রাখে",
