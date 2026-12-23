@@ -108,7 +108,7 @@ def _report(turn: _ConcurrentSteerTurn, rid: int, text_id: str = "") -> tuple[Ac
     return (receipt,)
 
 
-def read(
+async def read(
     client: AcpClient, action: str, msg: JsonRpcMessage, req_id: int
 ) -> tuple[str, JsonRpcMessage, tuple[AcpEvent, ...]]:
     """Read one classified frame of prompt turn *req_id* for its queued claude steers.
@@ -128,7 +128,7 @@ def read(
     if action == "complete":
         return _own_answer(client, turn, action, msg, req_id)
     if turn.handed_off and action == "steer_answer":
-        return _steer_answer(client, turn, action, msg, req_id)
+        return await _steer_answer(client, turn, action, msg, req_id)
     return action, msg, _NO_EVENTS
 
 
@@ -171,7 +171,7 @@ def _own_answer(
     return "skip", msg, _NO_EVENTS
 
 
-def _steer_answer(
+async def _steer_answer(
     client: AcpClient,
     turn: _ConcurrentSteerTurn,
     action: str,
@@ -181,6 +181,9 @@ def _steer_answer(
     rid = msg.id
     if not isinstance(rid, int) or rid not in turn.accepted or rid in turn.answers:
         return action, msg, _NO_EVENTS
+    if msg.error is not None and client._ends_background_only_turns:
+        # Only a background Agent's calls are unfinished: the prompt itself is done.
+        msg = await client._settle_background_only(msg) or msg
     turn.answers[rid] = (msg, False)
     result = _result(msg)
     reason = result.get("stopReason") if msg.error is None else None
@@ -191,9 +194,8 @@ def _steer_answer(
         if isinstance(reason, str) and reason:
             # Not the terminal: its usage is counted here, the terminal's below.
             client._track_prompt_usage(result)
-            if reason == STOP_REASON_END_TURN:
-                # A later steer now owns the adapter's turn.
-                turn.next_unreported = True
+        # A later steer now owns the adapter's turn, whatever ended this one.
+        turn.next_unreported = True
         return "skip", msg, events
     if msg.error is not None:
         # The turn's work failed: its caller needs the error, a sign-in failure included.

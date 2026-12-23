@@ -1216,7 +1216,9 @@ async def _dispatch_events(
         ):
             yield _raw_event
         # A claude turn goes on as the steers it queued (``claude_queued_steer``).
-        action, msg, _queued_steer_events = claude_queued_steer.read(self, action, msg, req_id)
+        action, msg, _queued_steer_events = await claude_queued_steer.read(
+            self, action, msg, req_id
+        )
         for _queued_steer_event in _queued_steer_events:
             yield _queued_steer_event
         if action != "update":

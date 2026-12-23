@@ -370,6 +370,47 @@ async def test_a_failed_steer_is_not_reported_when_a_later_one_goes_on():
 
 
 @pytest.mark.asyncio
+async def test_a_later_steer_is_reported_where_it_is_read_after_an_earlier_one_failed():
+    """The later steer owns the turn from the earlier one's error on, so a Stop after
+    its first tool call must not have the caller run it a second time."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        first = await _steer(client, wire, "first change")
+        second = await _steer(client, wire, "second change")
+        wire.answer(PROMPT_ID)
+        wire.put(_text("API Error: boom", "msg-err"))
+        wire.put(JsonRpcMessage(id=first, error={"code": -32603, "message": "boom"}))
+        wire.put(_open_tool("tc"))
+        await async_wait_until(lambda: turn.consumed())
+        client._cancelled = True
+        wire.answer(second, "cancelled")
+        await turn.done()
+        assert turn.consumed() == [_wrapped("second change")]
+        assert turn.events[-1].stop_reason == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_steer_with_only_a_background_agents_calls_unfinished_ends_the_turn_cleanly():
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        steer_id = await _steer(client, wire, "carry on")
+        ended = JsonRpcMessage(id=steer_id, result={"stopReason": "end_turn"})
+        settle = AsyncMock(return_value=ended)
+        client._settle_background_only = settle  # type: ignore[method-assign]
+        wire.answer(PROMPT_ID)
+        error = JsonRpcMessage(id=steer_id, error={"code": -32603, "message": "unfinished"})
+        wire.put(error)
+        await turn.done()
+        settle.assert_awaited_once_with(error)
+        assert turn.kinds() == [EVENT_STEER_CONSUMED, EVENT_COMPLETE]
+        assert turn.events[-1].stop_reason == "end_turn"
+
+
+@pytest.mark.asyncio
 async def test_a_steer_answered_cleanly_stays_reported_when_the_next_one_fails():
     """Its text was the last output before the later steer's error, and its own answer
     says that text was a reply, so the caller must not run it a second time."""
