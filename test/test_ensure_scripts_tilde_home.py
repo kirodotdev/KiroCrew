@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -92,8 +91,20 @@ def test_ensure_node_writes_its_marker_under_the_expanded_home(
 def test_ensure_python_writes_its_marker_under_the_expanded_home(tmp_path: Path) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
+    # A stub that answers the script's version, path and venv probes, so no real
+    # interpreter (or its loader settings) decides whether the script downloads one.
+    stub = (
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        "  *version_info*) echo 3.12.4 ;;\n"
+        '  *realpath*) echo "$0" ;;\n'
+        '  "-m venv --without-pip "*) mkdir -p "$4/bin" && ln -s "$0" "$4/bin/python" ;;\n'
+        "esac\n"
+        "exit 0\n"
+    )
     for name in ("python3.13", "python3.12", "python3", "python"):
-        (fake_bin / name).symlink_to(sys.executable)
+        (fake_bin / name).write_text(stub, encoding="utf-8")
+        (fake_bin / name).chmod(0o755)
     home, work = _run(
         "ensure-python.sh", tmp_path, os.pathsep.join([str(fake_bin), "/usr/bin", "/bin"])
     )
