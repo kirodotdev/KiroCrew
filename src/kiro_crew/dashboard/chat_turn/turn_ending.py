@@ -134,12 +134,12 @@ def _yolo_counts(state: Any, slot: _ChatSlot) -> bool:
 
     if chat_yolo.scope() == chat_yolo.SCOPE_GATEWAY or bool(state.yolo_reaches(slot)):
         return True
-    # A Bot's job turn reads YOLO as off (``running_asks_nobody``), yet the chat's own
-    # YOLO is on: the continuation would run under it once the next turn opens.
-    from kiro_crew.dashboard.background_tasks import running_asks_nobody
-    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+    # A job's wake that takes no grant reads YOLO as off, yet the chat's own YOLO is
+    # on: the continuation would run under it once the next turn opens.
+    from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-    return running_asks_nobody(slot) and bool(chat_yolo_reaches(slot))
+    return running_wake_takes_no_grant(slot) and bool(chat_yolo.live(effective_session_key(slot)))
 
 
 async def _turn_ending_chain(turn: _ChatTurn) -> None:
@@ -468,7 +468,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         # recovery instead of being overridden by the announced action.
         no_pending_steers=(not getattr(slot, "_pending_steers", None)),
     ):
-        # The grant itself: a Bot's job turn reads Trust as off, yet the grant is on.
+        # The grant itself: a job's wake that takes no grant reads Trust as off.
         yolo = _yolo_counts(state, slot)
         if state.is_yolo_active() and yolo or _slot_is_trusted(slot, granted=True):
             # auto-approve downgrade: with no human

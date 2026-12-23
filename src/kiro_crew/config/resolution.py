@@ -75,6 +75,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "stt",
         "computer_use",
         "aws",
+        "pods",
         "instances",
         "mcp_gateway",
         "mcp",

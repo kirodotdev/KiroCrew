@@ -23,6 +23,7 @@ from kiro_crew.mcp_gateway import (
     connection_fabric,
     folder_scope,
     http_front,
+    http_front_events,
     http_per_chat,
     http_rule,
     per_chat_copy,
@@ -136,6 +137,75 @@ async def test_a_daemon_stop_gives_no_verdict_to_a_request_waiting_for_one(  # n
         await finished(waiting, "the waiting initialize")
 
 
+# -- a handshake that never comes ----------------------------------------------
+@pytest.mark.parametrize("refused", [True, False], ids=["refused", "unanswered"])
+async def test_a_server_that_never_comes_up_costs_the_working_ones_no_session(  # noqa: F811
+    daemon,  # noqa: F811
+    monkeypatch,
+    refused,
+):
+    monkeypatch.setattr(http_front, "_MAX_SESSIONS_PER_GRANT", 2)
+    port = await _front(daemon, rj._frame(regrant=False, servers=("fetch", "git")), seen=False)
+    grant = _grant_of(TOKEN)
+    init = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": rj.ENGINE}
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+
+    async def opened(name: str) -> tuple[Any, Any]:
+        async with aiohttp.ClientSession() as http:
+            url = f"http://127.0.0.1:{port}/mcp/{name}"
+            async with http.post(url, json=init, headers=headers) as resp:
+                return await resp.json(), resp.headers.get("Mcp-Session-Id")
+
+    try:
+        working = (await finished(opened("fetch"), "the working server"))[1]
+        if refused:
+            daemon.init_reply = {"error": {"code": -32603, "message": "not up"}}
+        else:
+            daemon.init_hold = asyncio.Event()
+        for n in range(2 * http_front._session_cap(grant)):
+            down = asyncio.ensure_future(opened("git"))
+            if refused:
+                body, sid = await finished(down, "the refusal")
+                assert "error" in body and sid is None
+            else:
+                await finished(daemon.until(lambda: _asked(daemon) == n + 2), "asked")
+                down.cancel()  # its client gives up and asks again
+                await asyncio.wait([down])
+            assert list(grant.sessions) == [working]
+        assert (await rj._post(port, _headers(sid=working)))[0] == 200
+        assert len(grant.opening) == (0 if refused else 1), "those hung up on are gone"
+    finally:
+        await http_front.stop()
+
+
+async def test_a_server_opened_over_and_over_closes_its_own_sessions(
+    daemon, monkeypatch  # noqa: F811
+):
+    monkeypatch.setattr(http_front, "_MAX_SESSIONS_PER_GRANT", 2)
+    port = await _front(daemon, rj._frame(regrant=False, servers=("fetch", "git")), seen=False)
+    grant = _grant_of(TOKEN)
+    try:
+        first = await _opened(port, "fetch")
+        others = [await _opened(port, "git") for _ in range(6)]
+        assert list(grant.sessions) == [first, *others[-3:]]
+    finally:
+        await http_front.stop()
+
+
+def _asked(served: Any) -> int:
+    return sum(m.get("method") == "initialize" for c in _mine(served) for m in c["msgs"])
+
+
+async def _opened(port: int, name: str) -> str:
+    init = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": rj.ENGINE}
+    async with aiohttp.ClientSession() as http:
+        url = f"http://127.0.0.1:{port}/mcp/{name}"
+        auth = {"Authorization": f"Bearer {TOKEN}"}
+        async with http.post(url, json=init, headers=auth) as resp:
+            assert resp.status == 200
+            return resp.headers["Mcp-Session-Id"]
+
+
 # -- an event nobody was given --------------------------------------------------
 async def test_an_event_a_dropped_stream_took_goes_to_the_next_stream_first(daemon):  # noqa: F811
     port = await _front(daemon, seen=True)
@@ -182,6 +252,34 @@ def _question(req_id: Any) -> dict[str, Any]:
 
 
 # -- a shared server's question -------------------------------------------------
+@pytest.mark.parametrize("by", ["count", "bytes"])
+async def test_frames_given_back_pass_no_bound(monkeypatch, by):
+    frame = {"jsonrpc": "2.0", "method": "notifications/message", "params": {"t": "x" * 80}}
+    size = http_front_events.frame_bytes(frame)
+    monkeypatch.setattr(http_front_events, "MAX_QUEUED_EVENTS", 8 if by == "count" else 100)
+    if by == "bytes":
+        monkeypatch.setattr(http_front_events, "MAX_QUEUED_BYTES", 8 * size)
+    queue = http_front_events.EventQueue()
+
+    def arrives() -> None:
+        queue.make_room(frame)
+        queue.put_nowait(dict(frame))
+
+    for _ in range(8):
+        arrives()
+    stalled = [await queue.take() for _ in range(3)]  # three streams nobody reads
+    for _ in range(8):
+        arrives()
+    assert queue.qsize() == 5
+    for item in stalled:
+        queue.put_back(item)
+    assert queue.qsize() == 8 and queue.held_bytes == 8 * size
+    assert (queue.taken, queue.taken_bytes) == (0, 0)
+    queue.written(await queue.take())
+    arrives()
+    assert queue.qsize() == 8
+
+
 async def test_an_answer_to_a_dead_servers_question_never_reaches_the_next_server():
     session, sent = _shared()
     session._queue(session._as_asked(_question(0)))

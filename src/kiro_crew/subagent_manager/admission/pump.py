@@ -1267,9 +1267,10 @@ class _PumpMixin(ManagerComponent):
 
         Args:
             info (SubagentInfo): The subagent metadata.
-            held (tuple[str, ...]): The parent Bot's held ``subagent`` limits the
-                gate found (a Bot's held limits, a backend guard hold); only a person
-                answers. An approval of a guard hold is recorded on the run.
+            held (tuple[str, ...]): What the gate found that holds the start. No rule
+                answers it. A Bot's held ``subagent`` limit takes a person, a live YOLO
+                or an earlier yes to that limit in the chat's session; a backend guard
+                hold takes a person each time, and that approval is recorded on the run.
         """
         from kiro_crew import subagent_backend_guards as guards
 

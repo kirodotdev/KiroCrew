@@ -64,6 +64,9 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
         super().__init__(maxsize=MAX_QUEUED_EVENTS)
         self._sizes: deque[int] = deque()
         self.held_bytes = 0
+        #: Of the frames streams took (:meth:`take`) and have not written yet: how many, and
+        #: their bytes. Each keeps its place until then, so giving it back passes no bound.
+        self.taken, self.taken_bytes = 0, 0
 
     def _put(self, item: Any) -> None:
         super()._put(item)  # type: ignore[misc]
@@ -74,8 +77,22 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
         self.held_bytes -= self._sizes.popleft()
         return super()._get()  # type: ignore[misc]
 
+    async def take(self) -> Any:
+        """The next frame, for a stream to write: its place is held until :meth:`written`
+        or :meth:`put_back`."""
+        item = await self.get()  # no suspension from the queue's hand-over to the count
+        self.taken += 1
+        self.taken_bytes += frame_bytes(item)
+        return item
+
+    def written(self, item: Any) -> None:
+        """*item*, taken, needs its place no more: it was written, or is refused."""
+        self.taken -= 1
+        self.taken_bytes -= frame_bytes(item)
+
     def put_back(self, item: Any) -> None:
         """Put *item*, taken and handed to nobody, back in its place at the front."""
+        self.written(item)
         self._queue.appendleft(item)  # type: ignore[attr-defined]
         self._sizes.appendleft(frame_bytes(item))
         self.held_bytes += self._sizes[0]
@@ -83,8 +100,10 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
 
     def make_room(self, frame: Any) -> list[Any]:
         """Take off the oldest frames until *frame* fits; those taken, for refusal."""
-        size, evicted = frame_bytes(frame), []
-        while self.qsize() and (self.full() or self.held_bytes + size > MAX_QUEUED_BYTES):
+        size, evicted = frame_bytes(frame) + self.taken_bytes, []
+        while self.qsize() and (
+            self.qsize() + self.taken >= self.maxsize or self.held_bytes + size > MAX_QUEUED_BYTES
+        ):
             evicted.append(self.get_nowait())
         return evicted
 

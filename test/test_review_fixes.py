@@ -557,6 +557,7 @@ class TestLoadCredentialsEnvPropagation:
             "BITBUCKET_API_TOKEN",
             "BITBUCKET_ACCESS_TOKEN",
             "KIRO_API_KEY",
+            "POD_KIRO_API_KEY",
         )
         assert set(fixture_keys) == set(CREDENTIAL_KEYS)
 
