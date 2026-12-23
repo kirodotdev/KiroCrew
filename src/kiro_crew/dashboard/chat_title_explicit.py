@@ -154,12 +154,10 @@ async def save_regenerated_title(
     title: str,
     *,
     still_current: Callable[[], bool] | None = None,
+    may_write: Callable[[], bool] | None = None,
 ) -> tuple[bool, int]:
     slot._title_epoch += 1
     epoch = slot._title_epoch
-    await drop_title_notice(state, slot)
-    if slot._title_epoch != epoch:
-        return False, epoch
     staged = (
         epoch,
         {"title": title, "title_origin": _TITLE_ORIGIN_AUTO, "title_low_signal": False},
@@ -167,8 +165,17 @@ async def save_regenerated_title(
     slot._title_staged = staged
     cancelled = False
     assigned = False
+    write_refused = False
+
+    def _write_gate() -> bool:
+        nonlocal write_refused
+        if still_current is not None and not still_current():
+            return False
+        write_refused = may_write is not None and not may_write()
+        return not write_refused
+
     try:
-        persist = asyncio.ensure_future(_persist_title(state, slot, still_current=still_current))
+        persist = asyncio.ensure_future(_persist_title(state, slot, still_current=_write_gate))
         while True:
             try:
                 saved = await asyncio.shield(persist)
@@ -191,8 +198,10 @@ async def save_regenerated_title(
     finally:
         if slot._title_staged is staged:
             slot._title_staged = None
-            if slot._title_epoch == epoch and not assigned:
+            if slot._title_epoch == epoch and not assigned and not write_refused:
                 slot._dirty = True
+    if assigned:
+        await drop_title_notice(state, slot)
     if cancelled:
         raise asyncio.CancelledError
     return saved, epoch

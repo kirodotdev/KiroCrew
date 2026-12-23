@@ -22,6 +22,7 @@ from kiro_crew.dashboard.handlers._shared import (
     require_owner_for_dashboard_caller,
 )
 from kiro_crew.dashboard.state import load_window_off_loop
+from kiro_crew.dashboard.transcript_binding import binding_tabs
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
@@ -105,6 +106,10 @@ def _is_busy(slot: Any) -> bool:
     return bool(slot.running or slot.linked_turn_running)
 
 
+def _renamed(state: DashboardState, slot: Any) -> bool:
+    return any(tab._title_origin == _TITLE_ORIGIN_USER for tab in binding_tabs(state, slot))
+
+
 def _has_conversation(slot: Any) -> bool:
     return any(m.get("role") in _TITLE_PROMPT_ROLES for m in slot.sidebar_messages())
 
@@ -115,7 +120,7 @@ def plan_bulk_titles(state: DashboardState, *, include_renamed: bool) -> _BulkTi
     for key, slot in list(state._slots.items()):
         if slot.is_closing or key in under_construction or _is_member_thread(slot):
             continue
-        renamed = slot._title_origin == _TITLE_ORIGIN_USER
+        renamed = _renamed(state, slot)
         if _is_busy(slot):
             plan.skipped_running.append(key)
             continue
@@ -158,7 +163,7 @@ async def _retitle_one(
             return _UNCHANGED
         if _is_member_thread(slot):
             return _UNCHANGED
-        if not include_renamed and slot._title_origin == _TITLE_ORIGIN_USER:
+        if not include_renamed and _renamed(state, slot):
             return _UNCHANGED
         await load_window_off_loop(slot)
         if slot._title_epoch != epoch or not _still_current(state, slot) or _is_busy(slot):
@@ -172,18 +177,20 @@ async def _retitle_one(
         ):
             return _UNCHANGED
         applied_epoch = slot._title_epoch + 1
-        busy_refused = False
+        refused = False
 
-        def _writable() -> bool:
-            nonlocal busy_refused
-            if not _still_current(state, slot):
-                return False
-            busy_refused = _is_busy(slot)
-            return not busy_refused
+        def _may_write() -> bool:
+            nonlocal refused
+            refused = _is_busy(slot) or (not include_renamed and _renamed(state, slot))
+            return not refused
 
         try:
             saved, applied_epoch = await save_regenerated_title(
-                state, slot, title, still_current=_writable
+                state,
+                slot,
+                title,
+                still_current=lambda: _still_current(state, slot),
+                may_write=_may_write,
             )
         except asyncio.CancelledError:
             if (
@@ -196,7 +203,7 @@ async def _retitle_one(
         except Exception:
             logger.warning("Bulk title save failed for slot %s", slot.key, exc_info=True)
             saved = False
-        if busy_refused or not _still_current(state, slot) or slot._title_epoch != applied_epoch:
+        if refused or not _still_current(state, slot) or slot._title_epoch != applied_epoch:
             return _UNCHANGED
         if saved:
             state.push_slot_title(slot.key, title)
