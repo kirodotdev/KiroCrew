@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 #: The state attribute holding the slot keys owed a reload once they are idle.
 #: Kept on the state, not the slot: ``_ChatSlot`` declares ``__slots__``.
 OWED_ATTR = "_crewmate_reload_owed"
+#: The state attribute holding the slot keys whose owed reload is running now.
+RUNNING_ATTR = "_crewmate_reload_running"
 #: Tries after a turn end before giving up until the next one, and their spacing.
 RETRIES = 6
 RETRY_SECS = 0.5
@@ -220,15 +222,26 @@ def schedule_reload_workers(
 
 async def reload_owed(state: Any, slot: Any) -> str | None:
     """Run the reload *slot* owes now, when it is idle: its outcome, as
-    :func:`reload_if_idle` answers, or None when it owes none. Never raises."""
+    :func:`reload_if_idle` answers, or None when it owes none. :data:`BUSY` too
+    while another caller runs that reload: it is not done yet. Never raises."""
     key = getattr(slot, "key", "")
+    running = getattr(state, RUNNING_ATTR, None)
+    if not isinstance(running, set):
+        running = set()
+        setattr(state, RUNNING_ATTR, running)
+    if key in running:
+        return BUSY
     # Claim what is owed: another turn end's retry, or a direct reload, may
     # already have run it, and one owed reload tears the chat down once.
     owed = _owed(state).pop(key, None)
     if owed is None:
         return None
     notice, on_reloaded = owed
-    outcome = await reload_if_idle(state, slot, notice=notice, on_reloaded=on_reloaded)
+    running.add(key)
+    try:
+        outcome = await reload_if_idle(state, slot, notice=notice, on_reloaded=on_reloaded)
+    finally:
+        running.discard(key)
     if outcome == GONE:
         # A failed reload stays owed for the next turn end.
         _owed(state).setdefault(key, owed)

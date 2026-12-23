@@ -713,18 +713,25 @@ async def _start_channel_host(
         owner = trusted and owner_message(
             event, lambda user_id: is_owner(member, user_id, workspace, entry_owner)
         )
+        text = await asyncio.to_thread(
+            event_text,
+            server,
+            event,
+            owner=owner,
+            trusted=trusted,
+            member=member,
+            entry_owner=entry_owner,
+        )
+        # Asked again after that wait: an apply may have owed the Bot a reload since.
+        # shortcut: one that lands while the chat's slot is resolved below starts
+        # its turn on the old agent, which has every facade but the new one; hold
+        # it at the turn's start (``admit``) once a held message may still queue.
+        if spec.crew_bot and reload_due(spec.crew_bot):
+            return False
         return await deliver_to_session(
             lambda: orch.dashboard_state,
             session_key,
-            await asyncio.to_thread(
-                event_text,
-                server,
-                event,
-                owner=owner,
-                trusted=trusted,
-                member=member,
-                entry_owner=entry_owner,
-            ),
+            text,
             trusted=trusted,
             # An untrusted turn may not start a workflow run under a grant; a turn
             # that follows the grant itself is not held (``deliver_to_session``).
@@ -794,25 +801,27 @@ async def _start_channel_host(
         }
 
     def reload_due(bot: str) -> bool:
-        """Whether Bot *bot*'s chat is owed a reload that is about to run: an apply
-        or a payment is under way, or every server of the Bot's listens and the
-        payer is woken by that. Never without a payer, and never while a server of
-        the Bot's is down: one that stays down holds none of its messages."""
-        return bot in owed and (
-            applying.locked()
-            or (settling is not None and not settling.done() and bot not in waiting())
+        """Whether Bot *bot*'s chat is owed a reload that is about to run: every
+        server of the Bot's listens, and an apply or the payer is at work. Never
+        without one of them, and never while a server of the Bot's is down: one
+        that stays down holds none of its messages."""
+        return (
+            bot in owed
+            and bot not in waiting()
+            and (applying.locked() or (settling is not None and not settling.done()))
         )
 
     async def pay(sessions: dict[str, str], failed: Collection[str] = ()) -> None:
         """Reload the open chat of each Bot owed one whose servers all listen.
         Called under ``applying``. Owed until its reload was asked, so no message
-        starts a turn in between."""
-        for bot in sorted(owed - waiting(failed)):
+        starts a turn in between. Asked again after each reload: a server may come
+        up while one runs."""
+        while due := sorted(owed - waiting(failed)):
             try:
-                if bot in sessions and await _reload_chat(orch, sessions[bot]):
-                    at_turn_end.add(sessions[bot])
+                if due[0] in sessions and await _reload_chat(orch, sessions[due[0]]):
+                    at_turn_end.add(sessions[due[0]])
             finally:
-                owed.discard(bot)
+                owed.discard(due[0])
 
     async def settle() -> None:
         """Pay each reload still owed once the servers it waits for listen: one that

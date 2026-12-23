@@ -575,3 +575,31 @@ def test_a_retry_whose_reload_fails_leaves_it_owed_with_what_it_was_asked(reload
     asyncio.run(go())
     assert told == []
     assert getattr(state, reload_mod.OWED_ATTR) == {"w1": ("n", asked)}
+
+
+def test_a_reload_another_caller_runs_reads_as_busy_until_it_ends(reloads, monkeypatch):
+    """A second ask while the owed reload runs is not told it is done."""
+    from kiro_crew.dashboard import chat_handlers
+
+    state = _state("w1")
+    slot = state._slots["w1"]
+
+    async def scenario() -> list[object]:
+        began, may_end = asyncio.Event(), asyncio.Event()
+
+        async def slow_reload(state, slot, name, **kwargs):
+            began.set()
+            await may_end.wait()
+            return web.json_response({"ok": True})
+
+        state.sessions.providers["dashboard_w1"].busy = True
+        assert await reload_mod.reload_if_idle(state, slot) == reload_mod.BUSY
+        state.sessions.providers["dashboard_w1"].busy = False
+        monkeypatch.setattr(chat_handlers, "reload_slot_session", slow_reload)
+        first = asyncio.ensure_future(reload_mod.reload_owed(state, slot))
+        await began.wait()
+        second = await reload_mod.reload_owed(state, slot)
+        may_end.set()
+        return [second, await first, await reload_mod.reload_owed(state, slot)]
+
+    assert asyncio.run(scenario()) == [reload_mod.BUSY, reload_mod.RELOADED, None]

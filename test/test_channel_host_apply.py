@@ -24,7 +24,7 @@ import pytest
 
 from kiro_crew.channel_host import boot, host, settings
 from kiro_crew.config.loader_config import KiroCrewConfig
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 OWNER = "W0OWNER11"
 OTHER = "U0OTHER22"
@@ -150,7 +150,14 @@ async def _running_host(
         lambda cfg, crew_bot: f"dashboard:chat-{crew_bot}",
     )
     monkeypatch.setattr("kiro_crew.channel_host.deliver.deliver_to_session", delivered)
-    monkeypatch.setattr("kiro_crew.channel_host.deliver.event_text", lambda *a, **k: "text")
+
+    def text(*args: Any, **kwargs: Any) -> str:
+        # A test's stand-in for the wait a message's text is rendered in.
+        if "rendering" in policy:
+            policy["rendering"]()
+        return "text"
+
+    monkeypatch.setattr("kiro_crew.channel_host.deliver.event_text", text)
     monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: None)
     monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda *a, **k: saved["cfg"])
     orch = SimpleNamespace(
@@ -669,11 +676,92 @@ class TestApplyConfig:
             await boot.apply_config()
             message = ("slack-momo", "momo", "dashboard:chat-Momo", _message(OWNER))
             assert await h.deliver(*message) is True and reloaded == []
+            # Nor while another save is applied: its servers are still down.
+            during: list[Any] = []
+
+            async def arrives(name: str) -> None:
+                during.append(await h.deliver(*message))
+
+            h.policy["listening"] = arrives
+            h.save(
+                {
+                    "slack-momo": _entry([OWNER, OTHER]),
+                    "slack-two": _entry([OWNER]),
+                    "slack-three": _entry([OWNER]),
+                }
+            )
+            assert await boot.apply_config() == ["slack-momo"]
+            del h.policy["listening"]
+            assert during == [True] and reloaded == []
             # One of the two comes up: the reload still waits for the other.
             h.up("slack-two")
             assert await h.deliver(*message) is True and reloaded == []
             h.up("slack-three")
             await async_wait_until(lambda: reloaded == ["dashboard:chat-Momo"])
+            assert await h.deliver(*message) is True
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_server_that_comes_up_during_another_chat_s_reload_is_paid_too(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        reloaded: list[str] = []
+        began, may_end = asyncio.Event(), asyncio.Event()
+
+        async def reload(orch: Any, session_key: str) -> bool:
+            began.set()
+            await may_end.wait()
+            reloaded.append(session_key)
+            return False
+
+        monkeypatch.setattr(boot, "_reload_chat", reload)
+        scout = _entry([OWNER])
+        scout["bots"]["momo"]["bot"] = "Scout"
+        async with _running_host(monkeypatch, tmp_path, {}) as h:
+            h.down.update({"slack-momo", "slack-scout"})
+            h.save({"slack-momo": _entry([OWNER]), "slack-scout": scout})
+            await boot.apply_config()
+            h.up("slack-momo")
+            await began.wait()
+            # Scout's server comes up while Momo's chat reloads.
+            h.up("slack-scout")
+            may_end.set()
+            await async_wait_until(
+                lambda: reloaded == ["dashboard:chat-Momo", "dashboard:chat-Scout"]
+            )
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_reload_owed_while_a_message_s_text_is_rendered_holds_it(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        rendering, rendered = threading.Event(), threading.Event()
+        restarting, may_listen = asyncio.Event(), asyncio.Event()
+
+        async def reload(orch: Any, session_key: str) -> bool:
+            return False
+
+        def render() -> None:
+            rendering.set()
+            assert rendered.wait(FALLBACK_TIMEOUT_SECS)
+
+        async def listening(name: str) -> None:
+            restarting.set()
+            await may_listen.wait()
+
+        monkeypatch.setattr(boot, "_reload_chat", reload)
+        async with _running_host(monkeypatch, tmp_path, {"slack-momo": _entry([OWNER])}) as h:
+            h.policy["rendering"] = render
+            message = ("slack-momo", "momo", "dashboard:chat-Momo", _message(OWNER))
+            taking = asyncio.ensure_future(h.deliver(*message))
+            await asyncio.to_thread(rendering.wait, FALLBACK_TIMEOUT_SECS)
+            # A restart of the connection lands while the text is rendered.
+            h.policy["listening"] = listening
+            applying = asyncio.ensure_future(boot.apply_config(["slack-momo"]))
+            await restarting.wait()
+            rendered.set()
+            assert await taking is False and h.turns == []
+            del h.policy["rendering"]
+            may_listen.set()
+            await applying
             assert await h.deliver(*message) is True
 
     @pytest.mark.asyncio
