@@ -500,7 +500,8 @@ class PerChatCopy:
         Every list it was answered is asked again: one that differs is announced to this
         copy's own sessions only, since another chat's copy answers for itself. Then each
         resource its sessions subscribed to on the connection before is subscribed again;
-        one the server now refuses keeps no holder. Each request has its own bound. The
+        one the server now refuses keeps no holder, one it does not answer in time keeps its
+        holders. Each request has its own bound. The
         chat's call that started the copy waits for this a while and then goes ahead.
         """
         for key in sorted(self.given_lists):
@@ -517,7 +518,9 @@ class PerChatCopy:
                 reply = await self._asked_at_start(virtual, again, by)
             except ConnectionError:
                 return  # the server ended: the next start subscribes again
-            if reply is None or "result" not in reply:
+            if reply is None:  # no refusal: the server may still take it, so it keeps its holders
+                logger.info("http_per_chat: %r did not answer a subscription", self.server)
+            elif "result" not in reply:
                 logger.info("http_per_chat: %r takes a subscription no more", self.server)
                 self._subscribers.pop(uri, None)
 

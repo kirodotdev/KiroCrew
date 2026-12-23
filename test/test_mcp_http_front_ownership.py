@@ -285,6 +285,34 @@ async def test_a_copy_started_again_holds_its_sessions_subscriptions(servers):  
     assert {uri: len(held) for uri, held in copy._subscribers.items()} == {"page://1": 2}
 
 
+async def test_a_restore_that_answers_late_keeps_its_subscribers(  # noqa: F811
+    servers, monkeypatch  # noqa: F811
+):
+    """No answer in time is not a refusal: the server may still take the subscription."""
+    first, second = servers
+    copy = _copy(servers)
+    chat = _session(copy)
+    ask = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "resources/subscribe",
+        "params": {"uri": "page://1"},
+    }
+    assert "result" in await chat.request(ask)
+    first.closed = True  # its connection ended for good
+    asked_at_start = copy._asked_at_start
+
+    async def no_answer_in_time(virtual: Any, msg: dict[str, Any], ask_by: float) -> Any:
+        reply = await asked_at_start(virtual, msg, ask_by)
+        return None if msg["method"] == "resources/subscribe" else reply
+
+    monkeypatch.setattr(copy, "_asked_at_start", no_answer_in_time)
+    await await_until(_call(chat, 2, "navigate"), what="the call that starts it again")
+    await await_until(copy._late, what="the restore")
+    assert [m["params"]["uri"] for m in second.calls("resources/subscribe")] == ["page://1"]
+    assert {uri: len(held) for uri, held in copy._subscribers.items()} == {"page://1": 1}
+
+
 async def test_a_copy_keeps_its_openers_folder_until_it_ends(  # noqa: F811
     daemon, monkeypatch, tmp_path  # noqa: F811
 ):
