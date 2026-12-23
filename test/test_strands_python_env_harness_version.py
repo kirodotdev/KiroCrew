@@ -154,6 +154,7 @@ def test_an_environment_below_python_3_10_is_named_for_recreating(tmp_path, cfg,
     home = tmp_path / "base"
     home.mkdir()
     (home / "python.exe").write_text("", encoding="utf-8")
+    (home / "python3.10").write_text("", encoding="utf-8")  # the same for a POSIX copy
     (tmp_path / ".venv" / "pyvenv.cfg").write_text(cfg.format(home=home), encoding="utf-8")
     issue = strands_mod.strands_python_env_issue(str(tmp_path))
     venv = tmp_path / ".venv"
@@ -180,17 +181,14 @@ def test_the_backend_card_probe_names_an_environment_below_python_3_10(
 
 
 @pytest.mark.parametrize("windows", [True, False])
-def test_a_windows_environment_whose_base_python_is_gone_is_named_for_recreating(
+def test_an_environment_whose_base_python_is_gone_is_named_for_recreating(
     tmp_path, monkeypatch, windows
 ) -> None:
-    """Windows' venv python.exe only launches the base Python ``home`` names."""
+    """Neither Windows' launcher nor a copied POSIX interpreter starts without its base."""
     monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", windows)
     _venv_with_harness(tmp_path, PINNED)
     (tmp_path / ".venv" / "pyvenv.cfg").write_text(
         f"home = {tmp_path / 'gone'}\nversion = 3.12.1\n", encoding="utf-8"
     )
     issue = strands_mod.strands_python_env_issue(str(tmp_path))
-    if windows:
-        assert "was made with a Python that is no longer installed" in issue
-    else:
-        assert issue == ""
+    assert "was made with a Python that is no longer installed" in issue

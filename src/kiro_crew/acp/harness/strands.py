@@ -86,6 +86,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.host_auth import HOST_TERMINAL_NOTE
 from kiro_crew.bounded_read import bounded_read_fd
+from kiro_crew.browser_harness.venv_links import copied_python_base_missing
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.sections import AGENT_ENV_NAME_GRAMMAR, DEFAULT_MODEL
 from kiro_crew.config.sections_agent_env import (
@@ -264,7 +265,11 @@ def _site_packages(project_dir: str) -> list[Path]:
     venv = Path(project_dir, ".venv")
     if platform_compat.IS_WINDOWS:
         return [venv / "Lib" / "site-packages"]
-    return sorted(venv.glob("lib/python3*/site-packages"))
+    sites = sorted(venv.glob("lib/python3*/site-packages"))
+    # A directory of its own on a filesystem without symlinks, else a link to ``lib``.
+    if not (venv / "lib64").is_symlink():
+        sites += sorted(venv.glob("lib64/python3*/site-packages"))
+    return sites
 
 
 def strands_python_setup_command(project_dir: str) -> str:
@@ -354,15 +359,16 @@ def strands_venv_too_old(project_dir: str) -> tuple[int, int] | None:
 
 
 def strands_venv_base_missing(project_dir: str) -> bool:
-    """Whether the project ``.venv``'s base Python is gone: Windows only, where the
-    venv's ``python.exe`` is a launcher for the interpreter ``pyvenv.cfg`` names as
-    ``home``. The rule is the browser-harness installer's own
-    (``venv_home_python_present``). A file read."""
+    """Whether the project ``.venv``'s base Python is gone while its own file remains:
+    on Windows, where ``python.exe`` is a launcher for the interpreter ``pyvenv.cfg``
+    names as ``home``, and on POSIX when the interpreter is a copy, not a link. The
+    rules are the browser-harness installer's own. A file read."""
+    venv = Path(project_dir, ".venv")
     if not platform_compat.IS_WINDOWS:
-        return False
+        return copied_python_base_missing(venv)
     from kiro_crew.browser_harness.install import venv_home_python_present
 
-    return not venv_home_python_present(Path(project_dir, ".venv"))
+    return not venv_home_python_present(venv)
 
 
 def _venv_python_version(venv: str) -> tuple[int, int] | None:

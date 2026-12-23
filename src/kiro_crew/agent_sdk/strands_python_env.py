@@ -42,6 +42,7 @@ from kiro_crew.acp.harness.strands import (
     strands_venv_too_old,
 )
 from kiro_crew.browser_harness import install as harness_install
+from kiro_crew.browser_harness import venv_links
 
 #: The longest one step may run. pip on a slow mirror fetches ~100 MB of wheels.
 _STEP_TIMEOUT_S = 900
@@ -246,10 +247,10 @@ def install_strands_python_env(index_url: str = "") -> str:
     too_old = strands_venv_too_old(project_dir) is not None
     broken = strands_venv_base_missing(project_dir)
     if too_old or broken or not os.path.isfile(python):
-        # ``--clear`` always: an old environment (too old, an interpreter link that
-        # dangles, or a Windows launcher whose base Python was removed) is replaced,
+        # Always made anew: an old environment (too old, an interpreter link that
+        # dangles, or a copied interpreter whose base Python was removed) is replaced,
         # never patched.
-        argv = [*_isolated(sys.executable), "-m", "venv", "--clear"]
+        argv = [*_isolated(sys.executable), *venv_links.fresh_venv_args(Path(venv))]
         if own_pip:
             argv.append("--without-pip")
         _run([*argv, venv], "Creating the Python environment", project_dir)
