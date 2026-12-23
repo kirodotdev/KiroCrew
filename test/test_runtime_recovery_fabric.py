@@ -19,6 +19,7 @@ import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import agent_budget, cpu_lane, limits_off, runtime_death
 from kiro_crew import runtime_recovery_fabric as recovery
 from kiro_crew.providers.chat_share_fabric import ChatSharePlacement
+from kiro_crew.start_waits_fabric import StartWaits
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
@@ -40,6 +41,9 @@ class _Room:
 
     reading_at = 0.0
     room: float | None = None
+
+    def __init__(self) -> None:
+        self.waits = StartWaits()
 
     def founding_room_mb(self) -> float | None:
         return self.room
@@ -172,7 +176,7 @@ def test_rf_row_19_two_shared_deaths_in_a_row_start_the_chat_alone(streaks, room
     assert recovery.starts_alone(chat) is False
     runtime_death.note_shared_death(slot)
     assert recovery.starts_alone(chat) is True
-    room.room = rof.ENGINE_FOUND_MB - 1
+    room.room = rof.ENGINE_COST_MB - 1
     assert recovery.starts_alone(chat) is False, "a host short of memory opens no extra engine"
     room.room = None
     runtime_death.clear_shared_deaths(slot)  # what a landed turn does

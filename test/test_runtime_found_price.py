@@ -145,18 +145,18 @@ def test_the_8gb_respawn_founds_inside_the_one_room_and_places_every_start(table
         tasks = _respawn(made, claim=True)
         await _settle()
         b = budget.budget
-        # One room: 3 engines and 9 whole claims are the reading's 21 slots exactly.
-        assert len(made) == 3 and b.in_use == 9
-        assert len(made) * rof.ENGINE_FOUND_MB + b.in_use * _MB == EIGHT_GB_FREE_SLOTS * _MB
+        # One room: 4 engines and 9 whole claims are the reading's 21 slots exactly.
+        assert len(made) == 4 and b.in_use == 9
+        assert len(made) * rof.ENGINE_COST_MB + b.in_use * _MB == EIGHT_GB_FREE_SLOTS * _MB
         assert not any(t.done() and t.exception() is not None for t in tasks)
         # The first nine sessions run and end; their slots admit the rest, which join.
         for _ in range(3):
             for task in (t for t in tasks if t.done()):
                 ro.table().mark_started(task.result().lease)
             await _settle()
-        assert sum(t.done() for t in tasks) == 9 and len(made) == 3
+        assert sum(t.done() for t in tasks) == 9 and len(made) == 4
         # Sessions that run end and give their slots back; the waiting claims take them
-        # and join the three engines. Nobody is refused and no engine is founded.
+        # and join the four engines. Nobody is refused and no engine is founded.
         ended: set[int] = set()
         for _ in range(len(tasks)):
             for i, task in enumerate(tasks):
@@ -173,7 +173,7 @@ def test_the_8gb_respawn_founds_inside_the_one_room_and_places_every_start(table
 
 def test_the_room_is_host_wide(table, monkeypatch):
     budget = _Budget(monkeypatch)
-    budget.read(8)  # 1,024 MB: the two first engines take it all
+    budget.read(6)  # 768 MB: the two first engines take it all
 
     async def scenario():
         made: list[_Runtime] = []
@@ -207,8 +207,8 @@ def test_a_new_reading_still_carries_the_burst_until_warm_secs_pass(table, monke
         assert len(made) == 4 and budget.budget.in_use == 8
         # 30 s later the host still shows 40 free: nothing granted is resident yet.
         budget.read(40)
-        assert budget.budget.report()["free_mb"] == (40 - 16 - 8) * _MB
-        assert budget.budget.founding_room_mb() == (40 - 16 - 8) * _MB
+        assert budget.budget.report()["free_mb"] == (40 - 12 - 8) * _MB
+        assert budget.budget.founding_room_mb() == (40 - 12 - 8) * _MB
         budget.read(40, after=agent_budget.WARM_SECS)
         assert budget.budget.founding_room_mb() == 40 * _MB
         for task in founds:
@@ -296,11 +296,11 @@ def test_a_persons_start_is_not_held_and_is_charged(table, monkeypatch):
         fg = StartPriority.FOREGROUND
         await finished(_start("k", "dashboard:chat-1-1", spawn, fg), "p1")
         await finished(_start("k", "dashboard:chat-2-1", spawn, fg), "p2 joins")
-        assert len(made) == 1 and budget.budget.founding_room_mb() == 0
+        assert len(made) == 1 and budget.budget.founding_room_mb() == 4 * _MB - rof.ENGINE_COST_MB
         # The room is spent and the class has an engine: a worker would wait, a person founds.
         await finished(_start("k", "dashboard:chat-3-1", spawn, fg), "p3")
         assert len(made) == 2
-        assert budget.budget.founding_room_mb() == -rof.ENGINE_FOUND_MB  # still charged
+        assert budget.budget.founding_room_mb() == 4 * _MB - 2 * rof.ENGINE_COST_MB
 
     asyncio.run(scenario())
 
@@ -316,7 +316,7 @@ def test_a_founding_that_fails_to_spawn_gives_its_charge_back(table, monkeypatch
             await finished(_start("k", "subagent:w0", spawn), "failed founding")
         assert budget.budget.founding_room_mb() == 8 * _MB
         await finished(_start("k", "subagent:w1", spawn), "next founding")
-        assert budget.budget.founding_room_mb() == 8 * _MB - rof.ENGINE_FOUND_MB
+        assert budget.budget.founding_room_mb() == 8 * _MB - rof.ENGINE_COST_MB
 
     asyncio.run(scenario())
 
@@ -638,7 +638,7 @@ def test_the_founding_line_names_a_key_by_a_stable_digest_only(caplog):
     assert digests[0] == digests[1] != digests[2]
     text = "\n".join(_founding_lines(caplog))
     assert "secret-project" not in text and "kirocrew-worker" not in text and "abc" not in text
-    assert "room_mb=1024.0 after_mb=512.0" in text
+    assert "room_mb=1024.0 after_mb=640.0" in text
 
 
 def test_a_moved_charge_leaves_with_its_taker_and_never_lands_on_an_unheld_one(monkeypatch):
@@ -696,7 +696,7 @@ def test_no_wait_in_acquire_outlasts_the_smallest_startup_deadline(
     # founder's own spawn, which its own handshake timeouts bound; the joiner runs on that engine.
 
 
-def test_more_no_engine_keys_than_the_bound_all_found_within_it(table, monkeypatch, caplog):
+def test_rf_row_55_keys_past_the_bound_found_a_few_a_reading(table, monkeypatch, caplog):
     budget = _Budget(monkeypatch)
     _room_short(budget)
     caplog.set_level("INFO", logger="kiro_crew.runtime_ownership")
@@ -714,13 +714,16 @@ def test_more_no_engine_keys_than_the_bound_all_found_within_it(table, monkeypat
         person = _start("kp", "dashboard:chat-1-1", spawn, StartPriority.FOREGROUND)
         await finished(person, "a person is never held")
         founded_by_reading = [sum(t.done() for t in tasks)]
-        for _ in range(bound + 1):
+        for _ in range(bound + 3):
             budget.read(4)
             ro.table()._wake_place_waiters()  # the timed look at the reading
             await _settle()
             founded_by_reading.append(sum(t.done() for t in tasks))
         assert founded_by_reading[bound - 1] < keys  # paced while under the bound
-        assert founded_by_reading[bound] == keys  # every one founded by the bound, none parks
+        # Past it the ten left go a few at a reading, never all at once, and none parks.
+        steps = [b - a for a, b in zip(founded_by_reading, founded_by_reading[1:])]
+        assert max(steps) <= rof.FabricRuntimeOwnership.OVERDUE_FOUNDINGS
+        assert founded_by_reading[-1] == keys
         assert all(t.exception() is None for t in tasks)
         assert ro.table()._place_waiters == []
 

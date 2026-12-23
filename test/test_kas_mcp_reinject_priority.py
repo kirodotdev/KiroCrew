@@ -187,7 +187,7 @@ async def test_a_conductors_own_turn_reinjects_as_its_cold_start_does(gateway, m
         return None
 
     async def classify_claim(key: str, backend_override: Any = None) -> tuple:
-        return PRIORITY_CONDUCTOR, None, False  # the key owns a work ledger
+        return PRIORITY_CONDUCTOR, None, ""  # the key owns a work ledger
 
     async def classify(key: str) -> tuple:
         return PRIORITY_CONDUCTOR, None

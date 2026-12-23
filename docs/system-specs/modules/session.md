@@ -8274,9 +8274,9 @@ the gateway alone, less `RESERVE_MB`),
 so a slot held whose session has not yet taken its memory, and so is read again as
 free, cannot admit more turns than the machine holds (256 GB: 2032 slots; 16 GB:
 112). A held slot WEIGHS one session, except a lean one: a claim whose session's
-record carries only Crew's minimum (`worker_mcp_selection.record_price` is `PRICE_LEAN`,
-carried by the claim for its whole wait: template `kirocrew-worker`, no Bot, an
-empty `mcp_selection` and no `mcp_granted`, read through `selection_of`, which the
+record carries only Crew's minimum and the servers it was given (`worker_mcp_selection.record_price` is
+`lean_price`, carried by the claim for its whole wait: template `kirocrew-worker`, no Bot, an
+`mcp_selection` that names its servers or none, a grant's included, read through `selection_of`, which the
 KAS start mounts from by `session_scope`; the start on KAS; and the placement's own
 answer for that record, `chat_sharing_ineligible_reason` asked with its memory mode,
 Bot (its scope known from that record, as the placement's `member_scope_of` reads
@@ -8287,8 +8287,10 @@ in the live config, the last KAS start's own readiness answer for the default
 pin, `chat_runtime_sharing.last_kas_ready`, True, and an engine key without the work
 folder: on macOS, where the key holds it, a lean claim weighs whole) weighs
 `LEAN_SESSION_COST_MB` (20, the most a dispatched worker took at any hold of three
-32 GB host runs, 200 to 1000 workers: 19.5 MB PSS) over `SESSION_COST_MB`. A
-sub-agent run's claim (`subagent_manager/run_lifecycle.py`, at child priority) weighs lean
+32 GB host runs, 200 to 1000 workers: 19.5 MB PSS) over `SESSION_COST_MB`, plus `SERVER_COST_MB` (16) for each server the worker names
+or was granted (`agent_budget_price.lean_weight`), never more than a session that keeps every
+server. The 16 is a Bot worker's 198 MB peak less a lean session's 20 over the 11 servers it
+mounted, so a grant never moves a worker to a whole slot by itself. A sub-agent run's claim (`subagent_manager/run_lifecycle.py`, at child priority) weighs lean
 on the same terms only when `worker_mcp_selection.subagent_can_be_lean` reads all of: its
 parent's runtime is KAS (positive identity), admission planned the run onto that runtime
 (`_admitted_shared`, the manager's one sharing plan), its record keeps `()` with no grant,
@@ -8297,13 +8299,13 @@ makes); asked once per run off the loop, from the live config snapshot (no confi
 A sub-agent measured 10.1 MiB at 1,000 live and 19.3 MiB at the highest sample at 100.
 Anything else, or anything unreadable, weighs one slot. A sub-agent whose start turns
 dedicated weighs its whole price before its process launches (`AgentBudget.weigh_whole`,
-called from `_ensure_dedicated_start_priced_impl`): `OWN_ENGINE_COST_MB` (three slots) when
+called from `_ensure_dedicated_start_priced_impl`): `ENGINE_COST_MB` (three slots) when
 the backend it starts on is KAS, by positive identity (`start_backend.dedicated_on_own_engine`,
 the run's `SubagentInfo.start_backend` that its claim is priced on), since a sub-agent's origin
 is never pooled and its dedicated session holds a KAS engine alone; one slot on any other or
 unreadable backend, where a backend outside the sharing one already carries main's price from
 its claim. A lean slot and a whole one are raised to that price: the claim keeps its slot and
-waits in line, as a child under a key that borrows from nobody, for room for that price, at
+waits in line, in the child's own class under a key that borrows from nobody, for room for that price, at
 most `_DEDICATED_TOPUP_WAIT_SECS`
 with the start clock paused, and then takes it over the limit, so an admitted run is never
 ended for room. The learned cap counts no turn as ended for it, and does not hold that wait:
@@ -8313,8 +8315,8 @@ own memory wait already does, so it can take up to 60 s of the run's time. A fir
 a whole parent's slot and whose start turns dedicated stops borrowing the same way: it takes
 a slot of its own at that price under that rule, and the parent's slot is the parent's to lend again.
 A borrower that stays on its parent's shared engine keeps borrowing. A
-claim that is neither a person's nor a conductor's own, whose KAS session the placement
-keeps on an engine of its own, weighs `OWN_ENGINE_COST_MB`: a dispatched worker whose
+claim that is not a conductor's own, whose KAS session the placement
+keeps on an engine of its own, weighs `ENGINE_COST_MB`: a dispatched worker whose
 record reads a refusal in `limits_off.OWN_ENGINE_REFUSALS`
 (`worker_mcp_selection.record_price`, registry mode included: a refusal readiness can
 never change, priced when the claim joins the line), and any claim
@@ -8328,7 +8330,9 @@ start resolves it, and for a Bot's own session with no pin from its member route
 an engine below the sharing floor or an engine no KAS start has
 read as sharing yet (for a Bot pin, `crewmate_harness.route_pin`, that pin's engine),
 where the count limits stay lifted and every pooled-origin claim, a bound worker included, holds
-an engine of its own; a step that borrows its run's slot adds no charge). Whether a
+an engine of its own; or a fact in memory keeps the session apart: a remote workspace, a working
+directory of its own, Shared Crew's hard mode, an incognito or temporary chat; a step that borrows its
+run's slot adds no charge). Whether a
 pin's engine shares is read in that one place: `own_scope` is asked on the loop when the
 claim is granted, not when it joins the line (`turn_class.engine_price`, which
 `_budget_claim` and a workflow pool worker's turn in `workflows/agent_pool.py` hand the
@@ -8361,15 +8365,17 @@ weighs main's `agent.subagent_cost_gb` in slots, 4 at the default 0.5 GB, a whol
 where the gateway's memory limits are lifted (`limits_off.gateway_lifted(HOST_MEMORY)`) and its chats
 share: on a Claude or Codex gateway main's own guards stand and a claim keeps one slot, and a
 claim whose backend is unknown (no config snapshot yet, a crewmate
-pin that cannot start) keeps one slot too. A person's claim keeps one slot
-and its overdraft. Measured on a 32 GB host with default settings: a Bot's 300
+pin that cannot start) keeps one slot too. A person's claim is charged the same prices (an engine of its own, a process outside the sharing
+backend) but asks for one slot only (`AgentBudget._asks`), so a price never makes a person wait: the rest
+stands over the limit if need be, and a person's overdraft carries its price into the next readings' warm
+charge. Measured on a 32 GB host with default settings: a Bot's 300
 workers each took up to 198 MB of the agents slice's working set while their first
 turns ran (about 119 MB idle), 94 MB of it the 11 per-session server launchers its
 engine starts for the home's servers; at one slot the budget admitted 194 and the
 slice's `memory.max` killed an engine. At two slots the machine ceiling holds 115 such
 claims (230 slots), 115 x 198 MB plus the slice's 1.5 GB base staying under that host's
-25,245 MiB `memory.max`. A worker that names its servers keeps one launcher per name and
-weighs one slot; not measured past a few names. **A Bot's engine is not priced (debt).** A Bot's own worker is priced as a plain
+25,245 MiB `memory.max`. A worker that names its servers keeps one launcher per name and pays
+`SERVER_COST_MB` for each. **A Bot's engine is not priced (debt).** A Bot's own worker is priced as a plain
 worker is. On a harness in `chat_runtime_sharing.BOT_SHARING_BACKENDS` Bots share the
 pool's engines (`trust_scope_for` leaves the Bot and store out of the key), so
 a Bot's worker fills shared engines and its engine is covered as a plain worker's is. On a
@@ -8480,9 +8486,7 @@ answer is recorded is weighed lean at the next pass of the line. No wake is adde
 for the answer: a claim waits only while a whole slot does not fit, and a lean slot
 then fits under the lean line only once a slot ends or a reading raises the limit,
 each of which already passes the line. Not lean by the record or the config: a non-persistent memory mode, a
-Bot, chat sharing stored off, KAS machine mode (its readiness answer is False). A
-worker started in a remote workspace is not visible to the claim and keeps a
-process of its own. The free reading sees each such session's memory at the next
+Bot, chat sharing stored off, KAS machine mode (its readiness answer is False). The free reading sees each such session's memory at the next
 reading. On macOS the available reading is not used on any backend, lifted
 `limits_off.HOST_MEMORY` or not, since it read a Mac with memory to spare as nearly
 full (a Claude or Codex gateway's background work was held near 4 at a time) and
@@ -8498,7 +8502,9 @@ either, and a cgroup level whose usage is unreadable is left out of the reading
 (`HOST_MEMORY` not lifted) an unread host holds the line at `MIN_SLOTS`, as before.
 A measured reading, however low, sizes it. The line is a person's work
 (FOREGROUND) first, then a conductor's own turns, then a person's own sub-agents
-(`PRIORITY_PERSON_CHILD`), then other children, then background work. A person's
+(`PRIORITY_PERSON_CHILD`), then the sub-agents of any other parent that holds a slot when they join
+the line (`PRIORITY_RUNNING_CHILD`: a lean worker lends no slot, and its turn may be waiting for that
+child), then other children, then background work. A person's
 own sub-agent is one a person's turn spawned, depth 1: `agent_budget.person_child`
 reads, at the spawn's first entry, that the parent is no sub-agent, the budget is
 on, and the turn holding the parent's permit (the one asking) made its own claim
@@ -8514,7 +8520,7 @@ read, a restart survivor, a Retry) carries it; the durable row carries the key
 only when it is true, and a row without it reads False and is never read again
 from the parent. A cron, reminder, monitor or report wake of the same chat, a
 conductor's or a Bot's own turn, a spawn no turn holds the permit for, a
-sub-agent's own sub-agent and a workflow step are plain children. A person's sub-agent is
+sub-agent's own sub-agent and a workflow step are not a person's. A person's sub-agent is
 agent work like any child: the learned cap and a throttle hold it, it never
 overdraws, and the first borrows its parent's slot. A person never waits on
 a full budget: up to `PERSON_OVERDRAFT` (8) person turns run past the limit at
@@ -8530,7 +8536,7 @@ of that wait counts against its wake deadline
 ([learn-cron-dashboard](learn-cron-dashboard.md), *Queue time and the wake deadline*).
 Background work that has
 waited `BACKGROUND_PROMOTE_SECS` (120 s) is served as a child's, so a stream of
-children cannot starve it; it stays behind a person's own sub-agents. Who is a person is the start's own source
+children cannot starve it; it stays behind the sub-agents of parents that hold a slot. Who is a person is the start's own source
 (`StartPriority`): a message the user sent in the dashboard or a channel, or an
 approval the user answered; a worker a conductor seeded with `session_send` is
 background, the conductor's own reply to its user is not. The same order reaches
@@ -8550,9 +8556,9 @@ holding one key that takes another takes a slot of its own), and a parent lends 
 a time, and a borrower lends on its borrowed slot to one child of its own, so every
 waiting parent, at any depth, always has a child running. A slot that weighs lean (a
 dispatched worker at `LEAN_SESSION_COST_MB`) lends nothing, because its price covers its
-own session only: its children take claims of their own and wait in line at child
-priority, so a lean parent that waits on a queued child holds its slot until one frees
-(any other holder ending, children first). A borrower whose lender
+own session only: its children take claims of their own and wait in line ahead of other children and of aged
+background work (`PRIORITY_RUNNING_CHILD`), so a lean parent that waits on a queued child holds its slot
+until the next one frees. A borrower whose lender
 ends first takes the borrowed slot as its own (over the limit if need be), so a turn
 that spawns a sub-agent and ends cannot run sub-agents on no slot. A Crew workflow run
 takes one slot at start (`WorkflowRunner.run`, key `wf-run:{run_id}`; see
@@ -8576,6 +8582,20 @@ budget's room"), and `report()`, `forecast()` and the grant path read the same n
 parent link, lean price, acquire, and release on exit, a raise or a cancel. While the budget is
 disabled it does nothing. The budget runs only with the runtime fabric on; it has no switch of
 its own.
+
+**What a start waits for** (`kiro_crew/start_waits_fabric.py`, fabric on only). Each wait notes itself on
+`AgentBudget.waits` for as long as it lasts: `slot`, `memory` or `rate_limit` in the budget's line
+(`budget_wait`, asked at each read), `engine` in the lease table's `_park`, `seat` for a ledger dispatch at
+its conductor's session cap (`work_dispatch_batch._wait_for_a_seat`). The chat's slot row carries it as
+`start_wait`, absent while nothing waits and always with the fabric off; the sidebar row and the open chat
+show a sentence for it where "Thinking" would stand. `seat` is the exception: the dispatched starts wait on
+their own task while the conductor's turn may be working, so a wait of its own start wins the field, and the
+dashboard says `seat` only on an idle chat's row, never over a running turn's status. A waiting sub-agent has no row, so it counts in its
+parent row's `subagents_queued` with main's own reasons. A wait that opens or ends pushes the slot list
+(`dashboard/start_waits_push_fabric.py`). A `seat` wait ends on the close that frees the seat, not on a
+timer: `_close_slot`, a returned seat and any slot list whose keys changed wake it, and
+`SEAT_RECHECK_SECS` (30 s) covers only a cap raised in the settings.
+
 The budget is also the one central memory report: `AgentBudget.report()` is `state()`
 plus the last reading's `free_mb` (what agent starts may still use above `RESERVE_MB`,
 in whole slots; not available memory), `read_age_s`, `lean_line`, `lean_room`,

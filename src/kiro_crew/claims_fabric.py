@@ -196,21 +196,27 @@ async def _budget_claim(
             await start_pause.wait_clear(start_priority)
     priority = priority_of(start_priority)
     share = None
-    lean = False
+    lean = 0.0
     own_engine: OwnEngine = False
     lane_priority = start_priority
     who = ANYONE
-    if priority != PRIORITY_PERSON and AGENT_BUDGET.enabled:
+    if priority == PRIORITY_PERSON and AGENT_BUDGET.enabled:
+        from kiro_crew import turn_class
+
+        # Charged what its process costs, admitted as one slot: it never waits for the rest.
+        own_engine = turn_class.engine_price(budget_key, backend_override, False)
+    elif AGENT_BUDGET.enabled:
         # A conductor's own turns before its workers'; workers shared per conductor.
         # Whether the claim is lean (its slot's price) rides the same read.
         from kiro_crew import turn_class
-        from kiro_crew.worker_mcp_selection import PRICE_LEAN, PRICE_OWN_ENGINE
+        from kiro_crew.agent_budget_price import lean_weight
+        from kiro_crew.worker_mcp_selection import PRICE_OWN_ENGINE
 
         own_class, share, price = await turn_class.classify_claim(budget_key, backend_override)
-        lean, fixed = price == PRICE_LEAN, price == PRICE_OWN_ENGINE
+        lean, fixed = lean_weight(price), price == PRICE_OWN_ENGINE
         own_engine = turn_class.engine_price(budget_key, backend_override, fixed, price)
         if own_class is not None:
-            lean = own_engine = False
+            lean, own_engine = 0.0, False
             priority = min(priority, own_class)
             # And its start goes where a person's does (the people's engines, past
             # the build lane), never behind its workers' connecting starts.
@@ -371,7 +377,9 @@ async def try_acquire(manager: SessionManager, key: str) -> bool:
     async with manager._acquire_after_identity_check(identity_checked=False):
         taken = await manager._allocation_boundary().try_acquire(key)
     if taken:
-        AGENT_BUDGET.take_now(key)
+        from kiro_crew.turn_class import engine_price
+
+        AGENT_BUDGET.take_now(key, engine_price(canonical_key(key), None, False))
         bind_throttle(key, manager.get_provider(key))
         _took(asyncio.current_task(), canonical_key(key), 1)
     return taken

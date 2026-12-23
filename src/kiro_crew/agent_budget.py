@@ -85,7 +85,8 @@ the child of the session that launched it. Its first step borrows that slot and
 each further step takes its own, in line as the run's child.
 
 Order: a person's work (``StartPriority.FOREGROUND``) first, then a conductor's
-own turns, then a person's own sub-agents (:func:`person_child`), then other
+own turns, then a person's own sub-agents (:func:`person_child`), then the sub-agents of
+any other parent that holds a slot, then other
 children, then background work (a dispatched worker's turns among
 it), first come first served within each, except that among workers the
 conductor whose workers hold the fewest slots goes first (``turn_class``). A person is never kept
@@ -93,7 +94,8 @@ waiting by a full budget: up to :data:`PERSON_OVERDRAFT` of a person's turns run
 past the limit, borrowing a slot nobody gives up, so nothing running is
 interrupted. Background work that has waited :data:`BACKGROUND_PROMOTE_SECS` moves
 up to the children's class, so a steady stream of children cannot starve it; it
-stays behind a person's own sub-agents. Those are agent work like any child: the
+stays behind the sub-agents of running parents, whose stream ends with those turns. A
+person's own sub-agents are agent work like any child: the
 learned cap and a throttle hold them, they never overdraw, and the first borrows
 its parent's slot as any child does. A message cron run is background work whose first
 seats a full budget does not hold (:func:`kiro_crew.cron_wake_fabric.take_seat`).
@@ -149,6 +151,7 @@ from kiro_crew.fabric_engine_capacity import (
     PRIORITY_CONDUCTOR,
     PRIORITY_PERSON,
     PRIORITY_PERSON_CHILD,
+    PRIORITY_RUNNING_CHILD,
     READING_WAIT_SECS,
     STALE_SECS,
     EngineCapacity,
@@ -157,14 +160,16 @@ from kiro_crew.fabric_engine_capacity import (
     _is_agent,
 )
 from kiro_crew.messaging.link import canonical_key
-from kiro_crew.subagent_wait_reasons import QUEUED_WAIT_EXPIRED_TEXT
+from kiro_crew.start_waits_fabric import StartWaits, bounded, budget_wait
 
 if TYPE_CHECKING:
     from kiro_crew.agent_budget_price import (  # noqa: F401
+        ENGINE_COST_MB,
         EVERY_SERVER_WEIGHT,
         LEAN_SESSION_COST_MB,
-        OWN_ENGINE_COST_MB,
+        SERVER_COST_MB,
         OwnEngine,
+        lean_weight,
         main_price,
         shared_session_price_gb,
     )
@@ -204,8 +209,9 @@ WARM_SECS = 120.0
 _RECHECK_MIN_SECS = 1.0
 #: Bound on remembered parent links; the oldest goes first.
 _MAX_PARENTS = 8192
-#: A person's turns that may run past a full budget at once. Each costs one more
-#: active session (:data:`SESSION_COST_MB`), well inside :data:`RESERVE_MB`.
+#: A person's turns that may run past a full budget at once. Eight sessions of
+#: :data:`SESSION_COST_MB` are inside :data:`RESERVE_MB`; eight engines of their own are 3 GB,
+#: which the next readings carry at that price (:meth:`AgentBudget._grant`).
 PERSON_OVERDRAFT = 8
 #: How long background work waits before it is served as a child's.
 BACKGROUND_PROMOTE_SECS = 120.0
@@ -328,7 +334,7 @@ class AgentBudget(ThrottleLine):
         self._low_line: float | None = None
         #: The line under which a lean claim takes the lean price, set at the reading.
         self._lean_limit = 0.0
-        #: Held keys weighing :data:`LEAN_WEIGHT`, kept as a count.
+        #: Held keys weighing less than a slot, kept as a count.
         self._lean_held = 0
         self._held: dict[str, _Held] = {}
         self._parents: dict[str, str] = {}
@@ -339,6 +345,8 @@ class AgentBudget(ThrottleLine):
         self._waiters: list[_Waiter] = []
         self._seq = itertools.count()
         self._recheck_handle: asyncio.TimerHandle | None = None
+        #: What each waiting start waits for (:mod:`kiro_crew.start_waits_fabric`).
+        self.waits = StartWaits()
         #: Keys holding or waiting for a slot as a person's turn.
         self._person_keys: set[str] = set()
         #: Keys holding or waiting for a slot as a person's own sub-agent
@@ -368,7 +376,7 @@ class AgentBudget(ThrottleLine):
 
     @property
     def lean_held(self) -> int:
-        """Held keys weighing :data:`LEAN_WEIGHT`."""
+        """Held keys weighing less than a slot."""
         return self._lean_held
 
     @property
@@ -396,6 +404,11 @@ class AgentBudget(ThrottleLine):
         """Whether the last reading was below main's danger line: background work has no
         floor then, so no start of its own founds an engine."""
         return self._low_line is not None
+
+    @property
+    def kept_limit(self) -> float:
+        """The width at the last reading; nothing is read."""
+        return self._limit or 0.0
 
     @property
     def reading_at(self) -> float:
@@ -699,15 +712,16 @@ class AgentBudget(ThrottleLine):
         *,
         priority: int = PRIORITY_BACKGROUND,
         share: str | None = None,
-        lean: bool = False,
+        lean: float = False,
         own_engine: "OwnEngine" = False,
         throttle: ThrottleKey = ANYONE,
     ) -> None:
         """Hold *key*'s slot (or count another claim on it), waiting in line if full.
 
         *share* names the conductor whose work this is: within one class, the
-        share holding the fewest slots is served first. *lean*: the claim's record
-        read lean (``worker_mcp_selection.record_price``), so its slot may weigh
+        share holding the fewest slots is served first. *lean*: what a claim whose record
+        read lean may weigh (``worker_mcp_selection.record_price``,
+        :func:`~kiro_crew.agent_budget_price.lean_weight`), ``True`` for
         :data:`LEAN_WEIGHT` (module doc). *own_engine*: the placement keeps the claim's
         session on an engine of its own, so its slot weighs :data:`OWN_ENGINE_WEIGHT`;
         a callable is asked each time the claim is weighed, so a claim is priced when it
@@ -731,7 +745,7 @@ class AgentBudget(ThrottleLine):
         *,
         priority: int = PRIORITY_BACKGROUND,
         share: str | None = None,
-        lean: bool = False,
+        lean: float = False,
         own_engine: "OwnEngine" = False,
         throttle: ThrottleKey = ANYONE,
     ) -> None:
@@ -742,8 +756,9 @@ class AgentBudget(ThrottleLine):
         if key not in self._held:  # another claim on a held key asks for no room
             await self.fresh_reading()
         # Lean prices one slot: a person's claim and a reserve of more weigh whole slots.
-        lean = lean and priority != PRIORITY_PERSON and slots == 1
-        own_engine = own_engine if priority != PRIORITY_PERSON and slots == 1 else False
+        lean = LEAN_WEIGHT if lean is True else float(lean)
+        lean = lean if priority != PRIORITY_PERSON and slots == 1 else 0.0
+        own_engine = own_engine if slots == 1 else False
         if priority == PRIORITY_PERSON:  # also on a key background work holds
             self._person_keys.add(key)
         counted = key in self._held and self._held[key].counts
@@ -767,10 +782,12 @@ class AgentBudget(ThrottleLine):
         slots = max(1, min(slots, int(limit)))
         if parent is not None:
             priority = min(priority, PRIORITY_CHILD)
+        if priority == PRIORITY_RUNNING_CHILD and parent is not None and parent not in self._held:
+            priority = PRIORITY_CHILD
         limit = self._limit_for(priority)
         if not self._waiters:
             self._lift_caps()
-        fits = not self._waiters and self._fits(weight, limit)
+        fits = not self._waiters and self._fits(self._asks(priority, weight), limit)
         held_back = self._held_back(priority, key, throttle)
         if fits and not held_back:
             room = max(1, int((limit - self.in_use) / weight))
@@ -781,7 +798,8 @@ class AgentBudget(ThrottleLine):
         if not held_back and cron_wake_fabric.take_seat(self, key, priority, throttle, own_engine):
             return
         if priority == PRIORITY_PERSON and self._may_overdraw():
-            self._grant(key, _Held(1, overdraft=True, throttle=throttle))
+            over = _Held(1, weight=weight, overdraft=True, throttle=throttle)
+            self._grant(key, _priced(over, own_engine))
             return
         loop = asyncio.get_running_loop()
         future: asyncio.Future[None] = loop.create_future()
@@ -807,7 +825,9 @@ class AgentBudget(ThrottleLine):
             )
             self._arm_recheck(loop)
         try:
-            await future
+            if not future.done():
+                with self.waits.note(key, lambda: budget_wait(self, waiter), parent):
+                    await future
         except BaseException:
             if future.done() and not future.cancelled():
                 self.end_claim(key)  # granted just as it was cancelled: give it back
@@ -824,12 +844,13 @@ class AgentBudget(ThrottleLine):
                 self._share_of.pop(key, None)
             raise
 
-    def take_now(self, key: str) -> None:
-        """Count a claim on *key* without waiting, one slot over a full budget if need be."""
+    def take_now(self, key: str, own_engine: "OwnEngine" = False) -> None:
+        """Count a claim on *key* without waiting, over a full budget if need be, at the
+        price *own_engine* gives it (:meth:`acquire`)."""
         key = canonical_key(key)
         if not self.enabled or not key or self._claim_again(key):
             return
-        self._grant(key, _Held(1))
+        self._grant(key, _priced(_Held(1, weight=self._weight(0.0, own_engine)), own_engine))
 
     def release(self, key: str) -> None:
         """End one claim on *key*; its slot goes back once its last claim ends."""
@@ -860,7 +881,7 @@ class AgentBudget(ThrottleLine):
         own, so the slot weighs :data:`OWN_ENGINE_WEIGHT`, a whole slot raised to it too.
 
         The claim keeps its slot, claims and parent. Room for the rest is waited for in line
-        as a child, under a key of its own that borrows from nobody, for at most *bound*
+        in the child's own class, under a key that borrows from nobody, for at most *bound*
         seconds (``paused(True)`` / ``paused(False)`` around the wait), then taken over the
         limit if need be, as :meth:`take_now` takes one: a run already admitted is never
         ended for room. The placeholder goes without a release, so the learned cap counts no
@@ -872,13 +893,13 @@ class AgentBudget(ThrottleLine):
         if held is None or (held.weight >= whole if held.slots else held.lender is None):
             return
         room = f"{key}{_WHOLE_ROOM}"
+        running = self._parent_of(key) in self._held
+        rank = PRIORITY_RUNNING_CHILD if running else PRIORITY_CHILD
         # What the claim does not hold yet: a borrower's slot is its lender's.
         rest = _MainPrice(whole - held.weight if held.slots else whole)
         paused(True)
         try:
-            claim = self.reserve(
-                room, 1, priority=PRIORITY_CHILD, own_engine=rest, throttle=held.throttle
-            )
+            claim = self.reserve(room, 1, priority=rank, own_engine=rest, throttle=held.throttle)
             await asyncio.wait_for(claim, bound)
         except asyncio.TimeoutError:
             pass  # bounded: the whole slot is then taken over the limit
@@ -930,9 +951,9 @@ class AgentBudget(ThrottleLine):
         except Exception:  # noqa: BLE001 - an unreadable answer prices whole slots
             self._shares_now = False
 
-    def _weight(self, lean: bool, own_engine: "OwnEngine" = False) -> float:
+    def _weight(self, lean: float, own_engine: "OwnEngine" = False) -> float:
         """What a claim's slot weighs now: :data:`OWN_ENGINE_WEIGHT` for an own-engine
-        claim, :data:`LEAN_WEIGHT` for a lean claim while a free reading stands behind
+        claim, *lean* for a lean claim while a free reading stands behind
         the limit and it fits under the lean line (:data:`PERSON_BURST_SLOTS` short of
         it), else the price's ``floor`` (:data:`EVERY_SERVER_WEIGHT` for a claim that
         keeps every server), else one slot."""
@@ -942,10 +963,10 @@ class AgentBudget(ThrottleLine):
             lean
             and self._lean_priced
             and self._shares_now
-            and self.in_use + LEAN_WEIGHT <= self._lean_limit
+            and self.in_use + lean <= self._lean_limit
         ):
-            return LEAN_WEIGHT
-        return float(getattr(own_engine, "floor", 1.0))
+            return lean
+        return max(lean, float(getattr(own_engine, "floor", 1.0)))
 
     def _fits(self, weight: float, limit: float) -> bool:
         """Whether one more slot of *weight* fits *limit*, or :meth:`_line` for a heavy one.
@@ -973,12 +994,11 @@ class AgentBudget(ThrottleLine):
             held.agent = False
         return True
 
-    def throttled_in_line(self, key: str) -> bool:
-        """Whether *key*'s claim waits in line behind its account's throttle now."""
-        key = canonical_key(key)
-        return any(
-            w.key == key and self._held_back(w.priority, w.key, w.throttle) for w in self._waiters
-        )
+    @staticmethod
+    def _asks(priority: int, weight: float) -> float:
+        """The room a claim of *weight* must find: a person's asks for one slot and is
+        charged *weight*, so the price of an engine never makes a person wait."""
+        return 1.0 if priority == PRIORITY_PERSON else weight
 
     def _may_overdraw(self) -> bool:
         """Whether a person's turn may run past the limit now: the budget is full
@@ -1166,14 +1186,17 @@ class AgentBudget(ThrottleLine):
             weight = self._weight(waiter.lean)
             if self._fits(weight, limit):
                 weight = self._weight(waiter.lean, waiter.own_engine)
-            if not self._fits(weight, limit) or (ahead and weight > 1.0):
+            asks = self._asks(waiter.priority, weight)
+            if not self._fits(asks, limit) or (ahead and asks > 1.0):
                 if (
                     waiter.priority == PRIORITY_PERSON
                     and index == 0
                     and self.overdrawn < PERSON_OVERDRAFT
                 ):
                     self._waiters.pop(0)
-                    self._grant(waiter.key, _Held(1, overdraft=True, throttle=waiter.throttle))
+                    weight = self._weight(0.0, waiter.own_engine)
+                    over = _Held(1, weight=weight, overdraft=True, throttle=waiter.throttle)
+                    self._grant(waiter.key, _priced(over, waiter.own_engine))
                     waiter.future.set_result(None)
                     continue
                 # Full: only a later child its parent can carry may pass the head,
@@ -1235,6 +1258,7 @@ class AgentBudget(ThrottleLine):
         self._waiters.clear()
         self._warm.clear()
         self._warm_founds.clear()
+        self.waits.clear()
 
 
 #: The gateway's one budget.
@@ -1247,7 +1271,7 @@ async def hold(
     *,
     parent: str = "",
     priority: int = PRIORITY_CHILD,
-    lean: "bool | Callable[[], Awaitable[bool]]" = False,
+    lean: "bool | float | Callable[[], Awaitable[bool]]" = False,
     own_engine: "OwnEngine" = False,
     bound: float = 0,
     throttle: "ThrottleKey | Callable[[], Awaitable[ThrottleKey]]" = ANYONE,
@@ -1255,30 +1279,20 @@ async def hold(
     """Hold *key*'s slot for the block, as *parent*'s child when one is named; *lean*
     and *throttle* may be async callables, awaited only while the budget runs. Disabled: yields at
     once and calls nothing. Fabric-only: main's path reads the switch first. *bound*: main's
-    queue wait (0 none), past which the start fails with main's text to its parent. It
-    bounds a wait for memory: a claim its account's throttle holds then waits on."""
+    wait for memory (0 none), past which the start fails to its parent with main's text; time
+    spent waiting for a slot, or for its account's throttle, is no part of it
+    (:func:`~kiro_crew.start_waits_fabric.bounded`)."""
     if not AGENT_BUDGET.enabled:
         yield
         return
     if parent:
         AGENT_BUDGET.note_parent(key, parent)
-    lean = lean if isinstance(lean, bool) else await lean()
+    lean = await lean() if callable(lean) else lean
     who = throttle if isinstance(throttle, ThrottleKey) else await throttle()
-    claim = asyncio.ensure_future(
-        AGENT_BUDGET.acquire(key, priority=priority, lean=lean, own_engine=own_engine, throttle=who)
-    )
-    throttled = False
-    try:
-        while not (await asyncio.wait({claim}, timeout=bound or None))[0]:
-            was, throttled = throttled, AGENT_BUDGET.throttled_in_line(key)
-            if not throttled and not was:  # a hold that just ended leaves a whole wait
-                raise RuntimeError(QUEUED_WAIT_EXPIRED_TEXT)
-        claim.result()
-    except BaseException:
-        if not claim.cancel() and not claim.cancelled() and claim.exception() is None:
-            AGENT_BUDGET.end_claim(key)  # granted just as this wait ended
-        await asyncio.gather(claim, return_exceptions=True)
-        raise
+    async with bounded(AGENT_BUDGET.waits, canonical_key(key), bound):
+        await AGENT_BUDGET.acquire(
+            key, priority=priority, lean=lean, own_engine=own_engine, throttle=who
+        )
     try:
         yield
     finally:
