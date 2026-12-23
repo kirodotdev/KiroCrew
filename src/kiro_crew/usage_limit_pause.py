@@ -201,11 +201,11 @@ def _same_account(one: str, other: str) -> bool:
 def hold_account() -> str:
     """The tag of the account the newest reading named, "" when it named none.
 
-    Saved beside a new hold, so the last account named before it is no answer.
+    Saved beside a new hold, so the last account named before it is no answer. The tag
+    keeps what earlier readings of the same account named and the newest one lacks.
     """
     with _lock:
-        account = _account
-    return "" if account is None else _account_tag(account)
+        return "" if _account is None else _hold_account
 
 
 def usage_hold_ends(account: str, until: float) -> float:

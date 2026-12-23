@@ -302,6 +302,15 @@ async def test_a_reading_that_lacks_the_user_id_is_the_same_account_by_email(
     assert _waits(tmp_path) is None
 
 
+@pytest.mark.asyncio
+async def test_a_new_hold_keeps_the_email_an_earlier_reading_named(tmp_path: Path) -> None:
+    _publish("a", weekly=100.0, email="a@example.com")
+    await _held(tmp_path, _kiro_402())  # its own reading names the user id only
+    # A Builder ID with credits and no windows: only the e-mail tells the two apart.
+    sessions._publish_usage({"credits_plan": 1000, "email": "b@example.com"})
+    assert _waits(tmp_path) is None
+
+
 @pytest.mark.parametrize("user", ["a", None], ids=["user-id", "builder-id"])
 def test_a_reading_without_the_email_keeps_the_background_hold(user: str | None) -> None:
     _publish(user, weekly=100.0, email="a@example.com")
