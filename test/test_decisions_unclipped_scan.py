@@ -1,10 +1,11 @@
 """Every point that clips the new message hands the gate the text before the clip.
 
-A point sends ``text[:MAX_MESSAGE_CHARS]``, and the gate refuses a request by
-scanning what it is handed. A credential straddling the clip arrives as a
-fragment no pattern matches, so the refusal would never fire while the fragment
-went on the wire. Each test below drives one point with such a message, captures
-what it handed ``decide``, and asserts the gate's own scrub refuses it.
+A point sends the start and the end of a message over ``MAX_MESSAGE_CHARS``
+(``points.clip_message``), and the gate refuses a request by scanning what it is
+handed. A credential straddling a cut is left out of what is sent, so only the
+text before the clip says it was there. Each test below drives one point with such
+a message, captures what it handed ``decide``, and asserts the gate's own scrub
+refuses it.
 """
 
 from __future__ import annotations
@@ -27,9 +28,10 @@ from kiro_crew.decisions.points import skills_select as skills_mod
 from kiro_crew.probes import gh_pr
 from kiro_crew.security.redaction import _credential_redaction_plan
 
-#: A vendor token the gate's table carries, placed so the 2000-char clip lands
-#: ten characters into it.
-_MESSAGE = "w " * 995 + "sk-" + "a" * 32
+#: A vendor key the gate's table carries, placed so the cut that keeps the message's
+#: start lands ten characters into it, and far enough from the end that the kept end
+#: holds none of it.
+_MESSAGE = "w " * 745 + "sk-" + "a" * 32 + " w" * 400
 
 
 @pytest.fixture
@@ -48,7 +50,7 @@ def captured(monkeypatch):
 def _refused(calls) -> bool:
     assert len(calls) == 1, "the point never reached the gate"
     state, questions, kwargs = calls[0]
-    assert gate_mod.scrub_reason(state, questions) is None, "the clip no longer halves the key"
+    assert gate_mod.scrub_reason(state, questions) is None, "the clip sent part of the key"
     assert kwargs.get("unclipped") == _MESSAGE, "the gate was handed only the clipped text"
     reason = gate_mod.scrub_reason(state, questions, unclipped=kwargs["unclipped"])
     return reason == gate_mod.ERROR_SCRUBBED_CREDENTIAL

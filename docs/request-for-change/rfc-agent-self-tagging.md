@@ -256,6 +256,8 @@ has no tags, and `(none)` renders when all tags are human-only.
 
 - **Named refusals** surface as the directive result string:
   `tag_policy_denied:<id>` (not agent-writable for the op), `unknown_tag:<id>`,
+  `ambiguous_tag_name:<name>` (two or more tags share the name; it lists their
+  ids and is answered before any grant check),
   `status_tag_requires_set_state:<id>` (a status id smuggled through `add`),
   `not_a_status_tag:<id>` (`set_state` on a non-status tag),
   `status_identity_unprotected:<id>` (a vocabulary status tag with no protected

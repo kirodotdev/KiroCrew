@@ -305,7 +305,10 @@ def set_idle_hold(
     The idle sweep adds what they name to ``session.idle_exempt_keys`` for that
     sweep only, and asks again just before each idle reset; nothing is written to
     the config. ``remove_if_unclaimed`` (the pre-warm limit and eviction) keeps a
-    key one names too. Nothing else asks: a held session whose slot has closed is
+    key one names too. A ``soft`` rotation (``session_compaction_rotation.rotate``)
+    is the third reader: it restarts nothing while one names the key. If one names it
+    before the rotation commits, ``native`` compacts instead; if later, the rotation
+    answers ``busy``. Nothing else asks: a held session whose slot has closed is
     still reaped as orphaned, and the RSS recycle never asks. Each source has a
     *name*, and the hold is the union of every installed source: the dashboard
     installs one for chats whose Kiro Workflows run is working or waiting on a

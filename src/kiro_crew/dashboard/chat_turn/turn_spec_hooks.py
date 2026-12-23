@@ -57,6 +57,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     MCP_SIGN_IN_UNSUPPORTED_NOTICE_KIND,
     SPEC_HOOKS_RUN_NOWHERE_NOTICE,
+    TOOLS_WITHHELD_NOTICE_KIND,
 )
 from kiro_crew.dashboard.engine_fallback import hook_session_model
 from kiro_crew.dashboard.project_hooks_last_shown import click_lands_on
@@ -1121,7 +1122,12 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
                 continue
         elif not _session_notice_is_new(slot, text, folder) and notice_row_shown(slot, text):
             continue
-        append_and_surface(state, slot, "notice", text, "msg msg-info")
+        # A refused tool stays in view: the page folds a turn's untagged rows.
+        refused = name == "withheld_credentials_notice" and (
+            getattr(client, "withheld_notice_names_refusal", False) is True
+        )
+        meta = {"kind": TOOLS_WITHHELD_NOTICE_KIND} if refused else None
+        append_and_surface(state, slot, "notice", text, "msg msg-info", meta=meta)
 
 
 async def _notice_seed_declined(state: "DashboardState", slot: "_ChatSlot", client: Any) -> None:

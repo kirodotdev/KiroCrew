@@ -29,7 +29,7 @@ from kiro_crew.dashboard.handlers import kas_login
 from kiro_crew.dashboard.handlers import relay_viewer as rv
 from kiro_crew.relay_viewer import browser_origin as bo
 from kiro_crew.relay_viewer import cps
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 _PORT = "5476"
 _ALLOWED = {f"http://localhost:{_PORT}", f"http://127.0.0.1:{_PORT}"}
@@ -239,6 +239,34 @@ async def test_redeemed_once_then_relayed_with_the_gateways_header_only(
     # The Crew may frame its own documents (artifacts, widgets); no other site may.
     assert "frame-ancestors 'self'" in resp.headers.getall("Content-Security-Policy")
     assert TOKEN not in await resp.text()
+
+
+@pytest.mark.asyncio
+async def test_a_cookie_with_an_undecodable_byte_is_refused_and_audited(
+    gateway: TestClient, crew: _Crew, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = _open(crew, _Account())
+    await _redeem(gateway, sid)
+    reasons: list[str] = []
+
+    async def audited(_request: web.Request, *, outcome: str, resources: str, error: str) -> None:
+        reasons.append(f"{outcome}: {error}")
+
+    monkeypatch.setattr("kiro_crew.apps.app_web_origin._audit", audited)
+    head = f"GET / HTTP/1.1\r\nHost: {_host(sid)}\r\nConnection: close\r\nCookie: {bo.COOKIE}="
+
+    async def send() -> bytes:
+        # Raw bytes: aiohttp's client cannot send a header that is not UTF-8.
+        reader, writer = await asyncio.open_connection("127.0.0.1", gateway.port)
+        try:
+            writer.write(head.encode() + b"a\xffb\r\n\r\n")
+            return (await reader.read()).split(b"\r\n", 1)[0]
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    assert await finished(send(), "the refusal") == b"HTTP/1.1 401 Unauthorized"
+    assert reasons == ["denied: no matching cookie"]
 
 
 @pytest.mark.asyncio

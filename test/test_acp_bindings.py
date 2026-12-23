@@ -227,6 +227,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "wait_turn_done": ("function", True, "48da118c69ff", "acp"),
     "watch_agent_turns": ("function", False, "42d751137554", "acp_turns"),
     "withheld_credentials_notice": ("property", False, "bb418bb7ece8", "acp"),
+    "withheld_notice_names_refusal": ("property", False, "a6632a57e602", "acp"),
     "work_scratch_dir": ("property", False, "d921fd8d443d", "acp"),
     "zero_tool_ban_notice": ("property", False, "bb418bb7ece8", "acp"),
 }
