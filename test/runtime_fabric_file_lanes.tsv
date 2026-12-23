@@ -257,6 +257,7 @@ src/kiro_crew/hook_runtime/tool_identity.py	L5b-2
 src/kiro_crew/hooks.py	L5b-2
 src/kiro_crew/kas_env_shim.py	L5b-1
 src/kiro_crew/kas_mcp_lazy.py	L5b-1
+src/kiro_crew/kas_mcp_lazy_records.py	L5b-1
 src/kiro_crew/kas_mcp_lazy_windows_job.py	L5b-1
 src/kiro_crew/learned_throttle_cap.py	L3
 src/kiro_crew/ledger_wake.py	L8a
