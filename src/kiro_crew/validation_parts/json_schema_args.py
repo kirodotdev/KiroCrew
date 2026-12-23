@@ -235,6 +235,10 @@ class _Walk:
         self.sizes: dict[int, int] = {}
         #: Inside an alternative, whose failure need not refuse the call.
         self.trying = False
+        #: Inside a ``oneOf``, at any depth. An alternative that wrongly loses there forwards the
+        #: call, so nothing that rests on Python's reading of a pattern makes one lose: the
+        #: schema means ECMAScript's.
+        self.counting = False
         #: Why the alternative being tried has no verdict so far: :meth:`doubt`.
         self.unsure: ValidationError | None = None
         #: The members to hand the tool as ``int``: their container, by its id and their key.
@@ -303,11 +307,8 @@ class _Walk:
             raise error
         self.unsure = self.unsure or error
 
-    def nodes(self, *, samples: bool) -> Iterator[dict]:
-        """Every object of the root schema that can be a subschema.
-
-        With *samples* also those in sample values and ``x-`` keys, which a ``$ref`` can name.
-        """
+    def nodes(self) -> Iterator[dict]:
+        """Every object in the root schema where a subschema can stand."""
         todo = [self.root]
         while todo:
             node = todo.pop()
@@ -319,21 +320,26 @@ class _Walk:
             for key, below in node.items():
                 if key in _NAMED_SCHEMA_KEYWORDS and isinstance(below, dict):
                     todo.extend(below.values())
-                elif samples or (key not in _SAMPLE_KEYWORDS and not key.startswith("x-")):
+                elif not _holds_data(key):
                     todo.append(below)
 
     @functools.cached_property
     def rebased(self) -> bool:
         """Whether a subschema names its own ``$id``, which changes what a ``$ref`` in it means."""
-        below = (node for node in self.nodes(samples=False) if node is not self.root)
+        below = (node for node in self.nodes() if node is not self.root)
         return any(isinstance(node.get("$id"), str) for node in below)
 
     @functools.cached_property
     def drafts(self) -> set[str | None]:
         """The drafts the schema declares anywhere, ``None`` for one this check does not read."""
-        named = [node["$schema"] for node in self.nodes(samples=True) if "$schema" in node]
+        named = [node["$schema"] for node in self.nodes() if "$schema" in node]
         read = (isinstance(uri, str) and _READ_DRAFT.fullmatch(uri) for uri in named)
         return {found[1] if found else None for found in read}
+
+
+def _holds_data(keyword: str) -> bool:
+    """Whether what *keyword* holds is data, so nothing in it is a subschema."""
+    return keyword in _SAMPLE_KEYWORDS or keyword.startswith("x-")
 
 
 def _is_index(key: str) -> bool:
@@ -350,8 +356,12 @@ def _local_ref(ref: Any, walk: _Walk, path: str) -> Any:
     if ref in walk.refs:
         return walk.refs[ref]
     node = walk.root
+    named = False  # Whether *node* holds subschemas by name.
     for part in urllib.parse.unquote(ref[2:]).split(_JSON_POINTER_SEPARATOR):
         key = part.replace("~1", _JSON_POINTER_SEPARATOR).replace("~0", "~")
+        if not named and _holds_data(key):
+            raise SchemaUnusable(path, "schema uses a `$ref` that names data; failing closed")
+        named = not named and key in _NAMED_SCHEMA_KEYWORDS
         if isinstance(node, dict) and key in node:
             node = node[key]
         elif isinstance(node, list) and _is_index(key) and int(key) < len(node):
@@ -376,11 +386,6 @@ def _refuse_rule_beside_old_ref(schema: dict, walk: _Walk, path: str) -> None:
         raise SchemaUnusable(
             path, "schema has a rule beside a `$ref`, which its draft ignores; failing closed"
         )
-
-
-def _reads_alike(text: str) -> bool:
-    """Whether Python and ECMAScript agree on ``\\d``, ``\\s``, ``\\b``, ``.`` and ``$`` in *text*."""
-    return text.isascii() and text.isprintable()
 
 
 def _rewrite_whole(holder: Any, key: Any, walk: _Walk) -> None:
@@ -419,10 +424,12 @@ def _check_composed(
             and all(isinstance(b, (dict, bool)) for b in branches)
         ):
             raise SchemaUnusable(path, f"malformed `{keyword}` keyword shape")
+        counting = walk.counting
         outer = walk.whole, walk.metered, walk.trying, walk.unsure, walk.ints
         accepted = []
         doubts: list[ValidationError] = []
         walk.metered = walk.trying = True
+        walk.counting = counting or keyword == "oneOf"
         try:
             for branch in branches:
                 walk.whole, walk.unsure, walk.ints = False, None, {}
@@ -436,10 +443,14 @@ def _check_composed(
                     accepted.append((found, walk.whole, walk.ints))
         finally:
             whole, walk.metered, walk.trying, walk.unsure, walk.ints = outer
+            walk.counting = counting
         walk.whole = whole
         if (keyword == "oneOf" and len(accepted) > 1) or not (accepted or doubts):
-            count = len(accepted) or "none"
-            raise _Mismatch(path, f"matches {count} of the `{keyword}` schemas")
+            says = f"matches {len(accepted) or 'none'} of the `{keyword}` schemas"
+            if accepted and counting:
+                walk.doubt(ValidationError(path, says))
+                continue
+            raise _Mismatch(path, says)
         if doubts and (keyword == "oneOf" or not accepted):
             walk.doubt(doubts[0])
             continue
@@ -562,11 +573,12 @@ def validate_mcp_tool_arguments(
     * ``$ref``, ``anyOf``, ``oneOf``, ``$defs``, ``definitions`` and ``x-`` need a schema
       that declares no draft, or only Draft 7, 2019-09 or 2020-12.
     * An alternative loses only when the schema itself forbids the value. One this
-      check cannot decide (a pattern on too long a string or on one with a character
-      outside printable ASCII, a key nobody lists) refuses the value, unless it is in an ``anyOf`` that another one accepts.
-      Any other reason (a cap, the budget, an unusable schema) refuses the call.
+      check cannot decide (a pattern on too long a string, a key nobody lists, in a
+      ``oneOf`` a pattern that does not match) refuses the value, unless it is in an
+      ``anyOf`` that another one accepts. Any other reason (a cap, the budget, an
+      unusable schema) refuses the call.
     * ``$ref`` is followed inside the schema only (``#/...``); a remote one, a
-      dangling one and a loop reject the call.
+      dangling one, one into data (``default``, ``x-``) and a loop reject the call.
     * A key counts as declared when the object's own schema, its ``$ref`` or an
       ``anyOf``/``oneOf`` schema that accepts the object lists it. Two schemas that
       reach a nested object by different ways do not share their keys.
@@ -660,9 +672,7 @@ def _check(
         if isinstance(max_len, int) and len(arguments) > max_len:
             raise _Mismatch(_path, f"exceeds maxLength {max_len}")
         pattern = schema.get("pattern")
-        if isinstance(pattern, str) and walk.trying and not _reads_alike(arguments):
-            walk.doubt(ValidationError(_path, "pattern constraint could not be safely evaluated"))
-        elif isinstance(pattern, str):
+        if isinstance(pattern, str):
             if (pattern, arguments) not in walk.matched:
                 walk.spend(_MCP_ARGS_PATTERN_STEPS, _path)
                 walk.matched[pattern, arguments] = _bounded_pattern_search(
@@ -678,6 +688,8 @@ def _check(
                 walk.doubt(
                     ValidationError(_path, "pattern constraint could not be safely evaluated")
                 )
+            elif not verdict and walk.counting:
+                walk.doubt(ValidationError(_path, "does not match pattern"))
             elif not verdict:
                 raise _Mismatch(_path, "does not match pattern")
 

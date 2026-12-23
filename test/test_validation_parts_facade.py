@@ -149,7 +149,7 @@ _BASE_DEFINED = frozenset("""
     _coerce_number_to_string_for_string_field
     _cu_coord_field _drop_hidden_except_marks _integral_float_as_int _json_equal _json_type_ok
     _APPLIED_SCHEMA_KEYWORDS _Walk _check _check_composed _local_ref _rewrite_whole
-    _READ_DRAFT _reads_alike _refuse_rule_beside_old_ref
+    _READ_DRAFT _holds_data _refuse_rule_beside_old_ref
     _refuse_verbatim_only_path
     _reject_malformed_keyword_shapes _reject_null_enabled _reject_unsupported_keywords
     _trim_edges _validate_artifact_save _validate_artifact_tags _validate_channel_routing

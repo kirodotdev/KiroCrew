@@ -312,7 +312,6 @@ _BOTH = pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
         pytest.param({"const": 2}, 1, "", id="const"),
         pytest.param({"minLength": 2}, "x", "", id="minLength"),
         pytest.param({"maxLength": 0}, "x", "", id="maxLength"),
-        pytest.param({"pattern": "^y"}, "x", "", id="pattern"),
         pytest.param({"minimum": 2}, 1, "", id="minimum"),
         pytest.param({"maximum": 0}, 1, "", id="maximum"),
         pytest.param({"exclusiveMinimum": 1}, 1, "", id="exclusiveMinimum"),
@@ -323,7 +322,6 @@ _BOTH = pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
         pytest.param({"required": ["k"]}, {}, "", id="required"),
         pytest.param({"additionalProperties": False}, {"k": 1}, "", id="closed-by-the-author"),
         pytest.param({"anyOf": [{"type": "null"}]}, 1, "", id="nested-none"),
-        pytest.param({"oneOf": [{}, {}]}, 1, "", id="nested-two"),
         pytest.param(_ADMIN, _LONG, "safely evaluated", id="value-too-long-for-a-pattern"),
         pytest.param({"pattern": "("}, "a", "safely evaluated", id="invalid-pattern"),
         pytest.param({"pattern": "a{99999999999}"}, "a", "safely", id="repeat-too-large"),
@@ -434,14 +432,6 @@ def test_a_draft_this_check_does_not_read_makes_the_new_keywords_unusable(draft,
             _one({"$ref": "#/$defs/s"}, **{"$defs": {"s": {"$schema": _DRAFT_4}}}), id="ref-target"
         ),
         pytest.param(
-            _one({"$ref": "#/x-parts/s"}, **{"x-parts": {"s": {"$schema": _DRAFT_4}}}),
-            id="ref-target-in-an-extension",
-        ),
-        pytest.param(
-            _one({"$ref": "#/default/s"}, default={"s": {"$schema": _DRAFT_4}}),
-            id="ref-target-in-a-default",
-        ),
-        pytest.param(
             _one({"oneOf": [{}, {"$id": "http://e/i", "$schema": _DRAFT_4, "const": 1}]}),
             id="nested-id",
         ),
@@ -471,22 +461,89 @@ def test_the_drafts_this_check_reads(draft, scheme, end):
         validate_mcp_tool_arguments({"a": 1}, schema)
 
 
-@pytest.mark.parametrize("value", ["\u0663", "3\u00e9", "3\x1c", "3\n"])
-def test_a_pattern_on_text_the_dialects_read_apart_is_undecided_in_an_alternative(value):
-    """``\\d``, ``\\s``, ``\\b``, ``.`` and ``$`` differ between Python and ECMAScript there."""
-    word = {"type": "string", "pattern": "^\\S+$"}
-    with pytest.raises(ValidationError, match="could not be safely evaluated"):
-        validate_mcp_tool_arguments({"a": value}, _one({"oneOf": [{"type": "string"}, word]}))
-    with pytest.raises(ValidationError, match="could not be safely evaluated"):
-        validate_mcp_tool_arguments({"a": value}, _one({"anyOf": [word, {"type": "null"}]}))
-    validate_mcp_tool_arguments({"a": value}, _one({"anyOf": [word, {"type": "string"}]}))
+@pytest.mark.parametrize(
+    "holder",
+    [
+        {"default": {"$schema": _DRAFT_4}},
+        {"examples": [{"$schema": _DRAFT_4, "$id": "http://e/i"}]},
+        {"x-note": {"$schema": _DRAFT_4}},
+        {"enum": [{"$schema": _DRAFT_4}, None]},
+    ],
+)
+def test_a_draft_named_in_data_does_not_count(holder):
+    nothing = {"$ref": "#/$defs/none"}
+    schema = _one({"anyOf": [{"type": "object"}, nothing], **holder}, **{"$defs": {"none": {}}})
+    validate_mcp_tool_arguments({"a": None}, schema)
 
 
-def test_a_pattern_outside_an_alternative_reads_such_text_as_before():
-    schema = _one({"pattern": "^caf\u00e9$"})
+@pytest.mark.parametrize(
+    "ref, root",
+    [
+        ("#/x-parts/s", {"x-parts": {"s": {}}}),
+        ("#/default/s", {"default": {"s": {}}}),
+        ("#/$defs/s/examples/0", {"$defs": {"s": {"examples": [{}]}}}),
+    ],
+)
+def test_a_ref_into_data_makes_the_schema_unusable(ref, root):
+    with pytest.raises(jsa.SchemaUnusable, match="names data"):
+        validate_mcp_tool_arguments({"a": "s"}, _one({"$ref": ref}, **root))
+
+
+@pytest.mark.parametrize("name", ["default", "x-part", "enum", "properties"])
+def test_a_ref_reaches_a_definition_whatever_its_name(name):
+    schema = _one({"$ref": f"#/$defs/{name}/properties/{name}"})
+    schema["$defs"] = {name: {"properties": {name: {"type": "string"}}}}
+    validate_mcp_tool_arguments({"a": "s"}, schema)
+    with pytest.raises(ValidationError, match="expected string"):
+        validate_mcp_tool_arguments({"a": 1}, schema)
+
+
+#: ECMAScript takes "b" here, an unset group being empty there; Python does not.
+_APART = {"pattern": r"^(a)?b\1$"}
+_UNDECIDED = "does not match pattern"
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        pytest.param(_APART, id="pattern"),
+        pytest.param({"anyOf": [_APART, {"type": "null"}]}, id="in-an-anyOf"),
+        pytest.param({"$ref": "#/$defs/apart"}, id="behind-a-ref"),
+        pytest.param({"oneOf": [_APART, {"type": "null"}]}, id="in-a-second-oneOf"),
+    ],
+)
+def test_one_of_never_drops_an_alternative_for_its_pattern(branch):
+    schema = _one({"oneOf": [{"const": "b"}, branch]}, **{"$defs": {"apart": _APART}})
+    with pytest.raises(ValidationError, match=_UNDECIDED):
+        validate_mcp_tool_arguments({"a": "b"}, schema)
+
+
+def test_one_of_does_not_drop_an_inner_one_of_that_counted_two():
+    """Python's ``\\d`` takes this digit and ECMAScript's does not, so the inner count is one there."""
+    inner = {"oneOf": [{"type": "string"}, {"pattern": r"^\d$"}]}
+    with pytest.raises(ValidationError, match="matches 2") as caught:
+        validate_mcp_tool_arguments({"a": "\u0663"}, _one({"oneOf": [{"type": "string"}, inner]}))
+    assert not isinstance(caught.value, jsa._Mismatch)
+
+
+def test_one_of_drops_an_alternative_for_any_other_rule_beside_a_pattern():
+    slug = {"type": "string", "pattern": "^[a-z]+$"}
+    kinds = [{"properties": {"kind": {"const": k}, "slug": slug}} for k in ("x", "y")]
+    schema = _one({"oneOf": kinds})
+    validate_mcp_tool_arguments({"a": {"kind": "y", "slug": "ab"}}, schema)
+    with pytest.raises(ValidationError, match=_UNDECIDED):
+        validate_mcp_tool_arguments({"a": {"kind": "y", "slug": "A"}}, schema)
+
+
+def test_any_of_drops_an_alternative_for_its_pattern_or_its_count():
+    schema = _one({"anyOf": [{"pattern": "^caf\u00e9$"}, {"type": "null"}]})
     validate_mcp_tool_arguments({"a": "caf\u00e9"}, schema)
-    with pytest.raises(ValidationError, match="does not match pattern"):
+    with pytest.raises(ValidationError, match="matches none"):
         validate_mcp_tool_arguments({"a": "th\u00e9"}, schema)
+    twice = {"oneOf": [{}, {}]}
+    validate_mcp_tool_arguments({"a": 1}, _one({"anyOf": [twice, {"const": 1}]}))
+    with pytest.raises(ValidationError, match="matches none"):
+        validate_mcp_tool_arguments({"a": 1}, _one({"anyOf": [twice, {"const": 0}]}))
 
 
 @pytest.mark.parametrize("source", ["raise MemoryError", "import json,re,sys\nsys.exit(1)", "("])
