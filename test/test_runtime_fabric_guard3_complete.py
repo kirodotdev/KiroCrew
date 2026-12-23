@@ -61,6 +61,8 @@ def _junit(*cases: tuple[str, str, str]) -> str:
         "pass": "",
         "fail": '<failure message="assert 0">E assert 0</failure>',
         "error": '<error message="collection failure">E ModuleNotFoundError</error>',
+        "setup": '<error message="failed on setup with &quot;E boom&quot;">E boom</error>',
+        "teardown": '<error message="failed on teardown with &quot;E boom&quot;">E boom</error>',
         "skip": '<skipped type="pytest.skip" message="planted">skip</skipped>',
     }
     body = "".join(
@@ -93,7 +95,7 @@ def planted(tmp_path: Path, monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(g, "REPO", repo)
     monkeypatch.setattr(g._g3, "REPO", repo)
     monkeypatch.setattr(g._gm, "main_in_tree", lambda root, base: (main, WHY))
-    state = SimpleNamespace(argv=[], envs=[], junit=None, code=0, main=main, repo=repo)
+    state = SimpleNamespace(argv=[], envs=[], junit=None, code=0, during=None, main=main, repo=repo)
     real_run = subprocess.run
 
     def run(cmd, *args, **kwargs):
@@ -106,6 +108,8 @@ def planted(tmp_path: Path, monkeypatch) -> SimpleNamespace:
         for name in (g.main_copy_name(rel) for rel in FILES):
             assert (tree / name).is_file(), f"main's copy {name} is not written"
             assert not (repo / name).exists(), f"main's copy {name} is in the checkout"
+        if state.during is not None:
+            state.during()
         if state.junit is not None:
             dest = next(a for a in cmd if a.startswith("--junitxml="))[len("--junitxml=") :]
             Path(dest).write_text(state.junit, encoding="utf-8")
@@ -276,6 +280,39 @@ def test_a_path_that_is_not_there_is_refused(monkeypatch, capsys, guard: str) ->
     monkeypatch.setattr(g._gm, "main_in_tree", lambda root, base: (DATA.MAIN_BASE, WHY))
     assert g.main([guard, "--paths", "src/kiro_crew/no_such_folder"]) == 2
     assert "no_such_folder" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("outcome", ["fail", "setup", "teardown"])
+def test_a_reviewed_row_allows_a_failed_assertion_not_a_fixture_error(
+    planted, capsys, outcome: str
+) -> None:
+    """A fixture that raised gave the reviewed assertion no answer."""
+    tid = "test/test_a.py::test_a"
+    junit = _junit(
+        ("test.test_a__on_main", "test_a", outcome), ("test.test_b__on_main", "test_b", "pass")
+    )
+    code, out = planted.cli(junit, 1, capsys, known=[(tid, "RULED", "L1", "ruled")])
+    if outcome == "fail":
+        assert code == 0 and f"allowed: {tid} [L1 RULED: ruled]" in out
+    else:
+        assert code == 1 and f'new: {tid} [failed on {outcome} with "E boom"]' in out
+        assert "now_pass: " not in out and "<class>" not in out
+
+
+def test_the_evidence_names_the_head_that_ran_not_one_committed_meanwhile(planted, capsys) -> None:
+    def commit() -> None:
+        (planted.repo / "later.py").write_text("", encoding="utf-8")
+        _git(planted.repo, "add", "later.py")
+        _git(planted.repo, "commit", "-q", "-m", "made while pytest runs")
+        (planted.repo / FILES[0]).write_text("", encoding="utf-8")
+
+    ran = _git(planted.repo, "rev-parse", "HEAD")
+    planted.during = commit
+    code, _out = planted.cli(_all_pass(), 0, capsys)
+    assert code == 0 and _git(planted.repo, "rev-parse", "HEAD") != ran
+    (evidence,) = (planted.repo / "build" / "rf-guard3").iterdir()
+    record = json.loads((evidence / "run.json").read_text(encoding="utf-8"))
+    assert (record["head"], record["head_dirty"], record["red"]) == (ran, False, False)
 
 
 def test_a_run_given_pytest_arguments_is_never_green(planted, capsys) -> None:
