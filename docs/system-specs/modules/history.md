@@ -3314,7 +3314,9 @@ archived instead of being permanently deleted:
   the prompt-above scan runs out of live rows with budget left, and when the
   window's oldest durable row is not the row at the slot's `_disk_older_count`
   (a rotation landed under a loaded window). A segment of another reason, or an
-  empty one, counts 0, recorded after one read of its header. Deleting a chat
+  empty one, counts 0, recorded after one read of its header. The entry
+  of a segment no longer on disk stays, so a read can tell where rows are missing
+  (`rotated_rows_newest_first`). Deleting a chat
   removes its record. Retention still applies: archives past
   `session.archive_retention_days` are deleted, and the history behind them
   becomes unreachable again — pageable-rotated-history is best-effort by design.

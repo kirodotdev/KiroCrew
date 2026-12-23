@@ -403,21 +403,16 @@ async def api_chat_slot_limit_continue(request: web.Request) -> web.Response:
     slot = state._slots.get(request.match_info["slot"])
     if slot is None:
         return slot_not_found()
-    from kiro_crew.dashboard.chat_utils import slot_history_key
     from kiro_crew.dashboard.crew_api_app_turn import (
         app_replay_response,
         app_request_replay_refused,
         app_row_replay_refused,
     )
-    from kiro_crew.dashboard.prompt_above import request_in_window, request_rows, rows_above_window
+    from kiro_crew.dashboard.prompt_above import request_rows, rows_above_window
 
-    above = await rows_above_window(
-        getattr(state, "conversation_log", None),
-        slot_history_key(slot),
-        slot,
-        request_in_window(slot.messages),
-    )
-    if app_request_replay_refused(slot, request_rows(slot.messages, above)) or any(
+    window = list(slot.messages)
+    above = await rows_above_window(getattr(state, "conversation_log", None), slot, window)
+    if app_request_replay_refused(slot, request_rows(window, above)) or any(
         app_row_replay_refused(slot, item) for item in slot._queue
     ):
         return app_replay_response()

@@ -74,7 +74,8 @@ itself. The read goes newest first: each transcript's live rows, then the rows a
 rotation archived from it (`history_archive_text.rotated_rows_newest_first`), then the
 tab's transcript before it. So a request in the archive answers like any other. A
 request is out of reach only when it is more than `PROMPT_ABOVE_SCAN_ROWS` rows up, or
-when the rows on the way cannot be read: the transcripts changed during the read, or an
+when the rows on the way cannot be read: the transcripts changed during the read, a
+transcript is gone or holds fewer rows than the chat counts, or an
 archive segment is gone, damaged, or shorter than it was written. Nothing above such a
 segment is read. The continuation then takes both limits,
 unless a row of the crew's own (a loop's, a cron delivery's) opened the newest turn and

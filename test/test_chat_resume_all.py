@@ -249,8 +249,11 @@ def test_a_turn_that_hands_over_to_its_own_retry_keeps_its_place(
         if successor_is_own_retry:
             BACKGROUND_START_TASKS.add(first.task)
         turns["s0"].set_result(None)
-        for _ in range(20):
-            await asyncio.sleep(0)
+        if successor_is_own_retry:
+            for _ in range(20):
+                await asyncio.sleep(0)
+        else:  # the next candidate's Continue reads the saved chat in a thread first
+            await async_wait_until(lambda: len(order) > bound, describe=lambda: f"{order}")
         held = len(order) == bound
         successor.set_result(None)
         for fut in list(turns.values()):

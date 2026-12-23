@@ -33,11 +33,6 @@ logger = logging.getLogger(__name__)
 PROMPT_ABOVE_SCAN_ROWS = 10_000
 #: Rows per durable page read while scanning older rows.
 _SCAN_PAGE_ROWS = 250
-#: A rotation keeps its file's newest 200 rows, or as many as fit 10 MB. So no archive gap
-#: is within this many rows of the end that print to this many characters (JSON escapes
-#: one in at most 12 bytes).
-_NO_GAP_ROWS = 50
-_NO_GAP_CHARS = 800_000
 
 #: ``(corpus index, row)`` of the prompt found.
 Found = tuple[int, dict[str, Any]]
@@ -133,17 +128,24 @@ def _rows_before(
     """*key*'s saved rows above its chained live row *before* (None: all), newest first.
 
     Each transcript's live rows, then its archived ones, then the transcript before it. A
-    None ends the rows where an archive cannot be read: nothing above it is given. BLOCKING.
+    None ends the rows where an archive cannot be read, or where the live rows are fewer
+    than *before* says were saved: nothing above it is given. BLOCKING.
     """
     members = conv_log.chained_keys(key) or [key]
     rotations = {member: _rotations(conv_log, member) for member in members}
     start = conv_log.read_messages_chained_page(key, limit=0).total
     end = start if before is None else before
     if not any(rotations.values()):
+        if end > start:
+            yield None
+            return
         for _start, page in _pages_before(conv_log, key, end, 0):
             yield from reversed(page)
         return
     for member in reversed(members):
+        if not conv_log._path(member).exists():
+            yield None
+            return
         live = conv_log.read_messages(member)
         start -= len(live)
         yield from reversed(live[: max(0, end - start)])
@@ -224,26 +226,25 @@ def request_in_window(window: list[Any]) -> list[Any]:
 
 
 async def rows_above_window(
-    conv_log: ConversationLog | None, key: str, slot: Any, request: list[Any]
+    conv_log: ConversationLog | None, slot: Any, window: list[Any]
 ) -> RowsAbove:
-    """The :class:`RowsAbove` of *slot*'s window, whose own answer is *request*
-    (:func:`request_in_window`). *key* is the slot's transcript."""
-    window, before = slot.messages, getattr(slot, "_disk_older_count", 0)
+    """The :class:`RowsAbove` of *window*, a copy of *slot*'s rows taken with no await
+    before this call: an idle slot's older rows can leave memory during a later one."""
+    before = getattr(slot, "_disk_older_count", 0)
+    request = request_in_window(window)
     depth = None
     if request and is_opener_row(request[0]):
         index = None if conv_log is None else conv_log._tab_id_index
-        # No gap lies between the live rows of a tab known to have one transcript.
+        # No gap lies between the live rows of a tab known to have one transcript. An
+        # index not listed yet says nothing, and listing it reads files.
         if conv_log is None or (index is not None and len(index.get(slot._tab_id, ())) <= 1):
             return IN_WINDOW
         depth = next(i for i, row in enumerate(reversed(window)) if is_opener_row(row))
-        if (
-            index is None  # not listed yet, and listing it reads files
-            and depth < _NO_GAP_ROWS
-            and len(repr(window[-1 - depth :])) < _NO_GAP_CHARS
-        ):
-            return IN_WINDOW
     if conv_log is None:
         return RowsAbove(None, [None], True) if before else RowsAbove()
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+
+    key = slot_history_key(slot)
 
     def read() -> RowsAbove:
         since = _rows_since_gap(conv_log, key)

@@ -7,6 +7,8 @@ than it. A steer is part of the turn above it.
 from __future__ import annotations
 
 import itertools
+import json
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -15,6 +17,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew import history as history_module
+from kiro_crew import history_files
 from kiro_crew.dashboard import chat_handlers as ch
 from kiro_crew.dashboard import limit_continue, outside_text, prompt_above
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
@@ -31,6 +34,9 @@ _STEER = {"steer": True, "steerState": "consumed"}
 _RETRACTED = {"steer": True, "steerState": "retracted"}
 _LOOP = {"role": "nudge", "content": "go on", "meta": {OUTSIDE_TEXT_META_KEY: False}}
 _COMPLETION = "[Subagent completion event]\nAgent `a1` (demo) completed\n\nresult"
+
+
+_TOOL = {"role": "tool", "content": "read", "meta": {"done": True}}
 
 
 def _user(meta: dict | None = None, content: str = "do it") -> dict:
@@ -167,6 +173,15 @@ def _archive_unread(how: str):
     return apply
 
 
+def _transcript_gone(state, slot, monkeypatch) -> None:
+    state.conversation_log._path(slot_history_key(slot)).unlink()
+
+
+def _transcript_and_archive_apart(state, slot, monkeypatch) -> None:
+    _rotate(state, slot, monkeypatch)
+    _transcript_gone(state, slot, monkeypatch)
+
+
 def _changing(state, slot, monkeypatch) -> None:
     reads = state.conversation_log._read_projection
     monkeypatch.setattr(reads, "_file_stamp", MagicMock(side_effect=itertools.count()))
@@ -178,9 +193,21 @@ _OUT_OF_REACH = pytest.mark.parametrize(
         _unreadable,
         _past_the_row_budget,
         _changing,
+        _transcript_gone,
+        _transcript_and_archive_apart,
         *(_archive_unread(how) for how in ("gone", "empty", "cut", "damaged")),
     ],
-    ids=["unreadable", "row_budget", "changing", "gone", "empty", "cut", "damaged"],
+    ids=[
+        "unreadable",
+        "row_budget",
+        "changing",
+        "transcript_gone",
+        "only_the_archive_left",
+        "gone",
+        "empty",
+        "cut",
+        "damaged",
+    ],
 )
 
 
@@ -287,6 +314,65 @@ async def test_only_a_segment_on_the_way_counts(tmp_path, monkeypatch, broken, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("one_second", [False, True], ids=["days_apart", "one_second"])
+@pytest.mark.parametrize("later", ["read", "rotation"])
+@pytest.mark.parametrize("gone", [0, 1, 2], ids=["first_gone", "middle_gone", "last_gone"])
+@pytest.mark.parametrize("holds", [0, 1, 2], ids=["in_first", "in_middle", "in_last"])
+async def test_a_gone_segment_keeps_its_place(
+    tmp_path, monkeypatch, holds, gone, later, one_second
+):
+    """Three segments, the card's request in one, an owner's in each before it. A later
+    full read or rotation of the archive does not change what is known of the gone one."""
+    days = itertools.chain([1] * 3 if one_second else [1, 2, 3], itertools.count(4))
+    clock = MagicMock(now=lambda: datetime(2026, 1, next(days)))
+    monkeypatch.setattr(history_files, "datetime", clock)
+    first = [_user()] * holds + [_user(_CARD)] + [_TOOL] * (2 - holds)
+    rows = [row for head in first for row in (head, *[_TOOL] * 49)]
+    state, slot = _chat(tmp_path, rows, long_turn=True, tools_last=True)
+    for keep in (701, 651, 601):
+        segments = _rotate(state, slot, monkeypatch, keep)
+    assert len(segments) == 3
+    segments[gone].unlink()
+    log, key = state.conversation_log, slot_history_key(slot)
+    log._invalidate_cache(key)
+    log.read_messages_chained_full(key)
+    if later == "rotation":
+        assert len(_rotate(state, slot, monkeypatch, 550)) == 3
+    assert await _continued(state, slot) == ((True, False) if gone < holds else (True, True))
+
+
+def _two_transcripts(tmp_path, monkeypatch, rows, *, earlier, kept=0, max_bytes=0, damage=""):
+    """A restored tab of two transcripts: *earlier*'s row, then *rows*, of which a size
+    rotation archived all but the newest *kept*, or all that do not fit *max_bytes*."""
+    state = _make_state(tmp_path)
+    state.owner_id = ""
+    log = state.conversation_log
+    slot = state.get_or_create_slot("chat-2-200")
+    slot._tab_id = "tab"
+    older = state.get_or_create_slot("chat-1-100")
+    older._tab_id = "tab"
+    older.append("user", "an earlier request", "msg", meta=dict(earlier))
+    assert _save_slot_to_history(state, older, force=True)
+    for row in rows:
+        slot.append(row["role"], row["content"], "msg", meta=dict(row["meta"]))
+    slot.append("assistant", "working on it", "msg msg-a")
+    assert _save_slot_to_history(state, slot, force=True)
+    key = slot_history_key(slot)
+    assert log.chained_keys(key) == ["dashboard:chat-1-100", key]
+    if max_bytes:
+        monkeypatch.setattr(history_module, "_SESSION_MAX_BYTES", max_bytes)
+        with log._lock:
+            log._maybe_rotate(log._path(key), key)
+        (segment,) = rotated_segment_paths(log._dir, log._path(key).stem)
+    else:
+        (segment,) = _rotate(state, slot, monkeypatch, kept)
+    _damage(damage, segment)
+    del state._slots["chat-2-200"]
+    return state, _rehydrate_slot_from_history(state, "chat-2-200")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [True, False], ids=["tab_listed", "tab_not_listed"])
 @pytest.mark.parametrize("kept", [10, 100, 1200], ids=["gap_near", "gap_in_window", "gap_older"])
 @pytest.mark.parametrize(
     ("archived", "newest", "damage", "marks"),
@@ -300,33 +386,72 @@ async def test_only_a_segment_on_the_way_counts(tmp_path, monkeypatch, broken, m
     ids=["archived", "live", "cut", "earlier_transcript", "gone"],
 )
 async def test_two_transcripts_of_one_tab_are_read_in_order(
-    tmp_path, monkeypatch, kept, archived, newest, damage, marks
+    tmp_path, monkeypatch, kept, archived, newest, damage, marks, listed
 ):
     """The later one rotated: its archived rows come between the two."""
-    state = _make_state(tmp_path)
-    state.owner_id = ""
-    log = state.conversation_log
-    slot = state.get_or_create_slot("chat-2-200")
-    slot._tab_id = "tab"
-    earlier = "dashboard:chat-1-100"
-    older = state.get_or_create_slot("chat-1-100")
-    older._tab_id = "tab"
-    older.append("user", "an earlier request", "msg", meta=dict(_OUTSIDE))
-    assert _save_slot_to_history(state, older, force=True)
-    slot.append("user", "do it", "msg", meta=dict(archived["meta"]))
-    slot.append("tool", "read", "tool", meta={"done": True})
-    for i in range(kept):
-        if newest is not None and i == 1:
-            slot.append("user", "do it", "msg")
-        slot.append("tool", f"read {i}", "tool", meta={"done": True})
-    slot.append("assistant", "working on it", "msg msg-a")
+    tools = [_TOOL] * kept
+    if newest is not None:
+        tools.insert(1, newest)
+    state, slot = _two_transcripts(
+        tmp_path,
+        monkeypatch,
+        [archived, _TOOL, *tools],
+        earlier=_OUTSIDE,
+        kept=len(tools) + 1,
+        damage=damage,
+    )
+    if not listed:
+        state.conversation_log.invalidate_tab_id_cache()
+    assert await _continued(state, slot) == marks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("meta", "marks"), [(_CARD, (True, False)), (_OUTSIDE, (False, True))])
+async def test_rows_that_leave_memory_meanwhile_still_answer(tmp_path, meta, marks):
+    state, slot = _chat(tmp_path, [_user(meta), *[_TOOL] * 20], long_turn=False)
     assert _save_slot_to_history(state, slot, force=True)
-    key = slot_history_key(slot)
-    assert log.chained_keys(key) == [earlier, key]
-    (segment,) = _rotate(state, slot, monkeypatch, kept + 1 + (newest is not None))
-    _damage(damage, segment)
-    del state._slots["chat-2-200"]
-    slot = _rehydrate_slot_from_history(state, "chat-2-200")
+
+    async def release() -> None:
+        assert slot.release_saved_head(5)
+        assert not _holds_request(slot.messages)
+
+    await ch.continue_slot_turn(
+        state,
+        slot,
+        directive_user_origin=True,
+        directive_owner_origin=True,
+        prepare_dispatch=release,
+    )
+    (entry,) = list(slot._queue)
+    card = entry["meta"].get(CARD_ORIGIN_META_KEY) is True
+    assert (card, entry["meta"][OUTSIDE_TEXT_META_KEY]) == marks
+
+
+@pytest.mark.asyncio
+async def test_a_large_row_leaves_few_rows_live(tmp_path, monkeypatch):
+    """A rotation by size keeps only the short replies after a large tool row."""
+    monkeypatch.setattr(history_module, "_SESSION_KEEP_LINES", 200)
+    large = {**_TOOL, "content": "x" * 50_000}
+    state, slot = _two_transcripts(
+        tmp_path, monkeypatch, [_user(_CARD), large, _TOOL], earlier={}, max_bytes=20_000
+    )
+    assert len(slot.messages) == 3
+    state.conversation_log.invalidate_tab_id_cache()
+    assert await _continued(state, slot) == (True, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("meta", "marks"), [(_CARD, (True, False)), (_STEER, (True, True))], ids=["archived", "earlier"]
+)
+async def test_a_rewritten_transcript_may_have_lost_rows(tmp_path, monkeypatch, meta, marks):
+    """Its header counts more rotations than it has segments, so nothing above them is read."""
+    state, slot = _two_transcripts(tmp_path, monkeypatch, [_user(meta), _TOOL], earlier={}, kept=1)
+    path = state.conversation_log._path(slot_history_key(slot))
+    head, _, body = path.read_text(encoding="utf-8").partition("\n")
+    header = json.loads(head)
+    header["rotation_generation"] += 1
+    path.write_text(json.dumps(header) + "\n" + body, encoding="utf-8")
     assert await _continued(state, slot) == marks
 
 
@@ -381,6 +506,20 @@ async def test_an_apps_request_is_judged_whole(
     state, slot = _chat(tmp_path, rows, long_turn=place != "in_window", name=name)
     if place == "archived":
         _rotate(state, slot, monkeypatch)
+    assert await refused(state, slot) is expected
+
+
+@pytest.mark.asyncio
+@_PATHS
+@pytest.mark.parametrize(
+    ("earlier", "archived", "expected"), [(_APP, {}, False), ({}, _APP, True)], ids=["owner", "app"]
+)
+async def test_an_earlier_transcripts_request_does_not_answer(
+    tmp_path, monkeypatch, refused, earlier, archived, expected
+):
+    """The archived request opened the turn, whoever asked in the transcript before it."""
+    rows = [_user(archived), _TOOL, _user(_STEER)]
+    state, slot = _two_transcripts(tmp_path, monkeypatch, rows, earlier=earlier, kept=2)
     assert await refused(state, slot) is expected
 
 

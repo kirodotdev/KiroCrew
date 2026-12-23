@@ -119,6 +119,8 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/dashboard/display_floor.py", "read_messages"),
         # Rendering the transcript's own artifacts / rows to its user.
         ("kiro_crew/dashboard/handlers/artifacts_parts/session_documents.py", "read_messages"),
+        # Which saved prompt a Continue runs again: its marks only, never its text.
+        ("kiro_crew/dashboard/prompt_above.py", "read_messages"),
         # The Files tab listing the paths this session edited, to its user.
         ("kiro_crew/dashboard/session_files.py", "read_file_change_messages"),
         # The same tab showing one of those edits, as the transcript's own card does.

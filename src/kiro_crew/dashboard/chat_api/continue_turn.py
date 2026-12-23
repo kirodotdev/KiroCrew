@@ -37,7 +37,6 @@ if TYPE_CHECKING:
         read_bounded_json,
         relay_archive_refusal,
         sel,
-        slot_history_key,
     )
 
 
@@ -296,10 +295,7 @@ async def continue_slot_turn(
             app_row_replay_refused,
         )
 
-        in_window = prompt_above.request_in_window(slot.messages)
-        if app_request_replay_refused(slot, in_window, whole=False) or any(
-            app_row_replay_refused(slot, item) for item in slot._queue
-        ):
+        if any(app_row_replay_refused(slot, item) for item in slot._queue):
             raise SlotContinueRefusal(APP_ROW_REPLAY_MESSAGE, APP_ROW_REPLAY_CODE)
         from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 
@@ -346,18 +342,13 @@ async def continue_slot_turn(
         # probes, so prepare_dispatch stays the last await.
         _owner_id = str(getattr(state, "owner_id", "") or "")
         counts = (slot._disk_older_count, slot._disk_older_durable_count)
+        window = list(slot.messages)
         above = await prompt_above.rows_above_window(
-            getattr(state, "conversation_log", None),
-            slot_history_key(slot),
-            slot,
-            in_window,
+            getattr(state, "conversation_log", None), slot, window
         )
         if replaced is not None and replaced():
             raise SlotContinueRefusal("not found", "slot_not_found", status=404)
-        # A request the window holds is judged above.
-        if above is not prompt_above.IN_WINDOW and app_request_replay_refused(
-            slot, prompt_above.request_rows(slot.messages, above)
-        ):
+        if app_request_replay_refused(slot, prompt_above.request_rows(window, above)):
             raise SlotContinueRefusal(APP_ROW_REPLAY_MESSAGE, APP_ROW_REPLAY_CODE)
         # Background sub-agents are still running (or waiting to start) for this
         # slot. `slot.running` is False here — the parent turn ENDS while its
@@ -481,7 +472,7 @@ async def continue_slot_turn(
             # A request that cannot be found takes both limits, unless the crew's own row
             # opened this turn. A chat with no request at all, which only the older rows
             # make continuable, is a card's too: never a person's authority.
-            _request = prompt_above.request_rows(slot.messages, above)
+            _request = prompt_above.request_rows(window, above)
             _is_card = card_send.latest_user_row_is_card(
                 _request,
                 unknown=above is not prompt_above.IN_WINDOW

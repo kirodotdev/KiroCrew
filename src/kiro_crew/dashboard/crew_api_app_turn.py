@@ -63,13 +63,13 @@ def app_row_replay_refused(slot: Any, row: Any) -> bool:
     )
 
 
-def app_request_replay_refused(slot: Any, rows: list[Any], *, whole: bool = True) -> bool:
+def app_request_replay_refused(slot: Any, rows: list[Any]) -> bool:
     """:func:`app_row_replay_refused` for a Continue, which runs the newest request in
     *rows* again: any user row of that request, up to the prompt that opened its turn,
     refuses it.
 
-    *whole* says *rows* is all that could be read (``prompt_above.request_rows``). When
-    it does not reach that prompt, a session whose key is a grant's that is gone
+    *rows* is all that could be read (``prompt_above.request_rows``). When it does not
+    reach that prompt, a session whose key is a grant's that is gone
     refuses; any other session does not.
     """
     for row in reversed(rows):
@@ -79,7 +79,7 @@ def app_request_replay_refused(slot: Any, rows: list[Any], *, whole: bool = True
             return True
         if is_opener_row(row):
             return False
-    return whole and bool(rows and not grant_of(slot) and gone_grant_claim(slot.key))
+    return bool(rows and not grant_of(slot) and gone_grant_claim(slot.key))
 
 
 def app_row_replay_refusal(slot: Any, row: Any) -> web.Response | None:

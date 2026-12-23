@@ -51,6 +51,22 @@ _LOGGER = logging.getLogger("kiro_crew.history")
 _SEGMENT_RECORD_CAP = RECORD_CAP
 
 
+def _segment_order(name: str, stem: str) -> tuple[str, int]:
+    """Where the segment *name* of transcript *stem* sorts among its segments, oldest first."""
+    # Same-second segments carry ``-N`` suffixes; lexicographic order
+    # puts ``-10`` before ``-2``, so split the numeric part out.
+    rest = name[len(stem) + len("__") : -len(".jsonl")]
+    # The stamp itself contains one dash (YYYYMMDD-HHMMSS): the SECOND dash
+    # carries the collision counter.
+    day, _, clock = rest.partition("-")
+    clock, _, suffix = clock.partition("-")
+    try:
+        n = int(suffix) if suffix else 0
+    except ValueError:
+        n = 0
+    return (f"{day}-{clock}", n)
+
+
 def rotated_segment_paths(base_dir: Path, key: str) -> list[Path]:
     """*key*'s archive segments under *base_dir*, oldest first, of every reason.
 
@@ -65,27 +81,12 @@ def rotated_segment_paths(base_dir: Path, key: str) -> list[Path]:
     from kiro_crew import history as facade
 
     adir = facade._archive_dir(base_dir)
-    stem = facade._safe_key(key) + facade.ARCHIVE_SEGMENT_DELIMITER
-
-    def _seg_order(p: Path) -> tuple[str, int]:
-        # Same-second segments carry ``-N`` suffixes; lexicographic order
-        # puts ``-10`` before ``-2``, so split the numeric part out.
-        rest = p.name[len(stem) : -len(".jsonl")]
-        stamp, dash, suffix = rest.partition("-")
-        # The stamp itself contains one dash (YYYYMMDD-HHMMSS): re-join,
-        # then look for a SECOND dash carrying the collision counter.
-        if dash:
-            stamp2, dash2, suffix2 = suffix.partition("-")
-            stamp = f"{stamp}-{stamp2}"
-            suffix = suffix2 if dash2 else ""
-        try:
-            n = int(suffix) if suffix else 0
-        except ValueError:
-            n = 0
-        return (stamp, n)
-
+    stem = facade._safe_key(key)
     try:
-        return sorted(facade.archive_segments_listed(adir, facade._safe_key(key)), key=_seg_order)
+        return sorted(
+            facade.archive_segments_listed(adir, stem),
+            key=lambda path: _segment_order(path.name, stem),
+        )
     except OSError as exc:
         raise OSError(f"rotated archive for {key} could not be enumerated") from exc
 
@@ -267,7 +268,9 @@ def rotated_rows_newest_first(base_dir: Path, live: Path, rotations: int) -> Ite
     ``OSError`` at the place of a segment that is gone, empty, damaged, or holds fewer rows
     than it was written with (its header) or recorded with: the rows above it cannot be
     joined to those already given. *rotations* is how many the transcript's header counts;
-    fewer segments than that means the oldest are gone. BLOCKING.
+    fewer segments than that means the oldest may be gone, so it raises after the rows it
+    has. That count also moves when a save rewrites the transcript, and such a transcript
+    raises there too: the header cannot tell the two apart. BLOCKING.
     """
     segments = rotated_segment_paths(base_dir, live.stem)
     _head, known = _load_record(_record_file(base_dir, live.stem))
@@ -277,11 +280,10 @@ def rotated_rows_newest_first(base_dir: Path, live: Path, rotations: int) -> Ite
         if isinstance(entry, list) and len(entry) == 3 and type(entry[2]) is int and entry[2] > 0
     }
     gone = recorded.keys() - {path.name for path in segments}
-    # Names compare up to their second: a gone one of the same second counts as newer.
-    second = len(live.stem) + len("__YYYYMMDD-HHMMSS")
+    newest_gone = max((_segment_order(name, live.stem) for name in gone), default=("", 0))
     read = 0
     for path in reversed(segments):
-        if any(name[:second] >= path.name[:second] for name in gone):
+        if newest_gone > _segment_order(path.name, live.stem):
             break
         try:
             head, _, body = path.read_text(encoding="utf-8").partition("\n")
@@ -336,8 +338,7 @@ def record_rotation(base_dir: Path, key: str, segment: Path, plan: tuple[int, st
     _head, known = _load_record(record)
     stamp = _stamp(segment)
     if stamp is not None:
-        on_disk = {name: e for name, e in known.items() if (segment.parent / name).exists()}
-        _save_record(record, plan[1], {**on_disk, segment.name: [*stamp, plan[0]]})
+        _save_record(record, plan[1], {**known, segment.name: [*stamp, plan[0]]})
 
 
 def record_full_read(
@@ -346,11 +347,15 @@ def record_full_read(
     """Record what a full read found: each segment's rows, all before *first_live*.
 
     For a read that met no row in two files. An archive older than the record
-    is counted here, once, by the read that parsed it anyway.
+    is counted here, once, by the read that parsed it anyway. The entry of a segment no
+    longer on disk stays, so a read can tell where rows are missing.
     """
     segments = {path.name: [*stamp, rows] for path, rows in counts if (stamp := _stamp(path))}
     if len(segments) == len(counts):
-        _save_record(_record_file(base_dir, key), head_identity(first_live), segments)
+        record = _record_file(base_dir, key)
+        _head, known = _load_record(record)
+        gone = {name: e for name, e in known.items() if not (record.parent.parent / name).exists()}
+        _save_record(record, head_identity(first_live), {**gone, **segments})
 
 
 def row_identity(row: dict, line: str) -> str | bytes:
