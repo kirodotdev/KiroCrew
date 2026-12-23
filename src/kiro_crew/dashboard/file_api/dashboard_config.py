@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         bytes_to_mb_figure,
         dashboard_replacing_non_object,
         default_session_folder_choosable,
+        fsync_dir,
         knowledge_ceiling_bytes,
         link_pattern_url_ok,
         logger,
@@ -759,6 +760,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         from kiro_crew.config.loader import (  # noqa: F811
             ConfigReadError,
             PendingEditBlocksSave,
+            _lock_target,
+            config_path,
             update_config_locked,
         )
         from kiro_crew.dashboard.handlers.agents import (  # lazy: import cycle
@@ -808,10 +811,6 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     update_config_locked, mutate=_apply_dashboard_updates, fsync=durable
                 )
                 if durable:
-                    from kiro_crew.atomic_write import fsync_dir
-                    from kiro_crew.config.loader_document import _lock_target
-                    from kiro_crew.config.loader_locations import config_path
-
                     try:
                         await asyncio.to_thread(
                             lambda: fsync_dir(_lock_target(config_path()).parent)
