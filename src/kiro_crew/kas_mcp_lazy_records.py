@@ -7,6 +7,7 @@ module's names (``mcp_gateway.per_chat_record``).
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -59,6 +60,11 @@ def with_list(data: dict[str, Any], list_key: str, result: Any) -> bool:
         return False
     lists[list_key] = result
     return True
+
+
+def digest(value: Any) -> str:
+    """*value* as its JSON's digest: what tells a changed handshake answer, of any size."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
 def _json_size(value: Any) -> int:

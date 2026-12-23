@@ -780,3 +780,12 @@ def test_off_nothing_is_given_back(monkeypatch, shortage_clock):
         _fail_again(handle, "backend gone: exit rc=1")
         shortage_clock[0] += 120.0
     assert len(begun) == MAX_ATTEMPTS
+
+
+def test_a_first_try_given_back_frees_its_place_in_a_full_table(runtime_fabric_on, shortage_clock):
+    """A zero kept in the table of 64 names was refused the place it held, on every turn."""
+    handle = _handle([])
+    handle._mcp_reattempt_counts["cal"] = 1
+    mcp_reattempt.note_shortage(handle, "cal", "Connection closed")
+    assert mcp_reattempt.shortage_holds(handle, "cal")
+    assert handle._mcp_reattempt_counts == {}

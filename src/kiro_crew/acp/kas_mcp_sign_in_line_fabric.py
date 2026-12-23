@@ -15,11 +15,13 @@ longer waits for a sign-in. When the sign-in that ended was of the same server (
 its saved sign-in, :class:`Offer`) and did
 not fail, the sessions in line for it are reconnected without a sign-in
 (``begin_mcp_reattempt``): a second ``startOAuth`` reset drops the grant the first one
-just got.
+just got. The engine answers a sign-in at most 60 s in, with its consent page still open;
+the sessions in line for that server then wait until its session reports the server
+connected or failed (:func:`_until_consented`), and other servers' sign-ins go ahead.
 
 Each function here whose first parameter is ``self`` takes an ``AcpRuntime``.
 
-Instance fields read: ``_dead``, ``_mcp_reattempts``, ``_mcp_reports``,
+Instance fields read: ``_answer_tasks``, ``_dead``, ``_mcp_reattempts``, ``_mcp_reports``,
 ``_mcp_secret_server``, ``_mcp_sign_in``, ``_session_queues``. Written:
 ``_mcp_sign_in_apart``.
 """
@@ -65,6 +67,14 @@ class Offer(NamedTuple):
 _OFFERS: WeakKeyDictionary[AcpRuntime, dict[SignIn, Offer]] = WeakKeyDictionary()
 
 
+#: Each engine's answered sign-ins whose consent is still open, by server name.
+_OPEN: WeakKeyDictionary[AcpRuntime, dict[str, SignIn]] = WeakKeyDictionary()
+#: How often an open consent is looked at, and for how long: past the engine's longest
+#: connect (``runtime_host_requests._MCP_SIGN_IN_TIMEOUT``) nobody finishes it any more.
+_CONSENT_POLL_SECS = 1.0
+_CONSENT_OPEN_SECS = 630.0
+
+
 def note_offer(self: AcpRuntime, session_id: str, server_name: str, offer: Offer) -> None:
     """Keep *offer* for the sign-in ``begin_mcp_sign_in`` just took, and hold its names
     apart when that sign-in started at once. One in line takes its hold when it starts: a
@@ -100,10 +110,23 @@ def in_line(self: AcpRuntime, session_id: str, server_name: str) -> bool:
     return (session_id, server_name) in _LINES.get(self, {})
 
 
+def _same_server(self: AcpRuntime, one: SignIn, other: SignIn) -> bool:
+    """Whether two sign-ins are of one server: its name, and its saved names where known."""
+    offers = _OFFERS.get(self, {})
+    a, b = offers.get(one), offers.get(other)
+    return one[1] == other[1] and (a is None or b is None or a.names == b.names)
+
+
+def consent_open(self: AcpRuntime, session_id: str, server_name: str) -> bool:
+    """Whether another session's answered sign-in of this server still waits for its person."""
+    entry, held = (session_id, server_name), _OPEN.get(self, {}).get(server_name)
+    return held is not None and held != entry and _same_server(self, entry, held)
+
+
 def wait_in_line(self: AcpRuntime, session_id: str, server_name: str) -> bool:
     """Give the sign-in the next place; False when it is refused as main refuses it.
 
-    Asked by ``begin_mcp_sign_in`` while the slot is taken. Refused: a session that is
+    Asked by ``begin_mcp_sign_in`` while the slot is taken, or the server's consent open. Refused: a session that is
     not registered, and the sign-in that holds the slot now.
     """
     entry = (session_id, server_name)
@@ -114,7 +137,7 @@ def wait_in_line(self: AcpRuntime, session_id: str, server_name: str) -> bool:
     if entry in line:
         return True
     line[entry] = queue
-    busy = self._mcp_sign_in
+    busy = self._mcp_sign_in or _OPEN.get(self, {}).get(server_name)
     logger.info(
         "MCP sign-in for %s of session %s waits for the one of session %s",
         sanitize_sink_text(server_name, NAME_CAP),
@@ -136,24 +159,30 @@ def slot_freed(self: AcpRuntime, ended: SignIn | None = None, *, signed_in: bool
     *ended*: the sign-in that just left the slot, if one did; *signed_in*: it did not fail.
     """
     offers = _OFFERS.get(self, {})
-    done = offers.pop(ended, None) if ended is not None else None
-    line = _LINES.get(self)
+    line = _LINES.get(self, {})
+    if ended is not None:
+        open_now = _OPEN.setdefault(self, {})
+        if signed_in and not self._dead and _waits_for_sign_in(self, *ended):
+            if open_now.get(ended[1]) != ended:
+                open_now[ended[1]] = ended
+                task = asyncio.ensure_future(_until_consented(self, ended))
+                self._answer_tasks.add(task)
+                task.add_done_callback(self._answer_tasks.discard)
+        else:
+            if open_now.get(ended[1]) == ended:
+                del open_now[ended[1]]
+            if signed_in and not self._dead:
+                _reconnect_same(self, ended)
+            offers.pop(ended, None)
     if not line:
         return
     if self._dead:
         line.clear()
         return
-    if signed_in and ended is not None:
-        for entry in [e for e in line if e[1] == ended[1]]:
-            waiting = offers.get(entry)
-            if done is not None and waiting is not None and done.names != waiting.names:
-                continue  # another server of that name: it needs a sign-in of its own
-            offers.pop(entry, None)
-            if self._session_queues.get(entry[0]) is line.pop(entry):
-                if _waits_for_sign_in(self, *entry):
-                    self.begin_mcp_reattempt(*entry)
-    while line and self._mcp_sign_in is None and not self._mcp_reattempts:
-        entry = next(iter(line))
+    while self._mcp_sign_in is None and not self._mcp_reattempts:
+        entry = next((e for e in line if not consent_open(self, *e)), None)
+        if entry is None:
+            return
         offer = offers.get(entry)
         if self._session_queues.get(entry[0]) is line.pop(entry):
             if _waits_for_sign_in(self, *entry) and self.begin_mcp_sign_in(*entry):
@@ -162,10 +191,47 @@ def slot_freed(self: AcpRuntime, ended: SignIn | None = None, *, signed_in: bool
         offers.pop(entry, None)
 
 
+def _reconnect_same(self: AcpRuntime, ended: SignIn) -> None:
+    """Reconnect, with the grant *ended* got, the sessions in line for the same server."""
+    line, offers = _LINES.get(self, {}), _OFFERS.get(self, {})
+    for entry in [e for e in line if _same_server(self, e, ended)]:
+        offers.pop(entry, None)
+        if self._session_queues.get(entry[0]) is line.pop(entry):
+            if _waits_for_sign_in(self, *entry):
+                self.begin_mcp_reattempt(*entry)
+
+
+async def _until_consented(self: AcpRuntime, ended: SignIn) -> None:
+    """Settle the line for *ended*'s server once its session reports it connected or
+    failed, leaves, or :data:`_CONSENT_OPEN_SECS` pass."""
+    loop, queue = asyncio.get_running_loop(), self._session_queues.get(ended[0])
+    deadline = loop.time() + _CONSENT_OPEN_SECS
+    while _waits_for_sign_in(self, *ended):
+        await asyncio.sleep(_CONSENT_POLL_SECS)
+        if self._dead or _OPEN.get(self, {}).get(ended[1]) != ended:
+            return
+        if self._session_queues.get(ended[0]) is not queue or loop.time() >= deadline:
+            break
+    slot_freed(self, ended, signed_in=_listed(self, *ended, "ready"))
+
+
 def _waits_for_sign_in(self: AcpRuntime, session_id: str, server_name: str) -> bool:
+    return _listed(self, session_id, server_name, "awaiting_auth")
+
+
+def _listed(self: AcpRuntime, session_id: str, server_name: str, bucket: str) -> bool:
+    """Whether the session's own MCP report has the server in *bucket*."""
     report = self._mcp_reports().get(session_id)
-    waiting = (report.payload() or {}).get("awaiting_auth") if report is not None else None
-    return sanitize_sink_text(server_name, NAME_CAP) in (waiting or ())
+    names = (report.payload() or {}).get(bucket) if report is not None else None
+    return sanitize_sink_text(server_name, NAME_CAP) in (names or ())
 
 
-__all__ = ["Offer", "in_line", "note_offer", "set_waiting_hook", "slot_freed", "wait_in_line"]
+__all__ = [
+    "Offer",
+    "consent_open",
+    "in_line",
+    "note_offer",
+    "set_waiting_hook",
+    "slot_freed",
+    "wait_in_line",
+]

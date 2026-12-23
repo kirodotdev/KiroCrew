@@ -141,6 +141,7 @@ from kiro_crew.kas_mcp_lazy_records import (  # noqa: E402 -- once it is loaded
     _list_key,
     _names_unknown_tool,
     _same_json,
+    digest,
     list_key,
     with_handshake,
     with_list,
@@ -1021,7 +1022,7 @@ class LazyServer:
             self.capabilities = declared if isinstance(declared, dict) else {}
             if not self.init_key:
                 return
-            self.disk, same = with_handshake(self.disk, self.init_key, result)
+            self.disk, same = with_handshake(self.disk, self.init_key, digest(result))
         else:
             lists = self.disk.setdefault("lists", {})
             same = _same_json(lists.get(list_key), result)

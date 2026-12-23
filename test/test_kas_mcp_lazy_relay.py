@@ -318,7 +318,7 @@ def test_the_handshake_is_relayed_and_written_to_the_cache(relay: _Relay, tmp_pa
     wait_until(lambda: relay.server().methods() == expected, describe=relay.server().methods)
     assert relay.asker.opened == 1
     record = json.loads((tmp_path / "k1.json").read_text())
-    assert record["init"]["result"] == {"answered": "initialize"}
+    assert record["init"]["result"] == kas_mcp_lazy.digest({"answered": "initialize"})
     assert record["init"]["key"] == kas_mcp_lazy.list_key("initialize", _INIT["params"])
 
 

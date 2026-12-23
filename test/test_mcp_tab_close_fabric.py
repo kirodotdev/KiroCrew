@@ -524,3 +524,25 @@ async def test_rf_row_59_off_keeps_a_departed_chats_tabs_as_main(
     assert tab_tenancy_fabric._STATE_ATTR not in backend.__dict__
     await browser.answer()
     assert len(browser.tabs) == 2
+
+
+@pytest.mark.asyncio
+async def test_rf_row_59_chats_that_never_come_back_leave_a_bounded_trace(
+    tmp_path, monkeypatch, leave_at_once
+):
+    """A chat that closed its own last tab leaves nothing; the notes owed are capped."""
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
+    monkeypatch.setattr(tab_tenancy_fabric, "_UNTOLD_KEPT", 0)
+    backend, browser = await _browsing(tmp_path)
+    held = tab_tenancy_fabric._closing(backend)
+    assert held.opened.get(B) == 1
+    await backend.detach_stub("stub-b")
+    await browser.until(lambda: B_TAB not in browser.tabs)
+    await browser.until(lambda: B not in held.opened)
+    assert not held.untold
+    held.opened[A] = 1
+    pending: Any = type("P", (), {"session_key": A, "tool_name": "browser_tabs"})()
+    pending.tool_arguments = {"action": "close"}
+    monkeypatch.setattr(caller_scope, "_tab_context", lambda *_a: "ctx")
+    tab_tenancy_fabric.called(backend, pending, {"result": {}})
+    assert A not in held.opened

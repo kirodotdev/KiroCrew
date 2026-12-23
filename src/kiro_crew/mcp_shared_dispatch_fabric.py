@@ -267,13 +267,14 @@ class LoopFabric:
         # thread: one still in its whole-call step holds the same session's later
         # ones back (``deferred`` keeps arrival order). Other sessions do not wait.
         busy_sessions: set[str] = set()
+        pool_stuck, _held = self._stuck(now)
         for key, entry in list(deferred.items()):
             try:
                 if entry.stepping is not None:
                     harvest(key, entry)
                     if key in deferred and _orders(entry):
                         busy_sessions.add(entry.session_key)
-                        if not entry.step_started:
+                        if not entry.step_started and not pool_stuck:
                             # Still waiting for a pool thread: the wait is the queue's,
                             # as for a call queued behind main's one worker, which the
                             # in-flight report names. Holding a thread is still bounded.
@@ -326,21 +327,33 @@ class LoopFabric:
         if self._ask_watch is not None:
             self._ask_watch.service(deferred, self.step_pool)
 
+    def _stuck(self, now: float) -> tuple[bool, set[str]]:
+        """What no waiting call can get past: whether every pool thread is held by a stuck
+        step, and the sessions whose running call is stuck. A call that waits behind either
+        is not progressing: the client keeps no slot of a cancelled call, so where those are
+        the stuck ones, only the calls behind them can recycle the backend."""
+        stuck = [
+            entry
+            for entry in self.deferred.values()
+            if entry.stepping is not None and entry.step_started and not entry.progressing(now)
+        ]
+        held = {entry.session_key for entry in stuck if _orders(entry)}
+        return len(stuck) >= self.step_workers, held
+
     def progressing_ids(self, now: float) -> list[Any]:
-        """The parked calls the in-flight report names: main's, except a call held back
-        behind a CANCELLED call of its session that is stuck. The client has no slot of
-        that one any more, so the calls behind it age instead, as main's queue behind a
-        cancelled running call does, and the backend is recycled."""
-        named: list[Any] = []
-        stuck: set[str] = set()
-        for entry in self.deferred.values():
-            if entry.progressing(now):
-                if entry.stepping is None and entry.session_key in stuck and _orders(entry):
-                    continue
-                named.append(entry.req_id)
-            elif entry.cancelled and _orders(entry):
-                stuck.add(entry.session_key)
-        return named
+        """The parked calls the in-flight report names: main's, except a whole call not
+        submitted yet that waits behind what is stuck (:meth:`_stuck`)."""
+        pool_stuck, held = self._stuck(now)
+        return [
+            entry.req_id
+            for entry in self.deferred.values()
+            if entry.progressing(now)
+            and not (
+                entry.stepping is None
+                and _orders(entry)
+                and (pool_stuck or entry.session_key in held)
+            )
+        ]
 
     def finish_at_eof(
         self, deferred: dict[str, Any], harvest: Callable[[str, Any], Any], join_secs: float

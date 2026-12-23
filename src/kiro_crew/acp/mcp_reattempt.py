@@ -261,7 +261,10 @@ def note_shortage(handle: Any, server: str, error_message: object) -> None:
         return
     wait = min(_SHORTAGE_FIRST_WAIT_SECS * 2**tries, _SHORTAGE_LONGEST_WAIT_SECS)
     held[server] = (tries + 1, time.monotonic() + wait)
-    handle._mcp_reattempt_counts[server] -= 1
+    counts = handle._mcp_reattempt_counts
+    counts[server] -= 1
+    if not counts[server]:
+        del counts[server]  # as never tried: a zero would be refused a place it holds
 
 
 def shortage_holds(handle: Any, server: str) -> bool:

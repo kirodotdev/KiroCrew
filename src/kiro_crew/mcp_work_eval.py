@@ -285,7 +285,8 @@ class LedgerEval(DeferredTool):
             if left:
                 document["not_evaluated"] = left[:NOT_EVALUATED_NAMED]
                 document["not_evaluated_why"] = (
-                    "the call reached its time budget; call accept_eval again for these"
+                    "the call reached its time budget; call accept_eval with item_id=<id> for "
+                    "each of these (without it the call starts at the first item again)"
                 )
             return self._finish(document, self._board)
         facts = work_verify.row_facts(self._board)
