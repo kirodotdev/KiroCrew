@@ -515,7 +515,8 @@ async def test_a_clean_channel_tab_rotates_its_unstamped_file(home, monkeypatch)
     monkeypatch.setattr(
         history, "_SESSION_MAX_BYTES", log._path(CHANNEL_KEY).stat().st_size * 9 // 10
     )
-    _channel_rows(log, 900, 1)
+    # Off the loop, so its lock is let go before the flush, which skips a busy chat.
+    await asyncio.to_thread(_channel_rows, log, 900, 1)
     assert await channel_slots.refresh_linked_channel_slot(state, CHANNEL_KEY) == 1
     assert log.rotation_generation(CHANNEL_KEY) == 0 and not slot._dirty
     await asyncio.to_thread(state._flush_dirty_slots)

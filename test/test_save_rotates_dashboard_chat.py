@@ -412,7 +412,8 @@ async def _unstamped_tab(tmp_path, monkeypatch, turns: int):
 
     monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size * 4 // 5)
     # An id keeps the row apart from the next one when both land in one clock tick.
-    log.append(key, "assistant", "workflow result", mid="workflow-result")
+    # Off the loop, so its lock is let go before the caller's flush, which skips a busy chat.
+    await asyncio.to_thread(log.append, key, "assistant", "workflow result", mid="workflow-result")
     assert log.rotation_generation(key) == 0  # the append left the file whole
     return state, slot, key
 
