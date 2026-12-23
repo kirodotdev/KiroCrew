@@ -23,8 +23,8 @@ def _children_end_first(request, _floor_monkeypatch) -> None:
     ends = time.monotonic() + default_timeout()
 
     def run(*args: Any, timeout: float, **kwargs: Any) -> Any:
-        left = max(1.0, ends - time.monotonic())
-        return subprocess.run(*args, timeout=min(timeout, left), **kwargs)
+        left = min(timeout, ends - time.monotonic())
+        return subprocess.run(*args, timeout=left, **kwargs)  # flake-ok: a lost-run bound
 
     bounded = SimpleNamespace(**{**vars(subprocess), "run": run})
     _floor_monkeypatch.setattr(request.module.g, "subprocess", bounded)
