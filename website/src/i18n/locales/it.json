@@ -22276,17 +22276,15 @@
       },
       "defaultApprovalMode": {
         "label": "Modalità di approvazione predefinita",
-        "description": "Le nuove chat partono in questa modalità. Attiva «Applica alle chat aperte» per cambiare anche le chat aperte, anche quelle impostate a mano.",
+        "description": "Le nuove chat partono in questa modalità. Attiva «Applica alle chat aperte» per cambiare anche le chat aperte, anche quelle impostate a mano. Le chat che non possono usare Approva per me sono su Normale.",
         "apply_to_open_chats": "Applica alle chat aperte",
-        "applied_afm_note": "Le chat che non possono usare Approva per me sono su Normale.",
         "apply_failed": "Impossibile cambiare le chat aperte. Riprova.",
         "applied_not_saved_one": "Applicato a {{count}} chat aperta, ma {{productName}} non è riuscito a salvare la modalità predefinita.",
         "applied_not_saved_many": "Applicato a {{count}} chat aperte, ma {{productName}} non è riuscito a salvare la modalità predefinita.",
         "applied_not_saved_other": "Applicato a {{count}} chat aperte, ma {{productName}} non è riuscito a salvare la modalità predefinita.",
         "apply_changed": "Un’altra finestra ha cambiato la predefinita. Questa pagina ora la mostra.",
         "policy_fallback": "La policy della tua organizzazione blocca {{mode}}, quindi le nuove chat partono in Normale.",
-        "gateway_yolo": "YOLO è attivo per tutto il gateway, quindi le chat aperte restano su YOLO.",
-        "reset_to_normal": "Avvia le nuove chat in Normale"
+        "gateway_yolo": "YOLO è attivo per tutto il gateway, quindi le chat aperte restano su YOLO."
       }
     },
     "display": {

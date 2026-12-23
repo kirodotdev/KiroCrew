@@ -22276,17 +22276,15 @@
       },
       "defaultApprovalMode": {
         "label": "Modo de aprovação padrão",
-        "description": "Os chats novos começam neste modo. Ative “Aplicar aos chats abertos” para mudar também seus chats abertos, até os que você ajustou à mão.",
+        "description": "Os chats novos começam neste modo. Ative “Aplicar aos chats abertos” para mudar também seus chats abertos, até os que você ajustou à mão. Os chats que não podem usar Aprovar por mim estão em Normal.",
         "apply_to_open_chats": "Aplicar aos chats abertos",
-        "applied_afm_note": "Os chats que não podem usar Aprovar por mim estão em Normal.",
         "apply_failed": "Não foi possível mudar os chats abertos. Tente de novo.",
         "applied_not_saved_one": "Aplicado a {{count}} chat aberto, mas o {{productName}} não conseguiu salvar o padrão.",
         "applied_not_saved_many": "Aplicado a {{count}} chats abertos, mas o {{productName}} não conseguiu salvar o padrão.",
         "applied_not_saved_other": "Aplicado a {{count}} chats abertos, mas o {{productName}} não conseguiu salvar o padrão.",
         "apply_changed": "Outra janela mudou o padrão. Esta página agora o mostra.",
         "policy_fallback": "A política da sua organização bloqueia {{mode}}, então chats novos começam em Normal.",
-        "gateway_yolo": "O YOLO está ativado para todo o gateway, então os chats abertos continuam nele.",
-        "reset_to_normal": "Começar chats novos em Normal"
+        "gateway_yolo": "O YOLO está ativado para todo o gateway, então os chats abertos continuam nele."
       }
     },
     "display": {

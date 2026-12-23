@@ -10,7 +10,7 @@
  * The row is drawn for whoever passes `useCanSetApprovalModes`, the gate the
  * chat menu's "Change default mode" link uses; anyone else's save is refused.
  * Modes the `approval_modes` policy disables are not offered. A stored one shows
- * as Normal, where new chats start, with a note naming the blocked mode.
+ * no value, with a note naming the blocked mode, so picking Normal stores `off`.
  */
 import { useId, useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -19,7 +19,7 @@ import { api } from '../../api/client'
 import { ApiError, saveFailureText } from '../../api/apiError'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { SettingsSelect } from '../../components/settings'
-import { Btn, Toggle } from '../../components/ui'
+import { Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { claimAllChatsPress, releaseAllChatsPress, useAllChatsPressInFlight } from '../../components/allChatsPress'
 import { useCanSetApprovalModes } from '../../components/approvalModeGate'
@@ -98,9 +98,9 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   })
   const current = asStartMode(config.data?.default_approval_mode)
   const refused = (m: StartMode) => m !== 'normal' && policyDisabled.includes(m)
-  // A stored mode the policy disables shows as Normal, the mode new chats really
-  // start on; the note under the row names the blocked mode.
-  const value = save.isPending && save.variables ? save.variables : refused(current) ? 'normal' : current
+  // A stored mode the policy disables shows no value (the note under the row names
+  // it), so picking Normal is a real change and stores `off`.
+  const value = save.isPending && save.variables ? save.variables : refused(current) ? '' : current
   const options = OPTIONS.filter(m => !refused(m))
   const loaded = config.isSuccess
 
@@ -209,13 +209,6 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       {loaded && (
         <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2" data-testid="default-approval-mode-changed">
           <span role="status" className="mr-auto text-[12.5px] text-muted">{note}</span>
-          {/* The field shows Normal for a blocked stored mode, so picking Normal there
-              changes nothing: this press stores it. */}
-          {blocked && (
-            <Btn type="button" onClick={() => save.mutate('normal')} disabled={save.isPending} data-testid="default-approval-mode-reset">
-              {i18nT('settings.chat.defaultApprovalMode.reset_to_normal')}
-            </Btn>
-          )}
           {!blocked && (
             <span className="flex items-center gap-2" data-testid="default-approval-mode-apply-open">
               <label htmlFor={switchId} className="text-[12.5px] text-text">{i18nT('settings.chat.defaultApprovalMode.apply_to_open_chats')}</label>
@@ -239,12 +232,6 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
             <div className="basis-full">
               <ErrorNotice variant="inline" impact="partial" message={i18nT('settings.chat.defaultApprovalMode.applied_not_saved', { count: applied.count })} />
             </div>
-          )}
-          {/* Approve for me reaches only chats that can hold it; the count includes the rest, on Normal. */}
-          {done && applied.count > 0 && current === 'approve_for_me' && (
-            <span className="basis-full text-[12.5px] text-muted" data-testid="default-approval-mode-afm-note">
-              {i18nT('settings.chat.defaultApprovalMode.applied_afm_note')}
-            </span>
           )}
           {gatewayYolo ? (
             <span className="basis-full text-[12px] text-muted">

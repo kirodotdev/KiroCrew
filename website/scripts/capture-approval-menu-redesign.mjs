@@ -205,11 +205,11 @@ for (const theme of ['light', 'dark']) {
     const prow = page.locator('[data-setting-key="dashboard.default_approval_mode"]')
     await prow.waitFor({ timeout: 30000 })
     await page.getByText('policy blocks Trust', { exact: false }).waitFor({ timeout: 15000 })
-    // At rest first: the list would cover the way out, "Start new chats on Normal".
-    const reset = page.getByTestId('default-approval-mode-reset')
-    await reset.waitFor()
+    // At rest first: no value in the field and no button; picking Normal stores it.
     await page.waitForTimeout(300)
-    if (check(`policy-rest-${theme}`, await reset.isVisible() && (await reset.innerText()).includes('Start new chats on Normal'))) {
+    const shown = await prow.getByRole('combobox').innerText()
+    const noReset = await page.getByRole('button', { name: 'Start new chats on Normal' }).count() === 0
+    if (check(`policy-rest-${theme}`, shown.includes('—') && noReset, JSON.stringify({ shown }))) {
       await shotSessions(page, `after-sessions-policy-rest-${theme}`, 60)
     }
     await prow.getByRole('combobox').click()

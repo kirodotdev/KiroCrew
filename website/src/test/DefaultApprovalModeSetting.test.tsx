@@ -261,13 +261,15 @@ describe('DefaultApprovalModeSetting', () => {
     expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
   })
 
-  it('says chats that cannot use Approve for me are on Normal, under the switch', async () => {
+  it('adds no line under the switch after applying Approve for me: the (i) says it', async () => {
     server.mode = 'approve_for_me'
     mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'approve_for_me', applied: 2 })
     renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('approve_for_me'))
     await act(async () => { fireEvent.click(applySwitch()) })
-    expect(await screen.findByTestId('default-approval-mode-afm-note')).toHaveTextContent("Chats that can't use Approve for me are on Normal.")
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.queryByText("Chats that can't use Approve for me are on Normal.")).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
   })
 
   it('says so when the disk did not keep it', async () => {
@@ -332,20 +334,23 @@ describe('DefaultApprovalModeSetting', () => {
     expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
   })
 
-  it('offers no mode the policy disables, and shows a stored one as Normal with the reason', async () => {
+  it('offers no mode the policy disables; a stored one shows no value, the reason, and Normal stores off', async () => {
     server.mode = 'trust'
     renderSetting(['trust', 'trust_reads'])
     const el = await select()
     await waitFor(() => expect(screen.getByTestId('default-approval-mode-changed')).toHaveTextContent('policy blocks Trust'))
-    expect(el.value).toBe('normal')
+    // No value shown (no mode is picked), so picking Normal is a real change.
+    expect(el.selectedOptions[0].textContent).toBe('—')
+    expect(el.selectedOptions[0].hidden).toBe(true)
     const names = Array.from(el.options).filter(o => !o.hidden).map(o => o.textContent)
     expect(names).toEqual(['Normal', 'Approve for me'])
     // New chats start on Normal, and no press is offered for a mode the route refuses.
     expect(screen.getByTestId('default-approval-mode-changed')).toHaveTextContent("Your organization's policy blocks Trust, so new chats start on Normal.")
     expect(screen.queryByRole('switch', { name: 'Apply to open chats' })).toBeNull()
-    // Picking Normal in the field changes nothing, so a press stores it.
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-reset')) })
-    expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'off' })
+    // No button: picking Normal in the field stores it, as All chats off.
+    expect(screen.queryByRole('button', { name: 'Start new chats on Normal' })).toBeNull()
+    fireEvent.change(el, { target: { value: 'normal' } })
+    await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'off' }))
   })
 
   it('takes no pick before the first status frame says what the policy allows', async () => {
@@ -361,6 +366,6 @@ describe('DefaultApprovalModeSetting', () => {
     await select()
     const mark = screen.getByRole('button', { name: /more info|info/i })
     act(() => { mark.focus() })
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand.')
+    expect(await screen.findByRole('tooltip')).toHaveTextContent("New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.")
   })
 })
