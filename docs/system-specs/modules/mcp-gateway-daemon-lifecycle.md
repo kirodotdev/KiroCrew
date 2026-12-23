@@ -298,7 +298,9 @@ serve (the organization's rule comes in force and nothing is decided yet) puts t
 back to `pending`, so its requests wait for the next verdict. The
 record keeps which verdict the daemon answered for (`_Granted.rule_taken`), and one it
 did not is sent again on every liveness pong (`http_rule.resend_owed`), so a lost frame
-never leaves an old verdict serving. The session's end drops its frames
+never leaves an old verdict serving. A grant is prepared off gatewayd's loop, so gatewayd
+numbers each frame as it reads it (`http_rule.ARRIVALS`) and a re-grant applied late never
+puts its older verdict over a newer one (`take_from_frame`). The session's end drops its frames
 (`http_rule.forget`).
 
 gatewayd holds every third-party request on a grant whose verdict is `pending` for at
