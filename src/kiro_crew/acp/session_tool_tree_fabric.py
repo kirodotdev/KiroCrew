@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 _PROC = "/proc"
 _LISTINGS = 5
+#: How long a process may take to leave after its SIGKILL before it is called running.
+_KILL_SETTLE_SECS = 2.0
 
 #: A process by pid and start id, so a pid used again is never taken for it.
 Identity = tuple[int, str]
@@ -166,7 +169,13 @@ def end(engine_pid: int, tree: list[Identity]) -> list[int]:
         engine_pid,
         ended,
     )
-    return [pid for pid, start in targets if _runs(pid, start)]
+    # A process that took the SIGKILL is gone within moments, not at once.
+    deadline = time.monotonic() + _KILL_SETTLE_SECS
+    while running := [pid for pid, start in targets if _runs(pid, start)]:
+        if not ended or time.monotonic() >= deadline:
+            break
+        time.sleep(0.02)
+    return running
 
 
 def _runs(pid: int, start: str) -> bool:
