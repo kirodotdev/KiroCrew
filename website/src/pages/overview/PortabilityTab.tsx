@@ -463,6 +463,8 @@ export default function PortabilityTab() {
   }
 
   const handleImport = async () => {
+    // The box as it was when Import was pressed; the result below is read after awaits.
+    const pickedSettings = effectiveMode === 'replace' && includeSettings
     const file = fileRef.current?.files?.[0]
     if (!file) return
     if (effectiveMode === 'replace') {
@@ -558,7 +560,15 @@ export default function PortabilityTab() {
         }
         const installedFiles = keptSettingsFiles(summary.settings_installed)
         if (installedFiles.length) {
-          warnings.push(i18nT('pages.overview.portabilityTab.import_settings_installed', { files: fmtList(installedFiles.map(settingsFileLabel)) }))
+          // Picked in Replace: the archive's files replaced this install's. Otherwise they
+          // only filled files this install did not have, which must not read as the box
+          // having been ignored.
+          const files = fmtList(installedFiles.map(settingsFileLabel))
+          warnings.push(
+            pickedSettings
+              ? i18nT('pages.overview.portabilityTab.import_settings_installed', { files })
+              : i18nT('pages.overview.portabilityTab.import_settings_added', { files }),
+          )
         }
         // Files this install lacks that a Replace left uninstalled, so none is "kept".
         const notInstalled = keptSettingsFiles(summary.settings_not_installed)

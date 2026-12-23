@@ -372,7 +372,9 @@ describe('PortabilityTab restoring browser settings', () => {
 
     const lines = (await screen.findAllByTestId('portability-import-warning')).map(n => n.textContent ?? '')
     // One line per outcome, none of them contradicting another.
-    expect(lines.filter(l => l.startsWith('Installed from the archive: '))).toHaveLength(1)
+    // The box was left off: the hooks file only filled a gap, and the line says so.
+    expect(lines.filter(l => l.startsWith('Added from the archive because this install had none: hooks.'))).toHaveLength(1)
+    expect(lines.some(l => l.startsWith('Installed from the archive'))).toBe(false)
     expect(lines.filter(l => l.startsWith('Not installed: local settings overrides.'))).toHaveLength(1)
     const kept = lines.filter(l => l.startsWith('This install kept its own'))
     expect(kept).toHaveLength(1)
@@ -816,7 +818,7 @@ describe('PortabilityTab replace-import confirmation', () => {
       const { fetchMock, dialog } = await askToReplace({ includeSettings: true })
       const overwrites = within(dialog).getByText(i18nT('pages.overview.portabilityTab.replace_overwrites_settings_dialog'), { selector: 'p' })
       expect(overwrites.textContent).not.toMatch(/\.json/)
-      expect(overwrites.textContent).toContain('process isolation (jail)')
+      expect(overwrites.textContent).not.toMatch(/jail|skip-permissions|sandbox/i)
       expect(overwrites.textContent).toContain('restart the gateway')
       // The longer detail stays in the page hint only.
       expect(overwrites.textContent).not.toContain('disabled or paused')
@@ -825,6 +827,19 @@ describe('PortabilityTab replace-import confirmation', () => {
       await confirmAction('Import')
       await screen.findByText(/Import complete/)
       expect(importRequest(fetchMock)).toBe('/api/portability/import?mode=replace&include_settings=1')
+    })
+
+    it('says the picked files were installed, not merely added, when the box was ticked', async () => {
+      const { fetchMock } = await askToReplace({ includeSettings: true })
+      fetchMock.mockImplementation(async (url: string) => new Response(JSON.stringify(
+        url.includes('preview')
+          ? { ok: true, manifest: { version: 1, created_at: 't', hostname: 'h', user: 'u', contents: {} } }
+          : { ok: true, summary: { mode: 'replace', items: ['full replace'], settings_installed: ['config.json'] } },
+      ), { status: 200 }))
+      await confirmAction('Import')
+      const line = await screen.findByTestId('portability-import-warning')
+      expect(line.textContent).toContain('Installed from the archive: agent and gateway settings.')
+      expect(line.textContent).not.toContain('Added from the archive')
     })
 
     it('names the installed documents and warns about a foreign archive in the result', async () => {

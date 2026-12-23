@@ -27,6 +27,7 @@ const KEYS = [
   'import_settings_kept',
   'import_settings_kept_replace',
   'import_settings_not_installed',
+  'import_settings_added',
 ]
 
 function lookup(doc: unknown, key: string): unknown {
@@ -70,10 +71,10 @@ describe('portability settings-document copy', () => {
       expect(lookup(en, key), key).toContain('agent, approval, channel and automation settings')
       expect(lookup(en, key), key).not.toMatch(/\.json/)
     }
-    // Only the jail waits for a restart: agent.sandbox applies to the next session.
+    // Plain words: some settings wait for a restart, and the text names none of them.
     const dialog = lookup(en, 'replace_overwrites_settings_dialog') as string
-    expect(dialog).toContain('process isolation (jail)')
-    expect(dialog).not.toMatch(/sandbox/i)
+    expect(dialog).toContain('restart the gateway')
+    expect(dialog).not.toMatch(/jail|skip-permissions|sandbox|process isolation/i)
   })
 
   it('words the box tip by what the settings hold, and says only command hooks are disabled', () => {
