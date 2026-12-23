@@ -113,19 +113,31 @@ def find_tabs_tool(tools: Any) -> Optional[tuple[str, str]]:
 
 
 def single_page_browser(tools: Any) -> bool:
-    """A browser server with one page and no caller-ownable tab (puppeteer-style).
+    """A browser server with one page and no caller-ownable tab.
 
-    Read from the listing: a tool whose name ends in ``navigate`` and that takes
-    a ``url``, on a server with no tabs tool of the :func:`find_tabs_tool` shape.
+    Read from the listing, on a server with no tabs tool of the
+    :func:`find_tabs_tool` shape: a tool that takes a ``url`` and whose name ends
+    in ``navigate`` (puppeteer), or a ``*navigate_page`` beside a ``*select_page``
+    (chrome-devtools-mcp without page ids). The second acts on the page selected
+    last, whoever selected it; one that takes a ``pageId`` names its own page.
     """
     if not isinstance(tools, list) or find_tabs_tool(tools) is not None:
         return False
+    selects = any(
+        isinstance(t, dict) and str(t.get("name", "")).endswith("select_page") for t in tools
+    )
     for tool in tools:
-        if not isinstance(tool, dict) or not str(tool.get("name", "")).endswith("navigate"):
+        if not isinstance(tool, dict):
+            continue
+        name = str(tool.get("name", ""))
+        by_page = selects and name.endswith("navigate_page")
+        if not (by_page or name.endswith("navigate")):
             continue
         schema = tool.get("inputSchema")
         props = schema.get("properties") if isinstance(schema, dict) else None
-        if isinstance(props, dict) and "url" in props:
+        if not isinstance(props, dict) or "url" not in props:
+            continue
+        if not (by_page and "pageId" in props):
             return True
     return False
 
