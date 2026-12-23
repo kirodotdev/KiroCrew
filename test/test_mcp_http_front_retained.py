@@ -154,6 +154,7 @@ def test_the_lists_a_copy_asks_again_are_bounded(copy, monkeypatch):
         copy._note_given("tools/list", f'{{"cursor": {n}}}', "digest")
     copy._note_given("tools/list", "c" * (per_chat_record.MAX_LIST_KEY_BYTES + 1), "digest")
     assert [key[1] for key in copy.given_lists] == [f'{{"cursor": {n}}}' for n in (5, 6, 7)]
+    assert copy.unkept_lists == {"tools/list"}
 
 
 def test_an_engines_rule_frames_are_bounded(monkeypatch):
