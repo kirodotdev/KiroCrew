@@ -74,7 +74,7 @@ import { showsSubagentWork } from '../chat/sessionLane'
 import { CREW_GROUP_LABEL_KEY, isWakeOf } from '../../lib/crewWorkers'
 import { BotMessagingColumn } from './botMessaging/BotMessagingColumn'
 import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, useBotHomeStream } from './botMessaging/BotHomeStream'
-import { useOpenChannel } from './botMessaging/useBotMessaging'
+import { botMessagingView, useOpenChannel } from './botMessaging/useBotMessaging'
 import { useMoveToBackgroundShortcut } from '../chat/backgroundTasks/moveAllToBackground'
 
 /** The notice for a refused Fresh start, by the route's refusal code: queued
@@ -537,6 +537,9 @@ export function useMembersPageThreadView({
   // shortcut: so the chat's dot stays lit after a turn the home stream showed;
   // the client cannot tell which chat rows the stream presented (#57097).
   const homeStream = useBotHomeStream(active?.slug ?? '')
+  // A chat that stood in for a home channel stays this visit only: the next
+  // visit of the page opens each home channel as usual.
+  useEffect(() => () => botMessagingView.endVisit(), [])
   const workingChatShown = threadShown && !homeStream.pending && (!homeStream.channel || homeStream.transcript)
   // What the PANE may count as seen: the thread is shown AND nothing floats
   // over the chat. An overlay side panel (full width on a phone, a desktop overlay
@@ -655,7 +658,6 @@ export function MembersPageThreadColumn({
   // Bot messaging on: the stream under the header is the Bot's home channel,
   // or its own chat read only while the Working transcript switch is on.
   const home = useBotHomeStream(active?.slug ?? '')
-  // A reply the Bot wrote only in its chat: its transcript opens on that row.
   const { rosterQuery, loaded, loadError, members } = rosterRead
   const { crewAgentsQuery, closeCrewEditor, openCrewDangerZone, profileRegistryQuery } = crewEditing
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, setTeamDialog } = teamsRead
@@ -918,7 +920,7 @@ export function MembersPageThreadColumn({
                 <div style={{ paddingTop: betweenHeaderH > 0 ? headerInset : 0 }}>
                 <div ref={betweenHeaderRef} className="flex flex-col">
                 {/* A failed home open (not a missing route): the Bot's own chat shows below, said here. */}
-                {home.error && active && <BotHomeOpenFailed bot={active.slug} error={home.error} onRetry={home.retry} />}
+                {(home.error || home.ready) && active && <BotHomeOpenFailed bot={active.slug} error={home.error} ready={home.ready} onRetry={home.retry} />}
                 {/* The roster is folded into the switcher while a DM is open, so
                     every roster-only failure also needs a visible copy above the
                     thread. When the roster is pinned back on desktop its own copy
@@ -1228,10 +1230,6 @@ export function MembersPageThreadColumn({
                         // The Working transcript is a read-only debug view (owner's call).
                         readOnly={home.transcript}
                         readOnlyFooter={<TranscriptReadOnlyBar />}
-                        // The chat shown while the home channel failed to open:
-                        // a successful Retry, or the notice's Ask the agent,
-                        // swaps it out, so a staged quote goes with its draft.
-                        parkQuoteOnUnmount={!!home.error}
                         frameless
                         followContentWidth
                         // The DM is this page's main composer, so it owns the

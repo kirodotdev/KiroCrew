@@ -22738,7 +22738,9 @@
       "home_open_failed": "Не удалось открыть сообщения {{name}}. Вместо них показана рабочая запись.",
       "stop": "Остановить",
       "unanswered_here": "Ответа от {{name}} здесь нет.",
-      "unanswered_transcript": "Смотрите рабочую запись."
+      "unanswered_transcript": "Смотрите рабочую запись.",
+      "home_ready": "Сообщения {{name}} готовы.",
+      "open_home": "Открыть"
     },
     "automationsPage": {
       "group_time": "Время",

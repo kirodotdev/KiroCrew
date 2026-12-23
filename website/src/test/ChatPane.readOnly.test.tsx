@@ -96,7 +96,7 @@ import CrewComposer from '../pages/members/CrewComposer'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { COMPOSE_SEND_EVENT, type ComposeSendDetail } from '../components/chat/GrillCard'
-import { readPaneDraft, writePaneDraft } from '../utils/chatPaneDrafts'
+import { writePaneDraft } from '../utils/chatPaneDrafts'
 import { formatToken } from '../utils/pasteTokens'
 
 let SLOT = 'member-radar-ro-0'
@@ -109,7 +109,7 @@ const THROTTLED = 'Bedrock is throttling requests. Try: (1) wait a few seconds a
 const QUESTIONS = [{ question: 'Which color?', header: 'COLOR', options: [{ label: 'Teal' }, { label: 'Amber' }] }]
 const STARTERS = ['Summarize my inbox']
 
-function renderPane(rows: Row[], { readOnly, focused, parkQuoteOnUnmount }: { readOnly?: boolean; focused?: boolean; parkQuoteOnUnmount?: boolean } = {}) {
+function renderPane(rows: Row[], { readOnly, focused }: { readOnly?: boolean; focused?: boolean } = {}) {
   ;(globalThis as { __detail?: unknown }).__detail = { messages: rows, running: false, has_more: false, total: rows.length }
   const chat = chatReducer(undefined, { type: '@@init' })
   const store = configureStore({
@@ -138,7 +138,6 @@ function renderPane(rows: Row[], { readOnly, focused, parkQuoteOnUnmount }: { re
               composerInput={CrewComposer}
               crewmate={{ name: 'Radar', starters: STARTERS }}
               focused={focused}
-              parkQuoteOnUnmount={parkQuoteOnUnmount}
               {...(readOnly ? { readOnly: true, readOnlyFooter: <div data-testid="ro-footer">read only</div> } : {})}
             />
           </MemoryRouter>
@@ -327,26 +326,6 @@ describe('ChatPane readOnly, cards that post', () => {
     writePaneDraft(SLOT, { text: '', files: ['/w/shot.png'], pastes: [] })
     const view = renderPane(ERRORED, { readOnly: true })
     expect(await view.findByTestId('chat-pane-read-only-kept-answer')).toHaveTextContent('/w/shot.png')
-  })
-})
-
-describe('ChatPane parkQuoteOnUnmount (the Bot page\'s fallback chat, swapped out by Retry or Ask the agent)', () => {
-  async function stageQuoteThenUnmount(parkQuoteOnUnmount?: boolean) {
-    writePaneDraft(SLOT, { text: '', files: [], pastes: [] })
-    const view = renderPane(ERRORED, { parkQuoteOnUnmount })
-    await view.findByText('On it.')
-    fireEvent.click(view.getAllByTestId('quote-message')[0])
-    await waitFor(() => expect(view.container.textContent).toContain('On it.'))
-    view.unmount()
-    return readPaneDraft(SLOT).text
-  }
-
-  it('parks a staged quote with the slot\'s draft as quoted text', async () => {
-    expect(await stageQuoteThenUnmount(true)).toMatch(/^> /)
-  })
-
-  it('leaves every other pane as today: the stage goes with the pane', async () => {
-    expect(await stageQuoteThenUnmount()).toBe('')
   })
 })
 

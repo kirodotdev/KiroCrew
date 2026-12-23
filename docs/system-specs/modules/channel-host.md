@@ -523,16 +523,19 @@ longer its parent.
   `PUT bots/{bot}/home` answered 404 (a gateway without home channels) keeps today's
   chat; any other failure shows that chat under one plain sentence ("Couldn't open
   radar's messages. Showing its working transcript instead.") and Retry, with no
-  Ask the agent. That chat, opted in as it mounts (ChatPane's
-  `parkQuoteOnUnmount`, read once per slot it shows), parks its draft and any
-  staged quote when it is swapped out (a successful Retry, or leaving the page),
-  and marks that very draft handed off; the home stream, once open, takes it
-  into its composer verbatim (`takeHandedOffDraft`), and a draft changed since,
-  or an empty fallback, hands nothing. Attached files stay with the Bot's chat,
-  whose read-only footer lists them with the text. The home composer's draft is kept
+  Ask the agent. Once that chat has stood in during a visit of the page, it
+  stays until the reader presses Open: a Retry, a refetch or a reopen that opens
+  the channel only shows "radar's messages are ready." with Open
+  (`useBotHomeStream`'s `ready`, `botMessagingView.fallback`). Leaving by Open is
+  leaving a chat as on main: its draft stays parked in that chat, and its
+  read-only transcript footer lists it (collapsed pastes spelled out, files
+  named); a staged quote is dropped, as `useMessageQuote` drops it on any switch.
+  Nothing hands a draft from the Bot's chat to the home composer. The home composer's draft is kept
   per channel in the tab's sessionStorage, so a reload keeps it. The header's
-  switch is the only Working transcript control (2026-12-21 owner decision); the
-  transcript's footer draws no label of its own.
+  switch is the only Working transcript control (the owner's call in review); the
+  transcript's footer draws no label of its own. A post goes out as typed
+  (only the blank check trims, and trailing blank lines are left out), so an
+  indented first line stays code.
 - **Approvals.** A Kiro bot messaging bot's tool prompts are answered in the dashboard, as
   every channel server's are (below).
 

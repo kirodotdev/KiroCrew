@@ -29,33 +29,48 @@ import { slotRowByKey } from '../../../store/slotIndex'
 import HeaderControl from '../HeaderControl'
 import { Conversation } from './BotMessagingView'
 import { BotHomeUnanswered } from './BotHomeUnanswered'
-import { botMessagingView, getBotMessagingDraft, setBotMessagingDraft, useBotHome, useBotMessagingUsers, useBotMessagingView, useOpenChannel } from './useBotMessaging'
-import { takeHandedOffDraft } from '../../../components/useParkQuoteOnUnmount'
-import { writePaneDraft } from '../../../utils/chatPaneDrafts'
-import { expandAll } from '../../../utils/pasteTokens'
+import { botMessagingView, useBotHome, useBotHomeOn, useBotMessagingUsers, useBotMessagingView, useOpenChannel } from './useBotMessaging'
 
 /** What the Bot page asks: show the home stream, today's chat (a gateway with no
- *  home channels), or the open's failure with a retry. */
-export function useBotHomeStream(bot: string): { channel: string | null; pending: boolean; transcript: boolean; error: Error | null; retry: () => void } {
+ *  home channels), or the open's failure with a retry. Once the Bot's own chat
+ *  has stood in for a failed open this visit, it stays on screen until the
+ *  reader presses Open (*ready*: the channel is there now): no Retry, refetch
+ *  or later open swaps it out from under a draft. */
+export function useBotHomeStream(bot: string): { channel: string | null; pending: boolean; transcript: boolean; error: Error | null; ready: boolean; retry: () => void } {
   const home = useBotHome(bot)
-  const { transcript } = useBotMessagingView()
-  if (home.unsupported) return { channel: null, pending: false, transcript: false, error: null, retry: home.retry }
-  return { channel: home.id, pending: home.pending, transcript: !!home.id && transcript === bot, error: home.error, retry: home.retry }
+  const on = useBotHomeOn()
+  const { transcript, fallback } = useBotMessagingView()
+  const standIn = on && !!bot && !home.unsupported && !home.pending && !home.id
+  useEffect(() => { if (standIn) botMessagingView.showFallback(bot) }, [standIn, bot])
+  if (home.unsupported) return { channel: null, pending: false, transcript: false, error: null, ready: false, retry: home.retry }
+  if (on && (standIn || fallback.includes(bot))) return { channel: null, pending: false, transcript: false, error: home.id ? null : home.error, ready: !!home.id, retry: home.retry }
+  return { channel: home.id, pending: home.pending, transcript: !!home.id && transcript === bot, error: home.error, ready: false, retry: home.retry }
 }
 
 /** The home channel could not be opened (not a missing route, for one the
  *  server is blocked by policy or not started yet): said above the Bot's own
- *  chat, which the page shows meanwhile, with a retry. */
-export function BotHomeOpenFailed({ bot, error, onRetry }: { bot: string; error: Error; onRetry: () => void }) {
+ *  chat, which the page shows meanwhile, with a retry. Once it opens (*ready*),
+ *  one line says so with Open: the chat stays until the reader presses it, and
+ *  leaves as any chat does, its draft parked in it, a staged quote dropped. */
+export function BotHomeOpenFailed({ bot, error, ready, onRetry }: { bot: string; error: Error | null; ready: boolean; onRetry: () => void }) {
   const { t } = useTranslation()
   const name = useBotMessagingUsers().name(bot)
-  // One plain sentence and Retry (2026-12-21 decision): what failed and what
-  // shows instead, with no reason on screen and no Ask the agent. A Retry that
-  // opens the channel swaps the chat below out: it parks its draft, quote too
-  // (`parkQuoteOnUnmount`), and the home stream takes it.
+  if (ready) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 px-4 pb-2 text-[12.5px] text-muted" role="status" data-testid="bot-home-ready">
+        <span className="min-w-0">{t('pages.botMessaging.home_ready', { name })}</span>
+        <Btn onClick={() => botMessagingView.openHome(bot)} data-testid="bot-home-ready-open">{t('pages.botMessaging.open_home')}</Btn>
+      </div>
+    )
+  }
+  if (!error) return null
+  // One plain sentence and Retry: what failed and what shows instead, with no
+  // reason on screen.
   const message = error.message || t('pages.botMessaging.read_failed')
   return (
     <div className="flex flex-wrap items-center gap-2 px-4 pb-2" data-testid="bot-home-open-failed">
+      {/* No hand-off: it leaves the page, and the Bot chat below would lose its
+          staged quote (useMessageQuote keeps it in the pane only). */}
       <ErrorNotice variant="inline" askAgent={false} message={t('pages.botMessaging.home_open_failed', { name })} className="min-w-0" />
       {/* The connection banner owns Retry while the gateway is out. */}
       <HiddenWhileWaiting message={message}>
@@ -89,7 +104,7 @@ function StatusLine({ bot, slotKey, activity, needsYou }: { bot: string; slotKey
         draft (kept per channel), and Ask the agent leaves the page. */}
     <ErrorNotice variant="inline" askAgent={false} className="mx-4 mt-2" title={stop.stopErrorDetail ? stop.stopError : undefined} message={stop.stopErrorDetail || stop.stopError} onDismiss={stop.dismissStopError} testId="bot-home-stop-error" />
     {/* Only while the Bot works or waits: the way to its transcript is the
-        header's Working transcript switch (2026-12-21 decision). */}
+        header's Working transcript switch. */}
     {(needsYou || working) && (
     <div className="flex items-center gap-2 px-4 pt-2 text-[12.5px] text-muted" data-testid="bot-home-status-line" data-working={working || undefined}>
       {needsYou ? (
@@ -115,7 +130,8 @@ function StatusLine({ bot, slotKey, activity, needsYou }: { bot: string; slotKey
     </div>
     )}
     {/* The Bot's background jobs, with their Stop, Stop all and Hide, above its
-        composer as in its chat (2026-12-21 decision); off with that preview. */}
+        composer as in its chat (docs/decisions/2026-12-21-a-bots-chat-draws-the-background-tasks-bar.md);
+        off with that preview. */}
     {slotKey && (
       <div className="max-h-[50svh] overflow-y-auto pt-1" data-testid="bot-home-activity-dock">
         <ActivityDock key={slotKey} slot={slotKey} showSubagents={false} showTasks panelLinks={false} />
@@ -154,23 +170,6 @@ export function BotHomeStream({ bot, slotKey, channelId, topInset, activity, cov
     return () => { window.removeEventListener('focus', reload); window.removeEventListener('mc-config-changed', reload) }
   }, [])
   const column = chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, useIsMobile())
-  // The chat shown while this channel failed to open hands its draft over
-  // here (a successful Retry, or a return to the page once it opens): what was
-  // typed there, with its pastes spelled out and any quote, joins this
-  // composer, the page's one composer now. Its files stay with the Bot's chat,
-  // whose read-only footer lists them: this composer takes none.
-  useEffect(() => {
-    const handed = takeHandedOffDraft(slotKey)
-    if (!handed) return
-    // Both drafts verbatim (a code block keeps its indentation); trimmed only
-    // to tell a blank one.
-    const text = expandAll(handed.text, handed.pastes)
-    if (text.trim()) {
-      const kept = getBotMessagingDraft(channelId)
-      setBotMessagingDraft(channelId, kept.trim() ? [kept, text].join('\n\n') : text)
-    }
-    if (handed.files.length) writePaneDraft(slotKey, { text: '', files: handed.files, pastes: [] })
-  }, [slotKey, channelId])
   return (
     <div
       className="relative flex h-full min-h-0 min-w-0"

@@ -319,8 +319,10 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   // reopened mid-send never offers it again; a failed send puts it back, ahead
   // of anything typed meanwhile, to retry.
   const send = async () => {
-    const v = text.trim()
-    if (!v || sending) return
+    // Posted as typed: an indented first line stays a code block. Only the
+    // blank check trims, and trailing blank lines are left out.
+    if (!text.trim() || sending) return
+    const v = text.trimEnd()
     const sent = text
     setSending(true)
     setSendFailed(false)

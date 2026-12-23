@@ -352,8 +352,11 @@ interface View {
   /** The transcript was opened to answer the Bot's waiting card: take the
    *  reader to it once it is drawn. */
   answer: boolean
+  /** The Bots whose own chat stood in for a home channel that failed to open,
+   *  this visit of the page: it stays until the reader presses Open. */
+  fallback: readonly string[]
 }
-let view: View = { open: null, newOpen: false, transcript: null, answer: false }
+let view: View = { open: null, newOpen: false, transcript: null, answer: false, fallback: [] }
 const viewListeners = new Set<() => void>()
 const setView = (next: Partial<View>) => { view = { ...view, ...next }; viewListeners.forEach(l => l()) }
 const subscribeView = (l: () => void) => { viewListeners.add(l); return () => { viewListeners.delete(l) } }
@@ -370,6 +373,12 @@ export const botMessagingView = {
   /** Open *bot*'s transcript at the card its turn waits on. */
   answerInTranscript(bot: string) { setView({ transcript: bot, answer: true }) },
   answered() { setView({ answer: false }) },
+  /** *bot*'s own chat is on screen in place of its home channel. */
+  showFallback(bot: string) { if (!view.fallback.includes(bot)) setView({ fallback: [...view.fallback, bot] }) },
+  /** The reader pressed Open: *bot*'s home channel takes its chat's place. */
+  openHome(bot: string) { if (view.fallback.includes(bot)) setView({ fallback: view.fallback.filter(b => b !== bot) }) },
+  /** The page closed: the next visit opens each home channel as usual. */
+  endVisit() { if (view.fallback.length) setView({ fallback: [] }) },
 }
 
 // ── Unsent drafts (view state too) ───────────────────────────────────────

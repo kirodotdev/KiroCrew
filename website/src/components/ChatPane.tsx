@@ -118,7 +118,6 @@ import { ChatPaneAgentMenu, ChatPaneModelMenu, ChatPaneProjectMenu } from './Cha
 import { useChatPaneSend } from './useChatPaneSend'
 import { useChatPaneStop, useChatPaneRunSync } from './useChatPaneTurnControl'
 import { useChatPaneContinue } from './useChatPaneContinue'
-import { useParkQuoteOnUnmount } from './useParkQuoteOnUnmount'
 import { READ_ONLY_DROP, READ_ONLY_RESUME, ReadOnlyApprovalCard, useReadOnlyTranscriptGuard } from './ChatPaneReadOnly'
 import { useChatPaneRenderers, ChatPaneAboveRows } from './ChatPaneTranscript'
 import { useQuoteJump } from '../pages/chat/useQuoteJump'
@@ -197,7 +196,6 @@ export default function ChatPane({
   appSessionControls = false,
   readOnly = false,
   readOnlyFooter,
-  parkQuoteOnUnmount = false,
 }: ChatPaneProps) {
   const dispatch = useAppDispatch()
   const provider = useProvider()
@@ -865,7 +863,6 @@ export default function ChatPane({
     slotKey, crewmate, dispatch, draft, composerRef, busy, running, paneSlot, scrollToBottom, openSideChat, agentLocked, paneAgentName, pendingQuestion, markCrewmateSent, announceSent,
   })
   const { recoverInto: recoverQuoteInto } = messageQuote
-  useParkQuoteOnUnmount(parkQuoteOnUnmount, messageQuote.pendingQuote, slotKey, slotKeyRef)
   // A Bot's conversation starters stand in an empty chat only: nothing said (the
   // transcript is loaded and holds no row, the Bot's own filter included), no turn
   // running or awaited, and no notice owning the pane. A press sends that prompt.

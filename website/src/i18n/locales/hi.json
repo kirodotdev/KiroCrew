@@ -21704,7 +21704,9 @@
       "home_open_failed": "{{name}} के संदेश नहीं खुल सके। इसकी जगह उसका कार्य लॉग दिख रहा है।",
       "stop": "रोको",
       "unanswered_here": "{{name}} ने यहाँ जवाब नहीं दिया।",
-      "unanswered_transcript": "कार्य लॉग देखो।"
+      "unanswered_transcript": "कार्य लॉग देखो।",
+      "home_ready": "{{name}} के संदेश तैयार हैं।",
+      "open_home": "खोलो"
     },
     "automationsPage": {
       "group_time": "समय",

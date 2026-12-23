@@ -3896,7 +3896,9 @@
       "home_open_failed": "Couldn't open {{name}}'s messages. Showing its working transcript instead.",
       "stop": "Stop",
       "unanswered_here": "{{name}} hasn't replied here.",
-      "unanswered_transcript": "See the working transcript."
+      "unanswered_transcript": "See the working transcript.",
+      "home_ready": "{{name}}'s messages are ready.",
+      "open_home": "Open"
     },
     "agentsPage": {
       "failed": "Failed"

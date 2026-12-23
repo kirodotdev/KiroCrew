@@ -21704,7 +21704,9 @@
       "home_open_failed": "{{name}}-এর বার্তাগুলো খোলা যায়নি। তার বদলে এর কাজের ট্রান্সক্রিপ্ট দেখানো হচ্ছে।",
       "stop": "থামাও",
       "unanswered_here": "{{name}} এখানে উত্তর দেয়নি।",
-      "unanswered_transcript": "কাজের ট্রান্সক্রিপ্ট দেখুন।"
+      "unanswered_transcript": "কাজের ট্রান্সক্রিপ্ট দেখুন।",
+      "home_ready": "{{name}}-এর বার্তাগুলো প্রস্তুত।",
+      "open_home": "খুলুন"
     },
     "automationsPage": {
       "group_time": "সময়",

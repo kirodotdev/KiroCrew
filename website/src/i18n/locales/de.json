@@ -21704,7 +21704,9 @@
       "home_open_failed": "Die Nachrichten von {{name}} ließen sich nicht öffnen. Stattdessen siehst du das Arbeitsprotokoll.",
       "stop": "Stoppen",
       "unanswered_here": "{{name}} hat hier nicht geantwortet.",
-      "unanswered_transcript": "Sieh im Arbeitsprotokoll nach."
+      "unanswered_transcript": "Sieh im Arbeitsprotokoll nach.",
+      "home_ready": "Die Nachrichten von {{name}} sind bereit.",
+      "open_home": "Öffnen"
     },
     "automationsPage": {
       "group_time": "Zeit",

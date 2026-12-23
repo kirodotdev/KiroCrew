@@ -204,9 +204,4 @@ export interface ChatPaneProps {
    *  waiting turn needs stay. *readOnlyFooter* takes the composer's place. */
   readOnly?: boolean
   readOnlyFooter?: React.ReactNode
-  /** Opt-in, for a host that swaps the pane out on its own: a staged quote is
-   *  parked with the slot's draft as quoted text when the pane unmounts, and
-   *  the draft is marked handed off (`useParkQuoteOnUnmount`). Read once, as
-   *  the pane starts showing a slot. */
-  parkQuoteOnUnmount?: boolean
 }

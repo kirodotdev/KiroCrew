@@ -22438,7 +22438,9 @@
       "home_open_failed": "{{name}} mesajları açılamadı. Bunun yerine çalışma dökümü gösteriliyor.",
       "stop": "Durdur",
       "unanswered_here": "{{name}} burada yanıt vermedi.",
-      "unanswered_transcript": "Çalışma dökümüne bakın."
+      "unanswered_transcript": "Çalışma dökümüne bakın.",
+      "home_ready": "{{name}} mesajları hazır.",
+      "open_home": "Aç"
     },
     "automationsPage": {
       "group_time": "Zaman",

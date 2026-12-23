@@ -20,6 +20,8 @@
  *                               tool approval and a question, both answerable, no composer
  *   bot-home-open-failed        the home open answered 500: radar's own chat under one
  *                               plain sentence and Retry
+ *   bot-home-ready              the open failed, then Retry opened it: radar's chat stays
+ *                               under "radar's messages are ready." and Open
  *   bot-home-kept-draft         the read-only transcript holding an unsent draft (an
  *                               answer handed back): its footer shows the text to copy
  *   bot-home-phone              a 390px window: the stream and its composer
@@ -50,7 +52,7 @@ function check(name, ok, detail) {
 const json = (route, body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
 
 /** radar's Bot page. *working*: its turn runs a tool (the store's tool frame). */
-async function newPage({ theme = 'dark', flag = true, working = false, viewport = { width: 1600, height: 940 }, member = 'radar', waiting = false, homeFail = false, draft = '', homeMsgs = null } = {}) {
+async function newPage({ theme = 'dark', flag = true, working = false, viewport = { width: 1600, height: 940 }, member = 'radar', waiting = false, homeFail = false, homeFailOnce = false, draft = '', homeMsgs = null } = {}) {
   const page = await browser.newPage({ viewport, deviceScaleFactor: 1 })
   // The chat's parked draft, as the pane keeps it for this tab.
   if (draft) await page.addInitScript((d) => sessionStorage.setItem('mc-pane-drafts', JSON.stringify({ 'member-radar': { text: d, files: [], pastes: [] } })), draft)
@@ -60,7 +62,8 @@ async function newPage({ theme = 'dark', flag = true, working = false, viewport 
   const recent = Math.floor(Date.now() / 1000) - 120
   const members = MEMBERS.map(m => (m.slug === 'radar' ? { ...m, running: working || waiting, last_active_ts: recent } : m.last_active_ts ? { ...m, last_active_ts: recent - 600 } : m))
   await page.route(u => /^\/(api|v1)\//.test(new URL(u).pathname), async route => {
-    if (homeFail && route.request().method() === 'PUT' && /\/bots\/[^/]+\/home$/.test(new URL(route.request().url()).pathname)) {
+    if ((homeFail || homeFailOnce) && route.request().method() === 'PUT' && /\/bots\/[^/]+\/home$/.test(new URL(route.request().url()).pathname)) {
+      homeFailOnce = false
       return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'bot messaging host is not running' }) })
     }
     // A short home channel: these posts only.
@@ -287,6 +290,24 @@ for (const theme of ['light', 'dark']) {
   check('kept draft', /Patch bump, then push the tag\./.test(text) && composer === 0, `"${text.trim()}" textareas=${composer}`)
   await page.waitForTimeout(400)
   await page.screenshot({ path: `${OUT}/bot-home-kept-draft.png` })
+  await page.close()
+}
+
+// The open failed, then Retry opened the channel: the chat stays, one line says
+// the channel is ready, and only Open swaps it.
+{
+  const page = await newPage({ homeFailOnce: true })
+  await panelToSessions(page)
+  await page.getByTestId('bot-home-open-retry').click()
+  await page.getByTestId('bot-home-ready').waitFor()
+  const stream = await page.getByTestId('bot-home-stream').count()
+  const said = ((await page.getByTestId('bot-home-ready').textContent()) || '').replace('Open', '').trim()
+  check('ready line', stream === 0 && said === "radar's messages are ready.", `home stream=${stream} line="${said}"`)
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: `${OUT}/bot-home-ready.png` })
+  await page.getByTestId('bot-home-ready-open').click()
+  await page.getByTestId('bot-home-stream').waitFor()
+  check('ready open', true, 'Open shows the home stream')
   await page.close()
 }
 

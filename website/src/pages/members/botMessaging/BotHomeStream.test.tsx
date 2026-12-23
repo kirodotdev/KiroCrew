@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, act, cleanup, fireEvent, within, renderHook, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { Provider } from 'react-redux'
 
@@ -23,9 +23,7 @@ import { SOFT_STOP_DEBOUNCE_MS } from '../../chat/types'
 import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, useBotHomeStream } from './BotHomeStream'
 import { botMessagingView, setBotMessagingDraft } from './useBotMessaging'
-import { __resetHandedOffForTests, useParkQuoteOnUnmount } from '../../../components/useParkQuoteOnUnmount'
 import { __resetPaneDraftsForTests, readPaneDraft, writePaneDraft } from '../../../utils/chatPaneDrafts'
-import { formatToken } from '../../../utils/pasteTokens'
 
 const HOME: Conversation = {
   id: 'home-momo', kind: 'channel', name: 'home-momo', homeOf: 'momo', members: ['owner', 'p-joe', 'momo'], unread: 0, listen: { momo: 'all' },
@@ -60,7 +58,7 @@ afterEach(() => {
   cleanup()
   botMessagingView.setTranscript(null)
   setBotMessagingDraft('home-momo', '')
-  __resetHandedOffForTests()
+  botMessagingView.endVisit()
   __resetPaneDraftsForTests()
   localStorage.clear()
   vi.restoreAllMocks()
@@ -310,20 +308,67 @@ describe('Bot home stream', () => {
     expect(result.current).toMatchObject({ channel: null, pending: false, transcript: false, error: null })
   })
 
-  it('says any other failed open, and its retry opens the channel', async () => {
+  /** One client for the whole test, so a remount reads the same cache (a reopen). */
+  const sharedWrap = () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return ({ children }: { children: ReactNode }) => (
+      <Provider store={store}><QueryClientProvider client={qc}><MemoryRouter>{children}</MemoryRouter></QueryClientProvider></Provider>
+    )
+  }
+
+  it('once its chat stood in, a Retry that opens the channel only says it is ready: Open swaps', async () => {
     const open = vi.spyOn(botMessagingApi, 'openHome').mockRejectedValueOnce(new ApiError(503, 'starting', ''))
     const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
     await waitFor(() => expect(result.current.error).not.toBeNull())
     expect(result.current.channel).toBeNull()
     await act(async () => { result.current.retry() })
-    await waitFor(() => expect(result.current.channel).toBe('home-momo'))
-    expect(result.current.error).toBeNull()
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    expect(result.current).toMatchObject({ channel: null, error: null })
     expect(open).toHaveBeenCalledTimes(2)
+    act(() => { botMessagingView.openHome('momo') })
+    expect(result.current).toMatchObject({ channel: 'home-momo', ready: false })
+  })
+
+  it('an automatic refetch that opens the channel does not swap the chat either', async () => {
+    vi.spyOn(botMessagingApi, 'openHome').mockRejectedValueOnce(new ApiError(503, 'starting', ''))
+    const w = sharedWrap()
+    const { result } = renderHook(() => ({ home: useBotHomeStream('momo'), qc: useQueryClient() }), { wrapper: w })
+    await waitFor(() => expect(result.current.home.error).not.toBeNull())
+    await act(async () => { await result.current.qc.refetchQueries() })
+    await waitFor(() => expect(result.current.home.ready).toBe(true))
+    expect(result.current.home.channel).toBeNull()
+  })
+
+  it('reopening the Bot in the same visit keeps its chat until Open, and the next visit opens the channel', async () => {
+    vi.spyOn(botMessagingApi, 'openHome').mockRejectedValueOnce(new ApiError(503, 'starting', ''))
+    const w = sharedWrap()
+    const first = renderHook(() => useBotHomeStream('momo'), { wrapper: w })
+    await waitFor(() => expect(first.result.current.error).not.toBeNull())
+    first.unmount()
+    // Back on the Bot: the errored open is read again, and succeeds.
+    const again = renderHook(() => useBotHomeStream('momo'), { wrapper: w })
+    await waitFor(() => expect(again.result.current.ready).toBe(true))
+    expect(again.result.current.channel).toBeNull()
+    again.unmount()
+    act(() => { botMessagingView.endVisit() })
+    const next = renderHook(() => useBotHomeStream('momo'), { wrapper: w })
+    await waitFor(() => expect(next.result.current.channel).toBe('home-momo'))
+  })
+
+  it('says the channel is ready with Open, which leaves the Bot chat\'s parked draft where it is', async () => {
+    writePaneDraft('member-momo', { text: 'half typed', files: [], pastes: [] })
+    render(<BotHomeOpenFailed bot="momo" error={null} ready onRetry={vi.fn()} />, { wrapper: wrap })
+    const line = screen.getByTestId('bot-home-ready')
+    await waitFor(() => expect(line).toHaveTextContent("Momo's messages are ready."))
+    const open = vi.spyOn(botMessagingView, 'openHome')
+    fireEvent.click(within(line).getByTestId('bot-home-ready-open'))
+    expect(open).toHaveBeenCalledWith('momo')
+    expect(readPaneDraft('member-momo').text).toBe('half typed')
   })
 
   it('a failed open says so in one sentence, with Retry, and no reason on screen', async () => {
     const onRetry = vi.fn()
-    render(<BotHomeOpenFailed bot="momo" error={new ApiError(503, 'bot messaging host is not running', '')} onRetry={onRetry} />, { wrapper: wrap })
+    render(<BotHomeOpenFailed bot="momo" error={new ApiError(503, 'bot messaging host is not running', '')} ready={false} onRetry={onRetry} />, { wrapper: wrap })
     const notice = screen.getByTestId('bot-home-open-failed')
     await waitFor(() => expect(notice.textContent).toContain("Couldn't open Momo's messages. Showing its working transcript instead."))
     expect(notice.textContent).not.toContain('not running')
@@ -407,13 +452,6 @@ describe('Bot home stream', () => {
     act(() => { store.dispatch(sseSlots([] as never)) })
   })
 
-  /** A fallback chat of member-momo that unmounts: *on* at its first render, then *later*. */
-  const fallbackLeaves = (quote: { role: 'assistant'; text: string } | null, on = true, later = on) => {
-    const ref = { current: 'member-momo' }
-    const pane = renderHook(({ armed }) => useParkQuoteOnUnmount(armed, quote as never, 'member-momo', ref), { initialProps: { armed: on } })
-    pane.rerender({ armed: later })
-    pane.unmount()
-  }
   const homeBox = async () => {
     render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
     const box = await screen.findByTestId('bot-messaging-input') as HTMLTextAreaElement
@@ -421,51 +459,25 @@ describe('Bot home stream', () => {
     return box
   }
 
-  it('takes the draft the fallback chat handed off: text, spelled-out paste and quote join the home composer', async () => {
-    const block = { id: 'p-h-1', seq: 1, lines: 2, content: 'log line 1\nlog line 2' }
-    writePaneDraft('member-momo', { text: `half typed ${formatToken(block)}`, files: ['/w/shot.png'], pastes: [block] })
-    fallbackLeaves({ role: 'assistant', text: 'On it.' })
+  it('posts a home message as typed: an indented first line keeps its indentation', async () => {
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue({ ...LATER, id: 9, by: 'owner', text: 'x' })
     const box = await homeBox()
-    await waitFor(() => expect(box.value).toMatch(/^> On it\./))
-    expect(box.value).toContain('half typed log line 1\nlog line 2')
-    // The files stay with the Bot's chat (its read-only footer lists them); the text moved.
-    expect(readPaneDraft('member-momo')).toMatchObject({ text: '', files: ['/w/shot.png'] })
+    const code = '    const x = 1\n    const y = 2'
+    fireEvent.change(box, { target: { value: code, selectionStart: code.length } })
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    expect(post).toHaveBeenCalledWith('home-momo', code)
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
   })
 
-  it('a Retry in flight (the error cleared before the swap) still hands the quote and draft off', async () => {
-    writePaneDraft('member-momo', { text: 'my reply', files: [], pastes: [] })
-    fallbackLeaves({ role: 'assistant', text: 'On it.' }, true, false)
+  it('posts nothing for a blank message', async () => {
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue({ ...LATER, id: 9, by: 'owner', text: 'x' })
     const box = await homeBox()
-    await waitFor(() => expect(box.value).toMatch(/^> On it\./))
-    expect(box.value).toContain('my reply')
+    fireEvent.change(box, { target: { value: '   \n ', selectionStart: 5 } })
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    expect(post).not.toHaveBeenCalled()
   })
 
-  it('joins both drafts verbatim: an indented code block keeps its indentation', async () => {
-    setBotMessagingDraft('home-momo', 'First paragraph.')
-    writePaneDraft('member-momo', { text: '    const x = 1\n    const y = 2', files: [], pastes: [] })
-    fallbackLeaves(null)
-    const box = await homeBox()
-    await waitFor(() => expect(box.value).toBe('First paragraph.\n\n    const x = 1\n    const y = 2'))
-  })
-
-  it('an empty fallback leaves no hand-off, so a later draft of the Bot\'s own chat stays there', async () => {
-    fallbackLeaves(null)
-    writePaneDraft('member-momo', { text: 'for the Bot alone', files: [], pastes: [] })
-    const box = await homeBox()
-    expect(box.value).toBe('')
-    expect(readPaneDraft('member-momo').text).toBe('for the Bot alone')
-  })
-
-  it('a hand-off whose draft was replaced since takes nothing', async () => {
-    writePaneDraft('member-momo', { text: 'fallback text', files: [], pastes: [] })
-    fallbackLeaves(null)
-    writePaneDraft('member-momo', { text: 'written later in the Bot chat', files: [], pastes: [] })
-    const box = await homeBox()
-    expect(box.value).toBe('')
-    expect(readPaneDraft('member-momo').text).toBe('written later in the Bot chat')
-  })
-
-  it('leaves a draft no fallback chat handed off where it is', async () => {
+  it('the home stream takes nothing from the Bot chat\'s parked draft', async () => {
     writePaneDraft('member-momo', { text: 'for the Bot alone', files: [], pastes: [] })
     const box = await homeBox()
     expect(box.value).toBe('')

@@ -96,6 +96,16 @@ describe('Bot messaging channel pane', () => {
     await act(async () => {})
   })
 
+  it('posts a channel message as typed: an indented first line keeps its indentation', async () => {
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue({ id: 9, by: 'owner', ts: 2, text: 'x', reacts: {} })
+    renderPane()
+    await screen.findByText('hi')
+    const box = await typeInBox('    npm run build')
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    expect(post).toHaveBeenCalledWith('team', '    npm run build')
+    await act(async () => {})
+  })
+
   it('with Ctrl/Cmd+Enter as the new-line key, Ctrl+Enter adds a line and posts nothing; Return posts', async () => {
     localStorage.setItem('mc-chat-config', JSON.stringify({ sendOnEnter: 'enter-ctrl-newline' }))
     onTestFinished(() => { localStorage.removeItem('mc-chat-config') })

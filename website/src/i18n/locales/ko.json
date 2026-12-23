@@ -21187,7 +21187,9 @@
       "home_open_failed": "{{name}}의 메시지를 열 수 없습니다. 대신 작업 기록을 보여 줍니다.",
       "stop": "중지",
       "unanswered_here": "{{name}}이(가) 여기에 답하지 않았습니다.",
-      "unanswered_transcript": "작업 기록을 확인하세요."
+      "unanswered_transcript": "작업 기록을 확인하세요.",
+      "home_ready": "{{name}}의 메시지가 준비되었습니다.",
+      "open_home": "열기"
     },
     "automationsPage": {
       "group_time": "시간",
