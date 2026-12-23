@@ -815,45 +815,72 @@ def test_the_token_cap_bounds_model_input(store, monkeypatch) -> None:
     assert receipt.budget_skipped == 1 and receipt.model_tokens == 0
 
 
-def test_work_state_keys_are_proposed(store) -> None:
+def test_work_state_rows_read_the_key_and_value(store) -> None:
     _put(store, "project.kirocrew.pr_35231_status", "green, awaiting review")
     _put(store, "project.kirocrew.memory_rfc_next_action", "rebase onto main")
+    _put(store, "project.kirocrew.f150_fixer_awaiting_decision", "awaiting human yes/no")
+    _put(
+        store,
+        "project.kirocrew.mood_music_app_pr_10_design_decision_final",
+        "Use the compact player design after launch",
+    )
+    _put(
+        store,
+        "project.kirocrew.bot_trust_after_restart_pr_changes",
+        "Restarting clears trust because approvals bind to one process",
+    )
     _put(store, "project.kirocrew.frontend_path", "~/workspace/KiroCrew/website")
     _run(store)
     keys = sorted(k for ks in _kinds(store).get(md.KIND_STATE, []) for k in ks)
-    assert keys == ["project.kirocrew.memory_rfc_next_action", "project.kirocrew.pr_35231_status"]
+    assert keys == [
+        "project.kirocrew.f150_fixer_awaiting_decision",
+        "project.kirocrew.memory_rfc_next_action",
+        "project.kirocrew.pr_35231_status",
+    ]
 
 
 @pytest.mark.parametrize(
-    ("key", "want"),
+    ("key", "value", "want"),
     [
-        # Owner spot-check: durable decisions and contracts wrongly proposed.
-        ("project.kirocrew.prepare_pr.rule_files_decision", False),
-        ("project.kirocrew.ci.error_code_contract_gate", False),
-        ("project.kirocrew.ci.fork_pr_workflow_approval", False),
-        # Nearby durable decisions about a PR, CI, issue or branch topic.
-        ("project.kirocrew.ci.merge_queue_policy", False),
-        ("project.kirocrew.pr_review.override_rule", False),
-        ("project.kirocrew.issue_triage_convention", False),
-        ("project.kirocrew.branch_naming_pattern", False),
-        # Real status: still proposed.
-        ("project.kirocrew.ci.flaky_windows_test", True),
-        ("project.kirocrew.ci.preexisting_failures_20260823", True),
-        ("project.kirocrew.pr40085.status", True),
-        ("project.kirocrew.apply_patch_gate_issue_number", True),
-        ("project.kirocrew.security_a_owner_gate_branch", True),
-        ("project.kirocrew.pr5387_auto_update_gate.split_recommendation", True),
-        # A status word or a number outranks a durable last word.
-        ("project.kirocrew.ci_gate_status", True),
-        ("project.kirocrew.pr_approval_pending", True),
-        ("project.kirocrew.review_round3_decision", True),
-        ("project.kirocrew.release.next_step_decision", True),
-        # No topic word: never work state, durable last word or not.
-        ("project.kirocrew.frontend_build_rule", False),
+        # A durable word anywhere in the key wins without live progress in the value.
+        (
+            "project.kirocrew.mood_music_app_pr_10_design_decision_final",
+            "Use the compact player design after launch",
+            False,
+        ),
+        ("project.kirocrew.ci.coverage_gate_fix", "Coverage stays at 80 percent", False),
+        ("project.kirocrew.prepare_pr.rule_files_decision", "Keep both rule files", False),
+        ("project.kirocrew.ci.error_code_contract_gate", "Exit 20 means the gate failed", False),
+        ("project.kirocrew.ci.merge_queue_policy", "PRs are merged only through the queue", False),
+        ("project.kirocrew.branch_naming_pattern", "Open feature branches under fix/", False),
+        ("project.kirocrew.pr_review.override_rule", "An override needs a green re-run", False),
+        ("project.kirocrew.ci.gate_rule", "Decide what to do before merging", False),
+        # A lasting value also spares a topic-only key.
+        (
+            "project.kirocrew.bot_trust_after_restart_pr_changes",
+            "Restarting clears trust because approvals bind to one process",
+            False,
+        ),
+        (
+            "project.kirocrew.conductor_mode_turoff_pr_39568_docs_updated_patrol",
+            "Use conductor mode for patrol work",
+            False,
+        ),
+        # Explicit status words and state pairs keep their prior precedence.
+        ("project.kirocrew.ci_gate_status", "3 of 5 checks", True),
+        ("project.kirocrew.pr_approval_pending", "yes", True),
+        ("project.kirocrew.review_round3_decision", "waiting for maintainer review", True),
+        ("project.kirocrew.release.next_step_decision", "deployment is in progress", True),
+        # Value-backed state remains proposed for topic-only keys.
+        ("project.kirocrew.ci.flaky_windows_test", "fails on Windows", True),
+        ("project.kirocrew.pr40085.status", "open", True),
+        ("project.kirocrew.f150_fixer_awaiting_decision", "awaiting human yes/no", True),
+        ("project.kirocrew.release_waiting", "waiting for a deploy", True),
+        ("project.kirocrew.frontend_build_rule", "always use npm ci", False),
     ],
 )
-def test_work_state_key_spares_durable_decisions(key, want) -> None:
-    assert md.is_work_state_key(key) is want
+def test_work_state_classifier_reads_key_and_value(key, value, want) -> None:
+    assert md.is_work_state(key, value) is want
 
 
 def test_numbered_key_families_are_grouped_for_review(store) -> None:
