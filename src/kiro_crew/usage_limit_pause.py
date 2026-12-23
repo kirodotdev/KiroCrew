@@ -182,7 +182,7 @@ def _account_tag(account: tuple[str | None, ...]) -> str:
     a new tag: its held job runs once more, meets the limit and is held again.
     """
     vault_fp, *names = account
-    parts = [vault_fp] if vault_fp else ["kiro-cli", *names]
+    parts: list[str | None] = [vault_fp] if vault_fp else ["kiro-cli", *names]
     return ".".join(_digest(part) if part else "" for part in parts)
 
 
