@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard import prompt_above
@@ -62,31 +62,85 @@ def count(conv_log: ConversationLog | None, key: str) -> int | None:
     return None if any(later != 0 for later in counts) else first
 
 
-def archived_request(conv_log: ConversationLog, key: str, before: int) -> dict[str, Any] | None:
-    """The newest prompt older than *key*'s chained live row *before*, archived rows included.
+def older_request_marks(
+    conv_log: ConversationLog, key: str, before: int, owner_id: str
+) -> tuple[bool | None, bool]:
+    """Whether the request older than a Continue's window is a card's, and another person's.
 
-    For Continue, whose turn can be longer than the rows a rotation left live, once
-    ``prompt_above.newest_durable_prompt_before`` found none in those. ``None`` when
-    there is none. BLOCKING. Raises ``OSError`` when the archive cannot be read as
-    far as the answer.
+    The window starts at *key*'s chained live row *before* and holds no request. Both
+    answers come from the newest one before it: from the live rows for a tab with no
+    archive, else from the one request :func:`_request_before` finds. The first is
+    ``None`` when there is no request. BLOCKING. Raises when the rows cannot be read
+    as far as the answer; the caller then takes the strict one.
     """
-    from kiro_crew import history_archive_tail as tail
+    from kiro_crew.dashboard import card_send, outside_text
+    from kiro_crew.history_archive_tail import live_or_archived, lost_archive
 
-    if not tail.has_archive(conv_log, key, chained=True):
-        return None
-    newer = conv_log.read_messages_chained_page(key, limit=0).total - before
+    def live() -> tuple[bool | None, bool]:
+        marks = (
+            card_send.older_request_is_card(conv_log, key, before),
+            outside_text.older_request_is_outside(conv_log, key, before, owner_id),
+        )
+        if lost_archive(conv_log, key, chained=True):
+            return archived()  # none is left on disk, and the live rows are not the whole chat
+        return marks
+
+    def archived() -> tuple[bool | None, bool]:
+        request = _request_before(conv_log, key, before)
+        if not request:
+            return None, False
+        return (
+            card_send.latest_user_row_is_card(request[:1]),
+            outside_text.request_is_outside(request, owner_id),
+        )
+
+    return live_or_archived(conv_log, key, live, archived, chained=True)
+
+
+def _request_before(conv_log: ConversationLog, key: str, before: int) -> list[dict[str, Any]]:
+    """The newest prompt of *key*'s tab past the live rows from *before* on, and its steers.
+
+    Oldest first, so the prompt that opened the turn leads; empty when there is none.
+    One walk in transcript order: each file's live rows, then its archive, then the
+    file before it. An archived prompt between the window's own rows counts too.
+    BLOCKING. Raises ``OSError`` when the archive breaks before that prompt is found,
+    or when the files keep changing under the read.
+    """
+    from kiro_crew.history_archive_tail import newest_first, other_role
+
     user = frozenset({"user"})
-    beyond, skip = tail.after_newest(newer, lambda raw: tail.other_role(raw, user))
-    found, whole = tail.newest_first(
-        conv_log,
-        key,
-        lambda rows: next(filter(prompt_above.is_prompt_row, beyond(rows)), None),
-        chained=True,
-        skip=skip,
-    )
-    if found is None and not whole:
-        raise tail.ArchivedRowsUnreadable(key, [])
-    return found
+
+    def state() -> list[Any]:
+        keys = conv_log.chained_keys(key) or [key]
+        return [(k, conv_log._read_projection._file_stamp(conv_log._path(k))) for k in keys]
+
+    def through_opener(rows: Iterator[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+        request: list[dict[str, Any]] = []
+        for row in filter(prompt_above.is_prompt_row, rows):
+            request.insert(0, row)
+            if not (row.get("meta") or {}).get("steer"):
+                return request, True
+        return request, False
+
+    for _attempt in range(3):
+        # *before* and the total it is taken from hold for one state of the files.
+        at = state()
+        total = conv_log.read_messages_chained_page(key, limit=0).total
+        (request, opened), whole = newest_first(
+            conv_log,
+            key,
+            through_opener,
+            chained=True,
+            skip=lambda raw: other_role(raw, user),
+            pass_live=total - before,
+            all_recorded=True,
+        )
+        if state() != at:
+            continue
+        if not (opened or whole):
+            raise OSError(f"archived rows of {key} could not be read")
+        return request
+    raise OSError(f"the transcript of {key} kept changing")
 
 
 async def live_offset(

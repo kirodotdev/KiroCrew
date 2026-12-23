@@ -65,14 +65,19 @@ over older rows stay refused with `slot_empty`. `continue_slot_turn` applies the
 same guard and reads that request from the saved rows off the loop
 (`card_send.older_request_is_card`) only for its Dashboard-card mark, which the
 continuation keeps, and for whether another person sent it
-(`outside_text.older_request_is_outside`). A size rotation may have archived the
-request, so when the live rows hold none the archived ones are read
-(`archived_prefix.archived_request`). On a window with no floor, a request the read does not find
-(a heartbeat prompt opened the turn, or the request is more than
-`PROMPT_ABOVE_SCAN_ROWS` rows up) is taken as a card's, so the continuation never
-gets a person's authority the request may not have had. When the read fails or an
-older-row count moved before the guard runs, the window alone decides, and after
-a failed read the continuation is taken as another person's. The slot
+(`outside_text.older_request_is_outside`). `archived_prefix.older_request_marks`
+gives both answers. For a tab with an archive they come from one row, the newest
+prompt before the window in transcript order: each file's live rows, then its
+archive, then the file before it. A steer belongs to the turn it went into, so
+the prompt that opened the turn is looked for behind it. On a window with no
+floor, a request the read does not find (a heartbeat prompt opened the turn, or,
+in a tab with no archive, the request is more than `PROMPT_ABOVE_SCAN_ROWS` rows
+up) is taken as a card's, so the continuation never gets a person's authority
+the request may not have had. When the read fails or an older-row count moved
+before the guard runs, the window alone decides whether there is something to
+continue. The marks a read found stand; a failed read takes both marks. So does
+one whose files keep changing, and one that comes to a segment that is gone or
+shorter than it was written. The slot
 row carries the guard's answer as `has_conversation`, which
 `selectContinuable` takes when the rows the tab loaded hold no floor, and the bulk
 Resume's notice gives `slot_empty` a sentence of its own.

@@ -19,6 +19,7 @@ from conftest_guards import per_test_guard
 _STUB_LOG_MODULES = (
     "test_agent_cross_",
     "test_channel_",
+    "test_chat_slot_con",
     "test_context_composition_",
     "test_crew_time",
     "test_cron_",

@@ -70,15 +70,19 @@ def rotated_segment_paths(base_dir: Path, key: str) -> list[Path]:
     from kiro_crew import history as facade
 
     adir = facade._archive_dir(base_dir)
-    stem = facade._safe_key(key) + facade.ARCHIVE_SEGMENT_DELIMITER
-
-    def _seg_order(p: Path) -> tuple[str, int]:
-        return segment_stamp_order(p.name[len(stem) : -len(".jsonl")])
-
     try:
-        return sorted(facade.archive_segments_listed(adir, facade._safe_key(key)), key=_seg_order)
+        listed = facade.archive_segments_listed(adir, facade._safe_key(key))
     except OSError as exc:
         raise OSError(f"rotated archive for {key} could not be enumerated") from exc
+    return oldest_first(listed, key)
+
+
+def oldest_first(segments: Iterable[Path], key: str) -> list[Path]:
+    """*key*'s *segments* in the order their rotations wrote them."""
+    from kiro_crew import history as facade
+
+    start = len(facade._safe_key(key) + facade.ARCHIVE_SEGMENT_DELIMITER)
+    return sorted(segments, key=lambda p: segment_stamp_order(p.name[start : -len(".jsonl")]))
 
 
 def segment_stamp_order(rest: str) -> tuple[str, int]:
@@ -296,7 +300,8 @@ def rotated_durable_count(
     if uncounted:
         entries.update({name: [*entries[name], 0] for name in uncounted})
         record = _record_file(base_dir, live.stem)
-        _save_record(record, _load_record(record)[0], entries)
+        head, known = _load_record(record)
+        _save_record(record, head, {**entries, **_lost(archive_dir, known)})
     return sum(entry[2] - entry[3] for entry in entries.values())
 
 
@@ -351,8 +356,30 @@ def _vouched_entries(base_dir: Path, live: Path) -> dict[str, list[int]] | None:
     if any(entry[2] for entry in entries.values()) and (not head or head != _live_head(live)):
         return None
     if learned:
-        _save_record(record, head, {**known, **learned})
+        lost = _lost(record.parent.parent, known)
+        _save_record(record, head, {**known, **learned, **lost})
     return entries
+
+
+def _lost(archive_dir: Path, known: Mapping[str, list[int]]) -> dict[str, list[int]]:
+    """The entries of *known* that count rows in a segment now empty or not in *archive_dir*.
+
+    A record keeps them, so a read can tell that rows are missing and where.
+    """
+    return {
+        name: entry
+        for name, entry in known.items()
+        if isinstance(entry, list)
+        and any(entry[2:3])
+        and not (_stamp(archive_dir / name) or [0])[0]
+    }
+
+
+def lost_segment_paths(base_dir: Path, stem: str) -> list[Path]:
+    """The segments *stem*'s record counts rows in that are gone (retention, or by hand)."""
+    record = _record_file(base_dir, stem)
+    archive_dir = record.parent.parent
+    return [archive_dir / name for name in _lost(archive_dir, _load_record(record)[1])]
 
 
 def rotation_plan(
@@ -387,7 +414,8 @@ def record_rotation(base_dir: Path, key: str, segment: Path, plan: tuple[int, in
     stamp = _stamp(segment)
     if stamp is not None:
         on_disk = {name: e for name, e in known.items() if (segment.parent / name).exists()}
-        _save_record(record, plan[2], {**on_disk, segment.name: [*stamp, *plan[:2]]})
+        kept = {**_lost(segment.parent, known), **on_disk}
+        _save_record(record, plan[2], {**kept, segment.name: [*stamp, *plan[:2]]})
 
 
 def record_full_read(
@@ -400,7 +428,9 @@ def record_full_read(
     """
     segments = {path.name: [*stamp, *n] for path, *n in counts if (stamp := _stamp(path))}
     if len(segments) == len(counts):
-        _save_record(_record_file(base_dir, key), head_identity(first_live), segments)
+        record = _record_file(base_dir, key)
+        lost = _lost(record.parent.parent, _load_record(record)[1])
+        _save_record(record, head_identity(first_live), {**segments, **lost})
 
 
 def row_identity(row: dict, line: str) -> str | bytes:
