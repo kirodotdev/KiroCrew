@@ -2513,6 +2513,8 @@ calls opens a window of its own. In a browser the dashboard opens a new tab and
 the gateway (`POST /api/relay-viewer/browser-open`, owner-only, direct local
 request only) mints the token, keeps it, and relays the Crew on an origin of its
 own per open, `http://kcr-<sid>.localhost:<port>` (`relay_viewer/browser_origin.py`).
+Once the open is redeemed, a request whose cookie is missing or wrong, one that is not
+valid UTF-8 included, gets the closed page (401) and a `denied` SEL row.
 The gateway dials the relay through the proxy the environment names (`HTTPS_PROXY`,
 `NO_PROXY`; `relay_client/proxy_env.py`'s `env_proxy_for`), as the Crew list and lease calls do.
 Each relayed page gets one gateway-served same-origin script (`/.kcr/watch.js`)

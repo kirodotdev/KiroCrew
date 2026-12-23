@@ -15,6 +15,7 @@ advances an injected clock. Pinned here:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import re
@@ -508,7 +509,9 @@ def test_drag_resolves_both_ends(fake: FakeBrowser) -> None:
         "ok": True,
         "x": 1 if ref == "e1" else 9,
         "y": 2,
+        "own": True,
     }
+    fake.helpers["page_info"] = {"w": 800, "h": 600}
     out = run(ops.run_op("drag", {"ref": "e1", "to_ref": "e2"}, fake.ctx()))
     assert out == {"ok": True, "from": [1.0, 2.0], "to": [9.0, 2.0]}
     assert fake.calls[-1] == ("drag", {"x": 1.0, "y": 2.0, "to_x": 9.0, "to_y": 2.0})
@@ -606,7 +609,9 @@ def test_a_page_that_leaves_for_a_refused_site_mid_type_is_answered_with_what_wa
     fake: FakeBrowser, sent: str
 ) -> None:
     """The refusal is raised here, not returned: the tab itself went to another site."""
-    fake.page["activeField"] = {"focused": True, "tag": "div", "selected": sent == "Delete"}
+    field = {"focused": True, "tag": "div", "selected": sent == "Delete", "ref": "e1"}
+    fake.page["activeField"] = field
+    fake.helpers["landing_url"] = ["https://ok.example/"]
     left = {"Delete": "press_key", "text": "type_text"}[sent]
     fake.helpers["current_tab"] = lambda: {
         "url": "https://other.example/" if left in fake.helper_names() else "https://ok.example/"
@@ -1422,6 +1427,21 @@ def test_a_bad_or_conflicting_option_takes_the_visible_page_and_warns(
     (kw,) = _calls(fake, "screenshot")
     assert set(kw) == {"path"}
     assert _calls(fake, "screenshot_clip") == []
+
+
+def test_a_ref_in_a_page_off_the_apps_list_takes_no_picture(fake: FakeBrowser) -> None:
+    """The visible page would be another picture than the one asked for, and can show that
+    very frame. A ref nobody has still gives the page and a note."""
+    _shoot_into(fake, "screenshot")
+    here, away = "https://example.com/", "https://example.com/other"
+    fake.page["resolve"] = {"ok": False, "code": "ref_stale"}
+    for lands, code in (([away, here], "site_not_allowed"), ([here, here], None), (None, None)):
+        fake.helpers["landing_url"] = lands
+        ctx = dataclasses.replace(fake.ctx(), sites=(here,), url_allowed=lambda url: url == here)
+        out = run(ops.run_op("screenshot", {"ref": "e3"}, ctx))
+        assert (out.get("code"), len(_calls(fake, "screenshot"))) == (code, 0 if code else 1)
+        assert code or "`ref` e3 ignored" in out["warning"]
+        fake.calls.clear()
 
 
 def test_a_bad_option_leaves_the_valid_ones_in_place(fake: FakeBrowser) -> None:

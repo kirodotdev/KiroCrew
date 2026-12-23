@@ -472,7 +472,8 @@ reset that index under the mapping: the next read kills the process with SIGBUS.
 WAL file another connection still holds is never served through WAL: the move is
 retried until the store's busy window ends, then the open fails with the lock error
 and a warning, as a held lock on the switch into WAL does, and the next open tries
-again. An undecidable mount keeps WAL, as before: unlike `tasks.db` these stores
+again. An undecidable mount (on Linux, a filesystem type the detector does not list
+included) keeps WAL: unlike `tasks.db` these stores
 have no override key, so treating "unknown" as remote would leave a local disk with
 an unreadable mount table no way back. An existing member store reopens through the
 member branch of `_init_database` (`open_member_database`, `declared_store`), which
@@ -12651,9 +12652,9 @@ importable from `kiro_crew.context`:
 | Owner | Responsibility; new work of this kind goes here |
 |---|---|
 | `markers.py` | marker and fence neutralization of untrusted text (`_neutralize_structural_markers` and `_member_marker_spans` stay on the facade) |
-| `budget.py` | character caps, model windows, the embedding deadline, whole-block background admission (`_resolve_caps` stays on the facade) |
+| `budget.py` | character caps, model windows, the embedding deadline, whole-block background admission, the startup-context ceiling a rotation compaction projects from (`_resolve_caps` stays on the facade) |
 | `sections.py` | stable conduct sections: runtime identity and refresh, the `[ACTIVE MODEL]` served-model line, user profile, reply-style preferences, workspace identity, the widget pointer |
-| `replay.py` | replay and recall projection of transcript rows: row quotas, delivery-identity merge, replay budget, thread-history fallback, turn restores |
+| `replay.py` | replay and recall projection of transcript rows: row quotas, delivery-identity merge, replay budget (`replay_budget_chars`, which a rotation compaction projects from), the rotation-notice skip, thread-history fallback, turn restores |
 | `cancelled_turn_rows.py` | the transcript rows a cancelled-turn restore reads: where the stopped turn starts, and the rows left out of it (`_newest_turn_rows` stays bound on the facade) |
 | `inclusion.py` | context-group scope, the folder-steering renderer, the skills loader call session start and re-injection share |
 | `member.py` | the member identity section and the V2 essentials envelope; delivery stays at the `member_turn_context` chokepoint |

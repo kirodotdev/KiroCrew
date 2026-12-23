@@ -452,7 +452,10 @@ async def serve_relay_origin(
             await _audit_decision(request, "granted", "redeemed")
             return _redeemed(opened.cookie_value)
         return await _closed_audited(request, "not redeemable")
-    if cookie is None or not hmac.compare_digest(cookie.encode(), opened.cookie_value.encode()):
+    # A cookie's raw byte arrives as a lone surrogate, which a strict encode raises on.
+    if cookie is None or not hmac.compare_digest(
+        cookie.encode("utf-8", "surrogatepass"), opened.cookie_value.encode()
+    ):
         return await _closed_audited(request, "no matching cookie")
     path = request.rel_url.raw_path
     if path == WATCH_PATH:
