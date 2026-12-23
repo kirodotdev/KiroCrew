@@ -122,6 +122,13 @@ NO_STACK_ID_ROLLBACK = (
 )
 
 
+#: Why an app's launch a restart stopped before its stack's id was kept does not go on.
+NO_STACK_ID_RESUME = (
+    "Kiro Crew restarted during this setup before it kept the stack's id, so it does not "
+    "take a stack it finds by name for this launch."
+)
+
+
 def _note_stack_id(job: "LaunchJob", store: "LaunchJobStore", stack_id: str) -> None:
     """Write the id of the stack *job*'s create call made, to disk, as soon as it is read.
 
@@ -1363,6 +1370,10 @@ def run_launch(
                 extra["on_stack_id"] = lambda sid: _note_stack_id(job, store, sid)
             try:
                 if resume is not None:
+                    if not job.may_delete_unattended:
+                        # A stack under the name may be one rebuilt while the gateway was
+                        # down: an app must never be handed a machine it did not launch.
+                        raise RuntimeError(NO_STACK_ID_RESUME)
                     keep = _stack_kw(resume, job)
                     job.instance_id = resume(
                         tag=job.tag,

@@ -1437,7 +1437,9 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   deploy still finds it. Before a retry in another zone creates a new stack the id is
   cleared (the refused stack is deleted by it), then the new one's is written; a refused
   stack whose id was not read is not retried. A restart's `resume_provision` reads by
-  the kept id, and records nothing a lookup by name finds. The lifetime removal, the
+  the kept id, and records nothing a lookup by name finds; an app's launch a restart
+  stopped before its id was kept is not resumed by name but fails (`NO_STACK_ID_RESUME`),
+  deletes nothing and stays counted for the owner. The lifetime removal, the
   app's `remove`, its checks, a launch's rollback (`RealLaunchEngine.teardown`) and the
   retry pass the id to `find_stack`, `delete-stack`, `describe` and the wait
   (`ec2.validate_stack_id` refuses an id of another stack or Region). A stack deleted

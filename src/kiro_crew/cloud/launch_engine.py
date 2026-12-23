@@ -404,7 +404,7 @@ class RealLaunchEngine:
         raises, so the launch fails and its rollback runs as for any failed provision.
         By *stack_id* when the launch kept one. Else by name, as before ids were kept;
         the id that lookup finds is not recorded (the name may hold a stack rebuilt while
-        the gateway was down), so an app's host resumed that way is left to the owner.
+        the gateway was down). ``run_launch`` never resumes an app's host that way.
         """
         halt = _start_progress_poller(tag, profile, region, on_progress) if on_progress else None
         try:

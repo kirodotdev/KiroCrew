@@ -494,6 +494,55 @@ def test_an_app_launch_with_no_stack_id_is_not_rolled_back_by_name(
         assert hosts.counts_against_limit(ended, APP)
 
 
+class _ResumeEngine(_IdEngine):
+    """The name a restart left behind now holds a machine someone else built."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.resumed: list[str] = []
+        self.registered: list[str] = []
+
+    def provision(self, **_kw: Any) -> str:
+        raise AssertionError("a resumed launch must not create a stack")
+
+    def resume_provision(
+        self, *, tag: str, profile: str, region: str, on_progress: Any = None, stack_id: str = ""
+    ) -> str:
+        self.resumed.append(stack_id)
+        return INSTANCE
+
+    def register(self, *, instance_id: str, tag: str, profile: str, region: str) -> None:
+        self.registered.append(instance_id)
+
+
+@pytest.mark.parametrize(
+    ("app", "kept", "resumed"),
+    [(APP, False, False), (APP, True, True), ("", False, True)],
+    ids=["app-no-id", "app-with-id", "owner-no-id"],
+)
+def test_a_restart_resumes_an_apps_launch_only_by_its_stack_id(
+    state, app: str, kept: bool, resumed: bool  # noqa: F811
+) -> None:
+    store = state.cloud_launch_store
+    job = store.create(profile=PROFILE, region=REGION, size_key="light", launched_by=app)
+    job.tag, job.signin_skipped = "kc-abc123", True
+    job.tag_unchecked = False  # the stop came after the name was checked free
+    job.stack_id = stack_id_for(job.tag) if kept else ""
+    job.step(lj.STEP_PREFLIGHT).state = lj.STEP_DONE
+    job.step(lj.STEP_PROVISION).state = lj.STEP_ACTIVE
+    store.save(job)
+    eng = _ResumeEngine()
+    ended = lj.run_launch(job, store, eng)
+    if resumed:
+        assert eng.resumed == [job.stack_id] and eng.registered == [INSTANCE]
+        assert ended.status == lj.DONE and ended.instance_id == INSTANCE
+        return
+    assert eng.resumed == [] and eng.registered == [] and eng.teardowns == []
+    assert ended.status == lj.FAILED and ended.instance_id == ""
+    assert lj.NO_STACK_ID_RESUME in ended.error
+    assert hosts.counts_against_limit(ended, APP)
+
+
 def test_the_owners_launch_with_no_stack_id_still_rolls_back_by_name(state) -> None:  # noqa: F811
     job = state.cloud_launch_store.create(profile=PROFILE, region=REGION, size_key="light")
     eng = _IdEngine(sid="")
