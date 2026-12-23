@@ -1284,7 +1284,7 @@ def test_a_question_is_answered_by_what_follows_it(monkeypatch, answer_first) ->
     from kiro_crew import work_ledger_writes as writes
 
     item_id = _bound_item()
-    monkeypatch.setattr(writes, "_now_iso", lambda: "2026-01-01T00:00:00+00:00")
+    monkeypatch.setattr(wl, "_now_iso", lambda: "2026-01-01T00:00:00+00:00")
     if answer_first:
         wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="b")
         wl.apply_worker_report(CONDUCTOR, item_id, status="question", summary="and c?")

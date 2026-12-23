@@ -355,11 +355,12 @@ def test_the_spawn_s_read_agrees_with_the_session_about_the_loader(
 ):
     """``initialize`` turns deferral on for a spec that has the loader; a required run's
     session has none, so nothing could load what it deferred."""
+    from kiro_crew.acp import runtime as facade
     from kiro_crew.acp import runtime_spawn_launch as launch
 
     _own_by_app(monkeypatch, agents_dir)
-    monkeypatch.setattr(launch, "kiro_agents_dir", lambda: agents_dir)
-    monkeypatch.setattr(launch, "ensure_agent_materialized", lambda _agent: None)
+    monkeypatch.setattr(facade, "kiro_agents_dir", lambda: agents_dir)
+    monkeypatch.setattr(facade, "ensure_agent_materialized", lambda _agent: None)
     runtime = SimpleNamespace(
         _derived_spec_snapshot=None, _agent=AGENT, _work_dir=None, _founder_session_key=KEY
     )

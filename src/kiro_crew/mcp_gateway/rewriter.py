@@ -695,6 +695,9 @@ def rewrite_agents(
     # and ``config.loader`` imports this module's path helpers at import time.
     from kiro_crew.agent_discovery import read_agent_spec_strict
 
+    # Local, so the facade's public names stay main's.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     # Compute the name-wide outcome before either wrapping site or the cache.
     # Probes still resolve every launch, regardless of the folder decision or
     # the edition's per-chat list.
@@ -714,6 +717,12 @@ def rewrite_agents(
         if observed_roots
         else frozenset()
     ) | (frozenset() if probe else per_chat)
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import rewriter_fabric  # noqa: PLC0415 -- on only
+
+        # A server a roots request withdrew keeps its daemon target, so a session
+        # already on its stub outlives a broker restart.
+        attached = rewriter_fabric.AttachedTargets(roots_excluded - per_chat)
     # The gateway start's pass records every launch with no review, so on that
     # pass a launch that names the chat's folder stays per chat on every start,
     # not only when it is first shared: only a ``not_used`` answer given for this
@@ -864,6 +873,9 @@ def rewrite_agents(
                 approvals.refused_commands.clear()
                 approvals.incomplete_identities.clear()
                 cached = None
+        if runtime_fabric_on() and attached.names:
+            # An overlay names no stub of a withdrawn server to read a target from.
+            cached = None
         if cached is not None:
             return cached
     if approvals is not None:
@@ -880,6 +892,13 @@ def rewrite_agents(
             )
             | census.labelled_among(configured_stub_set)
         )
+        if runtime_fabric_on():
+            attached.leave_out(
+                census.folder_users(
+                    configured_stub_set, folder_free, cwd_answers or {}, cwd_bindings or {}
+                )
+                | census.labelled_among(configured_stub_set)
+            )
 
     written: set[str] = set()
     # This pass's Crew-added maps, and the last pass's for the overlays it keeps.
@@ -933,6 +952,16 @@ def rewrite_agents(
                     notes=notes,
                     scope_muted=scope_muted,
                 )
+                if runtime_fabric_on():
+                    attached.note_settings(
+                        loaded,
+                        configured_stub_set,
+                        pooling_enabled=pooling_enabled,
+                        forward_env=forward_env,
+                        identity_keys=identity_keys,
+                        notes=notes,
+                        scope_muted=scope_muted,
+                    )
             # Valid JSON but not a dict: deterministic bad content, cacheable
             # (fixing it changes the stat signature); nothing to inject.
         except OSError as exc:
@@ -1195,6 +1224,12 @@ def rewrite_agents(
                 crew_provenance[str(new_spec.get("name") or "")] = _crew_digest(crew_stubs)
                 wrapped += len(crew_stubs)
                 _collect_target_env(crew_stubs, target_env, target_key_owners)
+            if runtime_fabric_on():
+                _collect_target_env(
+                    attached.stubs(spec, wrap_kwargs, spec_path=path),
+                    target_env,
+                    target_key_owners,
+                )
             target = overlay_dir / overlay_name
             try:
                 # Atomic + owner-only: temp-file + os.replace (via atomic_write) so a
@@ -1279,26 +1314,26 @@ def rewrite_agents(
             # very content this rewrite admits.
             withhold_vault_launches(approvals, spec)
             try:
+                mate_kwargs: dict[str, Any] = {
+                    "stubs_dir": stubs_dir,
+                    "socket_path": socket_path,
+                    "work_dir": work_dir,
+                    "sandbox_mode": sandbox_mode,
+                    "approval_mode": approval_mode,
+                    "stub_servers": configured_stub_set,
+                    "roots_excluded": roots_excluded,
+                    "pooling_enabled": pooling_enabled,
+                    "forward_env": forward_env,
+                    "identity_keys": identity_keys,
+                    "read_buffer_limit": read_buffer_limit,
+                    "target_env": target_env,
+                    "sidecars_written": written_sidecars,
+                    "notes": notes,
+                    "approvals": approvals,
+                    "scope_muted": scope_muted,
+                }
                 new_spec, wrapped = _rewrite_single_spec(
-                    spec,
-                    stubs_dir=stubs_dir,
-                    socket_path=socket_path,
-                    work_dir=work_dir,
-                    sandbox_mode=sandbox_mode,
-                    approval_mode=approval_mode,
-                    stub_servers=configured_stub_set,
-                    roots_excluded=roots_excluded,
-                    pooling_enabled=pooling_enabled,
-                    forward_env=forward_env,
-                    identity_keys=identity_keys,
-                    read_buffer_limit=read_buffer_limit,
-                    inject_servers={},
-                    target_env=target_env,
-                    sidecars_written=written_sidecars,
-                    notes=notes,
-                    approvals=approvals,
-                    scope_muted=scope_muted,
-                    spec_path=source,
+                    spec, **mate_kwargs, inject_servers={}, spec_path=source
                 )
                 # A crewmate gets no Crew-added stubs; a key its file carries is dropped.
                 new_spec = {k: v for k, v in new_spec.items() if k != CREW_ADDED_KEY}
@@ -1322,6 +1357,12 @@ def rewrite_agents(
                             (sidecar_dir / orphan).unlink()
                     return None
                 _collect_target_env(new_spec.get("mcpServers", {}), target_env, target_key_owners)
+                if runtime_fabric_on():
+                    _collect_target_env(
+                        attached.stubs(spec, mate_kwargs, spec_path=source, settings=False),
+                        target_env,
+                        target_key_owners,
+                    )
                 if not written_sidecars.commit():
                     notes.sidecar_write_failed = True
                 return wrapped

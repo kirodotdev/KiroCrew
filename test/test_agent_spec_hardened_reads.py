@@ -1099,6 +1099,8 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         # so it names the hint read rather than forwarding: a refused checkout
         # spec is attributed to the greeting, not to whichever surface asked.
         ("agent_welcome_message", "unknown"),
+        # With the runtime fabric on it reads the file its snapshot picked once more.
+        ("agent_welcome_message", "unknown"),
         ("forward:operation", "forward:source"),
         ("list_agents", "unknown"),
         ("list_agents", "unknown"),

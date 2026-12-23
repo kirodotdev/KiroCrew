@@ -107,6 +107,22 @@ def asked_stub(backend: Any, msg: dict[str, Any]) -> Any:
     return asks.pop(json.dumps(params.get("requestId"), sort_keys=True), None)
 
 
+async def name_caller(backend: Any, stub_uuid: str, caller: Any) -> None:
+    """Tell *backend* which local chat *stub_uuid* speaks for, before it attaches.
+
+    The daemon otherwise learns it from the stub's first frame. A session opened ahead
+    (``http_front_probes._open_ahead``) attaches about 0.5 s before the engine sends one,
+    and in that time the stub counts as a chat that may be another person's
+    (``backend_caller_scope.union_allowed``). A server that asks for its roots then is
+    refused on the backend another chat already uses, and is kept per chat from there on.
+    A caller with no session, or one that is not local, is left to its first frame.
+    """
+    from kiro_crew.mcp_gateway import backend_caller_scope
+
+    if caller is not None and backend_caller_scope.local_session(caller.session_key):
+        await backend_caller_scope.note_caller(backend, stub_uuid, caller)
+
+
 def sender_of(conn: Any, msg: dict[str, Any]) -> Any:
     """The session that sent *msg* on a per-chat copy's connection, else ``None``.
 
