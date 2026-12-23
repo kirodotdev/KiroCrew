@@ -598,7 +598,15 @@ class _GateMixin(ManagerComponent):
         resolved_cwd = cwd if cwd and not _gate else ""
         if cwd and _gate:
             try:
-                allowed_roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
+                from kiro_crew.config import load_memo
+
+                allowed_roots = list(
+                    load_memo.memoized(
+                        "agent.subagent_cwd_allowed_roots",
+                        KiroCrewConfig.load,
+                        lambda c: tuple(c.agent.subagent_cwd_allowed_roots),
+                    )
+                )
             except Exception:
                 # Fail closed: if config is unavailable, treat cwd override as
                 # disabled. Defaulting to the permissive default here would
@@ -1091,7 +1099,10 @@ class _GateMixin(ManagerComponent):
         agents_snapshot = list(self._manager._agents.values())
         loaded_cfg = None
         try:
-            loaded_cfg = KiroCrewConfig.load()
+            from kiro_crew.config import load_memo
+
+            # Read-only and shared across spawns while the config files are unchanged.
+            loaded_cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
         except Exception:
             logger.debug("Subagent spawn: config unreadable; pricing at defaults", exc_info=True)
         # Clamped once here, so every price below is built on the same

@@ -215,7 +215,6 @@ paths:
       - app
       x-crew-not-served-yet:
         request-body:
-        - background
         - input[].content[].type=input_image
         - input[].type=function_call_output
         - input[].type=mcp_approval_response
@@ -1563,6 +1562,10 @@ paths:
               - chat.updated
               - chat.closed
               - chat.turn.started
+              - response.completed
+              - response.failed
+              - response.incomplete
+              - response.cancelled
               - channel.message.created
               - channel.reaction.added
               - channel.reaction.removed
@@ -1667,7 +1670,13 @@ paths:
         retention setting and the instance ceiling on concurrent streams are not built.
         The instance stream also holds bot.turn.completed for the wakes of POST /v1/crew/bots/{bot_id}/wake: the
         owner''s own wakes on the owner''s stream, and a grant''s wakes on its own stream, served to a local app
-        credential whose token holds bots:wake. Amendments, 2026-11-27,
+        credential whose token holds bots:wake. It also holds, proposed 2026-12-21, the end of each POST
+        /v1/responses turn sent with background: true, as response.completed, response.failed,
+        response.incomplete or response.cancelled, on the stream of the caller that started it: the owner''s,
+        or the grant''s, served to a local app credential whose token holds conversations:read. While a conversation''s stream or a grant''s
+        instance stream is open, a credential that loses a scope that gave it these events is sent no more of them: a wait is answered
+        403 insufficient_scope, and an SSE stream ends with no frame. The next request is judged by the scopes
+        left. Amendments, 2026-11-27,
         accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation''s
         `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation''s events are
         kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a

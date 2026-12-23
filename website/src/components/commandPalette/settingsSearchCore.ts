@@ -240,6 +240,12 @@ export interface SettingsSearchGovernance {
    */
   remoteControlShown?: boolean
   /**
+   * Whether Settings > Chat > Sessions draws Default Approval Mode: the shared
+   * approval-mode gate (`useCanSetApprovalModes`). `false` withholds the entry,
+   * so a teammate is not sent to a row that is not drawn for them.
+   */
+  approvalModesShown?: boolean
+  /**
    * Whether Settings > Computer Use can draw Show cursor motion. `false` once the
    * `['computer-use-config']` read SUCCEEDED and said the host has no driver
    * (`supported`) or no overlay (`cursor_motion_supported`). `undefined` (no
@@ -298,6 +304,7 @@ export function settingEntryOffered(
   if (entry.id === AUTO_CONNECT_CREWS_SETTING_ID) return governance.remoteCrewsEnabled !== false
   if (entry.configKey === CHANNELS_SWITCH_KEY) return governance.channelsOn === true
   if (entry.id === REMOTE_CONTROL_SETTING_ID) return governance.remoteControlShown === true
+  if (entry.configKey === 'dashboard.default_approval_mode') return governance.approvalModesShown !== false
   // Feature Previews draws Kiro Managed Environments where its sign-in values are set
   // or the stored switch is on (so it can be turned off); the LTS check above still wins.
   if (entry.id === MANAGED_ENV_PREVIEW_SETTING_ID) {

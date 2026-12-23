@@ -274,6 +274,7 @@ function harness({
   micStatus = "not-determined",
   askAnswer = true,
   openAskApp,
+  hasAskApp,
   frontApp = async () => FRONT_APP,
 } = {}) {
   const handlers = new Map();
@@ -374,6 +375,7 @@ function harness({
     reservations,
     refreshTrayMenu: () => { trayRebuilds += 1; },
     openAskApp,
+    hasAskApp,
     frontApp: () => {
       frontReads += 1;
       return frontApp();

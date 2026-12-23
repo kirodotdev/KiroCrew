@@ -19,7 +19,7 @@ paused its grant it is refused ``grant_paused`` there too, except on
 minute across those routes, or fewer when the owner lowered it (:func:`request_limit`),
 outside :data:`OWN_LIMIT_ROUTES`, and ``429 rate_limited`` past them.
 
-:func:`app_credential_refusal_now` judges an admitted app credential again, for a
+:func:`app_credential_refusal_for` judges an admitted app credential again, for a
 request that stays open (an event stream, a wait): the 401 or 403 the credential
 would get now, or ``None`` while it still holds.
 
@@ -42,6 +42,7 @@ import logging
 import math
 import time
 from collections import deque
+from collections.abc import Collection
 from typing import Final
 
 from aiohttp import web
@@ -419,12 +420,23 @@ async def _refused_app_credential(request: web.Request, credential: str) -> web.
 
 
 async def app_credential_refusal_now(request: web.Request) -> web.Response | None:
+    """:func:`app_credential_refusal_for` for a request that asks for no scope again:
+    whether the credential and its grant still work, and nothing more."""
+    return await app_credential_refusal_for(request, ())
+
+
+async def app_credential_refusal_for(
+    request: web.Request, needs: Collection[str]
+) -> web.Response | None:
     """The answer an admitted app credential's request would get now, or ``None``.
 
     For a request that stays open after :func:`judge_app_credential` admitted it.
     The same judgement, taken again: a token past its expiry is ``401 invalid_token``,
     a revoked grant ``401 token_revoked``, a paused grant ``403 grant_paused``, and a
-    credential that fails to verify for any other reason the plain 401. A request
+    credential that fails to verify for any other reason the plain 401. *needs* names
+    the scopes the open request still uses: a credential that lost any of them, as an
+    App update or the owner may take one away while the token stays good, is
+    ``403 insufficient_scope``. A request
     that carries no app credential is ``None``: its own admission judges it.
     """
     admitted = request.get(crew_api_scopes.CREDENTIAL_KEY)
@@ -439,14 +451,22 @@ async def app_credential_refusal_now(request: web.Request) -> web.Response | Non
         logger.warning("Crew API app credential check failed")
         found = None
     if found is not None and found.grant_id == admitted.grant_id:
-        if not found.paused:
+        lost = sorted(set(needs) - found.scopes)
+        if found.paused:
+            refusal = crew_api_scopes.Refusal(GRANT_PAUSED, _GRANT_PAUSED_MESSAGE, GRANT_PAUSED)
+        elif lost:
+            refusal = crew_api_scopes.Refusal(
+                "insufficient_scope", f"needs {' and '.join(lost)}", "insufficient_scope"
+            )
+        else:
             return None
         await _audit_app_credential(
-            request, f"{APP_CREDENTIAL_USER_PREFIX}{admitted.grant_id}", GRANT_PAUSED, request.path
+            request,
+            f"{APP_CREDENTIAL_USER_PREFIX}{admitted.grant_id}",
+            refusal.audit,
+            request.path,
         )
-        return crew_api_scopes.Refusal(GRANT_PAUSED, _GRANT_PAUSED_MESSAGE, GRANT_PAUSED).response(
-            request
-        )
+        return refusal.response(request)
     refused = await _refused_app_credential(request, credential)
     if refused is not None:
         return refused

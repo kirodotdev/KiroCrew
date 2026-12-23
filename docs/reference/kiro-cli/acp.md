@@ -253,6 +253,19 @@ builds name the folder `<UTC stamp>` alone). The diagnostics bundle and the
 `kiro_cli_logs` tool read `mcp.log` from the three newest of those folders that hold
 a non-empty one, after the `kiro-log` copy.
 
+Each process start deletes all but the newest 10 of those folders (measured on KAS
+0.66.179; a live process's folder is skipped), so a runtime's own folder can be gone soon
+after it exits. When Kiro Crew sees a runtime exit, it copies the newest 1 MiB of the
+`mcp.log` its processes wrote (named for the root or a process under it, such as the
+engine under the Linux sandbox launcher) to
+`~/.kiro/crew/logs/exited-runtimes/<UTC stamp>-<pid>/mcp.log`, read through a descriptor a
+process-tree pass opened while that process's start id read back as recorded; nothing is
+looked up at the exit, and copies are written and swept only through folders opened without
+following a link. A copy is kept for 24 hours, all copies together hold at most 4 MiB (the
+oldest go first), and the sweep runs at each runtime exit; until then an older copy stays on
+disk unread. The `kiro_cli_logs` tool reads the three newest copies after the live folders,
+and the diagnostics bundle reads all of them.
+
 ```bash
 KIRO_LOG_LEVEL=debug kiro-cli acp
 KIRO_CHAT_LOG_FILE=/path/to/custom.log kiro-cli acp

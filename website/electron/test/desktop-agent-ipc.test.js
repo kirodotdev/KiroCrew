@@ -204,7 +204,7 @@ test("a gate or an owner that fails answers the channel's no and never rejects",
 test("the panel itself passes the gate, and reads the settings", BOUNDED, async () => {
   const { h, wc } = await withPanel();
   assert.deepEqual(await h.invoke("desktop-agent:get-config", wc), {
-    enabled: true, hotkey: SUGGESTED_HOTKEY, suggested: SUGGESTED_HOTKEY, offered: true,
+    enabled: true, hotkey: SUGGESTED_HOTKEY, suggested: SUGGESTED_HOTKEY, offered: true, askApp: false,
   });
 });
 

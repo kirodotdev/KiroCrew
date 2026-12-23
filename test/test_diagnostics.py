@@ -84,7 +84,7 @@ def _isolate(monkeypatch, home: Path) -> None:
     # memory.txt reads the real /proc and the real process family; keep it off the host.
     monkeypatch.setattr("kiro_crew.diag.memory_snapshot.render", lambda *a, **k: "")
     monkeypatch.setattr(diagnostics, "_kiro_cli_chat_log", lambda: None)
-    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda: [])
+    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda **_kw: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_version", lambda: "kiro-cli 2.14.2")
     _pin_provenance(monkeypatch)
 
@@ -401,7 +401,7 @@ def test_nested_data_home_keeps_relative_tail(tmp_path, monkeypatch):
     # memory.txt reads the real /proc and the real process family; keep it off the host.
     monkeypatch.setattr("kiro_crew.diag.memory_snapshot.render", lambda *a, **k: "")
     monkeypatch.setattr(diagnostics, "_kiro_cli_chat_log", lambda: None)
-    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda: [])
+    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda **_kw: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_version", lambda: "kiro-cli 2.14.2")
     _pin_provenance(monkeypatch)
     (data_home / "gateway.log").write_text(

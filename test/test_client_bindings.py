@@ -351,7 +351,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "ensure_ready": ("function", True, "b60c5fea256e", "client_start"),
     "exit_code": ("property", False, "8dc15be1dfda", "client_class"),
     "flush_native_child_text": ("function", False, "58ee5ea89856", "client_turn"),
-    "forget_refused_steer": ("function", False, "b60c5fea256e", "client_turn_control"),
+    "forget_refused_steer": ("function", False, "9e96a1c9a874", "client_turn_control"),
     "get_valid_effort_levels": ("function", False, "6806e867af4e", "client_model_selection"),
     "has_active_turn": ("function", False, "a6632a57e602", "client_turn_control"),
     "has_pending_agent_turn": ("function", False, "a6632a57e602", "client_transport"),

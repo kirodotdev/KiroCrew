@@ -253,7 +253,8 @@ runs the gateway, so a reserved chord can always be given back.
   once. A claim sends `desktop-agent:stop-other-voice` to every other dashboard
   document. The setup step asks macOS only right after a real click
   (`watchRealInput` in `computer-use-grant.js`, shared with the grant asks).
-- `ask-app.js` and `native/ask-app/`: the Ask app, a small launcher nested at
+- `ask-app.js` and `native/ask-app/`: the Ask app, which no build ships now
+  ([desktop-app](../../docs/build/desktop-app.md)), a small launcher nested at
   `Contents/Applications/Ask <display name>.app` that shows the panel. It opens
   `kirocrew://ask` at the app it sits in, and `deep-link-handler.js` hands that
   to the owner's `ask()`, which shows the panel as the tray's Ask does but sends
@@ -273,11 +274,7 @@ runs the gateway, so a reserved chord can always be given back.
   Settings' Open sends
   `desktop-agent:open-ask-app`, and the owner opens, with `shell.openPath`, the
   one `.app` in its own bundle's `Contents/Applications`, the rule both signing
-  lanes use, so the name staging gave it is never computed. Every macOS
-  electron-builder run builds it (`scripts/ask-app-stage.js`, the `beforePack`
-  hook, which runs `bash packaging/desktop-ask-app.sh`), so the builds below
-  carry it with no extra step. How it is built and signed:
-  [desktop-app](../../docs/build/desktop-app.md).
+  lanes use, so the name staging gave it is never computed.
 
 Settings are electron-store `desktopAgent.enabled` (default false) and
 `desktopAgent.hotkey` (default empty; setup suggests
@@ -370,9 +367,6 @@ APP_DIR=$([ "$(uname -m)" = "arm64" ] && echo "dist/mac-arm64" || echo "dist/mac
 sudo rm -rf /Applications/KiroCrew.app
 sudo cp -R "$APP_DIR/KiroCrew.app" /Applications/KiroCrew.app
 ```
-
-The build also stages the nested Ask app (`Contents/Applications`), which needs
-the Xcode command line tools (`xcode-select --install`).
 
 Launch via Spotlight (Cmd+Space → "KiroCrew"), Dock, or `open /Applications/KiroCrew.app`.
 Right-click the Dock icon → Options → Keep in Dock to pin it.

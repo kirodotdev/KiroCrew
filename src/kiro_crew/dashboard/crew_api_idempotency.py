@@ -603,7 +603,9 @@ async def _replayed(
                     "idempotency-result-unreadable",
                 )
         if response is not None:
-            await _audit(request, where)
+            # A credential refused after the read has its own ``denied`` row.
+            if response.status < 400:
+                await _audit(request, where)
             return response
         return await _refused(
             request,

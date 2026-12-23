@@ -1,4 +1,7 @@
 # shellcheck shell=bash
+# No build runs this file now (docs/build/desktop-app.md); it stays for the day a
+# person can choose the app.
+#
 # The Ask app (website/electron/native/ask-app/): the small Mac app a person
 # clicks to show the desktop agent's panel. electron-builder's beforePack hook
 # (website/electron/scripts/ask-app-stage.js) runs this file as a script, which

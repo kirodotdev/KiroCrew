@@ -415,7 +415,7 @@ describe("stage_ask_app", { skip: HAS_BASH ? false : "needs bash" }, () => {
     }
   });
 
-  it("stages into a folder Spotlight does not index, the one mac.extraFiles copies from", () => {
+  it("stages into a folder Spotlight does not index", () => {
     // LaunchServices registers an app Spotlight finds, so a staged bundle in
     // an indexed checkout would be a second app with the same Ask id.
     const record = fs.mkdtempSync(path.join(os.tmpdir(), "ask-stage-out-"));
@@ -431,8 +431,6 @@ describe("stage_ask_app", { skip: HAS_BASH ? false : "needs bash" }, () => {
       assert.equal(done.status, 0, done.stderr);
       const out = fs.readFileSync(path.join(record, "out"), "utf8").trimEnd();
       assert.ok(path.basename(out).endsWith(".noindex"), out);
-      const copied = PACKAGE.build.mac.extraFiles.filter((entry) => entry.to === "Applications");
-      assert.deepEqual(copied.map((entry) => path.join(ROOT, entry.from)), [out]);
     } finally {
       fs.rmSync(record, { recursive: true, force: true });
     }
@@ -524,34 +522,34 @@ describe("the helper run as the beforePack hook runs it", { skip: HAS_BASH ? fal
   }
 });
 
-describe("every macOS electron-builder run stages the Ask app", () => {
-  const script = fs.readFileSync(BUILD_DESKTOP, "utf8");
-
-  it("through package.json's beforePack hook, scripts/ask-app-stage.js", () => {
-    // electron-builder runs beforePack at the start of each pack, before
-    // mac.extraFiles copies native/ask-app/build/app.noindex.
-    assert.equal(PACKAGE.build.beforePack, "scripts/ask-app-stage.js");
-    const hook = require(path.join(ROOT, PACKAGE.build.beforePack));
-    assert.equal(typeof hook.default, "function");
-    assert.equal(hook.beforePack, undefined, "electron-builder takes a named beforePack export over default");
+describe("no build ships the Ask app", () => {
+  // The person must be told before a second app lands on their Mac, so no pack
+  // builds it and nothing is copied where macOS would register an app.
+  it("no electron-builder hook builds it", () => {
+    for (const hook of ["beforePack", "beforeBuild", "afterPack", "afterSign", "afterExtract"]) {
+      assert.equal(JSON.stringify(PACKAGE.build[hook] ?? "").includes("ask-app"), false, hook);
+    }
   });
 
-  it("and build-desktop.sh does not stage it a second time", () => {
-    assert.equal(script.includes("stage_ask_app"), false, "the hook is the one place that stages");
+  it("no copy rule brings it, or any app, into the bundle", () => {
+    for (const build of [PACKAGE.build, PACKAGE.build.mac]) {
+      for (const key of ["extraFiles", "extraResources", "files"]) {
+        const rules = JSON.stringify(build[key] ?? []);
+        assert.equal(rules.includes("native/ask-app"), false, key);
+        assert.equal(rules.includes("app.noindex"), false, key);
+        assert.equal(rules.includes('"to":"Applications'), false, key);
+      }
+    }
+  });
+
+  it("build-desktop.sh does not stage it either", () => {
+    const script = fs.readFileSync(BUILD_DESKTOP, "utf8");
+    assert.equal(script.includes("stage_ask_app"), false);
     assert.equal(script.includes("desktop-ask-app.sh"), false);
   });
 });
 
-describe("electron-builder packs and signs the Ask app", () => {
-  it("copies the staged bundle into Contents/Applications", () => {
-    assert.ok(
-      PACKAGE.build.mac.extraFiles.some(
-        (entry) => entry.from === "native/ask-app/build/app.noindex" && entry.to === "Applications",
-      ),
-      "mac.extraFiles copies native/ask-app/build/app.noindex to Contents/Applications",
-    );
-  });
-
+describe("a build that holds the Ask app signs it", () => {
   it("signs through scripts/mac-sign.js", () => {
     assert.equal(PACKAGE.build.mac.sign, "./scripts/mac-sign.js");
     assert.ok(fs.existsSync(path.join(ROOT, "scripts", "mac-sign.js")));

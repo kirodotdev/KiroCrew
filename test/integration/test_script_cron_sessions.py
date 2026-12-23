@@ -398,6 +398,24 @@ async def test_an_owner_opened_slot_stays_user_origin(gateway_boot) -> None:
         assert slot._created_by == ""
 
 
+@pytest.mark.asyncio
+async def test_a_script_context_opens_a_muted_session_and_the_owner_cannot(
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        with _script_context(gw, tmp_path, monkeypatch) as ctx:
+            quiet = await asyncio.to_thread(ctx.open_session, "Quiet run", muted=True)
+            loud = await asyncio.to_thread(ctx.open_session, "Loud run")
+        refused = await gw.post("/api/chat/slots", {"name": "Owner tab", "muted": True})
+        refused_body = await refused.text()
+
+        assert (gw.state._slots[quiet].muted, gw.state._slots[loud].muted) == (True, False)
+        assert refused.status == 403, refused_body
+        assert json.loads(refused_body).get("code") == "muted_not_allowed"
+        assert "owner-tab" not in gw.state._slots
+
+
 _OTHER_JOB_ID = "weekly-digest"
 
 

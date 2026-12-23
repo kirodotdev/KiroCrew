@@ -168,9 +168,11 @@ _ENDED: Final = ("completed", "failed", "cancelled", "incomplete")
 STOP_ASKED: Final = "stop_asked"
 #: The one error code and the cut-short reasons ``POST /v1/responses`` gives: a turn
 #: out of time, and a ``json_schema`` turn with no result that matches its schema
-#: (``crew_api_structured_output.MISMATCH``).
+#: (``crew_api_structured_output.MISMATCH``), and a background turn whose grant could
+#: not be verified when its lease ran out (``crew_api_response_background``).
 _ERROR_CODE: Final = "server_error"
-_CUT_REASONS: Final = ("turn_time_limit", "output_schema_mismatch")
+GRANT_UNVERIFIED: Final = "grant_unverified"
+_CUT_REASONS: Final = ("turn_time_limit", "output_schema_mismatch", GRANT_UNVERIFIED)
 _RESPONSE_KEYS: Final = frozenset(
     {
         "id",

@@ -1233,6 +1233,9 @@ def _reset_live_execution_records():
             ("kiro_crew.subagent_persistence_layout", "_LIVE_CLEANUP_IDENTITIES"),
             ("kiro_crew.running_bot_turns", "_RUNNING"),
             ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_RUNNING"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_HELD"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_TURNS"),
         ):
             module = sys.modules.get(name)
             if module is not None:

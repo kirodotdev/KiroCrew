@@ -529,5 +529,6 @@
   "pages.chat.mcpLoadingBar.connecting_count",
   "pages.chat.mcpLoadingBar.connected_count",
   "components.notifications.systemNote.trust_turned_off_in_chats_body",
-  "components.notifications.systemNote.reads_turned_off_in_chats_body"
+  "components.notifications.systemNote.reads_turned_off_in_chats_body",
+  "settings.chat.defaultApprovalMode.applied_not_saved"
 ]

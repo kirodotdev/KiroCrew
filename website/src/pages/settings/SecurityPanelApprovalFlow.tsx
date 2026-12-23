@@ -182,7 +182,7 @@ export function ApprovalFlowSection() {
   const live = step ? stepText(step, c) : i18nT(CASE_BLURB_KEY[c.id])
 
   return (
-    <SettingsSection title={i18nT('pages.settings.securityPanel.approvalFlow.title')}>
+    <SettingsSection title={i18nT('pages.settings.securityPanel.approvalFlow.flow_title')}>
       <div className="flex flex-col gap-3 text-[13px] leading-relaxed text-muted max-w-[720px] mb-4">
         <p>{i18nT('pages.settings.securityPanel.approvalFlow.intro_engines')}</p>
         <p>{i18nT('pages.settings.securityPanel.approvalFlow.intro_ask')}</p>

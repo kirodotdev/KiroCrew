@@ -1162,6 +1162,10 @@ components:
           - chat.updated
           - chat.closed
           - chat.turn.started
+          - response.completed
+          - response.failed
+          - response.incomplete
+          - response.cancelled
           description: Open enum.
         conversation:
           type:
@@ -1460,6 +1464,18 @@ components:
                     - number
                     - 'null'
                     description: null when the engine does not bill in credits.
+        response.completed:
+          stream: instance stream, only to the caller that started this background turn
+          description: 'The end of a POST /v1/responses turn sent with background: true, one type per status
+            it ended with (response.completed, response.failed, response.incomplete, response.cancelled). The event''s
+            response is the turn''s resp_ id and its conversation the turn''s conversation; read the turn with GET
+            /v1/responses/{response_id}. An app''s credential receives it with conversations:read. Proposed,
+            2026-12-21.'
+          data:
+            type: object
+            properties:
+              status:
+                $ref: '#/components/schemas/ResponseStatus'
     EventPage:
       type: object
       required:

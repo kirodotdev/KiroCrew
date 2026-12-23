@@ -13,6 +13,7 @@ at the end, and the second judgement is checked against a real grant record.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 from unittest.mock import Mock
 
@@ -67,7 +68,8 @@ def _credential(grant_id: str = GRANT, paused: bool = False) -> LocalCredential:
     return LocalCredential(
         client_id="notely-desktop",
         grant_id=grant_id,
-        scopes=frozenset(READER.split()),
+        # Every scope a request here is admitted with: a test that takes one away says so.
+        scopes=frozenset(READER.split()) | frozenset(events.INSTANCE_SCOPES),
         namespace="default",
         paused=paused,
     )
@@ -272,7 +274,7 @@ async def test_a_conversation_stream_needs_conversations_read(
     assert conversations.events.waits == {}
 
 
-@pytest.mark.parametrize("scopes", [READER, "instance:read"])
+@pytest.mark.parametrize("scopes", ["responses:write bots:chat", "instance:read"])
 @pytest.mark.parametrize("sse", [{}, SSE])
 @pytest.mark.asyncio
 async def test_an_app_without_chats_list_or_bots_wake_is_refused_its_instance_stream(
@@ -286,7 +288,12 @@ async def test_an_app_without_chats_list_or_bots_wake_is_refused_its_instance_st
     monkeypatch.setattr(events, "_instance_stream", _no_read)
     response, body = await _get(client, {**_as_grant(scopes=scopes), **sse}, since=0, wait=30)
     error = _contract_error(response, body, 403, "insufficient_scope")
-    assert error["message"] == "needs chats:list or bots:wake"
+    # The route's row refuses a token with none of its scopes first; past it, the
+    # stream asks for one of the classes the instance stream sends.
+    assert error["message"] in (
+        "needs bots:wake or chats:list or conversations:read or instance:read",
+        "needs chats:list or bots:wake or conversations:read",
+    )
     assert conversations.events.waits == {}
 
 
@@ -306,13 +313,14 @@ def _chat_turn(client, *keys: str, turn: int = 1) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_chat_list_app_reads_its_own_instance_stream_alone(client) -> None:
+async def test_a_chat_list_app_reads_its_own_instance_stream_alone(client, judged_again) -> None:
     _chat_turn(client, events.OWNER_STREAM, GRANT, turn=1)
     _chat_turn(client, events.OWNER_STREAM, OTHER_GRANT, turn=2)
     _chat_turn(client, events.OWNER_STREAM, GRANT, OTHER_GRANT, turn=3)
     response, mine = await _get(client, AS_LISTER, since=0)
     assert response.status == 200
     assert [(e["seq"], e["data"]["turn"]) for e in mine["events"]] == [(1, 1), (2, 3)]
+    judged_again["found"] = _credential(OTHER_GRANT)
     response, theirs = await _get(client, AS_OTHER_LISTER, since=0)
     assert [(e["seq"], e["data"]["turn"]) for e in theirs["events"]] == [(1, 2), (2, 3)]
     response, owners = await _get(client, AS_OWNER, since=0)
@@ -390,6 +398,8 @@ def _one_of_each_type(client) -> None:
     log.announce(
         "bot.turn.completed", None, keys=(GRANT,), bot="writer", wake_ref="m1", result="completed"
     )
+    for kind in events.RESPONSE_ENDS:
+        log.announce(kind, None, keys=(GRANT,), response="resp_" + "0" * 32, status=kind[9:])
 
 
 @pytest.mark.parametrize("kind", sorted(events.INSTANCE_EVENT_SCOPES))
@@ -427,7 +437,7 @@ async def test_a_token_is_sent_only_the_instance_event_types_of_the_scopes_it_ho
             assert response.status == 200
             assert sorted(e["type"] for e in page["events"]) == sent
     # Without either scope the stream is refused, whatever else the token holds.
-    response, body = await _get(client, _as_grant(scopes="conversations:read"), since=0)
+    response, body = await _get(client, _as_grant(scopes="instance:read"), since=0)
     _contract_error(response, body, 403, "insufficient_scope")
 
 
@@ -617,6 +627,250 @@ async def test_an_open_instance_stream_ends_when_its_grant_is_paused_or_revoked(
     await async_wait_until(lambda: _log(client).waits == {})
 
 
+TURN_SCOPES = "responses:write bots:chat"
+
+
+def _narrowed(scopes: str) -> LocalCredential:
+    """The credential of a grant whose App update left it *scopes*."""
+    return replace(_credential(), scopes=frozenset(scopes.split()))
+
+
+def _end(client) -> None:
+    client.app[CONVERSATIONS_KEY].instance.announce(
+        "response.completed", None, keys=(GRANT,), response=RESP, status="completed"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_poll_is_refused_the_end_whose_scope_an_update_took_away(
+    client, judged_again
+) -> None:
+    held = f"{TURN_SCOPES} conversations:read"
+    judged_again["found"] = _narrowed(held)
+    waiting = asyncio.ensure_future(_get(client, _as_grant(scopes=held), since=0, wait=30))
+    await async_wait_until(lambda: _log(client).waits == {GRANT: 1})
+    judged_again["found"] = _narrowed(TURN_SCOPES)
+    _end(client)
+    response, body = await await_until(waiting, what="the waiting request")
+    _contract_error(response, body, 403, "insufficient_scope")
+    assert "events" not in body and RESP not in str(body)
+    assert _log(client).waits == {}
+
+
+@pytest.mark.asyncio
+async def test_an_open_stream_ends_before_the_end_whose_scope_an_update_took_away(
+    client, judged_again
+) -> None:
+    held = f"{TURN_SCOPES} conversations:read"
+    judged_again["found"] = _narrowed(held)
+    response = await client.get(
+        PATH, params={"since": "0"}, headers={**_as_grant(scopes=held), **SSE}
+    )
+    assert response.status == 200, await response.text()
+    stream = _Stream(response)
+    assert await stream.frame() == "id: 0"
+    judged_again["found"] = _narrowed(TURN_SCOPES)
+    _end(client)
+    await stream.ended()
+    await async_wait_until(lambda: _log(client).waits == {})
+
+
+@pytest.mark.parametrize("left", [f"{TURN_SCOPES} conversations:read", "conversations:read"])
+@pytest.mark.parametrize("sse", [False, True])
+@pytest.mark.asyncio
+async def test_an_open_read_goes_on_when_no_scope_it_uses_was_taken_away(
+    client, judged_again, left, sse
+) -> None:
+    # Nothing changed, or only scopes that choose no event of the instance stream.
+    held = f"{TURN_SCOPES} conversations:read"
+    judged_again["found"] = _narrowed(held)
+    if not sse:
+        waiting = asyncio.ensure_future(_get(client, _as_grant(scopes=held), since=0, wait=30))
+        await async_wait_until(lambda: _log(client).waits == {GRANT: 1})
+        judged_again["found"] = _narrowed(left)
+        _end(client)
+        response, page = await await_until(waiting, what="the waiting request")
+        assert response.status == 200
+        assert [event["response"] for event in page["events"]] == [RESP]
+        return
+    response = await client.get(
+        PATH, params={"since": "0"}, headers={**_as_grant(scopes=held), **SSE}
+    )
+    assert response.status == 200, await response.text()
+    stream = _Stream(response)
+    assert await stream.frame() == "id: 0"
+    judged_again["found"] = _narrowed(left)
+    for _ in range(2):
+        _end(client)
+        assert "response.completed" in await stream.frame()
+    response.close()
+    await async_wait_until(lambda: _log(client).waits == {})
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_poll_of_a_conversation_is_refused_once_conversations_read_is_gone(
+    client, judged_again
+) -> None:
+    conversation = await _turn(client, AS_APP)
+    log = _log(client)
+    latest = log.events_after(conversation, None, 0)["latest_seq"]
+    waiting = asyncio.ensure_future(
+        _get(client, AS_APP, conversation=conversation, since=latest, wait=30)
+    )
+    await async_wait_until(lambda: log.waits == {GRANT: 1})
+    judged_again["found"] = _narrowed(TURN_SCOPES)
+    log.append(conversation, event_records.TURN_COMPLETED, RESP, result="completed")
+    response, body = await await_until(waiting, what="the waiting request")
+    _contract_error(response, body, 403, "insufficient_scope")
+    assert "events" not in body and log.waits == {}
+
+
+@pytest.mark.asyncio
+async def test_an_open_conversation_stream_ends_once_conversations_read_is_gone(
+    client, judged_again
+) -> None:
+    conversation = await _turn(client, AS_APP)
+    log = _log(client)
+    latest = log.events_after(conversation, None, 0)["latest_seq"]
+    stream = await _open(client, conversation, AS_APP, since=latest)
+    assert await stream.frame() == f"id: {latest}"
+    judged_again["found"] = _narrowed(TURN_SCOPES)
+    log.append(conversation, event_records.TURN_COMPLETED, RESP, result="completed")
+    await stream.ended()
+    await async_wait_until(lambda: log.waits == {})
+
+
+@pytest.mark.parametrize("sse", [False, True])
+@pytest.mark.parametrize("reader", ["app", "owner"])
+@pytest.mark.asyncio
+async def test_an_open_conversation_read_goes_on_without_the_scopes_it_does_not_use(
+    client, judged_again, reader, sse
+) -> None:
+    # The app keeps conversations:read alone. The owner holds no credential to judge, so
+    # one that lost every scope changes nothing for them.
+    headers, who = (AS_APP, GRANT) if reader == "app" else (AS_OWNER, events.OWNER_COUNT)
+    conversation = await _turn(client, headers)
+    log = _log(client)
+    latest = log.events_after(conversation, None, 0)["latest_seq"]
+    left = _narrowed("conversations:read" if reader == "app" else "")
+    if sse:
+        stream = await _open(client, conversation, headers, since=latest)
+        assert await stream.frame() == f"id: {latest}"
+        judged_again["found"] = left
+        for _ in range(2):
+            log.append(conversation, event_records.TURN_COMPLETED, RESP, result="completed")
+            assert "turn.completed" in await stream.frame()
+        return
+    waiting = asyncio.ensure_future(
+        _get(client, headers, conversation=conversation, since=latest, wait=30)
+    )
+    await async_wait_until(lambda: log.waits == {who: 1})
+    judged_again["found"] = left
+    log.append(conversation, event_records.TURN_COMPLETED, RESP, result="completed")
+    response, page = await await_until(waiting, what="the waiting request")
+    assert response.status == 200 and len(page["events"]) == 1
+
+
+async def _read_that_loses(client, judged_again, monkeypatch, which: str, left: str):
+    """The query of a read of the *which* stream, how to write that stream one event,
+    and ``arm``: from its call on, the scopes left are *left* once a read of the stream
+    has begun, so a check made before that read says nothing about them after it."""
+    records = client.app[CONVERSATIONS_KEY]
+    if which == "instance":
+        log, key, query = records.instance, GRANT, {}
+
+        def write() -> None:
+            _end(client)
+
+    else:
+        key = await _turn(client, AS_APP)
+        log, query = records.events, {"conversation": key}
+
+        def write() -> None:
+            log.append(key, event_records.TURN_COMPLETED, RESP, result="completed")
+
+    judged_again["found"] = _narrowed(READER)
+    real, armed = log.events_after, []
+
+    def reading(*args: Any, **kwargs: Any) -> Any:
+        if armed:
+            judged_again["found"] = _narrowed(left)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(log, "events_after", reading)
+    query["since"] = real(key, None, 0)["latest_seq"]
+    return query, write, lambda: armed.append(True)
+
+
+def _read_rows(monkeypatch) -> list[str]:
+    """What the reads' own audit rows name from now on."""
+    rows: list[str] = []
+
+    async def row(_request: Any, _operation: str, resources: str, error: str = "") -> None:
+        rows.append(error or resources)
+
+    monkeypatch.setattr(events, "audit", row)
+    return rows
+
+
+READS = [("instance", False), ("instance", True), ("conversation", False), ("conversation", True)]
+
+
+@pytest.mark.parametrize(("which", "waits"), READS)
+@pytest.mark.parametrize("left", [TURN_SCOPES, READER])
+@pytest.mark.asyncio
+async def test_a_page_is_judged_after_its_read(
+    client, judged_again, monkeypatch, which, waits, left
+) -> None:
+    """The scope goes while the page is being read: the page is not sent. A read whose
+    credential keeps its scopes is answered its event. Only that one has an ``allowed`` row."""
+    query, write, arm = await _read_that_loses(client, judged_again, monkeypatch, which, left)
+    rows = _read_rows(monkeypatch)
+    if waits:
+        asked = asyncio.ensure_future(_get(client, AS_APP, wait=30, **query))
+        await async_wait_until(lambda: _log(client).waits == {GRANT: 1})
+        arm()
+        write()
+        response, body = await await_until(asked, what="the waiting request")
+    else:
+        write()
+        arm()
+        response, body = await _get(client, AS_APP, wait=30, **query)
+    if left == READER:
+        assert response.status == 200
+        assert [event["response"] for event in body["events"]] == [RESP]
+        assert len(rows) == 1 and rows[0].endswith(" found=yes")
+    else:
+        _contract_error(response, body, 403, "insufficient_scope")
+        assert RESP not in str(body) and "latest_seq" not in str(body)
+        assert rows == []
+    assert _log(client).waits == {}
+
+
+@pytest.mark.parametrize("which", ["instance", "conversation"])
+@pytest.mark.parametrize("sse", [{}, SSE])
+@pytest.mark.parametrize("asks", ["empty", "ahead"])
+@pytest.mark.asyncio
+async def test_no_cursor_is_told_to_a_read_that_lost_its_scope(
+    client, judged_again, monkeypatch, which, sse, asks
+) -> None:
+    """An empty page, the ``410`` of a cursor ahead of the stream and the first ``id:`` of
+    an SSE stream all name the stream's newest ``seq``: each is judged after the read."""
+    query, _write, arm = await _read_that_loses(
+        client, judged_again, monkeypatch, which, TURN_SCOPES
+    )
+    since = query.pop("since")
+    if asks == "ahead":
+        query["since"] = since + 5
+    rows = _read_rows(monkeypatch)
+    arm()
+    response, body = await _get(client, {**AS_APP, **sse}, **query)
+    _contract_error(response, body, 403, "insufficient_scope")
+    assert "latest_seq" not in str(body)
+    assert rows == []  # the refused credential's own row says it was denied
+    assert _log(client).waits == {}
+
+
 @pytest.fixture
 def real_grant(client, grants, tmp_path, monkeypatch) -> tuple[la.LocalAuthorization, dict]:
     """A real grant record that holds ``chats:list``, on the app's own instance log,
@@ -691,7 +945,9 @@ async def test_an_open_stream_its_revoke_removes_ends_at_once_with_no_frame(
 
 
 @pytest.mark.asyncio
-async def test_one_apps_streams_never_refuse_another_caller(client, monkeypatch) -> None:
+async def test_one_apps_streams_never_refuse_another_caller(
+    client, monkeypatch, judged_again
+) -> None:
     assert events.MAX_WAITING == 10
     monkeypatch.setattr(events, "MAX_WAITING", 2)
     mine = await _turn(client, AS_APP)
@@ -711,6 +967,7 @@ async def test_one_apps_streams_never_refuse_another_caller(client, monkeypatch)
         error = _contract_error(response, body, 429, "concurrency_limit")
         assert (error["limit"], response.headers["Retry-After"]) == ("event_streams", "1")
 
+    judged_again["found"] = _credential(OTHER_GRANT)
     theirs = await _open(client, others, AS_OTHER_APP)
     owner = await _open(client, owners, AS_OWNER)
     assert log.waits == {GRANT: 2, OTHER_GRANT: 1, events.OWNER_COUNT: 1}

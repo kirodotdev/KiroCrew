@@ -5,6 +5,11 @@ refuses writes and, once a re-read under the sidecar lock confirms it is still
 unreadable, is renamed to ``.corrupt-<ts>``, so a restart recovers and its bytes stay.
 A sidecar holding a byte that is not UTF-8, or nested too deep to parse or to copy,
 takes the same path instead of raising out of ``start()``, which the gateway boot awaits.
+
+A sidecar too deep to copy is found by the copy running into the recursion limit, so the
+tests that read one hold the cyclic collector off (``cyclic_gc_quiesced``): a collection
+landing a few frames from the limit runs another test's leftover finalizer with no stack
+left, and pytest cannot even report that.
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ import logging
 from pathlib import Path
 
 import pytest
+from stray_line_helpers import cyclic_gc_quiesced  # noqa: F401 - fixture
 
 from kiro_crew.autonudge import AutoNudgeService, AutoNudgeStoreUnvetted
 
@@ -68,6 +74,7 @@ def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("cyclic_gc_quiesced")
 @pytest.mark.parametrize("kind", sorted(_UNREADABLE))
 async def test_an_unreadable_sidecar_is_moved_aside_at_start(tmp_path, caplog, kind) -> None:
     raw = _UNREADABLE[kind]
@@ -97,6 +104,7 @@ async def test_an_unreadable_sidecar_is_moved_aside_at_start(tmp_path, caplog, k
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("cyclic_gc_quiesced")
 @pytest.mark.parametrize("kind", ["invalid_utf8_byte", "deep_nesting", "nested_past_a_copy"])
 async def test_a_sidecar_that_turns_unreadable_refuses_the_next_write(tmp_path, kind) -> None:
     store = tmp_path / "autonudge.json"

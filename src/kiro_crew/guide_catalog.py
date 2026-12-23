@@ -201,6 +201,8 @@ _EXCLUDED_SETTING_IDS = frozenset(
         "skills.require-approval-before-generated-skills-go-live",
         # Reads by default: every plain New chat auto-approves read-only tools.
         "chat.approval-mode-for-new-chats",
+        # The mode new chats start on, Trust included, and moving every open chat.
+        "chat.default-approval-mode",
     }
 )
 

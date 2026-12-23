@@ -97,6 +97,7 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         STATE_DIRNAME,
         config_applied,
         config_denied,
+        config_shared,
         host_running,
     )
     from kiro_crew.config.paths import data_home
@@ -104,7 +105,13 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
 
     servers = getattr(getattr(cfg, "channel_servers", None), "servers", {}) or {}
     connections = bot_channels.connections_for(
-        servers, bot, slug, data_home() / STATE_DIRNAME, config_applied(), config_denied()
+        servers,
+        bot,
+        slug,
+        data_home() / STATE_DIRNAME,
+        config_applied(),
+        config_denied(),
+        config_shared(),
     )
     for row in connections:
         if row["channel_type"] == "slack":
@@ -155,6 +162,7 @@ async def api_bot_channels_get(request: web.Request) -> web.Response:
 def _mutate_entry(
     server: str,
     build: Callable[[object], dict[str, Any]] | None,
+    cfg: KiroCrewConfig,
     *,
     creating: bool,
 ):
@@ -191,6 +199,13 @@ def _mutate_entry(
                     "this Bot already has this connection" if creating else "no such connection",
                 )
             servers[server] = build(current)
+            # Asked under the config lock, against the other Bots' entries as they
+            # are now. The host asks again at its start: this is only the early word.
+            from kiro_crew.channel_host.boot import config_applied, config_shared
+
+            bot_channels.refuse_shared_claims(
+                servers, server, config_shared().get(server), config_applied(), cfg
+            )
         section["servers"] = servers
         data["channel_servers"] = section
         return data
@@ -218,6 +233,17 @@ async def _write_config(mutate) -> web.Response | None:
     try:
         await run_config_write(update_config_locked, mutate=mutate)
     except bot_channels.ChannelRequestError as exc:
+        if exc.detail:
+            # A clash on a shared connection: the dialog names the Bot and channel.
+            return web.json_response(
+                {
+                    "error": str(exc),
+                    "code": exc.code,
+                    "refused_bot": exc.detail.get("refused_bot", ""),
+                    "refused_conversation": exc.detail.get("refused_conversation", ""),
+                },
+                status=409,
+            )
         return _refuse(exc.code, str(exc), 409)
     except ConfigWriteRefused as exc:
         # Nothing was written (a change made outside Kiro Crew awaits review, say);
@@ -307,7 +333,7 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
             kind, slug, bot, parsed, now=now, rev=rev, current=current, relay=relay
         )
 
-    failed = await _write_config(_mutate_entry(server, build, creating=creating))
+    failed = await _write_config(_mutate_entry(server, build, cfg, creating=creating))
     if failed is not None:
         await _drop_unpublished(vault, set(fresh.values()))
         return failed
@@ -338,7 +364,7 @@ async def api_bot_channel_delete(request: web.Request) -> web.Response:
         server = bot_channels.server_name(kind, slug)
     except bot_channels.ChannelRequestError as exc:
         return _refuse(exc.code, str(exc))
-    failed = await _write_config(_mutate_entry(server, None, creating=False))
+    failed = await _write_config(_mutate_entry(server, None, cfg, creating=False))
     if failed is not None:
         return failed
     logger.info("bot channels: removed %s for Bot slug %s", kind, slug)
@@ -399,10 +425,12 @@ async def api_bot_channel_restart(request: web.Request) -> web.Response:
     rows = (await asyncio.to_thread(_payload, cfg, slug, bot))["connections"]
     # A row the policy denied at the host's last read is still asked: the apply
     # reads the policy again, and the answer below is from that read.
-    if not any(row["server"] == server and row["valid"] for row in rows):
+    row = next((row for row in rows if row["server"] == server and row["valid"]), None)
+    if row is None:
         return _refuse("not_found", "no such connection", 404)
     assert isinstance(server, str)
-    applied = await _apply((server,))
+    entry = row["entry"]
+    applied = await _apply((entry,))
     if applied is None:
         return _refuse(
             "host_not_running", "restart Kiro Crew once to start its channel connections", 409
@@ -411,12 +439,15 @@ async def api_bot_channel_restart(request: web.Request) -> web.Response:
         return _refuse("restart_failed", "the connection could not be restarted", 500)
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     payload = await asyncio.to_thread(_payload, cfg, slug, bot)
-    if not any(row["server"] == server for row in payload["connections"]):
+    row = next((row for row in payload["connections"] if row["entry"] == entry), None)
+    if row is None:
         # Removed meanwhile (another tab's remove won): nothing restarted.
         return _refuse("not_found", "the connection was removed", 404)
-    if any(row["server"] == server and row["denied"] for row in payload["connections"]):
+    if row["denied"]:
         return _refuse("denied", "the channels policy turns this connection off", 409)
-    if any(row["server"] == server and row["restart_needed"] for row in payload["connections"]):
+    if row.get("refused"):
+        return _refuse(row["refused"], "the shared connection could not be started", 409)
+    if row["restart_needed"]:
         # Its key file is written when it listens (``ServerProcess.replace`` drops
         # it), so none means the server did not come back: a refused token, say.
         logger.warning("bot channels: %s did not come back for Bot slug %s", server, slug)

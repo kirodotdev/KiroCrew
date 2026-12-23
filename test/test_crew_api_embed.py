@@ -61,8 +61,16 @@ def grants(monkeypatch) -> Mock:
     """The grant store of the grant turn tests, which also names each grant's app and
     says whether it works now."""
     found = Mock(
-        spec=["bots_a_turn_may_run", "memory_setting", "grant", "active_now", "stopped_in_memory"]
+        spec=[
+            "bots_a_turn_may_run",
+            "memory_setting",
+            "holds_scope",
+            "grant",
+            "active_now",
+            "stopped_in_memory",
+        ]
     )
+    found.holds_scope.return_value = True
     found.bots_a_turn_may_run.side_effect = lambda grant_id, now_is: (
         [BOT] if grant_id in (GRANT, OTHER_GRANT) else []
     )

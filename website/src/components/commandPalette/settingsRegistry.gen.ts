@@ -1432,6 +1432,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.default-approval-mode",
+    "label": "Default Approval Mode",
+    "labelKey": "settings.chat.defaultApprovalMode.label",
+    "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.default_approval_mode"
+  },
+  {
     "id": "chat.default-for-new-sessions",
     "params": {
       "sub": "sessions"

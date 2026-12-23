@@ -361,12 +361,18 @@ def _register_config_watch(
             state.push_refresh("config")
 
     async def _stop_ended_installed_turns(change: ConfigChange) -> None:
-        # A preview write can withdraw an installed grant's access mid-turn.
-        if not change.touched("dashboard.feature_previews"):
+        # A preview write can withdraw an installed grant's access mid-turn, and a
+        # deleted Bot ends the background turns a grant runs with it.
+        if not change.touched("dashboard.feature_previews", "agents"):
             return
         from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns
 
-        await stop_ended_grant_turns(state)
+        # Off the watcher's cycle: turns stop one after another and can outlast the
+        # applier bound, whose cancel would leave the rest marked but never stopped.
+        task = asyncio.create_task(stop_ended_grant_turns(state), name="grant-turns-sweep")
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+        await asyncio.shield(task)
 
     def _count_chat_runtime_sharing_toggle(change: ConfigChange) -> None:
         # Adoption telemetry: one count per on/off flip of the preview, from
@@ -531,6 +537,7 @@ def _register_config_watch(
         ),
         live.subscribe(
             "dashboard.feature_previews",
+            "agents",
             callback=_stop_ended_installed_turns,
             name="dashboard.installed_app_crew_api",
         ),

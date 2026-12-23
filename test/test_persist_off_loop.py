@@ -557,6 +557,7 @@ def test_no_startup_restore_read_runs_on_the_event_loop() -> None:
         _src_root() / "dashboard" / "handlers" / "sessions_parts" / "live_turn.py",
         _src_root() / "dashboard" / "handlers" / "sessions_parts" / "tool_policy.py",
         _src_root() / "dashboard" / "handlers" / "sessions_parts" / "restart.py",
+        _src_root() / "dashboard" / "handlers" / "sessions_parts" / "health.py",
     ]
     all_violations: list[tuple[str, int]] = []
     for target in targets:

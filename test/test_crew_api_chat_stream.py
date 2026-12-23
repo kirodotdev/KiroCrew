@@ -1702,7 +1702,7 @@ async def test_a_long_backlog_checks_the_credential_between_frames(served, monke
     monkeypatch.setattr(route.crew_api_event_sse, "clock", lambda: float(next(ticks)))
     checks: list[int] = []
 
-    async def _valid(_request) -> bool:
+    async def _valid(_request, _needs) -> bool:
         checks.append(1)
         return len(checks) < 2
 

@@ -753,7 +753,9 @@ async def client(tmp_path, monkeypatch, root):
     monkeypatch.setattr(responses, "sel", lambda: audit)
     monkeypatch.setattr(crew_api_conversations, "sel", lambda: audit)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    grants = Mock(spec=["bots_a_turn_may_run", "memory_setting", "workspace_roots"])
+    names = ["bots_a_turn_may_run", "memory_setting", "holds_scope", "workspace_roots"]
+    grants = Mock(spec=names)
+    grants.holds_scope.return_value = True
     grants.bots_a_turn_may_run.side_effect = lambda grant_id, now_is: [BOT]
     # A local grant the owner gave no work folder.
     grants.workspace_roots.return_value = ()

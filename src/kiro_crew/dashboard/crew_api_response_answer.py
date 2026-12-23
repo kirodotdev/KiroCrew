@@ -174,7 +174,7 @@ class _Answering:
             "usage": None,
             "crew": crew,
         }
-        if self.slot is not None and status != "in_progress":
+        if self.slot is not None and status not in ("queued", "in_progress"):
             response["usage"] = crew_api_usage(self.slot._billed_usage)
         if self.conversation is not None:
             response["conversation"] = {"id": self.conversation}
@@ -380,7 +380,7 @@ def _as_data(answering: _Answering, live: dict[str, Any], kept: dict[str, Any]) 
 
 
 async def _answer_turn(
-    request: web.Request,
+    request: web.Request | None,
     state: DashboardState,
     slot: Any,
     task: "asyncio.Task[Any]",

@@ -272,6 +272,7 @@ _PUBLISH_MODULES = frozenset(
         "kiro_crew/dashboard/handlers/sessions_parts/app_scope.py",
         "kiro_crew/dashboard/handlers/sessions_parts/delete_claim.py",
         "kiro_crew/dashboard/handlers/sessions_parts/delete_routes.py",
+        "kiro_crew/dashboard/handlers/sessions_parts/health.py",
         "kiro_crew/dashboard/handlers/sessions_parts/history_reads.py",
         "kiro_crew/dashboard/handlers/sessions_parts/live_turn.py",
         "kiro_crew/dashboard/handlers/sessions_parts/restart.py",

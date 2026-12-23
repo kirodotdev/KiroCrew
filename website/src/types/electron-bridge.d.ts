@@ -251,6 +251,8 @@ declare global {
     hotkey: string
     suggested: string
     offered: boolean
+    /** Whether this build carries the Ask app. Absent in an app that predates it. */
+    askApp?: boolean
   }
 
   /** Why the app refused a shortcut: `reserved` when another owner holds it,

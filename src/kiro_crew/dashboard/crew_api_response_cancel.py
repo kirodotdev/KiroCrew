@@ -43,6 +43,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew.dashboard import crew_api_response_background as backgrounds
 from kiro_crew.dashboard.chat_handlers import (
     _cancel_target,
     _compaction_in_flight,
@@ -208,7 +209,9 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     not say which grant ended, so each running turn's grant is asked for again
     (``LocalAuthorization._working_grant``). An installed grant must also be active,
     its App admitted now, and keep a scope the owner approves (:func:`_withdrawn`).
-    Local grants keep the ``works_now`` check unchanged.
+    Local grants keep the ``works_now`` check unchanged. A background turn whose grant
+    works but would not start it now, because the owner took away its Bot, a scope or
+    its work folder, is stopped too (``crew_api_response_background.stop_withdrawn``).
     Returns how many turns were running under an ended grant. Background app updates
     use the same gateway store without an HTTP request; their approval refusals are
     attributed to Unknown.
@@ -260,6 +263,8 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
         ending |= futures
         if store is not None:
             stopped += await _stop_turns_of_grant(state, store, grant_id, request, snapshot)
+    if store is not None:
+        stopped += await backgrounds.stop_withdrawn(state, store, snapshot, request)
     await settle(ending)
     return stopped
 
@@ -283,7 +288,7 @@ async def stop_ended_grant_turns_after(
 ) -> None:
     """:func:`stop_ended_grant_turns` after a committed *change* that turned an App off
     outside the disable route (a trust revoke, the blanket-trust sweep, the session
-    approval reconcile). *request* is the owner's, when one made the change, so a
+    approval reconcile) or took a Bot or a work folder from a grant. *request* is the owner's, when one made the change, so a
     refused approval names them. Never raises: the change is already committed."""
     try:
         await stop_ended_grant_turns(state, request)

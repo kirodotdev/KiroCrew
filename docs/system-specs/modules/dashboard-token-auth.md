@@ -777,13 +777,18 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      (`chat.turn.completed` for the chats its chat list shows,
      `crew_api_chat_turn_events`, and `chat.created`, `chat.updated`,
      `chat.closed` and `chat.turn.started` for the same chats,
-     `crew_api_chat_list_events`) or `bots:wake` (`bot.turn.completed` for its
-     own wakes, `crew_api_bot_wake`), `403 insufficient_scope` without either,
-     and `403 owner_only` for a chat's own stream (`?chat=`,
+     `crew_api_chat_list_events`), `bots:wake` (`bot.turn.completed` for its
+     own wakes, `crew_api_bot_wake`) or `conversations:read`
+     (`response.completed`, `response.failed`, `response.incomplete` and
+     `response.cancelled` for its own background turns,
+     `crew_api_response_background`), `403 insufficient_scope` without any of
+     them, and `403 owner_only` for a chat's own stream (`?chat=`,
      `crew_api_chat_events`), which serves the machine owner alone; the
      credential is judged again
-     (`app_credential_refusal_now`) while its stream or its wait is open (a
-     revoke also removes the grant's instance stream, which wakes them), and
+     (`app_credential_refusal_for`) while its stream or its wait is open (a
+     revoke also removes the grant's instance stream, which wakes them; a
+     conversation or instance read ends as well when the credential lost a
+     scope that gave it its events), and
      the six conversation routes (`crew_api_conversations`,
      `crew_api_conversation_lists`), which create, update and delete a
      conversation of its own grant for a credential that holds `responses:write`
@@ -903,7 +908,10 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
    grant's id (`stop_turns_of_grant`), and `POST /oauth/revoke` and a refused
    `POST /oauth/token` (a code or a rotated-out refresh token that came back) stop
    the turns of every grant that no longer works (`stop_turns_of_ended_grants`,
-   `LocalAuthorization.works_now`). While a turn's session compacts, a cooperative
+   `LocalAuthorization.works_now`). A `background: true` turn is also stopped at once
+   when the owner takes its Bot, a scope it needs or the work folder it runs in from a
+   grant that still works, or deletes the Bot, and every 5 minutes its lease asks the
+   same (`crew_api_grant_turn.may_continue`), which stops one whose grant ran out. While a turn's session compacts, a cooperative
    stop is declined, so this stop, and a pause's, is forced then (`_stop_grant_turn`):
    the compaction is cancelled and that one request's session restarts, its agent
    keeping only a recent excerpt of the conversation, as after the owner's forced Stop.

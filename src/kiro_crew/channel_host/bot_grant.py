@@ -99,15 +99,23 @@ def grant_facades(specs: list[ServerSpec], home: str) -> dict[str, dict[str, dic
     *specs* are the servers the host runs, after :func:`resolve_grants` (so a grant
     naming no Bot is gone) and the policy check (so a denied server is gone). The
     alias is the entry's ``channel_type`` (so the Bot's tools read ``slack/...``),
-    or the server name when two grants to one Bot share a type.
+    or the server name when two grants to one Bot share a type. Further collisions
+    use the server and local bot name without taking another server's alias.
     """
     out: dict[str, dict[str, dict[str, Any]]] = {}
+    reserved = {s.policy_member for s in specs} | {s.name for s in specs}
     for spec in specs:
         for b in spec.bots:
             if not b.crew_bot:
                 continue
             mine = out.setdefault(b.crew_bot, {})
             alias = spec.policy_member if spec.policy_member not in mine else spec.name
+            if alias in mine:
+                base = alias = f"{spec.name}-{b.name}"
+                suffix = 2
+                while alias in mine or alias in reserved:
+                    alias = f"{base}-{suffix}"
+                    suffix += 1
             mine[alias] = facade_entry(spec.name, b.name, home)
     return out
 

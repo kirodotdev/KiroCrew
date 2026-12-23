@@ -516,6 +516,8 @@ def _plan(tmp_path: Path, **over: object) -> str:
         {"write": ["relative"]},
         {"program": ["relative"]},
         {"ceiling": ["relative"]},
+        {"kiro_cli": ["relative"]},
+        {"kiro_home": ["relative"]},
         {"home": "relative"},
         {"project": "relative"},
         {"state": [{"env": "X", "home": ["..", "up"], "leaf": ""}]},

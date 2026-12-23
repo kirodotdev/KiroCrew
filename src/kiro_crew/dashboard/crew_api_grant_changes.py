@@ -36,7 +36,10 @@ from kiro_crew.dashboard.crew_api_grant_requests import (
     _grant,
     _host_owner_refusal,
 )
-from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
+from kiro_crew.dashboard.crew_api_response_cancel import (
+    stop_ended_grant_turns_after,
+    stop_turns_of_grant,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +181,10 @@ async def update_grant(request: web.Request) -> web.Response:
             await stop_turns_of_grant(request, grant_id)
         except Exception:  # noqa: BLE001 - the pause itself has been written and audited
             logger.warning("could not stop the turns of a paused local grant", exc_info=True)
+    elif bots is not None or roots is not None:
+        # A background turn with a Bot or in a folder the grant just lost ends now, not
+        # at its lease.
+        await stop_ended_grant_turns_after(request.app.get("state"), "grant update", request)
     return web.json_response(_grant(view))
 
 

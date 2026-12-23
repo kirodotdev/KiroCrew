@@ -189,7 +189,8 @@ def init_sidebar_fields(self: _ChatSlot) -> None:
     self.mutes_opened = False
     # Per-row mute of THIS session, set by the user from its own kebab
     # menu: no turn-done chime, background-finished toast or unread badge
-    # on the client. Tool-approval prompts stay exempt. Durable like ``pinned``; never set by an agent.
+    # on the client. Tool-approval prompts stay exempt. Durable like ``pinned``; never toggled by an
+    # agent. A cron job may ask for it once, on a tab it mints (``muted`` on slot create).
     self.muted = False
     self.tags = []  # assigned tag ids (see DashboardState._tags)
     # Persisted ids the vocabulary does not list: hidden, written back on save

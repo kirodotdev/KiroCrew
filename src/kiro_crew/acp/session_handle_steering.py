@@ -144,9 +144,10 @@ async def steer(self: AcpSessionHandle, message: str, *, origin: str = STEER_ORI
     return True
 
 
-def forget_refused_steer(self: AcpSessionHandle) -> None:
-    """The caller dropped the last message it queued for a refused :meth:`steer`."""
-    workflow_steer.forget_refused(self)
+def forget_refused_steer(self: AcpSessionHandle, *texts: str) -> None:
+    """The caller dropped the message it queued for the refused :meth:`steer` of one of
+    *texts*; with none given, the last one it had queued."""
+    workflow_steer.forget_refused(self, texts)
 
 
 async def clear_pending_steers(self: AcpSessionHandle) -> bool | None:

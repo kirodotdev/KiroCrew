@@ -119,7 +119,8 @@ state, two batches per host, no Bot lessons). The rule-text causes were:
 
 1. **Reroute first.** When a step is blocked or fails, take another allowed
    path. Example in the text: a refused push to a protected branch goes to a
-   feature branch and a pull request.
+   feature branch and a pull request, or to the repository's own review tool
+   where it uses one instead.
 2. **Act on a clear best option** and report what you did.
 3. **The five ask cases**, stated once: (a) credentials, a sign-in or a
    permission only the person can grant; (b) spending money or credits past

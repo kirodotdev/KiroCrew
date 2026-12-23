@@ -22,6 +22,7 @@ const { STOP_PATH } = require("../runtime/desktop-agent/run-stop");
 const { findAskApp, createAskAppOpener } = require("../runtime/desktop-agent/ask-app");
 const { readFrontApp, sameFrontApp } = require("../runtime/desktop-agent/front-app");
 
+const GET = "desktop-agent:get-config";
 const SET = "desktop-agent:set-config";
 const OPEN = "desktop-agent:open-ask-app";
 
@@ -287,6 +288,14 @@ test("Settings' Open starts the Ask app while the panel could show, and answers 
   assert.ok(h.gated.includes(OPEN), "every call goes through the local-dashboard gate");
 });
 
+test("the config says whether this build holds the Ask app, read each time", BOUNDED, async () => {
+  let held = true;
+  const h = harness({ hasAskApp: () => held });
+  assert.equal((await h.invoke(GET, h.dashboard())).askApp, true);
+  held = false;
+  assert.equal((await h.invoke(GET, h.dashboard())).askApp, false);
+});
+
 test("Settings' Open is refused off the dashboard, while the agent is off and while it is not offered", BOUNDED, async () => {
   const fake = opener([true, true, true]);
   const h = harness({ openAskApp: fake.openAskApp });
@@ -356,7 +365,7 @@ test("the opener opens only an Ask app that is there, and never rejects", BOUNDE
   function make({ bundle = BUNDLE, names = ["Ask Kiro Crew QA.app"], openPath = async () => "" } = {}) {
     const lines = [];
     const opened = [];
-    const { open } = createAskAppOpener({
+    const { open, present } = createAskAppOpener({
       appBundle: typeof bundle === "function" ? bundle : () => bundle,
       readdir: listing(names).readdir,
       openPath: async (target) => {
@@ -365,10 +374,11 @@ test("the opener opens only an Ask app that is there, and never rejects", BOUNDE
       },
       log: (line) => lines.push(line),
     });
-    return { open, lines, opened };
+    return { open, present, lines, opened };
   }
 
   const ok = make();
+  assert.equal(ok.present(), true);
   assert.equal(await ok.open(), true);
   assert.deepEqual(ok.opened, [TARGET]);
   assert.deepEqual(ok.lines, []);
@@ -384,6 +394,7 @@ test("the opener opens only an Ask app that is there, and never rejects", BOUNDE
     [{ bundle: () => { throw new Error("no bundle"); } }, "desktop agent: opening the Ask app failed: no bundle"],
   ]) {
     const refused = make(options);
+    assert.equal(refused.present(), options.openPath !== undefined, "it is there only when just the open fails");
     assert.equal(await refused.open(), false, line);
     assert.deepEqual(refused.lines, [line]);
     if (!options.openPath) assert.deepEqual(refused.opened, [], line);
@@ -437,10 +448,13 @@ test("main.js hands the Ask app's link to the agent and applies a held ask once 
   assert.ok(handlerCall.includes("askAppQuit: () => desktopAgent?.askAppQuit(),"), "the Ask app's Quit reaches the agent");
   assert.ok(handlerCall.includes("frontApp: () => readFrontApp(),"), "the front app is read as each link arrives");
   const owner = main.indexOf("desktopAgent = initDesktopAgent({");
-  const opener = main.indexOf("openAskApp: createAskAppOpener({", owner);
-  assert.ok(owner > 0 && opener > owner, "the owner gets the Ask app's opener");
-  assert.ok(main.slice(owner, opener).includes("frontApp: () => readFrontApp(),"), "and reads the front app as an ask shows");
-  const openerCall = main.slice(opener, main.indexOf("}).open,", opener));
+  const opener = main.indexOf("const askApp = createAskAppOpener({");
+  assert.ok(opener > 0 && owner > opener, "the opener exists before the owner");
+  const ownerCall = main.slice(owner, main.indexOf("\n  });", owner));
+  assert.ok(ownerCall.includes("openAskApp: askApp.open,"), "the owner gets the Ask app's opener");
+  assert.ok(ownerCall.includes("hasAskApp: askApp.present,"), "and whether this build holds one");
+  assert.ok(ownerCall.includes("frontApp: () => readFrontApp(),"), "and reads the front app as an ask shows");
+  const openerCall = main.slice(opener, main.indexOf("\n  });", opener));
   assert.ok(openerCall.includes("appBundle: () => appBundlePath(process.resourcesPath),"), "the shell's own bundle");
   assert.ok(openerCall.includes("readdir: (dir) => fs.readdirSync(dir),"), "listed on disk");
   assert.equal(openerCall.includes("getName"), false, "the Ask app is never looked up by a name");

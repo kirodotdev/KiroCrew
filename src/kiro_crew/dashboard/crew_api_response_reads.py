@@ -49,7 +49,10 @@ from typing import Any, Final, TypeVar
 from aiohttp import web
 
 from kiro_crew.dashboard.chat_handlers import write_sse_or_abort
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import (
+    OWNER_ONLY_PUBLIC_ROUTES,
+    app_credential_refusal_for,
+)
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
     OWNER,
@@ -108,6 +111,9 @@ class _NotScheduled(Exception):
 _READS_ANY: Final = ("conversations:read", "responses:write")
 _SCHEDULES_SCOPE: Final = "schedules:manage"
 _SCHEDULES_ENTITLEMENT: Final = "schedules.manage"
+
+#: The scopes ``POST /v1/responses`` asks an app credential for, asked again of a retry.
+_STARTS_A_TURN: Final = frozenset({"responses:write", "bots:chat"})
 
 
 def _unreadable(request: web.Request) -> web.Response:
@@ -184,6 +190,7 @@ async def _find(
     named: str | None = None,
     caller: Caller = OWNER,
     scheduled_only: bool = False,
+    audited: bool = True,
 ) -> _Built | None:
     """What *build* makes of the turn the path names, or ``None`` when it names none.
 
@@ -202,7 +209,8 @@ async def _find(
     *named* is the turn to read when the path names none (:func:`replay_turn`), and
     *caller* is whose turn it must be: a turn of another caller reads as absent.
     With *scheduled_only*, a turn of *caller* that no schedule's run started raises
-    :class:`_NotScheduled`.
+    :class:`_NotScheduled`. *audited* false leaves the row of a finished read to a caller
+    that judges the credential again first.
     """
     store: ResponseStore = request.app[STORE_KEY]
     response_id = request.match_info["response_id"] if named is None else named
@@ -252,7 +260,8 @@ async def _find(
             exc.filename or "the records directory",
         )
         raise _Unreadable from None
-    await _audit(request, operation, response_id, built is not None)
+    if audited:
+        await _audit(request, operation, response_id, built is not None)
     return built
 
 
@@ -419,23 +428,35 @@ async def replay_turn(
     kept, and ``crew_api_idempotency`` answers that the first result is gone. A record
     that cannot be read now raises ``ResultUnreadable``: the record is still there, so
     the key is answered ``503`` as the read route answers it. A turn still running is
-    never replayed: the key's claim holds until the request that runs it ends. An app
-    credential is answered its own grant's turn only, as its keys are its grant's.
+    found only once its request answered: a background turn, whose key's claim ends
+    with its ``queued`` answer. It is answered as JSON as it reads now. An app
+    credential is answered its own grant's turn only, as its keys are its grant's, and
+    is judged again after the read: one that would not be let in now is answered its
+    refusal, which tells nothing of the turn, and the read has no ``allowed`` row.
     """
+    operation = OWNER_ONLY_PUBLIC_ROUTES[READ_PATH]
 
     def answer(found: dict[str, Any]) -> dict[str, Any] | list[bytes] | None:
         if found["running"]:
-            return None
+            # A stream is never a background turn's, so its claim still holds.
+            return None if stream else found["response"]
         if not stream:
             return found["response"]
         return [encode(event) for event in rebuilt(found["response"], found["stream"])]
 
     try:
         built = await _find(
-            request, OWNER_ONLY_PUBLIC_ROUTES[READ_PATH], answer, response_id, caller_of(request)
+            request, operation, answer, response_id, caller_of(request), audited=False
         )
+        unreadable = False
     except _Unreadable:
-        raise ResultUnreadable from None
+        built, unreadable = None, True
+    denied = await app_credential_refusal_for(request, _STARTS_A_TURN)
+    if denied is not None:
+        return denied
+    if unreadable:
+        raise ResultUnreadable
+    await _audit(request, operation, response_id, built is not None)
     if built is None:
         return None
     if isinstance(built, list):

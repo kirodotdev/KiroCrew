@@ -203,6 +203,22 @@ class TestOpenSession:
             "model": "sonnet",
         }
 
+    def test_muted_is_sent_only_when_asked(self, ctx, gateway):
+        gateway.answers[("POST", "/api/chat/slots")] = {"key": "chat-79"}
+
+        ctx.open_session("Quiet", muted=True)
+        ctx.open_session("Loud")
+
+        sent = [json.loads(req.data) for req in gateway.seen]
+        assert [body.get("muted") for body in sent] == [True, None]
+
+    @pytest.mark.parametrize("value", ["true", 1, None])
+    def test_a_muted_that_is_not_a_bool_is_refused_before_any_request(self, ctx, gateway, value):
+        with pytest.raises(TypeError, match="muted must be True or False"):
+            ctx.open_session("Quiet", muted=value)
+
+        assert gateway.seen == []
+
     def test_omitted_fields_are_left_to_the_gateway(self, ctx, gateway):
         """An absent field takes the gateway default; an empty string must not pin one."""
         gateway.answers[("POST", "/api/chat/slots")] = {"key": "chat-77"}

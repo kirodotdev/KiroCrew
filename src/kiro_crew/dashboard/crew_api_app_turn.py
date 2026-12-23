@@ -84,7 +84,8 @@ async def runs_listed_bot(slot: Any, bindings: Any, config: Any) -> bool:
     True only for a member selection whose name the grant may run now
     (``LocalAuthorization.bots_a_turn_may_run``; for a wake's session, the Bots the
     grant may wake, ``crew_api_bot_wake.bots_a_wake_may_run``) and, when the session already has an
-    execution record, whose record holds that Bot's member id. A session of no
+    execution record, whose record holds that Bot's member id. A session that works in a folder
+    of its grant runs only while the grant still gives that folder. A session of no
     grant, a config that was not read and a grant record that cannot be read answer
     False, so the caller refuses.
     """
@@ -96,10 +97,16 @@ async def runs_listed_bot(slot: Any, bindings: Any, config: Any) -> bool:
     name = str(getattr(bindings, "resolved_alias", "") or "")
     if not name:
         return False
-    from kiro_crew.dashboard import crew_api_bot_wake
+    from kiro_crew import session_mounts
+    from kiro_crew.dashboard import crew_api_bot_wake, crew_api_grant_turn
     from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.chat_utils import session_key_for
+
+    workspace = session_mounts.workspace_of(session_key_for(slot.key, ""))
 
     def may_run(now_is: Any) -> list[str]:
+        if workspace is not None and not crew_api_grant_turn.gives_folder(grant_id, workspace):
+            return []
         if crew_api_bot_wake.is_grant_wake_slot(slot.key):
             return crew_api_bot_wake.bots_a_wake_may_run(grant_id, now_is)
         return la.gateway_local_authorization().bots_a_turn_may_run(grant_id, now_is)

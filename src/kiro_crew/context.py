@@ -160,6 +160,7 @@ from kiro_crew.context_assembly.markers import (  # noqa: F401
     _TODO_FENCE_OPEN_RE,
     _TURN_LESSON_FRAME_RES,
     _UNTRUSTED_FENCE_RES,
+    _VIEW_SPECIAL_RE,
     UNTRUSTED_CALENDAR_FENCE_CLOSE,
     UNTRUSTED_CALENDAR_FENCE_OPEN,
     UNTRUSTED_TODO_FENCE_CLOSE,
@@ -892,6 +893,17 @@ def _member_marker_spans(text: str) -> list[tuple[int, int]]:
         i = 0
         length = len(text)
         while i < length:
+            # Each ASCII char followed by another ASCII char is a one-char
+            # sequence with no fold, so a run of them is copied in one step.
+            # The run's last char is left to the loop body when a non-ASCII
+            # char follows it, since that char may be a combining mark.
+            next_special = _VIEW_SPECIAL_RE.search(text, i)
+            run_end = next_special.start() - 1 if next_special else length
+            if run_end > i:
+                norm.append(text[i:run_end])
+                origin.extend(zip(range(i, run_end), range(i + 1, run_end + 1)))
+                i = run_end
+                continue
             if unicodedata.category(text[i]) == "Cf":
                 i += 1  # invisible for matching; still inside any marker's original span
                 continue

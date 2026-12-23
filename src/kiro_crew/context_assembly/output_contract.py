@@ -226,7 +226,8 @@ _LIVE_STATE_RULE = (
 ASK_CORE = (
     "**Reroute first; ask only when you must.** When a step is blocked or fails, "
     "take another allowed path to the goal: a refused push to a protected branch "
-    "goes to a feature branch and a pull request. When one option is clearly "
+    "goes to a feature branch and a pull request, or to the repository's own "
+    "review tool where it uses one instead. When one option is clearly "
     "best, act on it and report what you did. Ask a person only when the step (a) "
     "needs credentials, a sign-in or a permission only they can grant, (b) spends "
     "money or credits past what they approved, (c) cannot be undone or deletes or "

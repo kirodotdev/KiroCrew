@@ -168,6 +168,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.content-filter-fallback-model': ['content filter', 'model refused', 'blocked by content filter', 'safety filter fallback'],
   'chat.content-width': ['chat width', 'wide chat', 'narrow chat', 'message column width', 'full width'],
   'chat.copy-on-select': ['copy selected text', 'auto copy', 'select to copy'],
+  'chat.default-approval-mode': ['approval mode for new chats', 'default approval mode', 'start new chats in trust', 'start new chats in reads', 'set all chats', 'approval mode for all chats', 'stop asking in new chats'],
   'chat.default-memory-mode': ['incognito', 'incognito mode', 'temporary chat', 'persistent memory', 'private chat', "don't remember this chat", 'memory mode for new chats', 'new chats incognito by default', 'never save memory'],
   'chat.default-model': ['model', 'llm', 'opus', 'sonnet', 'haiku', 'gpt', 'default model', 'fallback model', 'switch model', 'which model', 'change model', 'model for new chats', 'model keeps reverting'],
   'chat.default-reasoning-effort': ['reasoning', 'thinking', 'effort', 'thinking depth', 'xhigh', 'reasoning effort', 'how long models think', 'think before answering', 'thinking time'],

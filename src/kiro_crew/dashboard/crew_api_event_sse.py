@@ -30,7 +30,9 @@ before each event once :data:`HEARTBEAT_SECS` have passed since the last check, 
 write a slow reader holds up delays the check only until that write ends; a
 stream whose credential
 failed closes with no frame, and the reconnect is answered 401 by token auth, or
-``403 grant_paused`` for an app credential whose grant the owner paused. A
+``403 grant_paused`` for an app credential whose grant the owner paused. The check
+includes the scopes that chose the stream's events, so a conversation or instance stream whose
+credential lost one of them closes too, and the reconnect is judged by those left. A
 request admitted without a credential of its own (no app credential and
 ``request["auth_token"]`` empty:
 the owner's implicit local session, and the admissions that publish none, such as the
@@ -44,7 +46,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any, Final
 
 from aiohttp import web
@@ -129,7 +131,7 @@ async def heard_within(future: asyncio.Future[None], secs: float) -> bool:
     return True
 
 
-async def credential_still_valid(request: web.Request) -> bool:
+async def credential_still_valid(request: web.Request, needs: Collection[str]) -> bool:
     """Whether the credential the request was let in with would be let in now.
 
     On a Crew API path token auth takes the credential from the session cookie or
@@ -138,11 +140,12 @@ async def credential_still_valid(request: web.Request) -> bool:
     :func:`crew_api_auth.verify_bearer` is that same judgement.
 
     An app credential of local authorization publishes no ``auth_token``: it is
-    judged again by :func:`crew_api_auth.app_credential_refusal_now`, so a grant the
-    owner revoked or paused, and a token past its expiry, end the stream.
+    judged again by :func:`crew_api_auth.app_credential_refusal_for`, so a grant the
+    owner revoked or paused, a token past its expiry, and a credential that lost one
+    of *needs*, the scopes that choose the stream's events, end the stream.
     """
     if request.get(CREDENTIAL_KEY) is not None:
-        return await crew_api_auth.app_credential_refusal_now(request) is None
+        return await crew_api_auth.app_credential_refusal_for(request, needs) is None
     token = str(request.get("auth_token") or "")
     if not token:
         return True
@@ -169,10 +172,12 @@ async def serve(
     page: dict[str, Any],
     cursor: int,
     heard: asyncio.Future[None],
+    needs: Collection[str],
 ) -> web.StreamResponse:
     """Send the stream from *cursor* on. *page* is what comes after it, read after
     *heard* began to listen, so an event written since that read ends the first wait.
-    The caller counts the stream and gives *heard* back."""
+    The caller counts the stream and gives *heard* back. *needs* names the scopes that
+    chose what *read* gives (:func:`credential_still_valid`)."""
     resp = stream_response(request)
 
     async def write(data: bytes) -> None:
@@ -183,7 +188,7 @@ async def serve(
     async def still_valid() -> bool:
         nonlocal checked_at
         checked_at = clock()
-        return await credential_still_valid(request)
+        return await credential_still_valid(request, needs)
 
     async def waited() -> bool:
         """Wait for the next event or one keepalive. False: the stream ends. The read

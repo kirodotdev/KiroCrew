@@ -32,6 +32,7 @@ from kiro_crew.skill_search_index import (
     prefix_upper_bound,
 )
 from kiro_crew.skills import SkillsLoader, _namespace_groups
+from kiro_crew.testing.wait import wait_until
 
 pytestmark = pytest.mark.xdist_group("skill_search_index")
 
@@ -280,6 +281,313 @@ class TestIndexUnit:
         assert index.body_hits(["gone"], ["terraform"]) == {"gone": 1}
         assert index.sync([], live_keys=["other"]).deferred == frozenset()
         assert index.body_hits(["gone"], ["terraform"]) == {}
+
+    def test_prune_missing_metadata_drops_only_admitted_rows_whose_file_is_gone(
+        self, tmp_path, opened
+    ):
+        live = tmp_path / "live" / "SKILL.md"
+        gone = tmp_path / "gone" / "SKILL.md"
+        foreign = tmp_path / "foreign" / "SKILL.md"
+        for path in (live, gone, foreign):
+            path.parent.mkdir()
+            path.write_text("x", encoding="utf-8")
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        assert index.store_metadata(
+            [
+                (str(p), "fp", {"name": p.parent.name, "description": "zirconium"})
+                for p in (live, gone, foreign)
+            ]
+        )
+        assert set(index.metadata_snapshot()) == {str(live), str(gone), str(foreign)}
+        gone.unlink()
+        foreign.unlink()
+        checked: list[str] = []
+
+        def screen(path: str) -> str | None:
+            checked.append(path)
+            return None if path == str(foreign) else path
+
+        assert index.prune_missing_metadata(screen) == 1
+        # A row its screen refuses is another loader's: kept, even though its file is gone.
+        assert set(index.metadata_snapshot()) == {str(live), str(foreign)}
+        assert index.metadata_matches(["zirconium"]) == {
+            str(live): {"zirconium"},
+            str(foreign): {"zirconium"},
+        }
+        assert set(checked) == {str(live), str(gone), str(foreign)}
+        assert index.prune_missing_metadata(screen) == 0
+
+    def test_prune_stats_the_screened_path_not_the_stored_one(self, tmp_path, opened):
+        stored = tmp_path / "link" / "SKILL.md"
+        target = tmp_path / "target" / "SKILL.md"
+        target.parent.mkdir()
+        target.write_text("x", encoding="utf-8")
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        assert index.store_metadata([(str(stored), "fp", {"name": "s", "description": "d"})])
+
+        # The stored spelling does not exist; the path the screen vouches for does.
+        assert index.prune_missing_metadata(lambda path: str(target)) == 0
+        assert set(index.metadata_snapshot()) == {str(stored)}
+
+    def test_prune_keeps_a_row_whose_stat_fails_for_another_reason(
+        self, tmp_path, monkeypatch, opened
+    ):
+        locked = tmp_path / "locked" / "SKILL.md"
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        assert index.store_metadata([(str(locked), "fp", {"name": "l", "description": "d"})])
+        real_stat = os.stat
+
+        def stat(path, *args, **kwargs):
+            if os.fspath(path) == str(locked):
+                raise PermissionError(13, "Permission denied", str(locked))
+            return real_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(skill_search_index_module.os, "stat", stat)
+        assert index.prune_missing_metadata(lambda path: path) == 0
+        assert set(index.metadata_snapshot()) == {str(locked)}
+
+    def test_prune_reads_rows_in_bounded_batches_and_skips_oversized_fields(
+        self, tmp_path, monkeypatch, opened
+    ):
+        monkeypatch.setattr(skill_search_index_module, "_PRUNE_BATCH_ROWS", 2)
+        gone = [str(tmp_path / f"gone{i}" / "SKILL.md") for i in range(5)]
+        wide = str(tmp_path / ("w" * skill_search_index_module._MAX_PRUNE_FIELD_BYTES) / "SKILL.md")
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        assert index.store_metadata(
+            [(path, "fp", {"name": "g", "description": "d"}) for path in [*gone, wide]]
+        )
+        screened: list[str] = []
+        deleted_batches: list[int] = []
+        real_delete = index._delete_metadata_rows
+
+        def delete(rows):
+            deleted_batches.append(len(rows))
+            return real_delete(rows)
+
+        monkeypatch.setattr(index, "_delete_metadata_rows", delete)
+
+        def screen(path: str) -> str | None:
+            screened.append(path)
+            return path
+
+        assert index.prune_missing_metadata(screen) == 5
+        assert sorted(screened) == sorted(gone)
+        assert deleted_batches and max(deleted_batches) <= 2
+        # A path wider than the field ceiling is never handed back from SQL, so it stays.
+        assert set(index.metadata_snapshot()) == {wide}
+
+    def test_prune_keeps_a_row_rewritten_after_it_was_read(self, tmp_path, monkeypatch, opened):
+        gone = tmp_path / "gone" / "SKILL.md"
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        assert index.store_metadata([(str(gone), "old", {"name": "gone", "description": "d"})])
+
+        def rewritten_between(path: str) -> str:
+            # A listing rewrites the row after the prune read it, before the delete.
+            assert index.store_metadata([(path, "new", {"name": "gone", "description": "d"})])
+            return path
+
+        assert index.prune_missing_metadata(rewritten_between) == 0
+        assert index.metadata_snapshot()[str(gone)][0] == "new"
+
+    def test_prune_probe_path_screens_before_anything_is_probed(self, tmp_path, monkeypatch):
+        from kiro_crew import skills as skills_module
+        from kiro_crew.skill_runtime import catalog as catalog_module
+
+        root = str(tmp_path / "skills")
+        inside = str(tmp_path / "skills" / "a" / "SKILL.md")
+        calls: list[str] = []
+
+        def refuse(path: str) -> None:
+            calls.append(path)
+            return None
+
+        monkeypatch.setattr(skills_module, "validate_file_path", refuse)
+        # Outside the roots, or not a SKILL.md: refused lexically, the screen is never reached.
+        assert (
+            catalog_module._prune_probe_path((root,), str(tmp_path / "other" / "SKILL.md")) is None
+        )
+        assert (
+            catalog_module._prune_probe_path((root,), str(tmp_path / "skills" / "a" / "x.md"))
+            is None
+        )
+        assert calls == []
+        # A path the screen refuses (a UNC share, a link to one) is not probed: its row is kept.
+        assert catalog_module._prune_probe_path((root,), inside) is None
+        assert calls == [inside]
+        # A `..` part passes the text prefix check, so it is refused before the screen.
+        climbing = root + "/../outside/SKILL.md"
+        assert catalog_module._prune_probe_path((root,), climbing) is None
+        assert calls == [inside]
+        # A canonical path outside the roots (a link out of them) is not probed either.
+        monkeypatch.setattr(skills_module, "validate_file_path", lambda path: "/elsewhere/SKILL.md")
+        assert catalog_module._prune_probe_path((root,), inside) is None
+        canonical = str(tmp_path / "skills" / "b" / "SKILL.md")
+        monkeypatch.setattr(skills_module, "validate_file_path", lambda path: canonical)
+        assert catalog_module._prune_probe_path((root,), inside) == canonical
+
+    def test_catalog_rebuild_prunes_a_deleted_skills_metadata(self, tmp_path, opened):
+        import shutil
+
+        root = tmp_path / "skills"
+        keep = _skill(root, "keep", body="procedure")
+        gone = _skill(root, "gone", body="procedure")
+        first = _loader(tmp_path, opened=opened)
+        first.list_skills()
+        # Another loader's row, outside this loader's roots: not ours to check or drop.
+        foreign = str(tmp_path / "elsewhere" / "other" / "SKILL.md")
+        assert first._search_index.store_metadata([(foreign, "fp", {"name": "other"})])
+        shutil.rmtree(gone.parent)
+
+        second = _loader(tmp_path, opened=opened)
+        done = second._request_catalog_refresh("")
+        assert done is not None and done.wait(timeout=30.0), "the catalog rebuild never finished"
+        index = second._search_index
+        # The prune runs after the waiter is released: wait for the row it deletes.
+        wait_until(
+            lambda: str(gone) not in index.metadata_snapshot(),
+            describe=lambda: sorted(index.metadata_snapshot()),
+        )
+        # Read through the index's own connection: it may use another SQLite library.
+        with index._lock:
+            db = index._db()
+            paths = sorted(r[0] for r in db.execute("SELECT path FROM skill_metadata"))
+            (terms,) = db.execute(
+                "SELECT count(*) FROM skill_meta_term WHERE path = ?", (str(gone),)
+            ).fetchone()
+        assert paths == sorted([str(keep), foreign])
+        assert terms == 0
+
+    def test_prune_skips_a_nul_padded_or_wide_row_and_prunes_the_rows_after_it(
+        self, tmp_path, opened
+    ):
+        import sqlite3
+
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        wide = "x" * (skill_search_index_module._MAX_PRUNE_FIELD_BYTES + 1)
+        padded = str(tmp_path / "padded" / "SKILL.md") + "\x00" + wide
+        assert index.store_metadata([(padded, "fp", {"name": "p", "description": "d"})])
+        assert index.store_metadata([("/fp-wide/SKILL.md", wide, {"name": "w"})])
+        gone = str(tmp_path / "gone" / "SKILL.md")
+        assert index.store_metadata([(gone, "fp", {"name": "g", "description": "d"})])
+        with closing(sqlite3.connect(tmp_path / "index.sqlite3")) as db:
+            # SQLite's length() on TEXT stops at the NUL; the stored bytes do not.
+            (counted,) = db.execute(
+                "SELECT length(path) FROM skill_metadata WHERE rowid = 1"
+            ).fetchone()
+            assert counted < len(padded)
+        screened: list[str] = []
+
+        def screen(path: str) -> str | None:
+            screened.append(path)
+            return path
+
+        assert index.prune_missing_metadata(screen) == 1
+        assert screened == [gone]
+        assert set(index.metadata_snapshot()) == {padded, "/fp-wide/SKILL.md"}
+
+    def test_a_run_of_rejected_rows_does_not_widen_one_prune_batch(
+        self, tmp_path, monkeypatch, opened
+    ):
+        monkeypatch.setattr(skill_search_index_module, "_PRUNE_BATCH_ROWS", 2)
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        wide = "x" * (skill_search_index_module._MAX_PRUNE_FIELD_BYTES + 1)
+        rejected = [(f"/wide{i}/SKILL.md", wide, {"name": "w"}) for i in range(3)]
+        gone = str(tmp_path / "gone" / "SKILL.md")
+        assert index.store_metadata([*rejected, (gone, "fp", {"name": "g"})])
+
+        # The first window holds only the first two rows, both rejected.
+        assert index.prune_metadata_batch(lambda path: path, 0) == (0, 2)
+        assert index.prune_missing_metadata(lambda path: path) == 1
+        assert gone not in index.metadata_snapshot()
+
+    def test_prune_skips_an_invalid_utf8_row_without_ending_the_sweep(self, tmp_path, opened):
+        import sqlite3
+
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        gone = str(tmp_path / "gone" / "SKILL.md")
+        assert index.store_metadata([(gone, "fp", {"name": "g", "description": "d"})])
+        with closing(sqlite3.connect(tmp_path / "index.sqlite3")) as db:
+            with db:
+                db.execute(
+                    "INSERT INTO skill_metadata(path, fingerprint, metadata) "
+                    "VALUES (CAST(X'2F6261642FC328' AS TEXT), 'fp', '{}')"
+                )
+                db.execute(
+                    "INSERT INTO skill_metadata(path, fingerprint, metadata) VALUES (?, 'fp', '{}')",
+                    (str(tmp_path / "later" / "SKILL.md"),),
+                )
+
+        assert index.prune_missing_metadata(lambda path: path) == 2
+        # Read through the index's own connection: it may use another SQLite library.
+        rows = index._db().execute("SELECT hex(CAST(path AS BLOB)) FROM skill_metadata").fetchall()
+        assert rows == [("2F6261642FC328",)]
+
+    def test_a_cold_waiter_is_released_before_the_prune_finishes(
+        self, tmp_path, monkeypatch, opened
+    ):
+        import threading
+
+        _skill(tmp_path / "skills", "keep", body="procedure")
+        entered = threading.Event()
+        release = threading.Event()
+        real_batch = SkillSearchIndex.prune_metadata_batch
+
+        def held_batch(self, screen, after):
+            entered.set()
+            assert release.wait(timeout=30.0), "the test never released the prune"
+            return real_batch(self, screen, after)
+
+        monkeypatch.setattr(SkillSearchIndex, "prune_metadata_batch", held_batch)
+        loader = _loader(tmp_path, opened=opened)
+        index = loader._search_index
+        done = loader._request_catalog_refresh("")
+        try:
+            assert done is not None and done.wait(timeout=30.0), "the waiter was never released"
+            assert entered.wait(timeout=30.0), "the prune never started"
+            # A close during the prune leaves the handle to the prune batch.
+            loader.close()
+            assert index._conn is not None
+        finally:
+            release.set()
+        wait_until(lambda: index._conn is None, describe=lambda: index._conn)
+
+    def test_a_rebuild_that_reuses_another_loaders_walk_still_prunes(
+        self, tmp_path, monkeypatch, opened
+    ):
+        import shutil
+
+        from kiro_crew.skill_runtime import catalog as catalog_module
+        from kiro_crew.skill_runtime import shared_walk
+
+        root = tmp_path / "skills"
+        _skill(root, "keep", body="procedure")
+        gone = _skill(root, "gone", body="procedure")
+        first = _loader(tmp_path, opened=opened)
+        first.list_skills()
+        first.close()
+        shutil.rmtree(gone.parent)
+        second = _loader(tmp_path, opened=opened)
+        second.list_skills()
+        index = second._search_index
+        # Hold the metadata row as the reused walk finds it, whatever the earlier
+        # builds' own prunes did.
+        assert index.store_metadata([(str(gone), "fp", {"name": "gone", "description": "d"})])
+        reused: list[bool] = []
+        real_claim = shared_walk.claim
+
+        def claim(*args, **kwargs):
+            walk, shared = real_claim(*args, **kwargs)
+            reused.append(shared is not None)
+            return walk, shared
+
+        monkeypatch.setattr(catalog_module.shared_walk, "claim", claim)
+        done = second._request_catalog_refresh("")
+        assert done is not None and done.wait(timeout=30.0), "the catalog rebuild never finished"
+        assert reused == [True], reused
+        wait_until(
+            lambda: str(gone) not in index.metadata_snapshot(),
+            describe=lambda: sorted(index.metadata_snapshot()),
+        )
 
     def test_refused_hardened_read_clears_stale_terms(self, tmp_path, monkeypatch, opened):
         path = tmp_path / "SKILL.md"

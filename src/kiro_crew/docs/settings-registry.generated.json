@@ -942,6 +942,15 @@
       "guidable": true
     },
     {
+      "id": "chat.default-approval-mode",
+      "label": "Default Approval Mode",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
+      "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+      "configKey": "dashboard.default_approval_mode",
+      "guidable": false
+    },
+    {
       "id": "chat.default-for-new-sessions",
       "label": "Default for New Sessions",
       "tab": "chat",
