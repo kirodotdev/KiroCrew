@@ -704,18 +704,19 @@ def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})
 
 
-def _forget_swept_replays(slot: _ChatSlot) -> None:
+def _forget_swept_replays(slot: _ChatSlot, running: frozenset[ReplayFamily] = frozenset()) -> None:
     """Forget, at the head of the drain, the replays whose entry already left the queue.
 
     The admission sweep, a merge or any other removal can take a replay's entry
     without touching the ledger: a containment change is not a stop, a rebind or
     user input, so no revocation names it, and an empty queue would return before
     the drain's re-checks run. Done before the queue is read, so a later entry
-    cannot inherit the record or its spent allowance.
+    cannot inherit the record or its spent allowance. *running* are the families
+    whose replay the starting turn is: their entry left the queue to run.
     """
     from kiro_crew.dashboard.recovery_replays import ENTRY_FAMILIES, POLICIES, replays_of
 
-    head = tuple(f for f in ENTRY_FAMILIES if POLICIES[f].swept_at == "head")
+    head = tuple(f for f in ENTRY_FAMILIES if POLICIES[f].swept_at == "head" and f not in running)
     for family, entry_id in replays_of(slot).sweep((q.get("id") for q in slot._queue), head):
         _rearm_allowances(slot, POLICIES[family].sweep_refunds)
         logger.info(POLICIES[family].sweep_log, slot.key, entry_id)
@@ -863,10 +864,13 @@ async def _rearm_turn_episode(
     _is_refusal_retry_turn: bool,
     _synthetic_recovery_turn: bool,
     _synthetic_payload: bool,
+    _replay: frozenset[ReplayFamily] = frozenset(),
 ) -> None:
     """Settle the refusal-retry record and the empty-response episode for this dispatch."""
     from kiro_crew.dashboard.recovery_replays import ReplayFamily, replays_of
 
+    # Not every turn starts from the drain: a rewind runs the edited message itself.
+    _forget_swept_replays(slot, _replay)
     if _is_refusal_retry_turn:
         replays_of(slot).disarm(ReplayFamily.CONTENT_FILTER)
     elif message not in _SYNTHETIC_RECOVERY_MSGS and not _synthetic_recovery_turn:
@@ -884,11 +888,12 @@ async def _rearm_turn_episode(
     # poisoned-conversation and sign-in requeues among them), and each is queued by a
     # turn that ran those words: rung 1 needs the counter below 1 while the flag is
     # only set with it at 2 or more, and the others' own dispatch already cleared it.
-    # Keyed here, not on the continuation bodies, because three controls discard a
-    # queued continuation WITHOUT resetting the counter (the hard-kill Stop's queue
-    # clear, a plan Cancel's owner-scoped discard, a rewind commit's rebuild).
+    # Keyed here, not on the continuation bodies: those are fixed strings a person can
+    # paste. A continuation discarded before it ran is the ledger's
+    # (``ReplayFamily.NO_REPLY``), which hands its budget back too.
     if not _synthetic_payload:
         slot._empty_episode_productive = False
+        slot._empty_episode_refused = False
 
 
 async def _purge_superseded_continuations(state: DashboardState, slot: _ChatSlot) -> bool:

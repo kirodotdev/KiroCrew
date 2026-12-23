@@ -1937,11 +1937,14 @@ against sweep completeness, and are torn down at `close_all`.
 ## Key Behaviors
 
 - **Empty-response recovery ladder** (dashboard chat runner, depth-0 turns
-  only): a completed turn with no visible output, no refusal reasons, and no
+  only): a completed turn with no visible output, no refusal left
+  unexplained in-band (`host_refusals._open_refusal_reasons`), and no
   cancellation is treated as a transient provider failure and recovered
   through a bounded three-rung ladder driven by `slot._empty_response_retries`,
   with `slot._empty_episode_productive` carrying one episode-scoped fact the
-  counter cannot (rungs 2 and 3 below):
+  counter cannot (rungs 2 and 3 below), and `slot._empty_episode_refused`, set and
+  cleared at the same places, a second one: a turn of the episode had a tool call
+  blocked and was told why, so every later continuation still says it did not run:
   1. **first empty** → the ORIGINAL message is silently re-queued at the
      front of the slot queue (no visible card). Reached ONLY by a turn with no
      activity — see the productive-turn exclusion below;
@@ -1953,13 +1956,42 @@ against sweep completeness, and are torn down at `close_all`.
      `session.empty_response_max_continues` (default 1 — one nudge, notice
      "auto-continuing once"; above 1 consecutive failures keep continuing and
      the notice shows "recovery N of M"). Gated by
-     `session.empty_response_auto_continue` (default ON; the gate fails open),
-     and suppressed while a Stop is active. Like rung 3's card, the notice and
+     `session.empty_response_auto_continue` (default ON; the gate fails open).
+     It gives way like every other continuation: to a Stop on any surface, and to a
+     follow-up or steer the user already sent. That is checked when it is queued,
+     then by the recovery-replay ledger (`ReplayFamily.NO_REPLY` in
+     `dashboard/recovery_replays.py`) at the queue drain and at the turn's consume
+     seam, and last when its prompt is about to be sent, where the record is
+     forgotten. The ledger also drops it from a chat that moved to another session
+     after the turn ran. A continuation that never runs hands its budget and the
+     episode's two flags back, whatever took it from the queue: the drain and every
+     turn's start forget a record whose entry is gone, so a hard-kill Stop, a rewind
+     or an admission sweep needs no refund of its own.
+     A continuation is queued only for the conversation that holds the request
+     (`_keeps_its_conversation`): not after the turn called `reset_conversation`, nor
+     once a cron result bound the chat to another session while the turn streamed. The
+     provider-budget and post-compaction continuations ask the same. A turn whose
+     last tool call the gateway refused for capacity queues nothing here, and neither
+     the provider-budget nor the post-compaction continuation: the L1 retry
+     (`_capacity_retry_owed`) continues that turn, and names the call to repeat. A turn
+     that only reads Kiro Agent's own turn gets none of the three: it sent no request.
+     A Stop hook's `decision: block` instruction is queued behind the continuation, so
+     the interrupted request finishes first; a hook that asks again before its
+     instruction ran has asked once, and that instruction keeps its place. A
+     continuation the runner writes (this one, the post-compaction and the
+     provider-budget ones, a promise-only one) is the rest of the turn it continues, so
+     it leaves the Stop-hook and refusal-recovery run counts alone and neither cap is
+     lifted by it.
+     Text the turn showed before its last tool call keeps its own footer, and a turn
+     that recorded no such reply attaches none; the continuation's footer covers the
+     continuation alone.
+     Like rung 3's card, the notice and
      the queued body are split per EPISODE: a continuation that streams nothing
      after a productive turn of the same episode keeps the productive notice
      and `_ACTIVITY_NO_REPLY_CONTINUE_MSG`, never "returned nothing" and
      `_EMPTY_AUTO_CONTINUE_MSG`;
-  3. **budget exhausted** (the nudges also produced nothing) → terminal notice card
+  3. **budget exhausted** (the nudges also produced nothing), or rung 2 gave way to a
+     Stop or to the user's own message → terminal notice card
      asking the user to send a message; the counter resets so the next
      genuine user turn gets a fresh budget. The card's sentences are the
      constants in `messaging/empty_turn_copy.py`, shared with the channel
@@ -1979,20 +2011,14 @@ against sweep completeness, and are torn down at `close_all`.
      count even though they carry the user's own text. It is false for an
      ORIGINAL-tagged verbatim replay, which only rung 1 queues, and rung 1 requires the
      counter below 1 while the flag is only set with it at 2 or more, so the flag is
-     already clear on that path. The second clear is what makes
-     the flag independent of the several controls that discard a queued
-     continuation without landing a turn (the hard-kill Stop's queue clear, a rewind
-     commit's rebuild). None of those
-     resets the recovery counter, so a spent counter can still route a LATER
-     request into rung 2, and that request's own turns must not inherit this
-     episode's evidence. The counter's own staleness across those controls is
-     pre-existing and not redefined here.
+     already clear on that path. The second clear keeps
+     the flag to its own request: a LATER request's turns must not inherit this
+     episode's evidence.
 
      The episode is deliberately NOT keyed on the two continuation bodies. The
-     runner queues other recoveries of its own and can put one AHEAD of this
-     ladder's — a Stop hook's `decision: block` prepends at index 0 in the same
-     teardown that queued the ladder's continuation there — and those turns are
-     the SAME episode, whose productive first turn has already run its tools, so
+     runner queues other recoveries of its own in the same episode (a post-token
+     retry, a compaction continuation, a Stop hook's instruction), and those turns
+     are the SAME episode, whose productive first turn has already run its tools, so
      they keep the no-rerun wording instead of inviting a resend. A body test also
      could not be identity on its own, since the bodies are fixed runner-authored
      strings a user can paste. The rest of the split is needed
@@ -2023,10 +2049,12 @@ against sweep completeness, and are torn down at `close_all`.
   field as two consecutive billed `end_turn` turns, each with a preamble and
   successful tool calls, both classified empty and the first verbatim-replayed.
   `chat_utils.EmptyTurnActivity.productive` is the guard: a flushed visible
-  segment, a dispatched tool call, or thinking. A productive turn skips to rung 2,
+  segment, a dispatched tool call (a blocked one counts), or thinking. A productive
+  turn skips to rung 2,
   which carries `_ACTIVITY_NO_REPLY_CONTINUE_MSG` instead (or
   `_QUIET_END_REFUSED_CONTINUE_MSG` after a refused quiet end, see "Who may end
-  quietly") — the same
+  quietly", or, before either, `_REFUSED_CALL_NO_REPLY_CONTINUE_MSG` after a blocked
+  tool call the model was told about in-band) — the same
   `EMPTY_RESPONSE_RECOVERY_PREFIX` marker (so no new recovery card or locale pair
   is needed) with a body that does NOT claim the turn produced nothing, because
   that body is read by the model and would invite it to redo work whose side

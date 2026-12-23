@@ -60,6 +60,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 )
 from kiro_crew.dashboard.engine_fallback import hook_session_model
 from kiro_crew.dashboard.project_hooks_last_shown import click_lands_on
+from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_notice_marks import (
     _session_notice_is_new,
     notice_row_shown,
@@ -99,6 +100,7 @@ if TYPE_CHECKING:
         SYNTHETIC_RECOVERY_KIND,
         DashboardState,
         KiroCrewConfig,
+        ReplayFamily,
         _ChatSlot,
         agent_welcome_message,
         append_and_surface,
@@ -1607,40 +1609,43 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
         # subtract continuations already sitting in the queue from an earlier
         # multi-reason event: they will run and add depth, and ignoring them
         # lets each event recompute room from depth alone and overshoot.
-        _pending = sum(
-            1
+        _pending = [
+            _it["content"]
             for _it in slot._queue
             if is_synthetic_recovery_item(_it)
             and _it["content"].startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)
-        )
+        ]
+        # A hook that asks again before its instruction ran has asked once.
+        _asked = [f"{HOOK_CONTINUATION_RECOVERY_PREFIX}\n{_r}" for _r in _hook_reasons]
+        _hook_nudges = [_nudge for _nudge in _asked if _nudge not in _pending]
         _room = (
-            len(_hook_reasons)
+            len(_hook_nudges)
             if not _nudge_cap
-            else max(0, _nudge_cap - slot._hook_continuation_depth - _pending)
+            else max(0, _nudge_cap - slot._hook_continuation_depth - len(_pending))
         )
-        # A provider-budget recovery may already be queued at the head. It
-        # finishes the interrupted answer before Stop-hook instructions.
+        # A provider-budget or no-reply recovery may already be queued at the head. It
+        # finishes the interrupted answer before Stop-hook instructions, and an
+        # instruction asked for again keeps its place ahead of the new ones.
         _hook_insert_index = 0
+        _no_reply_id = replays_of(slot).entry_id(ReplayFamily.NO_REPLY)
         for _index, _item in enumerate(slot._queue):
-            if has_recovery_provenance(_item, RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT):
+            if (
+                _item["id"] == _no_reply_id
+                or has_recovery_provenance(_item, RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT)
+                or (is_synthetic_recovery_item(_item) and _item["content"] in _asked)
+            ):
                 _hook_insert_index = _index + 1
-                break
         # queue_insert at one fixed position prepends, so insert in reverse to
         # keep several hooks' instructions in firing order.
-        for _reason in reversed(_hook_reasons[:_room]):
-            _queue_recovery(
-                turn,
-                _hook_insert_index,
-                f"{HOOK_CONTINUATION_RECOVERY_PREFIX}\n{_reason}",
-                kind=SYNTHETIC_RECOVERY_KIND,
-            )
-        if _hook_reasons and _room < len(_hook_reasons):
+        for _nudge in reversed(_hook_nudges[:_room]):
+            _queue_recovery(turn, _hook_insert_index, _nudge, kind=SYNTHETIC_RECOVERY_KIND)
+        if _room < len(_hook_nudges):
             # The run reached the cap: some (or all) reasons were refused.
             # Surface an inject row (renders as a halt card carrying the
             # reached depth) but dispatch nothing for the excess. This is the
             # backstop against a buggy always-block hook looping an
             # unattended session. `0` disables the cap entirely.
-            _dropped = len(_hook_reasons) - _room
+            _dropped = len(_hook_nudges) - _room
             slot.append(
                 "inject",
                 f"{HOOK_HALTED_RECOVERY_PREFIX} #{slot._hook_continuation_depth}\n"
