@@ -952,12 +952,15 @@ def _add_on_packs(listed: object) -> list[dict[str, object]]:
         if used is None or total is None or total <= 0:
             continue
         entry: dict[str, object] = {"used": used, "total": total}
-        days = _days_left(pack.get("expiresAt"))
+        expires_at = pack.get("expiresAt")
+        days = _days_left(expires_at)
         if days is not None:
             entry["days_left"] = days
+        # The time itself, since packs that expire on one day have the same days left.
+        expiry = math.inf if days is None else float(expires_at)  # type: ignore[arg-type]
         entry.update(_amounts(pack, contract.USED_AMOUNT_KEY, contract.LIMIT_AMOUNT_KEY))
         use = 2 if used >= total else 0 if used > 0 else 1
-        ranked.append(((use, math.inf if days is None else days), entry))
+        ranked.append(((use, expiry), entry))
     ranked.sort(key=lambda item: item[0])
     return [entry for _, entry in ranked[: contract.MAX_ADD_ONS]]
 

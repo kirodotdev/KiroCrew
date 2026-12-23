@@ -555,6 +555,24 @@ class TestMoneyAmounts:
             (10.0, 1),
         ]
 
+    def test_the_soonest_to_expire_is_listed_when_packs_expire_on_one_day(self, monkeypatch):
+        ManualClock(start=_NOW).install(monkeypatch, api)
+        body = self._body(meta="nope")
+        body["usageBreakdownList"][0]["overageCredits"] = [
+            {"currentUsage": 0, "usageLimit": 10, "expiresAt": _NOW + hours * 3600}
+            for hours in (20, 21, 22, 23, 19)
+        ] + [
+            {"currentUsage": 0, "usageLimit": 70, "expiresAt": _NOW - 3600},
+            {"currentUsage": 0, "usageLimit": 60, "expiresAt": "soon"},
+            {"currentUsage": 0, "usageLimit": 50, "expiresAt": _NOW + 2 * 3600},
+        ]
+        packs = _read(monkeypatch, body).usage["add_on_credits"]["packs"]
+        # An expiry that has passed or cannot be read never comes before a real one.
+        assert packs == [
+            {"used": 0.0, "total": 50.0, "days_left": 0},
+            *[{"used": 0.0, "total": 10.0, "days_left": 0}] * 4,
+        ]
+
     def test_a_monthly_reading_names_no_currency_for_the_packs_it_does_not_list(self, monkeypatch):
         pack = {
             "currentUsage": 150,
