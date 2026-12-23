@@ -297,7 +297,8 @@ and app frames):
    allow-downloads` directive, with no `allow-same-origin`;
 2. `connect-src` and `form-action` scoped to
    `https://<hub host>/instance-pane/<capability>/` (and its `wss:` twin), in place
-   of the hub's own sources;
+   of the hub's own sources. The hub host is the request's `Host` and, when it
+   differs, also the `dashboard.url` origin while the hub still allows it;
 3. `frame-ancestors`: the OUTER relay response (the document the hub frames)
    carries `frame-ancestors 'self'`, so no other site can frame a relay URL. A
    response the pane itself nests (a widget or MCP-app frame) carries NO
