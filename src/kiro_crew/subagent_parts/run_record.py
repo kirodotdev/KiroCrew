@@ -211,7 +211,9 @@ class SubagentInfo:
     # here are NOT injected into the running turn — they are dispatched as ONE
     # continuation on this run's conversation after the run completes, so a
     # correction can wait for the current turn instead of interrupting it
-    # mid-execution. Drained by the per-run watcher (_deliver_followups).
+    # mid-execution. Drained by the per-run watcher (_deliver_followups). Each is a
+    # ``continuation.QueuedFollowUp``, so the continuation knows whether its askers
+    # follow their chat's mode.
     pending_followups: list = field(default_factory=list)
     # True once a followup watcher task is armed for this run (one per run).
     _followup_watcher: bool = False
@@ -854,10 +856,15 @@ class SubagentInfo:
     # stored ``parent_policy=auto`` rests on (``turn_session.resolve_parent_policy``);
     # a child of this run inherits them. ``None`` while the run holds no "auto".
     _approval_lineage: tuple[tuple[str, int], ...] | None = None
-    # Whether this run's unlocked deny-rule hits follow the mode of the chat its
-    # spawn tree started from, read once from ``deny_override.SPAWN_FOLLOWS_CHAT_MODE``
-    # when the run's permission ladder is first built; a member started from the
-    # queue is admitted with False. Never persisted, so a restored run reads False.
+    # The same pairs for the parent's stored ``"auto"`` alone, kept where a grant of the
+    # spawn's or the operator's own empties the lineage above: that grant is not a Trust,
+    # and the parent's still is one (``answering_mode.of_run``). ``()`` with none.
+    _parent_auto_lineage: tuple[tuple[str, int], ...] = ()
+    # Whether this run follows the mode of the chat its spawn tree started from
+    # (``answering_mode.run_takes_mode``), read once when the run is admitted
+    # (``SubagentManager._take_spawn_follows``) and ended by a steer from anyone else
+    # (``deny_override.stop_following_chat_mode``). Never persisted, so a run a restart
+    # resumes reads False. None on a record no admission made.
     _deny_follows_chat_mode: bool | None = None
     # Whether a non-owner's channel turn started, continued or steered this run or one
     # above it (``messaging.owner_grants``): the owner's YOLO, the room's Trust and the

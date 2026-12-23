@@ -301,9 +301,20 @@ async def test_openai_compat_response_survives_a_turn_end_purge(tmp_path):
     tokens = ["Hello", ", ", "world", "!"]
 
     async def fake_run_chat(
-        _state, sl, _prompt, *, _directive_user_origin, _turn_actor, _message_is_typed
+        _state,
+        sl,
+        _prompt,
+        *,
+        _directive_user_origin,
+        _directive_owner_origin,
+        _outside_text,
+        _turn_actor,
+        _message_is_typed,
     ):
         assert _directive_user_origin is True
+        # The request names nobody, so it is not shown to be the owner's.
+        assert _directive_owner_origin is False
+        assert _outside_text is False
         # The prompt is the flattened conversation, never the person's typed text.
         assert _message_is_typed is False
         # This request carries no app claim, so the handler names no actor and the

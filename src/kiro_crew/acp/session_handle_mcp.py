@@ -29,9 +29,11 @@ import asyncio
 import logging
 import os
 import re
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
@@ -72,6 +74,8 @@ from kiro_crew.acp.types import (
     METHOD_KAS_MCP_STATUS,
     JsonRpcMessage,
 )
+from kiro_crew.config.paths import kiro_home
+from kiro_crew.kas_watch_census import WatchedTree, describe, heavy_trees
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -557,10 +561,16 @@ async def wait_mcp_ready(
         _hold_reattempted(readiness, reattempted)
         while readiness.failure:
             if not _reattempt_timed_out_start(self, readiness, reattempted):
+                failure = readiness.failure
+                heavy: list[WatchedTree] = []
+                if sys.platform == "darwin" and _is_spawn_ebadf(failure):
+                    # macOS kqueue keeps one descriptor per watched entry. Keep the
+                    # bounded filesystem walk off the event loop and off other hosts.
+                    heavy = await asyncio.to_thread(_heavy_watched_trees, self)
                 raise AcpRuntimeError(
-                    f"KAS managed MCP initialization failed: {readiness.failure}"
-                    + _missing_cwd_hint(self, readiness.failure)
-                    + _spawn_ebadf_hint(readiness.failure)
+                    f"KAS managed MCP initialization failed: {failure}"
+                    + _missing_cwd_hint(self, failure)
+                    + _spawn_ebadf_hint(failure, heavy)
                 )
         if readiness.registry_filtered:
             # The host said its registry dropped these: no wait makes them start.
@@ -698,16 +708,53 @@ def _missing_cwd_hint(handle: AcpSessionHandle, failure: str) -> str:
     )
 
 
-def _spawn_ebadf_hint(failure: str) -> str:
+def _is_spawn_ebadf(failure: str) -> bool:
+    return "spawn EBADF" in failure
+
+
+def _heavy_watched_trees(handle: AcpSessionHandle) -> list[WatchedTree]:
+    """macOS KAS-watched trees, home and cwd, large enough to exhaust descriptors."""
+    if sys.platform != "darwin":
+        return []
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    kiro_dirs = [kiro_home()]
+    cwd = getattr(handle, "_bound_cwd", "") or ""
+    if cwd:
+        kiro_dirs.append(Path(cwd) / ".kiro")
+    try:
+        return heavy_trees(kiro_dirs, janitor_agents_dir=kiro_agents_dir())
+    except (OSError, ValueError):
+        return []
+
+
+def _spawn_ebadf_hint(failure: str, heavy: list[WatchedTree]) -> str:
     """Give the way forward for a ``spawn EBADF`` readiness failure, or nothing.
 
-    On a host where kiro-cli kept a numbered copy of Crew's agent files on every
-    rewrite, the engine holds one handle per file in the agents directory and then
-    starts no process at all. A restart ends that engine, and the boot sweep of
-    :mod:`kiro_crew.agents_janitor` removes the copies.
+    On macOS, kqueue holds one descriptor per watched entry. When a watched
+    directory holds the person's own files (*heavy*, largest first), only moving
+    unrelated contents or a named nested directory out helps: a restart starts
+    the same watch again. A watched root itself remains in place because it can
+    contain active Kiro settings. Numbered copies of Crew-owned specs are
+    excluded only in the directory the boot janitor reclaims. On other platforms,
+    and when no person's directory is known to be heavy, retain the general
+    restart advice without asserting the macOS descriptor diagnosis.
     """
-    if "spawn EBADF" not in failure:
+    if not _is_spawn_ebadf(failure):
         return ""
+    if sys.platform == "darwin" and heavy:
+        tree = heavy[0]
+        if tree.heaviest == tree.path:
+            remedy = (
+                f" inspect {tree.path} and move only unrelated files inside it out of .kiro;"
+                " never move the watched directory itself, then start a new chat"
+            )
+        else:
+            remedy = f" move {tree.heaviest} out of .kiro, then start a new chat"
+        return (
+            f". {describe(tree)}, and it keeps one descriptor per watched file;"
+            f"{remedy} (a restart does not help)"
+        )
     return ". Restart Kiro Crew, then try again."
 
 

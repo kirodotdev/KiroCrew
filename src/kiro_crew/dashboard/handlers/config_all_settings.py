@@ -99,6 +99,11 @@ READONLY_REASONS: dict[str, str] = {
     # On, chats use KIRO_API_KEY ahead of the stored Kiro sign-in; Settings ->
     # Kiro account's key form writes it (kas_api_key.py).
     "agent.kas_api_key_first": WHY_SIGN_IN,
+    # Whether new pods sign in with the saved pod key; POST /api/pods/sign-in
+    # writes it with its checks (a key must be saved first).
+    "pods.sign_in": WHY_SIGN_IN,
+    # The owner's consent to lend this computer's sign-in to pods; the same route.
+    "pods.host_login_allowed": WHY_SIGN_IN,
     "agent.kas_refuse_plain_http_mcp_headers": WHY_SIGN_IN,
     # Which credential Crew's engine runs on (machine mode reads a host token file).
     "agent.kas_auth": WHY_SIGN_IN,
