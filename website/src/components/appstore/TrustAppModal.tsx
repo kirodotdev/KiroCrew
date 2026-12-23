@@ -38,6 +38,7 @@ import { i18nT } from '../../i18n/t'
 import { CrewApiScopeList } from './crewApiScopes'
 import { findReport, isGatewayConnected, subscribeGatewayConnected } from '../../utils/errorReport'
 import { safeHref } from '../../utils/safeHref'
+import { appHostCost } from '../../utils/appHostCost'
 import { sourceLabel, type RegistryApp } from './types'
 import { desktopCapabilityLine, knownDesktopCapabilities } from './desktopCapabilities'
 import type { DeclaredAgentTool } from './agentTools'
@@ -1249,7 +1250,7 @@ export default function TrustAppModal({
                 <span>{i18nT('components.appstore.trustAppModal.hosts_heading')}</span>
               </div>
               <p className="text-text leading-relaxed">
-                {i18nT('components.appstore.trustAppModal.hosts_desc')}
+                {i18nT('components.appstore.trustAppModal.hosts_desc', appHostCost())}
               </p>
             </div>
           )}

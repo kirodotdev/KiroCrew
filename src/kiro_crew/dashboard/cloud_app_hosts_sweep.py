@@ -51,7 +51,7 @@ async def sweep_once(state: "DashboardState") -> list[str]:
 
     removed = await expire_hosts(state)
     if removed:
-        logger.info("Removed %d app host(s) past their lifetime", len(removed))
+        logger.info("Confirmed the removal of %d app host(s)", len(removed))
     return removed
 
 
