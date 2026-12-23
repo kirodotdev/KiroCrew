@@ -3079,7 +3079,7 @@ virtual session's in-process socket never fails a write, and closes their sessio
 One grant keeps at most the larger of 32 and twice its servers open MCP sessions,
 closing the oldest past that.
 The front is five modules. `http_front.py` is the import path and owns the grants, the
-state, the virtual session and the request handlers. `http_front_probes.py` holds what a
+state, the virtual session and the request handlers. `http_front_handshakes.py` holds which sessions a grant keeps. `http_front_probes.py` holds what a
 grant asks and opens before any request (is a server's backend up, is it kept one copy
 per chat, the sessions opened ahead). `http_front_budget.py` holds the descriptors its
 connections and sessions share. `http_front_stop.py` holds what ends things (a
@@ -3296,14 +3296,20 @@ subscribes again (`_compact`, `test_mcp_http_ended_sessions.py`).
 Left over: when nothing was carried, until an engine process sends
 the restarted daemon one `initialize` (a new chat, a session load, or the first such
 reset), each of its sessions' first request per server still meets the `404` once.
-Every shared server's session belongs to its grant from the start of its open until a
-request keeps it or it closes (`_Grant.opening`), whoever waits for it: the first
+Every shared server's session belongs to its grant from the start of its open, and a chat
+copy's from its handshake, until the server answered that handshake or it closes
+(`_Grant.opening`, `http_front_handshakes`), whoever waits for it: the first
 `initialize` that took one opened ahead, a request opening one of its own, or a rebuild.
+Only an answered session takes one of the places a grant keeps (`_session_cap`); one that
+is refused, or whose client hung up, is closed. Past those places the oldest session of
+the server that holds most is closed, so a server opened over and over costs another
+server's only session nothing.
 So it closes with the grant, at once: one still opening hangs up, and the per-key spawn
 lock and the gate place its handler waited in are freed for another chat's stub of that
 server. The same holds for a frame taken off a session's queue: before the front waits
 for anything, a new frame is queued and each dropped server request's refusal is written,
-and an event a dropped stream took and never wrote goes back to the head of the queue.
+and an event a dropped stream took and never wrote goes back to the head of the queue,
+whose bounds count it from the take to the write (`EventQueue.take`).
 A request of a session is its grant's from its arrival until it is sent (`_Grant.arriving`,
 keyed by server, session and request id; a handshake names no session, and every server's
 is numbered 0 on the one grant, so none is held there): a cancel,

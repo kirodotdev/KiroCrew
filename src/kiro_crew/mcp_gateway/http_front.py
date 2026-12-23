@@ -92,7 +92,12 @@ from collections.abc import Callable, Coroutine, Sequence
 from typing import Any, Optional
 
 from kiro_crew.mcp_caller import ORIGINS, CallerContext
-from kiro_crew.mcp_gateway import http_front_carry, http_listener, http_rule
+from kiro_crew.mcp_gateway import (
+    http_front_carry,
+    http_front_handshakes,
+    http_listener,
+    http_rule,
+)
 from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
     _MIN_CONNECTIONS,
     _cap_connections,
@@ -246,10 +251,11 @@ class _Grant:
         #: grant serves (``http_per_chat``); every other server is served shared.
         self.per_chat: dict[str, tuple[str, str, Any]] = {}
         self.sessions: dict[str, Any] = {}
-        #: Its sessions no request keeps yet, from the start of :meth:`_VirtualSession.open`
-        #: to :func:`_keep` or their close, whoever waits for them: the grant's end closes
+        #: Its sessions not kept yet, from the start of :meth:`_VirtualSession.open` until
+        #: their handshake is answered (:mod:`http_front_handshakes`) or their close,
+        #: whoever waits for them: the grant's end closes
         #: these as it closes ``sessions``. Set to ``None`` by that end: nothing opens after.
-        self.opening: Optional[set[_VirtualSession]] = set()
+        self.opening: Optional[set[Any]] = set()
         #: One session per server opened when the grant was recorded, for KAS's
         #: first ``initialize`` of that server (:func:`_open_ahead`).
         self.ahead: dict[str, asyncio.Future[Optional[_VirtualSession]]] = {}
@@ -973,13 +979,17 @@ def _per_chat_session(grant: _Grant, server: str, session_id: Optional[str] = No
     def open_virtual() -> tuple[_VirtualSession, Any]:
         return _VirtualSession(grant, server, launch), _STATE["serve"]
 
+    def closed(sid: str) -> None:
+        if grant.sessions.get(sid) is session:
+            del grant.sessions[sid]
+        if grant.opening is not None:
+            grant.opening.discard(session)
+
     copy = http_per_chat.copy_for(key, server, record_key, open_virtual)
     if session_id in copy.sessions:
         # Another grant's live session on this copy: never taken over.
         return None
-    session = http_per_chat.PerChatSession(
-        copy, lambda sid: grant.sessions.pop(sid, None), open_virtual, session_id
-    )
+    session = http_per_chat.PerChatSession(copy, closed, open_virtual, session_id)
     session.caller = grant.caller
     session.stub_session_token = grant.stub_session_token
     session.admit = functools.partial(http_rule.held_back, grant, server)
@@ -1225,7 +1235,7 @@ async def _handle_message(
             session = await _open_virtual(grant, server)
             if session is None:  # a grant that ended meanwhile is told so, not retried
                 return _refuse(request, 503 if grant in _GRANTS.values() else 401)
-        if not _keep(grant, session):
+        if not http_front_handshakes.begin(grant, session, request):
             return _refuse(request, 401)
         if isinstance(msg.get("params"), dict):
             grant.init_params = _kept_init(msg["params"])
@@ -1260,9 +1270,13 @@ def _kept_init(params: dict[str, Any]) -> Optional[dict[str, Any]]:
     return params if len(json.dumps(params)) <= MAX_HANDSHAKE_KEY_BYTES else None
 
 
-async def _open_virtual(grant: _Grant, server: str) -> Optional[_VirtualSession]:
-    """A new shared-server session of *grant*, or ``None`` when it did not open."""
+async def _open_virtual(
+    grant: _Grant, server: str, session_id: str = ""
+) -> Optional[_VirtualSession]:
+    """A new shared-server session of *grant*, or ``None`` when it did not open. Rebuilt
+    under *session_id*, it has that from the start, so a DELETE meanwhile finds it."""
     session = _VirtualSession(grant, server)
+    session.session_id = session_id or session.session_id
     try:
         await session.open(_STATE["serve"])
     except (ConnectionError, OSError, ValueError) as exc:
@@ -1285,9 +1299,10 @@ def _engine_init(grant: _Grant) -> Optional[dict[str, Any]]:
 
 
 def _keep(grant: _Grant, session: Any) -> bool:
-    """Record *session* on *grant*, closing the oldest past the cap.
+    """Record *session*, its handshake answered, on *grant*; past the cap one is closed
+    (:func:`http_front_handshakes.to_close`).
 
-    False, with *session* closed, when the grant was revoked while it opened.
+    False, with *session* closed, when the grant was revoked meanwhile.
     """
     if grant not in _GRANTS.values():
         session.close()
@@ -1297,7 +1312,7 @@ def _keep(grant: _Grant, session: Any) -> bool:
         grant.opening.discard(session)
     grant.opened = True
     while len(grant.sessions) > _session_cap(grant):
-        grant.sessions.pop(next(iter(grant.sessions))).close()
+        grant.sessions.pop(http_front_handshakes.to_close(grant.sessions)).close()
     return True
 
 
@@ -1363,18 +1378,16 @@ async def _rebuild(grant: _Grant, server: str, session_id: str, init: dict[str, 
             return None
         session = _per_chat_session(grant, server, session_id)
     else:
-        session = await _open_virtual(grant, server)
-        if session is not None:
-            session.session_id = session_id
+        session = await _open_virtual(grant, server, session_id)
     if session is None:
         return None
     if http_front_carry.is_ended(grant, session_id):  # deleted while it opened
         session.close()
         return None
-    # Kept now, so a cap, a revoke or the stop ends it while its handshake is out. A
+    # The grant's from here, so a revoke or the stop ends it while its handshake is out. A
     # per-chat one was refused above if revoked; a shared one revoked while it opened is
-    # closed here by _keep, and its handshake below then fails.
-    _keep(grant, session)
+    # closed here, and its handshake below then fails.
+    http_front_handshakes.begin(grant, session)
     try:
         reply = await session.request(
             {"jsonrpc": "2.0", "id": "rejoin", "method": "initialize", "params": init}
@@ -1385,9 +1398,12 @@ async def _rebuild(grant: _Grant, server: str, session_id: str, init: dict[str, 
             await session.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     except ConnectionError:
         reply = {}
-    if "result" not in reply:
+    # A DELETE meanwhile found no session to close: its mark says so.
+    if "result" not in reply or session.closed or http_front_carry.is_ended(grant, session_id):
         session.close()
         return None
+    session.asker = None
+    _keep(grant, session)
     # A session that closed meanwhile is answered as unknown by :func:`_rejoin`.
     return session
 
@@ -1399,13 +1415,17 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     session_id = request.headers.get("Mcp-Session-Id", "")
     arriving = (session.server, session_id, _id_key(msg.get("id")))
     call = asyncio.ensure_future(_answer(session, msg, grant.arriving, arriving))
+    opens = http_front_handshakes.is_out(grant, session)
     if msg.get("method") == "initialize":
-        call.add_done_callback(functools.partial(http_front_carry.note_answered, grant, session))
+        note = http_front_handshakes.answered if opens else http_front_carry.note_answered
+        call.add_done_callback(functools.partial(note, grant, session))
     plain = _ANSWER_AS_JSON_SECS
     if msg.get("method") == "tools/call":
         plain = min(plain, _CALL_AS_JSON_SECS)
     done, _ = await asyncio.wait({call}, timeout=plain)
-    headers = {"Mcp-Session-Id": session.session_id} if session.session_id in grant.sessions else {}
+    # Not kept yet when its handshake is held: its client learns the id from these headers.
+    named = session.session_id in grant.sessions or http_front_handshakes.is_out(grant, session)
+    headers = {"Mcp-Session-Id": session.session_id} if named else {}
     if done:
         return web.json_response(call.result(), headers=headers)
     # A held call (an unanswered question, a long wait): the client's HTTP stack ends a
@@ -1474,6 +1494,8 @@ async def _handle_delete(request: Any) -> Any:
     session = grant.sessions.get(session_id)
     if session is not None:
         session.close()
+    for pending in [s for s in grant.opening or () if s.session_id == session_id]:
+        pending.close()  # its rebuild hangs up, at the spawn gate or in its handshake
     return web.Response(status=200) if written else _refuse(request, 500)
 
 

@@ -561,10 +561,13 @@ its wait at the close's point of no return (`transient_resume.close` from `_clos
 after `pre_pop_check` and every refusal, before the pop and the archive save): the give-up
 row, no bell; a refused close leaves the wait. Every exit writes the give-up row through
 one function (`_settle`), the idle Stop and the close included, and only when the pending
-row is still this wait's: a wait a person's turn replaced is dropped with no row. `_settle`
-writes the slot at once after that row (`save_slot_off_loop`, in a tracked task), so a
-start read from disk sees the wait ended; a row written outside a turn otherwise waits for
-the 5 s flush. Every exit that neither dispatches nor looks again settles
+row is still this wait's: a wait a person's turn replaced is dropped with no row. The end
+is saved before it is said: `_settle` marks the pending row (`meta.auto_resume_end`, `held`
+or `unattended`) and saves the slot (`_save_end`); only once that landed does the wait go
+and the give-up row and the bell follow (`_tell_end`). A save that fails is tried again
+after `backoff_secs(0)`, the wait still registered, and a marked row never dispatches. A
+start that finds the mark with no give-up row says it and schedules nothing. The close
+alone says it at once: the archive save that closes the chat carries the row. Every exit that neither dispatches nor looks again settles
 (`_settle`): a person's turn, a Stop that already wrote its row, a closed chat or a
 stopping gateway leave nothing more; a Stop, Pause, archive, question, a running or queued
 turn, an approval wait or a stop in progress append `TRANSIENT_NOTICE_*GIVE_UP`; the
@@ -674,7 +677,8 @@ says nothing more, not on a timer, not when the sign-in returns, not after a gat
 start; except that a gateway start which finds no report on the marked item since the mark
 (the gateway stopped between the mark and the report) files that report, and still
 starts no turn. The Stop answers only once the row that carries it is saved: that mark, or an unbound
-chat's give-up row (`transient_resume.stop`). The drop itself happens at once, in memory. A
+chat's end (`transient_resume.stop`). A channel's Stop first seen as a hold ends takes the
+same path (`_release_hold`, `stop_waits`). The drop itself happens at once, in memory. A
 save that fails leaves the slot dirty for the periodic flush, and the Stop answers
 `stop_not_saved` (`ok: false`, the shape of a cron pause that did not save): the worker is
 stopped, and a restart before the flush lands resumes it. A Stop that found no wait, on a bound worker whose death is still being read, answers the

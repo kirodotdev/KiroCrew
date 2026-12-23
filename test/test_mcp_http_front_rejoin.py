@@ -864,10 +864,11 @@ async def test_a_session_that_closes_after_a_good_handshake_answers_404_and_keep
     try:
         call = asyncio.ensure_future(_post(port, _headers(), server="browser"))
         await finished(daemon.until(asked.is_set), "the handshake is out")
-        grant.sessions[OLD].close()
+        (rebuilt,) = grant.opening
+        rebuilt.close()
         released.set()
         assert (await finished(call, "the call"))[0] == 404
-        assert grant.sessions == {} and _mine(daemon) == []
+        assert grant.sessions == {} and grant.opening == set() and _mine(daemon) == []
     finally:
         released.set()
         await http_front.stop()

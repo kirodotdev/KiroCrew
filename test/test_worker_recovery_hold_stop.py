@@ -985,6 +985,40 @@ def test_a_stop_while_held_answers_after_its_mark_is_saved(tmp_path, monkeypatch
     assert slot._dirty or not fails  # a failed save leaves it to the periodic flush
 
 
+def test_a_channels_stop_found_at_the_release_is_saved_and_told_to_the_item(tmp_path, monkeypatch):
+    """It moves only the session's count, so the release is the first to see it: unsaved,
+    the next start would resume the worker the person stopped."""
+    state, slot, turn, started = _setup(tmp_path, monkeypatch)
+    tasks: list[asyncio.Task] = []
+    monkeypatch.setattr(wr, "_track", lambda _s, task: tasks.append(task))
+    on_disk: list[bool] = []
+
+    async def save(_state, one) -> bool:
+        on_disk.append(any((m.get("meta") or {}).get("recovery_stop_told") for m in one.messages))
+        return True
+
+    monkeypatch.setattr(wr, "save_now", save)
+    told: list[str] = []
+
+    async def record(_state, _worker, _conductor, _item, summary, **_kw) -> str:
+        told.append(summary)
+        return _item
+
+    monkeypatch.setattr("kiro_crew.dashboard.memory_guard_report.record_gateway_report", record)
+
+    async def main() -> None:
+        rec = await _held(turn)
+        state.sessions.stop_generation = MagicMock(return_value=1)
+        await rec._release_hold(slot.key)
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    asyncio.run(main())
+    assert started == [] and SYNTHETIC_RECOVERY_KIND not in _kinds(slot)
+    assert on_disk == [True]
+    (summary,) = told
+    assert summary.startswith(wr.RECOVERY_PERSON_STOPPED)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("read", ["open_item", "load_window_off_loop"])
 async def test_a_stop_whose_tell_raises_before_its_save_is_not_answered_as_stopped(
