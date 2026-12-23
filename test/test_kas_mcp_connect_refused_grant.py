@@ -111,6 +111,7 @@ def _handle(
     handle._mcp_reattempt_dropped = set()
     handle._mcp_reattempt_phase = {}
     handle._mcp_sign_in_kept_apart = set()
+    handle._mcp_saved_only = set()
     handle._mcp_pre_registered = frozenset()
     handle._mcp_seen_starting = set()
     handle._mcp_sign_in_probes = {}
