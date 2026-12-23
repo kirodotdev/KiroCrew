@@ -120,6 +120,7 @@ src/kiro_crew/context_assembly/turn.py	L2
 src/kiro_crew/context_assembly/turn_message.py	L9
 src/kiro_crew/context_assembly/worker_mcp.py	L5b-2
 src/kiro_crew/cpu_lane.py	L3
+src/kiro_crew/crew_log/emit_surfaces.py	L7a
 src/kiro_crew/crew_log/projection_budget.py	L7a
 src/kiro_crew/crew_log/projection_catalogue.py	L7a
 src/kiro_crew/crew_log/projection_otel_session_tree.py	L8b
@@ -132,6 +133,7 @@ src/kiro_crew/crew_log/session_tree_projection_seed.py	L8b
 src/kiro_crew/crew_log/slot_index_file.py	L7a
 src/kiro_crew/crew_log/store_retention.py	L8b
 src/kiro_crew/crew_log/store_units.py	L7a
+src/kiro_crew/crew_log/writer.py	L7a
 src/kiro_crew/cron_service/service/run_execution.py	L3
 src/kiro_crew/cron_service/service/run_kill.py	L7b
 src/kiro_crew/cron_service/service/run_teardown.py	L3

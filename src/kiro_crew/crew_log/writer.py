@@ -1664,6 +1664,12 @@ class CrewLogWriter:
                 if unit not in self._pending and unit not in deferred_loss
             )
         defer_until_next_drain: "set[str]" = set()
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.crew_log.waited_units_fabric import waited_first  # noqa: PLC0415
+
+            units = waited_first(units, self._pending)  # type: ignore[assignment]
         # One unit at a time, each claimed and HELD in its own lock hold, so a lane
         # stuck on one unit's write leaves the rest of this list to the other lanes.
         for unit in units:

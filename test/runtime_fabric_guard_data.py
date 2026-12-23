@@ -650,6 +650,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.crew_log.projection_workers", "_workers_step"),
         ("kiro_crew.crew_log.projection_budget", "slot_fold_cell_bytes"),
         ("kiro_crew.crew_log.store_units", "session_units_by_slot"),
+        ("kiro_crew.crew_log.emit_surfaces", "on_work_recorded"),
+        ("kiro_crew.crew_log.writer", "CrewLogWriter._drain_once"),
         ("kiro_crew.cron_service.service.run_execution", "_execute_with_timeout"),
         ("kiro_crew.slack.gateway_runtime.cron_turn", "_cron_run_single"),
         ("kiro_crew.slack.gateway_runtime.cron_turn_sequence", "_cron_run_sequence"),
