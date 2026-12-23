@@ -6,6 +6,7 @@ import asyncio
 import functools
 import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -14,6 +15,9 @@ from aiohttp import web  # noqa: F401 - read by the composed chat_title_explicit
 from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ui_language_tag
+from kiro_crew.dashboard.app_title_notice import (  # noqa: F401 - read by chat_title_explicit
+    META_KEY as _TITLE_NOTICE_KEY,
+)
 from kiro_crew.dashboard.app_title_notice import (  # noqa: F401 - drop_title_notice: chat_title_explicit
     after_title_check,
     drop_title_notice,
@@ -54,6 +58,7 @@ from kiro_crew.dashboard.title_audit import (  # noqa: F401 - read by chat_title
     record_rename_route_access,
 )
 from kiro_crew.dashboard.title_paired_marks import keep_paired_marks
+from kiro_crew.dashboard.transcript_binding import binding_tabs  # noqa: F401 - chat_title_explicit
 from kiro_crew.execution_context import canonical_memory_mode, stricter_memory_mode
 from kiro_crew.history import HUMAN_TURN_META_KEY, is_incognito_transcript
 from kiro_crew.history_schema import is_retracted_steer_row
@@ -825,6 +830,7 @@ async def _persist_title(
     still_current: Callable[[], bool] | None = None,
     require_write: bool = False,
     keeps: TranscriptWitness | None = None,
+    may_overwrite: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> bool:
     """Save the slot title (and its provenance) to the conversation history file.
 
@@ -850,6 +856,9 @@ async def _persist_title(
     ``require_write`` answers ``False`` too for a legacy file that starts with a
     message: it has no metadata line, so the write is skipped until a full save.
     ``keeps`` refuses a write that would start the file, or land in another one.
+    ``may_overwrite`` is asked, under the metadata write lock and after
+    ``still_current``, with the metadata already on disk; a ``False`` refuses
+    the write and leaves the slot's dirty mark alone.
 
     WRITE-ORDER GUARD: two concurrent persists (a background titler's and a
     manual rename's) race on worker threads, and flock acquisition order is
@@ -889,19 +898,17 @@ async def _persist_title(
         # write is checked against when it re-snapshots the title.
         epoch = [slot._title_epoch]
         snapshot_stage: list[Any] = [None]
+        overwrite_refused = [False]
         fields: dict[str, Any] = {}
 
         def _snapshot_title_fields() -> None:
+            fields.clear()
             fields["title"] = slot.title
             origin = slot._title_origin
             if origin in _TITLE_ORIGINS:
                 fields["title_origin"] = origin
-            else:
-                fields.pop("title_origin", None)
             if slot._title_refresh_mark:
                 fields["title_refresh_mark"] = slot._title_refresh_mark
-            else:
-                fields.pop("title_refresh_mark", None)
             # Written unconditionally (unlike the mark, which only grows): the flag
             # goes True -> False when the early refresh consumes it, and a stale
             # True on disk would re-arm the early milestone on every restart.
@@ -923,6 +930,9 @@ async def _persist_title(
             # App-triggered generation must still own the live slot when the
             # worker obtains the transcript lock, not only when it is queued.
             if still_current is not None and not still_current():
+                return False
+            if may_overwrite is not None and not may_overwrite(metadata):
+                overwrite_refused[0] = True
                 return False
             # Runs under the transcript lock. If an explicit title landed after
             # this write was snapshotted, write the CURRENT values instead: of
@@ -955,7 +965,7 @@ async def _persist_title(
             )
             if not persisted:
                 logger.debug("Failed to persist title for slot %s", slot.key)
-                if keeps is None or not keeps.gone:
+                if not overwrite_refused[0] and (keeps is None or not keeps.gone):
                     # The title is live but not on disk: the next periodic flush owes it.
                     slot._dirty = True
                 await restore_replacement_if_handover_did_not_land(
