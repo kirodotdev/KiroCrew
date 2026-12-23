@@ -91,6 +91,12 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         " -> 'MemoryReadPoint | tuple[bool, bool, bool, float, str]'",
         "gate_memory_read",
     ),
+    "resolve_spawn_agent": (
+        "function",
+        "(self, *, agent='', conversation_key='', _execution_is_parent=False, **kwargs)"
+        " -> 'tuple[str, ExecutionContext]'",
+        "gate_execution",
+    ),
     "spawn_impl": ("function", "<kept>", "gate"),
     "_memory_pressure_hold_impl": (
         "function",

@@ -75,8 +75,10 @@ class _GateMixin(ManagerComponent):
     # one defined in this class body, and a member without the suffix runs on its
     # owner's globals.
     #
-    # Spawn execution (store, identity, template, app), KAS price, floor: ``gate_execution``.
+    # Spawn execution (store, identity, template, app), the agent a spawn runs under,
+    # KAS price, floor: ``gate_execution``.
     resolve_spawn_execution = _gate_execution.resolve_spawn_execution
+    resolve_spawn_agent = _gate_execution.resolve_spawn_agent
     lean_price, floor_lifted = _gate_execution.lean_price, _gate_execution.floor_lifted
     # The floor's verdict and its host reading: ``gate_memory_read``.
     floor_verdict = _gate_memory_read.floor_verdict
@@ -126,6 +128,7 @@ class _GateMixin(ManagerComponent):
         require: "tuple[str, ...] | list[str]" = (),
         task_kind: str = "",
         _execution_context: dict | None = None,
+        _execution_is_parent: bool = False,
         _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
         _parent_project_dirs: "list[str] | None" = None,
         _parent_held_spawn: "tuple[str, ...] | None" = None,
@@ -528,7 +531,7 @@ class _GateMixin(ManagerComponent):
 
         # Capture the immutable parent/continuation before queueing or awaiting.
         try:
-            execution = self.resolve_spawn_execution(
+            agent, execution = self.resolve_spawn_agent(
                 parent_session_key=parent_session_key,
                 agent=agent,
                 conversation_key=conversation_key,
@@ -538,6 +541,7 @@ class _GateMixin(ManagerComponent):
                 target_member=target_member,
                 _memory_mode=_memory_mode,
                 _execution_context=_execution_context,
+                _execution_is_parent=_execution_is_parent,
             )
             app = execution.app
             memory_store = execution.store.legacy_name
@@ -662,12 +666,14 @@ class _GateMixin(ManagerComponent):
         # must be permitted; with none named, the parent's surface decides.
         gov_spawn_err = None
         if _gate:
+            from kiro_crew.mate_worker import spawn_policy_agent
+
             for _parent_agent in _spawning_agents(
                 self._manager._agents.values(), parent_session_key or ""
             ) or ("",):
                 gov_spawn_err = _vet_spawn_governance(
                     parent_session_key,
-                    agent,
+                    spawn_policy_agent(agent, execution, crew),
                     app=app,
                     **({"parent_agent": _parent_agent} if _parent_agent else {}),
                 )

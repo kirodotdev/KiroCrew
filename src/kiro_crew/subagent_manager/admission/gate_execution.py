@@ -52,7 +52,11 @@ def resolve_spawn_execution(
 
     execution: ExecutionContext | None
     if _execution_context is not None:
-        execution = execution_from_record({"execution_context": _execution_context})
+        execution = (
+            execution_from_record({"execution_context": _execution_context})
+            if _record is ...
+            else _record
+        )
     elif conversation_key:
         from kiro_crew.subagent_persistence import read_run_execution
 
@@ -162,3 +166,66 @@ def floor_lifted(self: _GateMixin, floor_gb: float | None) -> bool:
     from kiro_crew import limits_off  # noqa: PLC0415 -- on only
 
     return floor_gb is not None and floor_gb == limits_off._default("agent.spawn_min_memory_gb")
+
+
+def _read_parent_record(kwargs) -> ExecutionContext | None:
+    """The parent execution :func:`resolve_spawn_execution` reads when given no ``_record``."""
+    from kiro_crew.execution_context import execution_from_record, read_session_execution
+
+    supplied = kwargs.get("_execution_context")
+    if supplied is not None:
+        return execution_from_record({"execution_context": supplied})
+    return read_session_execution(kwargs.get("parent_session_key", ""))
+
+
+def resolve_spawn_agent(
+    self: _GateMixin, *, agent="", conversation_key="", _execution_is_parent=False, **kwargs
+) -> tuple[str, ExecutionContext]:
+    """The agent a spawn names and the execution it runs under.
+
+    A Bot's worker runs on a spec in the crewmate folder, which the agent roster does
+    not list, so an omitted agent reaches it by its execution and not by its name.
+    Naming that same worker is the omitted spawn: the name is dropped and the omitted
+    spawn's execution is used. A name the omitted spawn does not resolve to, from this
+    caller, is kept and checked against the roster as any other name is.
+
+    An app spawn keeps its name: an app may run only agents it owns, and that check
+    applies to a named agent, so dropping the name would skip it. A spawn that targets
+    a crewmate (``crew`` or ``target_member``) keeps its name too: governance's agent
+    scope judges the name it was given, so dropping it would skip that check.
+
+    The name is dropped only when the execution is read from the parent: no supplied
+    ``_execution_context``, or one the caller marks as the parent's own
+    (``_execution_is_parent``). A supplied context is otherwise the child record an
+    earlier pass wrote, and a kept name rewrote that record into the worker's shape,
+    so deciding again from it would admit the name the earlier pass refused.
+
+    The parent record is read once and both resolutions reuse it, so a name that is
+    kept costs no second read of it.
+    """
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT, names_own_worker
+
+    from_parent = kwargs.get("_execution_context") is None or _execution_is_parent
+    if (
+        agent == MATE_WORKER_AGENT
+        and from_parent
+        and not conversation_key
+        and not kwargs.get("app")
+        and not kwargs.get("crew")
+        and not kwargs.get("target_member")
+    ):
+        if kwargs.get("_record", ...) is ...:
+            try:
+                kwargs["_record"] = _read_parent_record(kwargs)
+            except (OSError, ValueError):
+                pass
+        try:
+            omitted = resolve_spawn_execution(self, **kwargs)
+        except (OSError, ValueError):
+            omitted = None
+        if omitted is not None and not omitted.app and names_own_worker(agent, omitted):
+            return "", omitted
+    execution = resolve_spawn_execution(
+        self, agent=agent, conversation_key=conversation_key, **kwargs
+    )
+    return agent, execution
