@@ -43,7 +43,8 @@ const BOXES: Array<{ file: string; widths: string[] }> = [
 
 /** Every source line that carries the box's first capped width. Found by the
  *  width class itself, not by a neighbouring class, so reordering a box's other
- *  classes cannot break the lookup. */
+ *  classes cannot break the lookup. Each box keeps its width classes on one
+ *  source line, which is what the no-fixed-width check reads. */
 function boxLines(file: string, widths: string[]): string[] {
   const lines = readFileSync(resolve(SRC, file), 'utf8').split('\n')
   const hits = lines.filter(l => l.includes(widths[0]))
