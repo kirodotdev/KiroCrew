@@ -326,10 +326,29 @@ def _forget(state: WorkflowSteer) -> None:
     state.refused.clear()
 
 
-def note_agent_turn_frame(state: WorkflowSteer, session_id: str, msg: JsonRpcMessage) -> None:
-    """Record what *msg*, read in an agent-started turn, says about who is working."""
+def _note_childs_call(state: WorkflowSteer, call: Any, open_calls: Iterable[str]) -> None:
+    """A frame names *call* a background Agent's. Its first frame may have named no one: the
+    adapter sends a call that way when its permission is asked before its Agent is known."""
+    call_id = call.get("toolCallId") if isinstance(call, dict) else None
+    if not isinstance(call_id, str) or not call_id or _too_long(call_id):
+        return
+    if call_id in state.unproven or liveness_key(call_id) not in state.agents:
+        prove(state, [call_id], open_calls)
+
+
+def note_agent_turn_frame(
+    state: WorkflowSteer, session_id: str, msg: JsonRpcMessage, open_calls: Iterable[str] = ()
+) -> None:
+    """Record what *msg*, read in an agent-started turn, says about who is working.
+
+    A frame of another session is a background Agent's, and so is one stamped with an
+    Agent call.
+    """
     params = msg.params if isinstance(msg.params, dict) else {}
-    if msg.method is None or params.get("sessionId") not in (None, session_id):
+    if msg.method is None:
+        return
+    if params.get("sessionId") not in (None, session_id):
+        _note_childs_call(state, params.get("toolCall") or params.get("update"), open_calls)
         return
     if msg.id is not None:
         call = params.get("toolCall") if msg.method == METHOD_REQUEST_PERMISSION else None
@@ -346,7 +365,9 @@ def note_agent_turn_frame(state: WorkflowSteer, session_id: str, msg: JsonRpcMes
     call_id = call.get("toolCallId")
     if not isinstance(call_id, str) or not call_id:
         state.root_worked = True
-    elif not parent_tool_use(call) and liveness_key(call_id) not in state.agents:
+    elif parent_tool_use(call):
+        _note_childs_call(state, call, open_calls)
+    elif liveness_key(call_id) not in state.agents:
         if _too_long(call_id):
             # No transcript row is matched to so long an id, so nothing can prove it.
             state.root_worked = True

@@ -223,6 +223,40 @@ async def test_an_agent_first_reported_after_the_stop_is_stopped_too() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [True, False], ids=["stop", "message"])
+@pytest.mark.parametrize("stamped", [True, False], ids=["stamped", "childs-session"])
+async def test_an_agents_call_first_sent_as_nobodys_does_not_keep_the_turn_open(
+    stop: bool, stamped: bool
+) -> None:
+    client, reader, _sent = _steering_client()
+    _written(client)
+    turn = await _agents_turn(client, reader)
+    steer = client._raw_sdk.agent_calls.steer
+    _feed(reader, _update(_call("toolu_eager")))
+    await async_wait_until(lambda: steer.unproven == {"toolu_eager"})
+    update: dict[str, Any] = {"sessionUpdate": "tool_call_update", "toolCallId": "toolu_eager"}
+    if stamped:
+        update["_meta"] = {"claudeCode": {"parentToolUseId": "toolu_agent"}}
+    named = _update(update)
+    if not stamped:
+        named = {**named, "params": {**named["params"], "sessionId": AGENTS[0]}}
+    _feed(reader, named)
+    await async_wait_until(lambda: not steer.unproven)
+
+    if stop:
+        await client.cancel_session()
+        _feed(reader, *(_agent(child, STOPPED) for child in AGENTS))
+    else:
+        assert await client.steer("change course") is False
+    events = await await_until(turn, what="the agent-started turn")
+    assert (events[-1].kind, events[-1].stop_reason) == (
+        EVENT_COMPLETE,
+        "cancelled" if stop else "end_turn",
+    )
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
 async def test_the_cancel_after_a_provider_error_spares_the_agents() -> None:
     client, reader, _sent = _steering_client()
     written = _written(client)

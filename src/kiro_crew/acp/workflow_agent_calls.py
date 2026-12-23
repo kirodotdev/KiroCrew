@@ -204,7 +204,8 @@ def _note_left_out(calls: WorkflowAgentCalls, session_id: str, look: _LeftOut) -
 def note_frame(calls: WorkflowAgentCalls, session_id: str, msg: JsonRpcMessage) -> None:
     """Record the call *msg* opens on the root session, or forget the one it ends.
 
-    A call stamped with an Agent call is a subagent's, whose results the adapter sends.
+    A call stamped with an Agent call, or named on another session, is a subagent's, whose
+    results the adapter sends.
     A call opened past the bound drops the oldest, and one whose id is too long is not
     recorded; the row of either is told.
     """
@@ -220,9 +221,9 @@ def note_frame(calls: WorkflowAgentCalls, session_id: str, msg: JsonRpcMessage) 
         return
     status = update.get("status")
     ended = isinstance(status, str) and status in TERMINAL_TOOL_STATUSES
-    if ended or parent_tool_use(update):
+    if ended or parent_tool_use(update) or msg.params.get("sessionId") != session_id:
         calls.open.pop(call_id, None)
-    elif kind == UPDATE_TOOL_CALL and msg.params.get("sessionId") == session_id:
+    elif kind == UPDATE_TOOL_CALL:
         if len(call_id.encode("utf-8", "surrogatepass")) > MAX_CALL_ID_BYTES:
             _untracked(calls, session_id, call_id, "its id is too long")
             return
@@ -619,6 +620,6 @@ async def next_frame(
             note_frame(calls, str(reader._session_id or ""), msg)
             if agent_turn_id is not None:
                 workflow_steer.note_agent_turn_frame(
-                    calls.steer, str(reader._session_id or ""), msg
+                    calls.steer, str(reader._session_id or ""), msg, calls.open
                 )
         return msg
