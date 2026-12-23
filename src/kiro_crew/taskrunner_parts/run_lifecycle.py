@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import git_coord, shutdown_event
 from kiro_crew.execution_context import ExecutionContext
-from kiro_crew.git_coord import WorkspacePathTooLong
+from kiro_crew.git_coord import WorkspacePathTooLong, refuse_a_long_repo_path
 from kiro_crew.messaging import owner_grants
 from kiro_crew.task_models import Project, TaskStatus
 from kiro_crew.task_planner import auto_name
@@ -193,12 +193,20 @@ async def run(
     await self._grant_run_trust(run, bool(auto_approve))
     self._runs[task_id] = run
     watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
+    refused = kept = False  # a refused start leaves TASK_PROGRESS.md as an earlier run wrote it
     history_key = await self._bound_history_key(run, f"taskrunner:run:{spec_path.stem}")
     try:
         await self._workflow_begin(run)
         await self._workflow_rebind(run)
         await self._apersist_runs()  # persist immediately so crash recovery works
         await self._notify("Task started", f"Spec: `{spec_path.name}`", run=run)
+        try:
+            # Before the plan: a plan with no steps ends the run before
+            # init_workspace, and that exit would rewrite TASK_PROGRESS.md.
+            await refuse_a_long_repo_path(run.work_dir)
+        except BaseException as exc:  # any raise of the check, a cancel too, is before a plan
+            refused, kept = isinstance(exc, WorkspacePathTooLong), True
+            raise
         if source == "yaml":
             run.tasks = _decompose_yaml_with_audit(
                 spec_content, task_id, source=source, spec_name=spec_path.name
@@ -240,6 +248,7 @@ async def run(
         try:
             await git_coord.init_workspace(run)
         except WorkspacePathTooLong:
+            refused = kept = True
             raise
         except Exception as exc:
             logger.warning("Git coordination init failed: %s", exc)
@@ -281,7 +290,7 @@ async def run(
             run.status = "cancelling"
         self._reset_incomplete_tasks(run)
     except Exception as exc:
-        if self._stopping():
+        if self._stopping() and not refused:
             # Most likely a service the stop took away; the restart resumes the run.
             logger.warning(
                 "Task run %s stopped by the shutdown (%s)", run.task_id, type(exc).__name__
@@ -302,7 +311,8 @@ async def run(
                 # Cut short by the process stopping: record the progress, still
                 # ``running``, and leave the queue row and the worktree for the
                 # restart to resume (``begin_shutdown``).
-                save_progress(run)
+                if not kept:
+                    save_progress(run)
                 try:
                     await self._apersist_runs()
                 except asyncio.CancelledError:
@@ -319,7 +329,8 @@ async def run(
                 if run.status in ("cancelling", "pausing"):
                     run.status = "paused" if run.status == "pausing" else "cancelled"
                 run.finished_at = time.time()
-                save_progress(run)
+                if not kept:
+                    save_progress(run)
                 await self._apersist_runs()
                 await self._taskq_end_run(run)
                 if run.branch_name:

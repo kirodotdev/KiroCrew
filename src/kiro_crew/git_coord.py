@@ -61,10 +61,10 @@ def _worktree_dir(repo_root: str, task_id: str) -> str:
     return str(Path(repo_root).parent / ".kirocrew-work" / _safe_task_name(task_id))
 
 
-#: Windows keeps 12 of ``MAX_PATH``'s 260 characters for a file name in a folder. At
-#: a folder path this long Git for Windows answers "not a git repository" for a real
-#: repository even with ``core.longpaths``, and past 259 ``CreateProcess`` refuses the
-#: folder as a working directory (WinError 267, raised as ``NotADirectoryError``).
+#: The start of every length refusal: a run whose error starts with it was refused here.
+REFUSAL_LEAD = "The project folder's path is "
+#: At a folder path this long Git for Windows answers "not a git repository" even with
+#: ``core.longpaths``; past 259 ``CreateProcess`` refuses it as cwd (``NotADirectoryError``).
 WINDOWS_REPO_PATH_LIMIT = 248
 
 
@@ -78,17 +78,17 @@ def _in_place(path: Path, kind: int) -> os.stat_result | None:
         st = os.lstat(path)
     except (OSError, ValueError):
         return None
-    return st if stat.S_IFMT(st.st_mode) == kind and not _is_link(st) else None
+    surrogate = platform_compat.lstat_is_name_surrogate(st)  # a junction; a symlink is not *kind*
+    return st if stat.S_IFMT(st.st_mode) == kind and not surrogate else None
 
 
 def _holds_a_repository(folder: Path) -> bool | None:
-    """True when ``folder/.git`` is a git dir in place: a non-empty HEAD file, objects, refs.
+    """True: a non-empty ``.git`` file or git dir in place; None: a ``.git`` folder git walks past.
 
-    None when it is a folder in place that is not one, which git walks past; False otherwise.
-    Opens nothing and follows no link, junction or ``gitdir:`` file. shortcut: a linked
-    worktree or submodule at a long path runs in place, as on main; a garbage HEAD counts.
-    """
+    shortcut: a garbage HEAD or dangling ``gitdir:`` counts; both go unread. Else False."""
     git_dir = folder / ".git"
+    if (marker := _in_place(git_dir, stat.S_IFREG)) is not None:  # a worktree's ``gitdir:``
+        return marker.st_size > 0
     if not _in_place(git_dir, stat.S_IFDIR):
         return False
     head = _in_place(git_dir / "HEAD", stat.S_IFREG)
@@ -115,10 +115,10 @@ def _windows_path_refusal(path: str) -> str:
             break
     else:
         return ""
-    if not found:  # a link, junction or gitdir: file is not followed but ends the walk
+    if not found:  # a link or junction is not followed but ends the walk
         return ""
     return (
-        f"The project folder's path is {length} characters long; on Windows git "
+        f"{REFUSAL_LEAD}{length} characters long; on Windows git "
         f"cannot use a repository at a path of {WINDOWS_REPO_PATH_LIMIT} characters or "
         "more, so the run cannot get its own worktree and did not start in your "
         f"checkout. Move the repository to a shorter path and run it again: {full}"
@@ -135,10 +135,21 @@ async def _is_repo_or_refuse(path: str) -> bool:
     return probe == _REPO
 
 
-async def refuse_a_long_repo_path(path: str) -> None:
-    """Raise :class:`WorkspacePathTooLong` where a first start at *path* would; git runs only there."""
-    if await asyncio.to_thread(_windows_path_refusal, path):
-        await _is_repo_or_refuse(path)
+async def refuse_a_long_repo_path(
+    path: str, *, planned: bool = True, error: str = "", no_worktree: bool = False
+) -> None:
+    """Refuse *path* as a first start would; *no_worktree* (a retry) also where git reads it.
+
+    A run with no steps (*planned* false) is refused where the length is refused now or its
+    *error* is a length refusal (the folder may have moved since): it has nothing to run."""
+    refusal = await asyncio.to_thread(_windows_path_refusal, path)
+    if not planned and (refusal or error.startswith(REFUSAL_LEAD)):
+        raise ValueError(
+            "This run has no planned steps, so a restart or retry has nothing to run. "
+            "Start the spec again, from the repository's new location if you moved it."
+        )
+    if refusal and await _is_repo_or_refuse(path) and no_worktree:
+        raise WorkspacePathTooLong(refusal)
 
 
 async def init_workspace(run: Project) -> None:
@@ -1255,8 +1266,7 @@ async def _probe_git_repo(path: str) -> str:
         # lost-worktree state the retry path probes for. The platforms spell
         # the missing-cwd case differently: POSIX raises ``FileNotFoundError``
         # from the spawn, Windows raises ``NotADirectoryError`` (WinError 267)
-        # out of ``CreateProcess``, so both names are needed. Windows also raises
-        # it for an existing folder past 259 characters, so the answers stay apart.
+        # out of ``CreateProcess``, so both names are needed.
         #
         # Deliberately NOT a blanket ``except OSError``. A transient spawn
         # failure in a perfectly valid repo -- ``EMFILE``, ``ENOMEM``,
