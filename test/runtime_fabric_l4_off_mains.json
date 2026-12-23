@@ -351,6 +351,7 @@
     },
     [
      "_execution_context",
+     "_execution_is_parent",
      "_memory_mode",
      "_parent_project_dirs",
      "_parent_spawn_policy",
@@ -384,6 +385,7 @@
     },
     [
      "_execution_context",
+     "_execution_is_parent",
      "_memory_mode",
      "_parent_project_dirs",
      "_parent_spawn_policy",
@@ -417,6 +419,7 @@
     },
     [
      "_execution_context",
+     "_execution_is_parent",
      "_memory_mode",
      "_parent_project_dirs",
      "_parent_spawn_policy",
@@ -452,6 +455,7 @@
     },
     [
      "_execution_context",
+     "_execution_is_parent",
      "_memory_mode",
      "_parent_project_dirs",
      "_parent_spawn_policy",
@@ -484,6 +488,7 @@
     },
     [
      "_execution_context",
+     "_execution_is_parent",
      "_memory_mode",
      "_parent_project_dirs",
      "_parent_spawn_policy",
@@ -516,6 +521,7 @@
     },
     [
      "_execution_context",
+     "_execution_is_parent",
      "_memory_mode",
      "_parent_project_dirs",
      "_parent_spawn_policy",
