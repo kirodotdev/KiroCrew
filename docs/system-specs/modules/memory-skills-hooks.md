@@ -8740,7 +8740,10 @@ can carry their native IDs, tags, importance, and separate conversation/session 
 The exporter includes the current native recall-validity sidecar and V2 filter axes. The installer refuses episodes without a supported native recall-validity sidecar;
 `status: active` in the KMS envelope does not prove local recall eligibility. Global
 `preferences.md`, `projects.md`, and dated Markdown history summaries can be rebuilt from
-their documented IDs. A private store's two manual anchors are restored under that member alone and its daily history is restored to its native SQLite history and search tables. Content that exceeds native limits, independent cloud summaries,
+their documented IDs. Every history day of the snapshot is restored, including days the
+source home has since pruned: their number is not held to the 366-day window of one
+local read, and the restored home prunes by `memory.history_max_days` as any home does.
+A private store's two manual anchors are restored under that member alone and its daily history is restored to its native SQLite history and search tables. Content that exceeds native limits, independent cloud summaries,
 custom semantic key namespaces, unrepresentable metadata and legacy JSONL-only lessons are
 refused; a pass sends none of these (`kinds.py`, above), so a snapshot of a home this
 version synced holds none. An ordinary snapshot is a copy of the represented active memories, **not a complete
