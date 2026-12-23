@@ -14,8 +14,10 @@ strictly better than a truncated transcript nobody can see is truncated.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -451,3 +453,66 @@ def test_a_header_damaged_after_the_sweep_listed_it_keeps_its_segment(tmp_path, 
     path = _bad_header_segment(tmp_path, bad)
     assert remove_expired_segments(tmp_path, {"chat-1": [path]}, 1.0) == 0
     assert path.exists()
+
+
+def test_a_read_in_another_process_keeps_retentions_note(tmp_path, monkeypatch):
+    """The sweep of one process waits for a record that another one is writing."""
+    from kiro_crew import history_archive_text as archive
+    from kiro_crew.history_archive_tail import unclear_archive
+    from kiro_crew.history_files import _archive_lines
+
+    # Two processes share no thread lock.
+    monkeypatch.setattr(archive, "_RECORD_LOCK", contextlib.nullcontext())
+    log = history_mod.ConversationLog(base_dir=tmp_path)
+    log.append("chat-1", "user", "newer")
+    segment = _archive_lines("chat-1", ['{"role": "user", "content": "old"}\n'], "rotate", tmp_path)
+    os.utime(segment, (0, 0))
+    removed: list[int] = []
+    sweep = threading.Thread(
+        target=lambda: removed.append(
+            archive.remove_expired_segments(tmp_path, {"chat-1": [segment]}, 1.0)
+        )
+    )
+    real = archive._write_record
+
+    def write(*args, **kwargs):
+        if threading.current_thread() is not sweep:
+            sweep.start()
+            sweep.join(timeout=0.5)  # it ends here only when nothing makes it wait
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(archive, "_write_record", write)
+    log.read_messages_chained_full("chat-1")
+    sweep.join(timeout=30)
+
+    assert removed == [1] and not segment.exists()
+    assert unclear_archive(log, "chat-1") is False
+
+
+@pytest.mark.parametrize("act", ["read", "sweep", "delete"])
+def test_a_record_lock_that_cannot_be_had_stops_no_caller(tmp_path, monkeypatch, act):
+    from kiro_crew import history_archive_text as archive
+    from kiro_crew.history_files import _archive_lines
+
+    log = history_mod.ConversationLog(base_dir=tmp_path)
+    log.append("chat-1", "user", "newer")
+    segment = _archive_lines("chat-1", ['{"role": "user", "content": "old"}\n'], "rotate", tmp_path)
+    os.utime(segment, (0, 0))
+    if act == "delete":
+        log.read_messages_chained_full("chat-1")  # records the segment
+
+    def busy(*_args, **_kwargs):
+        raise OSError("held by another process")
+
+    monkeypatch.setattr(archive, "file_lock", busy)
+    if act == "read":
+        rows = log.read_messages_chained_full("chat-1")
+        assert [r["content"] for r in rows] == ["old", "newer"]
+    elif act == "sweep":
+        assert archive.remove_expired_segments(tmp_path, {"chat-1": [segment]}, 1.0) == 0
+        assert segment.exists()
+    else:
+        record = archive._record_file(tmp_path, "chat-1")
+        assert record.exists()
+        assert log.delete_session("chat-1")
+        assert not segment.exists() and not record.exists()

@@ -3355,7 +3355,10 @@ archived instead of being permanently deleted:
   window's oldest durable row is not the row at the slot's `_disk_older_count`
   (a rotation landed under a loaded window). A segment of another reason, or an
   empty one, counts 0, recorded after one read of its header. Deleting a chat
-  removes its record. The entry of a segment that is gone stays in it, with a fifth
+  removes its record. One file lock, `archive/.rotated/.lock`, covers every write of a
+  record and retention's note with the delete that follows, in all processes; a read
+  that cannot get it writes no record, and retention keeps the segments until its next
+  sweep. The entry of a segment that is gone stays in it, with a fifth
   number when retention removed the segment: 1 for clear, else 0. The entry of a
   segment that lost rows holds both counts, the rows it has now and the most it was
   recorded with. This, with the header's own count, detects missing rows, not edited

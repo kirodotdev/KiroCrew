@@ -42,7 +42,12 @@ from kiro_crew.history_files import (
 from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT, read_metadata_state
 from kiro_crew.jsonl_util import RECORD_CAP, bounded_records
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
-from kiro_crew.platform_compat import is_link_or_junction, remove_with_retry
+from kiro_crew.platform_compat import (
+    file_lock,
+    is_link_or_junction,
+    open_lock_file,
+    remove_with_retry,
+)
 from kiro_crew.transcript_count import message_row
 
 if TYPE_CHECKING:
@@ -190,9 +195,27 @@ def _record_file(base_dir: Path, key: str) -> Path:
     return facade._archive_dir(base_dir) / RECORD_DIR / f"{facade._safe_key(key)}.json"
 
 
-#: Held over each write of a record, and by retention from its note to the unlink. Taken
-#: after a transcript lock, never before one.
+#: The threads' part of :func:`_record_lock`.
 _RECORD_LOCK = threading.Lock()
+#: How long one process waits for another's write of a record, in seconds. A rotation
+#: waits with the chat's lock held, so it stays well under what others wait for that one.
+_RECORD_LOCK_TIMEOUT = 2.0
+
+
+@contextlib.contextmanager
+def _record_lock(archive_dir: Path) -> Iterator[None]:
+    """Held over each write of a record, and by retention from its note to the unlink.
+
+    Shared by threads and processes: a CLI reads chats while the gateway sweeps them.
+    Taken after a transcript lock, never before one. Raises ``OSError`` when another
+    process keeps it.
+    """
+    folder = archive_dir / RECORD_DIR
+    with _RECORD_LOCK:
+        mkdirs_owner_only(folder)
+        with open_lock_file(folder / ".lock") as fd, file_lock(fd, timeout=_RECORD_LOCK_TIMEOUT):
+            yield
+
 
 #: The name, after the stem, of the segment a record that cannot be read answers with.
 _UNREAD_STAMP = "00000000-000000.jsonl"
@@ -239,13 +262,16 @@ def _save_record(path: Path, head: str, segments: dict[str, list[int]]) -> None:
     the old one tells a reader that needs them all. A new entry whose file has changed since
     it was read, or is gone, is left out: a reader without the chat's lock may come late.
     """
-    with _RECORD_LOCK:
+    if not segments and not path.exists():
+        return
+    archive_dir = path.parent.parent
+    # A write that is lost, or that another process holds up, only costs one full read.
+    with contextlib.suppress(OSError), _record_lock(archive_dir):
         current_head, current = _load_record(path)
         if _NOT_READ in current.values():
             return  # what it holds is not known, so it is not replaced
         # A reader without the chat's lock may have read the record before retention noted
         # a segment and removed it.
-        archive_dir = path.parent.parent
         gone = _lost(archive_dir, current)
         segments = {
             name: entry
@@ -262,8 +288,7 @@ def _save_record(path: Path, head: str, segments: dict[str, list[int]]) -> None:
                     _LOGGER.error("Archive segment %s lost rows: it had %d", name, most)
         if (current_head, current) == (head, segments) or not (current or segments):
             return
-        with contextlib.suppress(OSError):  # a lost write only costs one full read
-            _write_record(path, head, segments)
+        _write_record(path, head, segments)
 
 
 def _write_record(
@@ -278,8 +303,16 @@ def _write_record(
 
 def forget_rotated_record(archive_dir: Path, stem: str) -> None:
     """Remove transcript *stem*'s record, for a chat whose archive was deleted."""
-    with _RECORD_LOCK, contextlib.suppress(OSError):
-        (archive_dir / RECORD_DIR / f"{stem}.json").unlink()
+    record = archive_dir / RECORD_DIR / f"{stem}.json"
+    if not record.parent.exists():
+        return  # nobody has written, or is writing, a record
+    try:
+        with _record_lock(archive_dir):
+            record.unlink(missing_ok=True)
+    except OSError:
+        # Without the lock then: a record that stays would speak for a later chat of this key.
+        with contextlib.suppress(OSError):
+            record.unlink()
 
 
 def _stamp(path: Path) -> list[int] | None:
@@ -520,7 +553,7 @@ def _note_verdicts(base_dir: Path, stem: str, verdicts: Mapping[Path, _Verdict])
     """Record what *verdicts* say of *stem*'s segments; whether they may then be removed.
 
     The guard reads it once a segment is gone. The caller holds *stem*'s lock and
-    ``_RECORD_LOCK``.
+    :func:`_record_lock`.
     """
     record = _record_file(base_dir, stem)
     head, known = _load_record(record)
@@ -1115,7 +1148,7 @@ def remove_expired_segments(
                     if kept is not None:
                         _LOGGER.warning("Expired archive of %s kept: %s not dropped", stem, kept)
                         continue
-                    with _RECORD_LOCK:
+                    with _record_lock(paths[0].parent):
                         verdicts = {p: judged[p][1] for p in due}
                         if not _note_verdicts(sessions_dir, stem, verdicts):
                             continue
@@ -1123,6 +1156,8 @@ def remove_expired_segments(
                     log._invalidate_cache(stem)
             except HistoryLockTimeout:
                 _LOGGER.info("Expired archive of %s kept until the next sweep: chat busy", stem)
+            except OSError:
+                _LOGGER.warning("Expired archive of %s kept: not noted", stem, exc_info=True)
     return removed
 
 
