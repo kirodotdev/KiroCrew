@@ -309,7 +309,8 @@ after a stdin refusal, below) both copies ride the command line: the SDK passes
 `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows caps,
 with the rest of the line, at 32,767 characters. Settings past
 `_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` (120,000 bytes, 12,000 on Windows) go without
-Crew's copy of these rules, with a warning, so the spawn does not fail with `E2BIG`.
+Crew's copy of these rules, with a warning, so the spawn does not fail with `E2BIG`,
+unless leaving out only the rules that repeat another is enough (`_ask_cuts`, below).
 The 11,071 bytes left under Linux's limit with 4 KiB pages
 (`_CLAUDE_SETTINGS_ARG_LIMIT`) are for what the adapter merges into that argument
 itself (`CLAUDE_MODEL_CONFIG` from its environment) and the keys the envelope adds
@@ -364,7 +365,16 @@ build that raises or outlasts its bound leaves the session without them, with on
 warning, and keeps the credential-path rules, and the reverse. They ride where the
 credential-path rules ride, and a sibling Crew seed's copy counts as Crew's the same
 way. The command-line copy drops these first: past the budget the credential-path rules
-stay when they alone fit, with one warning, and otherwise neither does. A Side Chat's
+stay when they alone fit, with one warning, and otherwise neither does. Before a set is
+dropped, its repeats are (`_ask_cuts`). Where the home folder is a symlink, both sets name
+each row under the home as written and as resolved. The rule under the resolved spelling
+repeats the other (`_respelled_home_asks`): Claude Code matches a rule under the written
+spelling against a file opened by either one (measured on 2.1.331 and 2.1.333 for `Read`,
+`Edit` and `Write`, with the row a plain folder, a symlinked folder and a symlinked file).
+A set loses its repeats only where it would otherwise go whole, so settings that fit are
+unchanged, and a Claude Code that matched only the spelling in the rule would still ask for
+every path it does without this step. For the same reason the credential-path rules keep
+both spellings while they fit alone, and the write-protected ones then go. A Side Chat's
 seed carries them and its inline settings do not; the envelope adds none to a zero-tool
 session, which mounts no file tool. Pinned
 by `test/test_claude_write_protected_ask_rules.py`.
@@ -1778,8 +1788,9 @@ request that already names `settingSources` is left as it is. When the held file
 Claude Code saved again (`client_claude_session._holds_crew_seed_claude_code_resaved`)
 and the adapter reports a release below 0.114.0, which puts settings on the command line,
 settings past one spawn's argument limit go without that seed's copy of Crew's
-write-protected asks, then, if still past the budget, its credential-path asks, with the
-chat session's one warning naming the last set dropped
+write-protected asks, then, if still past the budget, its credential-path asks, the
+repeats of each before the set, with the chat session's one warning naming the last set
+dropped
 (`claude_aux_settings._without_resaved_seed_asks`, through the chat path's own
 `client_claude_file_asks._fit_inline_own_file_asks`), so Crew's own rules no longer take the
 request to `E2BIG`. A seed the hold could not read safely (`restrictions_unread`, or one

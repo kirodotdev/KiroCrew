@@ -86,6 +86,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_credential_asks: tuple[str, ...] = ()
         # Write-protected ask rules (_prepare_claude_write_asks); empty if unbuilt.
         self._claude_write_asks: tuple[str, ...] = ()
+        # Those of either set that spell the home folder a second way (_respelled_home_asks).
+        self._claude_respelled_asks: frozenset[str] = frozenset()
         # A Bot worker session's held-limit asks, read off the loop before each
         # envelope (_prepare_claude_held_asks).
         self._claude_held_asks: tuple[str, ...] = ()
