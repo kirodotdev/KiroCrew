@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from kiro_crew import kas_mcp_lazy
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.testing.wait import default_timeout, wait_until
@@ -172,6 +174,38 @@ def test_every_start_one_declaration_and_the_server_s_own_answers(
     assert "instructions" not in init
     assert [t["name"] for t in tools] == ["real"]
     assert launcher.events()[:1] == ["start"]
+
+
+@pytest.mark.parametrize("broken", [None, b"", b'{"lists": {"tools', b"\xff\x00"])
+def test_rf_row_49_a_broken_cache_file_changes_no_new_sessions_list(
+    tmp_path: Path, broken: bytes | None
+) -> None:
+    """The file is shared by every chat and writable from the sandbox. One chat breaks it
+    (None: writes a list of its own), before a new session starts and again after its
+    handshake; that session still lists its server's."""
+    side = tmp_path / "side"
+    side.mkdir()
+
+    def break_it() -> None:
+        ours = side / f"{_KEY}.json"
+        _plant(side) if broken is None else ours.write_bytes(broken)
+        replace_with_retry(ours, tmp_path / ours.name)
+
+    launchers = [_Launcher(tmp_path)]
+    try:
+        for turn in range(2):
+            launcher = launchers[-1]
+            launcher.ask(1, "initialize", _INIT)
+            launcher.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            break_it()
+            tools = launcher.ask(2, "tools/list")["result"]["tools"]
+            assert [t["name"] for t in tools] == ["real"]
+            if turn == 0:
+                break_it()
+                launchers.append(_Launcher(tmp_path))
+    finally:
+        for launcher in launchers:
+            launcher.close()
 
 
 def test_an_idle_stopped_server_is_listed_from_memory_without_a_start(tmp_path: Path) -> None:
