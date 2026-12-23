@@ -265,7 +265,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _settle_claude_settings_seed_locked = _client_seed_ownership._settle_claude_settings_seed_locked
 
     @staticmethod
-    def _settings_path_holds(path: Path, expectation: tuple[int, str] | None) -> bool:
+    def _settings_path_holds(
+        path: Path, expectation: tuple[int, str] | None, *, dir_fd: int | None = None
+    ) -> bool:
         """Whether *path* still holds exactly the ``(size, sha256)`` in *expectation*.
 
         Split out from :meth:`_claude_settings_is_still_ours` so the teardown
@@ -275,7 +277,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         underneath it. ``None`` means Crew has no claim to check, which reads as
         "not ours".
         """
-        return ClaudeAcpClient._settings_path_bytes(path, expectation) is not None
+        return ClaudeAcpClient._settings_path_bytes(path, expectation, dir_fd=dir_fd) is not None
 
     @staticmethod
     def _claim_pathname_if_ours(
@@ -350,12 +352,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
                 # The moved entry vanished under us (a racing unlink): nothing left
                 # to validate or restore. The empty temp name is gone with it.
                 return None
-            # The byte check opens the aside by path, so where a descriptor names the
-            # folder its answer stands only for the entry the pin holds under that name.
-            if ClaudeAcpClient._settings_path_holds(aside, expectation) and (
-                not at
-                or _client_claude_seed._pinned_entry_holds(parent_fd, aside.name, expectation)
-            ):
+            if ClaudeAcpClient._settings_path_holds(aside, expectation, **at):
                 return aside, moved_ident
         finally:
             if own_pin:

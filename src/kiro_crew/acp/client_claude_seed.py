@@ -54,7 +54,6 @@ from kiro_crew.acp.spec_tools_allowlists import claude_ask_rules, session_allowl
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
 from kiro_crew.agent_sdk.claude_worker_tools import claude_builtin_deny_rules
 from kiro_crew.atomic_write import atomic_write, pinned_parent_replace_supported
-from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.security import is_sensitive_canonical_path
 
 if TYPE_CHECKING:
@@ -112,11 +111,11 @@ def _seed_folder_entry(folder: Path, name: str, pin: int) -> tuple[str, dict[str
 
 @contextmanager
 def _seed_folder_held(folder: Path, pin: int) -> Iterator[None]:
-    """Hold *folder* still for one by-path call when the seed write keeps no pin on it.
+    """Hold *folder* still for the seed's create when the seed write keeps no pin on it.
 
-    Nothing to do with a descriptor in hand (*pin* is not ``-1``): the call goes through
-    it. Without one, this pins the folder for the call alone, refusing a link at its
-    name. A Windows pin kept from the folder step to the write would refuse a sibling
+    Nothing to do with a pin in hand (*pin* is not ``-1``): the call goes through it.
+    Without one, this pins the folder for the call alone, refusing a link at its name.
+    A Windows pin kept from the folder step to the create would refuse a sibling
     teardown's removal of its own empty folder, which the create then makes again.
     """
     if pin >= 0:
@@ -127,33 +126,6 @@ def _seed_folder_held(folder: Path, pin: int) -> Iterator[None]:
         yield
     finally:
         os.close(held)
-
-
-def _pinned_entry_holds(pin: int, name: str, expectation: tuple[int, str] | None) -> bool:
-    """Whether *name* under the pinned folder holds exactly the ``(size, sha256)`` *expectation*.
-
-    The checks of ``client_seed_ownership._settings_path_bytes`` (no link followed, no
-    FIFO waited on, a regular file of that size, one byte past it at most), made through
-    the folder's descriptor rather than by path, so they read the entry the pin holds.
-    """
-    if expectation is None:
-        return False
-    size, sha = expectation
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(name, flags, dir_fd=pin)
-    except OSError:
-        return False
-    try:
-        found = os.fstat(fd)
-        if not stat.S_ISREG(found.st_mode) or found.st_size != size:
-            return False
-        chunk = bounded_read_fd(fd, size + 1)
-        return len(chunk) == size and hashlib.sha256(chunk).hexdigest() == sha
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
 
 
 def _write_seed_folder_ignore(folder: Path, pin: int | None = None) -> None:
@@ -210,8 +182,9 @@ def _open_seed_folder(folder: Path) -> tuple[int, tuple[int, int] | None]:
 
     The pin is the one handle the seed write reaches the folder through
     (:func:`_seed_folder_entry`); the caller closes it. It is ``-1`` where the platform
-    has no ``dir_fd``: the pin is still taken here, so a link is refused, and each write
-    then takes its own (:func:`_seed_folder_held`). The identity is the folder's
+    has no ``dir_fd``: the pin is still taken here, so a link is refused, and the write
+    then takes its own, the create for the call alone (:func:`_seed_folder_held`) and
+    the re-seed from its move-aside to its write. The identity is the folder's
     ``(st_dev, st_ino)`` when this call created it and ``None`` when it was already
     there, so only the session that created it removes it again
     (``_remove_folder_if_empty``). A folder made here also gets the ignore file that
@@ -220,15 +193,23 @@ def _open_seed_folder(folder: Path) -> tuple[int, tuple[int, int] | None]:
     something other than a folder holds the name, and ``OSError`` when the name holds a
     link, which the usable check passed only because the link arrived after it.
     """
-    try:
-        folder.mkdir(parents=True)
-        made = True
-    except FileExistsError:
-        if not folder.is_dir():
-            raise
-        made = False
-    # ``links_only``: a cloud-files folder is pinned as the folder it is.
-    pin = platform_compat.pin_directory(folder, links_only=True)
+    for attempt in range(1, _SEED_CREATE_ATTEMPTS + 1):
+        try:
+            folder.mkdir(parents=True)
+            made = True
+        except FileExistsError:
+            if not folder.is_dir():
+                raise
+            made = False
+        try:
+            # ``links_only``: a cloud-files folder is pinned as the folder it is.
+            pin = platform_compat.pin_directory(folder, links_only=True)
+            break
+        except FileNotFoundError:
+            # A sibling's teardown removed the folder as empty between the two
+            # steps: make it again, as this session's. A link is never retried.
+            if attempt == _SEED_CREATE_ATTEMPTS:
+                raise
     created: tuple[int, int] | None = None
     try:
         if made:
@@ -906,7 +887,8 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     # The ONE handle on ``.claude`` that the move-aside, the re-seed and the create
     # below all go through, so a folder swapped for a link after the usable check
     # above cannot send any of them somewhere else (``_seed_folder_entry``). ``-1``
-    # where there is no ``dir_fd``: each of them then pins the folder for itself.
+    # after the folder step where there is no ``dir_fd``: the write pins the folder
+    # again when it starts, and a link at the name is refused there.
     seed_dir = -1
     try:
         # The teardown removes the folder this session created once it is empty,
@@ -963,10 +945,13 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
             # Crew's current file aside captures it in one atomic step; the write
             # only proceeds when the MOVED inode is still Crew's, so a replacement
             # that raced in is detected and left in place instead.
+            if seed_dir < 0:
+                # No ``dir_fd``: ONE pin from the move-aside to the write, so no other
+                # folder can take the name between the two. The folder holds the
+                # seed, so no sibling teardown is waiting to remove it as empty.
+                seed_dir = platform_compat.pin_directory(local_settings.parent, links_only=True)
             reseed_aside = self._claim_pathname_if_ours(
-                local_settings,
-                self._expected_settings_fingerprint(),
-                parent_fd=seed_dir if seed_dir >= 0 else None,
+                local_settings, self._expected_settings_fingerprint(), parent_fd=seed_dir
             )
             if reseed_aside is None:
                 logger.info(
@@ -1002,13 +987,12 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
                 self._claude_settings_written = None
                 self._invalidate_session_mcp_projection()
                 return
-            with _seed_folder_held(local_settings.parent, seed_dir):
-                atomic_write(
-                    local_settings,
-                    payload.encode("utf-8"),
-                    mode=0o600,
-                    parent_dir_fd=seed_dir if seed_dir >= 0 else None,
-                )
+            atomic_write(
+                local_settings,
+                payload.encode("utf-8"),
+                mode=0o600,
+                parent_dir_fd=seed_dir if pinned_parent_replace_supported() else None,
+            )
             # Re-checked AFTER the write, because registration races it: a
             # sharer arriving between the pre-write probes and the
             # atomic_write validated the OLD bytes. An ADOPTION stands down

@@ -21,6 +21,7 @@ from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401
 from acp_seed_provenance_helpers import _empty_claude_settings_tiers  # noqa: F401 - fixture
 
 from conftest import requires_symlinks
+from kiro_crew import platform_compat
 from kiro_crew.acp import client_claude_seed, seed_provenance
 from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
@@ -68,6 +69,20 @@ def _swap_for_a_link(folder: Path, outside: Path) -> Path:
     return moved
 
 
+def _wrote(client: AcpClient) -> bool:
+    """Run the seed write; False when it refused the folder.
+
+    Through a descriptor the write lands whatever the name now holds. Without one
+    (Windows) a swap that got in before the write's own pin is refused instead.
+    """
+    try:
+        client._write_claude_local_settings()
+    except OSError:
+        assert not client_claude_seed.pinned_parent_replace_supported()
+        return False
+    return True
+
+
 def _mode(folder: Path) -> str:
     return json.loads((folder / _SEED).read_text(encoding="utf-8"))["permissions"]["defaultMode"]
 
@@ -91,10 +106,11 @@ def test_a_folder_swapped_before_the_create_keeps_the_seed_in_the_pinned_folder(
         return real_held(path, owner)
 
     monkeypatch.setattr(seed_provenance, "held_by_another", swap_after_the_folder_step)
-    client._write_claude_local_settings()
+    wrote = _wrote(client)
 
     assert os.listdir(outside) == []
-    assert _mode(pinned[0]) == "default"
+    if wrote:
+        assert _mode(pinned[0]) == "default"
 
 
 @requires_symlinks
@@ -108,6 +124,7 @@ def test_a_folder_swapped_during_a_reseed_keeps_it_in_the_pinned_folder(
     folder = work / ".claude"
     # Before the move-aside the other folder holds Crew's own bytes, so a move-aside
     # that reached it by name would take that file for the seed and overwrite it.
+    # Windows holds one pin from the move-aside to the write, which refuses the swap.
     held = (folder / _SEED).read_bytes() if swap == "before_the_move_aside" else b"THEIRS"
     outside = _outside(tmp_path, held)
     pinned: list[Path] = []
@@ -129,15 +146,7 @@ def test_a_folder_swapped_during_a_reseed_keeps_it_in_the_pinned_folder(
 
     assert os.listdir(outside) == [_SEED]
     assert (outside / _SEED).read_bytes() == held
-    if swap == "after_the_move_aside" or pinned[0] == folder:
-        assert _mode(pinned[0]) == "acceptEdits"
-    else:
-        # The moved seed's byte check also reads it by path, which now ends at the
-        # link: it reads as not Crew's, so the re-seed stands down and the seed stays
-        # beside its name in the pinned folder.
-        (kept,) = pinned[0].glob("*.crew-gc")
-        assert kept.read_bytes() == held
-        assert client._claude_settings_authored is False
+    assert _mode(pinned[0]) == "acceptEdits"
 
 
 @requires_symlinks
@@ -194,3 +203,60 @@ def test_a_platform_without_dir_fd_seeds_reseeds_and_tears_down_by_path(tmp_path
     asyncio.run(client._discard_claude_settings_seed())
     client._reset_state()
     assert not folder.exists()
+
+
+def test_without_dir_fd_one_pin_spans_the_move_aside_and_the_write(tmp_path, monkeypatch):
+    """Two pins would let another folder take the name between the two steps."""
+    monkeypatch.setattr(client_claude_seed, "pinned_parent_replace_supported", lambda: False)
+    client = _client(tmp_path)
+    client._write_claude_local_settings()
+    pins: list[int] = []
+    shared: list[int | None] = []
+    real_pin = platform_compat.pin_directory
+    real_claim = ClaudeAcpClient._claim_pathname_if_ours
+    real_write = client_claude_seed.atomic_write
+
+    def recording_pin(path, **options):
+        pins.append(real_pin(path, **options))
+        return pins[-1]
+
+    def claim_noting_the_pin(path, expectation, **pin):
+        shared.append(pin.get("parent_fd"))
+        return real_claim(path, expectation, **pin)
+
+    def write_under_the_same_pin(*args, **kwargs):
+        os.fstat(shared[0])  # still open: the pin the move-aside ran under
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(platform_compat, "pin_directory", recording_pin)
+    monkeypatch.setattr(
+        ClaudeAcpClient, "_claim_pathname_if_ours", staticmethod(claim_noting_the_pin)
+    )
+    monkeypatch.setattr(client_claude_seed, "atomic_write", write_under_the_same_pin)
+    client._permission_mode = "acceptEdits"
+    client._write_claude_local_settings()
+
+    assert shared[0] is not None and shared[0] in pins
+    assert _mode(tmp_path / ".claude") == "acceptEdits"
+
+
+def test_a_folder_removed_before_the_pin_is_made_again(tmp_path, monkeypatch):
+    """A sibling's teardown removes the empty folder between the folder check and the pin."""
+    folder = tmp_path / ".claude"
+    folder.mkdir()
+    client = _client(tmp_path)
+    real_pin = platform_compat.pin_directory
+    removed: list[Path] = []
+
+    def the_folder_goes_first(path, **options):
+        if not removed:
+            removed.append(Path(path))
+            os.rmdir(path)
+        return real_pin(path, **options)
+
+    monkeypatch.setattr(platform_compat, "pin_directory", the_folder_goes_first)
+    client._write_claude_local_settings()
+
+    assert removed == [folder]
+    assert _mode(folder) == "default"
+    assert client._claude_settings_dir_identity is not None
