@@ -394,7 +394,7 @@ def test_an_unreadable_fault_count_never_defers_the_exit() -> None:
         fx.wd.stop()
 
 
-def test_the_desktop_budget_is_left_to_the_desktop_liveness_probe() -> None:
+def test_paging_defers_nothing_on_the_desktop_budget() -> None:
     """A budget below ``stall_after`` is the desktop class: no deferral."""
     fx = _PagingFixture(exit_after=_EXIT_BUDGET)
     try:

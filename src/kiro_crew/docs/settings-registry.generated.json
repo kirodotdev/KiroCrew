@@ -1940,6 +1940,14 @@
       "guidable": true
     },
     {
+      "id": "developer.automations-tab",
+      "label": "Automations tab",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.automations-tab",
+      "hint": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
+      "guidable": true
+    },
+    {
       "id": "developer.bot-messaging",
       "label": "Bot messaging",
       "tab": "developer",

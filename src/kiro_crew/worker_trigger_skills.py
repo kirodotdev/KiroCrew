@@ -129,7 +129,11 @@ def unknown_keys(
 
     try:
         globs = child_skill_globs(
-            template, member_id, project_dir=project_dir, provider_type=provider_type
+            template,
+            member_id,
+            project_dir=project_dir,
+            provider_type=provider_type,
+            skills=skills,
         )
     except Exception:  # noqa: BLE001 -- an unreadable scope admits no key
         logger.info("trigger skills: scope of %s unreadable", template, exc_info=True)
@@ -164,7 +168,11 @@ def in_session_scope(
 
     try:
         globs = session_skill_globs(
-            session_key, agent, project_dir=scope_root, provider_type=provider_type
+            session_key,
+            agent,
+            project_dir=scope_root,
+            provider_type=provider_type,
+            skills=skills,
         )
     except Exception:  # noqa: BLE001 -- an unreadable scope triggers nothing
         logger.info("trigger skills: scope of %s unreadable", session_key, exc_info=True)
