@@ -254,7 +254,7 @@ describe('Bot home stream', () => {
     render(<BotHomeStream bot="momo" slotKey="member-momo-unread" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
     const notice = await screen.findByTestId('bot-home-chat-check-failed')
     await waitFor(() => expect(notice.textContent).toContain("Couldn't check Momo's working transcript for a reply."))
-    expect(screen.getByText('Bump the version?')).toBeInTheDocument()
+    expect(await screen.findByText('Bump the version?')).toBeInTheDocument()
     expect(screen.getByTestId('bot-messaging-input')).toBeInTheDocument()
     await act(async () => { fireEvent.click(within(notice).getByTestId('bot-home-chat-check-retry')) })
     await waitFor(() => expect(screen.queryByTestId('bot-home-chat-check-failed')).toBeNull())

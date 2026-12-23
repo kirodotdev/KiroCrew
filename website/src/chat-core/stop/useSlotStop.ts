@@ -16,8 +16,10 @@ type PaneSlot = RootState['dashboard']['slots'][number] | undefined
 // component) over the same turn, and the press must still read as pending
 // there. One entry per slot, dropped when nothing is pending.
 const softPresses = new Map<string, { turn: string | undefined; at: number }>()
-// The surfaces showing each slot's press, told when it is refused or declined.
-const pressListeners = new Map<string, Set<(at: number, settled: SettledPress) => void>>()
+// The surfaces showing each slot's press, told when it is refused or declined;
+// each hears only answers for the turn it shows.
+type PressListener = { turn: string | undefined; fn: (at: number, settled: SettledPress) => void }
+const pressListeners = new Map<string, Set<PressListener>>()
 
 /** Test seam: forget every kept press and listener. */
 export function __resetSlotStopPressesForTests() { softPresses.clear(); pressListeners.clear() }
@@ -54,10 +56,13 @@ export function useSlotStop({ slotKey, busy, paneSlot, dispatch }: {
     subscribe: (fn) => {
       const set = pressListeners.get(slotKey) ?? new Set()
       pressListeners.set(slotKey, set)
-      set.add(fn)
-      return () => { set.delete(fn); if (!set.size && pressListeners.get(slotKey) === set) pressListeners.delete(slotKey) }
+      const entry = { turn: turnKey, fn }
+      set.add(entry)
+      return () => { set.delete(entry); if (!set.size && pressListeners.get(slotKey) === set) pressListeners.delete(slotKey) }
     },
-    settle: (at, settled) => { for (const fn of [...(pressListeners.get(slotKey) ?? [])]) fn(at, settled) },
+    settle: (at, settled) => {
+      for (const l of [...(pressListeners.get(slotKey) ?? [])]) if (l.turn === turnKey) l.fn(at, settled)
+    },
   }), [slotKey, turnKey])
   const { stopState: paneStopState, onStop, stopError, stopErrorDetail, dismissStopError } =
     useStopPress({ slotKey, busy, serverStopState: paneSlot?.stop_state, sendStop, turnScoped: true, turnKey, pressMemo })

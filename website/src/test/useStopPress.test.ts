@@ -494,6 +494,36 @@ describe('useStopPress (pressMemo)', () => {
     expect(kept).toBeDefined()
   })
 
+  it('a refusal that lands after the pane moved to another slot still retires that slot\'s kept press', async () => {
+    const kept: Record<string, number | undefined> = {}
+    const memoFor = (slot: string): PressMemo => ({ get: () => kept[slot], set: (at) => { kept[slot] = at } })
+    const memos = { s1: memoFor('s1'), s2: memoFor('s2') }
+    let answer: (o: StopOutcome) => void = () => {}
+    const sendStop = vi.fn(() => new Promise<StopOutcome>((resolve) => { answer = resolve }))
+    const view = renderHook((p: { slot: 's1' | 's2' }) => useStopPress({
+      slotKey: p.slot, busy: true, sendStop, turnScoped: true, turnKey: 'g:1', pressMemo: memos[p.slot],
+    }), { initialProps: { slot: 's1' as 's1' | 's2' } })
+    act(() => view.result.current.onStop())
+    expect(kept.s1).toBeDefined()
+    view.rerender({ slot: 's2' })
+    await act(async () => { answer({ kind: 'refused', error: 'nope', status: 500 }) })
+    expect(kept.s1).toBeUndefined()
+    expect(view.result.current.stopError).toBe('')
+  })
+
+  it('a refused force stop retires the kept soft press', async () => {
+    let kept: number | undefined
+    const memo: PressMemo = { get: () => kept, set: (at) => { kept = at } }
+    const sendStop = vi.fn(async (force: boolean): Promise<StopOutcome> => (force ? { kind: 'refused', error: 'nope', status: 500 } : { kind: 'ok' }))
+    const view = surface(memo, sendStop)
+    act(() => view.result.current.onStop())
+    await act(async () => {})
+    act(() => { vi.advanceTimersByTime(FORCE_KILL_ARMING_MS + 1) })
+    await act(async () => { view.result.current.onStop() })
+    expect(sendStop.mock.calls.map(([force]) => force)).toEqual([false, true])
+    expect(kept).toBeUndefined()
+  })
+
   it('forgets the press once the turn ends', async () => {
     let kept: number | undefined
     const memo = { get: () => kept, set: (at: number | undefined) => { kept = at } }

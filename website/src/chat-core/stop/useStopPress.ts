@@ -66,13 +66,17 @@ export type StopOutcome =
   | { kind: 'lost' }
 
 /** How a soft press was answered, handed to every surface showing that press. */
-export type SettledPress = { kind: 'declined' } | { kind: 'refused'; message: string; detail: string }
+export type SettledPress = ({ kind: 'declined' } | { kind: 'refused'; message: string; detail: string }) & {
+  /** The surface that sent the press; it applies its own answer itself. */
+  from?: object
+}
 
 /** A slot's soft press kept outside the component (`UseStopPressOptions.pressMemo`). */
 export interface PressMemo {
   get: () => number | undefined
   set: (at: number | undefined) => void
-  /** Hears a press answered on another surface; returns the unsubscribe. */
+  /** Hears a press answered on another surface, for the same slot and turn;
+   *  returns the unsubscribe. */
   subscribe?: (fn: (at: number, settled: SettledPress) => void) => () => void
   settle?: (at: number, settled: SettledPress) => void
 }
@@ -133,6 +137,7 @@ export function useStopPress({
 }: UseStopPressOptions) {
   const memoRef = useRef(pressMemo)
   memoRef.current = pressMemo
+  const selfRef = useRef({})
   const softStopAtRef = useRef(0)
   const [optimistic, setOptimistic] = useState(false)
   const [error, setError] = useState('')
@@ -172,7 +177,7 @@ export function useStopPress({
   // unmounted): the answer is this one's too. Keyed by the press, so an answer
   // to an older press leaves a newer one alone.
   useEffect(() => pressMemo?.subscribe?.((at, settled) => {
-    if (!at || softStopAtRef.current !== at) return
+    if (settled.from === selfRef.current || !at || softStopAtRef.current !== at) return
     setOptimistic(false)
     if (settled.kind === 'declined') { setDeclinedAt(Date.now()); return }
     softStopAtRef.current = 0
@@ -226,13 +231,17 @@ export function useStopPress({
 
   const stop = useCallback((force: boolean, pressAt = 0) => {
     setError('')
+    // The memo and press this request answers, read now: by the time the
+    // answer lands the pane may show another slot or turn. A force press
+    // answers the soft press it escalates.
+    const memo = memoRef.current
+    const at = pressAt || memo?.get() || 0
     // Retires the kept press only while it is still this press, and tells
-    // whichever surface now shows it.
+    // whichever surface now shows it, whether or not this pane still does.
     const settle = (settled: SettledPress) => {
-      const memo = memoRef.current
-      if (!pressAt || !memo) return
-      if (memo.get() === pressAt) memo.set(undefined)
-      memo.settle?.(pressAt, settled)
+      if (!at || !memo) return
+      if (memo.get() === at) memo.set(undefined)
+      memo.settle?.(at, { ...settled, from: selfRef.current })
     }
     const sentFor = slotKey
     const seq = ++pressSeqRef.current
@@ -240,6 +249,9 @@ export function useStopPress({
     const stale = () =>
       slotRef.current !== sentFor || (turnScoped && (seq !== pressSeqRef.current || epoch !== turnEpochRef.current))
     void sendStop(force).then((outcome) => {
+      if (outcome.kind === 'declined') settle({ kind: 'declined' })
+      const copy = outcome.kind === 'refused' ? stopRefusalCopy(outcome) : null
+      if (copy) settle({ kind: 'refused', ...copy })
       if (stale()) return
       switch (outcome.kind) {
         case 'ok':
@@ -252,7 +264,6 @@ export function useStopPress({
           // hatch inside the arming window.
           setOptimistic(false)
           setDeclinedAt(Date.now())
-          settle({ kind: 'declined' })
           return
         case 'lost':
           setError(i18nT('components.chatPane.stop_failed_network'))
@@ -261,10 +272,8 @@ export function useStopPress({
         case 'refused': {
           softStopAtRef.current = 0
           setOptimistic(false)
-          const copy = stopRefusalCopy(outcome)
-          setError(copy.message)
-          setErrorDetail(copy.detail)
-          settle({ kind: 'refused', ...copy })
+          setError(copy?.message ?? '')
+          setErrorDetail(copy?.detail ?? '')
         }
       }
     })
