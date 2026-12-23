@@ -134,6 +134,7 @@ _ADAPTER_NOTICES = (
     "withheld_credentials_notice",
     "kiro_cli_model_notice",
     "mode_pinned_notice",
+    "listed_model_notice",
     "zero_tool_ban_notice",
 )
 

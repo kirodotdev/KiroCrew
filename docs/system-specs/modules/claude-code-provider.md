@@ -1200,8 +1200,18 @@ when Y equals the pin too, because the pin never reached the refused request. Th
 pin this on both paths. When the
 retry named the pin and the backend refuses that too, the start falls back ONCE to
 the model the second advisory offers, as before the pin left the seed: a session on
-the offered model beats one that never starts. So one start sends `session/new` at
-most three times (`_SUBSTITUTION_RESENDS` re-sends on the shared runtime). The retry's
+the offered model beats one that never starts. When that is refused as well, the start
+names models from the user's own enforced list (`_next_listed_model`): the adapter can
+fold the offered id back onto an alias the list also holds, and Claude Code refuses the
+alias again, naming the same model. The list is `availableModels` of the managed
+settings, else of the user's `settings.json`, never the project's
+(`claude_settings_sources.listed_model_ids`): entries that name a version, each sent as
+its `modelOverrides` target, the offered model's family first, then list order. At most
+five are named (`_LISTED_MODEL_TRIES`), none already named by this start, and none after
+`_INIT_TIMEOUT` from the first refusal. So one start sends `session/new` at most eight
+times, and at most three times when no list is readable. A start that is not refused
+reads no list. A session on a listed model the chat did not ask for gets one notice row
+(`listed_model_notice`); when none starts, the error names the list and its file. The retry's
 model also rides the envelope's flag tier (`_meta.claudeCode.options.settings.model`,
 `_claude_session_meta`), since a seed a sibling session shares is not rewritten and
 the flag tier outranks the user's settings the refused default came from. The per-chat

@@ -2,13 +2,16 @@
 ``session/new`` that names the model, a ``session/fork`` at a message, and moving an
 inheriting session onto the model its adapter reports.
 
+After a refused substitute the start names models from the user's own enforced list
+(:func:`_next_listed_model`), on this client and on the shared runtime alike.
+
 An owner of the ``kiro_crew.acp.client`` facade, listed after
 :mod:`kiro_crew.acp.client_claude_session`, whose names it reads; the facade's mirror
 keeps every patch seam whole. Each function whose first parameter is ``self`` is a
 ``ClaudeAcpClient`` method: the class binds it by name.
 
-Instance fields written: ``_last_substitution_model``, ``_model``,
-``_resolved_model_id``, ``_session_mcp_cache``.
+Instance fields written: ``_last_substitution_model``, ``_listed_models``,
+``_model``, ``_resolved_model_id``, ``_session_mcp_cache``.
 
 Instance fields read: ``_agent_version``, ``_launch_mcp_servers``.
 """
@@ -16,14 +19,19 @@ Instance fields read: ``_agent_version``, ``_launch_mcp_servers``.
 from __future__ import annotations
 
 import asyncio
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp.claude_settings_sources import listed_model_ids
 from kiro_crew.acp.client_claude_session import (
     CLAUDE_ACP_FORK_POINT_MIN_VERSION,
     _adapter_version_at_least,
     logger,
 )
 from kiro_crew.acp.client_timeouts import _INIT_TIMEOUT
+from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied, AcpTimeoutError
 from kiro_crew.acp.types import (
     ACP_BACKENDS_FORK_AT_MESSAGE,
@@ -36,6 +44,42 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import ClaudeAcpClient
+
+#: The most models from the user's list one start names: each is one more ``session/new``.
+_LISTED_MODEL_TRIES = 5
+
+
+@dataclass
+class ListedModels:
+    """One start's walk through the user's enforced model list, from its first refusal."""
+
+    __module__ = "kiro_crew.acp.client"
+
+    #: The model the chat asked for; ``""`` when it named none.
+    asked: str
+    #: Models this start already named, which are not named again.
+    named: set[str] = field(default_factory=set)
+    #: The models still to name; None until the list is read.
+    left: list[str] | None = None
+    #: The settings file that holds the list; ``""`` when there is none.
+    source: str = ""
+    picked: str = ""
+    #: No listed model is named past this.
+    deadline: float = field(default_factory=lambda: time.monotonic() + _INIT_TIMEOUT)
+
+    def shown_source(self) -> str:
+        """The list's file for a message, with the home directory as ``~``."""
+        try:
+            return "~/" + Path(self.source).relative_to(Path.home()).as_posix()
+        except (RuntimeError, ValueError):
+            return self.source
+
+    def refusal(self) -> str:
+        """The error once no listed model started."""
+        return (
+            f"Claude refused every model tried from `availableModels` in `{self.shown_source()}`. "
+            "Add a model your account can use to that list, then start the chat again."
+        )
 
 
 async def _retry_after_model_substitution(
@@ -56,21 +100,64 @@ async def _retry_after_model_substitution(
     now is not named again (that helper names *substitute*). When the seed
     already names *substitute*, the backend refused it as named and a retry
     cannot help: *session_resp* is returned unchanged. When the retry named the pin and the backend refuses that
-    too, it falls back ONCE to the model the second advisory offers. Returns the
-    last response, which the caller still treats as a failure when it carries no
-    sessionId.
+    too, it falls back ONCE to the model the second advisory offers. When that is
+    refused as well, the versioned models of the user's own enforced list are named in
+    turn (``_next_listed_model``), and :class:`AcpNoModelProvider`, which no start retries,
+    names that list when none of them starts. Returns the last response, which the caller
+    still treats as a failure when it carries no sessionId.
     """
     model = self._substitution_retry_model(substitute)
-    if model == getattr(self, "_adopted_substitute_model", None):
-        return session_resp
-    resp = await self._reissue_naming_model(new_params, model)
-    fallback = self._last_substitution_model
-    if resp.get("sessionId") or model == substitute or not fallback or fallback == model:
-        return resp
-    # The served pin was refused as well. A session on the model the backend
-    # offers beats one that never starts, so fall back to it once; the seed then
-    # names it, and nothing retries again.
-    return await self._reissue_naming_model(new_params, fallback)
+    walk = self._listed_models = ListedModels(self._model or "", {model})
+    resp = session_resp
+    if model != getattr(self, "_adopted_substitute_model", None):
+        resp = await self._reissue_naming_model(new_params, model)
+        fallback = self._last_substitution_model
+        if not resp.get("sessionId") and model != substitute and fallback and fallback != model:
+            # The served pin was refused as well. A session on the model the backend
+            # offers beats one that never starts, so fall back to it once.
+            walk.named.add(fallback)
+            resp = await self._reissue_naming_model(new_params, fallback)
+    # A refusal always names an offered model; any other answer is not the list's to fix.
+    while not resp.get("sessionId") and self._last_substitution_model:
+        listed = await self._next_listed_model(self._last_substitution_model)
+        if not listed:
+            if walk.source:
+                raise AcpNoModelProvider(walk.refusal())
+            return resp
+        resp = await self._reissue_naming_model(new_params, listed)
+    return resp
+
+
+async def _next_listed_model(self: ClaudeAcpClient, offered: str) -> str:
+    """The next model of the user's enforced list to start on, or ``""`` when none is left.
+
+    Called once the model the backend offered is refused too. claude-agent-acp can fold
+    that model back onto an alias the list also holds, and Claude Code then refuses the
+    alias again, naming the same model. The list is read here, once per start, and never
+    written; Claude Code still judges each model named from it.
+    """
+    walk = self._listed_models
+    if walk is None:
+        return ""
+    if walk.left is None:
+        ids, walk.source = await asyncio.to_thread(listed_model_ids, offered)
+        walk.left = [m for m in ids if m not in walk.named][:_LISTED_MODEL_TRIES]
+    if not walk.left or time.monotonic() >= walk.deadline:
+        return ""
+    walk.picked = walk.left.pop(0)
+    return walk.picked
+
+
+def listed_model_notice(self: ClaudeAcpClient) -> str:
+    """The chat notice while this session runs on a model from the user's enforced list
+    that the chat did not ask for, else ``""``."""
+    walk = self._listed_models
+    if walk is None or walk.picked != self._model or walk.picked == walk.asked:
+        return ""
+    return (
+        f"ℹ Claude refused another model, so this chat runs on {walk.picked}, from "
+        f"`availableModels` in `{walk.shown_source()}`. To use another model, add it there."
+    )
 
 
 async def _reissue_naming_model(

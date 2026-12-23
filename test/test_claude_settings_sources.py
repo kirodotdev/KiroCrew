@@ -16,6 +16,7 @@ import pytest
 from conftest import requires_symlinks
 from kiro_crew.acp.claude_settings_sources import (
     family_entry_covers,
+    listed_model_ids,
     other_sources_define_available_models,
     read_claude_settings_bytes,
     user_models_a_family_entry_covers,
@@ -364,3 +365,47 @@ def test_an_entry_adds_no_model_with_another_window_marker(tmp_path):
         "modelOverrides": {"claude-opus-5-5[1m]": "provider-opus-5-5[1m]"},
     }
     assert _covered(tmp_path, settings) == []
+
+
+def _listed(tmp_path: Path, user: object) -> tuple[list[str], str]:
+    config = _write(tmp_path / "user" / "settings.json", user).parent
+    return listed_model_ids("claude-opus-5-5", config_dir=config, managed_dir=_managed(tmp_path))
+
+
+def test_listed_ids_are_the_versioned_entries_offered_family_first(tmp_path):
+    """Aliases are left out, ``opus[1m]`` too: its digit is the window, not a version."""
+    entries = ["opus", "opus[1m]", "claude-sonnet-5", "claude-opus-4-8", "claude-3-5-haiku", 7]
+    overrides = {"claude-opus-4-8": "global.claude-opus-4-8[1m]", "claude-sonnet-5": ""}
+    ids, file = _listed(tmp_path, {"availableModels": entries, "modelOverrides": overrides})
+    assert ids == ["global.claude-opus-4-8[1m]", "claude-sonnet-5", "claude-3-5-haiku"]
+    assert file == (tmp_path / "user" / "settings.json").as_posix()
+
+
+def test_a_managed_list_replaces_the_users(tmp_path):
+    managed = _managed(tmp_path)
+    policy = _write(
+        managed / "managed-settings.json",
+        {"availableModels": ["claude-opus-4-8"], "modelOverrides": {"claude-opus-4-8": "policy"}},
+    )
+    user = {"availableModels": ["claude-opus-5"], "modelOverrides": {"claude-opus-4-8": "user"}}
+    assert _listed(tmp_path, user) == (["policy"], policy.as_posix())
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        "{not json",
+        "[]",
+        '{"availableModels": "opus-5"}',
+        " " * (1 << 20) + '{"availableModels": ["claude-opus-5"]}',
+    ],
+    ids=["missing", "broken", "no-object", "no-list", "huge"],
+)
+def test_no_readable_list_names_no_model_and_no_file(tmp_path, raw):
+    user = tmp_path / "user"
+    user.mkdir()
+    if raw is not None:
+        (user / "settings.json").write_text(raw, encoding="utf-8")
+    found = listed_model_ids("x", config_dir=user, managed_dir=_managed(tmp_path))
+    assert found == ([], "")

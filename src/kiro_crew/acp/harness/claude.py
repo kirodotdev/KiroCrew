@@ -1330,18 +1330,33 @@ class ClaudeHarness(MembershipHarness):
         backend serves it, else *substitute* (``_substitution_retry_model``), and
         re-seeds ``settings.local.json`` with it, so the runtime's one retry starts on
         a model the gateway serves. When the seed already names the served pin and the
-        gateway refused it, this falls back once to *substitute*; when the seed already
-        names *substitute*, it answers False.
+        gateway refused it, this falls back once to *substitute*. When the seed already
+        names *substitute*, it names the user's own enforced list in turn
+        (``_next_listed_model``), raises :class:`AcpRuntimeError` naming that list once
+        none is left, and answers False when there is no list.
         """
         if state is None or not substitute:
             return False
+        adopted = getattr(state, "_adopted_substitute_model", None)
+        if state._listed_models is None:
+            from kiro_crew.acp.client_claude_session_reissue import ListedModels
+
+            state._listed_models = ListedModels(state._model or "", {adopted} if adopted else set())
+        walk = state._listed_models
         model = state._substitution_retry_model(substitute)
-        if model == getattr(state, "_adopted_substitute_model", None):
-            if model == substitute:
-                return False
+        if model == adopted:
             # The served pin was refused as well: fall back once to the model the
             # backend offers, since a session on it beats one that never starts.
             model = substitute
+        if model in walk.named or walk.left is not None:
+            model = await state._next_listed_model(substitute)
+            if not model:
+                if walk.source:
+                    from kiro_crew.acp.session_handle import AcpRuntimeError
+
+                    raise AcpRuntimeError(walk.refusal())
+                return False
+        walk.named.add(model)
         # The name comes from the backend's advisory, so the log line does not
         # carry it: the session's own model row shows which model it runs.
         logger.warning(

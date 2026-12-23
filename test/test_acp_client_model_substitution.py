@@ -16,6 +16,7 @@ from kiro_crew.acp.client import (
     _is_model_substitution_advisory,
     _substitute_model_from_advisory,
 )
+from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
 
 
@@ -595,6 +596,86 @@ class TestSubstitutionFollow:
         seeded, response = await self._start_refused(client, tmp_path, self._OTHER, refusals=9)
         assert response == {}
         assert seeded == [None, self._OTHER]
+
+    async def _start_with_list(self, tmp_path, monkeypatch, user, starts_on, project=None):
+        """One start with *user* as the user's settings; only *starts_on* is served."""
+        client = self._warm_pinned_client(tmp_path, monkeypatch, [])
+        config = tmp_path / "claude-user"
+        config.mkdir()
+        (config / "settings.json").write_text(json.dumps(user), encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project or {}))
+        settings = tmp_path / ".claude" / "settings.local.json"
+        seeded = []
+
+        async def _send(method, params):
+            seeded.append(json.loads(settings.read_text()).get("model"))
+            return len(seeded)
+
+        async def _wait(req_id, timeout=0.0, *, method="", expected_mcp=None):
+            if seeded[-1] == starts_on:
+                return {"sessionId": "listed-session"}
+            client._last_substitution_model = "claude-opus-5-5"
+            return {}
+
+        client._send_request = _send  # type: ignore[assignment]
+        client._wait_for_response = _wait  # type: ignore[assignment]
+        try:
+            await client._new_session_following_substitution()
+        except AcpNoModelProvider as exc:  # Its own arm in ensure_ready: not started twice.
+            return seeded, str(exc)
+        notice = client.listed_model_notice()
+        client._model = "claude-sonnet-4-6"  # A later pick: the notice is not about it.
+        assert client.listed_model_notice() == ""
+        return seeded, notice
+
+    @pytest.mark.asyncio
+    async def test_a_refused_substitute_falls_to_the_users_own_list(self, tmp_path, monkeypatch):
+        # The adapter folds the offered model onto the ``opus`` alias, refused again.
+        mapped = "global.anthropic.claude-opus-5[1m]"
+        user = {
+            "availableModels": ["opus", "claude-sonnet-5", "claude-opus-4-8", "claude-opus-5"],
+            "modelOverrides": {"claude-opus-5": mapped},
+        }
+        seeded, notice = await self._start_with_list(tmp_path, monkeypatch, user, mapped)
+        assert seeded == [None, "claude-opus-5-5", "claude-opus-4-8", mapped]
+        assert mapped in notice
+
+    @pytest.mark.asyncio
+    async def test_no_notice_when_the_listed_model_is_the_chats_own(self, tmp_path, monkeypatch):
+        user = {"availableModels": [self._PIN]}
+        seeded, notice = await self._start_with_list(tmp_path, monkeypatch, user, self._PIN)
+        assert (seeded[-1], notice) == (self._PIN, "")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("budget, tries", [(60.0, 5), (-1.0, 0)], ids=["cap", "deadline"])
+    async def test_a_list_with_nothing_served_is_named_in_the_error(
+        self, tmp_path, monkeypatch, budget, tries
+    ):
+        monkeypatch.setattr("kiro_crew.acp.client._INIT_TIMEOUT", budget)
+        listed = [f"claude-opus-4-{n}" for n in range(9)]
+        user = {"availableModels": listed}
+        seeded, error = await self._start_with_list(tmp_path, monkeypatch, user, "none")
+        assert seeded == [None, "claude-opus-5-5", *listed[:tries]]
+        assert "`availableModels`" in error and "claude-user/settings.json" in error
+
+    @pytest.mark.asyncio
+    async def test_a_projects_list_is_never_used(self, tmp_path, monkeypatch):
+        project = {"availableModels": ["claude-opus-4-8"]}
+        started = await self._start_with_list(
+            tmp_path, monkeypatch, {}, "claude-opus-4-8", project=project
+        )
+        assert started == ([None, "claude-opus-5-5"], "")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("starts_on", [None, "claude-opus-5-5"], ids=["first", "retry"])
+    async def test_a_start_that_works_reads_no_list(self, tmp_path, monkeypatch, starts_on):
+        from kiro_crew.acp import client_claude_session_reissue as reissue
+
+        read = []
+        monkeypatch.setattr(reissue, "listed_model_ids", lambda *a: read.append(a) or ([], ""))
+        seeded, notice = await self._start_with_list(tmp_path, monkeypatch, {}, starts_on)
+        assert (seeded[-1], read, notice) == (starts_on, [], "")
 
     @pytest.mark.asyncio
     async def test_happy_path_no_retry(self, tmp_path):

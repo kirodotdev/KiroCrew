@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import re
 import stat
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -724,3 +725,57 @@ def user_models_a_family_entry_covers(
         if policy is not None and policy.get("availableModelsMatch") == "exact":
             return []
     return covered
+
+
+#: The family word of a Claude model id: ``opus`` in ``global.anthropic.claude-opus-4-8[1m]``
+#: and ``sonnet`` in ``claude-3-5-sonnet-20241022``.
+_MODEL_FAMILY_RE = re.compile(r"claude-(?:[\d.-]+-)?([a-z]+)", re.IGNORECASE)
+
+
+def _model_family(model_id: str) -> str:
+    match = _MODEL_FAMILY_RE.search(model_id)
+    return match.group(1).lower() if match else ""
+
+
+def listed_model_ids(
+    offered: str,
+    *,
+    config_dir: Path | None = None,
+    managed_dir: Path | None = None,
+) -> tuple[list[str], str]:
+    """The model ids the user's enforced ``availableModels`` names by version, and that file.
+
+    A managed list replaces the user's, as in Claude Code. The project's list is not
+    read: a cloned repository controls it. An alias (``opus``) is left out, since Claude
+    Code can refuse an alias beside the versioned ids the same list holds. An entry that
+    ``modelOverrides`` maps is returned as its target, the id claude-agent-acp gives that
+    entry's picker row: under any other spelling the adapter matches the alias's row and
+    asks for the alias. The family of *offered* comes first, then the list's own order.
+
+    ``([], "")`` when no readable file holds a list. Blocking; never raises.
+    """
+    user_dir = config_dir or claude_config_dir()
+    managed = managed_dir or platform_compat.claude_code_managed_settings_dir()
+    user_files = [user_dir / "settings.json"] if user_dir is not None else []
+    entries: list[str] = []
+    source = ""
+    overrides: dict[str, Any] = {}
+    for tier in (user_files, _managed_settings_files(managed)):
+        tier_entries: list[str] = []
+        tier_source = ""
+        for path in tier:
+            settings = _settings_object(path) or {}
+            mapped = settings.get("modelOverrides")
+            if isinstance(mapped, dict):
+                overrides.update(mapped)
+            listed = settings.get("availableModels")
+            if isinstance(listed, list):
+                tier_source = tier_source or path.as_posix()
+                tier_entries.extend(e.strip() for e in listed if isinstance(e, str))
+        if tier_source:
+            entries, source = tier_entries, tier_source
+    versioned = [e for e in entries if any(ch.isdigit() for ch in _split_window_marker(e)[0])]
+    family = _model_family(offered)
+    versioned.sort(key=lambda entry: _model_family(entry) != family)
+    ids = (overrides.get(entry) or entry for entry in versioned)
+    return list(dict.fromkeys(i for i in ids if isinstance(i, str))), source

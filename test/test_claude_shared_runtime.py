@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -961,6 +962,38 @@ def test_a_refused_pin_falls_back_once_to_the_offered_model(
         with pytest.raises(AcpRuntimeError):
             asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
     assert [m for m, _ in plane.sent].count("session/new") == starts
+
+
+@pytest.mark.parametrize("refusals", [2, 99], ids=["a_listed_model_starts", "all_refused"])
+def test_a_refused_substitute_falls_to_the_users_own_list(harness, tmp_path, monkeypatch, refusals):
+    """The per-chat client's rule on the shared host, notice and error included."""
+    import json
+
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.providers.acp import AcpProvider
+
+    config = tmp_path / "claude-user"
+    config.mkdir()
+    listed = ["sonnet", *(f"claude-sonnet-4-{n}" for n in range(9))]
+    (config / "settings.json").write_text(json.dumps({"availableModels": listed}))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    plane = _SubstitutingPlane(
+        {"sessionId": "s-30", "modes": {"currentModeId": "default"}}, max_refusals=refusals
+    )
+    rt = _claude_runtime(plane)
+    if refusals == 2:
+        handle = asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
+        assert rt._session_harness_states["s-30"]._model == "claude-sonnet-4-0"
+        shared = SimpleNamespace(_handle=handle, _runtime=rt)
+        shared._harness_state_text = AcpSessionProvider._harness_state_text.__get__(shared)
+        notice = AcpProvider.listed_model_notice.fget(SimpleNamespace(_client=shared))
+        assert "claude-sonnet-4-0" in notice
+        asyncio.run(rt.terminate_session("s-30"))
+    else:
+        with pytest.raises(AcpRuntimeError, match="`availableModels` in `.*settings.json`"):
+            asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
+    # The first request, the offered model, then the list: one name, or the five at most.
+    assert [m for m, _ in plane.sent].count("session/new") == (3 if refusals == 2 else 7)
 
 
 def test_a_substitution_retry_is_refused_once_the_settings_file_was_replaced(
