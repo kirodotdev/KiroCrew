@@ -105,7 +105,8 @@ def test_a_stop_on_an_idle_chat_stats_the_binding_off_the_loop(
         return await answer
 
     assert asyncio.run(main()) is None
-    assert told == ([("s", "stopped")] if kind == "bound" else [])
+    # A binding that cannot be read may be an item's: its Stop is told, not dropped.
+    assert told == ([("s", "stopped")] if kind in ("bound", "unreadable") else [])
     assert threads and threading.get_ident() not in threads
 
 

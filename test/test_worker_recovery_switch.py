@@ -145,7 +145,7 @@ def test_off_a_failed_start_is_reported_blocked_at_once(monkeypatch, switch) -> 
     switch["on"] = False
     seen: list[str] = []
 
-    async def fake_record(state: Any, key: str, text: str) -> str:
+    async def fake_record(state: Any, key: str, text: str, owes: Any = None) -> str:
         seen.append(text)
         return ""
 

@@ -502,7 +502,7 @@ async def test_rf_row_32_a_sign_in_in_line_behind_no_open_chat_says_so(
     assert runtime.begin_mcp_sign_in("s2", "b") is True
 
     [row] = world.told("s2")
-    assert (row["notice"], row["server"], row["chat"]) == ("mcp_sign_in_queued", "b", "")
+    assert row == {"notice": "mcp_sign_in_queued", "server": "b", "chat": "", "other": ""}
     await resets.close()
 
 
@@ -743,6 +743,51 @@ async def test_an_apps_chat_is_not_told_the_title_of_a_chat_it_may_not_read(
     else:
         assert (told["notice"], told["chat"]) == ("mcp_sign_in_unnamed", "")
         assert "Private plan" not in text and "another chat" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder", [("their-app", "app"), ("", "cron")], ids=["app", "gateway"])
+@pytest.mark.parametrize("in_line", [False, True])
+async def test_a_persons_chat_names_no_chat_an_app_that_reads_it_may_not(
+    runtime_fabric_on, monkeypatch, one_connection, holder, in_line
+):
+    """An app granted ``slots:user`` reads a person's chat, its rows' ``meta`` included."""
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Private plan", s2="Mine")
+    world.slot("s1")._app, world.slot("s1")._origin = holder
+    world.slot("s2")._origin = "user"
+
+    if in_line:
+        rows._in_line(world, world.slot("s2"), "b", "s1", "private-server")  # type: ignore[arg-type]
+    else:
+        world.running("s1", 1)
+        await world.show("s1", "remote")
+        rows.turn_admitted(world, world.slot("s2"), world.provider("s2"), person=True)  # type: ignore[arg-type]
+
+    token, server = ("mcp_sign_in_queued", "b") if in_line else ("mcp_sign_in_unnamed", "remote")
+    assert world.told("s2") == [{"notice": token, "server": server, "chat": "", "other": ""}]
+    assert "rivate" not in repr(world.slot("s2").messages[-1])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shown", [True, False])
+async def test_a_connections_card_stands_for_the_chats_only_while_connections_is_shown(
+    runtime_fabric_on, monkeypatch, bound, shown
+):
+    from kiro_crew.config import live
+
+    monkeypatch.setattr(live, "adopted", lambda: SimpleNamespace(connections_ui=shown))
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Plan", s2="Fix the parser")
+    world.running("s2", 2)
+    drawn = rows.card_drawn
+
+    async def card_drawn(state: Any, slot: Any, client: Any, server: str) -> None:
+        slot.messages[-1]["meta"]["card_owned"] = True
+        await drawn(state, slot, client, server)
+
+    monkeypatch.setattr(rows, "card_drawn", card_drawn)
+    await world.show("s2", "remote")
+
+    assert world.told("s1") == ([] if shown else [_worker_row("Fix the parser")])
 
 
 @pytest.mark.asyncio

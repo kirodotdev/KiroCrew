@@ -290,15 +290,19 @@ _START_LOOK_SECS = 0.2
 
 async def _mark_once_started(sessions: Any, session_key: str) -> None:
     """Mark the session a start under way registers: that start may have read the record
-    before it changed."""
+    before it changed. A start is over in the step that shows its session, so each look
+    asks for the session after the start: none then means the start left none."""
     loop = asyncio.get_running_loop()
     end = loop.time() + START_FOLLOW_SECS
-    while sessions._has_allocation_reservation(session_key) is True and loop.time() < end:
+    starting = True
+    while starting:
+        starting = sessions._has_allocation_reservation(session_key) is True and loop.time() < end
         provider = sessions.get_provider(session_key)
         if provider is not None:
             provider.mark_mcp_config_changed()
             return
-        await asyncio.sleep(_START_LOOK_SECS)
+        if starting:
+            await asyncio.sleep(_START_LOOK_SECS)
 
 
 def _live_worker(state: Any, worker_key: str) -> tuple[Any, str]:

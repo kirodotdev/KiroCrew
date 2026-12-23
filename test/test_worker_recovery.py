@@ -187,7 +187,9 @@ def test_past_the_bound_the_item_is_blocked_with_the_error(monkeypatch) -> None:
     )
     calls: list[tuple[str, Any]] = []
 
-    async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def fake_record(
+        state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw
+    ):
         calls.append((summary, apply))
         return item
 
@@ -229,7 +231,7 @@ def test_a_bound_start_failure_goes_to_the_recovery_not_blocked(monkeypatch) -> 
     _bound_item()
     seen: list[str] = []
 
-    async def fake_record(state: Any, key: str, text: str) -> str:
+    async def fake_record(state: Any, key: str, text: str, owes: Any = None) -> str:
         seen.append(key)
         return ""
 
@@ -295,7 +297,9 @@ def test_an_item_whose_worker_session_is_gone_after_a_restart_is_told(monkeypatc
     wl.apply_conductor_action(CONDUCTOR, "bind", item_id=kept, worker_session_key="dashboard:alive")
     calls: list[tuple[str, str, Any]] = []
 
-    async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def fake_record(
+        state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw
+    ):
         got = await asyncio.to_thread(apply, conductor_key, item, summary=summary)
         calls.append((item, summary, got))
         return item
@@ -331,7 +335,9 @@ def test_a_bound_worker_whose_seed_never_ran_is_told(monkeypatch) -> None:
     )
     calls: list[tuple[str, str]] = []
 
-    async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def fake_record(
+        state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw
+    ):
         calls.append((item, summary))
         return item
 
@@ -369,7 +375,9 @@ def _resume_harness(monkeypatch, slots: dict[str, Any]) -> tuple[list[str], list
     resumed: list[str] = []
     filed: list[str] = []
 
-    async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def fake_record(
+        state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw
+    ):
         # As the real one answers: the item id when the write landed, "" when refused.
         got = await asyncio.to_thread(apply, conductor_key, item, summary=summary)
         # A person's Stop binds reason needs_human onto the same write.
@@ -499,7 +507,7 @@ def test_after_the_update_boots_own_resume_the_recovery_starts_no_second_turn(
     resumed, filed = _resume_harness(monkeypatch, slots)
     traces: list[str] = []
 
-    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw):
         traces.append(summary)
 
     monkeypatch.setattr(mgr, "record_gateway_report", record)
@@ -719,7 +727,7 @@ def test_a_remotely_dispatched_worker_keeps_its_bell(monkeypatch) -> None:
     filed: list[str] = []
     import kiro_crew.dashboard.memory_guard_report as mgr
 
-    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw):
         filed.append(summary)
         return item
 
@@ -843,7 +851,7 @@ def _trace_fails(monkeypatch) -> None:
 
     real = mgr.record_gateway_report
 
-    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw):
         if summary.startswith(wr.TRACE_PREFIX):
             raise OSError("transient ledger failure")
         return await real(
@@ -1042,6 +1050,15 @@ def test_a_restored_worker_whose_seed_left_its_window_is_seeded(tmp_path, monkey
     slot = _rehydrate_slot_from_history(state, key)
     assert slot is not None and slot._disk_older_count > 0
     assert not any(r.get("role") == "user" for r in slot.messages)
+    assert wr._never_seeded(slot) is False
+
+
+def test_a_worker_that_holds_only_a_note_was_never_seeded() -> None:
+    """A ``/note`` row shows text and starts no turn; the seed's own row does."""
+    slot = _Slot("w")
+    slot.messages = [{"role": "inject", "content": "a note", "meta": {"injectKind": "note"}}]
+    assert wr._never_seeded(slot) is True
+    slot.messages.append({"role": "user", "content": "the seed"})
     assert wr._never_seeded(slot) is False
 
 

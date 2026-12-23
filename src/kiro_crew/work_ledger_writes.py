@@ -1082,14 +1082,15 @@ def apply_setup_failure_report(
     decides. Written as :func:`apply_guard_report` is: ``artifacts``,
     ``pr`` and ``discussion`` are kept, and a ``done``, a reasoned report or an unanswered
     question is left alone (``None``: nothing written). The worker's own next report
-    replaces it. *worker_key* and *asks*: :func:`_gateway_may_report`.
+    replaces it. An item file that cannot be read now raises ``OSError``: it is not gone.
+    *worker_key* and *asks*: :func:`_gateway_may_report`.
     """
     checked_summary = _require_text(summary, MAX_SUMMARY_CHARS, "summary")
     checked_id = _require_item_id(item_id)
     if reason is not None:
         reason = _require_choice(reason, BLOCKED_REASONS, "reason", CODE_INVALID_VALUE)
     with item_lock(slot_key, checked_id, create=False):
-        item = read_work_item(slot_key, checked_id)
+        item = read_work_item(slot_key, checked_id, strict=True)
         if item is None:
             raise WorkLedgerError(
                 f"unknown item {checked_id!r}", code=CODE_UNKNOWN_ITEM, field="item_id"

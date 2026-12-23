@@ -455,6 +455,10 @@ def mark_cache_dirty(slot_key: str, reason: str) -> None:
     atomic_write(directory / _DIRTY_FILE, reason.strip()[:200] + "\n", mode=0o600)
 
 
+#: The reason :func:`cache_dirty` gives when the marker cannot be read.
+DIRTY_UNREAD = "the dirty marker could not be read"
+
+
 def cache_dirty(slot_key: str) -> "str | None":
     """The reason the cache is flagged dirty, or None when it is not."""
     path = conductor_dir(slot_key) / _DIRTY_FILE
@@ -463,7 +467,7 @@ def cache_dirty(slot_key: str) -> "str | None":
     except FileNotFoundError:
         return None
     except OSError:
-        return "the dirty marker could not be read"
+        return DIRTY_UNREAD
 
 
 def clear_cache_dirty(slot_key: str) -> None:

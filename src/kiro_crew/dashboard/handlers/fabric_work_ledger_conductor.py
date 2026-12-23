@@ -332,11 +332,14 @@ async def retry_unbound_as(
 
     write, bind = _batch_writers(state, key, attested_caller)
     board = await asyncio.to_thread(work_ledger.conductor_dir, key)  # resolves paths: a stat
-    items = await asyncio.to_thread(work_ledger.list_work_items, key)
-    # Read after the items: a batch whose items are all closed is removed by this read.
-    closed = frozenset(item.item_id for item in items if item.is_terminal)
-    batch.unfinished(key, closed=closed)  # a closed item's goes
-    stored = await asyncio.to_thread(batch.stored_specs, board, closed, unreadable)
+    # Under the board's lock: a close whose record is still on its way may be undone, and a
+    # batch whose items are all closed is removed by the second read.
+    async with routes._board_lock(key):
+        items = await asyncio.to_thread(work_ledger.list_work_items, key)
+        dirty = await asyncio.to_thread(work_ledger.cache_dirty, key)
+        closed = frozenset(item.item_id for item in items if item.is_terminal and not dirty)
+        batch.unfinished(key, closed=closed)  # a closed item's goes
+        stored = await asyncio.to_thread(batch.stored_specs, board, closed, unreadable)
     # A damaged record stops the restart pass, whose bound it is, not a retry asked for.
     starts = await asyncio.to_thread(batch.start_counts, board, damaged_ok=not max_starts)
     made = batch.last_made(starts)

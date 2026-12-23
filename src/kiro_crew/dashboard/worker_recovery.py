@@ -1069,7 +1069,8 @@ class _Recovery:
             if reason == "start_failed":
                 from kiro_crew.dashboard.setup_failure_report import record_setup_failure
 
-                filed = await record_setup_failure(self.state, turn.session_key, detail)
+                owes = getattr(turn, "start_owes", None)
+                filed = await record_setup_failure(self.state, turn.session_key, detail, owes)
                 if not filed:  # no item took the report: main's dead-turn bell
                     from kiro_crew.dashboard.chat_runner import _ring_turn_died
 
@@ -1116,8 +1117,9 @@ def _opened_since(slot: Any, item: Any) -> bool:
     """Whether a turn opened in *slot* after *item*'s last report: a new death, not the
     one that report names (a restart's replay of it files nothing more)."""
     from kiro_crew.dashboard.slot_projection import summary_rows, transcript_sort_key
+    from kiro_crew.dashboard.transient_resume import _turn_row
 
-    rows = [r.get("ts") for r in summary_rows(slot) if r.get("role") in _TURN_ROLES]
+    rows = [r.get("ts") for r in summary_rows(slot) if _turn_row(r) == "open"]
     late = transcript_sort_key(item.last_report_at)[1] + 1  # past the report's 1 s grain
     return any(transcript_sort_key(ts)[1] > late for ts in rows)
 
@@ -1409,18 +1411,17 @@ UNSEEDED_SUMMARY = (
     "seed was never delivered, so it has nothing to do. Send it the seed (session_send), "
     "or close this item and dispatch a new one (retry_unbound does not start a bound item)."
 )
-#: Rows that open a turn: a session holding none was never seeded.
-_TURN_ROLES = frozenset({"user", "nudge", "inject"})
 
 
 def _never_seeded(slot: Any) -> bool:
-    """Whether *slot* holds no turn at all: no opening row, none running, none queued.
+    """Whether *slot* holds no turn at all: no row of one, none running, none queued.
 
     Reads the sidebar's rows (``summary_rows``), so a restored slot whose window is
     still pending answers from its tail and nothing is read from disk on the loop.
     Rows older than the window (``_disk_older_count``) mean it held a turn once.
     """
     from kiro_crew.dashboard.slot_projection import summary_rows
+    from kiro_crew.dashboard.transient_resume import _turn_row
 
     rows = summary_rows(slot) or []
     older = getattr(slot, "_disk_older_count", 0)
@@ -1429,7 +1430,7 @@ def _never_seeded(slot: Any) -> bool:
         and not getattr(slot, "turn_running", False)
         and not getattr(slot, "running", False)
         and not getattr(slot, "_queue", None)
-        and not any(isinstance(r, dict) and r.get("role") in _TURN_ROLES for r in rows)
+        and not any(isinstance(r, dict) and _turn_row(r) for r in rows)
     )
 
 

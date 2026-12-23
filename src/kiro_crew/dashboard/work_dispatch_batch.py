@@ -525,7 +525,8 @@ class _Starts:
         return frozenset(self._queued.get(key, ()))
 
     def add(self, key: str, item_ids: list[str]) -> None:
-        self._queued.setdefault(key, set()).update(item_ids)
+        if item_ids:  # an empty entry would never be dropped (:meth:`done`)
+            self._queued.setdefault(key, set()).update(item_ids)
         for item_id in item_ids:
             self.forget(key, item_id)
 
