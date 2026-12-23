@@ -6996,21 +6996,21 @@ The mechanism is one extra window plus one env value, applied at three seams:
   to the directories that hold its files, `agent_scratch_trees_fabric.Place`), in a folder no
   sandbox can write and no file tool can open. It is a file of its own, so an index write,
   with the fabric off too, never drops it, and it never fills the index. It is written for
-  every owner with a folder before a shared directory's bindings are weighed (`note_owners`),
+  every owner with a folder before a shared directory's bindings are retired (`note_owners`;
+  while that cannot be written they stay, and the resume starts in a fresh directory),
   so the first chat to resume does not hide the others' folders, and before the first rename
   of a move, with the move as owed; when that write fails nothing moves. The entry goes only
   once every file has moved, or when the host says the directory does not exist, so a move
   that was interrupted or refused (a file held open on Windows) is finished by the chat's next
-  start. Only names of directories in the scratch root are read from it. A repository and a
-  linked git worktree of it name each other by absolute path, so when both are in what moved,
-  the old directory's name in those two files is replaced (`_repoint_worktrees`; a repository
-  up to two folders deep). A worktree of a repository elsewhere needs nothing: it names that
-  one, and git renews the way back itself. A worktree outside the scratch folder of a
-  repository inside it needs `git worktree repair`.
+  start. Only names of directories in the scratch root are read from it. The gateway
+  rewrites none of git's files: a linked worktree of a repository elsewhere keeps working, and
+  git renews that repository's way back itself, but a repository that moved with its
+  worktrees, or away from them, needs `git worktree repair <worktree>` run in it.
   A directory a session of the chat, a
   second start of it or a sub-agent it started may be using now (`_in_use`: the live
   processes its owner marker names) is left as it is and recorded the same way; a
-  sub-agent whose process has ended holds nothing back. Before each scratch sweep
+  sub-agent whose process has ended holds nothing back, but on Linux a program that outlived
+  its engine and still works in the folder does (`agent_scratch_users`). Before each scratch sweep
   `sweep_scratch` marks in use the directories of hibernated chats, until their idle
   timeout passes, and those a move is still owed from, for seven days; when they cannot be
   told, that pass sweeps nothing. A record that cannot be read is never taken for an empty

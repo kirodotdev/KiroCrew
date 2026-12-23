@@ -201,6 +201,12 @@ def _files() -> dict[str, dict[str, Place]]:
     return _laid_over(files, _FILES_UNSAVED)
 
 
+def _added(known: Place | None, place: Place) -> Place:
+    """*place* with what *known* already says of the same directory."""
+    known = known or Place()
+    return Place(place.loose or known.loose, known.owed_since or place.owed_since)
+
+
 def _laid_over(
     files: dict[str, dict[str, Place]], wanted: Mapping[tuple[str, str], Place | None]
 ) -> dict[str, dict[str, Place]]:
@@ -208,10 +214,9 @@ def _laid_over(
     end of a move, None, takes it back."""
     for (key, name), place in wanted.items():
         places = files.setdefault(key, {})
-        known = places.pop(name, Place())
+        known = places.pop(name, None)
         if place is not None:
-            owed = known.owed_since or place.owed_since
-            places[name] = Place(place.loose or known.loose, owed)
+            places[name] = _added(known, place)
     return {key: places for key, places in files.items() if places}
 
 
@@ -238,10 +243,11 @@ def set_places(wanted: dict[tuple[str, str], Place | None]) -> bool:
 
     root = agent_scratch.scratch_root()
     with _FILES_LOCK:
+        pending = {at: p and _added(_FILES_UNSAVED.get(at), p) for at, p in wanted.items()}
         try:
             if not _FILES_UNSAVED and _laid_over(_files(), wanted) == _files():
                 return True
-            _FILES_UNSAVED.update(wanted)
+            _FILES_UNSAVED.update(pending)
             files = {
                 key: live
                 for key, places in _files().items()
@@ -252,7 +258,7 @@ def set_places(wanted: dict[tuple[str, str], Place | None]) -> bool:
                 raise OSError("the record of scratch files is full")
             trees.atomic_write(_files_path(), payload)
         except OSError:
-            _FILES_UNSAVED.update(wanted)
+            _FILES_UNSAVED.update(pending)
             logger.warning(
                 "agent-scratch: could not record where a chat's scratch files are; this "
                 "process remembers it until it ends",
