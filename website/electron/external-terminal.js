@@ -37,6 +37,7 @@
 const fs = require("fs");
 const nodePath = require("path");
 const { spawn } = require("child_process");
+const { withoutAppImageMount } = require("./gateway-env");
 
 // The gateway route that redeems a launch grant. Machine-only: loopback plus
 // the internal secret, the same channel the native browser panel drains on.
@@ -271,6 +272,8 @@ function launchDirectory(dir, fsMod = fs) {
  * @param {string} [deps.platform]
  * @param {typeof import("fs")} [deps.fs]
  * @param {typeof spawn} [deps.spawnFn]
+ * @param {NodeJS.ProcessEnv} [deps.env] - the terminal gets it without the
+ *   AppImage's own mount entries
  * @param {(line: string) => void} [deps.log]
  * @returns {Promise<{ok: boolean, app?: string, error?: string}>}
  */
@@ -278,6 +281,7 @@ function launchExternalTerminal(id, dir, {
   platform = process.platform,
   fs: fsMod = fs,
   spawnFn = spawn,
+  env = process.env,
   log = () => {},
 } = {}) {
   const app = resolveTerminal(id, { platform, fs: fsMod });
@@ -301,6 +305,7 @@ function launchExternalTerminal(id, dir, {
     try {
       child = spawnFn(app.bin, app.args(cwd), {
         cwd,
+        env: withoutAppImageMount(env),
         detached: true,
         stdio: "ignore",
         shell: false,

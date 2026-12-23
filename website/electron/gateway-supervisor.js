@@ -14,6 +14,7 @@ const {
   buildGatewayEnvironment,
   bundledKasEnvironment,
   gatewayBytecodeEnvironment,
+  withoutAppImageMount,
 } = require("./gateway-env");
 const { readSystemProxyEnvironment } = require("./system-proxy-env");
 const {
@@ -381,11 +382,7 @@ function createGatewaySupervisor({
     resolveBin: resolveGatewayBin,
     // Built per spawn, not here: recovering the launchd PATH shells out, and
     // a launch whose crew never opted in must not pay for it.
-    getEnv: () => {
-      const { KIROCREW_PORT: _unused, ...tunnelEnv } = processObj.env;
-      const recovered = recoverLaunchdPath(tunnelEnv.PATH || "");
-      return recovered ? { ...tunnelEnv, PATH: recovered.path } : tunnelEnv;
-    },
+    getEnv: sshHelperEnv,
     isWindows: IS_WIN,
     log: glog,
     setTimeoutFn,
@@ -425,8 +422,10 @@ function createGatewaySupervisor({
     });
   }
 
-  function connectedComputersHostEnv() {
-    const { KIROCREW_PORT: _unused, ...hostEnv } = processObj.env;
+  // The environment of both ssh helpers. ssh runs the user's own programs
+  // (ProxyCommand, askpass), so an AppImage's mount entries are dropped.
+  function sshHelperEnv() {
+    const { KIROCREW_PORT: _unused, ...hostEnv } = withoutAppImageMount(processObj.env);
     const recovered = recoverLaunchdPath(hostEnv.PATH || "");
     return recovered ? { ...hostEnv, PATH: recovered.path } : hostEnv;
   }
@@ -435,7 +434,7 @@ function createGatewaySupervisor({
     enabled: readConnectedComputersPreview,
     spawn,
     resolveBin: resolveGatewayBin,
-    getEnv: connectedComputersHostEnv,
+    getEnv: sshHelperEnv,
     getInstances: () => instancesFromStore(store),
     onState: (state) => onConnectedComputersState(state),
     supported: processObj.platform === "linux",

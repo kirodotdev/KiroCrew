@@ -747,6 +747,11 @@ left as the user set it.
   packages add only `kirocrew-desktop`). "Don't show this again" sets
   `chromiumSandboxNoticeDismissed` in `config.json`
   (`chromium-sandbox-notice.js`).
+- **AppImage search paths stay in the app.** AppRun prepends the AppImage mount
+  to `PATH`, `LD_LIBRARY_PATH`, `XDG_DATA_DIRS` and `GSETTINGS_SCHEMA_DIR`. The
+  gateway, the external terminal and the ssh helpers start without those
+  entries, so the system programs they run load the system's own libraries
+  (`withoutAppImageMount` in `gateway-env.js`).
 - External links open in your default browser
 - **`kirocrew://` links.** The installer registers the scheme, and `deep-link.js`
   accepts exactly seven shapes, refusing everything else with a logged reason:

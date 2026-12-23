@@ -213,6 +213,22 @@ test("the launch uses the directory's realpath for both cwd and argv", async () 
   assert.deepEqual(s.calls[0].args, ["start", "--cwd", PROJECT]);
 });
 
+test("a terminal opened from an AppImage gets the user's own search paths", async () => {
+  const s = fakeSpawn("spawn");
+  const env = {
+    APPIMAGE: "/opt/apps/KiroCrew.AppImage",
+    APPDIR: "/tmp/.mount_KiroAb12",
+    PATH: "/tmp/.mount_KiroAb12:/tmp/.mount_KiroAb12/usr/sbin:/usr/bin",
+    LD_LIBRARY_PATH: "/tmp/.mount_KiroAb12/usr/lib",
+    DISPLAY: ":0",
+  };
+  const f = fakeFs({ "/usr/bin/kitty": "file", [PROJECT]: "dir" });
+  await launchExternalTerminal("kitty", PROJECT, { platform: "linux", fs: f, spawnFn: s.spawnFn, env });
+  assert.deepEqual(s.calls[0].options.env, {
+    APPIMAGE: env.APPIMAGE, APPDIR: env.APPDIR, PATH: "/usr/bin", DISPLAY: ":0",
+  });
+});
+
 test("a project path that is a file, missing, or relative fails closed without a spawn", async () => {
   const f = fakeFs({
     "/usr/bin/kitty": "file",
