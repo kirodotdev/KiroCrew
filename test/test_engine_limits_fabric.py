@@ -128,11 +128,11 @@ def place(table):
     """Place one background start and bring it up."""
     offsets = itertools.count(1000)
 
-    async def place(key: str, session_key: str):
+    async def place(key: str, session_key: str, cap: int = 64):
         async def spawn():
             return _Runtime(next(offsets))
 
-        got = await _as_class(False, table.acquire(key, session_key, spawn, cap=64))
+        got = await _as_class(False, table.acquire(key, session_key, spawn, cap=cap))
         table.mark_started(got.lease)
         return got
 
@@ -693,3 +693,13 @@ def test_rf_row_19_the_score_is_raised_and_the_command_runs_as_given():
         odd, capture_output=True, text=True, encoding="utf-8", timeout=default_timeout()
     )
     assert ran.stdout == "a b|$x||"
+
+
+@pytest.mark.asyncio
+async def test_an_engine_at_a_lowered_cap_is_no_reason_to_hold_a_worker(table, place, budget):
+    """It takes no more starts, so with the room short the worker founds the floor's engine."""
+    full = [await place("k", f"dashboard:chat-{i}-1") for i in range(4)]
+    assert len({got.runtime for got in full}) == 1
+    budget.room = rof.ENGINE_COST_MB - 1
+    got = await place("k", "dashboard:chat-late-1", 4)
+    assert got.runtime is not full[0].runtime
