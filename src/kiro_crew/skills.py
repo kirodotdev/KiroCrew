@@ -428,6 +428,12 @@ class SkillsLoader:
         # shutting the index down to that build, so its store still lands: a host
         # served only by short-lived loaders converges on nothing else.
         self._catalog_building = False
+        # The metadata prune a stored build leaves for the worker, as (roots, rowid
+        # cursor). The worker runs one batch of it only when no build is queued, so
+        # a scope never waits behind it. `_metadata_pruning` is True while a batch
+        # holds the index handle, which `close()` then leaves to that batch.
+        self._prune_job: tuple[tuple[str, ...], int] | None = None
+        self._metadata_pruning = False
         # Guards the four structures above AND `_iter_cache`: background builds
         # publish into them from a worker thread while foreground callers read.
         self._catalog_lock = threading.Lock()
@@ -562,9 +568,11 @@ class SkillsLoader:
             self._catalog_pending.clear()
             pending_events = [event for event, _gen in self._catalog_refreshes.values()]
             self._catalog_refreshes.clear()
-            # A build in flight owns the handle until it returns; it closes the
-            # index on its own way out.
-            index = None if self._catalog_building else self._search_index
+            # A build or prune batch in flight owns the handle until it returns; it
+            # closes the index on its own way out.
+            self._prune_job = None
+            busy = self._catalog_building or self._metadata_pruning
+            index = None if busy else self._search_index
         for event in pending_events:
             event.set()
         self._catalog_wakeup.set()
@@ -755,6 +763,19 @@ class SkillsLoader:
         ``skill_runtime.read_credit.resolve_tool_read_keys``.
         """
         return _read_credit.resolve_tool_read_keys(self, tool_name, raw_params, command)
+
+    def resolve_tool_read_openings(
+        self,
+        tool_name: str = "",
+        raw_params: dict | None = None,
+        command: str | None = None,
+    ) -> dict[str, str]:
+        """``resolve_tool_read_keys``, each key mapped to its file's opening text.
+
+        Filesystem-bound: callers keep it off the event loop. Contract and rationale:
+        ``skill_runtime.read_credit.resolve_tool_read_openings``.
+        """
+        return _read_credit.resolve_tool_read_openings(self, tool_name, raw_params, command)
 
     def credit_skill_reads(self, keys: list[str]) -> None:
         """Record a delivery for each key in *keys*. Best-effort, never raises.

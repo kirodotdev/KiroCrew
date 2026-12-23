@@ -11,7 +11,8 @@ wake ends, or a grant (its ``grt_`` id), who sees only the events written to it.
 the chat events, for the chats its chat list shows: ``chat.turn.completed``
 (``crew_api_chat_turn_events``) and ``chat.created``, ``chat.updated``, ``chat.closed``
 and ``chat.turn.started`` (``crew_api_chat_list_events``); and ``bot.turn.completed``, for the turns its own
-wakes ran (``crew_api_bot_wake``). The owner's stream holds the owner's wakes' ends,
+wakes ran (``crew_api_bot_wake``), and ``response.<status>``, for the ends of its
+``background: true`` turns (``crew_api_responses``). The owner's stream holds the owner's wakes' ends,
 and the other events are written to the owner's stream only. Writing an event to each stream that may see it, each with its own ``seq``, is
 what keeps a grant from learning from its numbers or its lines that another grant,
 another grant's conversation or a chat it may not list exists.
@@ -116,7 +117,11 @@ from kiro_crew.dashboard.crew_api_event_records import (
     EventLog,
     _is_int,
 )
-from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK, is_conversation_id
+from kiro_crew.dashboard.crew_api_response_records import (
+    RETENTION_LOCK,
+    is_conversation_id,
+    is_response_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +137,18 @@ GRANT_REVOKED: Final = "grant.revoked"
 CHAT_TURN_COMPLETED: Final = "chat.turn.completed"
 #: The end of a turn a wake started, written by ``crew_api_bot_wake`` to the waker's stream.
 BOT_TURN_COMPLETED: Final = "bot.turn.completed"
+#: The end of a ``background: true`` turn, written by ``crew_api_responses`` to its
+#: caller's stream: one type per status a turn ends in.
+RESPONSE_COMPLETED: Final = "response.completed"
+RESPONSE_FAILED: Final = "response.failed"
+RESPONSE_INCOMPLETE: Final = "response.incomplete"
+RESPONSE_CANCELLED: Final = "response.cancelled"
+RESPONSE_ENDS: Final = (
+    RESPONSE_COMPLETED,
+    RESPONSE_FAILED,
+    RESPONSE_INCOMPLETE,
+    RESPONSE_CANCELLED,
+)
 #: The chat list's events, written by ``crew_api_chat_list_events``.
 CHAT_CREATED: Final = "chat.created"
 CHAT_UPDATED: Final = "chat.updated"
@@ -148,6 +165,7 @@ TYPES: Final = (
     CHAT_UPDATED,
     CHAT_CLOSED,
     CHAT_TURN_STARTED,
+    *RESPONSE_ENDS,
 )
 #: The ``data`` keys of a wake's turn event.
 _BOT_TURN_DATA: Final = frozenset({"bot", "wake_ref", "result"})
@@ -162,6 +180,20 @@ _CHAT_DATA: Final = {
 
 #: A grant's id as local authorization makes it: ``grt_`` and ``token_urlsafe(12)``.
 _GRANT_ID: Final = re.compile(r"grt_[A-Za-z0-9_-]{16}")
+
+
+def _response_end(raw: dict[str, Any]) -> bool:
+    """Whether a background turn's end holds what it may: its ``resp_`` id, a
+    conversation or none, and its status word alone as data."""
+    data, response = raw["data"], raw["response"]
+    return (
+        isinstance(response, str)
+        and is_response_id(response)
+        and isinstance(data, dict)
+        and set(data) == {"status"}
+        and isinstance(data["status"], str)
+        and raw["type"] == "response." + data["status"]
+    )
 
 
 def is_stream_key(key: Any) -> bool:
@@ -191,7 +223,8 @@ def _checked(raw: Any, after: int) -> dict[str, Any]:
         and raw["event_id"].startswith("evt_")
         and raw["type"] in TYPES
         and (conversation is None or is_conversation_id(conversation))
-        and raw["response"] is None
+        and (raw["response"] is None or raw["type"] in RESPONSE_ENDS)
+        and (raw["type"] not in RESPONSE_ENDS or _response_end(raw))
         and _is_int(raw["created_at"])
         and isinstance(data, dict)
         and (raw["type"] not in _CHAT_DATA or _chat_data(raw["type"], conversation, data))
@@ -369,6 +402,7 @@ class InstanceLog(EventLog):
         kind: str,
         conversation: str | None,
         keys: tuple[str, ...] = (OWNER_STREAM,),
+        response: str | None = None,
         **data: Any,
     ) -> None:
         """Write one event to each stream in *keys*, with one ``event_id``, then wake
@@ -381,7 +415,7 @@ class InstanceLog(EventLog):
             "event_id": "evt_" + uuid.uuid4().hex,
             "type": kind,
             "conversation": conversation,
-            "response": None,
+            "response": response,
             "created_at": int(self.clock()),
             "data": data,
         }

@@ -312,6 +312,8 @@ Priority (highest wins): **per-spawn `max_turns`** → **the manager's `default_
 
 A value of `0` means "not set" and falls through to the next level; at the last level it means no limit. Implemented as `SubagentManager._effective_turn_limit()`, shared by the enforcement path in `_run_inner()` and the timeout/reap error strings (`_timeout_context()`). With no limit the run neither warns near the limit nor stops at one, and a run's child-origin permission requests are bounded by `limit_bail.UNLIMITED_TURNS_CHILD_ESCALATION_LIMIT` instead of three times the limit. There is no upper bound on a per-spawn value.
 
+The limit counts the run's own tool calls that need approval, once per call rather than once per permission request (`limit_bail.OwnCalls`). An auto-approved call raises no request and bumps `tool_count`, not `turns`. The second request whose tool call id belongs to a counted call that has not finished adds nothing, so a call that asks twice is one turn: KAS asks for an `execute_bash` call that passes `cwd` twice on the call's one id, for the command and then for the directory ("List Directory"). Each request past the second on one id costs a turn again. A counted id is forgotten at its call's terminal result and at the start of every prompt, so a later call that reuses an id counts again. The ids are held in two of the ACP layer's bounded open-call sets (`InFlightIdSet`, `MAX_ACTIVE_TOOL_CALLS`), one for the counted calls and one for those whose free repeat is spent. A request whose id the counted set evicted, or that has none, counts on its own; an id the spent set evicted gets one more free repeat. The first eviction in a prompt logs one WARNING naming the run. Child-origin requests keep their own per-request bound.
+
 Before the limit, the run warns the model once (`limit_bail.warn_near_turn_limit`). With the request for its own tool call after which at most three remain (`TURN_LIMIT_WARN_CALLS`; the first call when the limit is 3 or less) still unanswered, it steers a host notice into the running turn. The notice names the limit and the calls left, and asks the model to write its final result now. The steer goes through `deny_notice.steer_notice_into_refused_turn`, so only a harness whose steer reaches the running turn gets it (`supports_refusal_steer`: kiro and KAS), bounded and best effort. The model reads it at its next inference inside the same prompt, so it adds no prompt and changes nothing about the limit's ending (step 8 of the run flow). A child escalation never carries the notice.
 
 Having no tool-call limit does not disable the reaper, cancellation, the credit budget
@@ -2328,13 +2330,18 @@ its agents before then refuses the mode. So:
 The match is on the owner marker, never the name alone: a hand-authored agent
 that merely ends in `--readonly` stays listed and spawnable.
 
-Spawn flow (`subagent_manager/admission/gate.py`), first matching rung wins:
+Spawn flow (`subagent_manager/admission/gate.py`), first matching rung wins. Rungs
+1-4 are `admission/start_rungs.admitting_rung`, which a workflow the model starts
+under the `interactive` and `reads` approval modes climbs too
+([workflows](workflows.md), HTTP surface):
 1. **YOLO mode**: skips approval, runs immediately
 2. **Per-spawn `approval_mode="auto"`**: skips approval, runs immediately
 3. **Parent trusted**: parent session has `approval_policy="auto"` (set by
    dashboard trust toggle) → skips approval, runs immediately. For a sub-agent
    parent, see `turn_session.approval_policy_of` (step 1 of the `parent_policy`
-   chain below)
+   chain below). A scheduled job on Trust counts too, one its Bot lends it included,
+   which no stored policy carries (`turn_session.job_mode_starts`; for a workflow
+   start, its launch's `answering_mode.Answer.with_no_chat`)
 4. **`hooks.auto_approve_subagent_spawn`**: skips approval, runs immediately
 
 A run a non-owner's channel turn started, continued or steered, or one under such
@@ -2367,9 +2374,11 @@ When the parent session's Bot holds a `subagent` limit its upgrade move could no
 carry (`mate_held_rules.held_spawn_limits`, given the parent's recorded Bot and its
 live agent, or for a queued spawn the agent it ran at accept time,
 `_parent_live_agent`), rungs 1-4 do not apply: the spawn asks on rung 5, or is rejected on
-rung 6. Rung 5's prompt alone runs inside `mate_held_rules.held_call`, so the
-callback's own auto-approve shortcuts do not answer it; the run it starts is not
-marked. `spawn_async` and the queue pump read that answer off the loop and hand it
+rung 6. Rung 5's prompt alone runs inside `mate_held_rules.held_call`, so of the
+callback's own auto-approve shortcuts only a live YOLO answers it, for the Bot's
+limit and never for a backend guard hold (below), and under the chat's Trust a
+person's yes covers that limit for the rest of the chat's session; the run it starts
+is not marked. `spawn_async` and the queue pump read that answer off the loop and hand it
 to the gate as `_parent_held_spawn`; a synchronous caller's gate reads it itself.
 
 **A backend that runs without the agent's own guards.** The guards are the agent
@@ -2601,7 +2610,9 @@ ladder decides it in strict priority order and answers it on the wire:
    at `_run_inner` start (see the chain below); an active global YOLO folds
    into this snapshot rather than being re-read per event. A revocation of the
    trust a stored `"auto"` was read from reaches a run already going: see
-   *Revoked parent trust* below.
+   *Revoked parent trust* below. With no `"auto"`, a run no chat is behind takes the
+   live mode of the scheduled job it follows, the Trust its Bot lends it included, or
+   the gateway's YOLO, read on each request (`turn_session.ParentMode`).
 4. **Interactive callback** — the per-subagent `on_tool_approval_factory` when
    one is set, else `on_tool_approval` (races dashboard + Slack, 2h timeout).
    The gateway's `on_tool_approval` returns a `HostSpawnDecision` for an answer
@@ -2609,6 +2620,38 @@ ladder decides it in strict priority order and answers it on the wire:
    approvals item 7), and `CallbackResponder` records that prompt's crew-log
    decision as `by: host` with its `cause`
 5. **Deny by default** — none of the above matched → reject
+
+**The mode the run follows.** Beside that ladder, `Policy.mode`
+(`answering_mode.of_run`) reads on each request the mode of what the run's spawn
+tree started from. `answering_mode.run_takes_mode` says whether any may answer: under a
+dashboard chat only for a run that follows the chat's mode
+(`SubagentInfo._deny_follows_chat_mode`, read once when the run is admitted), and never
+for a run an app started itself. A run under a scheduled job follows the job, whoever made
+it. The spawn, continue,
+follow-up and retry routes set it around the call that starts the run
+(`deny_override.spawn_mode`), from who asked: a spawn or a continuation follows when the
+turn that asked for it does, whichever turn started the conversation; a follow-up when
+every queued message's asker does (`continuation.QueuedFollowUp`), the owner's own
+dashboard keeping what the run has; a retry when the failed run did and the owner, or a
+turn that follows, asks for it. A run that waits in the queue keeps it
+(`SubagentManager.carry_spawn_follows`). No record says which turn asked, so a run a
+restart resumes follows none. The mode is then that chat's YOLO or Trust, or, under a
+cron or a channel conversation, a live gateway YOLO, else Trust while the run holds the
+`"auto"` its parent stored (`_parent_auto_lineage` keeps it where the spawn's own
+`approval_mode` or `auto_approve_subagent_tools` would grant the run without it). It
+answers what that mode answers in the chat: a first
+use of the AWS access tool, a held Bot limit under YOLO, and a request whose security
+context is absent (below). `Policy.session_kinds` carries what the chat's person
+already allowed for the session (`dashboard/session_approvals.py`), so a sub-agent
+does not ask again about a held limit, a cloud service or a deny-rule family the
+chat allowed. A command that an unlocked deny rule refuses and a held limit covers asks
+for both: on the rule's one card under Trust, else on a card each; where nobody can
+answer, it is refused (`tool_permission._deny_rule_pass`). The gateway's approver sees the run's parent session and not the run, so
+each ask carries the same answer (`deny_override.asking_for_run`): for any other run it
+keeps those asks, and takes the gateway's YOLO and the chat's Trust for ordinary calls
+alone. The table, and a deny rule's pass and card, are in
+[security](security.md), "What Trust and YOLO ask, in every kind of session" and "A
+person's in-session override".
 
 `parent_policy` is resolved once when `_run_inner` starts, using this chain:
 1. Read from parent session via `get_approval_policy(parent_session_key)`. A
@@ -2680,7 +2723,9 @@ is absent (`AcpEvent.child_low_fidelity`: structured params never reached the
 tool_call cache, unresolved shell classification, or a shell without a
 recoverable command) skips steps 2–3 and is handed to the interactive callback
 with an "UNVERIFIED child request" annotation (headless: rejected), because
-every field a shortcut would judge is agent-authored. One carve-out: when the
+every field a shortcut would judge is agent-authored. Two carve-outs. While the chat
+or job the run follows is on Trust or YOLO (`Policy.mode`), step 3 stands for any such
+request, since a mode reads nothing of it. And when the
 event's canonical MCP identity IS verified (`child_mcp_identity_trusted` — the
 `_meta.kiro` server/tool pair resolved from the tool_call cache, carrying the
 explicit `mcp_identity_trusted` provenance flag those cache hits set, resolved
@@ -2747,9 +2792,10 @@ refusal; a
 turn the model went on with, a person's no in the same attempt, and a stop, reap
 or shutdown end as they ended. Pinned by `test_subagent_refused_turn_resume.py`.
 
-The `is_yolo()` read happens once, when `parent_policy` is resolved at
-`_run_inner` start — a YOLO toggle mid-execution takes effect on the next
-subagent run, not on the current run's remaining tools.
+The `is_yolo()` read behind `parent_policy` happens once, at `_run_inner` start, so a
+YOLO turned off mid-execution ends that grant with the next subagent run. One turned
+on reaches the current run's remaining tools: the approval callback reads YOLO on each
+request.
 
 ### `snapshot_teardown_children(parent_session_key) -> (agent_id, ...)`
 The SELECTION half of a parent-end teardown, and synchronous on purpose: the
@@ -3478,9 +3524,11 @@ calls -- the restore of a continuation's protected memory mode (`restore_memory_
 the inherited approval policy, the shared or dedicated session acquisition,
 the cleanup identity, the refusal of a run whose model pin the session withheld
 (`refuse_withheld_pin`), the child's memory and folder steering, the spawn records,
-the `AgentSpawn`/`UserPromptSubmit` hooks, and on a new claude session the line
-naming a named agent's `model` pin it does not apply, prepended to
-the prompt and logged as a warning (`spec_builtin_tools_notice`) -- are plain functions in `turn_session.py`,
+the `AgentSpawn`/`UserPromptSubmit` hooks, and on a new session the line
+naming a named agent's `model` pin a claude session does not apply, or the KAS start
+notice's line that the agent's own file refuses every shell command (also added to the
+run's `guard_note`, so its completion and `spawn_status` carry it), prepended to
+the prompt and logged as a warning (`session_start_notice`) -- are plain functions in `turn_session.py`,
 which read the names tests patch on `kiro_crew.subagent` through a call-time
 `sys.modules` lookup, and which is not an owner: every `run_*.py` sibling is one),
 `run_yields.py` (the

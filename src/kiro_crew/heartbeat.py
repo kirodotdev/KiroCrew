@@ -381,6 +381,11 @@ class HeartbeatService:
                 "tasks stay in the file until it is turned back on",
             )
 
+    @property
+    def running(self) -> bool:
+        """Whether the tick loop runs: from ``start()`` until ``stop()`` or its end."""
+        return self._task is not None and not self._task.done()
+
     def stop(self) -> None:
         self._memory_backup_stop.set()
         if self._memory_backup_task is not None:

@@ -24,7 +24,12 @@ import yaml
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 DRAFT_GUARD = "github.event.pull_request.draft != true"
 
-DRAFT_SKIPPED = ("docker-smoke.yml", "crew-image-build.yml", "denial-differential.yml")
+DRAFT_SKIPPED = (
+    "docker-smoke.yml",
+    "crew-image-build.yml",
+    "denial-differential.yml",
+    "helm-chart-ci.yml",
+)
 
 
 def _load(name: str) -> dict:

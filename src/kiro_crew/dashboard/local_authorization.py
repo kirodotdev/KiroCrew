@@ -100,6 +100,10 @@ PAUSED_BY_USER = "user"
 #: The ``pause.by`` of an installed App's grant while the App is turned off. Only
 #: turning the App on again resumes it (:mod:`local_authorization_installed`).
 PAUSED_BY_APP_OFF = "app_off"
+#: :meth:`LocalAuthorization.in_memory_stop`: a stop only the record replacing the file holds.
+STOP_PENDING = "pending"
+#: :meth:`LocalAuthorization.in_memory_stop`: a stop the record this process wrote holds.
+STOP_WRITTEN = "written"
 #: A grant's ``kind`` (:func:`_kind`); the installed and entry modules write the last two.
 KIND_LOCAL = "local"
 KIND_INSTALLED = "installed"
@@ -130,7 +134,6 @@ ENTITLED_SCOPES: Mapping[str, str] = MappingProxyType(
         "workflows:run": "workflows.run",
         "memory:read": "memory.read",
         "knowledge:read": "knowledge.read",
-        "bots:create": "bots.create",
     }
 )
 #: The entitlement that lets the owner turn on a grant's Global memory switch
@@ -142,6 +145,8 @@ MEMORY_GLOBAL = crew_api_memory_terms.ENTITLEMENT
 #: it to no app yet.
 ENTITLEMENTS: tuple[str, ...] = (*ENTITLED_SCOPES.values(), MEMORY_GLOBAL)
 BOTS_CHAT = "bots:chat"
+#: Only an installed App's grant holds it (``apps.crew_api_grant.INSTALLED_ONLY_SCOPES``).
+BOTS_CREATE = "bots:create"
 CHATS_LIST = crew_api_chat_names.SCOPE
 #: Which meaning of ``bots:chat`` the owner gave it under: 2 is the meaning the Crew
 #: API RFC's ``bots:chat`` amendment gives it (the Bot uses its own tools and reads its memory as the
@@ -225,12 +230,15 @@ _USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ23456789"
 # shortcut: one lock, so one gateway process owns the record. Take a file lock when a
 # second process serves these routes.
 _LOCK = threading.Lock()
-#: Per record path, the grants the last record this process encoded holds stopped:
-#: paused, revoked or dropped. Set in memory, under :data:`_LOCK`, as the write is made,
-#: so a check that must not read the file (``crew_api_unattended``, under a transport's
-#: write lock) still sees a stop this process wrote at once; one another process wrote
-#: is seen at the next file read.
-_STOPPED: dict[str, frozenset[str]] = {}
+#: Per record path, a pair: the grants the last record this process wrote holds stopped
+#: (paused, revoked or dropped), and those only the record now replacing the file stops.
+#: Set under :data:`_LOCK`, the pair in one assignment: the second just before a record
+#: replaces the file; once it has, the first to its stops and the second emptied, before
+#: the write returns (so before a route stops the grant's turns); a record that is not
+#: written empties the second. A check that must not read the file
+#: (``crew_api_unattended``, under a transport's write lock) still sees a stop this
+#: process writes at once; one another process wrote is seen at the next file read.
+_STOPPED: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
 
 
 class AuthError(Exception):
@@ -438,23 +446,38 @@ def _works_now(grant: Any, now: float) -> TypeGuard[dict[str, Any]]:
     return _live(grant) and min(grant["refresh_expires_at"], grant["expires_at"]) > now
 
 
-def _installed_bots(grant: Mapping[str, Any], now_is: Mapping[str, str | None] | None) -> list[str]:
-    """An installed App's Bots: the ones ticked on its page now, for a grant that holds a
-    Bot scope. *now_is* is :func:`bot_identities` of the config read now, ``None`` to
-    read it here. Anything that cannot be read gives none."""
-    if not {BOTS_CHAT, "bots:read"} & set(_effective_scopes(grant)):
-        return []
+def _installed_bots(
+    grant: Mapping[str, Any], now_is: Mapping[str, str | None] | None
+) -> tuple[list[str], list[str]]:
+    """An installed App's Bots, for a grant that holds a Bot scope: ``(ticked, made)``.
+
+    *ticked* are the ones ticked on its page now. *made* are the ones the App made
+    itself, ticked or not (:func:`kiro_crew.apps.crew_api_grant.own_bot_names`), for a grant that also
+    holds ``bots:create``. The grant may use both. *now_is* is :func:`bot_identities` of
+    the config read now, ``None`` to read it here. Anything that cannot be read gives
+    none."""
+    scopes = set(_effective_scopes(grant))
+    if not {BOTS_CHAT, "bots:read"} & scopes:
+        return [], []
     # Deferred: the apps package imports dashboard modules.
-    from kiro_crew.apps.crew_api_grant import ticked_bot_names
+    from kiro_crew.apps.crew_api_grant import own_bot_names, ticked_bot_names
 
+    app = str(grant.get("app", ""))
+    creates = BOTS_CREATE in scopes
     try:
-        if now_is is None:
-            from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.loader import KiroCrewConfig
 
-            now_is = bot_identities(KiroCrewConfig.load())
-        return ticked_bot_names(str(grant.get("app", "")), now_is)
+        config = KiroCrewConfig.load() if now_is is None or creates else None
+        if now_is is None:
+            now_is = bot_identities(config)
+        ticked = ticked_bot_names(app, now_is)
+        if config is None or not creates:
+            return ticked, []
+        # The Bots this App made from its own templates join its range (the Crew API
+        # RFC, "Bot range", ``app_created``), after the ticked ones.
+        return ticked, own_bot_names(app, config, now_is)
     except Exception:  # noqa: BLE001 - an unreadable page or roster gives no Bot
-        return []
+        return [], []
 
 
 def _pause_view(grant: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -565,10 +588,16 @@ def _request_for_owner(request_id: str, rec: Mapping[str, Any]) -> dict[str, Any
     return view
 
 
-def _grant_bots(ids: Any) -> dict[str, Any]:
-    """The Bots a grant may use, in the contract's ``GrantBots`` shape. A local grant's
-    range is always the Bots the owner picked."""
-    return {"mode": "selected", "ids": list(ids)}
+def _grant_bots(ids: Any, made: Any = ()) -> dict[str, Any]:
+    """The Bots a grant may use, in the contract's ``GrantBots`` shape. *ids* are the
+    ones the owner picked, a local grant's only kind; *made* the ones an installed App
+    made itself, shown as picked only when the owner picked them too."""
+    made = [name for name in made if name not in ids]
+    if not made:
+        return {"mode": "selected", "ids": list(ids)}
+    if not ids:
+        return {"mode": "app_created", "ids": list(made)}
+    return {"mode": "selected", "ids": list(ids), "app_created_ids": list(made)}
 
 
 def _grant_view(grant_id: str, grant: Mapping[str, Any]) -> dict[str, Any]:
@@ -584,9 +613,13 @@ def _grant_view(grant_id: str, grant: Mapping[str, Any]) -> dict[str, Any]:
         # An installed App's: what it may use now, bounded by the live approval.
         "scopes": _effective_scopes(grant) if installed else list(grant["scopes"]),
         # A grant recorded without the key may use no Bot. An installed App's are the
-        # ones ticked on its page now.
+        # ones ticked on its page now and the ones it made.
         "bots": _grant_bots(
-            _installed_bots(grant, None) if installed else grant.get("bots", {}).get("ids", ())
+            *(
+                _installed_bots(grant, None)
+                if installed
+                else (grant.get("bots", {}).get("ids", ()),)
+            )
         ),
         # What the owner gave; a grant recorded without the key holds none.
         "entitlements": _entitlements(grant.get("entitlements")),
@@ -680,6 +713,9 @@ class LocalAuthorization:
         self._instance_events = instance_events
         #: The grants the last :meth:`_encode` dropped as expired. :data:`_LOCK`.
         self._pruned: list[str] = []
+        #: The grants the record the last :meth:`_encode` produced holds stopped, for
+        #: :meth:`_write` to publish to :data:`_STOPPED`. :data:`_LOCK`.
+        self._stopped: frozenset[str] | None = None
         #: The grants a successful write dropped, whose streams are still to be
         #: removed (:meth:`_revocations`). :data:`_LOCK`.
         self._gone: list[str] = []
@@ -750,9 +786,6 @@ class LocalAuthorization:
         kept = {gid: g for gid, g in state["grants"].items() if g["expires_at"] > now}
         self._pruned = [gid for gid in state["grants"] if gid not in kept]
         state["grants"] = kept
-        _STOPPED[str(self._path)] = frozenset(self._pruned) | {
-            gid for gid, grant in kept.items() if grant.get("status") != ACTIVE
-        }
         state["requests"] = {
             rid: rec for rid, rec in state["requests"].items() if _kept(rec, state["grants"], now)
         }
@@ -761,16 +794,31 @@ class LocalAuthorization:
         serialized = json.dumps(state) + "\n"
         if len(serialized.encode("utf-8")) > _STATE_MAX_BYTES:
             raise ValueError("local authorization record is full")
+        self._stopped = frozenset(self._pruned) | {
+            gid for gid, grant in kept.items() if grant.get("status") != ACTIVE
+        }
         return serialized
 
     def _write(self, serialized: str) -> None:
+        stopped, self._stopped = self._stopped, None
         self._path.parent.mkdir(parents=True, exist_ok=True)
         try:
             # Defence in depth only: the sandbox mask is the fence.
             platform_compat.restrict_dir_to_owner(self._path.parent)
         except OSError:
             pass
-        atomic_write(self._path, serialized, fsync=True)
+        key = str(self._path)
+        before = _STOPPED.get(key, (frozenset(), frozenset()))[0]
+        after = before if stopped is None else stopped
+        # While the file is replaced, a stop only the new record holds is pending.
+        _STOPPED[key] = (before, after - before)
+        try:
+            atomic_write(self._path, serialized, fsync=True)
+        except BaseException:
+            _STOPPED[key] = (before, frozenset())
+            raise
+        # The file is replaced: publish its stops now, before a directory sync can fail.
+        _STOPPED[key] = (after, frozenset())
         # Persist the replacement and the record directory's own entry before acknowledging.
         fsync_dir(self._path.parent)
         fsync_dir(self._path.parent.parent)
@@ -985,7 +1033,8 @@ class LocalAuthorization:
         if grant is None:
             return []
         if grant.get("kind") == KIND_INSTALLED:
-            return _installed_bots(grant, now_is)
+            ticked, made = _installed_bots(grant, now_is)
+            return ticked + [name for name in made if name not in ticked]
         given = grant.get("bot_member_ids")
         if not isinstance(given, dict):
             return []
@@ -1006,8 +1055,17 @@ class LocalAuthorization:
         record is written. A route that starts a turn for a grant reads this again
         once its turn is registered, and runs nothing when it is empty: a turn
         registered after that stop then never runs."""
+        return self.bots_unless_paused(grant_id, now_is) or []
+
+    def bots_unless_paused(
+        self, grant_id: str, now_is: Mapping[str, str | None]
+    ) -> list[str] | None:
+        """:meth:`bots_a_turn_may_run`, or ``None`` when its first read of the grant record
+        finds it paused: a caller tells a pause from a lost Bot by that read."""
         with _LOCK:
             grant = self._load()["grants"].get(grant_id)
+        if grant is not None and grant.get("status") == PAUSED:
+            return None
         if (
             grant is None
             or grant.get("status") != ACTIVE
@@ -1025,9 +1083,19 @@ class LocalAuthorization:
             grant = self._load()["grants"].get(grant_id)
         return grant if _works_now(grant, now) else None
 
+    def in_memory_stop(self, grant_id: str) -> str:
+        """:data:`STOP_WRITTEN` when the last record this process wrote holds grant
+        *grant_id* stopped, :data:`STOP_PENDING` when only the record now replacing the
+        file does, else ``""``. No file."""
+        written, pending = _STOPPED.get(str(self._path), (frozenset(), frozenset()))
+        if grant_id in written:
+            return STOP_WRITTEN
+        return STOP_PENDING if grant_id in pending else ""
+
     def stopped_in_memory(self, grant_id: str) -> bool:
-        """Whether the last record this process wrote holds grant *grant_id* stopped. No file."""
-        return grant_id in _STOPPED.get(str(self._path), frozenset())
+        """Whether the last record this process wrote, or the one it is writing, holds grant
+        *grant_id* stopped. No file."""
+        return bool(self.in_memory_stop(grant_id))
 
     def works_now(self, grant_id: str) -> bool:
         """Whether grant *grant_id* is active and has not run out (:func:`_works_now`)."""
@@ -1039,6 +1107,11 @@ class LocalAuthorization:
         same test app token auth makes before it lets a grant's token act."""
         grant = self._working_grant(grant_id)
         return grant is not None and grant.get("status") == ACTIVE and not _app_off(grant)
+
+    def holds_scope(self, grant_id: str, scope: str) -> bool:
+        """Whether grant *grant_id* works now and its scopes in effect hold *scope*."""
+        grant = self._working_grant(grant_id)
+        return grant is not None and scope in _effective_scopes(grant)
 
     def memory_global(self, grant_id: str) -> bool:
         """Whether grant *grant_id*'s Global memory switch is on now. ``False`` for a

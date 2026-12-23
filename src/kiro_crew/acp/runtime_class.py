@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict, deque
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable
 
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.acp import kas_secret_storage
@@ -457,6 +457,12 @@ class AcpRuntime:
         # most one sign-in runs at a time and its URL goes to the session that
         # started it -- see begin_mcp_sign_in.
         self._mcp_sign_in: tuple[str, str] | None = None
+        # The token of the hold that sign-in keeps the server's saved sign-in
+        # apart from the vault under (``SecretStorageServer.keep_apart``), set by
+        # the session's offer after ``begin_mcp_sign_in`` accepts and taken by that
+        # attempt's task, which releases the hold when the attempt ends; None for
+        # a sign-in that keeps nothing apart.
+        self._mcp_sign_in_apart: int | None = None
         # MCP re-attempts in flight on this process, as (session_id,
         # server_name): a reset without startOAuth for a server that failed
         # for want of a credential or lost its connection -- see
@@ -597,6 +603,12 @@ class AcpRuntime:
         self._spawn_start_token: str | None = None
         self._start_time: str | None = None
         self._spawn_monotonic: float | None = None
+        # Wall-clock spawn time: log-file mtimes are compared with it, and the
+        # monotonic clock stops while the machine sleeps.
+        self._spawn_wall: float | None = None
+        # The mcp.log of each folder this runtime's processes write, held open from the
+        # descendant passes so a folder the engine deletes is still copied at the exit.
+        self._held_logs: dict[str, BinaryIO] = {}
         # pid -> (start_id, basename): the record shape session_pid verifies a
         # descendant's identity against before it signals one, so a recycled pid
         # is skipped. Written by _snapshot_descendants at spawn and on every

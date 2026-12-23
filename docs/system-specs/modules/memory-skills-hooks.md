@@ -2210,7 +2210,7 @@ SQLite table `semantic_memory` — structured key-value store with:
 - **Allowed keys**: `_BUILTIN_PREFIXES` is `pref.*`, `project.*`, `user.*`, `lesson.*` (+ user-configurable `extra_prefixes`). The first three are the fact prefixes the consolidation prompt offers the LLM; `lesson.*` is the lessons tier writing into the same table.
 - **Key format**: `^[a-z][a-z0-9_.]*[a-z0-9]$`, max 100 chars; value JSON max 4,096 bytes. The lower bound is a decoded one: a value that is null, empty, or only whitespace is refused as `VALUE_EMPTY`, so no row can hold a value that reads as absent. An automated consolidation write is also held to 2,000 characters per value as the facts block renders it (`_MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS`; a dict or list counts as its JSON text, non-ASCII as written), refused as `consolidation_value_size` in each write path, after kind routing, only when `validate_semantic` and the writer's metadata check would accept it, so a value the checks here refuse keeps their code and the conflict resolution below is not consulted; owner edits, imports and the dashboard keep the 4,096-byte ceiling alone, and a new lesson meets its own 500-character field cap instead ("Lesson length cap"); a stored lesson keeps the ceiling alone.
 - **Confidence gating**: writes whose source is not `user_explicit` require confidence ≥ `_DEFAULT_CONFIDENCE_THRESHOLD` (0.8); `user_explicit` bypasses the threshold
-- **V1 conflict resolution**: `user_explicit` replaces an existing value; an automated source cannot replace an active user-explicit fact, unless the stored value is itself degenerate (null, empty, or only whitespace) — that row holds nothing for precedence to protect, and only an automated writer would ever repair it, so such a write is allowed and logged. Otherwise higher confidence wins, or the newer value wins when the confidence difference is less than 0.1. A tombstone (deleted row) is not recreated by an automated source: the write is routed to the review queue as a conflict proposal and the row stays hidden; only a `user_explicit` write revives it. A lesson write refused this way carries the proposal's id (`LessonWriteResult.proposal_id`, with `proposal_restores` set), and `learn add`, `POST /api/lessons` and `learn_add` name that proposal and say that only the owner can restore the lesson, instead of a bare refusal; a supersede notice from an agent session says the same of a rule it removed. Every supersede notice sends the restore through the Memory page's Delete of the superseding rule's own row (an exact, one-row delete), never a substring `learn remove` of it, which would also take a longer lesson containing it. V1 consolidation retains direct stale-key deletion and its semantic prompt, while extracted lessons keep their automatic consolidation source. An LLM confidence claim is not user evidence. Reaffirmation still refreshes confidence/source and reaches the original embedding and retirement paths. Owner edits retain shared revision checks. A rejected write logs a best-effort `conflict_skip` event; an unavailable event log does not prevent a V1 data write.
+- **V1 conflict resolution**: `user_explicit` replaces an existing value; an automated source cannot replace an active user-explicit fact, unless the stored value is itself degenerate (null, empty, or only whitespace) — that row holds nothing for precedence to protect, and only an automated writer would ever repair it, so such a write is allowed and logged. Otherwise higher confidence wins, or the newer value wins when the confidence difference is less than 0.1. A tombstone (deleted row) is not recreated by an automated source: the write is routed to the review queue as a conflict proposal and the row stays hidden; only a `user_explicit` write revives it. The Memory page lists that removed record with its proposal, for the owner to accept or close (records history, below). A lesson write refused this way carries the proposal's id (`LessonWriteResult.proposal_id`, with `proposal_restores` set), and `learn add`, `POST /api/lessons` and `learn_add` name that proposal and say that only the owner can restore the lesson, instead of a bare refusal; a supersede notice from an agent session says the same of a rule it removed. Every supersede notice sends the restore through the Memory page's Delete of the superseding rule's own row (an exact, one-row delete), never a substring `learn remove` of it, which would also take a longer lesson containing it. V1 consolidation retains direct stale-key deletion and its semantic prompt, while extracted lessons keep their automatic consolidation source. An LLM confidence claim is not user evidence. Reaffirmation still refreshes confidence/source and reaches the original embedding and retirement paths. Owner edits retain shared revision checks. A rejected write logs a best-effort `conflict_skip` event; an unavailable event log does not prevent a V1 data write.
 - **Injection detection**: the `_INJECTION_PATTERNS` regex set (`vector_memory_constants.py`) is scanned on every value write. A run of invisible characters (Unicode `Default_Ignorable_Code_Point`, such as a zero-width space or a soft hyphen; `_DEFAULT_IGNORABLE_RE`) cannot hide a directive: `_contains_injection` turns each run into one word joiner and scans `_INJECTION_PATTERNS_INVISIBLE`, the same patterns rewritten to let that mark sit inside a word or stand for whitespace. Words fused with no invisible character between them still do not match
 - **Write-time embedding**: `_write_semantic()`'s publication tail embeds `"<key> <value_json>"` after the upsert (outside `_db_lock`, at `PRIORITY_BULK` — nothing blocks on it and the tail is reached from consolidation/import loops; same space-generation contract as `write_lesson`) and persists the struct-packed, un-normalized vector into the row's `embedding` column. The upsert's conflict clause keeps the stored vector when the value is unchanged (a re-affirmation — the tail then skips the redundant embed) and clears it when the value changed, so a row never ranks by a vector for text it no longer holds. `lesson.*` keys are excluded (`write_lesson` owns their vector — raw rule text). `set_semantic_if_absent()` (bulk import) defers embedding to the backfill sweep, like `write_episodic(defer_embedding=True)`. Rows missed while the model was absent — plus rows cleared by `reconcile_embedding_space()` — are repaired by `_backfill_semantic_kv_embeddings()` inside `backfill_missing_embeddings()`. A vector with a NaN, an infinity or only zeros, one `memory_item_identity.unit_vector` reads as none, is not stored, by this write, by `write_lesson` or by the sweep's fact and lesson loops: the row keeps a NULL vector (a WARNING at write, DEBUG in the sweep), so `has_pending_embeddings()` counts it and a later sweep embeds it again.
 - **Audit trail**: `memory_events` table logs every create/update/delete with old+new values, bounded at `_MAX_EVENTS = 10_000`. The dashboard events API recursively redacts credentials and unsafe URLs on response for Global V1, named V1 and private V2. Stored events and their identities remain unchanged.
@@ -8467,7 +8467,7 @@ calls the function owning the rule:
 | `listing` | `list_skills` rows, the `owned` hint and delivery counts, the byte-identical duplicate filter, and the reader-side frontmatter helper (`_readable_frontmatter`) every per-turn reader degrades through |
 | `delivery` | `get_context` (bounded directory, required bodies, legacy reader, project bodies) and its ranking, `split_triggered` and `trigger_hint` |
 | `search` | `search_skills_report` (the matches plus that call's `incomplete` flag, as `SkillSearchReport`) and its body matching, exact reads while a first walk runs, and `$skillname` resolution |
-| `read_credit` | Direct-read attribution (`resolve_tool_read_keys`, `credit_skill_reads`), ledger alias folding and `_record_use` |
+| `read_credit` | Direct-read attribution (`resolve_tool_read_keys`, `resolve_tool_read_openings`, `credit_skill_reads`), ledger alias folding and `_record_use` |
 | `authoring` | `create_skill`, `update_skill`, `set_pinned` and `set_inject_on_trigger` |
 | `auto_skills` | Generated-skill create, refine and similarity, the lifecycle (archive, restore, eviction), the slug allocator and staging, and queue dismissal and pruning |
 | `versions` | Live auto-skill versions, `.versions/` snapshots and their pruning, and the frontmatter rewrite an update approval writes |
@@ -9227,7 +9227,9 @@ the spec's own `permissions` allow by literal name in a plain
 trees anyway, and a deny would override the author's allow (a managed agent whose
 file lists absolute `skill://` paths and allows a `~/.kiro/skills` skill by name
 keeps that skill). A pattern entry, or a rule with any other key, names no
-particular skill and adds nothing. It never re-resolves the agent
+particular skill and adds nothing. When the default trees hold more skill files
+than one read covers (`kas_skill_scope._MAX_SKILL_FILES`), only the named skills
+found before that bound stay in scope, and a warning says so. It never re-resolves the agent
 by name (a checkout spec shadowing a user-level name would set the scope of the
 user-level agent KAS runs) and never reads the session key's skill-scope pin
 (`skill_scope_pin.py`), which the gateway sets per turn after the session is
@@ -9394,14 +9396,78 @@ not recorded for older turns.
 **`skill_search` MCP tool (`kirocrew-core`):** supports `search`, `list` and `read`.
 A signed session resolves its active template and project at the gateway. An
 unreadable or missing custom template fails scope resolution rather than widening
-to the global catalog. A custom template with no mapping has an empty scope; only
-the default `kirocrew` template without mappings gets the global catalog. Every
+to the global catalog. A custom template with no mapping has an empty scope, except
+that on kiro-cli one that may inherit takes the inherited skill trees
+(`inherited_skill_globs`), and on every harness the scope of one that
+`default_crew_servers.is_custom_agent` accepts also holds the skills its own
+`permissions` name (below). Only the default `kirocrew` template without
+mappings gets the global catalog. Every
 spec Kiro Crew generates for itself counts as a custom template under that rule, so
 each generated agent whose prompt names a skill carries a `skill://` entry for it,
 written by `agent_materialization/skill_resources.py` from `skills_dir()` at
 install time and merged into whatever `resources` already hold. Without it those
 agents would search an empty scope and could not find the operating procedure their own
-prompt tells them to read. An
+prompt tells them to read. A custom agent, as `default_crew_servers.is_custom_agent`
+decides, also reaches each skill of `~/.kiro/skills` or a trusted workspace's
+`.kiro/skills` that its own `permissions` allow by literal name
+(`agent_sdk.named_skill_allows.with_named_skill_allows`). That check leaves out
+every spec Kiro Crew writes, a Bot's conductor and worker, an app's agent, an agent with
+saved or pending capability choices and one whose capability state Crew cannot read
+(`agent_state.get_capabilities` raises). The KAS skill scope above keeps each such skill for the
+KAS skill tool. This step adds only the ones that pass the checks below, and no
+skill of Kiro cloud's replica, whose skills only KAS loads (`kiro_cloud_skills`).
+The named allows add nothing to the startup directory, which
+lists such a skill only when the agent inherits its tree. A skill the spec
+also denies or asks for is left out, and so is one whose skill name, or folder name
+in any case, the scope already holds, so a `$` token of a folder name keeps one
+match. The scope holds what the catalog serves for the agent's entries
+(`skill_runtime.catalog._scoped_entries`). The step reads that catalog through the
+gateway's own loader (`_get_skills(state)`), which the `skill_search` route and `$`
+tokens also read. The callers of `session_skill_globs` and `child_skill_globs` pass
+that loader in. The catalog serves each
+row of a catalog root, such as Crew's own skills folder, a `skills.extra_paths` root
+or a trusted workspace's `.kiro/skills`, that an entry matches with `fnmatch`, and,
+for an entry whose literal prefix lies outside those roots, each file that the
+catalog's walk of the mapping lists below that prefix. A `*` in an entry also matches
+a path separator, and the walk does not descend a folder whose name starts with `.`,
+or a `node_modules`, `__pycache__` or `site-packages` folder
+(`skills_discovery._skippable_skill_dir`). An entry's folder name is the last segment
+of its key, which a `$` token matches. Its skill name is the frontmatter `name` as
+`kas_skill_scope._skill_name` reads it. The catalog's reader
+(`SkillsLoader._read_enumerated_skill_bytes`) reads a row of the trusted workspace's
+tree, confined to the workspace. A mapped file is read confined to the root the
+catalog admitted it under, through the descriptor-confined read that reader makes
+(`hooks.safe_read_file_bytes_nolink`). That read keeps the first
+`kas_skill_scope._FRONTMATTER_BYTES` of the file, the bytes KAS reads a name from. A
+skill with a companion joins the scope with it or not at all. Both checks also apply
+to the companion, unless the scope already holds that same file. A skill or
+companion whose file resolves outside its tree, and outside the roots
+`skills_discovery._trusted_skill_roots` trusts (the installed `kiro_crew` package
+and the data home's `apps` folder), is left out, as the catalog's walk of that tree
+leaves out such a link. The trusted workspace's skills are the catalog's rows of its
+`.kiro/skills`, which the confined walk (`skills_discovery._iter_skill_files` with
+`confine_to`) lists without any linked folder or file. Only that tree's
+`<folder>/SKILL.md` rows count, as KAS reads the tree, and each of their names is read
+through the catalog's reader. In either tree, a skill is left out unless each
+companion has a name, or `os.lstat` reports no entry at the companion's path and the
+companion's folder is not a link. A broken link and a companion file or folder that
+the process may not read therefore keep the skill out. In the workspace tree these
+rules leave out every skill whose companion folder or file is a link, because the
+confined walk lists neither. On Windows the step reads `~/.kiro/skills` and a
+candidate's companions through `kas_skill_scope._matches`, which checks each link
+with the UNC gate and `hooks._screen_windows_links` before it lists or stats
+anything through it. A link that the check refuses, such as one to a network share,
+is left out with everything below it. While the catalog says the scope is still building
+(`catalog_status`), or when it serves more entries for the scope than one read covers
+(`kas_skill_scope._MAX_SKILL_FILES`), no named skill is added and no entry's name is
+read. One warning names the agent. When `~/.kiro/skills` or the workspace's tree holds
+more skills than one read covers, the step keeps only the first of them, a skill past
+that bound is not added, and one warning names the agent. The step and the search
+read one cache, whose rows can be as old as `skills_discovery._ITER_CACHE_TTL_SECS`.
+The step keeps no loader of its own, so the catalog is walked once for both. Until
+the gateway's boot adopts the screened `skills.extra_paths` roots, neither the step
+nor the search sees a skill of those roots. The loader records a trusted workspace's
+use of its trust once for both reads. An
 unsigned caller searches the global installed catalog, without borrowing a session.
 Search combines metadata and body term matches: query coverage first, then inverse
 term frequency, metadata coverage, usage and stable full key. This prevents common
@@ -9476,6 +9542,29 @@ needs the body most — one matching no metadata — would be the one that reads
 `SKILL.md` present, at a cost following total body bytes rather than the number of
 matches. Global metadata is persisted beside body terms with the same file identity
 fingerprint; a new loader can reuse both without reading unchanged skill files.
+Metadata rows are keyed by path and a listing only adds them, so after a catalog
+build has stored and published its list, the metadata prune drops the rows (and
+their `skill_meta_term` rows) whose `SKILL.md` is missing. The build releases its
+waiters at publication and leaves the prune as a job (`_prune_job`) for the catalog
+worker, which runs one batch of it (`SkillSearchIndex.prune_metadata_batch`) at a
+time and only when no build is queued, so no waiter and no other scope waits on
+its stats. While a batch runs it holds the index handle (`_metadata_pruning`), so a
+`close()` that lands meanwhile leaves shutting the index down to that batch. It checks only
+paths under the building loader's own roots or an app provider's skill roots, and
+leaves every other row alone, because loaders with other roots share the file. Each
+such path with a `..` part is refused, since the root check compares text. The rest go
+through `validate_file_path` first, which refuses a Windows UNC share
+or a link to one before anything resolves it; a refused path keeps its row, and only
+the canonical path it returns is stat'ed, after a check that it too sits under those
+roots. A row is deleted only when that stat says
+the file does not exist; a permission or I/O error keeps it. Each batch is a window
+of at most 500 rows by rowid, cut before any field is checked, so a run of rejected
+rows cannot widen it. Inside the window SQL returns no field for a path or fingerprint that is not text of at most 4,096
+bytes, counted on the stored bytes so a NUL does not end the count, and returns the
+rest as bytes. Each row is decoded on its own, and a row that is not valid UTF-8 or
+holds a NUL is skipped while the sweep goes on. The stats run outside the index lock, and the delete names the
+fingerprint read with the row, so a row a listing rewrote in between keeps its new
+value.
 Metadata also stores a digest of the complete global skill file. Ranked search
 uses that digest to collapse byte-identical mirrors without reopening their bodies;
 paginated listing and exact-key reads retain every key. Schema changes rebuild this
@@ -9600,7 +9689,7 @@ find still: a self-reinforcing bias, not a flat undercount.
 Crediting is two-phase, because the ledger's hits mean *a body reached the
 model*. `SkillsLoader.resolve_tool_read_keys(tool_name, raw_params, command)`
 resolves which served skills a tool call would deliver, recording nothing;
-`credit_skill_reads(keys)` records once the read is known to have happened.
+`credit_skill_reads(keys)` records once the read is known to have delivered.
 
 **Only content-delivering reads qualify.** A tool call that merely *names* a
 skill path earns nothing — `rm`, `mv`, `cp`, `wc`, `chmod`, `stat`, and `grep`
@@ -9662,9 +9751,18 @@ recording nothing.
 
 The read-intent allowlists (`_CONTENT_READ_TOOLS`, `_SHELL_READ_VERBS`) encode
 the provider's current tool spellings, so a rename would silently undercount
-those reads. A call whose arguments clearly name a `SKILL.md` yet
-yields no candidate is therefore logged at debug — the one signal that separates
-tool-name drift from a legitimately non-reading call.
+those reads. A call whose arguments clearly name a `SKILL.md` yet credits no
+served skill (it yields no candidate, or its candidates resolve to no served
+file, such as a relative path the gateway's own working directory resolves
+elsewhere) is therefore logged at info with the tool and the count of its
+candidate paths, never its arguments: the one signal that separates tool-name
+drift or a missed credit from a legitimately non-reading call. A shell verb is
+read as Windows runs it (`program_name.windows_program_name`: case-folded, its
+directory and a `.exe`/`.com` suffix dropped), and `cmd /c` or `/k`
+(`argv_rules._cmd_line_args`) hands the test to the line it runs, quoted or not,
+so PowerShell's `Get-Content`/`gc`, `cmd /c type` and
+`C:\Windows\System32\more.com` count as reads. A read of an NTFS alternate stream
+(`Get-Content -Stream`, `SKILL.md:<stream>`) delivers no body and does not count.
 
 `SkillReadTracker.note` resolves at the tool call and **offloads to a thread** —
 resolution resolves every served skill, which on the event loop would stall every
@@ -9673,9 +9771,27 @@ snapshot serves the list and expiry only schedules a re-walk), but the resolutio
 itself is still per-skill filesystem work and stays off the loop. Both the
 initial `tool_call` and its `tool_call_update` refinement are observed, since
 which one carries `rawInput` is provider-specific, deduped by `tool_call_id`.
-`SkillReadTracker.credit` then records only on a `status == "completed"` result
-(`tool_final`), so a read that was denied, errored, or never ran leaves no
-delivery; that call is in-memory and safe inline. A cheap `SKILL.md` substring
+Resolution also reads the opening of each resolved file (`read_credit.resolve_tool_read_openings`,
+the first `_READ_PROOF_CHARS` characters, read through the skill-body reader's
+validated reader (`safe_read_file_bytes_nolink`, with the same hardlink admission:
+a hardlinked file reads only when it is the installed package's own file), and read
+only when the loader's unconfined-read admission
+(`_vet_unconfined_path`) admits the opened file's own path; an opening that is empty,
+as a refused or unreadable file's is, or only whitespace proves nothing). `SkillReadTracker.credit` then
+records every noted read on a `status == "completed"` result (`tool_final`), and
+on a `failed` result only the skills whose opening its output holds, line breaks
+compared as one newline: `cat x/SKILL.md; false` exits non-zero after printing
+the body, while a read that was denied or never ran prints none (KAS reports a
+rejected call `failed` with its refusal text as output), so it leaves no
+delivery. The reads a failed result does not prove stay noted for a later
+`completed` frame under the same id, and so do skills whose openings match, or
+whose opening sits inside another printed one noted in the turn, since one
+printed opening cannot tell them apart. Each tracker holds one
+opening per served skill it noted since its turn began. A backend whose failed frame does not carry
+the command's output in the result text (codex and pi send shell output in
+`_meta`, antigravity a JSON-encoded envelope) is credited only on completion, as
+is a slice that skips the opening (`tail`), an opening past the result's
+8000-character head, or one the output's redaction rewrites. The check is in-memory and safe inline. A cheap `SKILL.md` substring
 gate runs before the offload, so a tool call touching no skill costs a substring
 scan; observer failures in either phase are logged and swallowed.
 
@@ -9696,9 +9812,10 @@ preview and the install fetch what discovery showed rather than re-resolving a
 branch that moved; an abbreviated ref would be re-resolved, and a branch whose
 name is hex can shadow a 7-character prefix), the bundle is read from
 `raw.githubusercontent.com` pinned to the full commit, and
-`.skill-import-source.json` records it beside the installed files. Nothing reads
-that record back, so upstream cannot change an imported skill; re-importing is the
-update path and goes through the same human-only gate.
+`.skill-import-source.json` records it beside the installed files. Nothing re-syncs
+from that record, so upstream cannot change an imported skill; re-importing is the
+update path and goes through the same human-only gate. The install handler reads the
+record only to decide whether an overwrite may replace the folder (below).
 
 **A skills.sh install writes the files its preview fetched.** A skills.sh row names
 no commit (a `github` row pins one), so a skills.sh preview returns `bundle_sha256`, a
@@ -9758,7 +9875,41 @@ optional `install_slug` hook (documented on the Protocol in `base.py`, probed by
 `<label>-<12 hex of sha256(owner/repo:path)>` instead. The digest covers the
 case-sensitive identity and excludes the ref, so re-importing at a newer commit
 lands on the same key and hits the existing 409 -- an update, not a second copy.
-The hook is additive: a provider that omits it, including `skillsh`, keeps the
+`skillsh` supplies it too, as `<label>-<12 hex of sha256(id)>` over the lowercased
+`owner/repo/skill` id. A skills.sh skill installed under its earlier key
+(`_slugify(id)`) still shows Installed in search, and a plain install of it answers
+409 there. That earlier key records no source id and can belong to a different
+skill, so an overwrite (Reinstall) always writes the skill's own key and leaves
+an earlier-key folder as it is: Reinstall of a skill installed before this key
+existed adds a fresh copy beside the old one, which stays until the owner removes it.
+A search result installed only under its earlier key carries `earlier_key`, and the
+Add Skill dialog leaves out its "Reinstall replaces your local copy" hint for it. An
+overwrite that creates the skill's own folder while the earlier-key folder exists also
+returns `earlier_key`, and the dialog says that folder is still there.
+An overwrite replaces an existing folder only when the folder is recorded as an install
+of the same skill. The record is `INSTALL_RECORD` (`.skill-import-source.json`,
+`base.py`): the `github` pin, or for `skillsh` a `{"id", "provider"}` object the install
+handler writes after the bundle's files (a bundle with a file of that name is refused,
+below); the preview and `file_count` do not include it. The optional
+`is_install_of(record, skill_id)` hook decides: `github` compares the pin's `provider`,
+`repo` and `path` with the address (the ref is left out, as it is from the key), and
+`skillsh` compares the whole record with the one it writes for the lowercased id. A
+missing, linked, unreadable, non-JSON or non-object record, one the provider does not recognise,
+or a hook that raises, gets the same 409 `exists` as an install without overwrite,
+audited as `overwrite_of_another_skill`. A second overwrite would be refused too, so the
+Add Skill dialog then names the folder to rename or remove and offers no Overwrite; it
+offers one only for the 409 of an install without overwrite. The handler asks before the download and again
+at the publish, under one lock every bundle install's publish holds, so a folder another
+install published at the key during the download is not replaced either. A publish that
+fails puts the old install back before the lock is released. A skills.sh bundle with a
+file or folder on the record's name (any letter case) is refused by the provider, for
+preview and install alike, and the bundle writer stops before the record if a bundle
+file landed on that name in another spelling. A link or junction at the key is not asked
+(an overwrite detaches it and never deletes through it), nor is a key that exists only
+through the loader, and a provider without the hook replaces whatever folder is there;
+one with the hook installs only through its bundle, so no bundle ends as 404
+`skill_not_found`.
+`install_slug` is additive: a provider that omits it keeps the
 derived-from-id key exactly, and whatever a provider returns is still slugified
 and still gated by `_SAFE_SLUG_RE`, so it names a key without widening what a key
 may be.
@@ -10575,7 +10726,7 @@ repeats within one session; the opt-out also saves the first send, for a skill
 whose author declares it an offer rather than a mandate. The two are orthogonal,
 and confined project skills take neither (they always get the full body).
 
-**What `_record_use` counts.** Actual body delivery — the call sits in the body-delivery loop of `append_triggered_skills` (`context_assembly/turn_message_skills.py`, called from `ContextBuilder.build_message`), after `load_skill` confirms the content and the body is appended to the prompt. Only skills whose body is actually injected earn a hit; pointer-only skills (`inject_on_trigger: false`) and undelivered false positives contribute nothing to the ranking. Three recorders feed it: trigger body delivery (inactive in stock config, where `max_triggered` defaults to 0), `$skillname` resolution in `resolve_dollar_skills` (an intentional user action), and a completed direct read of a skill's `SKILL.md` through a tool (`skill_runtime/read_credit.credit_skill_reads`, credited only after the read completes, so a denied or failed call leaves no delivery). This ensures the lazy-load hotness ledger ranks by actual utility to the agent, not by how often the word-overlap matcher fires on common words.
+**What `_record_use` counts.** Actual body delivery — the call sits in the body-delivery loop of `append_triggered_skills` (`context_assembly/turn_message_skills.py`, called from `ContextBuilder.build_message`), after `load_skill` confirms the content and the body is appended to the prompt. Only skills whose body is actually injected earn a hit; pointer-only skills (`inject_on_trigger: false`) and undelivered false positives contribute nothing to the ranking. Three recorders feed it: trigger body delivery (inactive in stock config, where `max_triggered` defaults to 0), `$skillname` resolution in `resolve_dollar_skills` (an intentional user action), and a direct read of a skill's `SKILL.md` through a tool (`skill_runtime/read_credit.credit_skill_reads`, credited only once the read is known to have delivered: a completed call, or a failed one whose output holds the file's opening, so a denied call or one that never ran leaves no delivery). This ensures the lazy-load hotness ledger ranks by actual utility to the agent, not by how often the word-overlap matcher fires on common words.
 
 **Context Budget endpoint.** `GET /api/skills/-/budget` returns the 30-day
 per-skill injection cost with alias folding across renamed/aliased ledger keys.
@@ -10804,9 +10955,13 @@ deduplicates through provenance instead of overwriting the destination. A packag
 gain automatic prompt activation.
 
 OpenClaw scans only documented workspace provenance: explicit
-`OPENCLAW_WORKSPACE_DIR`, `agents.entries.<agentId>.workspace`,
-`agents.defaults.workspace/<agentId>`, the profile workspace under
-`~/.openclaw/workspace-<profile>`, and documented state/agent defaults. From
+`OPENCLAW_WORKSPACE_DIR`, `agents.entries.<agentId>.workspace`, each
+`agents.list` entry's `workspace` (else, for an agent named only there,
+`workspace-<id>` under the state root, read only when its real path stays
+inside that root),
+`agents.defaults.workspace/<agentId>`, the profile workspace
+`.openclaw/workspace-<profile>` under `$OPENCLAW_HOME`, else `~`, and
+documented state/agent defaults. From
 those roots only `MEMORY.md`, `USER.md`, `memory/*.md`, and `skills` are eligible;
 instruction, identity, and persona files remain excluded. Hermes subtracts
 bundled names from `.bundled_manifest` and hub-installed names/install paths
@@ -12318,6 +12473,57 @@ journals `resolve` without changing content, provenance or vectors. Single-set
 previews bind pending proposal IDs; a newly arriving proposal forces a fresh
 review instead of being silently dismissed.
 
+A forgotten fact or lesson that holds a pending proposal (an automated write to a
+tombstone) is listed too, marked `removed`, and `records/refresh` of its identity finds
+it: the owner routes read `memory_edit._rows(..., reviewable=True)`, so every owner view of
+the owner list (the Memory page, a member's memory panel and the crew editor's Memories
+tab, all of which review proposals) lists the removed record; a copy, a send, a bot's own
+`crewmate.memory` card and `memory_list` tool (`dashboard/member_memory_records.py`), the
+memory graph and an edit over a whole search still read live rows only.
+The graph's detail panel reads a record by its ref through the owner list but treats a
+removed row as gone, as the graph's own reads leave it out. A removed record's Edit and
+Forget are disabled and its history offers no earlier version to restore; a
+forget or replacement that names it leaves it unchanged. No selection picks it, and the
+owner list's `removed` counts how many of its `total` are such rows, so Select all counts
+only the rows an edit over the whole search reaches. Select this page, the selection hint
+and Select all appear only when a row they would add can be picked. On a removed fact the
+accept reads "Use proposed value" and on a removed lesson "Bring back"; the close reads
+"Keep removed". The proposal's Before and the restore preview's Now column show the removed
+value with a "Removed" badge, the restore's confirm reads the same label as the accept, and
+Keep removed shows the value once, with the badge. Both previews of a removed record say how
+many pending proposals their confirm closes. On a removed record each proposal offers only
+its accept, and one Keep removed above the history's entries closes every pending proposal,
+with their count beside it. These actions show only once the history is read at the row's
+revision and shows as many pending proposals as the row lists; until then, while the
+history is read at the row's revision and has another page, it offers "Show all proposals"
+in their place, which reads page after page until each pending proposal shows. It stops
+sooner when the history ends, a read fails or leaves the row's revision, or a page adds no
+entry, and once the history shows another record or closes. The accept is a
+`restore` of the proposal, in a preview titled "Bring back this memory": on a removed record
+`restore` reads only a proposal still pending against its revision, never an earlier
+version, and a `set` of anything but its shown value (numbers compared as the page reads
+them, so `14.0` is `14`) is refused: 409 `memory_record_removed`, or the content
+editor's 400 first when it also changes a protected field. A lesson comes back exactly
+as stored (its rule, in-band NOT clause, tier, negative, writer and every other key):
+the restore writes none of its proposal's content. A fact comes back as its
+proposal's value, held to the protected-field check a `set` meets, so a proposal that
+would change its category, scopes or provenance is refused with that 400 at preview and
+the record stays removed. An accepted restore is an owner write that brings the record
+back as a `restore` revision. Its preview binds the pending proposal IDs as a `set` does. On the
+crew lineage the row comes back without the forgotten row's surface, crew, session key
+and `derived_from`, as `_SEMANTIC_UPSERT_CREW` clears them on a revival, and with the
+`scope` axis a lesson's `repo_scope` projects (`''` for any other record), as
+`write_lesson` stamps it. A record whose scope, subject and predicate (both set) another
+active fact or lesson now holds cannot come back: the preview answers 409
+`memory_identity_taken` instead of failing on `idx_memory_fact_identity`. Keep removed,
+a `set` of its shown value, closes the proposal as above and the record stays
+removed; it previews under "Keep this memory removed" with no edit to adjust. A refresh
+of a removed record's review, or one that finds the record removed, closes the review.
+A removed record's preview reports in `before.metadata.pending_conflicts` how many
+proposals it binds, and its confirm (Keep removed, or the accept's restore) is offered
+only when that matches the count its row listed; otherwise the preview is stale, offers only
+Refresh, and Refresh closes the review and returns the owner to the list.
+
 Any earlier accepted snapshot the history still keeps can be restored. The
 `restore` operation names a `memory_revisions.id`; the server reads that
 snapshot's stored content itself, so a value the scrubbed history displays never
@@ -12338,8 +12544,11 @@ unchanged, and with 409 `memory_proposal_redacted` when a pending proposal again
 this revision does not (`memory_edit._require_editable_record`): accepting the draft
 would store the view in place of the value. Submitting the shown form unchanged is a
 no-op that keeps the stored value (`_is_shown_form`), which is how "keep the current
-value" closes a proposal. Find-and-replace stays allowed, since it rewrites the stored
-value server side and only the matched span changes.
+value" closes a proposal. On every record, live or removed, its numbers compare as the
+page reads them, so a stored `14.0` sent back as `14` is unchanged; it is asked before
+the protected-field check, so a credential redacted from a protected field such as
+`source_ref` does not refuse it. Find-and-replace stays allowed, since it rewrites the
+stored value server side and only the matched span changes.
 
 Owner-only `POST /api/memory/bulk/preview` accepts one store and either explicit
 record identities with revisions (up to 500), or an all-matching filter with

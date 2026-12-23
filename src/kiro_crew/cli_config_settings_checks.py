@@ -34,7 +34,8 @@ def settings_value_error(key: str, value: object) -> str | None:
     printed (kirodotdev/KiroCrew#48647). A profile slug the block does not match is kept
     as text, and the profile block a session starts with names nothing for it. A rule
     with a clamp function stays as it was: Settings stores the clamped value there, and
-    so does the loader. An object value is checked leaf by leaf, and a refusal names the leaf.
+    so does the loader. The two ``memory.history_*`` numbers have no PATCH rule and are
+    held to the lowest value the loader keeps. An object value is checked leaf by leaf, and a refusal names the leaf.
     ``agent.model``, ``agent.role_models.<role>`` and ``agents.<name>.model`` refuse the
     chat picker's Auto (decision model) entry, which no backend serves as a model id.
     """
@@ -129,16 +130,24 @@ def _value_error(parts: list[str], value: object) -> str | None:
         return None
     if any("." in part for part in parts):
         return None
-    # Deferred: they load the whole dashboard handlers package, which only a time zone or
-    # a number pays for.
     if key == "timezone":
-        from kiro_crew.dashboard.handlers.config_all_settings import _timezone_error
+        from kiro_crew.cron_service.schedule import timezone_setting_error
 
-        return _timezone_error(value) if isinstance(value, str) else None
+        return timezone_setting_error(value) if isinstance(value, str) else None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if isinstance(value, float) and not math.isfinite(value):
         return None  # kept on its own path: saved with a warning (_non_finite_paths)
+    if key in ("memory.history_max_days", "memory.history_idle_hours"):
+        # The Memory page writes these through its own route, so they have no PATCH
+        # rule. The loader replaces a number below the floor (days: by the default;
+        # hours: by the default or the floor) and keeps any above it, which the page
+        # leaves alone too, so only the floor is held here.
+        from kiro_crew.config.memory_sections import HISTORY_IDLE_HOURS_MIN
+
+        floor = 0 if key == "memory.history_max_days" else HISTORY_IDLE_HOURS_MIN
+        return f"must be {floor} or more" if value < floor else None
+    # Deferred: it loads the whole dashboard handlers package, which only a number pays for.
     from kiro_crew.dashboard.handlers.core import _editable_config_spec
 
     spec = _editable_config_spec(key)

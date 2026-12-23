@@ -291,7 +291,9 @@ most of this stage is already written. `ACP_BACKEND_LAUNCH` in
 binary, the ACP args, the override variable, the install command, the protocol
 version, one prose hint for what an operator might otherwise try to install, and
 the folders the harness's own installer puts the binary in when it adds them to
-PATH only for new shells (`install_dirs`, searched after PATH).
+PATH only for new shells (`install_dirs`, searched after PATH), and whether its
+release is a native executable that runs without Node (`ships_native`, which
+`kirocrew doctor` reads; leave it `False` for a Node CLI or one never measured).
 Add a row and the shared paths resolve you from it: one resolver
 (`_resolve_self_served_bin`), one cache keyed by backend, the shared launch
 resolution (`acp.launch.resolve_self_served_launch`, which answers binary, argv,

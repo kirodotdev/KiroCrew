@@ -276,6 +276,24 @@ class CreateArtifactRequest(BaseModel):
     tags: Annotated[list[str] | None, Field(max_length=16)] = None
 
 
+class CreateBotRequest(BaseModel):
+    """
+    Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: Annotated[str, Field(max_length=80)]
+    """
+    The new Bot's name, held to the dashboard's Bot name rules.
+    """
+    template: str
+    """
+    The name of one of the App's own agents, as its agent file declares it.
+    """
+
+
 class CreateCommentRequest(BaseModel):
     parent_id: str | None = None
     """
@@ -473,6 +491,10 @@ class GrantBots(BaseModel):
     The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bots lists the app only Bots from it.
     """
 
+    app_created_ids: list[str] | None = None
+    """
+    With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed).
+    """
     ids: list[str] | None = None
     """
     With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only).
@@ -548,6 +570,10 @@ class GrantRequestDecision(BaseModel):
 
 
 class Bots(BaseModel):
+    app_created_ids: list[str] | None = None
+    """
+    With mode selected, the Bots this app created that it may use as well, none of them ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed).
+    """
     ids: list[str] | None = None
     mode: str | None = None
     """
@@ -786,6 +812,14 @@ class BackgroundRequest(BaseModel):
     """
     The rule's family, which names what it protects.
     """
+    deny_override_irreversible: str | None = None
+    """
+    Set when the refused command cannot be undone. The high-risk row's reason.
+    """
+    deny_override_once_only: str | None = None
+    """
+    Set when an allow covers this one call only.
+    """
     deny_override_reason: str | None = None
     """
     The rule's reason.
@@ -793,6 +827,10 @@ class BackgroundRequest(BaseModel):
     deny_override_rule: str | None = None
     """
     Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
+    """
+    deny_override_session_only: str | None = None
+    """
+    Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
     """
     id: str
     """
@@ -806,6 +844,10 @@ class BackgroundRequest(BaseModel):
     run_task_id: str | None = None
     """
     The task run a task gate belongs to.
+    """
+    session_allow: str | None = None
+    """
+    Set when an allow covers this kind of call for the rest of the chat's session. Names each scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when none is a cloud service.
     """
     soft_confirm: str | None = None
     """
@@ -1412,7 +1454,7 @@ class UpdateScheduleSpec2(BaseModel):
 
 class Usage(BaseModel):
     """
-    Filled when token counts are known; otherwise the whole field is null, never 0.
+    Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript).
     """
 
     credits: float | None = None
@@ -1797,6 +1839,7 @@ class Error1(BaseModel):
                 "entitlement_not_held",
                 "idempotency_key_reused",
                 "idempotency_key_in_use",
+                "name_taken",
                 "idempotency_result_gone",
                 "rate_limited",
                 "concurrency_limit",
@@ -1905,7 +1948,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
     """
 
 
