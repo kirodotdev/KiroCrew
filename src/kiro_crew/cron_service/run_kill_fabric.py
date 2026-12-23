@@ -23,7 +23,7 @@ logger = logging.getLogger("kiro_crew.cron")
 _WALK_SECS = 10.0
 
 #: Engine pid -> the run's command there, by process identity, leaf first; None when it
-#: could not be read. Pid 0: a session whose engine could not be told.
+#: could not be read.
 RunningCommands = dict[int, "list[tool_tree.Identity] | None"]
 
 
@@ -38,14 +38,15 @@ async def read_commands(
     read is kept as None, which :func:`end_commands` reports. Never raises.
     """
     found: RunningCommands = {}
-    for session, _handle in pairs:
-        engine_pid = 0
+    for session, handle in pairs:
+        engine_pid = getattr(handle, "pid", None) or 0
         try:
-            calls = tool_tree.shell_calls(getattr(session, "provider", None))
-            if calls is None or not table().lease_keys_on_pid(calls.runtime_pid) - {session_key}:
+            if not table().lease_keys_on_pid(engine_pid) - {session_key}:
                 continue
-            engine_pid = calls.runtime_pid
             table().close_to_joins(engine_pid)
+            calls = tool_tree.shell_calls(getattr(session, "provider", None))
+            if calls is None:
+                continue
             tree = await asyncio.wait_for(asyncio.to_thread(tool_tree.capture, calls), _WALK_SECS)
         except Exception:  # noqa: BLE001 - the reset must still run
             logger.warning("could not read the running command of %s", session_key, exc_info=True)
