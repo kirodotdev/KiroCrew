@@ -894,13 +894,11 @@ def _admit(svc: Any, loop_id: str, item_id: str, now: float) -> bool:
     CALL ON THE EVENT LOOP: it reads and writes the service's own tables.
 
     A push that would buy NOTHING is admitted and not counted, so the cap measures
-    pull-forwards rather than writes. Three such states exist: a pushed tick already armed
-    and not yet started (it has not read the ledger, so it will see this write), a
+    pull-forwards rather than writes. Two such states exist: a pushed tick already armed
+    and not yet started (it has not read the ledger, so it will see this write), and a
     cycle in flight that already holds a deferred pull-forward (its tail runs one tick
-    for every write that landed during it), and a loop backing off after failed cycles,
-    which refuses the push (``fire_now``) and reads the write at its own tick. Counting
-    the first two would let two reports that land in one window spend two of the budget
-    on one tick; counting the third would leave the recovered loop deaf to the item.
+    for every write that landed during it). Counting those would let two reports that
+    land in one window spend two of the budget on one tick.
 
     A service without the tables -- a test stub -- is not capped. An item id of ``""``
     is not capped either: every caller resolves one from the rendered board, so an empty
@@ -915,7 +913,8 @@ def _admit(svc: Any, loop_id: str, item_id: str, now: float) -> bool:
     deferred = getattr(svc, "_pulled_forward", ())
     if loop_id in pending or (loop_id in firing and loop_id in deferred):
         return True
-    # Empty with the runtime fabric off.
+    # Not counted either: a loop backing off after failed cycles refuses the push
+    # (``fire_now``) and reads the write at its own tick. Empty with the fabric off.
     if loop_id in getattr(svc, "_ledger_backoff_paid", ()) and loop_id not in firing:
         return True
     per_loop = counts.setdefault(loop_id, {})

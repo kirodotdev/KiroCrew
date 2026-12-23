@@ -23,6 +23,8 @@ from kiro_crew.work_ledger import WorkLedgerError
 logger = logging.getLogger(__name__)
 
 _OPERATION = "memory_guard_report"
+#: The reason ``work_ledger.cache_dirty`` gives when its marker cannot be read.
+_DIRTY_UNREAD = "the dirty marker could not be read"
 
 
 def bound_item(worker_slot_key: str) -> str | None:
@@ -105,8 +107,8 @@ async def record_gateway_report(
     async with wlh._board_lock(conductor_key):
         dirty = await wlh._refuse_if_dirty(conductor_key, worker_key, operation)
         if dirty is not None:
-            if unread_raises and work_ledger.DIRTY_UNREAD in (dirty.text or ""):
-                raise OSError(work_ledger.DIRTY_UNREAD)
+            if unread_raises and _DIRTY_UNREAD in (dirty.text or ""):
+                raise OSError(_DIRTY_UNREAD)
             return ""
 
         # Commit then record as one drained transaction, as the worker's report does,
