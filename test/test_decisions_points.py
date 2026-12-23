@@ -263,7 +263,7 @@ def test_the_menu_is_capped_and_ordered_deterministically():
 
 
 def test_the_state_bounds_the_prose_it_sends():
-    state = sel.build_state("x" * 5000, [{"key": "build", "description": "d " * 250}])
+    state = sel.build_state("x " * 2500, [{"key": "build", "description": "d " * 250}])
     assert len(state["message"]) == sel.MAX_MESSAGE_CHARS
     cut = ("d " * 250)[: sel.MAX_DESCRIPTION_CHARS - 1] + "\u2026"
     assert state["candidates"] == [{"key": "build", "description": cut}]
@@ -377,7 +377,7 @@ def test_message_chars_counts_what_was_sent_and_not_what_was_typed(typed, expect
     value into the node id, and a multi-kB id is exported as an environment
     variable on Windows.
     """
-    text = "x" * typed
+    text = ("x " * typed)[:typed]
     assert sel.message_chars(text) == expected
     assert len(sel.message_excerpt(text)) == expected
 
@@ -394,7 +394,7 @@ def test_the_excerpt_the_request_carries_is_the_one_message_chars_measures():
     second cap written beside this one could drift, and the reader of the strip
     would be told more characters left than actually did.
     """
-    text = "y" * (sel.MAX_MESSAGE_CHARS + 500)
+    text = "y " * (sel.MAX_MESSAGE_CHARS // 2 + 250)
     state = sel.build_state_rows(text, [{"key": "k", "description": "d"}], [])
     assert len(state["message"]) == sel.message_chars(text) == sel.MAX_MESSAGE_CHARS
 

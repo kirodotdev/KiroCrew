@@ -125,7 +125,6 @@ WALKER_PATH = Path(__file__).with_name("snapshot_walker.js")
 # ``eN`` names an element of the page (same-origin frames included); ``f<tag>eN`` one
 # inside a cross-origin frame the gateway reads itself (``browser_harness.frames``).
 _REF_RE = re.compile(r"^(?:f[1-9][0-9]{0,3})?e[1-9][0-9]*$")
-_MOUSE_BUTTONS = frozenset({"left", "middle", "right", "back", "forward"})
 NAV_SETTLE_S = 10.0
 NAV_POLL_S = 0.05
 # A ref's point is re-measured, without scrolling, after scroll-into-view
@@ -158,7 +157,6 @@ REPORT_OPS: frozenset[str] = frozenset({"click", "type", "select_option"})
 CHANGE_SETTLE_S = 0.3
 CHANGE_READ_S = 3.0
 _CHANGES_LEFT_OUT = "`changes` left out: the page could not be read around the action"
-SCROLL_DEFAULT_PX = 300
 TEXT_CAP = 20_000
 #: The longest outline ``snapshot`` returns: room for the tool shim's header, as for ``read``.
 SNAPSHOT_OUTLINE_CAP = TEXT_CAP - 2_000
@@ -635,6 +633,8 @@ async def _resolve(ctx: OpContext, ref: Any) -> dict[str, Any]:
     # row agree.
     # shortcut: a page still moving after the last try gets the latest
     # measure; refuse instead if real pages show that clicking it misses.
+    if refused := await _checks().refuse_refs(ctx, ref):
+        return refused  # type: ignore[no-any-return]
     found = await _page(ctx, "resolve", ref)
     if not isinstance(found, dict) or not found.get("ok"):
         return refusal("ref_stale", f"ref {ref} is not on the current page; re-snapshot")
@@ -664,23 +664,6 @@ async def _resolve(ctx: OpContext, ref: Any) -> dict[str, Any]:
         "tag": found.get("tag"),
         **box,
     }
-
-
-async def _point(ctx: OpContext, args: dict[str, Any], ref_key: str, x_key: str, y_key: str) -> Any:
-    """A ref OR a coordinate pair -> ``(x, y)``, or a refusal dict."""
-    ref = args.get(ref_key)
-    if ref is not None:
-        resolved = await _resolve(ctx, ref)
-        if not resolved["ok"]:
-            return resolved
-        return resolved["x"], resolved["y"]
-    x, y = _number(args.get(x_key)), _number(args.get(y_key))
-    if x is None or y is None or x < 0 or y < 0:
-        return refusal(
-            "bad_target",
-            f"give either `{ref_key}` from a snapshot or non-negative `{x_key}`,`{y_key}` pixels",
-        )
-    return x, y
 
 
 async def _wait_for_commit(
@@ -889,6 +872,9 @@ async def _with_frames(ctx: OpContext, nodes: list[Any]) -> list[Any]:
             # landing drops what was read.
             if read is not None and not await _frame_url_allowed(ctx, await frames.url(frame_id)):
                 read = None
+            if read is not None and await frames.held(frame_id):
+                # It came to be in a secret field meanwhile: nothing it shows is listed.
+                read, n = None, {**n, "name": ""}
         head = {k: v for k, v in n.items() if k != "slot"}
         if read is None:
             head["state"] = {"unread": True}
@@ -1032,68 +1018,13 @@ async def _read(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-async def _click(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
-    point = await _point(ctx, args, "ref", "x", "y")
-    if isinstance(point, dict):
-        return point
-    x, y = point
-    button = args.get("button", "left")
-    if button not in _MOUSE_BUTTONS:
-        return refusal("bad_button", f"button must be one of {sorted(_MOUSE_BUTTONS)}")
-    clicks = args.get("clicks", 2 if args.get("doubleClick") else 1)
-    if clicks not in (1, 2, 3) or isinstance(clicks, bool):
-        return refusal("bad_clicks", "clicks must be 1, 2 or 3")
-    await _step(ctx, f"Click {args.get('ref') or f'({x:.0f}, {y:.0f})'}")
-    await ctx.helper("click", x=x, y=y, button=button, clicks=clicks)
-    return {"ok": True, "x": x, "y": y, "button": button, "clicks": clicks, "ref": args.get("ref")}
-
-
-async def _hover(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
-    point = await _point(ctx, args, "ref", "x", "y")
-    if isinstance(point, dict):
-        return point
-    x, y = point
-    await _step(ctx, f"Hover {args.get('ref') or f'({x:.0f}, {y:.0f})'}")
-    await ctx.helper("mouse_move", x=x, y=y)
-    return {"ok": True, "x": x, "y": y, "ref": args.get("ref")}
-
-
-async def _drag(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
-    start = await _point(ctx, args, "ref", "x", "y")
-    if isinstance(start, dict):
-        return start
-    end = await _point(ctx, args, "to_ref", "to_x", "to_y")
-    if isinstance(end, dict):
-        return end
-    await _step(ctx, "Drag")
-    await ctx.helper("drag", x=start[0], y=start[1], to_x=end[0], to_y=end[1])
-    return {"ok": True, "from": list(start), "to": list(end)}
-
-
-async def _scroll(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
-    dx = _number(args.get("dx")) or 0.0
-    dy = _number(args.get("dy"))
-    if dy is None:
-        dy = float(SCROLL_DEFAULT_PX)
-    if args.get("ref") is not None or args.get("x") is not None or args.get("y") is not None:
-        point = await _point(ctx, args, "ref", "x", "y")
-        if isinstance(point, dict):
-            return point
-        x, y = point
-    else:
-        info = await ctx.helper("page_info")
-        if not isinstance(info, dict) or "w" not in info:
-            return refusal("page_error", "could not read the viewport size")
-        x, y = float(info["w"]) / 2, float(info["h"]) / 2
-    await _step(ctx, "Scroll")
-    await ctx.helper("scroll", x=x, y=y, dy=dy, dx=dx)
-    return {"ok": True, "x": x, "y": y, "dx": dx, "dy": dy}
-
-
 async def _focus_ref(ctx: OpContext, ref: Any) -> dict[str, Any] | None:
     """Focus *ref* before typing; the refusal, or ``None`` once it holds focus."""
     if not _is_ref(ref):
         return refusal("bad_ref", f"not a valid ref: {ref!r}; call snapshot first")
+    # The browser scrolls to what gets focus, and again to the caret as text comes in.
+    if refused := await _checks().refuse_refs(ctx, ref):
+        return refused  # type: ignore[no-any-return]
     focused = await _page(ctx, "focus", ref)
     if not isinstance(focused, dict) or not focused.get("ok"):
         code = focused.get("code") if isinstance(focused, dict) else None
@@ -1367,14 +1298,20 @@ async def _select_option(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]
         values = [str(raw)]
     if not values:
         return refusal("bad_values", "select_option needs `values` (a list) or `value`")
+    if refused := await _checks().refuse_refs(ctx, ref):
+        return refused  # type: ignore[no-any-return]
     await _step(ctx, f"Select in {ref}")
+    held = await _checks().ref_held(ctx, ref)
     result = await _page(ctx, "selectOption", ref, values)
     if not isinstance(result, dict) or not result.get("ok"):
         code = result.get("code") if isinstance(result, dict) else None
         if code == "not_select":
             return refusal("not_select", f"ref {ref} is not a <select> element")
         return refusal("ref_stale", f"ref {ref} is not on the current page; re-snapshot")
-    return {"ok": True, "ref": ref, "selected": result.get("selected", [])}
+    selected = result.get("selected", [])
+    if held or await _checks().ref_held(ctx, ref):
+        selected = [""] * len(selected)  # as the walker answers for a choice in such a field
+    return {"ok": True, "ref": ref, "selected": selected}
 
 
 async def _wait_for(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1451,7 +1388,8 @@ def _screenshot_path(ctx: OpContext) -> Path:
 
 async def _shot_clip(ctx: OpContext, options: dict[str, Any]) -> tuple[list[float] | None, str]:
     """The viewport box ``[x, y, width, height]`` to photograph, or ``None`` for the
-    page itself, and a note when ``ref`` could not be used and the page is taken."""
+    page itself, and a note when ``ref`` could not be used and the page is taken. One in a
+    page the session may not use raises its refusal: another picture is no answer to it."""
     if "region" in options:
         return options["region"], ""
     if "ref" not in options:
@@ -1459,7 +1397,11 @@ async def _shot_clip(ctx: OpContext, options: dict[str, Any]) -> tuple[list[floa
     ref = options["ref"]
     resolved = await _resolve(ctx, ref)
     if not resolved["ok"]:
-        return None, f"`ref` {ref} ignored: it is not on the current page; re-snapshot"
+        if resolved["code"] == "site_not_allowed":
+            raise _PageRefused(resolved)
+        gone = resolved["code"] in ("ref_stale", "bad_ref")
+        why = "it is not on the current page; re-snapshot" if gone else resolved["error"]
+        return None, f"`ref` {ref} ignored: {why}"
     width, height = resolved.get("w"), resolved.get("h")
     if not width or not height:
         return None, f"`ref` {ref} ignored: the element has no size; re-snapshot"
@@ -1809,6 +1751,16 @@ def _helper_op(name: str) -> Callable[[OpContext, dict[str, Any]], Awaitable[dic
     return run
 
 
+def _pointer_op(name: str) -> Callable[[OpContext, dict[str, Any]], Awaitable[dict[str, Any]]]:
+    """``browser_harness.pointer_ops``'s *name*, resolved at call time: it imports this module."""
+
+    async def run(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
+        module = importlib.import_module("kiro_crew.browser_harness.pointer_ops")
+        return await getattr(module, name)(ctx, args)  # type: ignore[no-any-return]
+
+    return run
+
+
 async def _upload(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     """``browser_harness.upload``, resolved at call time: it imports this module."""
     module = importlib.import_module("kiro_crew.browser_harness.upload")
@@ -1881,9 +1833,9 @@ _HANDLERS: dict[str, Callable[[OpContext, dict[str, Any]], Awaitable[dict[str, A
     "back": _back,
     "snapshot": _snapshot,
     "read": _read,
-    "click": _click,
-    "drag": _drag,
-    "scroll": _scroll,
+    "click": _pointer_op("click"),
+    "drag": _pointer_op("drag"),
+    "scroll": _pointer_op("scroll"),
     "type": _type,
     "fill": _helper_op("fill"),
     "dispatch_key": _helper_op("dispatch_key"),
@@ -1891,7 +1843,7 @@ _HANDLERS: dict[str, Callable[[OpContext, dict[str, Any]], Awaitable[dict[str, A
     "wait_for_network_idle": _helper_op("wait_for_network_idle"),
     "paste": _paste,
     "press_key": _press_key,
-    "hover": _hover,
+    "hover": _pointer_op("hover"),
     "select_option": _select_option,
     "upload": _upload,
     "wait_for": _wait_for,
