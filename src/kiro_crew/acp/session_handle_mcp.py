@@ -81,6 +81,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.config.paths import kiro_home
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kas_watch_census import WatchedTree, describe, heavy_trees
 
 if TYPE_CHECKING:
@@ -1675,7 +1676,14 @@ def _offer_mcp_sign_in(self: AcpSessionHandle) -> None:
                 from kiro_crew import mcp_grant_kas
 
                 names = mcp_grant_kas.kas_saved_sign_in_names(url)
-                if name in self._mcp_sign_in_kept_apart or secrets.holds_apart(names):
+                if runtime_fabric_on():
+                    # It may only have taken its place in line, and then holds nothing yet.
+                    from kiro_crew.acp import kas_mcp_sign_in_line_fabric as line  # noqa: PLC0415
+
+                    kept = name in self._mcp_sign_in_kept_apart
+                    offer = line.Offer(frozenset(names), kept)
+                    line.note_offer(self._runtime, self._session_id, name, offer)
+                elif name in self._mcp_sign_in_kept_apart or secrets.holds_apart(names):
                     # The reset is sent by a task begin() created, which runs only
                     # once this call returns, so the names are apart before it, and
                     # that task takes the hold to end it (``_run_mcp_sign_in``).
