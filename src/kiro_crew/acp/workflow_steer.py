@@ -277,10 +277,16 @@ def note_unrun(reader: Any) -> None:
     note_refused(reader, STEER_ORIGIN_USER)
 
 
-def forget_refused(reader: Any) -> None:
-    """*reader*'s last waiting message was cancelled, so no turn has to end for it."""
+def forget_refused(reader: Any, texts: Iterable[str] = ()) -> None:
+    """A waiting message was cancelled. *texts* are the forms its steer may have had: with
+    no other refused message left, no turn has to end for one. None given: nothing waits.
+    """
     state = _state(reader)
-    if state is not None:
+    if state is None:
+        return
+    keys = {hash(text.strip()) for text in texts}
+    state.refused -= keys
+    if not keys or not state.refused:
         _forget(state)
 
 
