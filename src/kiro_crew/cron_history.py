@@ -671,14 +671,6 @@ class CronHistoryStore:
             raise ValueError(f"Path traversal blocked: {job_id!r}")
         return path
 
-    def job_ids_with_files(self) -> list[str]:
-        """The job ids a run-history file is named for, from a plain folder listing (no file opened)."""
-        try:
-            names = os.listdir(self._dir)
-        except FileNotFoundError:  # any other listing failure raises: no twin goes unseen
-            return []
-        return [name[: -len(".jsonl")] for name in names if name.endswith(".jsonl")]
-
     def _lock_path(self) -> Path:
         return self._dir / ".history.lock"
 

@@ -10,7 +10,6 @@ never imports it.
 from __future__ import annotations
 
 import asyncio
-import re
 import sys
 from datetime import datetime, timezone
 from typing import Any
@@ -190,25 +189,6 @@ async def api_cron_run(request: web.Request) -> web.Response:
             state.crons.raise_if_store_unreadable()
         except CronStoreUnreadable as exc:
             return _cron_unreadable_response(exc)
-    # An id main's trigger refused (not 6 to 12 hex) shares its history file on a case-insensitive
-    # disk with a twin, stored or left in history; checked before the missing-job path.
-    if re.fullmatch(r"[a-f0-9]{6,12}", job_id) is None:
-        ids = [other.id for other in state.crons.list_jobs(include_disabled=True)]
-        try:
-            ids += await asyncio.to_thread(state.crons.get_history().job_ids_with_files)
-        except OSError:  # a folder that cannot be listed could hide a twin, so nothing runs
-            unread = "the run history folder could not be read, so this job cannot run by hand"
-            return web.json_response({"error": unread, "code": "history_unreadable"}, status=422)
-        if any(other != job_id and other.casefold() == job_id.casefold() for other in ids):
-            return web.json_response(
-                {
-                    "error": "a stored job or run-history file has an id that differs from this "
-                    "one only in letter case, so this job cannot be run by hand",
-                    "code": "case_twin",
-                },
-                status=422,
-            )
-    if not job:
         return await _run_target_missing(state, job_id)
     # Admitted under the person who asked for it, as their own turns are.
     initiator = await run_initiator(request)

@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
@@ -19,7 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from aiohttp import ClientSession, web
+from aiohttp import web
 from aiohttp.test_utils import TestServer
 from loopback_servers import LoopbackHTTPServer
 
@@ -237,48 +236,15 @@ def test_cli_trigger_refuses_capital_letters_before_any_request(run_route, capsy
     assert _RunHandler.seen == []
 
 
-_SAYS = {
-    "case_twin": "a stored job or run-history file has an id that differs from this one only in "
-    "letter case, so this job cannot be run by hand",
-    "history_unreadable": "the run history folder could not be read, so this job cannot run by hand",
-}
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("stored", "leftover", "asked", "refusal", "twin"),
-    [
-        (("daily-report", "Daily-Report"), None, "daily-report", "case_twin", 422),  # no history
-        (
-            ("Daily-Report",),
-            "Daily-Report",
-            "daily-report",
-            "case_twin",
-            200,
-        ),  # not stored, twin is
-        (("daily-report",), "Daily-Report", "daily-report", "case_twin", 422),  # a removed twin's
-        (("daily-report",), None, "daily-report", None, 422),  # a lone carried-over id runs
-        (("abc123", "ABC123"), None, "abc123", None, 404),  # main's grammar keeps main's behaviour
-        ((), "AB", "ab", "case_twin", 404),  # hex, but too short for main's trigger
-        (("daily-report",), "/", "daily-report", "history_unreadable", 422),  # folder unlistable
-    ],
-)
-async def test_run_route_refuses_a_carried_over_id_with_a_case_twin(
-    tmp_path, capsys, stored, leftover, asked, refusal, twin
-):
-    """A carried-over id is refused whenever a stored job or leftover history differs only in case."""
+async def test_run_route_runs_a_carried_over_id(tmp_path, capsys):
+    """The CLI trigger reaches the real run route, which starts a stored carried-over job."""
     from kiro_crew.cli_commands import _cron
 
     store = CronHistoryStore(base_dir=tmp_path / "history")
-    if leftover == "/":  # a file where the folder should be: listing it raises an OSError
-        store._dir.rmdir()
-        store._dir.write_text("")
-    elif leftover:
-        store._job_path(leftover).write_text('{"started_at": 1e9}\n')
-    jobs = {i: SimpleNamespace(id=i, name=f"name-{i}") for i in stored}
+    jobs = {"daily-report": SimpleNamespace(id="daily-report", name="name-daily-report")}
     crons = MagicMock(spec=CronService, get_history=lambda: store)
     crons.get_job_async = AsyncMock(side_effect=jobs.get)
-    crons.list_jobs.return_value = list(jobs.values())
     app = web.Application()
     app["state"] = MagicMock(crons=crons)
     app.router.add_post("/api/crons/{job_id}/run", api_cron_run)
@@ -287,19 +253,12 @@ async def test_run_route_refuses_a_carried_over_id_with_a_case_twin(
         with (
             patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
             patch("kiro_crew.cli_commands.resolve_client_port_ex", lambda _c: (server.port, True)),
-            pytest.raises(SystemExit) if refusal else nullcontext() as exited,
         ):
-            await asyncio.to_thread(_cron, argparse.Namespace(cron_action="trigger", job_id=asked))
-        ran = crons.trigger_run.call_count
-        async with ClientSession() as http:  # the twin's own spelling, which the CLI refuses
-            async with http.post(server.make_url("/api/crons/Daily-Report/run")) as reply:
-                answer = (reply.status, await reply.json())
-    out = "".join(capsys.readouterr())
-    ok = f"Triggered job: name-{asked} ({asked})\n"
-    told = (1, f"Error: HTTP 422: {_SAYS[refusal]}\n", 0) if refusal else (0, ok, 1)
-    assert (exited.value.code if refusal else 0, out, ran) == told
-    code = refusal or "case_twin"
-    assert answer[0] == twin and (twin != 422 or answer[1] == {"error": _SAYS[code], "code": code})
+            await asyncio.to_thread(
+                _cron, argparse.Namespace(cron_action="trigger", job_id="daily-report")
+            )
+    assert "".join(capsys.readouterr()) == "Triggered job: name-daily-report (daily-report)\n"
+    assert crons.trigger_run.call_count == 1
 
 
 def test_cron_session_grammar_is_unchanged():
