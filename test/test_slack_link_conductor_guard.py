@@ -336,6 +336,51 @@ async def test_a_slot_closed_during_the_final_refusal_check_is_not_linked(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_the_link_check_and_commit_are_serialized_with_an_alias_switch(tmp_path, monkeypatch):
+    """An alias switch must not commit between the Conductor check and the write.
+
+    Alias tabs share one TranscriptBinding, so a switch on tab A changes what
+    tab B's link check reads. The final check runs in a thread, and the write
+    callback only rejects a second audience, so B can persist a named-channel
+    link for a Conductor A just switched to. The session switch lock orders
+    them: B checks and writes while holding it.
+    """
+    from kiro_crew.dashboard import chat_slack
+    from kiro_crew.dashboard.chat_slack import link_slot_to_slack
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.llm_helpers_parts.model_fallback import slot_switch_session_lock
+
+    state = _state(tmp_path, monkeypatch)
+    slot = state.get_slot("s1")
+    alias = state.get_or_create_slot("s2", linked_session_key=slot_history_key(slot))
+    assert alias._binding is slot._binding
+    switch_lock = slot_switch_session_lock("dashboard:s1")
+
+    real_refusal = chat_slack._conductor_link_refusal
+    calls = {"n": 0}
+
+    def checked_refusal(*args):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            assert switch_lock.locked(), "the final Conductor check ran outside the switch lock"
+        return real_refusal(*args)
+
+    real_link_slack = state.link_slack
+
+    def checked_link(*args, **kwargs):
+        assert switch_lock.locked(), "the link committed outside the switch lock"
+        return real_link_slack(*args, **kwargs)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_slack._conductor_link_refusal", checked_refusal)
+    monkeypatch.setattr(state, "link_slack", checked_link)
+
+    result = await link_slot_to_slack(state, slot, channel=CHANNEL, backfill=False)
+    assert result["ok"] is True
+    assert calls["n"] == 2
+    assert state.sessions.get_slack_link("dashboard:s1")[0] == "newts"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("channel_type", ["telegram", "discord"])
 async def test_a_slack_link_then_a_mirror_cannot_both_persist(tmp_path, monkeypatch, channel_type):
     from chat_mirror_helpers import _fake_transport, _make_mirror_app

@@ -46,6 +46,7 @@ from kiro_crew.dashboard.state import (
     _expected_binding,
     _log_task_exception,
 )
+from kiro_crew.llm_helpers_parts.model_fallback import slot_switch_session_lock
 from kiro_crew.messaging.display_safety import SLACK_MARKDOWN_LINK
 from kiro_crew.messaging.link import SLACK_NAMESPACE
 from kiro_crew.messaging.outbound_files import is_remote_destination
@@ -841,7 +842,10 @@ async def link_slot_to_slack(
         closed = False
         pin_denied = False
         try:
-            async with slot._lock:
+            # Alias tabs share a TranscriptBinding but hold different slot
+            # locks, so hold the session switch lock (in the switch's own order:
+            # slot._lock, then session) across the off-loop check and the write.
+            async with slot._lock, slot_switch_session_lock(session_key):
                 if not slot_is_live(state, slot):
                     closed = True
                 else:
