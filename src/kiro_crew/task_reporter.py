@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import inspect
 import logging
 import os
@@ -12,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Awaitable, Callable, Protocol, Union, cast
 
-from kiro_crew import git_coord
+from kiro_crew import git_coord, platform_compat
 from kiro_crew.safety_override import safety_override
 from kiro_crew.security import redact_exfiltration_urls
 from kiro_crew.task_models import (
@@ -175,30 +176,24 @@ def _rewrite_in_place(path: Path, text: str) -> None:
     checkpoint changes.
 
     Only a regular file is written. The spec folder is one an agent session may
-    write, so the name can hold a symbolic link, whose target this would
-    overwrite, or a FIFO, whose open would wait for a reader. Either is refused
-    with a warning and left as it is.
+    write, so the name can hold a link, whose target this would overwrite, or a
+    FIFO. The open refuses a link at the name, on Windows too, and it is
+    read-write, so a FIFO opens without waiting for a reader and the check on
+    the descriptor refuses it. A link, a FIFO or a directory at the name is
+    logged as a warning and left as it is.
     """
     # The newline translation ``Path.write_text`` applies, so the bytes match it.
     data = text.replace("\n", os.linesep).encode("utf-8")
     refused = "Progress not saved: %r is not a regular file"
     try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
-            logger.warning(refused, str(path))
-            return
-    except FileNotFoundError:
-        pass  # Nothing is there yet: the open below creates the file.
-    # Windows has neither flag, so the check above is its only refusal. Where
-    # they exist, they and the check on the descriptor also refuse a link or a
-    # FIFO put there after that check.
-    flags = (
-        os.O_WRONLY
-        | os.O_CREAT
-        | getattr(os, "O_BINARY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-    )
-    fd = os.open(path, flags, 0o666)
+        fd = platform_compat.open_create_no_reparse(path, 0o666)
+    except OSError as exc:
+        # ELOOP is the open's refusal of a link. A directory fails with the
+        # platform's own error, so it is told apart by looking at the name.
+        if exc.errno != errno.ELOOP and not path.is_dir():
+            raise
+        logger.warning(refused, str(path))
+        return
     with open(fd, "wb") as fh:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             logger.warning(refused, str(path))
