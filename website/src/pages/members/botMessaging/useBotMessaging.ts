@@ -376,7 +376,11 @@ export const botMessagingView = {
   /** *bot*'s own chat is on screen in place of its home channel. */
   showFallback(bot: string) { if (!view.fallback.includes(bot)) setView({ fallback: [...view.fallback, bot] }) },
   /** The reader pressed Open: *bot*'s home channel takes its chat's place. */
-  openHome(bot: string) { if (view.fallback.includes(bot)) setView({ fallback: view.fallback.filter(b => b !== bot) }) },
+  openHome(bot: string) {
+    if (!view.fallback.includes(bot)) return
+    // Open shows the channel itself, never a transcript left selected earlier.
+    setView({ fallback: view.fallback.filter(b => b !== bot), ...(view.transcript === bot ? { transcript: null, answer: false } : {}) })
+  },
   /** The page closed: the next visit opens each home channel as usual. */
   endVisit() { if (view.fallback.length) setView({ fallback: [] }) },
 }

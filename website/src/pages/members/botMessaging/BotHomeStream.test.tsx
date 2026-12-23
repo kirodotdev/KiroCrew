@@ -4,7 +4,7 @@
  * the reader), no read mark while covered, a 404 open keeps today's chat and any
  * other failure is said, and with the Feature Preview off nothing asks the home route.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { render, screen, act, cleanup, fireEvent, within, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -177,12 +177,16 @@ describe('Bot home stream', () => {
       const line = await screen.findByTestId('bot-home-status-line')
       await act(async () => { fireEvent.click(within(within(line).getByTestId('bot-home-stop')).getByTestId('stop-button-armed')) })
     }
+    // requestStop's soft-stop debounce reads the clock: pin it, then move it.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(Date.UTC(2026, 11, 23, 12, 0, 0))
     const first = render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'tool', label: 'Running tests' }} />, { wrapper: wrap })
     await press()
     await waitFor(() => expect(soft).toHaveBeenCalledTimes(1))
     first.unmount()
-    // Past requestStop's soft-stop debounce (SOFT_STOP_DEBOUNCE_MS), which would swallow the press.
-    await act(async () => { await new Promise(r => setTimeout(r, SOFT_STOP_DEBOUNCE_MS + 50)) })
+    // Past the debounce (SOFT_STOP_DEBOUNCE_MS), which would swallow the press.
+    vi.setSystemTime(Date.UTC(2026, 11, 23, 12, 0, 0) + SOFT_STOP_DEBOUNCE_MS + 50)
     render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'tool', label: 'Running tests' }} />, { wrapper: wrap })
     await press()
     await waitFor(() => expect(soft).toHaveBeenCalledTimes(2))
@@ -353,6 +357,17 @@ describe('Bot home stream', () => {
     act(() => { botMessagingView.endVisit() })
     const next = renderHook(() => useBotHomeStream('momo'), { wrapper: w })
     await waitFor(() => expect(next.result.current.channel).toBe('home-momo'))
+  })
+
+  it('Open shows the channel even when the Bot\'s transcript was left selected', async () => {
+    vi.spyOn(botMessagingApi, 'openHome').mockRejectedValueOnce(new ApiError(503, 'starting', ''))
+    act(() => { botMessagingView.setTranscript('momo') })
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.error).not.toBeNull())
+    await act(async () => { result.current.retry() })
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    act(() => { botMessagingView.openHome('momo') })
+    expect(result.current).toMatchObject({ channel: 'home-momo', transcript: false })
   })
 
   it('says the channel is ready with Open, which leaves the Bot chat\'s parked draft where it is', async () => {
