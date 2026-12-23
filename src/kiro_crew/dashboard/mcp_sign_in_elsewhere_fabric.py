@@ -267,9 +267,12 @@ def worker_needs(
 
 
 async def _tell_worker_needs(state: DashboardState, slot: _ChatSlot, servers: list[str]) -> None:
+    from kiro_crew.dashboard.state import load_window_off_loop
+
     try:
         told = [server for server in servers if await _tell_conductor(state, slot, server, "")]
         if told:
+            await load_window_off_loop(slot)
             _say_how(state, slot, told)
     except Exception:  # noqa: BLE001 - an informational row
         logger.warning("Failed to tell a conductor of a sign-in", exc_info=True)
@@ -309,11 +312,15 @@ async def _tell_conductor(
     from kiro_crew import session_ledger, work_ledger
     from kiro_crew.dashboard.handlers.work_ledger import _worker_slot
     from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
+    from kiro_crew.dashboard.state import load_window_off_loop
 
     binding = await asyncio.to_thread(work_ledger.read_binding, session_ledger.ledger_key(slot.key))
     key = binding[0] if binding is not None else str(slot._created_by or "")
     conductor = _worker_slot(state, key) if key else None
     if conductor is None or conductor is slot:
+        return None
+    await load_window_off_loop(conductor)  # the row below is appended to its messages
+    if state._slots.get(conductor.key) is not conductor:
         return None
     # Kept on the worker: a conductor of many workers would drop its oldest marks.
     marks = {

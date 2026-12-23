@@ -702,3 +702,23 @@ def test_rf_row_32_a_card_whose_engine_closed_says_open_a_new_chat(monkeypatch, 
         meta = slot.messages[0]["meta"]
         assert (meta["failed"], meta["error"]) == (True, error)
         assert meta.get("new_chat", False) is new_chat
+
+
+@pytest.mark.asyncio
+async def test_a_conductors_pending_window_is_loaded_before_its_row(
+    runtime_fabric_on, monkeypatch, bound
+):
+    """A restored conductor's rows are still on disk: the read stays off the loop."""
+    from kiro_crew.dashboard import state as dashboard_state
+
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Plan", s2="Fix the parser")
+    loaded: list[tuple[str, int]] = []
+
+    async def load(slot: Any) -> None:
+        loaded.append((slot.key, len(slot.messages)))
+
+    monkeypatch.setattr(dashboard_state, "load_window_off_loop", load)
+    world.running("s2", 2)
+    await world.show("s2", "remote")
+
+    assert loaded == [("chat-s1", 0)] and world.told("s1") == [_worker_row("Fix the parser")]
