@@ -31,7 +31,6 @@ from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeDead
 from kiro_crew.agent_sdk.context import ContextStreamEvent
 from kiro_crew.config import live
-from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
