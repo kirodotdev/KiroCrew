@@ -33,6 +33,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
 
 logger = logging.getLogger("kiro_crew.mcp_gateway.http_front")
@@ -59,6 +60,15 @@ _ENDED_MAX = 16384
 _ENDED_READ_MAX = 2 * _ENDED_MAX * 68
 
 
+#: Beside each open's own flags. Windows has none of the first three.
+_OPEN_FLAGS = (
+    getattr(os, "O_CLOEXEC", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
 def ended_path(socket_path: Any) -> Path:
     """Where the daemon serving *socket_path* keeps the sessions not to be rebuilt."""
     return Path(f"{socket_path}.mcp-ended")
@@ -71,11 +81,11 @@ def _ended_key(grant: Any, session_id: str) -> tuple[str, str]:
 def _read(path: Path) -> list[tuple[str, str]]:
     """The ids at *path*, in the order written. ``OSError`` when they cannot be read whole."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | _OPEN_FLAGS)
     except FileNotFoundError:
         return []
     with os.fdopen(fd, encoding="ascii", errors="replace") as f:
-        text = f.read(_ENDED_READ_MAX + 1)
+        text = bounded_read(f, _ENDED_READ_MAX + 1)
     if len(text) > _ENDED_READ_MAX:
         raise OSError(errno.EFBIG, "too long", str(path))
     # A line cut short belongs to a write that was never acknowledged.
@@ -103,7 +113,7 @@ def _append(path: Path, key: tuple[str, str]) -> None:
     # On a line of its own whatever a failed write left before it. Written to the file, not
     # synced: the engines whose ids these are do not outlive the host.
     line = f"\n{key[0]} {key[1]}\n".encode("ascii")
-    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | _OPEN_FLAGS
     with _ENDED_LOCK:
         fd = os.open(path, flags, 0o600)
         try:
