@@ -197,4 +197,24 @@ async def test_a_grant_during_a_start_marks_the_session_that_start_registers(mon
     marked.mark_mcp_config_changed.assert_called_once_with()
 
     sessions._has_allocation_reservation = lambda _key: False
+    sessions.get_provider = lambda _key: None
     await grant._mark_once_started(sessions, "k")  # no start under way: its next one reads it
+
+
+async def test_a_start_that_ends_between_two_looks_is_marked_too(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    session = MagicMock()
+    looks = [True]  # the start is under way at the first look alone
+
+    def under_way(_key: str) -> bool:
+        return bool(looks and looks.pop())
+
+    answers = iter([None, session])
+    sessions = SimpleNamespace(
+        _has_allocation_reservation=under_way, get_provider=lambda _key: next(answers)
+    )
+    monkeypatch.setattr(grant, "_START_LOOK_SECS", 0)
+    await grant._mark_once_started(sessions, "k")
+    session.mark_mcp_config_changed.assert_called_once_with()
