@@ -148,8 +148,7 @@ def _refuse_override_answer(
     pane, whose allow would outlive its one call), named by the card's
     coordinator target (slot and instance).
     """
-    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
-    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+    from kiro_crew.dashboard.session_approvals import owners_press
 
     record = (getattr(state, "_pending_approvals", None) or {}).get(approval_id)
     card = is_override_record(record)
@@ -163,12 +162,7 @@ def _refuse_override_answer(
         code = "deny_override_not_offered"
     elif card and action == "approve":
         code = "deny_override_card_answer"
-    elif wants and (
-        request.get("app")
-        or request.get("internal_auth") is True
-        or relayed_by_pane(request)
-        or not is_host_owner_dashboard_request(request)
-    ):
+    elif wants and not owners_press(request):
         code, status = "deny_override_owner_only", 403
     elif wants and request.query.get("origin") != "coordinator":
         code, status = "deny_override_instance_required", 400
@@ -207,13 +201,18 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
 
-    async def _response_id(request: web.Request, shared_decisions: Any) -> tuple[str, bool]:
-        """The click's ``response_id`` from the decide body, and whether it is valid."""
+    from kiro_crew.dashboard import session_approvals
+
+    async def _click(request: web.Request, shared_decisions: Any) -> tuple[str, bool, bool]:
+        """The click's ``response_id`` from the decide body, whether it is valid, and whether
+        the click says yes for the session (``session_approvals.says_session``)."""
         try:
             raw_body = await request.json() if request.can_read_body is True else {}
         except ValueError:
             raw_body = {}
-        return shared_decisions.read_response_id(raw_body if isinstance(raw_body, dict) else {})
+        body = raw_body if isinstance(raw_body, dict) else {}
+        for_session = action == "approve" and session_approvals.says_session(request, body)
+        return (*shared_decisions.read_response_id(body), for_session)
 
     if "origin" in request.query:
         # Dynamic Dashboard echoes the inventory record's origin, exact slot and
@@ -253,7 +252,7 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.interaction_coordinator import settled_coordinator_target
         from kiro_crew.shared_crew import decisions as shared_decisions
 
-        response_id, response_id_ok = await _response_id(request, shared_decisions)
+        response_id, response_id_ok, for_session = await _click(request, shared_decisions)
         if not response_id_ok:
             return web.json_response(
                 {"error": "invalid response_id", "code": "invalid_response_id"}, status=400
@@ -279,6 +278,8 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
         if current == instance and (future is None or future.done()):
             reply = None
         elif current == instance:
+            if for_session:
+                session_approvals.note_session_yes(future)
             reply = shared_decisions.resolve_state_approval(
                 state, request, approval_id, allow, decision, response_id
             )
@@ -320,7 +321,8 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
         # with the winning decision, a retry of the same click replays it.
         from kiro_crew.shared_crew import decisions as shared_decisions
 
-        response_id, response_id_ok = await _response_id(request, shared_decisions)
+        # An answer by id alone names no card, so its yes covers the one call.
+        response_id, response_id_ok, _ = await _click(request, shared_decisions)
         if not response_id_ok:
             return web.json_response(
                 {"error": "invalid response_id", "code": "invalid_response_id"}, status=400

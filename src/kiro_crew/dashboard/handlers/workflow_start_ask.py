@@ -8,8 +8,8 @@ its ``workflow_rerun_subtree`` call reach the launch routes with the internal se
 and :func:`model_start_refusal` answers before the run is admitted. The rungs are
 ``subagent_manager.admission.start_rungs.admitting_rung``; past them, ONE prompt goes
 through the manager's spawn approval callback, on the surface that shows the session
-that asked (a step of a running workflow asks in the chat that started the run), and
-it stays open as long as a spawn's prompt does. A start a non-owner's channel turn asks
+that asked (a step of a running workflow asks in the chat that started the run, whose
+Trust or YOLO answers it), and it stays open as long as a spawn's prompt does. A start a non-owner's channel turn asks
 for (``messaging.owner_grants``) climbs none of the owner's rungs (YOLO, a trusted
 session, the spawn hook), and its prompt is asked under that mark, as its spawn's
 is. A start nobody approves is not run, and
@@ -47,11 +47,14 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
 from kiro_crew.validation import ASK_WAIT_SLICE_SECS
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.workflow_step_mode import RunLaunch
 
 logger = logging.getLogger(__name__)
 
@@ -163,8 +166,8 @@ def _fingerprint(request: web.Request, body: Any) -> str:
 class Arrival:
     """What the asking turn lends the rungs, read when the request arrives (:func:`read_arrival`)."""
 
-    #: The turn follows its chat's mode: that chat's own YOLO alone admits.
-    follows: bool
+    #: The launch the start makes: the session it follows, and whether the turn follows it.
+    launch: RunLaunch
     #: The turn's sender is denied the owner's grants (``messaging.owner_grants``).
     withheld: bool
 
@@ -175,37 +178,35 @@ def read_arrival(request: web.Request) -> Arrival:
     Read before the route's first await: a turn that ends meanwhile must not lend its
     successor's answer.
     """
-    from kiro_crew.dashboard import deny_override
     from kiro_crew.dashboard.handlers._shared import _run_of_key
+    from kiro_crew.dashboard.workflow_step_mode import RunLaunch, launch_read
     from kiro_crew.messaging import owner_grants
 
-    if request.get("internal_auth") is not True:
-        return Arrival(follows=False, withheld=False)  # never asks (model_start_refusal)
-    state = request.app["state"]
     session_key = request.headers.get("X-Session-Key", "")
+    if request.get("internal_auth") is not True:
+        # It never asks (model_start_refusal).
+        return Arrival(launch=RunLaunch(None, session_key), withheld=False)
+    state = request.app["state"]
     return Arrival(
-        follows=deny_override.spawned_child_follows_chat_mode(state, session_key),
+        launch=launch_read(state, session_key),
         withheld=owner_grants.dispatch_withheld(state, session_key, run_of_key=_run_of_key),
     )
 
 
 def _rung(manager: Any, session_key: str, arrival: Arrival) -> str:
     """The spawn rung that starts this request now, read as the spawn gate reads it."""
-    from kiro_crew.dashboard import deny_override
     from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung, lineage_root
 
     admission = getattr(manager, "_admission", None)
     run_id = admission.taskq_parent_id_for(session_key) if admission is not None else ""
-    flag = deny_override.SPAWN_FOLLOWS_CHAT_MODE.set(arrival.follows)
-    try:
-        return admitting_rung(
-            manager,
-            session_key,
-            lineage_root(manager, session_key, run_id),
-            owner_grants=not arrival.withheld,
-        )
-    finally:
-        deny_override.SPAWN_FOLLOWS_CHAT_MODE.reset(flag)
+    return admitting_rung(
+        manager,
+        session_key,
+        lineage_root(manager, session_key, run_id),
+        owner_grants=not arrival.withheld,
+        follows=arrival.launch.follows,
+        job_answers=lambda: arrival.launch.answer().with_no_chat,
+    )
 
 
 async def _decide(
@@ -215,19 +216,22 @@ async def _decide(
     session_key: str,
     tool: str,
     state: Any,
-    withheld: bool,
+    arrival: Arrival,
 ) -> str:
     """Wait on the prompt; ``""`` for a yes, else the refusal code."""
+    from kiro_crew.dashboard.deny_override import asking_for_session
     from kiro_crew.messaging import owner_grants
     from kiro_crew.subagent import SpawnApprovalUnreachable
     from kiro_crew.subagent_backend_guards import run_origin
     from kiro_crew.subagent_host_decision import HostSpawnDecision
 
     try:
-        # The approver reads the mark, as for a spawn's prompt (``_spawn_with_approval``).
-        answer = await owner_grants.asked_about(
-            withheld, ask(request_id, reason, run_origin(session_key, state) or session_key)
-        )
+        # The approver reads both marks, as for a spawn's prompt (``_spawn_with_approval``).
+        withheld = arrival.withheld
+        with asking_for_session("" if withheld else arrival.launch.lender or ""):
+            answer = await owner_grants.asked_about(
+                withheld, ask(request_id, reason, run_origin(session_key, state) or session_key)
+            )
     except SpawnApprovalUnreachable:
         logger.warning(
             "Workflow start refused: the approval prompt reached no surface that could "
@@ -386,7 +390,7 @@ async def model_start_refusal(
         tool=tool,
         fingerprint=fingerprint,
         decision=asyncio.ensure_future(
-            _decide(ask, request_id, reason, session_key, tool, state, arrival.withheld)
+            _decide(ask, request_id, reason, session_key, tool, state, arrival)
         ),
     )
     _PARKED[request_id] = parked

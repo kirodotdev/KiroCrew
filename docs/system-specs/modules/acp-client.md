@@ -134,6 +134,7 @@ permission deferral).
 | `acp/plan_checklist.py` | not a member owner: on a backend in `ACP_BACKENDS_PLAN_CHECKLIST` (claude, codex), the `plan` update read as a read-only checklist (see *Claude's checklist, notices and mode changes*) |
 | `acp/compaction_summary.py` | not a member owner: on a backend in `ACP_BACKENDS_COMPACTION_SUMMARY` (claude), a native compaction's summary, the `completed` event's title (see *Native adapter compaction lifecycle*) |
 | `acp/raw_sdk_tasks.py` | not a member owner: on a backend in `ACP_BACKENDS_RAW_SDK_TASKS` (claude), Claude Code's `_claude/sdkMessage` task and retry messages, which `_read_message` reads into `AcpClient._raw_sdk` (`take`) and returns to no caller, so they move no activity clock or deadline; only a dashboard chat turn draws what they made, Workflow cards through `acp/raw_sdk_workflow_cards.py` (see claude-code-provider, *Claude Code's background tasks, Workflow agents and retries*) |
+| `acp/workflow_steer.py` | not a member owner: on a backend in `ACP_BACKENDS_RAW_SDK_TASKS` (claude), whether a person's message can reach Claude while a Workflow's agents work, for `AcpClient` and `AcpSessionHandle` alike: which open calls are Claude's own, and when an agent-started turn ends for a waiting message or a Stop (see claude-code-provider, *A message sent while a Workflow's agents work*) |
 | `acp/harness_notices.py` | not a member owner: on a backend in `ACP_BACKENDS_HARNESS_NOTICES` (claude), a `notice` and a mode-changing `current_mode_update` read as notices (see *Claude's checklist, notices and mode changes*) |
 | `acp/read_path_arg.py` | not a member owner: on a backend in `ACP_BACKENDS_READ_PATH_ARG` (claude, antigravity: its `view_file` is a `read` call with `rawInput.file_path`), the argument a `read` call names its file in (`file_path`, set as `AcpEvent.read_path_arg`), for the row's image thumbnails (see claude-code-provider, *Images Claude reads*) |
 | `acp/relaunch_reload.py` | not a member owner: relaunching a live client's process and loading the same session in it, and the MCP mark a relaunch-reload harness applies at its next turn boundary (see *An MCP change applied by relaunch*) |
@@ -2209,17 +2210,17 @@ one fixture per wire (`kas/mcp-elicitation.jsonl`, synthesized, and
 `codex/mcp-elicitation-live.jsonl`, live off codex-acp 2.15.0)
 so a change to either parser shows up as an event diff.
 
-**Only a live YOLO or "Trust all tools" answers an elicitation, and only a
+**Only a live YOLO or Trust answers an elicitation, and only a
 confirm-only one.** Hooks and every other grant answer Crew's OWN tool gate, never
 an elicitation. The dashboard runner accepts, with empty content and no card (`_accept_by_grant`: one transcript line names the grant and the server's question), a
 form with no fields (the server asking "approve?") that
 `dashboard/grant_answers.elicitation_answered_by` covers: its `tool_call_id` names a
-call of the agent's own that a live YOLO or Trust approved on this turn
-(`note_grant_approved_call`, at the trust/YOLO rung of `chat_turn/tool_approval.py`,
-never for a call carrying `sub_session_id` or `native_child_call`, and only on a
-backend whose transport sets `child_calls_marked`), on a chat the owner drives from
-the dashboard, a turn the owner sent there, no card turn, and a live YOLO that
-reaches the chat or the chat's own Trust. The owner turned that grant on to stop
+call, the agent's own or a sub-agent's, that a live YOLO or Trust approved on this turn
+(`note_grant_approved_call`, at the trust/YOLO rung of `chat_turn/tool_approval.py`),
+the turn follows the chat's mode (`deny_override.turn_follows_chat_mode`: a conductor's
+send, a cron delivery, a loop or a job's wake as well as the owner's own; never one a
+Dashboard card, an app or a channel opened), and a live YOLO still reaches the chat or
+the chat is on Trust, whoever turned it on. The owner turned that mode on to stop
 being asked, and a confirm-only ask has nothing to fill in. A form that asks for
 values, a URL ask and KAS's `user_input` (always a field) wait for a person. The SEL
 row's `reason` names the grant that answered (`answered_by_` and then `yolo` or
@@ -4937,7 +4938,9 @@ stdout while no request waits. Design record:
   unset under `-1`, so `steer()` returns False while the turn reads and the
   caller queues the text as the next prompt. The dashboard's busy send button
   defaults to Steer, and a Steer-mode send falls back to its queue on that
-  False, so a message typed during the turn runs after it.
+  False, so a message typed during the turn runs after it. On claude, a turn that
+  shows only a Workflow's agents' calls then ends for that message
+  (`workflow_steer.may_end`).
 - **A prompt queues behind the turn.** `stream_unsolicited()` holds
   `_agent_turn_gate` while it reads, and keeps it until `_prompt_loop` has
   released `_turn_lock`, since `_dispatch_events` leaves that loop to the
@@ -5003,12 +5006,27 @@ with background jobs on read such a turn. Design record:
   methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
   so its answer resolves off the session queue and a poll during a turn takes none
   of that turn's frames.
+- **A wake turn takes the chat's Trust and YOLO.** A turn KAS starts when a job ends
+  is answered by the chat's Trust (a Crew Mode card trust included) and a YOLO that
+  reaches the chat, as any other turn of that chat is: an owner's chat, a conductor's
+  worker, a Bot's chat and a Bot's worker alike. A wake
+  takes neither in a chat where a Dashboard card's, an app's or an untrusted channel
+  sender's turn ran while a job of that session is left (`_wake_card_wrote`, dropped as
+  an ordinary turn opens with none: `end_outside_mark`), or that someone
+  other than the owner and its verified creator wrote in while the Shared Crew preview
+  is on (`dashboard/background_tasks.wake_takes_no_grant`, `wake_withholds_grants`;
+  `running_wake_takes_no_grant` for every check that reads the slot: Trust,
+  `yolo_reaches`, the browser's script card, a workflow step's mode and what its
+  sub-agents inherit). A chat's own YOLO reaches a wake as it reaches the chat's other
+  background turns (`turn_follows_chat_mode`). What each mode asks is the same table as
+  on any other turn ([security](security.md), "What Trust and YOLO ask, in every kind of
+  session"), deny-rule overrides included; keystone and ceiling refusals stay.
 - **A Bot's wake turn asks nobody.** Other people write in a Bot's thread, and only a
-  typed message names who may answer its turn's cards. A turn KAS starts for a job in
-  a Bot's chat, or a typed turn whose stream reads one KAS queued before its prompt
-  (`note_typed_turn`, `dashboard/background_tasks.wake_asks_nobody`), takes no Trust or YOLO
-  (`wake_follows_chat_mode`), and each permission card or MCP elicitation it would
-  raise is declined unasked with the host cause `bot_wake_no_asker`: no card is
+  typed message names who may answer its turn's cards. A card that no grant answered
+  in a turn KAS starts for a job in a Bot's chat, or in a typed turn whose stream reads
+  one KAS queued before its prompt (`note_typed_turn`,
+  `dashboard/background_tasks.wake_asks_nobody`), and each MCP elicitation it would
+  raise, is declined unasked with the host cause `bot_wake_no_asker`: no card is
   mirrored, relayed or waited on, the chat gets `WAKE_DECLINE_NOTICE`, and so does the
   Bot's linked Slack thread. A call the Bot runs without a card runs as before.
 

@@ -15,7 +15,7 @@
 //     The backend reads .local_secret only from config_dir() (the override or
 //     the default home), so this returns that single location.
 //
-// Boot-time side effects (mkdir pre-create, PYTHONPYCACHEPREFIX) use
+// Boot-time side effects (mkdir pre-create) use
 // canonicalHome() directly.
 
 const nodeOs = require("os");

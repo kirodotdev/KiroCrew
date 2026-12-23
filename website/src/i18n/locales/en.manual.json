@@ -1152,12 +1152,6 @@
       "approve_for_me_not_owners": "Approve for me is offered only in a chat you drive from here, not one linked to a channel, a schedule or an app.",
       "approve_for_me_label": "Approve for me",
       "approve_for_me_desc": "In this chat, {{productName}} can approve routine commands and file edits for you. It asks when an action needs your judgment and stops actions its rules block.",
-      "approve_for_me_detail_skip": "{{productName}} first checks each action Kiro Agent wants to approve for you: risky commands, sensitive files, your approval rules and hooks",
-      "approve_for_me_detail_direct": "Actions your own always-allow rules or a preset allow still run without {{productName}} asking",
-      "approve_for_me_detail_kept": "If a check says no, the action is blocked or you are asked",
-      "approve_for_me_detail_blocked": "Kiro Agent can also block an action itself; its row then says “Blocked by Kiro Agent”",
-      "approve_for_me_detail_off": "It stays off for messages from a channel, a schedule or anyone but you, and while an admin profile applies",
-      "approve_for_me_detail_logged": "Each action Kiro Agent approves or blocks this way is recorded in the security log",
       "approval_mode_aria": "Approval mode: {{mode}}",
       "normal_label": "Normal",
       "normal_desc": "{{productName}} can read files, search the web and run read-only shell commands on its own. It usually asks before making changes.",
@@ -1168,32 +1162,24 @@
       "trust_scope_tooltip": "Trusted by an app grant for this chat; it expires on its own. Pick Normal in this menu to end it now; the app may grant it again until you turn it off in that app.",
       "trust_desc": "This chat and the sessions it starts can run commands and edit files without asking. They still ask when a tool or safety rule needs your OK.",
       "yolo_label": "YOLO",
-      "yolo_desc": "Approves everything in this chat with no card, including deny rules you turned on.",
-      "yolo_unlocked_deny_rules": "Only two things still refuse: rules you set to the YOLO stop, and the hard floors (deleting / or your home folder, and {{productName}}'s self-protection).",
+      "yolo_desc": "Approves with no card in this chat, including most deny rules you turned on.",
+      "yolo_unlocked_deny_rules": "Only two things still stop a command: rules marked “Asks even in YOLO” that you turned on, and the hard floors (deleting / or your home folder, and {{productName}}'s self-protection).",
       "yolo_expiration_until_shutdown": "Stays on until you stop {{productName}} — no timed expiry. A restart keeps it.",
       "yolo_expiration_timed": "Turns itself off after {{duration}}, then asks again.",
-      "all_chats_pill": "Set all chats",
-      "all_chats_reach_note": "Set all chats puts every open chat on that mode, chats you set by hand included, and new chats start on it. Turning it off leaves open chats on the mode they have.",
-      "all_chats_pill_on": "All chats on",
-      "all_chats_pill_aria": "Use {{mode}} on all chats",
-      "all_chats_pill_current_aria": "{{mode}} is on all chats. Press to turn All chats off",
-      "all_chats_turn_off": "Turn off All chats",
-      "all_chats_failed": "Could not set the mode for all chats. Try again.",
-      "all_chats_load_failed": "Could not load the mode for all chats. Close this menu and open it again.",
-      "all_chats_afm_unavailable": "This chat uses Normal because Approve for me is not available here.",
-      "all_chats_not_saved": "Press Try again to save this. Until then, restarting {{productName}} undoes it.",
-      "all_chats_retry": "Try again",
-      "all_chats_overlay_owned": "All chats is set in config.local.json. Change it there.",
-      "all_chats_changed": "Another window changed All chats. This menu now shows its setting.",
-      "all_chats_mode_not_saved": "That change to all chats took effect, but restarting {{productName}} undoes it.",
-      "all_chats_pill_turn_off": "Turn off",
       "gateway_yolo_locked": "YOLO is on for the whole gateway. Turn it off in Settings to pick a mode here.",
       "open_settings": "Open Settings",
       "chat_yolo_failed": "YOLO could not be turned on in this chat. Try again.",
       "mode_not_saved": "The mode could not be saved, so it did not change. Try again.",
       "pick_superseded": "A newer mode pick in this chat replaced this one.",
       "yolo_confirm_title": "Turn on YOLO?",
-      "yolo_approves_everything": "YOLO approves everything with no card, including deny rules you turned on."
+      "yolo_approves_everything": "YOLO approves with no card, including most deny rules you turned on.",
+      "normal_line": "Asks before making changes.",
+      "reads_line": "Also searches memory and past chats.",
+      "approve_for_me_line": "Approves routine actions. Asks when unsure.",
+      "trust_line": "Asks only for risky actions.",
+      "yolo_line": "Approves everything except hard limits and YOLO-stop rules.",
+      "how_approvals_work_link": "View mode details",
+      "change_default_mode_link": "Change default mode"
     },
     "appstore": {
       "categoryRail": {
@@ -4713,6 +4699,16 @@
       "rule_label": "Rule: {{rule}}",
       "override": "Choose how to allow",
       "allow_once": "Allow once — run this command one time",
+      "scope": {
+        "cloud": "cloud resource changes",
+        "permissions": "file permission changes",
+        "wipe": "erasing files",
+        "download_run": "downloading and running scripts",
+        "database": "database deletes",
+        "file_upload": "sending files off this computer",
+        "discard_changes": "discarding code changes",
+        "rule": "what this rule blocks"
+      },
       "session": {
         "git_publish": "Allow for this session: stop this rule from blocking pushes that could land straight on your main branch, until you close this chat (Session options → Close session) or {{productName}} restarts",
         "self_protection": "Allow for this session: stop this rule from blocking commands that could take control of {{productName}} itself, such as stopping, restarting or updating it, until you close this chat (Session options → Close session) or {{productName}} restarts",
@@ -5035,6 +5031,7 @@
     },
     "softConfirm": {
       "high_risk": "High risk: this cloud command cannot be undone. Allow once lets only this call run.",
+      "high_risk_session": "High risk: this cloud command cannot be undone.",
       "manage_link": "Choose which cloud commands ask first in Settings",
       "always_allow": "Always allow",
       "always_failed": "Could not save this allow. Nothing was approved.",
@@ -5056,7 +5053,7 @@
       "retry": "Retry now"
     },
     "yoloMigrationNotice": {
-      "message": "Your old YOLO is now Trust on all chats, with no 6-hour timer. Trust still asks for held rules, cloud deletes, sub-agent cards and deny rules you turned on. The new YOLO, in Settings > Security, approves everything.",
+      "message": "Your old YOLO is now Trust on all chats, with no 6-hour timer. Trust asks once a session about cloud deletes and most deny rules. The new YOLO, in Settings > Security, asks about only a few deny rules.",
       "message_normal": "YOLO moved to Settings > Security, where it is off. Your organization's policy does not allow Trust, so your chats stay on Normal and ask before each tool.",
       "dismiss_failed": "Could not save that you closed this notice. It may show again."
     },
@@ -10781,7 +10778,20 @@
             "end_crew_hook": "Refused by a PreToolUse hook.",
             "end_crew_runs": "Runs after {{productName}}'s checks.",
             "end_card": "Approval card. A person decides."
-          }
+          },
+          "modes_title": "Approval modes",
+          "mode_normal": "On its own, {{productName}} reads files, searches the web and runs read-only commands. It asks you before most changes.",
+          "mode_reads": "On its own, {{productName}} also searches memory, past chats, skills and the knowledge library. It asks you before most changes. Sessions this chat starts use this mode too.",
+          "mode_approve_for_me": "Kiro Agent approves routine commands and file edits for you in this chat. It asks you when an action needs your judgment.",
+          "mode_approve_for_me_checks": "{{productName}} checks each approval first for risky commands, sensitive files, your approval rules and hooks.",
+          "mode_approve_for_me_fails": "If a check fails, {{productName}} blocks the action or asks you.",
+          "mode_approve_for_me_blocks": "Kiro Agent can also block an action. Its row then says “Blocked by Kiro Agent.”",
+          "mode_approve_for_me_allows": "Your always-allow rules and preset allows still run without asking.",
+          "mode_approve_for_me_off": "It stays off for messages from a channel, a schedule or anyone but you, and while an admin profile applies.",
+          "mode_approve_for_me_logged": "The security log records each action Kiro Agent approves or blocks.",
+          "mode_trust": "{{productName}} runs commands and edits files without asking. It still asks you about risky actions, like cloud deletes, and about deny rules set to ask in Trust. Sessions this chat starts use this mode too.",
+          "mode_yolo": "{{productName}} approves everything in this chat, including deny rules you turned on. Two things still stop it: rules you set to the YOLO stop, and hard limits like deleting your home folder.",
+          "flow_title": "How a tool call is checked"
         },
         "denyScope": {
           "stop_off": "Off",
@@ -12047,6 +12057,17 @@
       "diffLayout": {
         "description": "Show old and new code in two columns; off shows one unified column. Changing it here or on any diff sets it everywhere.",
         "label": "Split (side-by-side) diffs"
+      },
+      "defaultApprovalMode": {
+        "label": "Default Approval Mode",
+        "description": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+        "apply_to_open_chats": "Apply to open chats",
+        "apply_failed": "Could not change the open chats. Try again.",
+        "applied_not_saved_one": "Applied to {{count}} open chat, but {{productName}} could not save the default.",
+        "applied_not_saved_other": "Applied to {{count}} open chats, but {{productName}} could not save the default.",
+        "apply_changed": "Another window changed the default. This page now shows it.",
+        "policy_fallback": "Your organization's policy blocks {{mode}}, so new chats start on Normal.",
+        "gateway_yolo": "YOLO is on for the whole gateway, so open chats stay on it."
       }
     },
     "display": {
