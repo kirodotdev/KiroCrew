@@ -17,6 +17,9 @@ run (planner, steps, reviewer, lesson) use the run's (:func:`follow_parent`). Th
 digest of the chat's or run's key, so a chat resumed on its recorded directory finds its
 files again. A chat resumed on a directory it worked in before it had a folder there (the
 fabric was off) stays on that directory: a file at its folder's name says so from then on.
+A chat placed on another process brings its files (:func:`_bring_files`): a restart hands a
+directory several chats worked in back to none of them, and a process a chat joins does not
+mount the one it had alone, so without the move a restart would empty its folder.
 A session with no key (the ``_bg`` runtime's one-liners, the knowledge pool's workers, a
 sign-in mint) stays on the process's directory, which they share as before.
 
@@ -39,6 +42,7 @@ from typing import Any
 
 from kiro_crew import agent_scratch
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.aws_vend.helper import CONFIG_DIR_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +53,13 @@ SCRATCH_ENV = "KIROCREW_SCRATCH"
 #: folder only makes :func:`binding` answer the process's directory.
 _PARENTS: "OrderedDict[str, str]" = OrderedDict()
 _FOLDERS: "OrderedDict[str, Path]" = OrderedDict()
+#: Session key -> the directory it was recorded in when it resumed, and whether that
+#: directory was its session tree's alone (:func:`note_earlier`).
+_EARLIER: "OrderedDict[str, tuple[Path, bool]]" = OrderedDict()
+#: What a process keeps at the top of its directory: never a chat's own file.
+_PROCESS_ENTRIES = frozenset(
+    {agent_scratch.OWNER_FILENAME, agent_scratch.KIRO_CLI_LOG_SUBDIR, CONFIG_DIR_NAME}
+)
 _KEPT_MAX = 8192
 _LOCK = threading.Lock()
 #: Most parent hops followed: a sub-agent of a sub-agent of a chat is two.
@@ -86,6 +97,74 @@ def _folder(window: Path, owner: str) -> Path:
     return window / f"chat-{digest}"
 
 
+def note_earlier(session_key: str, tree: Path, *, alone: bool) -> None:
+    """*session_key* resumes and was recorded in *tree*; *alone*: no other chat worked there."""
+    _keep(_EARLIER, session_key, (tree, alone))
+
+
+def _bring_files(session_key: str, window: Path, folder: Path) -> None:
+    """Move *session_key*'s files from the process it was on into *folder*, new in *window*.
+
+    Its own folder there goes over whole. A directory it had alone from before it had a
+    folder (the fabric was off) gives its entries, less the process's own. Every move is a
+    rename that follows no link, into a directory held open: agents can write in both
+    places. A move that fails leaves the files where they were, and the chat starts empty
+    as it did before. So does a chat that started a sub-agent since the gateway started:
+    one on its own process mounts only the old directory and may still work in the folder.
+    Blocking.
+    """
+    with _LOCK:
+        last = _FOLDERS.get(session_key)
+        tree, alone = _EARLIER.get(session_key, (None, False))
+        has_child = session_key in _PARENTS.values()
+    if has_child or os.path.lexists(folder):
+        return
+    for source in (last, tree / folder.name if tree is not None else None):
+        if source is not None and source.parent != window and agent_scratch._is_plain_dir(source):
+            try:
+                os.rename(source, folder)
+                return
+            except OSError:
+                logger.warning(
+                    "agent-scratch: session %s could not bring its folder from %r",
+                    session_key,
+                    source.parent.name,
+                    exc_info=True,
+                )
+    if tree is None or not alone or tree == window or not agent_scratch._is_plain_dir(tree):
+        return
+    try:
+        os.mkdir(folder, 0o700)
+        _move_entries(tree, folder)
+    except OSError:
+        logger.warning(
+            "agent-scratch: session %s could not bring all its files from %r",
+            session_key,
+            tree.name,
+            exc_info=True,
+        )
+
+
+def _move_entries(tree: Path, folder: Path) -> None:
+    """Rename every entry of *tree* that is a chat's into *folder*, both held by descriptor."""
+    names = [n for n in os.listdir(tree) if n not in _PROCESS_ENTRIES and not n.startswith("chat-")]
+    if os.rename not in os.supports_dir_fd:  # Windows: no descriptor form, and no sandbox
+        for name in names:
+            os.rename(tree / name, folder / name)
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    src = os.open(tree, flags)
+    try:
+        dst = os.open(folder, flags)
+        try:
+            for name in names:
+                os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)
+        finally:
+            os.close(dst)
+    finally:
+        os.close(src)
+
+
 def open_folder(
     session_key: str, window: Path | None, backend: str, *, recorded: bool = False
 ) -> Path | None:
@@ -103,6 +182,8 @@ def open_folder(
     folder = _folder(window, owner)
     with _LOCK:
         split = owner == session_key or owner in _FOLDERS
+    if backend == ACP_BACKEND_KAS and owner == session_key and not recorded:
+        _bring_files(session_key, window, folder)
     if backend == ACP_BACKEND_KAS and split:
         # One level, no parents: the agent can write in *window*, so a link planted at this
         # name must fail the check below, never be followed, and a window that is gone must

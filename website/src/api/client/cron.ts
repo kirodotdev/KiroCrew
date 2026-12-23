@@ -35,9 +35,46 @@ function latestRead<T>(read: () => Promise<T>): () => Promise<T> {
   }
 }
 
+/** One row of `GET /api/automations`: a trigger the Automations tab lists. */
+export type AutomationRow = {
+  source: string
+  id: string
+  kind: string
+  name: string
+  owner: string
+  target: string
+  next_fire: number | null
+  last_fire: number | null
+  state: string
+  /** An in-app path to the page that controls the row, or null. */
+  open: string | null
+  /** Kept by a feature, not made by the person: a goal check-in, the stale-wake job, a HEARTBEAT.md task. */
+  managed: boolean
+}
+
+/** What one trigger store held when `GET /api/automations` read it. */
+export type AutomationStore = {
+  source: string
+  path: string
+  state: 'ok' | 'missing' | 'unreadable'
+  error: string
+  /** Refused for lack of permission, on the file or a folder above it. */
+  access_denied?: boolean
+  rows: number
+}
+
+export type AutomationsResponse = {
+  now: number
+  stores: AutomationStore[]
+  rows: AutomationRow[]
+  total: number
+}
+
 export function createCronEndpoints({ post, put, del, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
   const jobs = {
     // Crons
+    /** Every trigger store's rows, read-only (Feature Preview `automations`). */
+    automations: (): Promise<AutomationsResponse> => fetch('/api/automations').then(j),
     crons: latestRead((): Promise<{ jobs?: CronJob[]; server_tz?: string | null; default_tz?: string; host_tz?: string | null; host_sign_in?: boolean }> => fetch('/api/crons').then(j)),
     /** One job, with the whole `last_result` and `last_error` the list cuts to a preview. */
     cron: (id: string): Promise<CronJob> => fetch('/api/crons/' + id).then(j),

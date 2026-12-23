@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew import agent_scratch_trees
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.work_vocab import WORK_MAX_DEPTH_MAX
 
 if TYPE_CHECKING:
@@ -245,7 +246,16 @@ async def _recorded_tree_of_own_session_tree(key: str, logger: Any) -> Path | No
             exc_info=True,
         )
         return None
+    if runtime_fabric_on():
+        # The process this session is placed on may not mount *tree*: its files follow it.
+        from kiro_crew.session_scratch_fabric import note_earlier  # noqa: PLC0415 -- on only
+
+        note_earlier(key, tree, alone=False)
     if await _settle_ownership(tree, members, marked, former, held, f"session {key}", logger):
+        if runtime_fabric_on():
+            from kiro_crew.session_scratch_fabric import note_earlier  # noqa: PLC0415 -- on only
+
+            note_earlier(key, tree, alone=True)
         return tree
     return None
 

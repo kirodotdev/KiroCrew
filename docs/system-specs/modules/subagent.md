@@ -6934,7 +6934,17 @@ The mechanism is one extra window plus one env value, applied at three seams:
   folder's name, and every later start reads that. A session that stays on the directory is
   sent it by name too, since the process's own environment holds the folder of the chat that
   started it (the ownership check below still hands back no directory two chats'
-  trees recorded). A folder that cannot be made (a link at its name, a window that
+  trees recorded). A chat placed on a process that does not mount the directory it was
+  recorded in brings its files with it, before its first command (`_bring_files`): its own
+  `chat-<digest>` folder is renamed into the new window, and a directory its session tree
+  had alone (the fabric was off) gives its entries, less `.owner`, the engine log and the
+  AWS helper's folder. So a gateway restart, which hands a shared engine's directory back to
+  none of its chats, does not empty their folders. The resume says which directory it was
+  (`note_earlier`, from `_recorded_tree_of_own_session_tree`); loose files in a directory
+  several chats recorded go to nobody. The moves follow no link. A chat that started a
+  sub-agent since the gateway started leaves its folder, which a child on its own process
+  may still use. An absolute path into the old directory, written down before the move, no
+  longer resolves; `$KIROCREW_SCRATCH` does. A folder that cannot be made (a link at its name, a window that
   is gone) leaves the session on the window. Limits: only the Kiro engine takes a
   value per session, so chats sharing a process of another harness still share one
   folder; and that engine does not hand the value to a command its separate process

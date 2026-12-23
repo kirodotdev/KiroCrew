@@ -304,7 +304,10 @@ sharing preview, and 1 (`CHAT_RUNTIME_CAP`) without it. That cap is how far one 
 death reaches. Each chat on the engine with a turn in flight recovers as on a process of
 its own, through `acp_recovery._on_process_died`, as on main: the prompt again, verbatim,
 when the turn showed no token and no tool call, else the check-first connection-lost
-continuation. So one death re-sends up to 64 steps at once, where a death
+continuation. A session still being built
+on the engine when it died sent nothing: the claim starts it once more, on another engine
+(`claims_fabric.get_or_create`, on the mark `ChatSharePlacement.abandon` sets), and a
+second death reaches the caller as on main. So one death re-sends up to 64 steps at once, where a death
 on main without its preview re-sends one. The `spawn_run` sub-agents of those chats run
 on the same process (`limits_off.PARENT_PLACES` lifts main's bound of 8 a parent), and so
 do the workflow steps a chat places there (up to 8 a chat, `workflows.shared_nodes`); they
