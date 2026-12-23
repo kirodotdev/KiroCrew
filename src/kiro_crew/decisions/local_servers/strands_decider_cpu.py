@@ -9,10 +9,12 @@ nothing here reaches the network.
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import sys
 import threading
+import time
 from typing import Any
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -159,6 +161,47 @@ class _NullCriteriaToEmpty:
         await self.inner(dict(scope, headers=headers), replay, send)
 
 
+def _disk_waits() -> tuple[int, int | None]:
+    """This process's major page faults and bytes read from disk so far.
+
+    Windows reports neither (0 faults), and only Linux has the bytes (else None).
+    """
+    try:
+        import resource
+
+        faults = resource.getrusage(resource.RUSAGE_SELF).ru_majflt
+    except ImportError:
+        faults = 0
+    try:
+        with open("/proc/self/io", encoding="utf-8") as f:
+            return faults, next(int(line[12:]) for line in f if line.startswith("read_bytes: "))
+    except (OSError, StopIteration, ValueError):
+        return faults, None
+
+
+@contextlib.contextmanager
+def _log_disk_waits(name: str):  # type: ignore[no-untyped-def]
+    """Log one decision's time and disk reads when it waited for pages from disk.
+
+    Weights served from their mapped file are read back when memory cannot hold
+    them, which makes every decision slow while the machine still shows memory
+    free. A decision that found its pages in memory logs nothing. The first one
+    after a start may log a line for weights nothing has read yet.
+    """
+    faults, read = _disk_waits()
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        took = time.monotonic() - started
+        faults_after, read_after = _disk_waits()
+        if faults_after > faults:
+            line = f"{name}: decision took {took:.1f} s, {faults_after - faults} major page faults"
+            if read is not None and read_after is not None:
+                line += f", {(read_after - read) / (1 << 20):.0f} MiB read from disk"
+            print(line, file=sys.stderr, flush=True)
+
+
 class _OneAtATime:
     """ASGI wrapper running one decision request at a time.
 
@@ -220,7 +263,8 @@ class _OneAtATime:
             return message
 
         try:
-            await self.inner(scope, receive_then_watch, send)
+            with _log_disk_waits("strands-decider-2b"):
+                await self.inner(scope, receive_then_watch, send)
         except ConnectionAbortedError:
             # Its client has gone: there is no one to answer and no error to log.
             pass

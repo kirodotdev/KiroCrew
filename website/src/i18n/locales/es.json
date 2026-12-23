@@ -10712,6 +10712,7 @@
       },
       "compactionCard": {
         "after_turn": "Contexto al {{pct}}, por encima del umbral de compactación automática del {{limit}}: el chat se resumirá al terminar este turno",
+        "after_turn_rotation": "Contexto al {{pct}}, por encima del umbral de compactación automática del {{limit}}: el chat se compactará al terminar este turno",
         "no_summary": "Listo: no hay resumen que mostrar",
         "summary_hint": "Resumen plegado: despliégalo para leerlo",
         "title": "Contexto compactado"
@@ -17839,6 +17840,12 @@
         "turn_time_limit": "Límite de tiempo por turno (segundos)",
         "turn_time_limit_hint": "Duración máxima de un turno: de 300 a 86.400 s, por defecto 14.400 s (4 h). Un turno detenido conserva el trabajo ya guardado; reanúdalo para seguir.",
         "failed_to_save_compaction_wait_budget": "No se pudo guardar el tiempo de espera de compactación",
+        "compaction_method": "Método de compactación",
+        "compaction_method_desc": "Antes de que Soft reinicie la sesión, retiene los mensajes nuevos y espera hasta 10 minutos a los subagentes que comparten el proceso del chat, y después detiene los que sigan en curso.",
+        "compaction_method_hint": "Lo que se ejecuta al alcanzar el umbral de compactación automática. Soft no pide ningún resumen y solo se ejecuta en chats del Panel; en otros lugares se ejecuta Native. En DeepSeek, Native reinicia la sesión sin resumen.",
+        "compaction_method_native": "Native (predeterminado)",
+        "compaction_method_soft": "Soft: rotar la sesión, conservar turnos recientes",
+        "failed_to_save_compaction_method": "No se pudo guardar el método de compactación",
         "failed_to_save_turn_time_limit": "No se pudo guardar el límite de tiempo por turno",
         "kiro_account_hidden_model_link": "Gestionar modelos de Kiro",
         "kiro_account_hidden_model_row": "Oculto a través de tu configuración de app.kiro.dev",
