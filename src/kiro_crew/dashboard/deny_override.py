@@ -610,10 +610,9 @@ def note_steer(
     stored session policy re-derived at once, so the ``"auto"`` its sub-agents
     inherit goes before the steered text can ask for a spawn.
 
-    *keeps_turn_rights* (:func:`teammate_steer_keeps_rights`): a teammate's steer in a
-    session marks only the job wake, which stays as
-    the job-wake decision record
-    says; the turn keeps the chat's mode, as under the owner's own steer.
+    *keeps_turn_rights*: a teammate's steer in a session (:func:`is_teammate_session`)
+    marks only the job wake, which stays as the job-wake decision record says; the
+    turn keeps the mode it has, as under the owner's own steer, whoever started it.
     """
     if steer_marks_wake(loop_wake=loop_wake, creator_sent=creator_sent):
         mark_wake_foreign(slot)

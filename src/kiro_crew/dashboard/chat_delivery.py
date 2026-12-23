@@ -795,7 +795,9 @@ async def steer_into_running_turn(
         slot._turn_user_sent = False
     if not owner_origin:
         # Not the owner's: no crew-scoped read; an app's or other dashboard user's ends the mode.
-        # A teammate's text in a session keeps the turn's owner rights, as the owner's would.
+        # A teammate's text in a session leaves the turn's mode as the owner's would, any
+        # turn's (one a conductor started included), and keeps a person-sent turn's owner
+        # rights; it never makes a turn a person did not send into one.
         keeps_rights = teammate_steer_keeps_rights(slot, teammate_origin)
         slot._turn_owner_sent = False
         slot._turn_teammate_sent = keeps_rights
@@ -809,7 +811,7 @@ async def steer_into_running_turn(
             loop_wake=nudge_meta is not None,
             state=state,
             creator_sent=vouched,
-            keeps_turn_rights=keeps_rights,
+            keeps_turn_rights=in_session,
             outside_text=out,
         )
     if admission is not None:

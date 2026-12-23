@@ -247,6 +247,32 @@ async def test_a_teammates_steer_into_the_owners_turn_keeps_its_rights_in_a_sess
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("bot", "keeps"), [(False, True), (True, False)])
+async def test_a_teammates_steer_into_a_turn_nobody_typed_keeps_its_mode_in_a_session(
+    bot: bool, keeps: bool
+) -> None:
+    """A conductor's ``session_send`` turn follows the chat's Trust with no person's mark;
+    a teammate's steer there leaves that as the owner's would, and adds no mark."""
+    from kiro_crew.dashboard import chat_delivery
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("member-alpha" if bot else "chat-1")
+    if bot:
+        slot.mode = "member"
+    slot._turn_mode_opener = True
+    client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+    client.steer = AsyncMock(return_value=None)
+    slot._acp_client = client
+    with patch("kiro_crew.dashboard.deny_override._crew_is_owners_alone", return_value=False):
+        await chat_delivery.steer_into_running_turn(
+            MagicMock(), slot, "go on", user_origin=True, owner_origin=False, teammate_origin=True
+        )
+    assert slot._turn_teammate_sent is False, "a turn nobody typed stays nobody's"
+    assert slot._turn_foreign_steered is (not keeps)
+    assert slot._wake_foreign_wrote is True, "the job wake stays marked"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("teammate", [False, True])
 async def test_a_requeued_steer_carries_the_teammate_mark(tmp_path, teammate: bool) -> None:
     state = _make_state(tmp_path)
