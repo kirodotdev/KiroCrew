@@ -2,77 +2,63 @@
 
 ``python -I -S kas_mcp_lazy.py --mode session [--idle SECS] -- COMMAND [ARG...]``
 
-KAS starts every declared stdio MCP server when a session starts and keeps it until
-the session closes, so an idle chat holds a browser server, a thought-history
-server and the rest it never calls. KAS starts this launcher in their place
-(:mod:`kiro_crew.acp.kas_mcp_lazy_launch`). It runs the server, relays the
-handshake, and then lets the server go while nothing depends on its process:
+KAS starts every declared stdio MCP server when a session starts and keeps it until the
+session closes, so an idle chat holds every server it never calls. KAS starts this
+launcher in their place (:mod:`kiro_crew.acp.kas_mcp_lazy_launch`). It runs the server,
+relays the handshake, and then lets the server go while nothing depends on its process:
 
-* ``initialize`` and ``notifications/initialized`` are recorded. When the server
-  has to run again, the recorded handshake is replayed to the new process and its
-  answer is kept here, so KAS sees one server for the whole session. A server
-  that answers ``server/discover`` (the stateless protocol, where every request
-  carries its own client description) has that request as its handshake instead.
-* ``subscriptions/listen`` (the stateless protocol's notification stream) is an
-  open request with no answer until the stream ends. It does not keep the process
-  alive: it is sent again to a restarted process, whose acknowledgement is not
-  relayed a second time, and KAS keeps its one stream.
+* ``initialize`` and ``notifications/initialized`` are recorded. When the server has to
+  run again, the recorded handshake is replayed to the new process and its answer is kept
+  here, so KAS sees one server for the whole session. A server that answers
+  ``server/discover`` (the stateless protocol, where every request carries its own client
+  description) has that request as its handshake instead.
+* ``subscriptions/listen`` (the stateless protocol's notification stream) is an open
+  request with no answer until the stream ends. It does not keep the process alive: it is
+  sent again to a restarted process, whose acknowledgement is not relayed a second time.
 * A list request (``tools/list``, ``prompts/list``, ``resources/list``,
-  ``resources/templates/list``) is answered from the last answer the server gave
-  to the same request, until the server says that list changed.
+  ``resources/templates/list``) is answered from the server's last answer to the same
+  request, until the server says that list changed.
 * ``ping`` and ``logging/setLevel`` are answered here while no process runs; the
   level is replayed to the next process.
 * Any other request starts the server again first and is then relayed.
 
-When the process may go (``--mode session``, the one mode): the server may keep
-state between calls (a browser, a thought history, a memo). Before the first such
-request the process holds nothing but the handshake, so it is stopped once the
-session has been quiet for ``--idle`` seconds, once: a server started again after that
-stop stays, or one that indexes its workspace on start would do it over and over. After
-the first such request it stays until the session ends too, exactly as before. ``--mode shared``, which a
-declaration an engine already holds may still name, runs as ``session``.
+When the process may go (``--mode session``, the one mode): the server may keep state
+between calls (a browser, a memo). Before the first such request the process holds nothing
+but the handshake, so it is stopped once the session has been quiet for ``--idle``
+seconds, once: a server started again after that stop stays, or one that indexes its
+workspace on start would do it over and over. After the first such request it stays until
+the session ends. ``--mode shared``, from a declaration made earlier, runs as ``session``.
 
 With ``--cache DIR --key KEY`` (the launch module passes both, KEY a digest of the
 declaration) the handshake answer and the list answers are also written to
 ``DIR/KEY.json``, for the declaration's list generation (``--gen``) and a session
 start's ask. Nothing is answered from that file: the directory is writable from
 inside the agent sandbox, so every handshake and first list waits for the server.
-``--verify`` and ``--handshake``, which a declaration an engine already holds may
-still name, are accepted and change nothing (:data:`_VALUED_OPTIONS`).
 
 Starts are taken in turns: at most :data:`START_CAP` servers of one engine process
-(this launcher's parent) are between their start and their handshake answer at
-once, counted with lock files under ``DIR/starts`` (``flock``, ``msvcrt.locking`` on
-Windows). An engine process that starts every server of 99 sessions at once otherwise
-ran out of process ids (``spawn ... EAGAIN``). A start holds its turn for at most
-:data:`_SLOT_HOLD_SECS`: servers stuck in their handshake must not hold up another
-chat's healthy one. The server keeps starting without it.
+(this launcher's parent) are between their start and their handshake answer at once,
+counted with lock files under ``DIR/starts``. An engine process that starts every server
+of 99 sessions at once otherwise ran out of process ids (``spawn ... EAGAIN``). A start
+holds its turn for at most :data:`_SLOT_HOLD_SECS`: servers stuck in their handshake must
+not hold up another chat's healthy one. At a process limit no thread starts either
+(:func:`_started`): the request gets an error answer and the next one tries again.
 
-The server command runs as the declaration names it: an ``npx`` or ``uvx`` server
-starts through its launcher, which picks the package against settings and
-registry state only it reads.
+The server command runs as the declaration names it, ``npx`` or ``uvx`` included.
 
-A server that exits on its own ends this launcher with the server's exit status,
-so KAS sees the same failure it saw without it. Only a stop this launcher chose
-is hidden. The server runs in a process group of its own, which a stop signals as
-a whole (``npx`` runs the server as a grandchild); a signal to this launcher stops
-the server first. On Windows each run of the server is held in a job object
-(``kas_mcp_lazy_windows_job``): a stop ends everything in it, a grandchild whose parent has
-gone included, and so does the end of this launcher, however it ends. Where no job can
-be made the tree is ended with ``taskkill /T``, started from the full path
-``--taskkill PATH`` names (the launch module resolves it from the system directory): a
-bare name would be looked up in the current directory first. Without either only the
-server's own process is ended.
+A server that exits on its own ends this launcher with the server's exit status, so KAS
+sees the same failure it saw without it. Only a stop this launcher chose is hidden. The
+server runs in a process group of its own, which a stop signals as a whole; a signal to
+this launcher stops the server first. On Windows a job object holds each run (``kas_mcp_lazy_windows_job``)
+and ends its whole tree, however this launcher ends. Where no job can be made, ``taskkill
+/T`` ends the tree, by the full path ``--taskkill PATH`` names, never a bare name.
 
-Standard library only, and run as a file with ``-I -S``: one of these runs per
-session per server, so it must not import the package or ``site``.
+Standard library only, and run as a file with ``-I -S``, one per session per server.
 
 While its server runs, a launcher with a cache also listens on a socket under
-``DIR/live`` (POSIX only). A connection there asks the server every list again now
-and is answered ``1`` once the answers are in the file, ``0`` when there was
-nothing to ask. A session start asks before it declares the server
-(``kiro_crew.acp.kas_mcp_list_ask``), so a new session is declared with the lists
-the server has at that moment.
+``DIR/live`` (POSIX only). A connection there asks the server every list again now and is
+answered ``1`` once the answers are in the file, ``0`` when there was nothing to ask. A
+session start asks before it declares the server (``kiro_crew.acp.kas_mcp_list_ask``), so
+a new session is declared with the lists the server has at that moment.
 """
 
 from __future__ import annotations
@@ -237,6 +223,16 @@ def _new_job() -> Any:
         return module._WindowsJob.make()
     except Exception:
         return None
+
+
+def _started(target: Callable[..., None], *args: Any) -> threading.Thread | None:
+    """A daemon thread running *target*; ``None`` when the process limit allows none."""
+    thread = threading.Thread(target=target, args=args, daemon=True)
+    try:
+        thread.start()
+    except RuntimeError:
+        return None
+    return thread
 
 
 class _Lines:
@@ -405,7 +401,8 @@ class _AskSocket:
             sock.close()
             return
         self.sock = sock
-        threading.Thread(target=self._accept, args=(sock, closed, on_ask), daemon=True).start()
+        if _started(self._accept, sock, closed, on_ask) is None:
+            self.close()
 
     def _accept(self, sock: socket.socket, closed: socket.socket, on_ask: Any) -> None:
         """Answer connections until the other end of *closed* is; then close both."""
@@ -419,7 +416,8 @@ class _AskSocket:
                     continue
                 except OSError:
                     return
-                threading.Thread(target=self._answer, args=(conn, on_ask), daemon=True).start()
+                if _started(self._answer, conn, on_ask) is None:
+                    conn.close()
 
     @staticmethod
     def _answer(conn: socket.socket, on_ask: Any) -> None:
@@ -684,10 +682,10 @@ class _Backend:
                 return False
             if capped and self._queued and self._queued + len(data) > _WRITE_QUEUE_CAP:
                 return False
-            self._queued += len(data)
+            self._writer = self._writer or _started(self._drain_writes)
             if self._writer is None:
-                self._writer = threading.Thread(target=self._drain_writes, daemon=True)
-                self._writer.start()
+                return False
+            self._queued += len(data)
             self._writes.put((data, on_fail))
             return True
 
@@ -879,7 +877,10 @@ class LazyServer:
         )
         self.running.append(backend)
         backend.started_at = self.clock()
-        threading.Thread(target=self._pump, args=(backend,), daemon=True).start()
+        if _started(self._pump, backend) is None:
+            backend.release_slot()
+            self._stop_backend(backend)
+            raise OSError("no thread could be started for it")
         return backend
 
     def _await_ready(self, backend: _Backend) -> bool:
@@ -916,6 +917,10 @@ class LazyServer:
             self.recheck_due = True
             return backend
         self._ask_server(backend, self.init_request, "\0replay")
+        if backend._writer is None:  # nothing was ever written to it: the next request starts one
+            self.backend = None
+            self._stop_backend(backend)
+            return None
         return backend if self._await_ready(backend) else None
 
     def _after_handshake(self, backend: _Backend) -> None:
@@ -1313,7 +1318,7 @@ class LazyServer:
                 # Answered from memory while nothing runs: start the server behind it,
                 # whose replayed handshake asks every list again (``_after_handshake``).
                 self.lists_checked_at = self.clock()
-                threading.Thread(target=self._warm, daemon=True).start()
+                _started(self._warm)
             return
         if method not in _STATELESS_REQUESTS:
             self.pinned = True
