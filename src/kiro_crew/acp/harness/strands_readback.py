@@ -209,10 +209,10 @@ def session_new_error(stdout: bytes, request_id: int) -> str:
     return ""
 
 
-def stderr_tail(stderr: bytes) -> str:
+def stderr_tail(stderr: bytes, redact: Callable[[str], str] | None = None) -> str:
     """The last :data:`READBACK_STDERR_LINES` stderr lines, judged whole, or ``""``."""
     lines = [line for line in stderr.decode("utf-8", errors="replace").splitlines() if line.strip()]
-    tail = agent_sdk.published_stderr_tail(lines, " | ", READBACK_STDERR_LINES)
+    tail = agent_sdk.published_stderr_tail(lines, " | ", READBACK_STDERR_LINES, redact=redact)
     return tail[-READBACK_ERROR_MAX_CHARS:]
 
 

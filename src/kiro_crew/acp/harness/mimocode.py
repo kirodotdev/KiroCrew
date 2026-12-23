@@ -309,7 +309,14 @@ async def _mimocode_version_refusal(
     try:
         reported = await asyncio.to_thread(_mimocode_reported_version, session, version_argv)
     except (OSError, subprocess_mod.SubprocessError) as exc:
-        outcome = version_check_outcome("MiMo Code", exc, time.monotonic() - started)
+        outcome = await asyncio.to_thread(
+            version_check_outcome,
+            "MiMo Code",
+            exc,
+            time.monotonic() - started,
+            cwd=session._spawn_work_dir,
+            record_stderr=session.memory_mode == "persistent",
+        )
         return (
             f"Kiro Crew could not finish checking MiMo Code's version ({outcome}), so it "
             f"cannot confirm it is the tested {line} release",
