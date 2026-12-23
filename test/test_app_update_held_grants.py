@@ -184,7 +184,7 @@ def test_an_unreadable_replaced_manifest_approves_nothing_new():
 
 
 def test_an_update_approves_a_new_link_host_and_holds_a_new_or_changed_agent_tool():
-    # docs/decisions/2026-12-20-a-pinned-apps-new-or-changed-agent-tools-wait-for-the-owners-approval.md
+    # A tool's text is an instruction every agent reads: it waits for the owner.
     approved = _after_update(
         existing_approved={"agentTools": ["pod_ls@aaaa"], "linkPreviewHosts": ["a.example"]},
         old_permissions={

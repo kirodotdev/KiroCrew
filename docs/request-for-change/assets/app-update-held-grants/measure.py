@@ -78,13 +78,15 @@ def catalog_app(workdir: Path, entry: dict, until: str) -> tuple[Path, str, str]
         branch = f"origin/{ref}"
         if git(dest, "branch", "-r", "--list", branch).strip():
             ref = git(dest, "rev-list", "-1", f"--before={until}", branch).strip()
+            if not ref:
+                return None
         else:
             ref = git(dest, "rev-parse", f"{ref}^{{commit}}").strip()
-    paths = [p for p in git(dest, "ls-tree", "-r", "--name-only", ref).split("\n") if p]
-    manifests = sorted((p for p in paths if p.rsplit("/", 1)[-1] == "app.json"), key=len)
-    if not manifests:
+    subdir = (src.get("subdir") or "").strip("/")
+    path = f"{subdir}/app.json" if subdir else "app.json"
+    if not git(dest, "ls-tree", "--name-only", ref, path).strip():
         return None
-    return dest, ref, manifests[0]
+    return dest, ref, path
 
 
 def bumps(name: str, rels: list[tuple[str, str, dict]], since: str, replaced_only: bool):

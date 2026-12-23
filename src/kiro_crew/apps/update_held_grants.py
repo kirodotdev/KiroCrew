@@ -15,9 +15,9 @@ bots, every ``crewApi`` entry (it reaches the Crew API, which has its own consen
 and ``harnessRequirements``. An update holds every family an install withholds
 (``manager_records._OWNER_APPROVED_FAMILIES``, among them ``browser``,
 ``browserRecipes`` and ``agentTools``: a tool's text is an instruction every agent
-reads, so a new or changed one waits for the owner, as
-``docs/decisions/2026-12-20-a-pinned-apps-new-or-changed-agent-tools-wait-for-the-owners-approval.md``
-decides). :func:`held_on_update` is that one reading.
+reads, so a new or changed one waits for the owner, as the maintainer's decision on a
+pinned app's new or changed agent tools in ``docs/decisions/`` says).
+:func:`held_on_update` is that one reading.
 
 It is fail-closed: a family not named in :data:`ROUTINE_FAMILIES` is held, so a new
 grant family waits for the owner until someone decides otherwise here.
