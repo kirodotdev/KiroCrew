@@ -418,8 +418,12 @@ transport that can receive the result.** kiro-cli already does this with `is_rem
 
 `detect_shape` reads a shell as remote when it was reached over SSH (`SSH_CONNECTION` /
 `SSH_CLIENT`) or AWS Session Manager, which sets neither and is found from the process
-ancestry (`dashboard.urls.is_remote_session`); `KIRO_AUTH_INSTALL_SHAPE` overrides it. The
-ancestry read runs off the event loop (`KasLoginService.status`, `begin_loopback`).
+ancestry (`dashboard.urls.is_remote_session`). A cloud Crew's gateway is a systemd service with
+neither, so an EC2 instance (`/sys/class/dmi/id/sys_vendor`) with no `DISPLAY` or
+`WAYLAND_DISPLAY` is remote too, after the container check: its owner's browser is on
+`localhost` through a port forward, so the page cannot tell. The organization sign-in, which
+has only the loopback flow, is therefore not offered there. `KIRO_AUTH_INSTALL_SHAPE`
+overrides the shape. The ancestry read runs off the event loop (`KasLoginService.status`, `begin_loopback`).
 
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
 code. Device code works everywhere, so it is the safe default when detection is

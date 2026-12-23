@@ -14,6 +14,7 @@ from __future__ import annotations
 import enum
 import logging
 import os
+from pathlib import Path
 
 from kiro_crew.dashboard.urls import is_remote_session
 from kiro_crew.sandbox import is_docker_container
@@ -34,6 +35,28 @@ class InstallShape(enum.Enum):
     REMOTE = "remote"  # SSH / Session Manager / cloud; remote localhost != user's laptop
 
 
+#: The machine vendor the firmware reports; world-readable, absent off Linux.
+_DMI_VENDOR_PATH = Path("/sys/class/dmi/id/sys_vendor")
+_EC2_VENDOR = "Amazon EC2"
+
+
+def _is_headless_ec2() -> bool:
+    """Whether this gateway runs on an EC2 instance with no graphical session.
+
+    A cloud Crew's gateway is a systemd service, so it has neither the SSH variables
+    nor the Session Manager ancestor ``is_remote_session`` reads, and its owner's
+    browser reaches it through a port forward. With a display (a remote desktop) the
+    browser may be on the instance itself, so that one keeps the desktop shape.
+    """
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    try:
+        vendor = _DMI_VENDOR_PATH.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return vendor.strip() == _EC2_VENDOR
+
+
 def detect_shape() -> InstallShape:
     """Best-effort classification of where this gateway runs."""
     # An explicit operator override wins (e.g. a container that HAS mapped the ports,
@@ -46,6 +69,8 @@ def detect_shape() -> InstallShape:
         return InstallShape.REMOTE
     if is_docker_container():
         return InstallShape.CONTAINER
+    if _is_headless_ec2():
+        return InstallShape.REMOTE
     return InstallShape.DESKTOP
 
 

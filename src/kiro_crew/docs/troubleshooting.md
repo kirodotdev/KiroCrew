@@ -147,6 +147,14 @@ kirocrew kas install  # install the engine this release pins
 `kirocrew doctor` reports the engine and the sign-in on separate lines, so
 check both.
 
+**Cloud Crew:** each Crew has its own sign-in, and one made with `kiro-cli` on the
+instance does not count. When a connected Crew says "Kiro sign-in needed", open
+the **Kiro account** tab in Settings on that Crew's dashboard and sign in with the
+code it shows, or run `kirocrew cloud login --tag <tag>` on your own computer with that
+Crew's tag from `kirocrew cloud list`. Without `--tag` it signs in the Crew you
+launched last. Add `--profile` and `--region` to both commands if that Crew's
+differ from your last launch.
+
 **macOS desktop app:** if a command resolves in Terminal but not inside the
 app, the cause is usually launchd's minimal `PATH`, which a shell rc file
 never changes. The fix is `launchctl setenv PATH "$PATH"` plus a full quit and

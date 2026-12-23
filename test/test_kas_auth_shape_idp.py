@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.auth import bridge
+from kiro_crew.auth import bridge, shape
 from kiro_crew.auth.login import external_idp
 from kiro_crew.auth.login.external_idp import ExternalIdpAuthError, ExternalIdpMetadata
 from kiro_crew.auth.provider import KasAuthProvider
@@ -42,6 +42,41 @@ def test_session_manager_shell_detected_as_remote(monkeypatch):
     _clear_env(monkeypatch)
     monkeypatch.setattr("kiro_crew.dashboard.urls.is_ssm_session", lambda: True)
     assert detect_shape() is InstallShape.REMOTE
+
+
+@pytest.mark.parametrize(
+    ("vendor", "display", "transport"),
+    [
+        # A cloud Crew: a systemd service, so no SSH variable and no SSM ancestor.
+        ("Amazon EC2\n", "", Transport.DEVICE),
+        ("Amazon EC2\n", "DISPLAY", Transport.LOOPBACK),
+        ("Amazon EC2\n", "WAYLAND_DISPLAY", Transport.LOOPBACK),
+        ("LENOVO\n", "", Transport.LOOPBACK),
+        (None, "", Transport.LOOPBACK),
+    ],
+)
+def test_service_gateway_transport_by_machine(monkeypatch, tmp_path, vendor, display, transport):
+    _clear_env(monkeypatch)
+    monkeypatch.setattr(shape, "is_docker_container", lambda: False)
+    dmi = tmp_path / "sys_vendor"
+    if vendor is not None:
+        dmi.write_text(vendor, encoding="utf-8")
+    monkeypatch.setattr(shape, "_DMI_VENDOR_PATH", dmi)
+    for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+    if display:
+        monkeypatch.setenv(display, ":0")
+    assert select_transport() is transport
+
+
+def test_container_on_ec2_keeps_the_container_shape(monkeypatch, tmp_path):
+    # Its operator may have mapped the callback ports.
+    _clear_env(monkeypatch)
+    monkeypatch.setattr(shape, "is_docker_container", lambda: True)
+    dmi = tmp_path / "sys_vendor"
+    dmi.write_text("Amazon EC2\n", encoding="utf-8")
+    monkeypatch.setattr(shape, "_DMI_VENDOR_PATH", dmi)
+    assert detect_shape() is InstallShape.CONTAINER
 
 
 def test_forced_shape_override(monkeypatch):
