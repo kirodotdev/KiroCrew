@@ -67,7 +67,17 @@ def test_an_empty_list_stores_no_key_and_keeps_the_old_fingerprint():
                 "every_min": 10,
                 "script": "# -*- coding: ascii -*-\ndef refresh(ctx):\n    x = 'é'\n",
             },
-            "def refresh",
+            "source encoding",
+        ),
+        # Compiles, but the runner would decode the stored UTF-8 bytes as Latin-1 and
+        # write other text than the owner reviewed.
+        (
+            {
+                "type": "ci",
+                "every_min": 10,
+                "script": "# coding: latin-1\ndef refresh(ctx):\n    x = 'café'\n",
+            },
+            "source encoding",
         ),
         (
             {"type": "ci", "every_min": 10, "script": "def refresh(ctx, *, project):\n    pass\n"},
@@ -92,6 +102,14 @@ def test_an_empty_list_stores_no_key_and_keeps_the_old_fingerprint():
 def test_a_bad_entry_is_refused_naming_what_is_wrong(entry: dict[str, Any], says: str):
     with pytest.raises(ArtifactValidationError, match=says):
         _canon([entry])
+
+
+def test_a_utf8_coding_line_is_accepted():
+    script = "# -*- coding: utf-8 -*-\n" + SCRIPT
+    assert (
+        _canon([{"type": "ci", "every_min": 10, "script": script}])["refresh"][0]["script"]
+        == script
+    )
 
 
 def test_two_entries_for_one_type_and_too_many_entries_are_refused():

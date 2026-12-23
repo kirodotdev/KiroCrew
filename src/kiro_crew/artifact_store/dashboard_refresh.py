@@ -24,6 +24,8 @@ canonicalizes to exactly the bytes it did before refresh scripts existed.
 from __future__ import annotations
 
 import ast
+import io
+import tokenize
 from typing import Any, Final
 
 from kiro_crew.artifact_store.dashboard_package import _an_object, _check_keys, _refuse
@@ -37,6 +39,14 @@ MAX_REFRESH: Final = 4
 MIN_EVERY_MIN: Final = 5
 MAX_EVERY_MIN: Final = 24 * 60
 MAX_SCRIPT_BYTES: Final = 16 * 1024
+
+
+def _source_encoding(source: str) -> str:
+    """The encoding Python reads *source*'s UTF-8 bytes with, or ``""`` if unknown."""
+    try:
+        return tokenize.detect_encoding(io.BytesIO(source.encode("utf-8")).readline)[0]
+    except SyntaxError:
+        return ""
 
 
 def _defines_refresh(source: str) -> bool:
@@ -141,6 +151,14 @@ def validate_refresh(raw: Any) -> list[dict[str, Any]]:
             raise _refuse(f"{path}.script", "must be the script's Python source")
         if len(script.encode("utf-8")) > MAX_SCRIPT_BYTES:
             raise _refuse(f"{path}.script", f"is over the {MAX_SCRIPT_BYTES}-byte limit")
+        if _source_encoding(script) not in ("utf-8", "utf-8-sig"):
+            # The file is written as UTF-8 and the runner decodes it by its coding
+            # line, so any other declared encoding would run text other than the one
+            # the owner reviewed.
+            raise _refuse(
+                f"{path}.script",
+                "must not declare a source encoding other than utf-8; remove the " "# coding: line",
+            )
         if not _defines_refresh(script):
             raise _refuse(
                 f"{path}.script",
