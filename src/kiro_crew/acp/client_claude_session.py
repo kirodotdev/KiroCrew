@@ -87,7 +87,7 @@ from kiro_crew.agent_sdk.held_project_refusal import (
     ClaudeHeldProjectServersUnroutable,
     ClaudeHeldProjectSettingsUnroutable,
 )
-from kiro_crew.security import sandbox_credential_targets
+from kiro_crew.security import credential_rule_targets
 from kiro_crew.user_json import loads_user_json
 
 if TYPE_CHECKING:
@@ -266,26 +266,28 @@ def _claude_side_read_deny_rules() -> tuple[str, ...]:
     denies a symlink whose target a rule matches, so these rules hold whatever
     the inherited settings say.
 
-    The targets are :func:`~kiro_crew.security.sandbox_credential_targets`, the
-    set the sandbox mask denies: every sensitive leaf under both home spellings
-    and under each override root. Each is denied as itself and as everything
-    under it. Blocking (resolves the roots); call it off the loop.
+    The targets are :func:`~kiro_crew.security.credential_rule_targets`: the set the sandbox
+    mask denies, every sensitive leaf under both home spellings and under each override root,
+    plus each moved profile-folder store as written and each one where its folder resolves to,
+    from one root lookup; each as itself and everything under it. Blocking (resolves the
+    roots); call it off the loop.
     """
     return tuple(f"Read({pattern})" for pattern in _claude_credential_rule_patterns())
 
 
 def _claude_credential_rule_patterns() -> tuple[str, ...]:
-    """Each :func:`~kiro_crew.security.sandbox_credential_targets` entry as rule patterns.
+    """Each :func:`~kiro_crew.security.credential_rule_targets` entry as rule patterns.
 
-    Every target as itself and as everything under it, spelled from the
-    filesystem root (:func:`_claude_root_pattern`). Blocking (resolves the
-    roots); call it off the loop.
+    That is the mask's set, then each moved Windows profile-folder store as written and each one
+    where its folder resolves to, which the mask may leave out, from one root lookup; each as
+    itself and all under it, from the filesystem root (:func:`_claude_root_pattern`).
+    Blocking; call it off the loop.
     """
     patterns: list[str] = []
-    for target in sandbox_credential_targets():
+    for target in credential_rule_targets():
         pattern = _claude_root_pattern(target)
         patterns.extend((pattern, f"{pattern}/**"))
-    return tuple(patterns)
+    return tuple(dict.fromkeys(patterns))
 
 
 def _claude_credential_ask_rules() -> tuple[str, ...]:
