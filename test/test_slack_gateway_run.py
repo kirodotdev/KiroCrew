@@ -859,6 +859,7 @@ class TestOrphanNoticeRelease:
         from kiro_crew.dashboard import channel_slots
         from kiro_crew.dashboard import server as srv
         from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+        from kiro_crew.history_cache import _LRUCache
         from kiro_crew.history_projection import METADATA_LINE_CORRUPT
         from kiro_crew.subagent import SubagentManager
         from kiro_crew.testing.wait import await_until
@@ -879,6 +880,7 @@ class TestOrphanNoticeRelease:
             metadata_line_state=lambda _key: METADATA_LINE_CORRUPT,
             mtime_of=lambda _key: None,
             read_messages=MagicMock(return_value=[{"role": "user", "content": "hello"}]),
+            _meta_cache=_LRUCache(4),
         )
         state.sessions.channel_key_for_stem = lambda stem: (
             "slack:1.1" if stem == "slack_1.1" else ""
