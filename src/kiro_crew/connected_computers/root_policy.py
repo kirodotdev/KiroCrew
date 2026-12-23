@@ -9,7 +9,8 @@ again here, on its resolved real path, before any grant is written:
 * never inside, or holding, Kiro Crew's data or config home (its vault, policy
   and the grants themselves live there);
 * never inside, or holding, a credential home the agent sandbox already hides
-  (``security.paths.sensitive_home_dirs``: ``~/.ssh``, ``~/.aws``, ...);
+  (``security.paths.sensitive_home_dirs``: ``~/.ssh``, ``~/.aws``, ...), or a
+  file or folder one of those homes links to;
 * never inside, or holding, the program that runs it: the ``kiro_crew`` package
   and the Python install (``confinement.runtime_reads``). The self-test probe and
   the next gateway start run that code unconfined, so a root that held it would
@@ -34,6 +35,38 @@ def _within(path: Path, other: Path) -> bool:
     return path == other or other in path.parents
 
 
+def _is_link(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        return bool(is_junction and is_junction())
+    except OSError:
+        return False
+
+
+def _link_targets(directory: Path) -> list[Path]:
+    """Resolved targets of links inside ``directory``, without following them.
+
+    A credential home is often a real folder whose individual files are links
+    into a synced vault (``~/.aws/credentials`` -> ``~/vault/aws/credentials``).
+    Fencing only the home's own path leaves the vault shareable, so each link
+    target is fenced as well; the caller's inside-or-holding check then refuses
+    the folder holding the target too.
+    """
+    targets: list[Path] = []
+    for root, dirs, files in os.walk(directory, onerror=lambda _error: None):
+        for name in (*dirs, *files):
+            candidate = Path(root) / name
+            if _is_link(candidate):
+                try:
+                    targets.append(Path(os.path.realpath(candidate)))
+                except (OSError, ValueError):
+                    continue
+        dirs[:] = [name for name in dirs if not _is_link(Path(root) / name)]
+    return targets
+
+
 def _protected_dirs(home: Path) -> list[Path]:
     from kiro_crew.config.paths import config_dir, data_home
     from kiro_crew.security.paths import sensitive_home_dirs
@@ -45,8 +78,10 @@ def _protected_dirs(home: Path) -> list[Path]:
         except (OSError, ValueError):
             continue
     for rel in sensitive_home_dirs():
-        out.append(Path(os.path.realpath(home / rel)))
-    return out
+        credential_home = home / rel
+        out.append(Path(os.path.realpath(credential_home)))
+        out.extend(_link_targets(credential_home))
+    return list(dict.fromkeys(out))
 
 
 def _program_dirs() -> list[Path]:
