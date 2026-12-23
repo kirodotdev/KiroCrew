@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -37,7 +38,7 @@ from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
 from kiro_crew.dashboard.chat_handlers import apply_approval_mode
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state import _ChatSlot
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 def _make_app(state) -> web.Application:
@@ -142,6 +143,57 @@ async def test_a_slack_card_trust_during_the_boot_restore_wins_over_the_kept_mod
         clear_trusted_sessions()
     assert chat_trust_restart._restore_kept(state, slot, _kept_before_the_restart(slot)) is False
     assert slot._trust is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("place", ["trust", "trust_reads", "slack"])
+async def test_a_card_pick_is_answered_after_the_record_it_overrides_is_gone(
+    tmp_path, monkeypatch, place: str
+) -> None:
+    from kiro_crew.messaging.session_trust import clear_trusted_sessions
+    from kiro_crew.slack import handler
+
+    state, slot, _fut = _chat_with_a_card(tmp_path)
+    record = frozenset({_kept_before_the_restart(slot)})
+    state._chat_trust_record = chat_trust_restart._Writer(written=record, pending=record)
+    begun, go = threading.Event(), threading.Event()
+    threads: list[threading.Thread] = []
+
+    def _slow_remove(_name) -> bool:
+        threads.append(threading.current_thread())
+        begun.set()
+        return threading.current_thread() is threading.main_thread() or go.wait(30)
+
+    monkeypatch.setattr(chat_trust_restart.kept_grants, "remove_record", _slow_remove)
+    monkeypatch.setattr(chat_trust_restart, "record_acknowledged", lambda _state: True)
+    monkeypatch.setattr(handler, "_dashboard_state", state)
+    monkeypatch.setattr(handler, "is_allowed_user", lambda _user: True)
+    card = handler._LinkedApproval(
+        request_id="req-1",
+        session_key=mode_scope._session_of(slot),
+        trust_grantable=True,
+        slot_key=slot.key,
+    )
+    monkeypatch.setitem(handler._linked_approvals, "D1:TS1", card)
+    press = asyncio.create_task(
+        handler.handle_interaction(
+            "D1", "TS1", handler._ACTION_TRUST, user_id="U1", sessions=MagicMock()
+        )
+        if place == "slack"
+        else _press(state, place)
+    )
+    try:
+        await async_wait_until(begun.is_set)
+        assert threading.main_thread() not in threads
+        # The loop turns while the disk waits; the pick already keeps the old mode away.
+        assert chat_trust_restart._restore_kept(state, slot, *record) is False
+        assert not press.done()
+        go.set()
+        assert await press == (handler._ACTION_TRUST if place == "slack" else 200)
+    finally:
+        go.set()
+        clear_trusted_sessions()
+    assert state._chat_trust_record.written == frozenset()
 
 
 def test_approve_for_me_turned_off_is_a_pick_the_boot_restore_does_not_undo(monkeypatch):

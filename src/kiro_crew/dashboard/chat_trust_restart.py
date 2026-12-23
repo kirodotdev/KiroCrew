@@ -96,6 +96,8 @@ _HELD_ATTR = "_chat_trust_held"
 _RESTORED_ATTR = "_chat_trust_restored"
 #: Set once this boot's session restore is through, failed or stopped (:func:`end_restore`).
 _ENDED_ATTR = "_chat_trust_restore_ended"
+#: The record removal a pick before the restore started (:func:`overridden_record_removed`).
+_REMOVAL_ATTR = "_chat_trust_removal"
 #: The report task this boot's restore started (:func:`report_task`).
 _REPORT_ATTR = "_chat_trust_report"
 
@@ -172,6 +174,9 @@ class _Writer:
     # A widening pick's entries, saved before the pick takes effect (:func:`propose`)
     # and held in every write until it took effect or was refused.
     proposed: dict[str, HeldMode] = field(default_factory=dict)
+    # The ``written`` record a pick overrode, while its removal runs off the loop
+    # (:func:`_remove_overridden`).
+    removing: frozenset[HeldMode] | None = None
 
 
 def _held_mode(slot: Any) -> str:
@@ -307,7 +312,12 @@ def _drop_record_if_narrowed(target: _PromptTarget) -> None:
     the chats still holding a mode. Every change also bumps the writer's generation,
     so a write sampled before it is never put in place after it. Takes only the
     writer's commit lock, which no file write holds. Never raises.
+
+    While the restore still owes every kept mode, no chat holds one yet, so the change is
+    a pick's own mark: on the loop its removal then runs in a thread, and the pick awaits
+    it before its answer (:func:`overridden_record_removed`).
     """
+    overridden = None
     try:
         state = target.state()
         writer = getattr(state, _WRITER_ATTR, None) if state is not None else None
@@ -315,6 +325,8 @@ def _drop_record_if_narrowed(target: _PromptTarget) -> None:
             return
         with writer.commit:
             writer.gen += 1
+            if writer.removing is not None and writer.written is writer.removing:
+                return  # a pick's removal, awaited before that pick is answered, takes it
             held = list(_held_or_pending(state, writer))
             now = {(h.key, h.mode) for h in held}
             # Losing the owner's marker counts as a narrowing too, so the record never
@@ -333,10 +345,14 @@ def _drop_record_if_narrowed(target: _PromptTarget) -> None:
                 for h in writer.written
                 if h.keep and (live is None or h.key in live)
             ):
+                if writer.pending and not getattr(state, _RESTORED_ATTR, False) and _on_loop():
+                    overridden = writer.removing = writer.written
                 # A refused unlink keeps what is on disk known, so the next
                 # write tries again and an acknowledged change says not saved.
-                if kept_grants.remove_record(kept_grants.CHATS_RECORD):
+                elif kept_grants.remove_record(kept_grants.CHATS_RECORD):
                     writer.written = frozenset()
+        if overridden is not None:
+            _start_removal(state, _remove_overridden, writer, overridden)
     except Exception:
         logger.debug("Could not drop the chats record after a mode change", exc_info=True)
 
@@ -744,9 +760,66 @@ def arm(state: Any) -> tuple[HeldMode, ...]:
                 _audit("mode_change:normal", "disabled", f"{entry.key}, cleared_by_user_stop")
     except Exception:
         logger.debug("Could not take the previous chat approval-mode record", exc_info=True)
-    setattr(state, _WRITER_ATTR, _Writer(written=frozenset(signed), pending=frozenset(signed)))
+    writer = _Writer(written=frozenset(signed), pending=frozenset(signed))
+    setattr(state, _WRITER_ATTR, writer)
+    if getattr(state, _PICKS_ATTR, None):
+        # A pick came before the writer did, so this record is one it overrode.
+        with writer.commit:
+            writer.pending = frozenset()
+            writer.gen += 1
+        _remove_overridden(writer, writer.written)
+        held = tuple(entry for entry in held if entry not in signed)
     setattr(state, _HELD_ATTR, held)
     return held
+
+
+def _on_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _remove_overridden(writer: _Writer, record: frozenset[HeldMode]) -> None:
+    """Remove *record*, which a pick overrode, unless a newer one is in its place.
+
+    MAY BLOCK: call it off the event loop. Holds the lock record writes take turns on,
+    not the one the loop takes. A refused unlink leaves ``written``, so the next write
+    tries again and its answer says not saved.
+    """
+    with writer.lock:
+        gone = writer.written is record and kept_grants.remove_record(kept_grants.CHATS_RECORD)
+        with writer.commit:
+            if gone:
+                writer.written = frozenset()
+            writer.removing = None
+
+
+def _remove_unread(state: Any) -> None:
+    """Remove the record a pick overrode before :func:`arm` read it; from then it is arm's."""
+    if getattr(state, _WRITER_ATTR, None) is None:
+        kept_grants.remove_record(kept_grants.CHATS_RECORD)
+
+
+def _start_removal(state: Any, remove: Callable[..., Any], *args: Any) -> None:
+    """Run *remove* off the loop, for :func:`overridden_record_removed` to wait on."""
+    try:
+        removal = asyncio.get_running_loop().run_in_executor(None, remove, *args)
+    except RuntimeError:  # no loop to hold up, or one that is shutting down
+        remove(*args)
+        return
+    setattr(state, _REMOVAL_ATTR, removal)
+
+
+async def overridden_record_removed(state: Any) -> None:
+    """Wait until the record a pick overrode is off the disk. Await before answering a pick.
+
+    Yields only while a removal runs. Never raises for a failed one.
+    """
+    removal = getattr(state, _REMOVAL_ATTR, None)
+    if isinstance(removal, asyncio.Future) and not removal.done():
+        await asyncio.wait({removal})
 
 
 def note_mode_pick(state: Any, slot: Any) -> None:
@@ -756,7 +829,9 @@ def note_mode_pick(state: Any, slot: Any) -> None:
     do not go through it: an approval card's Trust or Reads, in the dashboard or in
     Slack, and Approve for me turned off. A kept mode the boot restore has not applied
     yet to that session is then not applied: the owner's newer choice wins, even a
-    Normal picked on a chat that is still Normal. Never raises.
+    Normal picked on a chat that is still Normal. Does no file I/O: the record it
+    overrides is removed off the loop, and the caller awaits
+    :func:`overridden_record_removed` before it answers. Never raises.
     """
     try:
         picked = getattr(state, _PICKS_ATTR, None)
@@ -770,6 +845,7 @@ def note_mode_pick(state: Any, slot: Any) -> None:
             # kept chats after such a crash, never more.
             writer = getattr(state, _WRITER_ATTR, None)
             if isinstance(writer, _Writer):
+                overridden = None
                 with writer.commit:
                     writer.gen += 1
                     # Once the unapplied entries are gone no later write holds them
@@ -777,10 +853,12 @@ def note_mode_pick(state: Any, slot: Any) -> None:
                     # widening pick's save (:func:`propose`), drops the record.
                     if writer.pending:
                         writer.pending = frozenset()
-                        if kept_grants.remove_record(kept_grants.CHATS_RECORD):
-                            writer.written = frozenset()
+                        writer.removing = writer.written
+                        overridden = writer.written
+                if overridden is not None:
+                    _start_removal(state, _remove_overridden, writer, overridden)
             else:
-                kept_grants.remove_record(kept_grants.CHATS_RECORD)
+                _start_removal(state, _remove_unread, state)
             _stop_following(state)
             if slot is not None:
                 _end_app_picks_below(state, slot)

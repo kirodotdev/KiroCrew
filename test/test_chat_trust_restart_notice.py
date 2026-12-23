@@ -438,6 +438,7 @@ class TestARecordItCannotTrustKeepsNothing:
 
         async def _pick_then_crash(state, held):
             chat_trust_restart.note_mode_pick(state, state.get_slot(KEY))
+            await chat_trust_restart.overridden_record_removed(state)
 
         with monkeypatch.context() as crash:
             crash.setattr(chat_trust_restart, "restore_or_report", _pick_then_crash)
@@ -480,6 +481,7 @@ class TestARecordItCannotTrustKeepsNothing:
 
         async def _pick_flush_then_crash(state, held):
             chat_trust_restart.note_mode_pick(state, state.get_slot(KEY))
+            await chat_trust_restart.overridden_record_removed(state)
             state._flush_dirty_slots()
 
         with monkeypatch.context() as crash:
@@ -500,6 +502,7 @@ class TestARecordItCannotTrustKeepsNothing:
 
         async def _owner_picks_first(state, held):
             chat_trust_restart.note_mode_pick(state, state.get_slot(KEY))
+            await chat_trust_restart.overridden_record_removed(state)
             await real(state, held)
 
         monkeypatch.setattr(chat_trust_restart, "restore_or_report", _owner_picks_first)
@@ -806,6 +809,129 @@ class TestATurnedOffModeIsOnDiskBeforeItIsAnswered:
         # The slots update the picker shows comes after that sync, with the answer.
         assert not any(pushed for _, gone, pushed in calls if gone)
         assert state.push_slots_update.called
+
+
+@pytest.fixture
+def slow_removal(monkeypatch: pytest.MonkeyPatch):
+    """The first removal of the chats record waits for ``go``, as on a stalled disk."""
+    held = SimpleNamespace(begun=threading.Event(), go=threading.Event(), thread=None)
+    real = kept_grants.remove_record
+
+    def _remove(name, *args, **kwargs):
+        if name == kept_grants.CHATS_RECORD and held.thread is None:
+            held.thread = threading.current_thread()
+            held.begun.set()
+            if held.thread is not threading.main_thread():
+                assert held.go.wait(30)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(kept_grants, "remove_record", _remove)
+    yield held
+    held.go.set()
+
+
+class TestARemovalThatIsSlowOrFails:
+    """A pick before the restore removes the old record off the loop, before its answer."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("restore_first", [True, False])
+    @pytest.mark.parametrize("mode", ["normal", "trust_reads"])
+    async def test_the_pick_wins_and_the_loop_goes_on(
+        self, home: Path, monkeypatch, slow_removal, mode: str, restore_first: bool
+    ) -> None:
+        before = await _booted_with_mode(home, "trust")
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+        slow_removal.thread = None
+        real = chat_trust_restart.restore_or_report
+
+        async def _pick_while_restoring(state, held) -> None:
+            pick = asyncio.create_task(_pick(state, KEY, mode))
+            # The loop turns here while the removal waits.
+            await async_wait_until(slow_removal.begun.is_set)
+            assert slow_removal.thread is not threading.main_thread()
+            if restore_first:
+                await real(state, held)
+                # Reads is saved first, so it is applied after the restore, over the old Trust.
+                assert state.get_slot(KEY)._trust is (mode == "trust_reads")
+            assert not pick.done(), "answered while the old record was still on disk"
+            slow_removal.go.set()
+            await pick
+            if not restore_first:
+                await real(state, held)
+            assert state.get_slot(KEY)._trust is False
+            body = kept_grants.read_record(kept_grants.CHATS_RECORD, "chats") or {"chats": []}
+            assert (KEY, "trust") not in [(c["key"], c["mode"]) for c in body["chats"]]
+
+        with monkeypatch.context() as boot:
+            boot.setattr(chat_trust_restart, "restore_or_report", _pick_while_restoring)
+            after = await _boot(home)
+        await _settle(after)
+        # A crash right after the answer brings no Trust back.
+        again = await _boot(home)
+        assert again.get_slot(KEY)._trust is False
+        assert again.get_slot(KEY)._trust_reads is (mode == "trust_reads")
+        await _settle(again)
+
+    @pytest.mark.asyncio
+    async def test_a_removal_that_fails_says_so_and_gives_no_mode_back(
+        self, home: Path, monkeypatch
+    ) -> None:
+        before = await _booted_with_mode(home, "trust")
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+        real = chat_trust_restart.restore_or_report
+
+        async def _pick_on_a_dead_disk(state, held) -> None:
+            monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: False)
+            monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
+            await _pick(state, KEY, "normal")
+            await real(state, held)
+
+        monkeypatch.setattr(chat_trust_restart, "restore_or_report", _pick_on_a_dead_disk)
+        after = await _boot(home)
+        assert after.get_slot(KEY)._trust is False
+        assert kept_grants.NOT_SAVED in [n.get("body") for n in after._notification_log]
+        assert getattr(after, chat_trust_restart._WRITER_ATTR).removing is None
+        await _settle(after)
+
+    @pytest.mark.asyncio
+    async def test_a_pick_before_the_boot_read_the_record_overrides_it_too(
+        self, home: Path, slow_removal
+    ) -> None:
+        before = await _booted_with_mode(home, "trust")
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+        slow_removal.thread = None
+        _new_process()
+        state = _make_state(home / "sessions")
+        chat_trust_restart.note_mode_pick(state, None)
+        await async_wait_until(slow_removal.begun.is_set)
+        # The boot reads the record while the removal still waits.
+        assert await asyncio.to_thread(chat_trust_restart.arm, state) == ()
+        assert getattr(state, chat_trust_restart._WRITER_ATTR).pending == frozenset()
+        slow_removal.go.set()
+        await chat_trust_restart.overridden_record_removed(state)
+        assert not _record(home).exists()
+
+    @pytest.mark.asyncio
+    async def test_a_mode_that_ends_without_a_pick_is_off_the_disk_at_once(
+        self, home: Path
+    ) -> None:
+        state = await _booted_with_mode(home, "trust")
+        # A pick saved this Trust while the restore still ran.
+        setattr(state, chat_trust_restart._RESTORED_ATTR, False)
+        assert await asyncio.to_thread(chat_trust_restart.record_acknowledged, state)
+        assert _record(home).exists()
+        state.get_slot(KEY)._trust = False  # a policy, not a pick: nobody awaits a removal
+        assert not _record(home).exists()
+        await _settle(state)
+
+    def test_a_pick_with_no_loop_to_run_a_thread_on_still_removes_it(self, home: Path) -> None:
+        state = _make_state(home / "sessions")
+        kept = frozenset({chat_trust_restart.HeldMode(KEY, "trust", "s", keep=True)})
+        writer = chat_trust_restart._Writer(written=kept, pending=kept)
+        setattr(state, chat_trust_restart._WRITER_ATTR, writer)
+        chat_trust_restart.note_mode_pick(state, None)
+        assert writer.removing is None
+        assert writer.written == frozenset()
 
 
 def _times(state) -> tuple[str, str, str]:

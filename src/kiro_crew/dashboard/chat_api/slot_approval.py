@@ -455,7 +455,7 @@ async def apply_approval_mode(
             resource=slot_key or "",
         )
     # An explicit pick wins over a kept mode the boot restore has not applied yet.
-    from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
+    from kiro_crew.dashboard.chat_trust_restart import note_mode_pick, overridden_record_removed
 
     note_mode_pick(state, slot)
     #: Channels this request turned trusted, so a late refusal can undo just those.
@@ -864,6 +864,7 @@ async def apply_approval_mode(
     )
 
     await finish_approval_change(state)
+    await overridden_record_removed(state)
     # A Kiro Workflows step that asked under a chat's previous mode is judged
     # again, and approved only in a chat whose own held calls the sweep above
     # approved.

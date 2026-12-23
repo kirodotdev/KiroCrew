@@ -848,6 +848,10 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
 
         # On disk before the press is answered, as a picker pick is.
         await mode_scope.record_or_notify(state)
+    elif card_pick is not None:
+        from kiro_crew.dashboard.chat_trust_restart import overridden_record_removed
+
+        await overridden_record_removed(state)
     if original_action in ("trust", "yolo"):
         # A Kiro Workflows step that asked under this chat's previous mode is
         # judged again. The press answered one request and approves no other

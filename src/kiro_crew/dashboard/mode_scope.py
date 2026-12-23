@@ -503,8 +503,12 @@ async def record_or_notify(state: DashboardState, yolo_saved: bool = True) -> No
     (``chat_yolo.Saved``), so another chat's later write cannot clear it.
     """
     from kiro_crew import kept_grants
-    from kiro_crew.dashboard.chat_trust_restart import record_acknowledged
+    from kiro_crew.dashboard.chat_trust_restart import (
+        overridden_record_removed,
+        record_acknowledged,
+    )
 
+    await overridden_record_removed(state)
     # The chats record, and the per-chat YOLO record the pick may have written.
     saved = await asyncio.to_thread(record_acknowledged, state)
     if not (saved and yolo_saved):
