@@ -467,7 +467,8 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     # background, and the field is then omitted below.
     start_priority = priority_from_wire(os.environ.pop(START_PRIORITY_ENV, ""))
     # A conductor's session (``call_origin.attach_origin``): its calls go ahead of
-    # workers' on a shared backend's queue. Read once and removed, as above. Only
+    # workers' on a shared backend's queue. Read once and removed, as above, and
+    # kept on *args*: a reconnect builds its Register frame from them again. Only
     # with the runtime fabric on: off, no start stamps it.
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
@@ -477,7 +478,8 @@ def build_register_payload(args: argparse.Namespace) -> dict:
         from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR  # noqa: PLC0415
 
         if os.environ.pop(ORIGIN_ENV, "") == ORIGIN_CONDUCTOR:
-            origin = ORIGIN_CONDUCTOR
+            args.start_origin = ORIGIN_CONDUCTOR
+        origin = getattr(args, "start_origin", "")
 
     payload = {
         "type": "register",
