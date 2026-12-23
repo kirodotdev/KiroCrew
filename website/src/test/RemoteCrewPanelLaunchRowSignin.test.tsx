@@ -97,7 +97,7 @@ beforeEach(() => {
 
 describe('a launch waiting for the Kiro sign-in, on its My Crews row', () => {
   it('offers no code once its removal is asked for, and keeps the row', async () => {
-    useJob({ ...WAITING_JOB, launched_by: 'host-check', removal_requested_at: Date.now() / 1000 })
+    useJob({ ...WAITING_JOB, launched_by: 'host-check', removal_requested_at: 1_700_000_000 })
     renderWithProviders(<RemoteCrewPanel />)
     const row = await screen.findByTestId('setting-up-row')
     expect(within(row).getByTestId('setting-up-status')).toHaveTextContent('Setting up · 3 of 4')
