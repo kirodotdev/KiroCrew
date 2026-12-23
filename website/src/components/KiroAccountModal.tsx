@@ -7,7 +7,7 @@ import type { KiroAddOnPack, KiroAmounts } from '../api/kiroUsageTypes'
 import type { KasLoginStatus, KiroBonusCreditGrant, KiroCreditUsage, KiroUsageRefreshResponse } from '../api/client'
 import { emailInitials } from '../lib/emailInitials'
 import { isAccountOnly, parseKiroUsagePayload, type KiroAccountOnly } from '../api/kiroUsage'
-import { packsByUse } from '../api/kiroUsageLimit'
+import { unlistedPacks } from '../api/kiroUsageLimit'
 import { accountProviderLabel, providerLabelFromWire } from './kasProviderLabel'
 import { forecastCreditRunOut } from '../api/creditForecast'
 import { providerUsageQuery } from '../api/providerUsageQuery'
@@ -248,11 +248,12 @@ function grantMoney(grant: KiroAmounts, currency?: string): { used: string; tota
     : undefined
 }
 
-/** The small line under a bonus grant or an add-on pack: what is used of it, and the days it has left. */
-function GrantLine({ grant, currency, showUsed = true }: {
+/** The small line under a bonus grant or an add-on pack: what is used of it, and the days it has left or a *note*. */
+function GrantLine({ grant, currency, showUsed = true, note }: {
   grant: KiroAmounts & { used: number; total: number; daysLeft?: number }
   currency?: string
   showUsed?: boolean
+  note?: string
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 text-[11px] text-muted">
@@ -265,6 +266,7 @@ function GrantLine({ grant, currency, showUsed = true }: {
       {grant.daysLeft != null && (
         <span>{i18nT('components.kiroAccountModal.days_until_expiration', { count: fmtNumber(grant.daysLeft) })}</span>
       )}
+      {note && <span>{note}</span>}
     </div>
   )
 }
@@ -875,7 +877,8 @@ export function CreditUsage({
   // A pack that is the whole sum, in the unit the sum is shown in, adds only its days left.
   const repeatsSum = (pack: KiroAddOnPack) =>
     pack.total === addOn?.total && (grantMoney(pack, usage.currency) === undefined) === (addOnMoney === undefined)
-  const packs = packsByUse(addOn?.packs ?? []).filter(pack => pack.daysLeft != null || !repeatsSum(pack))
+  const packs = (addOn?.packs ?? []).filter(pack => pack.daysLeft != null || !repeatsSum(pack))
+  const otherPacks = addOn && unlistedPacks(addOn)
 
   return (
     <div className="flex flex-col gap-3">
@@ -960,6 +963,7 @@ export function CreditUsage({
           {packs.length > 0 && (
             <div className="flex flex-col gap-1.5 py-2.5" data-testid="kiro-credits-add-on-packs">
               {packs.map((pack, i) => <GrantLine key={i} grant={pack} currency={usage.currency} showUsed={!repeatsSum(pack)} />)}
+              {otherPacks && <GrantLine grant={otherPacks} currency={usage.currency} note={i18nT('components.kiroAccountModal.other_packs')} />}
             </div>
           )}
         </div>

@@ -2290,7 +2290,8 @@
       "using_add_on_credits": "अतिरिक्त क्रेडिट इस्तेमाल हो रहे हैं",
       "using_bonus_credits": "बोनस क्रेडिट इस्तेमाल हो रहे हैं",
       "usage_limit_reached": "{{name}} पूरी हो गई। {{time}} के बाद तुम जारी रख सकते हो।",
-      "see_add_on_credits": "अतिरिक्त क्रेडिट देखो"
+      "see_add_on_credits": "अतिरिक्त क्रेडिट देखो",
+      "other_packs": "अन्य पैक"
     },
     "agentDropdownList": {
       "active_in_this_session": "इस सत्र में सक्रिय",

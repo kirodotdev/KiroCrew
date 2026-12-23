@@ -2290,7 +2290,8 @@
       "using_add_on_credits": "Zusätzliche Credits werden verwendet",
       "using_bonus_credits": "Bonus-Credits werden verwendet",
       "usage_limit_reached": "{{name}} erreicht. Du kannst nach {{time}} weitermachen.",
-      "see_add_on_credits": "Zusätzliche Credits ansehen"
+      "see_add_on_credits": "Zusätzliche Credits ansehen",
+      "other_packs": "Weitere Pakete"
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",

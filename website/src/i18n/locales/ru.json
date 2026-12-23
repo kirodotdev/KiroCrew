@@ -2382,7 +2382,8 @@
       "using_add_on_credits": "Используются дополнительные кредиты",
       "using_bonus_credits": "Используются бонусные кредиты",
       "usage_limit_reached": "{{name}}: лимит исчерпан. Продолжить можно после {{time}}.",
-      "see_add_on_credits": "Посмотреть дополнительные кредиты"
+      "see_add_on_credits": "Посмотреть дополнительные кредиты",
+      "other_packs": "Другие пакеты"
     },
     "agentDropdownList": {
       "active_in_this_session": "Активен в этой сессии",

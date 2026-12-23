@@ -937,14 +937,15 @@ def _nested_bonuses(credit: dict) -> list[dict[str, object]]:
 
 
 def _add_on_packs(listed: object) -> list[dict[str, object]]:
-    """The first :data:`contract.MAX_ADD_ONS` readable packs of a pack list.
+    """The readable packs of a pack list, in the order they are used, at most :data:`contract.MAX_ADD_ONS`.
 
-    Each is ``{"used", "total"}``, with ``days_left`` and money when sent.
+    Each is ``{"used", "total"}``, with ``days_left`` and money when sent. The packs in
+    use come first, then the untouched, then the used up, and within each the soonest to
+    expire. The cut is made in that order, so it never hides the pack in use; the
+    dashboard shows what the sum holds beyond the listed packs.
     """
-    out: list[dict[str, object]] = []
+    ranked: list[tuple[tuple[int, float], dict[str, object]]] = []
     for pack in listed if isinstance(listed, list) else []:
-        if len(out) >= contract.MAX_ADD_ONS:
-            break
         if not isinstance(pack, dict):
             continue
         used, total = _bounded(pack.get("currentUsage")), _bounded(pack.get("usageLimit"))
@@ -955,8 +956,10 @@ def _add_on_packs(listed: object) -> list[dict[str, object]]:
         if days is not None:
             entry["days_left"] = days
         entry.update(_amounts(pack, contract.USED_AMOUNT_KEY, contract.LIMIT_AMOUNT_KEY))
-        out.append(entry)
-    return out
+        use = 2 if used >= total else 0 if used > 0 else 1
+        ranked.append(((use, math.inf if days is None else days), entry))
+    ranked.sort(key=lambda item: item[0])
+    return [entry for _, entry in ranked[: contract.MAX_ADD_ONS]]
 
 
 def _add_on_totals(b: dict) -> dict[str, object] | None:
@@ -991,8 +994,8 @@ def _add_on_credits(breakdowns: list[dict]) -> dict[str, object] | None:
     entry's, the organization's pool included, are never the user's. Otherwise the packs listed under ``overageCredits`` are summed: a credit-pool
     admin's "Buy more credits" shows there, beside a seat plan's own overage packs.
     The result is ``{"left", "total"}`` over every pack with a readable used amount
-    and a total above zero (the Kiro CLI drops the rest), with the first of them listed
-    as ``packs``; ``None`` when there is none.
+    and a total above zero (the Kiro CLI drops the rest), with those of
+    :func:`_add_on_packs` listed as ``packs``; ``None`` when there is none.
 
     The packs of the first entry that lists any are summed, so a pool's entry and
     the user's share listing the same packs never count them twice; the caller
@@ -1273,21 +1276,18 @@ def _map_response(data: dict) -> dict | None:
             result["cost_usd"] = cost
 
     result.update(plan_fields(data))
-    result.update(_balance_fields(breakdowns, credit))
-    # The monthly view shows the packs' sum alone; ``with_windows`` lists them.
-    add_on = result.get("add_on_credits")
-    if isinstance(add_on, dict):
-        add_on.pop("packs", None)
+    result.update(_balance_fields(breakdowns, credit, list_packs=False))
     return result
 
 
-def _balance_fields(breakdowns: list[dict], credit: dict) -> dict[str, object]:
+def _balance_fields(breakdowns: list[dict], credit: dict, *, list_packs: bool) -> dict[str, object]:
     """The balances beside the plan pool's monthly numbers, read the same with or without them.
 
     Bonus grants, the add-on packs, the organization's shared pool and the currency
     of any money amount. A reading of usage windows carries these too
     (``kiro_usage_fields.with_windows``), so a plan with no usable monthly limit
     still shows its balances. *credit* is the plan pool :func:`_plan_pool` picked.
+    *list_packs* is false for the monthly view, which shows the packs' sum alone.
     """
     result: dict[str, object] = {}
     # Best-effort bonus / free-trial pools. GetUsageLimits can carry additional
@@ -1340,6 +1340,8 @@ def _balance_fields(breakdowns: list[dict], credit: dict) -> dict[str, object]:
     others = (b for b in breakdowns if b is not credit and b.get("resourceType") in (None, "", "CREDIT"))
     packs = _add_on_credits([credit, *others])
     if packs:
+        if not list_packs:
+            packs.pop("packs", None)
         result["add_on_credits"] = packs
 
     pool = _organization_pool(breakdowns, credit)
@@ -1552,7 +1554,9 @@ def _get_usage(
         logger.debug("Kiro usage API returned a non-JSON body")
         return _Attempt(None, "non-JSON body")
     pool = _plan_pool_of(body)
-    balances = _balance_fields(_breakdowns_of(body), pool) if pool is not None else {}
+    balances = (
+        _balance_fields(_breakdowns_of(body), pool, list_packs=True) if pool is not None else {}
+    )
     mapped = with_windows(_map_response(body), body, pool, balances)
     if mapped is None:
         # A shape problem, not an auth one: another token would return the same

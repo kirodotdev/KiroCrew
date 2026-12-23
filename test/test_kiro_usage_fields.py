@@ -514,6 +514,64 @@ class TestMoneyAmounts:
             *[{"used": 0.0, "total": 10.0}] * 4,
         ]
 
+    @pytest.mark.parametrize("source", ["overageCredits", contract.ADD_ONS_KEY])
+    def test_the_pack_in_use_is_listed_however_late_it_comes(self, monkeypatch, source):
+        packs = [{"currentUsage": 10, "usageLimit": 10} for _ in range(5)]
+        packs.append({"currentUsage": 2, "usageLimit": 10})
+        body = self._body(meta="nope")
+        entry = body["usageBreakdownList"][0]
+        if source == contract.ADD_ONS_KEY:
+            entry[contract.ADD_ON_METADATA_KEY] = {
+                contract.ADD_ON_TOTAL_USED_KEY: 52,
+                contract.ADD_ON_TOTAL_LIMIT_KEY: 60,
+                contract.ADD_ONS_KEY: packs,
+            }
+        else:
+            entry[source] = packs
+        add_on = _read(monkeypatch, body).usage["add_on_credits"]
+        assert (add_on["left"], add_on["total"]) == (8.0, 60.0)
+        assert add_on["packs"] == [
+            {"used": 2.0, "total": 10.0},
+            *[{"used": 10.0, "total": 10.0}] * 4,
+        ]
+
+    def test_packs_are_listed_in_the_order_they_are_used(self, monkeypatch):
+        ManualClock(start=_NOW).install(monkeypatch, api)
+        body = self._body(meta="nope")
+        body["usageBreakdownList"][0]["overageCredits"] = [
+            {
+                "currentUsage": used,
+                "usageLimit": 10,
+                **({"expiresAt": _NOW + days * 86_400} if days else {}),
+            }
+            for used, days in [(10, 1), (0, 300), (0, 200), (0, None), (4, 90)]
+        ]
+        packs = _read(monkeypatch, body).usage["add_on_credits"]["packs"]
+        assert [(p["used"], p.get("days_left")) for p in packs] == [
+            (4.0, 90),
+            (0.0, 200),
+            (0.0, 300),
+            (0.0, None),
+            (10.0, 1),
+        ]
+
+    def test_a_monthly_reading_names_no_currency_for_the_packs_it_does_not_list(self, monkeypatch):
+        pack = {
+            "currentUsage": 150,
+            "usageLimit": 500,
+            contract.USED_AMOUNT_KEY: 6,
+            contract.LIMIT_AMOUNT_KEY: 10,
+        }
+        meta = {
+            contract.ADD_ON_TOTAL_USED_KEY: 150,
+            contract.ADD_ON_TOTAL_LIMIT_KEY: 500,
+            contract.ADD_ONS_KEY: [pack],
+        }
+        body = self._body(meta=meta, bonus={contract.USED_AMOUNT_KEY: None})
+        assert _read(monkeypatch, body).usage["currency"] == "USD"
+        del body["usageBreakdownList"][0][contract.USAGE_WINDOWS_KEY]
+        assert "currency" not in _read(monkeypatch, body).usage
+
     def test_a_monthly_reading_lists_no_packs(self, monkeypatch):
         body = self._body(
             meta={

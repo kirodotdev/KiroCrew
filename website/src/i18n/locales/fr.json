@@ -2336,7 +2336,8 @@
       "using_add_on_credits": "Crédits supplémentaires en cours d’utilisation",
       "using_bonus_credits": "Crédits bonus en cours d’utilisation",
       "usage_limit_reached": "{{name}} : limite atteinte. Tu peux continuer après {{time}}.",
-      "see_add_on_credits": "Voir les crédits supplémentaires"
+      "see_add_on_credits": "Voir les crédits supplémentaires",
+      "other_packs": "Autres packs"
     },
     "agentDropdownList": {
       "active_in_this_session": "Actif dans cette session",

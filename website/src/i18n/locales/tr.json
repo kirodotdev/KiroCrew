@@ -5401,7 +5401,8 @@
       "using_add_on_credits": "Ek kredi kullanılıyor",
       "using_bonus_credits": "Bonus kredi kullanılıyor",
       "usage_limit_reached": "{{name}} doldu. {{time}} sonrasında devam edebilirsin.",
-      "see_add_on_credits": "Ek kredileri gör"
+      "see_add_on_credits": "Ek kredileri gör",
+      "other_packs": "Diğer paketler"
     },
     "kiroCliSignInInTerminal": {
       "copy_sign_in": "Oturum açma komutunu kopyala",

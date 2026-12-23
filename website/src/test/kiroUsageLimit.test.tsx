@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { KiroCreditUsage, KiroUsagePayload } from '../api/client'
 import { parseKiroUsagePayload } from '../api/kiroUsage'
-import { extraCreditsInUse, limitOptions, packsByUse, windowToWaitFor } from '../api/kiroUsageLimit'
+import { extraCreditsInUse, limitOptions, unlistedPacks, windowToWaitFor } from '../api/kiroUsageLimit'
 import KiroAccountModal from '../components/KiroAccountModal'
 import { fmtResetTime } from '../components/KiroUsageWindows'
 import { renderWithProviders } from './helpers'
@@ -91,17 +91,26 @@ describe('limitOptions', () => {
   })
 })
 
-describe('packsByUse', () => {
-  it('puts the pack in use first and the used up last, the soonest to expire first within each', () => {
-    const packs = [
-      { used: 10, total: 10, daysLeft: 1 },
-      { used: 0, total: 10, daysLeft: 300 },
-      { used: 0, total: 10, daysLeft: 200 },
-      { used: 0, total: 10 },
-      { used: 4, total: 10, daysLeft: 90 },
-    ]
-    expect(packsByUse(packs)).toEqual([packs[4], packs[2], packs[1], packs[3], packs[0]])
-    expect(packs[0].used).toBe(10)
+describe('unlistedPacks', () => {
+  const pack = { used: 10, total: 10 }
+
+  it('is what the sum holds beyond the packs it lists', () => {
+    expect(unlistedPacks({ left: 8, total: 60, packs: [pack, pack, pack, pack, pack] })).toEqual({ used: 2, total: 10 })
+    expect(unlistedPacks({ left: 12.5, total: 30, packs: [{ used: 12, total: 10 }] })).toEqual({ used: 7.5, total: 20 })
+  })
+
+  it('is nothing when the packs add up to the sum, or none is listed', () => {
+    expect(unlistedPacks({ left: 0.1, total: 0.3, packs: [{ used: 0.1, total: 0.1 }, { used: 0.1, total: 0.2 }] })).toBeUndefined()
+    expect(unlistedPacks({ left: 0, total: 5, packs: [pack] })).toBeUndefined()
+    expect(unlistedPacks({ left: 5, total: 10 })).toBeUndefined()
+  })
+
+  it('carries money only when the sum and every listed pack do', () => {
+    const paid = { ...pack, usedAmount: 4, limitAmount: 4 }
+    const sum = { left: 5, total: 30, usedAmount: 10, limitAmount: 12 }
+    expect(unlistedPacks({ ...sum, packs: [paid] })).toEqual({ used: 15, total: 20, usedAmount: 6, limitAmount: 8 })
+    expect(unlistedPacks({ ...sum, packs: [paid, pack] })).toEqual({ used: 5, total: 10 })
+    expect(unlistedPacks({ left: 5, total: 30, packs: [paid] })).toEqual({ used: 15, total: 20 })
   })
 })
 
@@ -179,13 +188,16 @@ describe('a reached limit in the account popup', () => {
     for (const name of [window, bonus]) expect(await screen.findByText(name)).not.toHaveClass('truncate')
   })
 
-  it('lists the packs in the order they are used', async () => {
+  it('lists the packs in the order the gateway sends, then what the sum holds beyond them', async () => {
     open({
       windows: [WEEK],
-      add_on_credits: { left: 15, total: 30, packs: [{ used: 10, total: 10, days_left: 3 }, { used: 5, total: 20, days_left: 300 }] },
+      add_on_credits: { left: 23, total: 40, packs: [{ used: 5, total: 20, days_left: 300 }, { used: 10, total: 10, days_left: 3 }] },
     })
-    const rows = (await screen.findByTestId('kiro-credits-add-on-packs')).children
-    expect(rows[0]).toHaveTextContent('Used: 5 / 20')
-    expect(rows[1]).toHaveTextContent('Used: 10 / 10')
+    const rows = Array.from((await screen.findByTestId('kiro-credits-add-on-packs')).children, row => row.textContent)
+    expect(rows).toEqual([
+      'Used: 5 / 20Days until expiration: 300',
+      'Used: 10 / 10Days until expiration: 3',
+      'Used: 2 / 10Other packs',
+    ])
   })
 })

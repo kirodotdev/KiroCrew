@@ -1,5 +1,5 @@
 import type { KiroCreditUsage, KiroUsageWindow } from './client'
-import type { KiroAddOnPack } from './kiroUsageTypes'
+import type { KiroAddOnCredits, KiroAddOnPack } from './kiroUsageTypes'
 
 /**
  * What a reached usage window means for the account: whether work waits, which
@@ -43,10 +43,21 @@ export function limitOptions(usage: KiroCreditUsage): { upgrade: boolean; buyAdd
   return { upgrade: own && usage.canUpgrade === true, buyAddOns: own && usage.canBuyAddOns === true }
 }
 
-/** *packs* as the user reads them: the ones in use, then the untouched, then the used up;
- *  within each, the soonest to expire first. */
-export function packsByUse(packs: KiroAddOnPack[]): KiroAddOnPack[] {
-  const rank = (pack: KiroAddOnPack) => (pack.used >= pack.total ? 2 : pack.used > 0 ? 0 : 1)
-  const expiry = (pack: KiroAddOnPack) => pack.daysLeft ?? Number.MAX_SAFE_INTEGER
-  return [...packs].sort((a, b) => rank(a) - rank(b) || expiry(a) - expiry(b))
+/** What *addOn*'s sum holds beyond the packs it lists, as one pack; `undefined` when it lists
+ *  them all, or none. The list is capped, so without this the packs would not add up to the sum.
+ *  It carries money only when the sum and every listed pack do. */
+export function unlistedPacks(addOn: KiroAddOnCredits): KiroAddOnPack | undefined {
+  const packs = addOn.packs ?? []
+  // Rounded to the two decimals a view shows, so a sum of fractions leaves no remainder.
+  const beyond = (whole: number, listed: number[]) =>
+    Math.max(Math.round((whole - listed.reduce((sum, n) => sum + n, 0)) * 100) / 100, 0)
+  const total = beyond(addOn.total, packs.map(pack => pack.total))
+  if (packs.length === 0 || total === 0) return undefined
+  const used = beyond(addOn.total - addOn.left, packs.map(pack => Math.min(pack.used, pack.total)))
+  const rest: KiroAddOnPack = { used: Math.min(used, total), total }
+  const { usedAmount, limitAmount } = addOn
+  if (usedAmount === undefined || limitAmount === undefined || packs.some(pack => pack.limitAmount === undefined)) return rest
+  const limit = beyond(limitAmount, packs.map(pack => pack.limitAmount ?? 0))
+  if (limit === 0) return rest
+  return { ...rest, usedAmount: Math.min(beyond(usedAmount, packs.map(pack => pack.usedAmount ?? 0)), limit), limitAmount: limit }
 }

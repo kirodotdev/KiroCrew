@@ -41,7 +41,7 @@ export interface KiroAddOnPackPayload extends KiroAmountsPayload {
 export interface KiroAddOnCreditsPayload extends KiroAmountsPayload {
   left: number
   total: number
-  /** The packs the service lists (at most five); the sums above cover every pack. */
+  /** At most five packs, in the order they are used; the sums above cover every pack. */
   packs?: KiroAddOnPackPayload[]
 }
 
