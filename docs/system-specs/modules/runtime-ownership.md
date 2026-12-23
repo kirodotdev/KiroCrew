@@ -461,7 +461,11 @@ the same critical section, so the last tenant to leave is handed the runtime
 (`test_runtime_ownership.py::test_a_teardown_refused_by_a_live_tenant_is_handed_back_by_the_last_one`). The provider killer (`_sync_kill_provider`) asks once more with `idle_only=True` when refused (live claims checked and the barrier raised under one lock, epoch not consulted): its provider is already out of every registry, so a refusal on the epoch alone would have no later drain. A tenant on the pid still refuses that second ask (`test_runtime_ownership.py::test_the_provider_killer_commits_once_the_turn_that_came_and_went_has_left`). A claim arriving after
 the commit is refused with `RuntimeTeardownCommitted` rather than granted. The
 barrier is dropped on every exit from the signal path, including a raise — a pid
-left committed is one no tenant can claim for the life of the gateway.
+left committed is one no tenant can claim for the life of the gateway. The barrier
+counts its holders: when two kill paths commit one pid, it stays committed until the
+last of them releases, so each granted commit is paired with exactly one release and a
+refused commit with none
+(`test_runtime_ownership.py::test_overlapping_kill_paths_keep_the_pid_barred_until_the_last_one_is_done`).
 
 ### Kill paths outside the runtime gate
 

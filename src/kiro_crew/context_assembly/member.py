@@ -59,6 +59,13 @@ def harness_loads_global_steering(provider_type: str | None) -> bool:
     return os.path.realpath(kiro_home()) == os.path.realpath(Path.home() / ".kiro")
 
 
+def essential_envelope_cap(allowance: int = 0) -> int:
+    """The member essentials ceiling, including generated prompt text."""
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    return ctx.ESSENTIAL_MAX_CHARS + allowance
+
+
 def _essential_part_cost(source: str, body: str) -> int:
     """The characters one document adds, exactly as ``render_essentials`` renders it."""
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
@@ -95,7 +102,7 @@ def _fit_folder_steering_into_envelope(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
-    cap = ctx.ESSENTIAL_MAX_CHARS + allowance
+    cap = essential_envelope_cap(allowance)
     if isinstance(folder_docs, ctx.SteeringCollection):
         candidates = folder_docs.documents
         ceilings = folder_docs.omissions
@@ -208,7 +215,7 @@ def _fit_member_guides_into_envelope(
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import ESSENTIAL_OMISSION_SOURCE
 
-    cap = ctx.ESSENTIAL_MAX_CHARS + allowance
+    cap = essential_envelope_cap(allowance)
     try:
         used = len(ctx.render_essentials([], identity=identity, allowance=allowance))
     except ctx.MemberEssentialContextError:
@@ -738,6 +745,7 @@ def build_v2_essentials(
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
     loads_project_memory: bool = False,
+    user_memory_loaded: frozenset[str] = frozenset(),
     soul_override: tuple[str, bool] | None = None,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
@@ -770,7 +778,9 @@ def build_v2_essentials(
     the project's memory files (``LLMProvider.loads_project_memory``). With
     ``provider_type`` it decides whether the harness reads ``<project>/AGENTS.md``
     itself, the same answer the steering load takes, and the snapshot then leaves
-    that file out.
+    that file out. ``user_memory_loaded`` names the user's own memory files
+    Claude Code loaded (``LLMProvider.user_memory_loaded``): a guide that is one of them
+    is left out, a core document never is.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import (
@@ -891,6 +901,21 @@ def build_v2_essentials(
                 )
             sources[source] = body
         documents = list(sources.items())
+    # A guide Claude Code loads itself from ``~/.claude/rules`` would reach
+    # the member twice. A validation pass keeps it, as it keeps inheritance.
+    if profile_overrides is None and include_project:
+        from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
+        harness_loaded = _agent_spec.claude_loaded_user_files(
+            provider_type, project, user_memory_loaded=user_memory_loaded
+        )
+        documents = [
+            (source, body)
+            for source, body in documents
+            if source in core_sources
+            or not os.path.isabs(source)
+            or strip_extended_length_prefix(Path(source).resolve()) not in harness_loaded
+        ]
     # Folder steering rides INSIDE the member's essentials envelope, after the
     # template/project documents (which keep precedence) and before the memory
     # files; the native envelope keeps their bodies (none is host-native). The
