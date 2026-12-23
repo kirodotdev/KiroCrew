@@ -1039,6 +1039,43 @@ async def list_bots(
     return result
 
 
+async def create_bot(
+    t: AsyncTransport,
+    body: m.CreateBotRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.Bot:
+    """Create a helper Bot
+
+    For apps built around Bot collaboration: creates a Bot that does one small job, such as a secretary or a reviewer. Needs the restricted entitlement bots.create and the scope bots:create. The prompt and tools come only from a template in the manifest's bundle.bot_templates that the user consented to; a template name not in the manifest is 404. The request cannot carry prompt text or choose a model: the model is the helper-Bot tier the owner picked in the Kiro Crew settings. At most 16 per grant (a proposal); past that, 422 capability_unavailable. The created Bot has its own private memory, which the app cannot read. Amendments, 2026-12-21, accepted by maintainer Bolin Chen on 2026-12-22, as recorded in https://github.com/kirodotdev/KiroCrew/pull/56721#issuecomment-7940580569: what follows replaces the sentences above about the manifest's bundle.bot_templates, the model, the helper-Bot tier and the 16 per grant. (1) Only the credential of a grant of kind installed may call it: the scope bots:create and the entitlement bots.create are held only by such a grant, and only while the App's manifest lists bots:create in permissions.crewApi and the owner approved it. The call also needs permissions.members, declared and approved: without it it is 403 entitlement_required and no Bot is made. Local authorization offers neither. A credential of another kind is 403 entitlement_required, and the machine owner's own session is 422 capability_unavailable: the owner makes Bots in the dashboard. Behind the installed_app_crew_api feature preview: while it is off, an installed App's credential that holds the scope is 403 grant_paused (its grant is paused, as on every route that serves an app), one without the scope is 403 entitlement_required, and a credential of another kind or a signed-in session is 404 not_found. (2) The consent is the App's install: the trust prompt shows permissions.members, the bots:create line and the App's agents, and no second card is raised for each Bot. (3) template names one of the App's own agents, the agent files its manifest ships; any other name is 404 not_found. name is required, and is held to the dashboard's Bot name rules: an invalid one is 400 invalid_request, and a name another Bot or an agent already has is 409 name_taken. The request carries no other field, so no prompt text, model or tools: any other is 400 unsupported_parameter. (4) The Bot is made as ctx.members.create(name, agent=template) makes one: its own file, a private memory store and workspace, the App as its source, and the template's servers, skills, resources and directions. The add grants nothing: a template whose agent holds an approval or a tool setting that lets a tool run without asking is 422 capability_unavailable, and no Bot is kept. The Bot runs on the model a new Bot gets in the dashboard; the request cannot choose one. (5) There is no per-grant cap of its own; the App's limit on Bots of its own (64, a proposal) is 422 capability_unavailable. (6) The Bot joins the grant's Bots for bots:chat and bots:read at once, after the Bots the owner ticked, while the App may still make Bots; reading the grant shows them apart from the ticked ones (bots.mode app_created, or bots.app_created_ids beside ticked ones); the owner removes it in the dashboard as any Bot. (7) The answer is the Bot as GET /v1/crew/bots lists it. Idempotency-Key is not read: a retry of a create that went through is 409 name_taken and makes no second Bot.
+    """
+    result: m.Bot = await t.call(
+        "POST",
+        "/v1/crew/bots",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.Bot},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def list_bot_goals(
     t: AsyncTransport,
     bot_id: str,

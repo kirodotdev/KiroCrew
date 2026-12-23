@@ -49,8 +49,8 @@ from kiro_crew.dashboard.state import (
     creator_slot_cap_refusal,
     note_new_worker,
     read_worker_execution,
+    worker_cap_refusal,
 )
-from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal, holds_conducting_kit
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -725,9 +725,7 @@ async def revive_session(
             return ResumeRefusal(f"slot cap reached ({MAX_LIVE_SLOTS})", "slot_cap_reached", 409)
         if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
             return ResumeRefusal(cap_reason, "creator_slot_cap_reached", 409)
-        # A conducting worker that revives keeps the bound its own start gave it.
-        caller_conducts = holds_conducting_kit(state, live_caller)
-        worker_reason = effective_worker_cap_refusal(state, revived_execution[0], caller_conducts)
+        worker_reason = worker_cap_refusal(state, revived_execution[0])
         if worker_reason is not None:
             return ResumeRefusal(worker_reason, "bot_worker_cap_reached", 409)
         note_new_worker(built.key, revived_execution[0])

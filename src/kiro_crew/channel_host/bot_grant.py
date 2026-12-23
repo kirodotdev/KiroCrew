@@ -19,8 +19,8 @@ Session control's caller, workspace and create checks are not touched. A grant
 reaches exactly the one Bot it names.
 
 shortcut: one chat per Bot for every conversation of the entry, resolved when the
-host starts; upgrade to one gateway-opened session per conversation and a live
-re-read of grants when the host can start and stop without a restart.
+host reads its entries (at start, and at each ``boot.apply_config``); upgrade to one
+gateway-opened session per conversation.
 """
 
 from __future__ import annotations
@@ -115,10 +115,10 @@ def grant_facades(specs: list[ServerSpec], home: str) -> dict[str, dict[str, dic
 def granted_servers(bot: str) -> dict[str, dict[str, Any]]:
     """``{alias: facade entry}`` for every grant to the Bot named *bot*. Never raises.
 
-    Read from the running host's start-time grants (``boot.host_grants``), never the
-    live config: a grant saved since, or one the policy denied, has no server to
-    answer it, and one removed since still delivers until the restart, so its tools
-    stay with it. Matched by the Bot's exact name. Empty while no host runs.
+    Read from the grants the running host serves (``boot.host_grants``, set at its
+    start and at each ``boot.apply_config``), never the live config: a grant written
+    since, or one the policy denied, has no server to answer it yet. Matched by the
+    Bot's exact name. Empty while no host runs.
     """
     from kiro_crew.channel_host import boot
 
