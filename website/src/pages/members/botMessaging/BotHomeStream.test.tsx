@@ -429,7 +429,7 @@ describe('Bot home stream', () => {
 
   it('says nothing once the Bot posted after the person', async () => {
     botChat('member-momo', LATER.ts + 100)
-    vi.mocked(botMessagingApi.listMessages).mockResolvedValue([LATER, { ...ROOT, id: 7, ts: 1800, text: 'Bumped.' }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([LATER, { ...ROOT, id: 7, ts: 1800, text: 'Bumped.' }])
     render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
     await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bumped.')
     expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
