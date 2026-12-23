@@ -60,6 +60,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router-dom'
 import CrewEditorChunkLoading from '../../components/crew/CrewEditorChunkLoading'
+import CrewEditorChunkBoundary from '../../components/crew/CrewEditorChunkBoundary'
 import NewCrewmateDialog, { type CreatedCrewmate, type CrewmateDraft } from './NewCrewmateDialog'
 import { useTranslation } from 'react-i18next'
 import { type MemberRosterRow } from '../../api/client'
@@ -1021,11 +1022,13 @@ export default function MembersPage() {
           worst over remote access): without it that first click renders nothing,
           because the hook's own loading dialog lives inside the lazy chunk. When no
           edit is requested the fallback is null, so a closed dialog renders nothing. */}
+      <CrewEditorChunkBoundary editing={!!editingCrew} onClose={crewEditor.requestClose}>
       <Suspense fallback={editingCrew ? <CrewEditorChunkLoading /> : null}>
         {/* The editor's way to this bot's Profile card: close the editor, open
             the card on its Profile tab. The editor's guard has asked by now. */}
         <CrewEditorModal ctl={crewEditor} initialSection={crewEditing.crewLandingSection} onOpenProfile={() => { crewEditing.closeCrewEditor(); openProfile('profile') }} />
       </Suspense>
+      </CrewEditorChunkBoundary>
     </div>
     </FilePopoutHost>
     </RunInTerminalScope.Provider>
