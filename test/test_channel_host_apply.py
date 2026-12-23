@@ -557,7 +557,7 @@ class TestApplyConfig:
             h.save({"slack-momo": _entry([OWNER]), "slack-scout": scout})
             await boot.apply_config()
             h.up("slack-momo")
-            await began.wait()
+            await async_wait_until(began.is_set)
             # Scout's server comes up while Momo's chat reloads.
             h.up("slack-scout")
             may_end.set()
