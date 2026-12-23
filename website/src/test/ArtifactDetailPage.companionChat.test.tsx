@@ -1142,6 +1142,22 @@ describe('ArtifactDetailPage companion chat', () => {
     expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
   })
 
+  it('stays closed when the panel was closed while the first list was being read', async () => {
+    const store = createTestStore()
+    let answer: (slots: ChatSlot[]) => void = () => {}
+    vi.mocked(api).chatSlots = vi.fn(() => new Promise<ChatSlot[]>((resolve) => { answer = resolve }))
+    renderPage(false, store)
+    await waitForLoaded()
+    fireEvent.click(screen.getByLabelText('Toggle agent chat'))
+    await settleRender()
+    fireEvent.click(screen.getByLabelText('Close chat panel'))
+    await act(async () => { answer([mkSlot({ key: 'chat-bound', artifact: 'cr-queue' })]) })
+    await waitFor(() => expect(store.getState().dashboard.slotsLoaded).toBe(true))
+    await settleRender()
+    expect(screen.getByLabelText('Toggle agent chat')).toHaveAttribute('aria-pressed', 'false')
+    expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+  })
+
   it('creates once the restore ends without a bound session', async () => {
     const store = await openDuringRestore()
     await frame(store, [mkSlot({ key: 'chat-other' })], null)

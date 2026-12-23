@@ -162,7 +162,7 @@ export function useArtifactDetailPageCompanion({
       if (!appStore.getState().dashboard.slotsLoaded) {
         try {
           const found = pickBoundSlot(await dispatch(fetchSlots()).unwrap(), slug)
-          if (found) return found
+          if (found) return chatLeftRef.current ? undefined : found
         } catch { /* a failed read must not wedge the button */ }
       }
       return await new Promise<ChatSlot | null | undefined>((resolve) => {
