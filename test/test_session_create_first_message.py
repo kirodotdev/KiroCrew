@@ -633,16 +633,50 @@ def test_an_older_gateway_gets_no_temporary_create_with_a_message():
     assert all(post.get("dry_run") for post in client.posts)
 
 
-def test_a_create_reply_without_the_mode_closes_the_session():
-    client = _Client({"target": "chat-7", "title": "w"})
+def test_an_older_gateway_is_asked_before_any_folder_is_made():
+    client = _OlderGateway({"target": "chat-7", "title": "w"})
     ctx = SimpleNamespace(client=client, caller_key="chat-1")
 
     out = mcp_dashboard_session_runs._run_session_create(
-        {"title": "w", "agent": "kirocrew-worker", "memory_mode": "temporary"}, ctx
+        {"title": "w", "agent": "kirocrew-worker", "memory_mode": "temporary", "folder": "a/b"},
+        ctx,
     )
 
-    assert out.startswith("Error:") and "session `chat-7` was closed" in out
-    assert client.posts[-1] == {"target": "chat-7"}
+    assert out.startswith("Error:") and "no folder either" in out
+    assert len(client.posts) == 1 and client.posts[0]["dry_run"] is True
+
+
+@pytest.mark.parametrize(
+    ("resp", "expected"),
+    [
+        ({"delivery": {"started": True}}, "follow it through its work_report"),
+        ({"delivery": {"started": False}}, "queued for its next turn"),
+        (
+            {"delivery_error": {"error": "target busy", "code": "target_busy"}},
+            "close it with session_close and create it again",
+        ),
+    ],
+)
+def test_a_private_receipt_names_no_call_the_gateway_refuses(resp, expected):
+    line = mcp_dashboard_session_runs._first_message_line(
+        {"message": "hi"}, {**resp, "memory_mode": "temporary"}
+    )
+
+    assert expected in line
+    assert "session_read_message" not in line and "session_send" not in line
+
+
+def test_a_restored_queue_keeps_the_seed_gate_shut():
+    from kiro_crew.dashboard.session_control_parts.session_create_memory_mode import (
+        is_creator_first_message,
+    )
+
+    slot = SimpleNamespace(
+        memory_mode="temporary", _created_by="chat-1", messages=[], running=False
+    )
+    assert is_creator_first_message(slot, "chat-1")
+    slot._queue = [{"id": "q1", "content": "seed"}]
+    assert not is_creator_first_message(slot, "chat-1")
 
 
 def test_a_dispatch_seed_needs_a_binding_on_the_callers_board(monkeypatch):

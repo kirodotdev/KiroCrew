@@ -45,6 +45,8 @@ def is_creator_first_message(slot: Any, caller_key: str) -> bool:
         and getattr(slot, "_created_by", "") == caller_key
         and not getattr(slot, "messages", None)
         and not getattr(slot, "running", False)
+        # A held delivery survives a restart in the queue; the claim does not.
+        and not getattr(slot, "_queue", None)
         and not getattr(slot, "_creator_seed_claim", False)
     )
 
