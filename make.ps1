@@ -472,8 +472,22 @@ function Remove-PathForce($path) {
     $item = Get-Item -LiteralPath $path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         if ($item.PSIsContainer) {
-            # .Delete() on a DirectoryInfo removes the reparse point itself.
-            $item.Delete()
+            # rmdir without /s removes the reparse point itself and never its
+            # target. Not $item.Delete(): ConstrainedLanguage mode (a WDAC or
+            # AppLocker script policy) refuses methods on non-core types, and
+            # Remove-Item on a junction fails under Windows PowerShell 5.1.
+            # The path reaches cmd through an environment variable inside
+            # double quotes, so cmd never parses a & ^ % or ! in it (/v:off
+            # keeps ! literal, and an expanded value is not expanded again).
+            # Legacy passing hands the quotes to cmd as written; PowerShell 7's
+            # Standard mode would escape them as \" (5.1 ignores the variable).
+            $PSNativeCommandArgumentPassing = 'Legacy'
+            $env:KIROCREW_MAKE_UNLINK = $path
+            try {
+                Invoke-Step "cmd.exe" @("/d", "/v:off", "/c", "rmdir", '"%KIROCREW_MAKE_UNLINK%"') "unlinking $path"
+            } finally {
+                Remove-Item Env:KIROCREW_MAKE_UNLINK -ErrorAction SilentlyContinue
+            }
         } else {
             Remove-Item -LiteralPath $path -Force
         }
