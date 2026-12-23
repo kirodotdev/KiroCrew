@@ -5,11 +5,19 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import test_workflow_taskq_retention as shared_lane
+
+# Main's cases that ask nothing of whose lane it is, collected here a second time on.
+from test_workflow_taskq_retention import (  # noqa: F401
+    test_restricted_workflow_dependency_retry_never_reaches_durable_coordinator,
+    test_restricted_workflow_keeps_pressure_and_adaptive_cap,
+    test_workflow_taskq_retains_only_persistent_calls,
+)
 
 from kiro_crew.taskq import model
 from kiro_crew.taskq.adapters.runner import RunnerAdmission, RunnerLane
 from kiro_crew.taskq.store import TaskStore
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until
 from kiro_crew.workflows import service
 
 #: A run's own admission lane is the runtime fabric's (``conftest_limits_on``);
@@ -44,132 +52,16 @@ def _runner(monkeypatch, admission, mode, agent, run_id="retention", width=1):
     return runner
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["persistent", "incognito", "temporary"])
-@pytest.mark.parametrize("outcome", ["done", "failed", "cancelled"])
-async def test_workflow_taskq_retains_only_persistent_calls(tmp_path, monkeypatch, mode, outcome):
-    store = TaskStore(tmp_path / "tasks.db", network_fs=False).open()
-    admission = RunnerAdmission(store, lane=RunnerLane(1), require_store=True)
+@pytest.fixture(autouse=True)
+def _mains_cases_read_the_runs_lane(monkeypatch):
+    """Main's cases watch ``admission.lane``: here that names the lane of the run they start."""
 
-    async def agent(prompt, opts):
-        assert runner.lane.running == 1
-        if outcome == "failed":
-            raise RuntimeError(CANARY)
-        if outcome == "cancelled":
-            raise asyncio.CancelledError
-        return prompt
+    def runner_on_its_own_lane(monkeypatch, admission, *args):
+        runner = _runner(monkeypatch, admission, *args)
+        admission.lane = runner.lane
+        return runner
 
-    try:
-        runner = _runner(monkeypatch, admission, mode, agent)
-        if outcome == "done":
-            assert await runner._agent_fn(CANARY, {"session": CANARY}) == CANARY
-        else:
-            expected = RuntimeError if outcome == "failed" else asyncio.CancelledError
-            with pytest.raises(expected):
-                await runner._agent_fn(CANARY, {"session": CANARY})
-        assert runner.lane.running == runner.lane.waiting == 0
-        rows = store.list_rows(kind=model.KIND_WORKFLOW_AGENT)
-        if mode == "persistent":
-            assert len(rows) == 1 and rows[0].state == outcome
-            assert rows[0].params["session"] == CANARY
-        else:
-            assert rows == []
-            assert store.events("workflow:retention:agent1") == []
-    finally:
-        store.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["incognito", "temporary"])
-async def test_restricted_workflow_keeps_pressure_and_its_runs_cap(tmp_path, monkeypatch, mode):
-    store = TaskStore(tmp_path / "tasks.db", network_fs=False).open()
-    decision = SimpleNamespace(admitted=False, reason="memory pressure")
-    deferred = asyncio.Event()
-    released = asyncio.Event()
-
-    async def sleep(delay):
-        deferred.set()
-        await released.wait()
-
-    admission = RunnerAdmission(
-        store, lane=RunnerLane(1), pressure=lambda: decision, sleep=sleep, require_store=True
-    )
-    agent = AsyncMock(return_value="complete")
-    task = None
-    try:
-        runner = _runner(monkeypatch, admission, mode, agent)
-        task = asyncio.create_task(runner._agent_fn(CANARY, {}))
-        await await_until(deferred, what="deferred")
-        agent.assert_not_awaited()
-        assert store.list_rows() == []
-        runner.lane.set_effective_cap(0)
-        decision.admitted = True
-        released.set()
-        await async_wait_until(
-            lambda: runner.lane.waiting,
-            describe=lambda: f"waiting={runner.lane.waiting}",
-        )
-        assert runner.lane.waiting == 1
-        agent.assert_not_awaited()
-        runner.lane.set_effective_cap(1)
-        assert await await_until(task, what="agent task") == "complete"
-        agent.assert_awaited_once()
-        assert store.list_rows() == []
-        assert runner.lane.running == 0
-    finally:
-        if task is not None and not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        store.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["incognito", "temporary"])
-async def test_restricted_workflow_dependency_retry_never_reaches_durable_coordinator(
-    tmp_path, monkeypatch, mode
-):
-    from kiro_crew.taskq.dependency import KIND_RATE_LIMITED, SIGNAL_ATTR, DependencySignal
-
-    store = TaskStore(tmp_path / "tasks.db", network_fs=False).open()
-    sleeps = []
-    calls = []
-
-    async def sleep(delay):
-        assert runner.lane.running == 0
-        sleeps.append(delay)
-
-    coordinator = SimpleNamespace(report=Mock(side_effect=AssertionError("durable report")))
-    admission = RunnerAdmission(
-        store, lane=RunnerLane(1), coordinator=coordinator, clock=lambda: 100, sleep=sleep
-    )
-
-    async def agent(prompt, opts):
-        calls.append(prompt)
-        if len(calls) == 1:
-            error = RuntimeError(CANARY)
-            setattr(
-                error,
-                SIGNAL_ATTR,
-                DependencySignal(
-                    kind=KIND_RATE_LIMITED,
-                    dependency_scope="provider",
-                    source="test",
-                    retry_at=130,
-                    detail=CANARY,
-                ),
-            )
-            raise error
-        return "complete"
-
-    try:
-        runner = _runner(monkeypatch, admission, mode, agent)
-        assert await runner._agent_fn(CANARY, {}) == "complete"
-        assert calls == [CANARY, CANARY] and sleeps == [30]
-        coordinator.report.assert_not_called()
-        assert store.list_rows() == []
-        assert runner.lane.running == runner.lane.waiting == 0
-    finally:
-        store.close()
+    monkeypatch.setattr(shared_lane, "_runner", runner_on_its_own_lane)
 
 
 @pytest.mark.asyncio
