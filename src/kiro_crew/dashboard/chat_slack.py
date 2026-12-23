@@ -859,7 +859,7 @@ async def link_slot_to_slack(
                     # slot._lock, so a close can have begun or popped the slot
                     # while it waited. Re-check before the write; link_slack
                     # silently skips a slot that is not live, and this path must
-                    # path must report the close instead of an audited success.
+                    # report the close instead of an audited success.
                     if not slot_is_live(state, slot):
                         closed = True
                         refusal = ""

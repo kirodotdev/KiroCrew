@@ -427,13 +427,13 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
 
         Resolving a Discord target can create a DM, so an agent switch must not
         land between the conductor check and the claim: the switch holds
-        ``slot._lock``, and the caller takes that lock across this whole
-        transaction. Returns the claimed-link context, or the refusal response.
+        ``slot._lock`` and the session switch lock, and the caller takes both
+        across this whole transaction. Returns the claimed-link context, or the
+        refusal response.
         """
         _, transport = governed
-        # Re-check under the lock. The early check above runs before an agent
-        # switch may have committed; a Conductor that appeared since then with a
-        # Slack audience must be refused before the resolve below opens a DM.
+        # Check under the lock before the resolve below opens a DM: a Conductor
+        # with a Slack audience must be refused before that side effect.
         if conductor_has_slack_audience(state, slot, session_key):
             return _conductor_mirror_refusal(
                 slot, f"{channel_type}:{target_id}", "conductor_already_mirrored"
