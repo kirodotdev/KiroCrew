@@ -49,10 +49,14 @@ def _state(*slots: _ChatSlot) -> SimpleNamespace:
 
 
 def _saving(apply):
-    async def save(state, slot, title, *, still_current=None):
+    async def save(state, slot, title, *, still_current=None, may_write=None):
         slot._title_epoch += 1
         epoch = slot._title_epoch
-        return await apply(state, slot, title, still_current=still_current), epoch
+
+        def gate():
+            return (still_current is None or still_current()) and (may_write is None or may_write())
+
+        return await apply(state, slot, title, still_current=gate), epoch
 
     return save
 
@@ -1008,10 +1012,40 @@ class TestProgress:
 
         await run_bulk_titles(state, [slot], include_renamed=False, run=run)
 
+        assert slot._turn_admission_reserved is True
         assert writes == []
         assert slot.title == "Old title"
         assert pushed == []
+        assert slot._dirty is False
         assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_starts_after_the_write_keeps_the_saved_title(self, monkeypatch):
+        pushed: list[str] = []
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def write_then_turn(state, slot, *, still_current=None):
+            if still_current is not None and not still_current():
+                return False
+            slot._turn_admission_reserved = True
+            return True
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", write_then_turn)
+        slot = _slot("s")
+        slot.title = "Old title"
+        state = _state(slot)
+        state.push_slot_title = lambda key, title, **kw: pushed.append(title)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert chat_title_bulk._is_busy(slot)
+        assert slot.title == "New title"
+        assert pushed == ["New title"]
+        assert (run.retitled, run.unchanged, run.failed) == (1, 0, 0)
 
     @pytest.mark.asyncio
     async def test_a_save_that_raises_keeps_the_previous_title(self, monkeypatch):
@@ -1025,6 +1059,12 @@ class TestProgress:
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
         monkeypatch.setattr(chat_title, "_persist_title", broken)
+        dropped: list[str] = []
+
+        async def drop(state, slot):
+            dropped.append(slot.key)
+
+        monkeypatch.setattr(chat_title, "drop_title_notice", drop)
         slot = _slot("s", origin="user")
         slot.title = "Old title"
         slot._titled = True
@@ -1036,28 +1076,29 @@ class TestProgress:
 
         assert (slot.title, slot._title_origin, slot._titled) == ("Old title", "user", True)
         assert pushed == []
+        assert dropped == []
+        assert slot._dirty is True
         assert (run.retitled, run.unchanged, run.failed) == (0, 0, 1)
         assert run.failed_sessions == [{"key": "s", "title": "Old title"}]
 
     @pytest.mark.asyncio
-    async def test_a_rename_before_the_write_is_not_overwritten(self, monkeypatch):
+    async def test_a_rename_of_the_slot_before_the_write_is_not_overwritten(self, monkeypatch):
         writes: list[str] = []
 
         async def generate(state, slot):
             return "New title"
 
-        async def rename_first(state, slot):
+        async def rename_first(state, slot, *, still_current=None):
             slot.title = "Renamed"
             slot._title_origin = "user"
             slot._title_epoch += 1
-
-        async def record(state, slot, *, still_current=None):
+            if still_current is not None and not still_current():
+                return False
             writes.append(slot.title)
             return True
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
-        monkeypatch.setattr(chat_title, "drop_title_notice", rename_first)
-        monkeypatch.setattr(chat_title, "_persist_title", record)
+        monkeypatch.setattr(chat_title, "_persist_title", rename_first)
         slot = _slot("s")
         state = _state(slot)
         run = chat_title_bulk._BulkTitleRun(id=1, total=1)
@@ -1067,6 +1108,168 @@ class TestProgress:
         assert writes == []
         assert slot._title_staged is None
         assert (slot.title, slot._title_origin) == ("Renamed", "user")
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_peer_renamed_after_planning_stops_the_slot_before_generating(
+        self, monkeypatch
+    ):
+        generated: list[str] = []
+        binding = object()
+
+        async def generate(state, slot):
+            generated.append(slot.key)
+            return "New title"
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        slot = _slot("s")
+        peer = _slot("peer")
+        slot._binding = binding
+        peer._binding = binding
+        state = _state(slot, peer)
+        assert [s.key for s in plan_bulk_titles(state, include_renamed=False).queued] == [
+            "s",
+            "peer",
+        ]
+        peer._title_origin = "user"
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert generated == []
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_peer_rename_during_the_save_is_ignored_with_renamed_included(
+        self, monkeypatch
+    ):
+        writes: list[str] = []
+        binding = object()
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def peer_renamed_first(state, slot, *, still_current=None):
+            state._slots["peer"]._title_origin = "user"
+            if still_current is not None and not still_current():
+                return False
+            writes.append(slot.title)
+            return True
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", peer_renamed_first)
+        slot = _slot("s")
+        peer = _slot("peer")
+        slot._binding = binding
+        peer._binding = binding
+        state = _state(slot, peer)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=True, run=run)
+
+        assert len(writes) == 1
+        assert slot.title == "New title"
+        assert (run.retitled, run.unchanged, run.failed) == (1, 0, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_failed_save_keeps_the_app_title_notice(self, monkeypatch):
+        dropped: list[str] = []
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def refused(state, slot, *, still_current=None):
+            return False
+
+        async def drop(state, slot):
+            dropped.append(slot.key)
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", refused)
+        monkeypatch.setattr(chat_title, "drop_title_notice", drop)
+        slot = _slot("s")
+        state = _state(slot)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert dropped == []
+        assert (run.retitled, run.unchanged, run.failed) == (0, 0, 1)
+
+    @pytest.mark.asyncio
+    async def test_the_app_title_notice_is_dropped_after_the_save_lands(self, monkeypatch):
+        order: list[str] = []
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def record(state, slot, *, still_current=None):
+            order.append("save")
+            return True
+
+        async def drop(state, slot):
+            order.append(f"drop:{slot.title}")
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", record)
+        monkeypatch.setattr(chat_title, "drop_title_notice", drop)
+        slot = _slot("s")
+        state = _state(slot)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert order == ["save", "drop:New title"]
+        assert (run.retitled, run.unchanged, run.failed) == (1, 0, 0)
+
+    def test_a_tab_sharing_a_renamed_tabs_transcript_counts_as_renamed(self):
+        binding = object()
+        named = _slot("named", origin="user")
+        peer = _slot("peer")
+        named._binding = binding
+        peer._binding = binding
+        state = _state(named, peer)
+
+        plan = plan_bulk_titles(state, include_renamed=False)
+
+        assert plan.queued == []
+        assert plan.skipped_renamed == ["named", "peer"]
+        assert [s.key for s in plan_bulk_titles(state, include_renamed=True).queued] == [
+            "named",
+            "peer",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_rename_on_a_peer_tab_during_the_save_refuses_the_write(self, monkeypatch):
+        writes: list[str] = []
+        binding = object()
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def peer_renamed_first(state, slot, *, still_current=None):
+            state._slots["peer"]._title_origin = "user"
+            if still_current is not None and not still_current():
+                return False
+            writes.append(slot.title)
+            return True
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", peer_renamed_first)
+        slot = _slot("s")
+        slot.title = "Old title"
+        peer = _slot("peer")
+        slot._binding = binding
+        peer._binding = binding
+        state = _state(slot, peer)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert peer._title_origin == "user"
+        assert writes == []
+        assert slot.title == "Old title"
+        assert slot._dirty is False
         assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
 
     @pytest.mark.asyncio
