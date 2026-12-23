@@ -114,6 +114,26 @@ describe('Bot home stream', () => {
     expect(stream.textContent).toContain('[attached_dir 2] /work/out')
   })
 
+  it.each([['owner'], ['p-joe']])('a typed <mcwidget> or <tool_use> from %s stays the text it was, never a widget', async (by) => {
+    const text = 'Can you build an <mcwidget title="x"> for the dashboard? It should list open PRs\nand why does <tool_use> show up?'
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([ROOT, { id: 8, by, ts: 1800, text, reacts: {} }])
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    const stream = await screen.findByTestId('bot-messaging-messages')
+    await within(stream).findByText(/Can you build an/)
+    expect(stream.textContent).toContain('<mcwidget title="x"> for the dashboard? It should list open PRs')
+    expect(stream.textContent).toContain('why does <tool_use> show up?')
+    expect(stream.querySelector('iframe')).toBeNull()
+  })
+
+  it('a Bot post\'s [OPTIONS:] line stays readable: its choices show, since no composer here answers them', async () => {
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([{ id: 3, by: 'momo', ts: 1500, text: 'Which release?\n[OPTIONS: Stable | Beta]', reacts: {} }, LATER])
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    const stream = await screen.findByTestId('bot-messaging-messages')
+    await within(stream).findByText(/Which release\?/)
+    expect(stream.textContent).toContain('Stable')
+    expect(stream.textContent).toContain('Beta')
+  })
+
   it('draws no system row, so no "created #home-momo"', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
       { id: 1, by: 'system', ts: 1000, text: 'created', reacts: {}, system: true, event: { type: 'channel.created', by: 'momo' } },

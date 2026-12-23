@@ -17,7 +17,7 @@ import CrewmateMessage from '../../chat/CrewmateMessage'
 import UserMessage from '../../chat/UserMessage'
 import MarkdownRenderer from '../../../components/MarkdownRenderer'
 import MessageErrorBoundary from '../../../components/MessageErrorBoundary'
-import { ReadOnlyCodeCtx } from '../../../components/markdown/contexts'
+import { PeerContentCtx } from '../../../components/markdown/contexts'
 import type { ChatMessage } from '../../../types'
 import type { Msg } from './botMessagingApi'
 import { useBotMessagingUsers } from './useBotMessaging'
@@ -103,15 +103,15 @@ function Author({ id, name, isBot }: { id: string; name: string; isBot: boolean 
 
 const HUMAN: Record<string, unknown> = { human: true }
 
-// A channel post is the text its author typed: Markdown, with none of the chat
-// history's attachment, folder, image or knowledge markers decoded (a pasted
-// "[attached_file 1] /path" line stays a line). Fenced code is copy-only, as in
-// the chat's user bubbles.
+// A channel post is the text a person typed, drawn as another person's text
+// (`PeerContentCtx`): plain Markdown, where none of the chat's own markup acts.
+// A pasted "[attached_file 1] /path" line, a typed <mcwidget> or <tool_use>,
+// raw HTML or an image stays the text it was written as, and code is copy-only.
 const content = (m: Msg) => (c: string) => (
   <MessageErrorBoundary rawContent={c}>
-    <ReadOnlyCodeCtx.Provider value={true}>
+    <PeerContentCtx.Provider value={true}>
       <MarkdownRenderer content={c} softBreaks messageTs={iso(m.ts)} />
-    </ReadOnlyCodeCtx.Provider>
+    </PeerContentCtx.Provider>
   </MessageErrorBoundary>
 )
 
@@ -148,6 +148,8 @@ export function HomeRow({ msgs, rows, index, bot, team, names }: {
           showFooter={pos === 'single' || pos === 'end'}
           speakerName={name(bot)}
           actionsBeside
+          // A channel post: [OPTIONS:] and [GRILL:] lines stay text (no composer here answers them).
+          plainMarkers
           messageTs={iso(m.ts)}
         />
       </CrewmateMessage>
