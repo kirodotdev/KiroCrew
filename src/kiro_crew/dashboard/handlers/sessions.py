@@ -266,6 +266,8 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_utils import effective_session_key  # noqa: F401
     from kiro_crew.dashboard.chat_utils import slot_history_key  # noqa: F401
+    from kiro_crew.dashboard.crew_tool_data import line_without_tool_data  # noqa: F401
+    from kiro_crew.dashboard.crew_tool_data import rows_without_tool_data  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import SESSION_SEARCH_TEXT_FIELDS  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import internal_memory_scope  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401

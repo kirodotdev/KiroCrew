@@ -3235,7 +3235,7 @@ archived instead of being permanently deleted:
   problem for a loss of history. An absent `archive/` directory does not end the pass
   early, since a session holds a ledger long before anything of its transcript is
   archived.
-- **API**: `GET /api/session/archive` (list), `GET /api/session/archive/{name}` (read with path traversal protection)
+- **API**: `GET /api/session/archive` (list), `GET /api/session/archive/{name}` (read with path traversal protection; without `meta.crew_tool`, the engine's kind and status of a tool call, which only the owner's Crew API reads; the 250,000 characters are counted without it)
 - **Rotated history stays pageable.** `read_messages_chained_full(key)` returns,
   per chain key, that key's `reason="rotate"` archive segments (filename-stamp
   order, numeric `-N` collision suffixes sorted numerically; looked up under the
