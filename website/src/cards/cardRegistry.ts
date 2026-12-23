@@ -292,6 +292,40 @@ function themeAction(card: Pick<Card, 'changes'>): 'install' | 'update' | null {
   return action === 'install' || action === 'update' ? action : null
 }
 
+/** One `theme.install` row in the reader's language: its label and fixed words,
+ *  never the pack's name (in the `theme` row) or the folder path. */
+function themeRow(c: CardChange): CardChange {
+  switch (c.field) {
+    case 'theme': return { ...c, label: i18nT('components.changeCards.theme_row_theme') }
+    case 'action': return {
+      ...c,
+      label: i18nT('components.changeCards.theme_action_label'),
+      after: i18nT(c.action === 'update'
+        ? 'components.changeCards.theme_action_update'
+        : 'components.changeCards.theme_action_install'),
+    }
+    case 'source': return {
+      ...c,
+      label: i18nT('components.changeCards.theme_row_source'),
+      ...(typeof c.path === 'string'
+        ? { after: i18nT('components.changeCards.theme_source_local', { path: c.path }) }
+        : {}),
+    }
+    case 'level': return { ...c, label: i18nT('components.changeCards.theme_row_level') }
+    case 'variables': return {
+      ...c,
+      label: i18nT('components.changeCards.theme_row_variables'),
+      after: i18nT('components.changeCards.theme_variables_checked'),
+    }
+    case 'code': return {
+      ...c,
+      label: i18nT('components.changeCards.theme_row_code'),
+      after: i18nT('components.changeCards.theme_code_level_2'),
+    }
+    default: return c
+  }
+}
+
 /** A `theme.install` card's title in the reader's language, or null without its structured rows. */
 function themeTitle(card: Pick<Card, 'changes'>): string | null {
   const action = themeAction(card)
@@ -379,16 +413,8 @@ export function cardChanges(card: Pick<Card, 'kind' | 'params' | 'changes'> & Pa
   if (card.kind === 'hook.create') return card.changes.filter(c => c.field !== HOOK_SCOPE_OFFER_FIELD)
   // A memory card's rows are drawn as its ticked list (MemoryChangesBody).
   if (card.kind === 'crewmate.memory' || card.kind === 'memory.send') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
-  // A theme card's install-or-update row, which is what the owner approves, in the reader's language.
-  if (card.kind === 'theme.install' && themeAction(card)) {
-    return card.changes.map(c => c.field !== 'action' ? c : {
-      ...c,
-      label: i18nT('components.changeCards.theme_action_label'),
-      after: i18nT(c.action === 'update'
-        ? 'components.changeCards.theme_action_update'
-        : 'components.changeCards.theme_action_install'),
-    })
-  }
+  // A theme card's rows, which are what the owner approves, in the reader's language.
+  if (card.kind === 'theme.install' && themeAction(card)) return card.changes.map(themeRow)
   const wording = listOp(card)?.wording
   if (!wording || card.changes.length !== 1) return card.changes
   return [{ ...card.changes[0], label: wording.label() }]

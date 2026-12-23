@@ -970,8 +970,9 @@ def build_preview(
         verb = "Update" if action == "update" else "Install"
         out["title"] = f"{verb} theme “{_short(name, 80)}”"
         out["changes"] = [
-            # `name` and `action` let the dashboard word the title, the action row
-            # and the button in the reader's language; `label`/`after` stay English.
+            # `field`, `name`, `action` and `path` let the dashboard word every row,
+            # the title and the button in the reader's language; `label`/`after`
+            # stay English for an older dashboard.
             {
                 "field": "theme",
                 "label": "Theme",
@@ -988,6 +989,8 @@ def build_preview(
                 "field": "source",
                 "label": "Source",
                 "after": _theme_source_label(p["source"]),
+                # The folder as is, so the dashboard words the row's prefix itself.
+                "path": str(p["source"].get("path", "")),
             },
             {"field": "level", "label": "Level", "after": f"L{level}"},
             {

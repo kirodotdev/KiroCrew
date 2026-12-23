@@ -79,6 +79,8 @@ export interface CardChange {
   included?: boolean
   /** A `theme.install` card's `theme` row: the pack's name, for the dashboard's own title. */
   name?: string
+  /** A `theme.install` card's `source` row: the folder path, shown as is in the reader's words. */
+  path?: string
 }
 
 /** One thing a capabilities card gives a crewmate's worker. */

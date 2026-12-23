@@ -351,8 +351,19 @@ def _read_theme_card_manifest(
     root, error = _resolve_local_source(candidate.get("path", ""))
     if error is not None or root is None:
         return None, error or "invalid source"
+    # The press refuses a source that holds the themes directory (_do_install).
+    if _path_is_at_or_under(_themes_dir(), root):
+        return None, "source directory must not contain the themes directory"
     manifest_path = str(root / _THEME_MANIFEST_NAME)
     if not read_allowed(manifest_path):
+        return None, "invalid theme manifest"
+    # The no-link reader resolves the name before its open, so a manifest linked
+    # to a file inside the pack would read here; the press's copy walk lstat()s
+    # every entry and refuses it, so refuse it the same way before reading.
+    try:
+        if not stat.S_ISREG(os.lstat(manifest_path).st_mode):
+            return None, "invalid theme manifest"
+    except OSError:
         return None, "invalid theme manifest"
     try:
         raw = safe_read_file_bytes_nolink(
@@ -415,6 +426,9 @@ def _read_theme_card_manifest(
     if refused:
         return None, "invalid theme manifest"
     destination = _THEME_LEGACY_SLUG if continues else slug
+    # The press refuses a source at or under the slot it would replace.
+    if _path_is_at_or_under(root, _installed_theme_dir(destination)):
+        return None, "source directory is inside the install destination"
     if (_themes_dir() / f"{destination}.json").exists():
         # The press refuses this slot under its lock, so a card for it could never apply.
         return None, _THEME_EDITOR_SLUG_TAKEN

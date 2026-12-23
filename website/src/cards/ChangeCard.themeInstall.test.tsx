@@ -35,6 +35,7 @@ const card = (): Card => ({
   changes: [
     { field: 'theme', label: 'Theme', after: 'LCARS (lcars)', name: 'LCARS' },
     { field: 'action', label: 'Action', after: 'Update installed theme', action: 'update' },
+    { field: 'source', label: 'Source', after: 'local folder: /packs/lcars', path: '/packs/lcars' },
     { field: 'level', label: 'Level', after: 'L2' },
     { field: 'variables', label: 'Variables', after: 'Checked by Settings during install' },
     { field: 'code', label: 'May run script', after: 'Level 2' },
@@ -107,12 +108,34 @@ describe('theme.install card', () => {
     }
   })
 
+  it('words every row in the reader\'s language, keeping the pack name and path', async () => {
+    await i18next.changeLanguage('fr')
+    try {
+      mount(card())
+      for (const text of ['Thème', 'Source', 'Niveau', 'Variables', 'Peut exécuter un script',
+        'Vérifié par les Paramètres pendant l’installation', 'Niveau 2',
+        'LCARS (lcars)', 'L2']) {
+        expect(screen.getByText(text)).toBeInTheDocument()
+      }
+      // Exact text: the matcher's whitespace folding would blur the narrow no-break space.
+      expect(screen.getAllByTestId('change-card-value').map(el => el.textContent))
+        .toContain('dossier local\u202f: /packs/lcars')
+      for (const english of ['May run script', 'Checked by Settings during install', 'Level 2',
+        'local folder: /packs/lcars']) {
+        expect(screen.queryByText(english)).not.toBeInTheDocument()
+      }
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
   it('keeps the gateway wording for a card without the structured rows', () => {
     const old = card()
-    old.changes = old.changes.map(({ name: _n, action: _a, ...row }) => row)
+    old.changes = old.changes.map(({ name: _n, action: _a, path: _p, ...row }) => row)
     mount(old)
     expect(screen.getByText('Update theme “LCARS”')).toBeInTheDocument()
     expect(screen.getByText('Update installed theme')).toBeInTheDocument()
+    expect(screen.getByText('local folder: /packs/lcars')).toBeInTheDocument()
   })
 
   it('refreshes the catalog after every successful press', async () => {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -107,6 +108,7 @@ def test_preview_shape_labels_an_existing_destination_as_update():
     # The dashboard words the title, the action row and the button from these.
     by_field = {row["field"]: row for row in preview["changes"]}
     assert (by_field["theme"]["name"], by_field["action"]["action"]) == ("LCARS", "update")
+    assert by_field["source"]["path"] == params["source"]["path"]
     assert preview["risk"] == "normal"
     assert (
         catalog.result_summary(
@@ -163,6 +165,38 @@ def test_preview_refuses_a_linked_manifest(tmp_path, monkeypatch):
     (pack / "theme.json").symlink_to(outside)
 
     assert "error" in theme_handlers.preview_theme_install(_source(pack), _any_read)
+
+
+@requires_symlinks
+def test_preview_refuses_a_manifest_linked_inside_the_pack(tmp_path, monkeypatch):
+    # The press copies with an lstat walk that refuses any linked entry, so a
+    # card for this pack could never apply even though the target is in the pack.
+    _isolate_themes(tmp_path, monkeypatch)
+    pack = _make_theme(tmp_path / "source")
+    (pack / "theme.json").rename(pack / "real.json")
+    (pack / "theme.json").symlink_to(pack / "real.json")
+
+    assert "error" in theme_handlers.preview_theme_install(_source(pack), _any_read)
+
+
+@pytest.mark.parametrize("where", ["destination", "under_destination", "holds_themes_dir"])
+def test_preview_refuses_a_source_the_install_refuses(tmp_path, monkeypatch, where):
+    themes = _isolate_themes(tmp_path, monkeypatch)
+    pack = _make_theme(tmp_path / "source")
+    if where == "destination":
+        shutil.copytree(pack, themes / "lcars")
+        source = themes / "lcars"
+    elif where == "under_destination":
+        shutil.copytree(pack, themes / "lcars" / "inner")
+        source = themes / "lcars" / "inner"
+    else:
+        inner = pack / "themes"
+        inner.mkdir()
+        monkeypatch.setattr(theme_handlers, "_themes_dir", lambda: inner)
+        monkeypatch.setattr(theme_handlers, "_installed_theme_dir", lambda slug: inner / slug)
+        source = pack
+
+    assert "error" in theme_handlers.preview_theme_install(_source(source), _any_read)
 
 
 @pytest.mark.parametrize("field", ["name", "emoji"])
