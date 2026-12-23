@@ -166,9 +166,9 @@ async def test_a_session_waits_out_a_shortage_that_passes(limit, monkeypatch):
     looked = asyncio.Event()
     real = http_front.open_pair
 
-    def open_pair() -> Any:
+    def open_pair(background: bool) -> Any:
         looked.set()
-        return real()
+        return real(background)
 
     monkeypatch.setattr(http_front, "open_pair", open_pair)
     waiting = asyncio.ensure_future(http_front.pair_when_room(asyncio.Event()))

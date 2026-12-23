@@ -11,7 +11,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { api } from '../api/client'
 import { __resetPreviewFlagServerSyncForTests } from '../hooks/usePreviewFlagServerSync'
 import { FeaturePreviewsSection } from '../pages/settings/FeaturePreviewsSection'
-import { PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_RUNTIME_FABRIC, setPreviewFlag } from '../utils/previewFlags'
+import { PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_RUNTIME_FABRIC, readPreviewFlag, setPreviewFlag } from '../utils/previewFlags'
 
 function renderSection() {
   return render(
@@ -28,6 +28,10 @@ function mockConfig(harnesses?: Record<string, unknown>) {
     dashboard: { feature_previews: {} },
     agent: harnesses === undefined ? {} : { chat_runtime_sharing_harnesses: harnesses },
   } as never)
+  // A gateway restarted since the last flip: it runs with the saved value.
+  vi.spyOn(api, 'status').mockImplementation(
+    async () => (readPreviewFlag(PREVIEW_RUNTIME_FABRIC) ? { runtime_fabric_at_start: true } : {}) as never,
+  )
 }
 
 const kasSwitch = () => screen.getByRole('switch', { name: /Chats using Kiro Agent/i })
@@ -76,7 +80,7 @@ describe('ACP runtime sharing row (main)', () => {
     act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
     renderSection()
     const row = await waitFor(() => screen.getByRole('switch', { name: /ACP runtime sharing/i }))
-    expect(row.getAttribute('aria-checked')).toBe('true')
+    await waitFor(() => expect(row.getAttribute('aria-checked')).toBe('true'))
     expect(row.getAttribute('aria-disabled')).toBe('true')
     await act(async () => { row.click() })
     expect(localStorage.getItem(PREVIEW_CHAT_RUNTIME_SHARING)).toBeNull()
@@ -137,6 +141,7 @@ describe('ACP runtime sharing per-harness switches', () => {
   })
 
   it('show a load error and an unchecked switch when the config read fails', async () => {
+    mockConfig()
     vi.spyOn(api, 'kirocrewConfig').mockRejectedValue(new Error('boom'))
     act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
     renderSection()
@@ -255,5 +260,15 @@ describe('a saved Runtime Fabric flip the gateway has not restarted for', () => 
     renderSection()
     await waitFor(() => expectSharing(saved))
     expect(fabricRow().getAttribute('aria-checked')).toBe(String(saved))
+  })
+
+  it.each(['pending', 'failed'])('with the status read %s, sharing shows its own saved value and stays open', async state => {
+    mockConfig()
+    vi.spyOn(api, 'status').mockImplementation(() => (state === 'pending' ? new Promise<never>(() => {}) : Promise.reject(new Error('down'))))
+    act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
+    renderSection()
+    await waitFor(() => expect(fabricRow().getAttribute('aria-checked')).toBe('true'))
+    await waitFor(() => expect(api.status).toHaveBeenCalled())
+    expectSharing(false)
   })
 })

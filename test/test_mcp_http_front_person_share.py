@@ -18,7 +18,7 @@ from mcp_http_front_helpers import grant_frame, release, start_front
 
 from kiro_crew import platform_compat
 from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON
-from kiro_crew.mcp_gateway import http_front, http_front_budget
+from kiro_crew.mcp_gateway import http_front, http_front_budget, http_rule
 
 
 @pytest.fixture(autouse=True)
@@ -116,3 +116,31 @@ async def test_rf_row_55_a_workers_grant_is_refused_before_a_persons(front, monk
     http_front_budget._HELD[0] = 640  # five eighths: full for everyone
     assert ask("c", ORIGIN_PERSON) == {"type": "http-refused", "reason": "full"}
     http_front._GRANTS.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_worker_granted_before_the_front_filled_takes_no_pair_kept_for_a_person(
+    front, monkeypatch
+):
+    """The line holds where the pair is made, not only when the grant is judged."""
+    monkeypatch.setattr(platform_compat, "nofile_soft_limit", lambda: 1024)
+    monkeypatch.setattr(http_front_budget, "ROOM_WAIT_SECS", 0.0)
+    asked: list[str] = []
+
+    async def serve(reader: Any, writer: Any) -> None:
+        asked.append("served")
+        writer.close()
+
+    def session(origin: str) -> Any:
+        grant = http_front._Grant(_grant(origin).caller, os.getpid(), None, "stub", {"srv": {}})
+        grant.rule = http_rule.NOT_IN_FORCE
+        return http_front._VirtualSession(grant, "srv")
+
+    http_front_budget._HELD[0] = 576  # nine sixteenths: what is left is a person's
+    with pytest.raises(OSError):
+        await session("").open(serve)
+    assert asked == [] and http_front_budget._HELD[0] == 576
+    for origin in (ORIGIN_PERSON, ORIGIN_CONDUCTOR):
+        opened = http_front.open_pair(http_front.is_background(session(origin).grant))
+        for end in opened:
+            end.close()

@@ -293,8 +293,9 @@ export function FeaturePreviewsSection() {
   const chatRuntimeSharing = usePreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING)
   const runtimeFabric = usePreviewFlag(PREVIEW_RUNTIME_FABRIC)
   // The value the gateway runs with, which a saved flip does not move until the restart.
-  // Its status names the field only while on; before any status answer, the saved value.
-  const runtimeFabricInForce = slackV2Status ? slackV2Status.runtime_fabric_at_start === true : runtimeFabric
+  // Its status names the field only while on. Before an answer the row shows what is saved
+  // for it and stays open: a saved Fabric flip may not be running yet.
+  const runtimeFabricInForce = slackV2Status?.runtime_fabric_at_start === true
   const kasSubagents = usePreviewFlag(PREVIEW_KAS_SUBAGENTS)
   const podHostSignIn = usePreviewFlag(PREVIEW_POD_HOST_SIGN_IN)
   const backgroundCompaction = usePreviewFlag(PREVIEW_BACKGROUND_COMPACTION)

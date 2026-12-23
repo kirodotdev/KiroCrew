@@ -138,20 +138,23 @@ def turn_away_late(request: Any, grant: Any) -> None:
     raise web.HTTPServiceUnavailable()
 
 
-def open_pair() -> tuple[socket.socket, socket.socket]:
+def open_pair(background: bool = False) -> tuple[socket.socket, socket.socket]:
     """A session's socket pair, counted from here to each end's close.
 
-    ``OSError`` when the budget has no room: the caller answers as for a session that
+    ``OSError`` when the budget has no room, sooner for a *background* session
+    (:func:`room_for_pairs`): the caller answers as for a session that
     could not open. The check and the open are one step on the loop.
     """
-    if not room_for_pairs(1):
-        _warn(_FULL, _connections() + _HELD[0])
+    if not room_for_pairs(1, background):
+        _warn(_BACKGROUND_FULL if background else _FULL, _connections() + _HELD[0])
         raise OSError(errno.EMFILE, "the http MCP front's descriptor budget is used up")
     mine, theirs = socket.socketpair()
     return _PairEnd(mine), _PairEnd(theirs)
 
 
-async def pair_when_room(ended: asyncio.Event) -> tuple[socket.socket, socket.socket]:
+async def pair_when_room(
+    ended: asyncio.Event, background: bool = False
+) -> tuple[socket.socket, socket.socket]:
     """:func:`open_pair`, waiting up to :data:`ROOM_WAIT_SECS` for descriptors to come free.
 
     An engine whose ``initialize`` is refused does not ask for that server again in the
@@ -163,7 +166,7 @@ async def pair_when_room(ended: asyncio.Event) -> tuple[socket.socket, socket.so
     by = time.monotonic() + ROOM_WAIT_SECS
     while True:
         try:
-            return front.open_pair()
+            return front.open_pair(background)
         except OSError as exc:
             if exc.errno not in (errno.EMFILE, errno.ENFILE) or time.monotonic() >= by:
                 raise

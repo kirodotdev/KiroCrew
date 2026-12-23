@@ -170,7 +170,7 @@ def install(monkeypatch: Any, http_front: Any, *, rst_drops_unread: bool = False
     """Make ``http_front`` open its socketpair and connections on the in-memory wire."""
     loop = asyncio.get_running_loop()
 
-    def socketpair() -> tuple[_Sock, _Sock]:
+    def socketpair(_background: bool = False) -> tuple[_Sock, _Sock]:
         mine, theirs = _End(loop, rst_drops_unread), _End(loop, rst_drops_unread)
         mine.peer, theirs.peer = theirs, mine
         return _Sock(mine), _Sock(theirs)

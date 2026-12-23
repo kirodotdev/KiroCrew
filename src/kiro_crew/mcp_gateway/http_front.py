@@ -716,7 +716,7 @@ class _VirtualSession:
             raise ConnectionError(refusal)
         if self.closed:
             raise ConnectionError("the MCP session is closed")
-        mine, theirs = await pair_when_room(self.ended)
+        mine, theirs = await pair_when_room(self.ended, is_background(self.grant))
         daemon_end: Any = theirs
         try:
             daemon_reader, daemon_writer = await asyncio.open_connection(
