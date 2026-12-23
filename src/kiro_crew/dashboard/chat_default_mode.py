@@ -195,10 +195,11 @@ async def _seed_approve_for_me(
         ):
             return ""
         try:
-            await approve_for_me_on(state, slot)
+            turned_on = await approve_for_me_on(state, slot)
         finally:
             saved.release()
-        if teammate:
+        if teammate and turned_on:
+            # Recorded only when it took effect: a check at activation can still refuse it.
             _audit_teammate_seed(teammate, slot, "approve_for_me")
     except Exception:
         logger.warning("Could not start new chat %s on Approve for me", slot.key, exc_info=True)

@@ -587,3 +587,27 @@ async def test_a_teammates_create_of_a_chat_that_is_no_session_keeps_how_it_star
     await chat_default_mode.seed_new_chat(state, request, slot, cfg, None)
     assert slot._trust is False
     assert sel.mode_changes() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turned_on", [True, False])
+async def test_a_teammates_approve_for_me_start_is_audited_only_when_it_took_effect(
+    state, cfg, sel, teammate_admitted, _floor_monkeypatch, turned_on
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from teammate_caller import TEAMMATE_SUBJECT
+
+    from kiro_crew.dashboard import mode_scope
+
+    cfg.dashboard.default_approval_mode = "approve_for_me"
+    _floor_monkeypatch.setattr(
+        "kiro_crew.approval_mode_policy.session_mode_permitted", lambda _m: True
+    )
+    _floor_monkeypatch.setattr(mode_scope, "approve_for_me_eligible", AsyncMock(return_value=True))
+    _floor_monkeypatch.setattr(mode_scope, "save_widening", AsyncMock(return_value=True))
+    _floor_monkeypatch.setattr(mode_scope, "approve_for_me_on", AsyncMock(return_value=turned_on))
+    slot = state.get_or_create_slot("teammate-new")
+    await chat_default_mode.seed_new_chat(state, _teammate_create(state), slot, cfg, None)
+    named = [c for c in sel.calls if c.get("caller") == f"chat_default_mode:{TEAMMATE_SUBJECT}"]
+    assert bool(named) is turned_on, "a refused activation is never recorded as enabled"
