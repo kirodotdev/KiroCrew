@@ -261,7 +261,7 @@ def test_an_approval_never_replaces_a_live_body_changed_after_the_review(
     detail = store.pending_detail("weekly")  # the owner reads the diff
     assert detail is not None
     live = loader._dir / APP / "user" / "weekly" / "SKILL.md"
-    live.write_text(_body("weekly", "the owner's edit"), "utf-8")
+    live.write_bytes(_body("weekly", "the owner's edit").encode("utf-8"))
     with pytest.raises(PendingApprovalRefused) as err:
         store.approve("weekly", detail["content_sha256"])
     assert err.value.reason == "content_changed"
@@ -332,7 +332,7 @@ def test_turning_off_over_the_owners_nested_skills_is_refused_and_touches_nothin
     _approve(loader, APP, "weekly")
     nested = loader._dir / APP / "user" / "weekly" / "mine"
     nested.mkdir()
-    (nested / "SKILL.md").write_text(_body("mine"), "utf-8")
+    (nested / "SKILL.md").write_bytes(_body("mine").encode("utf-8"))
     with pytest.raises(store_mod.AppSkillError) as err:
         store.set_enabled("weekly", False)
     assert err.value.code == "app_skill_has_nested"
@@ -351,7 +351,7 @@ def test_deleting_a_turned_off_skill_over_the_owners_nested_skills_is_refused(
     store.set_enabled("weekly", False)
     parked = loader._dir / APP / "user" / ".disabled" / "weekly"
     (parked / "mine").mkdir()
-    (parked / "mine" / "SKILL.md").write_text(_body("mine"), "utf-8")
+    (parked / "mine" / "SKILL.md").write_bytes(_body("mine").encode("utf-8"))
     with pytest.raises(store_mod.AppSkillError) as err:
         store.delete("weekly")
     assert err.value.code == "app_skill_has_nested"
@@ -516,7 +516,7 @@ def test_a_state_file_that_is_a_link_or_too_large_reads_as_absent(
     store.create("weekly", _body("weekly"))
     pending = loader._dir / APP / "user" / ".pending"
     outside = tmp_path / "outside.md"
-    outside.write_text(_body("linked"), "utf-8")
+    outside.write_bytes(_body("linked").encode("utf-8"))
     (pending / "weekly.md").unlink()
     try:
         (pending / "weekly.md").symlink_to(outside)
@@ -532,7 +532,7 @@ def _owners_skill(loader: SkillsLoader, slug: str) -> Path:
     """A skill the owner keeps at ``<app>/user/<slug>``, written by hand, not by the app."""
     folder = loader._dir / APP / "user" / slug
     folder.mkdir(parents=True)
-    (folder / "SKILL.md").write_text(_body(slug, "the owner's own"), "utf-8")
+    (folder / "SKILL.md").write_bytes(_body(slug, "the owner's own").encode("utf-8"))
     return folder / "SKILL.md"
 
 
@@ -620,7 +620,7 @@ def test_an_uninstall_leaves_the_owners_nested_skills_at_their_paths(
     _approve(loader, APP, "weekly")
     nested = loader._dir / APP / "user" / "weekly" / "mine"
     nested.mkdir()
-    (nested / "SKILL.md").write_text(_body("mine"), "utf-8")
+    (nested / "SKILL.md").write_bytes(_body("mine").encode("utf-8"))
     dest = store_mod.backup_and_remove(loader._dir, APP, loader._dir / store_mod.BACKUPS_DIR_NAME)
     assert dest is not None
     assert (dest / "weekly" / "SKILL.md").read_text("utf-8") == _body("weekly")
@@ -1117,7 +1117,7 @@ async def test_an_update_the_live_body_already_matches_can_still_be_approved(
     _approve(loader, APP, "weekly")
     store.update("weekly", _body("weekly", "x"), store_mod.content_hash(_body("weekly")))
     live = loader._dir / APP / "user" / "weekly" / "SKILL.md"
-    live.write_text(_body("weekly", "x"), "utf-8")  # the owner made the same edit by hand
+    live.write_bytes(_body("weekly", "x").encode("utf-8"))  # the owner made the same edit by hand
     pid = store_mod.pending_id(APP, "weekly")
     detail = _payload(await H.api_skill_pending_detail(_Req(loader, match={"slug": pid})))
     assert detail["diff"] == "" and detail["live_body"] == _body("weekly", "x")
@@ -1305,7 +1305,7 @@ def test_an_approval_rechecks_the_content_contract(loader: SkillsLoader) -> None
     store = store_mod.AppSkillStore(loader, APP)
     store.create("weekly", _body("weekly"))
     planted = "---\nname: weekly\ndescription: d\nalways: true\n---\nb\n"
-    (store.ns / ".pending" / "weekly.md").write_text(planted, "utf-8")
+    (store.ns / ".pending" / "weekly.md").write_bytes(planted.encode("utf-8"))
     with pytest.raises(PendingApprovalRefused) as err:
         store.approve("weekly", store_mod.content_hash(planted))
     assert err.value.reason == "invalid_candidate"
@@ -1325,7 +1325,7 @@ def test_a_disabled_apps_skills_leave_the_catalog(
 def test_an_uninstall_leaves_a_user_folder_the_app_never_wrote(loader: SkillsLoader) -> None:
     mine = loader._dir / APP / "user"
     mine.mkdir(parents=True)
-    (mine / "SKILL.md").write_text(_body("user"), "utf-8")
+    (mine / "SKILL.md").write_bytes(_body("user").encode("utf-8"))
     backups = loader._dir / store_mod.BACKUPS_DIR_NAME
     assert store_mod.backup_and_remove(loader._dir, APP, backups) is None
     assert (mine / "SKILL.md").is_file()
@@ -1357,7 +1357,7 @@ def test_a_packaged_user_skill_never_replaces_the_apps_written_skills(
     _approve(loader, APP, "weekly")
     app_root = tmp_path / "apps" / APP
     (app_root / "skills" / "user").mkdir(parents=True)
-    (app_root / "skills" / "user" / "SKILL.md").write_text(_body("user"), "utf-8")
+    (app_root / "skills" / "user" / "SKILL.md").write_bytes(_body("user").encode("utf-8"))
     monkeypatch.setattr(bridges, "_skills_dir", lambda: loader._dir)
     monkeypatch.setattr(bridges, "_write_app_skill_links", lambda: None)
     monkeypatch.setattr(bridges, "sel", lambda: rows)
@@ -1382,7 +1382,7 @@ def test_a_packaged_skill_that_folds_onto_user_never_replaces_the_apps_skills(
     (folded / "keep.md").write_text("kept", "utf-8")
     app_root = tmp_path / "apps" / APP
     (app_root / "skills" / "User").mkdir(parents=True)
-    (app_root / "skills" / "User" / "SKILL.md").write_text(_body("User"), "utf-8")
+    (app_root / "skills" / "User" / "SKILL.md").write_bytes(_body("User").encode("utf-8"))
     monkeypatch.setattr(bridges, "_skills_dir", lambda: loader._dir)
     monkeypatch.setattr(bridges, "_write_app_skill_links", lambda: None)
     monkeypatch.setattr(bridges, "sel", lambda: rows)
@@ -1541,7 +1541,7 @@ async def test_a_delete_over_the_owners_nested_skills_is_409_and_touches_nothing
     _approve(loader, APP, "weekly")
     nested = loader._dir / APP / "user" / "weekly" / "mine"
     nested.mkdir()
-    (nested / "SKILL.md").write_text(_body("mine"), "utf-8")
+    (nested / "SKILL.md").write_bytes(_body("mine").encode("utf-8"))
     resp = await client.delete(f"/api/apps/{APP}/skills/weekly", headers=_as(APP))
     assert resp.status == 409 and (await resp.json())["code"] == "app_skill_has_nested"
     assert (nested / "SKILL.md").is_file()
@@ -1561,7 +1561,7 @@ def _live_skill(loader: SkillsLoader, slug: str = "weekly") -> store_mod.AppSkil
 def _plant_parked(store: store_mod.AppSkillStore, slug: str) -> Path:
     folder = store.ns / ".disabled" / slug
     folder.mkdir(parents=True)
-    (folder / "SKILL.md").write_text(_body(slug, "Not approved."), encoding="utf-8")
+    (folder / "SKILL.md").write_bytes(_body(slug, "Not approved.").encode("utf-8"))
     return folder
 
 
@@ -1668,3 +1668,69 @@ def test_an_approved_update_of_a_parked_skill_keeps_the_files_access_control(
     assert parked.read_text(encoding="utf-8") == _body("weekly", "Changed.")
     assert stat.S_IMODE(parked.stat().st_mode) == before
     assert f"{APP}/user/weekly" not in _catalog(loader)
+
+
+def test_an_update_over_a_hidden_live_value_says_so(loader: SkillsLoader) -> None:
+    """The redacted diff is empty there, so an unmarked approval would drop it unseen."""
+    from kiro_crew.security import redact  # noqa: PLC0415
+    from kiro_crew.testing.synthetic_credentials import github_classic  # noqa: PLC0415
+
+    secret = github_classic()
+    store = _live_skill(loader)
+    template = _body("weekly", redact(f"token {secret}"))
+    store.update("weekly", template, store_mod.content_hash(_body("weekly")))
+    detail = store.pending_detail("weekly")
+    assert detail is not None and detail["update_preview"]["replaces_redacted"] is False
+    live = store.ns / "weekly" / "SKILL.md"
+    live.write_bytes(_body("weekly", f"token {secret}").encode("utf-8"))
+    detail = store.pending_detail("weekly")
+    assert detail is not None
+    preview = detail["update_preview"]
+    assert preview["diff"] == "" and preview["replaces_redacted"] is True
+    assert secret not in json.dumps(detail)
+
+
+def test_an_uninstall_moves_what_is_marked_whatever_the_folders_are_called(
+    loader: SkillsLoader, tmp_path: Path
+) -> None:
+    backups = tmp_path / "backups"
+    theirs = loader._dir / APP / "user" / ".pending"
+    theirs.mkdir(parents=True)
+    (theirs / "notes.md").write_bytes(b"the person's own")
+    assert store_mod.backup_and_remove(loader._dir, APP, backups) is None
+    assert (theirs / "notes.md").is_file() and not list(backups.iterdir())
+
+    store = _live_skill(loader)
+    store.create("waiting", _body("waiting"))
+    dest = store_mod.backup_and_remove(loader._dir, APP, backups)
+    assert dest is not None and (dest / "weekly" / "SKILL.md").is_file()
+    assert sorted(p.name for p in (dest / ".pending").iterdir()) == ["waiting.json", "waiting.md"]
+    assert [p.name for p in theirs.iterdir()] == ["notes.md"]
+
+
+def test_a_live_skill_with_no_state_folder_beside_it_is_still_backed_up(
+    loader: SkillsLoader, tmp_path: Path
+) -> None:
+    store = _live_skill(loader)
+    for sub in store_mod._STATE_DIRS:
+        if (store.ns / sub).is_dir():
+            (store.ns / sub).rmdir()
+    dest = store_mod.backup_and_remove(loader._dir, APP, tmp_path / "backups")
+    assert dest is not None and (dest / "weekly" / "SKILL.md").is_file()
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+
+
+def test_a_turned_off_skill_is_deleted_as_a_live_one_is(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the remover that clears read-only entries; one that stays is reported."""
+    store = _live_skill(loader)
+    store.set_enabled("weekly", False)
+    parked = store.ns / ".disabled" / "weekly"
+    with monkeypatch.context() as patch:
+        patch.setattr(store_mod.platform_compat, "rmtree_force", lambda path, failures=None: False)
+        with pytest.raises(store_mod.AppSkillError) as err:
+            store.delete("weekly")
+    assert err.value.code == "namespace_unavailable" and parked.is_dir()
+    (parked / "SKILL.md").chmod(0o444)
+    assert store.delete("weekly") is True and not parked.exists()

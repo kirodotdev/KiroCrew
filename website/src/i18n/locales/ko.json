@@ -15068,6 +15068,7 @@
         "skills_from_read_only": "{{name}}의 스킬 — 읽기 전용",
         "skills_tip": "온디맨드 스킬은 에이전트가 관련이 있다고 판단할 때 로드됩니다. ‘자동’ 배지가 붙은 스킬은 항상 모든 세션에 주입됩니다. 스킬은 {{productName}}, kiro-cli (~/.kiro/skills), AIM 패키지에서 검색됩니다.",
         "the_skill_this_update_targets_no_longer_exists_s": "이 업데이트의 대상 스킬이 더 이상 존재하지 않아 업데이트할 것이 없습니다. 이 후보를 무시하세요.",
+        "replaces_redacted": "활성 스킬에 비밀번호나 키 같은 숨겨진 값이 있습니다. 승인하면 제거됩니다.",
         "this_skill_changed_after_this_update_was_written": "이 업데이트가 작성된 뒤 스킬이 변경되어, 지금 적용하면 그 이후의 변경 사항이 취소됩니다. 승인이 차단되었습니다 — 이 후보를 무시하면 현재 버전을 기준으로 새 업데이트가 제안됩니다.",
         "update": "업데이트",
         "validation_findings": "검증 결과",

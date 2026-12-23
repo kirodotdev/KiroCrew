@@ -214,6 +214,7 @@ async def api_skill_pending_detail(request: web.Request) -> web.Response:
         detail["from_version"] = (pv or {}).get("from_version")
         detail["to_version"] = (pv or {}).get("to_version")
         detail["stale_base"] = bool((pv or {}).get("stale_base"))
+        detail["replaces_redacted"] = bool((pv or {}).get("replaces_redacted"))
     return web.json_response(detail)
 
 

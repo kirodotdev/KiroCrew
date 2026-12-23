@@ -2270,7 +2270,9 @@ to its commit) and then `_SKILL_WRITE_LOCK`, approve compares `content_sha256` w
 review digest (409 `pending_skill_changed`): the candidate's hash for a new skill, and for
 an update a hash binding the candidate and the live body its diff was drawn against, so an
 approval never replaces a live body the owner changed after reading the diff (dismiss
-accepts either hash, since it changes no live body) and re-checks the content contract (refusal
+accepts either hash, since it changes no live body; when the live body holds a value the
+redaction hides, the preview's `replaces_redacted` makes the page say that approving
+removes it, since the diff cannot show it) and re-checks the content contract (refusal
 `invalid_candidate` for a candidate that reached the folder another way), and neither
 runs the auto-skill lifecycle bound. A candidate that leaves the queue (approved,
 dismissed, withdrawn by the app's update or delete, or moved out by an uninstall) emits
@@ -2295,9 +2297,11 @@ moves the app's own skills under `<app>/user/` to
 as its first step, before anything is removed, so an uninstalled app's skills never stay
 in the catalog: a failed move fails the uninstall, a later failure puts them back
 (`app_owned_skills.restore_backup`), and only once the uninstall commits are the moved
-candidates' notices retired and one SEL row written. Only a folder the store wrote is
-touched (it holds a state folder, since every app write stages a candidate first), and
-the namespace is screened as the store screens it (an `<app>` that is a link is left
+candidates' notices retired and one SEL row written. Ownership is read from the
+marks and records themselves, never from a folder's name: a skill folder needs the mark,
+and a candidate or a dismissal needs its `.json` record to name the app (a candidate with
+none is not listed either). The namespace is screened as the store screens it (an `<app>`
+that is a link is left
 alone; a linked `user` or state folder is unlinked, never followed). Only the candidates,
 the dismissals and the marked folders, live or turned off, move; a marked folder that holds the owner's nested
 skills keeps them at their paths and only its `SKILL.md` and mark move; a person's own

@@ -17299,6 +17299,7 @@
         "sort_newest_first": "Önce en yeni",
         "sort_recently_used": "Son kullanılan",
         "the_skill_this_update_targets_no_longer_exists_s": "Bu güncellemenin hedeflediği beceri artık mevcut değil, dolayısıyla güncellenecek bir şey yok. Bu adayı reddedin.",
+        "replaces_redacted": "Etkin beceride parola veya anahtar gibi gizli bir değer var. Onaylamak onu kaldırır.",
         "this_skill_changed_after_this_update_was_written": "Bu beceri, bu güncelleme yazıldıktan sonra değişti; güncellemeyi şimdi uygulamak o yeni değişiklikleri geri alır. Onaylama engellendi — bu adayı reddedin, geçerli sürüme göre yeni bir güncelleme önerilecektir.",
         "update": "Güncelle",
         "update_failed_title": "Kaydedilemedi",

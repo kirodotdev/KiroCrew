@@ -15068,6 +15068,7 @@
         "skills_from_read_only": "来自 {{name}} 的技能 — 只读",
         "skills_tip": "按需加载的技能，当代理判断相关时才加载。带有 auto 标记的技能会始终注入每个会话。技能来自 {{productName}}、kiro-cli 和 AIM 包。",
         "the_skill_this_update_targets_no_longer_exists_s": "此更新针对的技能已不存在，因此没有可更新的内容。请忽略此候选。",
+        "replaces_redacted": "当前生效的技能包含隐藏的值，例如密码或密钥。批准后该值将被移除。",
         "this_skill_changed_after_this_update_was_written": "这个 skill 在这条更新写好之后又变过，所以现在应用它会撤销那些更新的改动。批准已被阻止——忽略这个候选项，系统会针对当前版本重新提出一条更新。",
         "update": "更新",
         "validation_findings": "验证结果",

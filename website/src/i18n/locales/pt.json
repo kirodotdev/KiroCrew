@@ -15852,6 +15852,7 @@
         "skills_from_read_only": "Habilidades de {{name}} — somente leitura",
         "skills_tip": "Habilidades carregadas sob demanda quando o agente as considera relevantes. Habilidades com o selo auto são sempre injetadas em todas as sessões. As habilidades são descobertas no {{productName}}, no kiro-cli e nos pacotes AIM.",
         "the_skill_this_update_targets_no_longer_exists_s": "A habilidade que esta atualização altera não existe mais, então não há nada para atualizar. Descarte esta candidata.",
+        "replaces_redacted": "O skill ativo contém um valor oculto, como uma senha ou chave. A aprovação o remove.",
         "this_skill_changed_after_this_update_was_written": "Este skill mudou depois que esta atualização foi escrita, então aplicá-la agora desfaria essas mudanças mais novas. A aprovação está bloqueada — descarte este candidato e uma atualização nova será proposta sobre a versão atual.",
         "update": "Atualizar",
         "validation_findings": "Resultados da validação",

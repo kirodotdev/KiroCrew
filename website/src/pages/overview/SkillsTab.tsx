@@ -914,6 +914,8 @@ interface PendingDetail {
   to_version?: number | null
   /** True when the live skill advanced past the version this was merged from. */
   stale_base?: boolean
+  /** The live body holds a redacted value the diff cannot show, and approving replaces it. */
+  replaces_redacted?: boolean
   script_validation?: SkillScriptValidation
   /** sha256 of the candidate as this read served it. Approve sends it back and
    *  the server refuses (409 `pending_skill_changed`) if the file moved since. */
@@ -1310,6 +1312,11 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, approving = false, m
               {i18nT('pages.overview.skillsTab.this_skill_changed_after_this_update_was_written')}
             </div>
           )}
+          {isUpdate && detail.replaces_redacted && (
+            <div className="text-[11px] p-2 rounded bg-warn-subtle text-warn-text border border-border">
+              {i18nT('pages.overview.skillsTab.replaces_redacted')}
+            </div>
+          )}
           {isUpdate && detail.diff ? (
             <>
               <div className="text-[11px] font-semibold text-muted">
@@ -1319,7 +1326,7 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, approving = false, m
               </div>
               <DiffBlock code={detail.diff} complete />
             </>
-          ) : isUpdate && detail.live_body != null ? (
+          ) : isUpdate && detail.replaces_redacted ? null : isUpdate && detail.live_body != null ? (
             /* The live skill already reads as proposed (the owner edited it to match). */
             <div className="text-[11px] p-2 rounded bg-bg-elevated border border-border text-muted">
               {i18nT('components.largeDiff.no_changes')}

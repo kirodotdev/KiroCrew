@@ -15852,6 +15852,7 @@
         "skills_from_read_only": "Habilidades de {{name}} — solo lectura",
         "skills_tip": "Habilidades cargadas a demanda cuando el agente determina que son relevantes. Las habilidades con la insignia auto siempre se inyectan en cada sesión. Las habilidades se descubren en {{productName}}, kiro-cli y los paquetes de AIM.",
         "the_skill_this_update_targets_no_longer_exists_s": "La habilidad a la que apunta esta actualización ya no existe, así que no hay nada que actualizar. Descarta este candidato.",
+        "replaces_redacted": "El skill activo contiene un valor oculto, como una contraseña o una clave. Al aprobar, se elimina.",
         "this_skill_changed_after_this_update_was_written": "Este skill cambió después de escribirse esta actualización, así que aplicarla ahora desharía esos cambios más nuevos. La aprobación está bloqueada — descarta este candidato y se propondrá una actualización nueva contra la versión actual.",
         "update": "Actualizar",
         "validation_findings": "Resultados de validación",

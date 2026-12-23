@@ -15460,6 +15460,7 @@
         "skills_from_read_only": "Skills aus {{name}} — schreibgeschützt",
         "skills_tip": "Bedarfsgesteuerte Fähigkeiten, die geladen werden, wenn der Agent sie als relevant einstuft. Fähigkeiten mit dem auto-Abzeichen werden immer in jede Sitzung eingefügt. Fähigkeiten werden aus {{productName}}, kiro-cli und AIM-Paketen ermittelt.",
         "the_skill_this_update_targets_no_longer_exists_s": "Der Skill, auf den diese Aktualisierung abzielt, existiert nicht mehr, daher gibt es nichts zu aktualisieren. Verwirf diesen Kandidaten.",
+        "replaces_redacted": "Der aktive Skill enthält einen verborgenen Wert, etwa ein Passwort oder einen Schlüssel. Beim Genehmigen wird er entfernt.",
         "this_skill_changed_after_this_update_was_written": "Dieser Skill hat sich geändert, nachdem dieses Update geschrieben wurde, sodass ein Anwenden jetzt die neueren Änderungen zurücknehmen würde. Das Genehmigen ist blockiert — verwirf diesen Kandidaten, und es wird ein frisches Update gegen die aktuelle Version vorgeschlagen.",
         "update": "Aktualisieren",
         "validation_findings": "Validierungsergebnisse",

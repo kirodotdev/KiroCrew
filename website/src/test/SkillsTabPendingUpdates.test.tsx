@@ -125,6 +125,17 @@ describe('SkillsTab pending updates', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(false))
   })
 
+  it('warns that approving removes a hidden value the diff cannot show', async () => {
+    mockApi.skillsPending.mockResolvedValue({ pending: [UPDATE_ROW] })
+    mockApi.skillPendingDetail.mockResolvedValue({
+      ...UPDATE_ROW, content: 'same', content_sha256: 'abc', live_body: 'same', proposed_body: 'same', diff: '', stale_base: false, replaces_redacted: true,
+    })
+    renderWithQuery()
+    fireEvent.click(await screen.findByRole('button', { name: 'Review' }))
+    expect(await screen.findByText(/holds a hidden value.*Approving removes it/)).toBeTruthy()
+    expect(screen.queryByText(/no changes|no differences/i)).toBeNull()
+  })
+
   it('shows a related live skill and offers no way to change it', async () => {
     mockApi.skillsPending.mockResolvedValue({ pending: [NEW_ROW] })
     mockApi.skillsAudit.mockResolvedValue({

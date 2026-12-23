@@ -15852,6 +15852,7 @@
         "skills_from_read_only": "Compétences de {{name}} — lecture seule",
         "skills_tip": "Compétences chargées à la demande lorsque l’agent les juge pertinentes. Les compétences portant le badge auto sont toujours injectées dans chaque session. Les compétences sont découvertes depuis {{productName}}, kiro-cli et les paquets AIM.",
         "the_skill_this_update_targets_no_longer_exists_s": "La compétence visée par cette mise à jour n’existe plus, il n’y a donc rien à mettre à jour. Ignore ce candidat.",
+        "replaces_redacted": "Le skill actif contient une valeur masquée, comme un mot de passe ou une clé. L’approbation la supprime.",
         "this_skill_changed_after_this_update_was_written": "Ce skill a changé après l’écriture de cette mise à jour, donc l’appliquer maintenant annulerait ces changements plus récents. L’approbation est bloquée — écarte ce candidat et une nouvelle mise à jour sera proposée sur la version actuelle.",
         "update": "Mettre à jour",
         "validation_findings": "Résultats de validation",

@@ -15852,6 +15852,7 @@
         "skills_from_read_only": "Skill da {{name}} — sola lettura",
         "skills_tip": "Competenze caricate su richiesta quando l’agente le ritiene pertinenti. Le competenze con il badge auto vengono sempre inserite in ogni sessione. Le competenze sono rilevate da {{productName}}, kiro-cli e dai pacchetti AIM.",
         "the_skill_this_update_targets_no_longer_exists_s": "La skill a cui è destinato questo aggiornamento non esiste più, quindi non c’è nulla da aggiornare. Ignora questa candidata.",
+        "replaces_redacted": "La skill attiva contiene un valore nascosto, come una password o una chiave. L’approvazione lo rimuove.",
         "this_skill_changed_after_this_update_was_written": "Questo skill è cambiato dopo che questo aggiornamento è stato scritto, quindi applicarlo ora annullerebbe quelle modifiche più recenti. L'approvazione è bloccata — scarta questo candidato e verrà proposto un aggiornamento nuovo sulla versione attuale.",
         "update": "Aggiorna",
         "validation_findings": "Risultati della convalida",

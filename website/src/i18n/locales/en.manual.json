@@ -8576,6 +8576,7 @@
         "skills_from_read_only": "Skills from {{name}} — read-only",
         "skills_tip": "On-demand skills loaded when the agent determines they're relevant. Skills with the 'auto' badge are always injected into every session. Skills are discovered from {{productName}}, kiro-cli (~/.kiro/skills), and AIM packages.",
         "the_skill_this_update_targets_no_longer_exists_s": "The skill this update targets no longer exists, so there is nothing to update. Dismiss this candidate.",
+        "replaces_redacted": "The live skill holds a hidden value, such as a password or key. Approving removes it.",
         "this_skill_changed_after_this_update_was_written": "This skill changed after this update was written, so applying it now would undo those newer changes. Approving is blocked — dismiss this candidate and a fresh update will be proposed against the current version.",
         "update": "Update",
         "validation_findings": "Validation findings",

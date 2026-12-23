@@ -515,10 +515,11 @@ class AppSkillStore:
         return None
 
     def _pending(self, slug: str) -> tuple[str, dict[str, Any]] | None:
-        text = _read_file(self.ns / _PENDING_DIR / f"{slug}.md", MAX_CONTENT_BYTES)
-        if text is None:
+        record = _read_record(self.ns / _PENDING_DIR / f"{slug}.json")
+        if record.get("app") != self.app:
             return None
-        return text, _read_record(self.ns / _PENDING_DIR / f"{slug}.json")
+        text = _read_file(self.ns / _PENDING_DIR / f"{slug}.md", MAX_CONTENT_BYTES)
+        return None if text is None else (text, record)
 
     def _dismissed(self, slug: str) -> dict[str, Any] | None:
         path = self.ns / _DISMISSED_DIR / f"{slug}.json"
@@ -776,7 +777,12 @@ class AppSkillStore:
         if not _is_real_dir(parked):
             return False
         self._refuse_nested(slug, parked)
-        shutil.rmtree(parked)
+        # As the loader deletes a live one: a read-only file is cleared, not stopped at.
+        stuck: list[str] = []
+        if not platform_compat.rmtree_force(parked, failures=stuck):
+            raise AppSkillError(
+                "namespace_unavailable", 409, "the skill's folder could not be removed"
+            )
         return True
 
     def _replace_parked(self, slug: str, text: str) -> None:
@@ -884,6 +890,9 @@ class AppSkillStore:
                 "from_version": None,
                 "to_version": None,
                 "stale_base": False,
+                # A candidate never holds a credential, so one hidden in the live body
+                # is replaced by an approval, and the redacted diff cannot show it.
+                "replaces_redacted": live_body != live.content,
             }
         return detail
 
@@ -960,7 +969,7 @@ class AppSkillStore:
             self._write(
                 _DISMISSED_DIR,
                 f"{slug}.json",
-                json.dumps({"hash": digest, "dismissed_at": _now_iso()}),
+                json.dumps({"app": self.app, "hash": digest, "dismissed_at": _now_iso()}),
             )
         except AppSkillError:
             raise PendingDismissRefused("invalid_layout") from None
@@ -1163,6 +1172,23 @@ def _back_up_parked(parked: Path, dest: Path, app_name: str) -> None:
         pass
 
 
+def _back_up_records(state_dir: Path, dest: Path, app_name: str) -> None:
+    """Move the candidates or dismissals in *state_dir* whose record names the app."""
+    for name in _list_names(state_dir):
+        slug = name[: -len(".json")] if name.endswith(".json") else ""
+        if not SLUG_RE.fullmatch(slug) or _read_record(state_dir / name).get("app") != app_name:
+            continue
+        dest.mkdir(mode=0o700, exist_ok=True)
+        for leaf in (f"{slug}.md", name):
+            if os.path.lexists(state_dir / leaf):
+                shutil.move(str(state_dir / leaf), str(dest / leaf))
+    try:
+        os.rmdir(state_dir)
+    except OSError:
+        # Absent, or it holds something the app did not make, which stays.
+        pass
+
+
 def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> Path | None:
     """Move *app_name*'s own skills out of the catalog into *backups_root*, on uninstall.
 
@@ -1172,9 +1198,8 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
     there was nothing to move. The namespace is screened as the store screens it: an
     ``<app>`` entry that is a link or not a directory is left untouched, and a
     ``user`` or state-folder entry that is a link is unlinked, never followed. A
-    ``user`` folder the store never wrote (no state folder in it: every app write
-    stages a candidate first) is a skill of the person's that only shares the path,
-    and stays, as does any skill of theirs beside the app's. A marked folder that
+    folder with no mark, and a state file whose record does not name the app, is the
+    person's own and stays, whatever the folders around it are called. A marked folder that
     holds the person's own nested skills keeps them where they are: only its
     ``SKILL.md`` and mark move. Raises ``OSError`` when a move fails, after putting
     back what already moved.
@@ -1191,8 +1216,6 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
         platform_compat.unlink_link_or_junction(ns)
         return None
     if not _is_real_dir(ns):
-        return None
-    if not any(_is_real_dir(ns / sub) for sub in _STATE_DIRS):
         return None
     owned = [
         name
@@ -1217,12 +1240,15 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
                 platform_compat.unlink_link_or_junction(ns / sub)
             elif sub == _DISABLED_DIR:
                 _back_up_parked(ns / sub, dest / sub, app_name)
-            elif _is_real_dir(ns / sub):
-                shutil.move(str(ns / sub), str(dest / sub))
+            else:
+                _back_up_records(ns / sub, dest / sub, app_name)
     except OSError:
         # Nothing half-moved is left out of the catalog and out of the owner's queue.
         restore_backup(skills_root, app_name, dest)
         raise
+    moved = bool(_list_names(dest))
+    if not moved:
+        os.rmdir(dest)
     # Uninstall deregistration keeps a ``<app>`` folder that still held ``user/``;
     # drop both now when nothing else is in them.
     for folder in (ns, app_dir):
@@ -1231,7 +1257,7 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
         except OSError:
             pass
     invalidate_catalogs(skills_root)
-    return dest
+    return dest if moved else None
 
 
 def _put_back(src: Path, target: Path) -> None:

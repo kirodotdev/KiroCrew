@@ -15068,6 +15068,7 @@
         "skills_from_read_only": "{{name}} のスキル — 読み取り専用",
         "skills_tip": "エージェントが関連性があると判断したときにオンデマンドスキルを読み込みます。「自動」バッジが付いているスキルは常にすべてのセッションに注入されます。スキルは {{productName}}、kiro-cli (~/.kiro/skills)、および AIM パッケージから発見されます。",
         "the_skill_this_update_targets_no_longer_exists_s": "この更新のターゲットとなるスキルは存在しなくなったため、更新することはできません。この候補を破棄してください。",
+        "replaces_redacted": "有効なスキルには、パスワードやキーなどの非表示の値が含まれています。承認すると削除されます。",
         "this_skill_changed_after_this_update_was_written": "このスキルはこの更新が書かれた後に変更されたため、今すぐ適用するとそれより新しい変更が元に戻ります。承認がブロックされています — この候補を破棄するか、現在のバージョンに対して新しい更新が提案されます。",
         "update": "更新",
         "validation_findings": "検証結果",
