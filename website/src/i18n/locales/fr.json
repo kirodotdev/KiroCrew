@@ -2542,7 +2542,7 @@
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "Désactivé par la politique de sécurité de ton organisation",
       "trust_default_tip_body": "Les nouvelles discussions que tu démarres depuis le tableau de bord peuvent s’ouvrir en Confiance, sans que tu changes chacune.",
-      "access_check_failed": "Impossible de vérifier si vous pouvez modifier les modes d'approbation ici.",
+      "access_check_failed": "Impossible de vérifier si tu peux modifier les modes d'approbation ici.",
       "trust_default_tip_check_failed": "Impossible de vérifier s’il faut afficher un conseil pour faire de Confiance le mode par défaut.",
       "trust_default_tip_open": "Changer le mode par défaut",
       "trust_default_tip_title": "Faire de Confiance le mode par défaut ?",

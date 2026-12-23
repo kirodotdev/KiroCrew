@@ -758,20 +758,30 @@ async def test_a_regenerate_passes_the_mark_to_its_dispatch(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("subject", "row_mark", "outside"),
+    ("subject", "row_mark", "bot_chat", "outside"),
     [
-        (None, {}, False),
-        (TEAMMATE, {}, True),
-        (RELAY_TEAMMATE_KIND, {}, True),
-        (None, {"outsideText": True}, True),
+        (None, {}, False, False),
+        (TEAMMATE, {}, False, False),
+        (RELAY_TEAMMATE_KIND, {}, False, False),
+        (TEAMMATE, {}, True, True),
+        (None, {"outsideText": True}, False, True),
     ],
-    ids=["owner", "teammate", "relay_teammate", "owner_on_an_apps_message"],
+    ids=[
+        "owner",
+        "teammate",
+        "relay_teammate",
+        "teammate_in_a_bots_chat",
+        "owner_on_an_apps_message",
+    ],
 )
 async def test_a_regenerate_of_text_nobody_typed_is_the_pressers(
-    tmp_path, monkeypatch, subject: str | None, row_mark: dict, outside: bool
+    tmp_path, monkeypatch, subject: str | None, row_mark: dict, bot_chat: bool, outside: bool
 ) -> None:
     """A row its first run withheld the person's authority from (a peer's send, an app's
-    message) re-runs as no person's turn, so who pressed is what the dispatch must say."""
+    message) re-runs as no person's turn, so who pressed is what the dispatch must say.
+    In a session a teammate's press is the owner's (the decision record "a Shared Crew
+    teammate gets the owner's permission settings and turn rights in a session"); in a
+    Bot's chat it is not."""
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     seen: list[tuple[bool, bool]] = []
     ran = asyncio.Event()
@@ -784,6 +794,8 @@ async def test_a_regenerate_of_text_nobody_typed_is_the_pressers(
     monkeypatch.setattr("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat)
     state = _make_state(tmp_path)
     slot = _conversation(state)
+    if bot_chat:
+        slot.mode = "member"
     slot.messages[0].setdefault("meta", {}).update({"personAuthorityWithheld": True, **row_mark})
 
     async with TestClient(TestServer(_app(state, subject))) as client:

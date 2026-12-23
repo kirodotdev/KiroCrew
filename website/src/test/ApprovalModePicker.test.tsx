@@ -21,6 +21,11 @@ import { queryClient } from '../api/queryClient'
 import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import { slotApprovalMode } from '../utils/slotApprovalMode'
 
+// A teammate's access check: each test that fails it sets its own answer.
+beforeEach(() => {
+  vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(false)
+})
+
 function renderPicker(mode = 'normal', compact = false) {
   const store = createTestStore()
   // MemoryRouter: the picker links to the duration setting via useNavigate.
