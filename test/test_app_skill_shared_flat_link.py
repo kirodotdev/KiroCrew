@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 
+import pytest
 from app_manager_helpers import _make_app_source, app_home_fixture  # noqa: F401 - fixture
 
 from kiro_crew import platform_compat
@@ -71,6 +73,9 @@ def test_a_dangling_link_in_an_installed_app_is_not_handed_the_flat_link(tmp_pat
     assert os.path.realpath(flat) == os.path.realpath(app_dir("app-b") / "skills" / "shared")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows cannot hold a backslash in one file name"
+)
 def test_a_file_with_an_invalid_app_name_does_not_stop_the_handover(tmp_path, app_home):
     first = _install_with_skill(tmp_path, "app-a")
     second = _install_with_skill(tmp_path, "app-b")
