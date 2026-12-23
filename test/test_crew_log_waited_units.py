@@ -119,10 +119,11 @@ def test_a_waiter_that_gave_up_is_forgotten(monkeypatch: pytest.MonkeyPatch) -> 
 def test_a_work_record_says_it_waits_only_with_the_fabric_on(
     monkeypatch: pytest.MonkeyPatch, fabric: bool
 ) -> None:
-    from kiro_crew.crew_log import emit_surfaces
+    from kiro_crew.crew_log import emit, emit_surfaces
 
     monkeypatch.setattr(edition_locks, "runtime_fabric_on", lambda: fabric)
-    monkeypatch.setattr(emit_surfaces, "enabled", lambda: True)
-    monkeypatch.setattr(emit_surfaces, "_submit", lambda *_a, after, **_k: after())
+    # Through the facade: the mirror carries each patch to every module that binds it.
+    monkeypatch.setattr(emit, "enabled", lambda: True)
+    monkeypatch.setattr(emit, "_submit", lambda *_a, after, **_k: after())
     assert emit_surfaces.on_work_recorded("sess-1", {"by": "w"}, timeout=default_timeout()) is False
     assert list(waited._waited) == (["sess-1"] if fabric else [])

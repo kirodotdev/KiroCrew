@@ -23,6 +23,7 @@ _MAPS = {
     "kiro_crew.crew_log.read": ("_class_bundles",),
     "kiro_crew.crew_log.slot_prime": ("_primes_run",),
     "kiro_crew.crew_log.store_segment_writes": ("_RESIDUE",),
+    "kiro_crew.crew_log.waited_units_fabric": ("_waited",),
     "kiro_crew.crew_log.work_relay": ("_BINDINGS", "_RECENT", "_UNIT_SLOTS"),
     "kiro_crew.crew_log.writer_groups": ("_UNIT_SLOTS",),
     "kiro_crew.tracing.provider": ("_span_counts",),
