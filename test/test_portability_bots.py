@@ -91,6 +91,7 @@ class Units:
                 "archive_member_stems",
                 "sessions_listing",
                 "stem_slug",
+                "unread_claims",
             ),
             "portability_bot_crewmates": ("restore_crewmate_files", "crewmate_file_notices"),
             "portability_bot_roster": ("merge_roster", "imported_bots"),
@@ -230,6 +231,10 @@ class Units:
 
     def stem_slug(self, stem):
         return portability_bot_bindings.stem_slug(stem)
+
+    def unread_claims(self, claims):
+        # The fake claim set is a plain mapping: it holds every claim there is.
+        return 0
 
     def orphan_transcripts(self, snap, bots, config, *, mc, listing, passthrough_slugs):
         self._enter(
