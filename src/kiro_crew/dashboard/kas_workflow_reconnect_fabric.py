@@ -32,8 +32,9 @@ DeathListener = Callable[[object, RuntimeDeath], None]
 #: beat nothing renews as stale after 135 s (``kas_workflows.router_base``: 4.5 beats of
 #: 30 s), and claims a dead engine's run as soon as a new engine starts; the first pass is
 #: itself 45 s after the crash. It must also pass ``RECONNECT_INTERVAL_SECS`` (120 s), the
-#: least time between two tries for one chat.
-CLAIM_LAPSE_SECS = 125.0
+#: least time between two tries for one chat, by more than the first pass can take to
+#: record its try: both passes are timed from the crash.
+CLAIM_LAPSE_SECS = 180.0
 
 _WORKFLOW_ID_RE = re.compile(r"wf_[0-9A-Za-z_-]{1,120}")
 
