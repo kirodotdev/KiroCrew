@@ -58,6 +58,7 @@ const { readBakedEdition } = require("./edition");
 // Read once: the edition is part of the build, not of any one launch.
 const BAKED_EDITION = readBakedEdition();
 const { createLivenessMonitor, createBackendProbe } = require("./gateway-liveness");
+const { createStallDeadlineReader } = require("./gateway-stall-deadline");
 const {
   chooseRecoveryStrategy,
   revealWindowForConnect,
@@ -98,6 +99,9 @@ const { createRespawnOwner, RESPAWN_SUPERSEDED } = require("./runtime/gateway/re
 // An LTS gateway's exit after a sign-in on its sign-in screen: start it again.
 // Mirrors SIGNED_IN_RESTART_EXIT_CODE in src/kiro_crew/lts_signin_gateway.py.
 const SIGNED_IN_RESTART_EXIT_CODE = 79;
+// How long a gateway that was started again at once has to serve before its
+// next death is answered at once too (see restartsAtOnce).
+const RESTART_SETTLED_MS = 60_000;
 const { createUserRestart } = require("./runtime/gateway/user-restart");
 const { createFallbackPageRestart } = require("./runtime/gateway/fallback-restart");
 const { fadeLoadingScreen: fadeBootReveal } = require("./boot-reveal");
@@ -264,6 +268,11 @@ function createGatewaySupervisor({
   //   reused-service  adopted service process; allow a manager rebind grace
   let gatewayOwnership = "none";
   let livenessMonitor = null;
+  // When the main window last connected to its own gateway, and whether a dead
+  // one was started again at once since a gateway last served for a while (see
+  // restartsAtOnce).
+  let servingSince = 0;
+  let restartedAtOnce = false;
   // Terminal exit of the child we spawned. Only primary own-port boot waits
   // consult this record; connection windows must never observe cross-talk.
   let gatewayStartFailure = null;
@@ -1174,7 +1183,9 @@ function createGatewaySupervisor({
         setOwnedChild(null);
         // The sign-in screen starts no coordinator, so its bell entry goes to the gateway started next.
         returnNoticeEnvironment(store, overnightNotice);
-        void continueAfterSignIn()
+        // The person is looking at this window, having just signed in, so the
+        // reconnect raises it as a cold start does.
+        void restartExitedGateway({ reconnect: false })
           .catch((error) => glog(`signed in: restart failed: ${error && error.message}`));
         return;
       }
@@ -1200,6 +1211,12 @@ function createGatewaySupervisor({
       };
       if (recoverStaleBackend({ exitCode: code, giveUp })) return;
       giveUp();
+      if (!expectedExit && restartsAtOnce(code, signal)) {
+        restartedAtOnce = true;
+        glog("the gateway died while the dashboard was open; starting a new one now");
+        void restartExitedGateway({ reconnect: true })
+          .catch((error) => glog(`restart after exit failed: ${error && error.message}`));
+      }
     });
     resolve(true);
   }
@@ -1262,6 +1279,8 @@ function createGatewaySupervisor({
       // Not checkBackend(): that is the boot poll's 2s probe. The post-handoff
       // probe has its own, wider budget — see LIVENESS_PROBE_TIMEOUT_MS.
       probe: createBackendProbe({ httpMod: http, url: HEALTH_URL }),
+      gatewayHasTime: createStallDeadlineReader({ fs, path, home: KIROCREW_HOME, log: (message) => glog(`liveness: ${message}`),
+        childPid: () => (gatewayOwnership === "spawned" && gatewayProcess ? gatewayProcess.pid : null) }),
       isWindowAlive: () => !!window && !window.isDestroyed(),
       onUnresponsive: () => {
         if (livenessMonitor) {
@@ -1286,17 +1305,37 @@ function createGatewaySupervisor({
       clearIntervalFn,
     });
     livenessMonitor.start();
+    servingSince = Date.now();
     // A dashboard load that got the gateway's fallback page instead (#46885).
     fallbackRestart.watch(window);
     try { onOwnGatewayServing(); } catch { /* a listener's re-check never breaks the connect */ }
   }
 
   /**
-   * The LTS sign-in screen's gateway exited after a sign-in: start the gateway
-   * again and reconnect the main window, as Settings' restart does. The exit was
-   * meant, so the liveness monitor is stopped first and no start failure is filed.
+   * Whether the exit of the gateway this app spawned is answered with a new one
+   * at once. An armed liveness monitor means the dashboard was open and no
+   * connect, recovery or restart is under way.
+   *
+   * A clean exit, SIGTERM or SIGINT is a stop somebody asked for, or on Windows
+   * an in-place restart whose successor runs under another pid. The liveness
+   * monitor decides those, as it does a gateway that dies again within a minute
+   * of the restart, so one that keeps dying is not restarted in a tight loop.
    */
-  async function continueAfterSignIn() {
+  function restartsAtOnce(code, signal) {
+    if (code === 0 || signal === "SIGTERM" || signal === "SIGINT") return false;
+    const window = mainWindow();
+    if (!livenessMonitor || !window || window.isDestroyed()) return false;
+    if (Date.now() - servingSince >= RESTART_SETTLED_MS) restartedAtOnce = false;
+    return !restartedAtOnce;
+  }
+
+  /**
+   * The gateway this app spawned has exited: start it again and reconnect the
+   * main window, as Settings' restart does. Nothing is left to kill, so the
+   * liveness monitor is stopped and the exit's start failure dropped first.
+   * With `reconnect` the window is not raised: nobody asked for this one.
+   */
+  async function restartExitedGateway({ reconnect }) {
     if (livenessMonitor) {
       livenessMonitor.stop();
       livenessMonitor = null;
@@ -1306,9 +1345,7 @@ function createGatewaySupervisor({
     if ((await respawnGateway()) === RESPAWN_SUPERSEDED) return;
     const window = mainWindow();
     if (!window || window.isDestroyed() || quitting()) return;
-    // The person is looking at this window, having just signed in, so the
-    // reconnect raises it as a cold start does.
-    await showLoadingThenConnect(window, BACKEND_URL, { reconnect: false });
+    await showLoadingThenConnect(window, BACKEND_URL, { reconnect });
   }
 
   /**

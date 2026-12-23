@@ -699,7 +699,10 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   the turn reads the chat's mode at each tool call, as a turn the owner typed
   does. The turn takes plain tool approval from the grant and nothing more: a
   deny-rule override card, a confirm-only ask and Approve-for-me are not
-  answered on it, the owner's own Slack message included. The owner is told
+  answered on it, the owner's own Slack message included (`Origin.outside_text`,
+  the turn's `_outside_text`, which a queued delivery and a retry keep:
+  `deny_override.note_turn_opener` records such a turn as one that does not follow
+  the chat's mode). The owner is told
   where the mode is set: for a Bot with a channel connection, the Permissions
   page of its Settings says that the listed senders get the Bot's permission too
   (`pages/members/CrewProfileSettings.tsx`).
@@ -886,8 +889,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   restart). One case still holds an untrusted chat message under either grant:
   while Kiro Workflows can run at all (`kas_workflows_enabled`:
   `agent.kas_workflows` on a Kiro Agent gateway; off by default, its switch
-  hidden). A workflow step follows its chat's Trust or YOLO whatever turn started
-  the run, so the host passes `hold_under_grants` for chat messages then
+  hidden). A run such a message starts takes nothing from the chat's mode, but after
+  a gateway restart its start is not on record and its ordinary steps follow the
+  chat's Trust or YOLO, so the host passes `hold_under_grants` for chat messages then
   (`boot.workflows_on`, read per message from the live config; Kiro bot
   messaging's delivery in `bot_messaging_boot` passes it too), and
   `deliver_to_session` holds an untrusted one. The same hold applies in a chat
@@ -1234,17 +1238,59 @@ A read returns only `has_bot_token` /
 host takes that grant: a list the host rejects reads as empty. The entry carries `managed_by: "bots_page"` and `updated_at`; one
 without that mark is hand-written, listed read-only, and never edited or removed
 from the page. A write from anywhere but the gateway's own machine is refused
-(`403 local_only`), as every channel settings save is. Each row says
-`restart_needed` while the host has no key file for that Bot, or while the entry
-differs from the one the running host started with: the host keeps
-`settings.entry_fingerprint` of each entry in its start-time snapshot
-(`boot.config_applied`). A server's respawn rewrites its key file but runs that
-entry, and a save made while the gateway was starting is not in it, so neither
+(`403 local_only`), as every channel settings save is.
+
+While a host runs, a save or a remove is applied at once (`boot.apply_config`):
+the config is read again, the tables each message is judged by (the sender and
+conversation lists, `CHANNEL_REAL`, the policy member) and the grants a Bot chat
+mounts are rebuilt in one step, and only each server whose spec changed is
+replaced (`ChannelHost.apply_server`): a new entry's server starts, a changed one
+restarts in place on the same port (`ServerProcess.replace`), a removed one
+stops. A bot keeps its keys only while its name goes to the same Bot and session;
+the key files go until the new start listens, so a server that did not come back
+never reads as connected. A server the policy denies now is not started. One the host already
+runs takes its saved entry all the same, so its sender list is never older than
+the save; its own loop keeps the child stopped and starts it on that entry when
+the policy lets it. A shim is replaced only between pages (`EventsShim.taking`,
+waited for at most `TAKING_WAIT_SECS`), so a message a turn already took has its
+cursor saved first. The tables change only once every changed server's shims have
+ended (`ChannelHost.stop_shims`), so no message is judged by one entry and delivered
+under another. A message also reads the bot's entry again after its last policy
+wait, so one waiting there when a save lands is judged by the saved entry, and one
+whose entry was removed or now names another chat is held. A start whose settings
+were replaced while it ran does not count as the new start failing, and leaves no
+key file. The policy's yes belongs to the spec it was asked for: a server replaced
+while the policy was asked, or while a start read its settings, is asked again
+before anything is spawned, so a channel type the policy denies starts no child. A
+replaced server's child is stopped the bounded way (`_reap`: SIGTERM,
+`STOP_GRACE_SECS`, then SIGKILL), so one that will not stop cannot hold the restart. A denied server is not waited for. A restart keeps the order the host
+runs its servers in, so a Bot's first grant of a kind keeps its tool alias. While
+Slack runs over the relay (`slack.transport: relay`) nothing is applied live and
+`live` is false: the relay reads its channel claims once, so a save waits for a
+gateway restart, as before. A Bot chat is reloaded once its servers listen,
+when its grants changed or a server of its was given another command or
+environment (a new token can change its tools); one owed a reload for a server
+still down gets it at the next apply. The read's `live` says a host runs. Each
+connection then has its own Restart button, `POST
+/api/members/{slug}/channels/restart` with `{member, server}`, gated as a save is.
+It applies the saved entry of that one server and restarts it, with every Bot the
+server serves; every other server keeps what it runs, a waiting change included.
+A server that does not listen afterwards answers `502 not_listening`, one the
+policy denies `409 denied`. With no
+host running (the switch was off at the gateway's start), a change waits for a
+gateway restart.
+
+Each row says `restart_needed` while the host has no key file for that Bot, or
+while the entry differs from the one the host last read: the host keeps
+`settings.entry_fingerprint` of each entry it read at start or at the last
+`apply_config` (`boot.config_applied`). A server's respawn rewrites its key file
+but runs that entry, and an entry edited by hand since is not in it, so neither
 the key file's age nor a clock is the test. An entry the `channels` policy denied
-at start (`boot.config_denied`) reads `denied` instead, never `restart_needed`, and
-its row says the organization's policy turned it off. While a row needs a restart, the group asks
-again every 15 s, since nothing announces a key file, and shows the About tab's
-two-step Restart button (`POST /api/restart`) under the group.
+at that read (`boot.config_denied`) reads `denied` instead, never `restart_needed`,
+and its row says the organization's policy turned it off. While a row needs a
+restart and no host runs, the group asks again every 15 s, since nothing announces
+a key file, and shows the About tab's two-step Restart button (`POST /api/restart`)
+under the group.
 
 A Slack row also carries `senders`, one `{id, name, role, status}` per listed id
 (`dashboard/slack_shared_access.py::bot_sender_views`, beside the one other reader of
@@ -1339,7 +1385,7 @@ the base on.
   whatever the channels policy then allowed), so a reload after an unapplied flip
   still shows the restart pill and a policy refusal never asks for a restart.
   The routes agree: a start the policy refused answers 503 "bot messaging is
-  blocked by the channels policy" (`bot_messaging.not_running_message`), and
+  turned off by the channels policy" (`bot_messaging.not_running_message`), and
   only a gateway that never started it says a restart applies it.
 
 ## Settings

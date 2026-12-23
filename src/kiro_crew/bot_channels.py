@@ -390,13 +390,14 @@ def connections_for(
     Never a token: each secret field reads as ``has_<id>``, true when the entry
     references one. ``restart_needed`` is true until the host runs the entry as it
     is now: no key file for the Bot, or an entry that differs from the one the
-    running host started with (*applied*, ``boot.config_applied``). A respawn of a
-    server rewrites its key file but still runs the start-time entry, and a save
-    made while the gateway was starting is not in that entry, so neither the key
-    file's age nor a clock says anything here. ``valid`` is whether the host takes
-    this bot of the entry. ``denied`` is true for an entry the ``channels`` policy
-    denied when the gateway started (*denied*, ``boot.config_denied``): a restart
-    does not start it, so it never reads as needing one.
+    running host last read (*applied*, ``boot.config_applied``: at its start, and at
+    each ``boot.apply_config`` since). A respawn of a server rewrites its key file
+    but still runs the entry the host read, and an entry written by hand since is
+    not that one, so neither the key file's age nor a clock says anything here.
+    ``valid`` is whether the host takes this bot of the entry. ``denied`` is true
+    for an entry the ``channels`` policy denied at that read (*denied*,
+    ``boot.config_denied``): a restart does not start it, so it never reads as
+    needing one.
     """
     out: list[dict[str, Any]] = []
     for name, raw in sorted(servers.items()):

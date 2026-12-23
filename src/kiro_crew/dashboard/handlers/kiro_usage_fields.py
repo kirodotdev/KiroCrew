@@ -2,28 +2,26 @@
 
 :func:`kiro_usage_api._map_response` reads the credit pool; this module reads the
 rest of the answer: the plan name and reset date every reading carries
-(:func:`plan_fields`), the signed-in user's id (:func:`user_id_field`), and the usage windows and add-on pack the service may report
-(:func:`with_windows`).
+(:func:`plan_fields`), the signed-in user's id (:func:`user_id_field`), and the plan
+pool's time windows (:func:`with_windows`).
 
-The wire names of the windows are assumed and live only in
-:mod:`kiro_crew.usage_limit_contract`; what leaves here is Kiro Crew's own shape,
-``windows: [{"window", "percent", "resets_at"?}, ...]`` and ``pack: {"percent",
-"resets_at"?}`` (``resets_at`` in whole epoch seconds), which the dashboard reads
-without knowing any wire name. A pack entry is assumed to carry the same percent and
-reset keys as a window entry.
+The wire names live only in :mod:`kiro_crew.usage_limit_contract`; what leaves here
+is Kiro Crew's own shape, ``windows: [{"name", "percent", "resets_at"?}, ...]``
+(``resets_at`` in whole epoch seconds, absent while a window is not running), which
+the dashboard reads without knowing any wire name.
 
-Windows are read only while the ``usage_limit_windows`` Feature Preview is on. With it
-off, or with an answer that carries none, the usage dict is exactly what it was without
-this module. With it on, an answer whose credit pool has no limit but which reports
-windows is a reading of those windows, not "a plan with no credit limit".
+A plan pool that carries windows is shown in the window UI, and that UI never shows
+the monthly numbers: the reading keeps the windows and drops the monthly credit
+fields (:data:`_MONTHLY_FIELDS`). A pool without windows is today's monthly reading,
+unchanged. The service decides which by sending the windows or not, so a rollback is
+the service's alone.
 
-Imports only the standard library and the stdlib-only contract module, so the usage
-client keeps its import-light boot path.
+Imports only the standard library, the stdlib-only contract module and the
+stdlib-only pause rule, so the usage client keeps its import-light boot path.
 """
 
 from __future__ import annotations
 
-import math
 import re
 import time
 from collections.abc import Mapping
@@ -32,11 +30,17 @@ from typing import Any, TypeGuard
 
 from kiro_crew import usage_limit_contract as contract
 
-#: The most windows one reading keeps; the service reports a handful at most.
-_MAX_WINDOWS = 8
-#: The highest share used a bar is drawn for: past ten times the limit is a
-#: malformed answer, not a reading. The dashboard applies the same bound.
-_MAX_PERCENT = 1_000.0
+#: The monthly credit fields a reading with windows never carries: the window UI
+#: shows no ``currentUsage``, ``usageLimit`` or ``nextDateReset``.
+_MONTHLY_FIELDS = (
+    "credits_used",
+    "credits_plan",
+    "credits_overage",
+    "credits_covered",
+    "credits_no_limit",
+    "percentage",
+    "resets",
+)
 #: The longest plan name published, as for the credit pool's own fields.
 _MAX_PLAN_CHARS = 100
 
@@ -47,9 +51,8 @@ _now = time.time
 def names_reading(usage: object) -> TypeGuard[dict[str, Any]]:
     """True when *usage* carries a reading of one account: a credit plan or a usage window.
 
-    Read from the content alone, whatever the ``usage_limit_windows`` preview says, so
-    the identity checks (whose reading this is, and whether it may be served to the
-    sign-in now) judge a cached windows reading even after the preview is turned off.
+    Read from the content alone, so the identity checks (whose reading this is, and
+    whether it may be served to the sign-in now) judge a cached windows reading too.
     """
     if not isinstance(usage, dict):
         return False
@@ -64,17 +67,8 @@ def _credit_reading(usage: dict[str, Any]) -> bool:
 
 
 def has_reading(usage: object) -> TypeGuard[dict[str, Any]]:
-    """True when *usage* is a reading to keep, preserve or publish.
-
-    A credit plan, or a shared pool's used amount with no limit, always is; a
-    reading of usage windows alone is only while the ``usage_limit_windows``
-    preview is on, so once it is off a cached windows-only reading is not kept and
-    the next refresh replaces it. Whose reading it is stays :func:`names_reading`'s
-    question.
-    """
-    if not names_reading(usage):
-        return False
-    return _credit_reading(usage) or contract.usage_limit_windows_on()
+    """True when *usage* is a reading to keep, preserve or publish (:func:`names_reading`)."""
+    return names_reading(usage)
 
 
 def plan_fields(data: Mapping[str, Any]) -> dict[str, object]:
@@ -100,69 +94,42 @@ def plan_fields(data: Mapping[str, Any]) -> dict[str, object]:
     return out
 
 
-def _bar(percent: object, reset_at: float | None) -> dict[str, object] | None:
-    """A share used and its reset as the dashboard's bar, ``None`` when there is no share."""
-    if isinstance(percent, bool) or not isinstance(percent, (int, float)):
-        return None
-    if not (math.isfinite(percent) and 0 <= percent <= _MAX_PERCENT):
-        return None
-    bar: dict[str, object] = {"percent": round(float(percent), 1)}
-    if reset_at is not None:
-        bar["resets_at"] = int(reset_at)
-    return bar
-
-
-def window_fields(data: Mapping[str, Any], now: float) -> dict[str, object]:
-    """The ``windows`` and ``pack`` fields of an answer, ``{}`` when it reports no window.
-
-    An entry the contract cannot place (no known window name) or that gives no share
-    used is skipped. A pack is kept only beside at least one window, so a pack alone
-    never turns an answer into a reading.
-    """
-    entries = data.get(contract.USAGE_WINDOWS_KEY)
-    if not isinstance(entries, list):
-        return {}
-    windows: list[dict[str, object]] = []
-    for entry in entries:
-        if len(windows) >= _MAX_WINDOWS:
-            break
-        window = contract.limit_window_from_usage_entry(entry, now)
-        bar = _bar(window.percent, window.reset_at) if window is not None else None
-        if window is not None and bar is not None:
-            windows.append({"window": window.window.value, **bar})
-    if not windows:
-        return {}
-    out: dict[str, object] = {"windows": windows}
-    pack = data.get(contract.USAGE_PACK_KEY)
-    if isinstance(pack, Mapping):
-        pack_bar = _bar(
-            pack.get(contract.USAGE_WINDOW_PERCENT_KEY),
-            contract.reset_at_from_wire(
-                pack.get(contract.USAGE_WINDOW_RESET_KEY),
-                now,
-                max_ahead=contract.USAGE_RESET_MAX_AHEAD_SECS,
-            ),
-        )
-        if pack_bar is not None:
-            out["pack"] = pack_bar
+def window_fields(windows: list[contract.UsageWindowReading]) -> list[dict[str, object]]:
+    """*windows* as the dashboard's bars, in the service's order."""
+    out: list[dict[str, object]] = []
+    for window in windows:
+        # Rounded for display, but never up to the limit: a window short of 100%
+        # is not spent, and the pause rule reads this value.
+        shown = round(window.percent, 1) if window.spent else min(round(window.percent, 1), 99.9)
+        bar: dict[str, object] = {"name": window.name, "percent": shown}
+        if window.reset_at is not None:
+            bar["resets_at"] = int(window.reset_at)
+        out.append(bar)
     return out
 
 
-def with_windows(mapped: dict | None, data: object) -> dict | None:
-    """*mapped* (the credit reading, or ``None``) with the answer's usage windows added.
+def with_windows(
+    mapped: dict | None, data: object, pool: object, balances: Mapping[str, object] | None = None
+) -> dict | None:
+    """*mapped* (the credit reading, or ``None``) shown through *pool*'s windows, when it has any.
 
-    Unchanged while the ``usage_limit_windows`` preview is off or when *data* reports
-    no window. With windows and no credit reading, the windows ARE the reading: a dict
-    with ``source``, the plan fields and the windows, and no ``credits_*`` key.
+    *pool* is the ``usageBreakdownList`` entry the credit reading was read from (the
+    plan pool), ``None`` when the answer has none. With no windows, *mapped* is
+    returned unchanged. With windows, the reading keeps everything but the monthly
+    numbers and gains ``windows``; with windows and no credit reading, the windows
+    and *balances* (the bonuses, packs, shared pool and currency read beside the
+    plan pool) ARE the reading. No side effect: the pause rule learns the windows
+    only once the reading is published (``sessions._publish_usage``).
     """
-    if not isinstance(data, Mapping) or not contract.usage_limit_windows_on():
+    windows = contract.usage_windows_of(pool, _now()) or []
+    if not windows or not isinstance(data, Mapping):
         return mapped
-    fields = window_fields(data, _now())
-    if not fields:
-        return mapped
-    if mapped is None:
-        return {"source": "api", **plan_fields(data), **fields}
-    return {**mapped, **fields}
+    base = (
+        mapped if mapped is not None else {"source": "api", **plan_fields(data), **(balances or {})}
+    )
+    reading = {k: v for k, v in base.items() if k not in _MONTHLY_FIELDS}
+    reading["windows"] = window_fields(windows)
+    return reading
 
 
 #: The longest user id published; an Identity Center id is under 60 characters.
@@ -187,35 +154,33 @@ def user_id_field(data: object) -> dict[str, str]:
     return {}
 
 
-#: How the chat's local ``/usage`` names each window kind this module publishes.
-_WINDOW_NAMES = {"five_hour": "5-hour", "weekly": "Weekly", "monthly": "Monthly"}
-
-
 def window_lines(usage: Mapping[str, Any]) -> list[str]:
-    """The chat ``/usage`` lines for *usage*'s windows and pack, ``[]`` when it has none.
+    """The chat ``/usage`` lines for *usage*'s windows, ``[]`` when it has none.
 
-    One ``- <window> limit: <n>% used, resets <UTC time>`` line per window, then the
-    pack, read from the fields :func:`window_fields` published.
+    One ``- <name>: <n>% used, resets <UTC time>`` line per window, in the order
+    :func:`window_fields` published, with the service's own name; a window that is
+    not running says it starts with the next request.
     """
     lines: list[str] = []
     windows = usage.get("windows")
     entries = [w for w in windows if isinstance(w, Mapping)] if isinstance(windows, list) else []
-    pack = usage.get("pack")
-    named = [(f"{_WINDOW_NAMES.get(str(w.get('window')), 'Usage')} limit", w) for w in entries]
-    if entries and isinstance(pack, Mapping):
-        named.append(("Add-on pack", pack))
-    for name, bar in named:
-        percent = bar.get("percent")
-        if isinstance(percent, bool) or not isinstance(percent, (int, float)):
+    for bar in entries:
+        name, percent = bar.get("name"), bar.get("percent")
+        if not isinstance(name, str) or isinstance(percent, bool):
             continue
-        line = f"- {name}: {percent:g}% used"
+        if not isinstance(percent, (int, float)):
+            continue
         reset = bar.get("resets_at")
+        if isinstance(reset, int) and not isinstance(reset, bool) and reset <= _now():
+            # Reset since the reading: the window is not running until the next one.
+            percent, reset = 0, None
+        line = f"- {name}: {percent:g}% used"
+        when = ""
         if isinstance(reset, int) and not isinstance(reset, bool):
             try:
                 when = datetime.fromtimestamp(reset, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
             except (ValueError, OSError, OverflowError):
                 when = ""
-            if when:
-                line += f", resets {when}"
+        line += f", resets {when}" if when else ", starts with your next request"
         lines.append(line)
     return lines

@@ -311,8 +311,8 @@ class PlanHost:
     #: keeps the caller's bus address (a pod unit call whose call site asked for it).
     #: Both lists above are empty then.
     session_services_kept: bool = False
-    #: Namespace only: the per-uid directory the launcher hands tmux as ``TMUX_TMPDIR``
-    #: (``sandbox_tmux._tmux_socket_dir``), or "" when it could not be made or verified.
+    #: Namespace only: the directory the launcher hands tmux as ``TMUX_TMPDIR``
+    #: (``sandbox_tmux._tmux_socket_dir``), or "" when no private directory could be made.
     tmux_tmpdir: str = ""
 
 
@@ -1771,7 +1771,7 @@ def user_runtime_root(uid: int) -> str:
 
     One spelling for both readers: :func:`namespace_payload` lists it as a stand-in
     root, and the live adapter probes the SAME path for a per-user manager
-    (``sandbox_argv._runtime_dir_is_durable``), so the two can never name different
+    (``sandbox_session_services._runtime_dir_is_durable``), so the two can never name different
     directories.
     """
     return f"/run/user/{uid}"
