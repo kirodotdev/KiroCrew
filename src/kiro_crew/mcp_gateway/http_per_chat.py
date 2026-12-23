@@ -1173,7 +1173,8 @@ class PerChatSession:
         #: and whether that copy ended since with this session not told
         #: (:meth:`PerChatCopy._note_state_lost`).
         self.stateful = False
-        self.state_lost = False
+        #: A rebuilt one's copy ended with the daemon before: what ran there is not known.
+        self.state_lost = session_id is not None
         self.closed = False
         #: Set by :meth:`close`: wakes this session's GET streams (``http_front._next_event``).
         self.ended = asyncio.Event()

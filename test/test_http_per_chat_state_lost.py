@@ -259,3 +259,16 @@ async def test_rf_row_59_the_daemon_asks_the_front_before_a_resend(
             await writer.wait_closed()
         await asyncio.gather(handler, return_exceptions=True)
         parked.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_session_rebuilt_on_a_new_daemon_is_told_once_its_state_is_gone(server):
+    """Its copy ended with the daemon before; a list or a session opened here owes nothing."""
+    copy = _chat(server).copy
+    rebuilt = http_per_chat.PerChatSession(copy, lambda sid: None, session_id="kept-by-the-engine")
+    assert "tools" in (await _ask(rebuilt, "", "tools/list"))["result"]
+    told = _said(await _ask(rebuilt, "click"))
+    assert http_per_chat.STATE_GONE in told and "not run" in told and "click" not in server.ran
+    assert "result" in await _ask(rebuilt, "navigate")
+    opened = http_per_chat.PerChatSession(copy, lambda sid: None)
+    assert "result" in await _ask(opened, "navigate")
