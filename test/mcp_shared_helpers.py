@@ -19,7 +19,7 @@ import json
 import pytest
 
 import kiro_crew.mcp_shared as mcp_shared
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -141,7 +141,8 @@ def _slow_then_echo():
     def call_tool(name, args):
         if name == "slow":
             started.set()
-            release.wait(timeout=10.0)
+            # A lost-run bound: the call ends when the test says so, never on its own.
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "the test never released the slow call"
         return f"done:{name}"
 
     return call_tool, started, release

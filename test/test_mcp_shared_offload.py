@@ -56,7 +56,7 @@ def test_reports_and_briefs_go_through_while_four_conductors_reads_are_held(
         if path.startswith("/api/work-ledger?"):
             # A conductor's board read the gateway has not answered yet.
             held.release()
-            assert release.wait(30), "release was never set"
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
             return {"summary": True, "items": [], "needs_you": [], "counts": {}}
         return {"brief": {"item_id": "it_00000001", "title": "t"}}
 
@@ -195,7 +195,7 @@ def test_dashboard_calls_go_through_while_four_conductors_batch_dispatch(
     def fake_post(path: str, body: Any = None, **kw: Any) -> dict:
         if path == "/api/work-ledger/dispatch":
             held.release()
-            assert release.wait(30), "release was never set"
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
             return {"created": 1000, "batch_id": "b_1", "starting": 1000}
         return {"started": True, "target": "chat-5"}
 
@@ -249,13 +249,27 @@ def test_dashboard_calls_go_through_while_four_conductors_batch_dispatch(
 def test_a_short_call_waits_only_when_every_pool_thread_holds_a_long_one(monkeypatch):
     """Past ``OFFLOAD_STEP_WORKERS`` long calls at once, a short call waits for the
     first of them to end, and nothing is answered busy."""
+    from kiro_crew import mcp_shared_dispatch_fabric
+
     release = threading.Event()
     held = threading.Semaphore(0)
+    pools: list[Any] = []
+
+    class _Counted(mcp_shared_dispatch_fabric.RankedStepPool):
+        submitted = 0
+
+        def submit(self, *args: Any, **kwargs: Any) -> Any:
+            future = super().submit(*args, **kwargs)
+            pools[:] = [self]
+            self.submitted += 1  # on the dispatch loop's one thread
+            return future
+
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "RankedStepPool", _Counted)
 
     def call_tool(name: str, args: dict) -> str:
         if name == "slow":
             held.release()
-            assert release.wait(30), "release was never set"
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
         return f"done:{name}"
 
     harness = _LoopHarness(monkeypatch, call_tool, loop_kwargs={"offload_calls": True})
@@ -267,9 +281,11 @@ def test_a_short_call_waits_only_when_every_pool_thread_holds_a_long_one(monkeyp
         for _ in range(OFFLOAD_STEP_WORKERS):
             assert held.acquire(timeout=FALLBACK_TIMEOUT_SECS)
         harness.send(_call(1, "fast", "dashboard:chat-9-p", {}))
-        assert not held.acquire(
-            timeout=0.3
-        ), "more long calls ran than pool threads"  # flake-ok: a negative wait; a slow host only makes it pass
+        # Every call is in the pool, and each of its threads holds a long one: the four
+        # long calls left over and the short one can only wait.
+        harness.wait_for(lambda: pools[0].submitted == OFFLOAD_STEP_WORKERS + 5)
+        assert len(pools[0]._threads) == OFFLOAD_STEP_WORKERS
+        assert not held.acquire(blocking=False), "more long calls ran than pool threads"
         assert not any(r[0] == 1 for r in harness.responses)
     finally:
         release.set()
@@ -361,17 +377,24 @@ def test_a_persons_and_a_conductors_queued_step_go_before_workers():
     from kiro_crew.mcp_shared_calls_fabric import RankedStepPool
 
     pool = RankedStepPool(1, "t-prio")
-    gate = threading.Event()
+    parked, gate = threading.Event(), threading.Event()
     ran: list[str] = []
+
+    def park() -> None:
+        parked.set()
+        assert gate.wait(FALLBACK_TIMEOUT_SECS), "the gate was never opened"
+
     try:
-        pool.submit(gate.wait, 10)
-        futures = [pool.submit(ran.append, f"w{i}", rank=2) for i in range(3)]
+        futures = [pool.submit(park)]
+        assert parked.wait(FALLBACK_TIMEOUT_SECS), "the pool's thread never took the gate"
+        futures += [pool.submit(ran.append, f"w{i}", rank=2) for i in range(3)]
         futures.append(pool.submit(ran.append, "c", rank=1))
         futures.append(pool.submit(ran.append, "p", rank=0))
         gate.set()
         for fut in futures:
             fut.result(timeout=FALLBACK_TIMEOUT_SECS)
     finally:
+        gate.set()
         pool.shutdown()
     assert ran == ["p", "c", "w0", "w1", "w2"]
 
@@ -401,7 +424,7 @@ def test_two_calls_of_one_session_take_effect_in_the_order_it_sent_them(monkeypa
     def call_tool(name: str, args: dict) -> str:
         if name == "first":
             started.release()
-            assert release.wait(30), "release was never set"
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
         effects.append(f"{args['who']}:{name}")
         return name
 
