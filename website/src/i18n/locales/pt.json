@@ -11267,6 +11267,7 @@
         "mcp_sign_in_elsewhere": "{{server}} precisa de um login, e o cartão de login está no chat “{{chat}}”. As chamadas a {{server}} neste chat esperam até esse login terminar.",
         "mcp_sign_in_in_line": "O login em {{server}} começa sozinho quando o login em {{other}} no chat “{{chat}}” terminar.",
         "mcp_sign_in_queued": "O login em {{server}} começa sozinho quando o login ou a reconexão de outro servidor MCP terminar.",
+        "mcp_sign_in_unnamed": "{{server}} precisa de um login, e o cartão de login está em outro chat. As chamadas a {{server}} neste chat esperam até esse login terminar.",
         "mcp_sign_in_worker": "O chat de trabalho “{{chat}}” precisa de um login em {{server}}. Abra esse chat para entrar.",
         "harness_mode_changed": "Esta sessão mudou para o modo {{mode}}.",
         "harness_task_completed": "Tarefa em segundo plano concluída: {{task}}{{detail}}",

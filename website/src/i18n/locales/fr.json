@@ -11267,6 +11267,7 @@
         "mcp_sign_in_elsewhere": "{{server}} nécessite une connexion, et sa carte de connexion est dans le chat « {{chat}} ». Les appels à {{server}} depuis ce chat attendent la fin de cette connexion.",
         "mcp_sign_in_in_line": "La connexion à {{server}} démarre d'elle-même dès que la connexion à {{other}} dans le chat « {{chat}} » se termine.",
         "mcp_sign_in_queued": "La connexion à {{server}} démarre d'elle-même dès que la connexion ou la reconnexion d'un autre serveur MCP se termine.",
+        "mcp_sign_in_unnamed": "{{server}} nécessite une connexion, et sa carte de connexion est dans un autre chat. Les appels à {{server}} depuis ce chat attendent la fin de cette connexion.",
         "mcp_sign_in_worker": "Le chat de travail « {{chat}} » a besoin d'une connexion à {{server}}. Ouvre ce chat pour te connecter.",
         "harness_mode_changed": "Cette session est passée en mode {{mode}}.",
         "harness_task_completed": "Tâche d’arrière-plan terminée : {{task}}{{detail}}",

@@ -722,3 +722,46 @@ async def test_a_conductors_pending_window_is_loaded_before_its_row(
     await world.show("s2", "remote")
 
     assert loaded == [("chat-s1", 0)] and world.told("s1") == [_worker_row("Fix the parser")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder_app", ["", "other-app", "own-app"])
+async def test_an_apps_chat_is_not_told_the_title_of_a_chat_it_may_not_read(
+    runtime_fabric_on, monkeypatch, one_connection, holder_app
+):
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Private plan", s2="Mine")
+    world.slot("s1")._app, world.slot("s2")._app = holder_app, "own-app"
+    world.running("s1", 1)
+    world.running("s2", 2)
+
+    await world.show("s1", "remote")
+
+    (told,) = world.told("s2")
+    text = world.slot("s2").messages[-1]["content"]
+    if holder_app == "own-app":
+        assert told["chat"] == "Private plan"
+    else:
+        assert (told["notice"], told["chat"]) == ("mcp_sign_in_unnamed", "")
+        assert "Private plan" not in text and "another chat" in text
+
+
+@pytest.mark.asyncio
+async def test_a_channel_conductor_is_told_of_its_workers_sign_in(runtime_fabric_on, monkeypatch):
+    """Its board is under its channel key; its tab has another name."""
+    monkeypatch.setattr(
+        work_ledger,
+        "read_binding",
+        lambda key, **_kw: ("slack:D1:1.5", "it_1") if key == "chat-s2" else None,
+    )
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Lead", s2="Fix the parser")
+    lead = world.slot("s1")
+    world._providers["slack:D1:1.5"] = world.provider("s1")
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_utils.effective_session_key",
+        lambda slot: "slack:D1:1.5" if slot is lead else slot.key,
+    )
+    world.running("s2", 2)
+
+    await world.show("s2", "remote")
+
+    assert world.told("s1") == [_worker_row("Fix the parser")]
