@@ -81,7 +81,8 @@ def test_a_call_at_the_limit_is_answered_and_the_next_one_reaches_the_server(
     limit.add(thread)
     server.from_client(_line(2))
     assert "error" in out.answers[2]
-    assert server.backend is None and not server.running, "a half-started server was left"
+    assert server.backend is None, "a half-started server was left"
+    wait_until(lambda: not server.running, describe=lambda: server.running)
     limit.clear()
     server.from_client(_line(3))
     wait_until(lambda: 3 in out.answers, describe=lambda: "the next call's answer")

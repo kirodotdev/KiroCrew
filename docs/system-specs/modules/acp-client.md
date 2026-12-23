@@ -3754,7 +3754,9 @@ server sends the matching `list_changed`, that answer is dropped and the server 
 again at once, so the file that declares the next session holds the new list; `ping` and `logging/setLevel` are
 answered locally; an open `subscriptions/listen` is re-sent to a restarted process
 and does not keep one alive. Any other request starts the server again with the
-recorded handshake replayed. A server stays from its first such request
+recorded handshake replayed. A server that refuses that handshake, never reads it, or
+leaves it unanswered for `_REPLAY_TIMEOUT_SECS` is let go (`LazyServer._drop`), and the
+next request starts another. A server stays from its first such request
 (`resources/subscribe` included) until its process is closed, so its state lives as
 long as before; `session` is the launcher's one mode, and a `--mode shared` an engine
 started before the upgrade still declares runs as `session`. A server that exits on its own ends the
@@ -3771,13 +3773,18 @@ replayed gets its answer (`LazyServer._relay_lines`). The lines held meanwhile s
 write queue's 8 MiB bound, and a request past it is answered with an error; a client's
 reply is taken whatever is queued, since the server waits for it.
 A request either side cancels is owed no answer, so it does not keep the server running.
+A cancellation counts from the moment it is read (`LazyServer.cancelled`), so a request
+still waiting for a restarted server, or in line, is never sent. Whatever a server says
+after an idle stop let it go is dropped, so it ends no `subscriptions/listen` stream.
 A `subscriptions/listen` no server takes is answered with an error and not kept, and one
 the client cancels is not sent to the next server.
 Its own request that the server is never sent, or a list it asked again that stays
 unanswered for one recheck window, does not keep the server running. It keeps at most
 `MAX_LISTS` (32) list answers, 1 MiB each and 2 MiB together, in memory and in its file
 (the bounds of `mcp_gateway.per_chat_record`); an answer past them, a later page of a long
-catalog say, is relayed and not kept (`test_kas_mcp_lazy_owed_and_bounds.py`). At the user's process limit no server or thread starts: the
+catalog say, is relayed and not kept (`test_kas_mcp_lazy_owed_and_bounds.py`). A write of
+that file that fails is made again at the next answer, the same one included, and an ask
+is answered `1` only once the file is written (`test_kas_mcp_lazy_left_behind.py`). At the user's process limit no server or thread starts: the
 request that needed one gets an error answer, and the next request tries again
 (`test_kas_mcp_lazy_process_limit.py`).
 On Windows each run of the server lives in a job object of its own

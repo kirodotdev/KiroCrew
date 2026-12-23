@@ -758,7 +758,7 @@ def test_a_server_that_pings_during_a_replayed_handshake_gets_its_answer(relay: 
     stdin.send(_call(5, "count"))
     wait_until(lambda: len(relay.servers) == 2 and "initialize" in relay.server().methods())
     server = relay.server()
-    stdin.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 5}})
+    stdin.send({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
     server.reply(_request("s1", "ping"))
     wait_until(
         lambda: any(m.get("method") == "ping" for m in relay.out.messages()),
@@ -772,9 +772,9 @@ def test_a_server_that_pings_during_a_replayed_handshake_gets_its_answer(relay: 
     replay = next(m for m in server.received if m.get("method") == "initialize")
     server.reply({"jsonrpc": "2.0", "id": replay["id"], "result": {}})
     assert "result" in relay.answer(5)
-    wait_until(lambda: "notifications/cancelled" in server.methods())
-    order = [m for m in server.methods() if m in ("tools/call", "notifications/cancelled")]
-    assert order == ["tools/call", "notifications/cancelled"]
+    wait_until(lambda: "notifications/roots/list_changed" in server.methods())
+    order = [m for m in server.methods() if m in ("tools/call", "notifications/roots/list_changed")]
+    assert order == ["tools/call", "notifications/roots/list_changed"]
     stdin.close()
     running.join(FALLBACK_TIMEOUT_SECS)
     assert not running.is_alive()
