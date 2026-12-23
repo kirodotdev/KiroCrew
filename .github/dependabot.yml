@@ -31,6 +31,19 @@ updates:
       - "area: ci"
       - "area: tests"
 
+  # The Codex CLI the macOS nested-sandbox regression test installs. Same
+  # cooldown and open-PR limit as the other pinned test tooling.
+  - package-ecosystem: "npm"
+    directory: "/test/codex-sandbox"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 0
+    labels:
+      - "area: ci"
+      - "area: tests"
+
   # The exact claude-agent-acp version install.sh, setup.sh and
   # minimal_install.sh install globally (read via
   # scripts/lib/acp-adapter-pin.sh). Same cooldown, same reason: an installer
