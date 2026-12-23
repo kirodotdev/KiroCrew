@@ -15,12 +15,20 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
-from kiro_crew import agent_budget, cpu_lane, engine_heap_fabric, limits_off, runtime_spare
+from kiro_crew import (
+    agent_budget,
+    cpu_lane,
+    engine_heap_fabric,
+    limits_off,
+    platform_compat,
+    runtime_spare,
+)
 from kiro_crew.acp import launch_fabric, runtime_liveness
 from kiro_crew.acp.kas_transport import build_kas_bundle_argv
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
@@ -225,6 +233,7 @@ async def test_rf_row_114_a_heavy_worker_founds_where_a_light_one_could_join(
     assert heavy.runtime is not first.runtime
 
 
+
 @pytest.mark.asyncio
 async def test_rf_row_114_history_an_open_chat_adds_counts(table, start, record):
     first = await start("a", loads=record("a", _said(2)))
@@ -380,6 +389,100 @@ async def test_rf_row_52_with_no_reading_a_busy_engine_still_opens_another(
     first = await start("a")
     first.runtime._turn_active_sessions = {f"s{i}" for i in range(rof.BUSY_TURNS)}
     assert (await start("b")).runtime is not first.runtime
+
+
+@pytest.fixture
+def unread_budget(table, budget, monkeypatch):
+    """The real budget on a host whose free memory is never read, on a clock the test moves;
+    nothing but the lease table asks it for a reading."""
+    clock = [1000.0]
+    real = agent_budget.AgentBudget(read_free=lambda: 50, read_machine=lambda: 100)
+    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+    monkeypatch.setattr(agent_budget, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(agent_budget, "AGENT_BUDGET", real)
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
+    real.limit()  # the first claim's
+    assert real.unread_host is True
+    return clock
+
+
+async def _background_keys(table, monkeypatch, keys: int):
+    """One background start for each of *keys* keys; answers its tasks and a function that
+    wakes the parked ones, as their bound does, and waits until each is placed or parked."""
+    offsets = itertools.count(1)
+    changed = asyncio.Event()
+    waiters: list[asyncio.Future] = []
+
+    async def park(*_args: object) -> bool:
+        waiters.append(asyncio.get_running_loop().create_future())
+        changed.set()
+        await waiters[-1]
+        return True
+
+    monkeypatch.setattr(rof.FabricRuntimeOwnership, "_park", park)
+
+    async def one(key: str) -> None:
+        async def spawn():
+            return _Runtime(next(offsets))
+
+        try:
+            await table.acquire(key, f"cron:{key}", spawn, cap=64)
+        finally:
+            changed.set()
+
+    tasks = [_as_class(False, one(f"k{i}")) for i in range(keys)]
+
+    async def look() -> int:
+        woken, waiters[:] = list(waiters), []
+        for waiter in woken:
+            waiter.set_result(None)
+        while sum(t.done() for t in tasks) + len(waiters) < keys:
+            changed.clear()
+            await finished(changed.wait(), "every start placed or parked")
+        return sum(t.done() for t in tasks)
+
+    return tasks, look
+
+
+async def _ended(tasks) -> None:
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_rf_row_52_held_starts_take_the_reading_that_lets_them_found(
+    table, unread_budget, monkeypatch
+):
+    """Two engines reach the ceiling, then one key a reading, with no claim to take one."""
+    tasks, look = await _background_keys(table, monkeypatch, 6)
+    try:
+        placed = [await look()]
+        assert await look() == placed[0], "no reading was due"
+        for _ in range(3):
+            unread_budget[0] += agent_budget.LIMIT_TTL_SECS + 1
+            placed.append(await look())
+        assert placed == [3, 4, 5, 6]
+    finally:
+        await _ended(tasks)
+
+
+@pytest.mark.asyncio
+async def test_rf_row_52_a_start_held_past_the_bound_founds_a_few_a_reading(
+    table, unread_budget, monkeypatch
+):
+    """A holder may be waiting for the held one, so the wait has the end it has elsewhere."""
+    tasks, look = await _background_keys(table, monkeypatch, 12)
+    try:
+        assert await look() == 3
+        held = rof.FabricRuntimeOwnership.FLOOR_HOLD_READINGS * agent_budget.LIMIT_TTL_SECS
+        unread_budget[0] += held + 1
+        few = rof.FabricRuntimeOwnership.OVERDUE_FOUNDINGS
+        assert await look() == 3 + 1 + few  # the reading's own one, then those past the bound
+        unread_budget[0] += agent_budget.LIMIT_TTL_SECS + 1
+        assert await look() == 3 + 1 + 2 * few == len(tasks)
+    finally:
+        await _ended(tasks)
 
 
 # -- row 60: warm spares below main's critical line --
