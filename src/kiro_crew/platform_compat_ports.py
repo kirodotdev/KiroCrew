@@ -61,6 +61,16 @@ def _proc_net_tcp_endpoint(raw: str) -> tuple[str, int]:
 
 def _linux_tcp_peer_pid(server: tuple[str, int], client: tuple[str, int]) -> int | None:
     """Map the reverse kernel connection inode to its unique process owner."""
+    # A socket shared across processes, or hidden by /proc access controls,
+    # cannot positively identify a caller. In-sandbox clients should use UDS.
+    owners = _linux_tcp_peer_pids(server, client)
+    return next(iter(owners)) if len(owners) == 1 else None
+
+
+def _linux_tcp_peer_pids(
+    server: tuple[str, int], client: tuple[str, int], among: frozenset[int] | None = None
+) -> set[int]:
+    """Every readable process, of *among* when given, holding the reverse connection's socket."""
     inodes: set[str] = set()
     # One pass can skip a live row (``_PROC_NET_TCP_PASSES``): a pass that finds no
     # matching row reads the table again.
@@ -86,10 +96,11 @@ def _linux_tcp_peer_pid(server: tuple[str, int], client: tuple[str, int]) -> int
                 except ValueError:
                     continue  # Non-loopback rows cannot identify this caller.
     if len(inodes) != 1:
-        return None
+        return set()
     target = f"socket:[{next(iter(inodes))}]"
     owners: set[int] = set()
-    for process in Path("/proc").iterdir():
+    proc = Path("/proc")
+    for process in proc.iterdir() if among is None else [proc / str(pid) for pid in among]:
         if not process.name.isdigit():
             continue
         try:
@@ -102,16 +113,20 @@ def _linux_tcp_peer_pid(server: tuple[str, int], client: tuple[str, int]) -> int
                     continue  # An unrelated descriptor closed during the scan.
         except (OSError, ValueError):
             continue
-    # A socket shared across processes, or hidden by /proc access controls,
-    # cannot positively identify a caller. In-sandbox clients should use UDS.
-    return next(iter(owners)) if len(owners) == 1 else None
+    return owners
 
 
 def _macos_tcp_peer_pid(server: tuple[str, int], client: tuple[str, int]) -> int | None:
+    """The connection's unique owner, or ``None``."""
+    owners = _macos_tcp_peer_pids(server, client)
+    return next(iter(owners)) if len(owners) == 1 else None
+
+
+def _macos_tcp_peer_pids(server: tuple[str, int], client: tuple[str, int]) -> set[int]:
     """Read system lsof's machine fields, never a human-formatted port listing."""
     binary = trusted_system_bin("lsof")
     if binary is None:
-        return None
+        return set()
     output = subprocess.check_output(
         [binary, "-nP", "-a", f"-iTCP:{client[1]}", "-sTCP:ESTABLISHED", "-Fpn"],
         stderr=subprocess.DEVNULL,
@@ -135,7 +150,7 @@ def _macos_tcp_peer_pid(server: tuple[str, int], client: tuple[str, int]) -> int
                     owners.add(pid)
             except ValueError:
                 continue
-    return next(iter(owners)) if len(owners) == 1 else None
+    return owners
 
 
 class _WindowsTcpOwnerRow(NamedTuple):
@@ -326,6 +341,33 @@ def get_tcp_peer_pid(
     except (OSError, TypeError, ValueError):
         logger.debug("Cannot verify loopback TCP peer PID", exc_info=True)
     return None
+
+
+def get_tcp_peer_pids(
+    server_endpoint: tuple[str, int],
+    client_endpoint: tuple[str, int],
+    among: frozenset[int] | None = None,
+) -> frozenset[int]:
+    """Every process found holding a loopback TCP caller's end of the connection.
+
+    :func:`get_tcp_peer_pid` answers only for a sole owner. A caller that forked after
+    connecting shares its socket with the child, and here both are named. Empty when
+    no owner can be read. Windows names one owner per connection. With *among*, which of
+    those pids hold it; on Linux only their descriptors are read, not every process's.
+    """
+    if IS_WINDOWS:
+        pid = get_tcp_peer_pid(server_endpoint, client_endpoint)
+        return frozenset() if pid is None else frozenset({pid})
+    try:
+        server_tuple = _normalized_tcp_endpoint(server_endpoint)
+        client_tuple = _normalized_tcp_endpoint(client_endpoint)
+        if sys.platform == "linux":
+            return frozenset(_linux_tcp_peer_pids(server_tuple, client_tuple, among))
+        if sys.platform == "darwin":
+            return frozenset(_macos_tcp_peer_pids(server_tuple, client_tuple))
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        logger.debug("Cannot read loopback TCP peer PIDs", exc_info=True)
+    return frozenset()
 
 
 #: How long :func:`loopback_peer_is_this_users` waits, in all, for the server to accept.

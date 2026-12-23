@@ -1381,14 +1381,16 @@ An **`agent.env` change** is the third trigger. The runtime carries the
 environment it was spawned with, and the factory rebuild `refresh_defaults()`
 runs for a `_FACTORY_CONFIG_PATHS` change never reaches it, so without this it
 would serve the old map until it went stale. `SessionManager._on_config_change`
-calls `retire_for_agent_env_change()` after `refresh_defaults()` when the change
+calls `retire_for_spawn_change()` after `refresh_defaults()` when the change
 touches `agent.env`: under `_bg_runtime_lock` it parks the current runtime, busy
 or idle, with `park_only=True` and the spawn-identity park grace
 (`mark_identity_parked`), for the same claim window, and the next
 `get_bg_session()` spawns a replacement that reads the new map. The persistent
 `_bg` session of a backend without a shared runtime, and `_hb`, are registered
 sessions (`_PERSISTENT_KEYS`) and keep the environment they started with, like
-any running session. A stricter `agent.sandbox` parks the runtime the same way,
+any running session. A change of `agent.codex_external_sandbox`, in either direction,
+takes the same path for a runtime on Codex only (`backend=ACP_BACKEND_CODEX`), because
+Codex is told of it at spawn. A stricter `agent.sandbox` parks the runtime the same way,
 from `get_bg_session`'s reuse check (the fourth trigger; see
 [A stricter `agent.sandbox` recycles a session at its next turn](#a-stricter-agentsandbox-recycles-a-session-at-its-next-turn)).
 

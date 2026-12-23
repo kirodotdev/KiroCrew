@@ -50,6 +50,7 @@ const {
 const { seedRenamedStore } = require("./store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("./store-file-mode");
 const { resolveHome } = require("./home-dir");
+const { gatewayFetch } = require("./gateway-socket");
 const { internalSecretFor } = require("./local-token");
 const { classifyGatewayReadiness, identityFamily } = require("./instance-guard");
 const { EDITION_LTS, readBakedEdition } = require("./edition");
@@ -130,6 +131,7 @@ const { createPetContentProtection } = require("./pet-content-protection");
 const { registerSignInAgain } = require("./sign-in-again");
 const { createGrantReadings, registerComputerUseGrant, watchRealInput } = require("./computer-use-grant");
 const { init: initDesktopAgent } = require("./runtime/desktop-agent/index");
+const { createTrayFace } = require("./runtime/desktop-agent/tray-face");
 const { init: initPermissionGuide } = require("./runtime/permission-guide/index");
 const { createAskAppOpener } = require("./runtime/desktop-agent/ask-app");
 const { readFrontApp } = require("./runtime/desktop-agent/front-app");
@@ -782,6 +784,7 @@ const ipcRegistrar = createIpcRegistrar({
   nativeLoggingStatus: () => nativeLogging,
   downloadExpectations,
   readInternalSecret,
+  gatewayFetchFn: (url, init) => gatewayFetch(url, init, { home: resolveHome() }),
   fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
   cookieHeader: sessionCookieHeader,
   petContentProtection,
@@ -1119,6 +1122,15 @@ app.whenReady().then(async () => {
     parseRecordedHotkey,
     reservations: shellShortcutReservations,
     refreshTrayMenu: () => windows.refreshTrayMenu(),
+    // The menu bar item's face: its images sit beside this file.
+    trayFace: createTrayFace({
+      getTray: () => windows.getTray(),
+      nativeImage: electron.nativeImage,
+      dir: __dirname,
+      platform: process.platform,
+      appName: app.name,
+      log: glog,
+    }),
     openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
     openAskApp: askApp.open,
     hasAskApp: askApp.present,
