@@ -2658,6 +2658,7 @@
         "browser_preview_off": "这个 gateway 上的“应用浏览器访问”是关闭的，所以这些暂时不起作用。可在 设置 > 开发者 > 功能预览 中打开。",
         "host_api_heading": "该应用还可以使用应用之外的 {{productName}} 功能",
         "host_api_chat": "它可以与智能体开启自己的聊天，并在其中发送消息。",
+        "host_api_hosts_attach": "它可以请你通过 SSH 接入一台你已有的机器，并以该机器的用户身份在那里运行 pod。",
         "host_api_paths": "它调用的路径",
         "host_api_one_segment": "路径中间的 * 代表其中任意一段，例如一个任务的 ID。",
         "webhook_source_heading": "此应用还会接收外部服务的请求",

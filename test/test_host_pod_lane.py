@@ -257,6 +257,8 @@ def test_a_lane_that_says_nothing_reads_as_no_pods_not_billed_and_every_size() -
         "bills": False,
         "sizes": ["light", "balanced"],
         "default_size": "light",
+        "attach": False,
+        "removal": "delete",
     }
 
 
@@ -284,6 +286,8 @@ def test_a_lane_row_carries_its_descriptor_facts() -> None:
         "bills",
         "sizes",
         "default_size",
+        "attach",
+        "removal",
     }
 
 
@@ -315,3 +319,14 @@ def test_a_query_is_not_sent_by_a_lane_with_no_forwards(tmp_path, rows, lane, mo
     with pytest.raises(hosts.AppHostRefused) as caught:
         asyncio.run(sdk.pod_api(state.job_id, POD, "GET", "/api/sessions/search/messages?q=x"))
     assert caught.value.code == hp.POD_SEND_UNSUPPORTED and lane.scripts == []
+
+
+def test_an_attaching_lane_row_says_attach_detach_and_no_sizes() -> None:
+    from kiro_crew.cloud.attach_engine import ATTACH_NOTICE, ATTACH_REMOTE_PROVISIONER
+
+    row = hosts.lane_row(ATTACH_REMOTE_PROVISIONER, ["light", "balanced"])
+    assert row["attach"] == {"notice": ATTACH_NOTICE} and "{user}" in ATTACH_NOTICE
+    assert row["removal"] == "detach" and row["bills"] is False
+    assert row["sizes"] == [] and row["default_size"] == ""
+    assert row["pods"] == {"send": True, "open": True}
+    assert "confirms_launch" not in row and "size_keys" not in row

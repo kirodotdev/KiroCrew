@@ -771,6 +771,9 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # mask to cover. Every start makes its own directory inside, so an empty root reads
     # as "never started".
     "computer-use-desktop",
+    # The attach lane's ssh control sockets: made on the first run on an attached host,
+    # usually while sessions already run, so made empty at 0700 for the mask to cover.
+    "ssh-attach",
     # The resource-subscription store has the same lazy first-write shape. Its
     # empty directory is absent-equivalent because readers key on subscriptions.json;
     # precreation gives the hidden mask a target before an agent can plant records.

@@ -234,6 +234,9 @@ class RemoteProvisioner:
     #: A few words that name the lane where ``label`` does not fit (a rail, a chip), or ``""``
     #: to use ``label``. Edition-owned copy, like ``label``.
     short_label: str = ""
+    #: Whether this lane's hosts are attached by the owner rather than launched: such a
+    #: lane cannot be launched, and removing one of its hosts detaches it.
+    attaches: bool = False
 
 
 @dataclass(frozen=True)

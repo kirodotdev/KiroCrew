@@ -4,7 +4,8 @@ job's abstract steps to the tested ``cloud/`` engine functions.
 Kept separate from the HTTP handlers so it can be unit tested by monkeypatching
 the ``cloud`` modules, with no aiohttp and no live AWS. It adds **no** new AWS
 logic: ``preflight`` reuses ``iam.reachability_check``, ``provision`` reuses
-``ec2.deploy``, sign-in reuses ``login.*``, and ``register`` reuses
+``ec2.deploy``, sign-in reuses ``login.*`` (or ``api_key_handoff`` for a launch that
+signs in with this computer's saved Kiro API key), and ``register`` reuses
 ``connect.register_instance`` — the same calls the CLI wizard already makes.
 
 The one read of its own is best-effort progress: given ``on_progress``,
@@ -22,6 +23,7 @@ import threading
 from typing import Any, Callable, Optional
 
 from kiro_crew import platform_compat
+from kiro_crew.cloud import api_key_handoff
 from kiro_crew.cloud import connect as connect_mod
 from kiro_crew.cloud import ec2, iam, instance_types, login, sizes
 from kiro_crew.cloud.aws import AWSError
@@ -434,6 +436,22 @@ class RealLaunchEngine:
         login_target: KiroLoginTarget | None = None,
     ) -> _RealSigninHandle:
         return _RealSigninHandle(instance_id, profile, region, login_target)
+
+    def sign_in_with_api_key(
+        self,
+        *,
+        instance_id: str,
+        profile: str,
+        region: str,
+        api_key: str,
+        pod_key: str = "",
+        pod_mode: str = "",
+    ) -> api_key_handoff.Handoff:
+        """Save *api_key* (and *pod_key*) on the instance, sealed over SSM.
+
+        See ``cloud/api_key_handoff.py``.
+        """
+        return api_key_handoff.hand_over(instance_id, profile, region, api_key, pod_key, pod_mode)
 
     def register(self, *, instance_id: str, tag: str, profile: str, region: str) -> None:
         # remote_port stays at register_instance's own default, which matches

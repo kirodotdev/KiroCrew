@@ -2762,6 +2762,7 @@
         "browser_preview_off": "L'accesso delle app al browser è disattivato su questo gateway, quindi per ora non ha effetto. Attivalo in Impostazioni > Sviluppatore > Anteprime funzionalità.",
         "host_api_heading": "L’app può anche usare parti di {{productName}} al di fuori dell’app",
         "host_api_chat": "Può avviare chat proprie con l’agente e inviarvi messaggi.",
+        "host_api_hosts_attach": "Può chiederti di collegare via SSH una macchina che hai già ed eseguirvi dei pod come utente di quella macchina.",
         "host_api_paths": "Percorsi che chiama",
         "host_api_one_segment": "Un * a metà di un percorso indica una sola parte di esso, per esempio l’ID di un’attività.",
         "webhook_source_heading": "Questa app accetta anche richieste da servizi esterni",

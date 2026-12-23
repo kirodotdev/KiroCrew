@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Mapping, Optional
 
+from kiro_crew.cloud import launch_api_key
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 
@@ -83,15 +84,27 @@ class SigninPrompt:
     url: str = ""
     code: str = ""
     ports: list = field(default_factory=list)
+    # When the code was first shown, as a Unix time; 0 for a prompt saved before it existed.
+    shown_at: float = 0.0
 
     def to_dict(self) -> dict:
-        return {"url": self.url, "code": self.code, "ports": list(self.ports)}
+        return {
+            "url": self.url,
+            "code": self.code,
+            "ports": list(self.ports),
+            "shown_at": self.shown_at,
+        }
 
     @classmethod
     def from_dict(cls, d: dict) -> "SigninPrompt":
         raw_ports = d.get("ports") or []
         ports = [int(p) for p in raw_ports if str(p).isdigit()]
-        return cls(url=str(d.get("url", "")), code=str(d.get("code", "")), ports=ports)
+        return cls(
+            url=str(d.get("url", "")),
+            code=str(d.get("code", "")),
+            ports=ports,
+            shown_at=_time_field(d.get("shown_at")),
+        )
 
 
 @dataclass
@@ -222,6 +235,14 @@ class LaunchJob:
     # The pods the app started on this host through ``ctx.hosts.pod`` (their names); the
     # app may act only on a pod named here (``apps/host_pods_sdk.py``).
     app_pods: list = field(default_factory=list)
+    # How the sign-in step signs the host in (``launch_api_key.SIGNIN_MODES``): the device
+    # code, or this computer's saved Kiro API key. A job file without it is device code.
+    signin_mode: str = launch_api_key.SIGNIN_DEVICE_CODE
+    # The host saved the pods' key the ``api_key`` sign-in carried and set its
+    # ``pods.sign_in`` to ``api_key`` (``cloud/pod_key_seam.py``). It does not say a pod
+    # is signed in: a pod built from older code than the host's can still boot signed
+    # out. Never the key itself.
+    pod_key_sent: bool = False
     # Why the last removal failed: one line, and the whole text, both redacted; "" once
     # the lane confirms the host gone (``hosts_sdk._mark_failed`` / ``_mark_removed``).
     removal_error: str = ""
@@ -234,6 +255,9 @@ class LaunchJob:
     #: (``apps/host_pods_sdk.py``). A hint only: each is checked on the host before an
     #: ``up`` leaves it out of a bundle.
     app_pod_tips: list = field(default_factory=list)
+    #: An attached host's facts (``cloud/attach_engine.py``): its port, when and for which
+    #: app the owner attached it, the remote user, and the last preflight. ``{}`` otherwise.
+    attach: dict = field(default_factory=dict)
 
     @property
     def terminal(self) -> bool:
@@ -316,10 +340,13 @@ class LaunchJob:
             "removal_failures": self.removal_failures,
             "removal_retry_at": self.removal_retry_at,
             "app_pods": list(self.app_pods),
+            "signin_mode": self.signin_mode,
+            "pod_key_sent": self.pod_key_sent,
             "removal_error": self.removal_error,
             "removal_error_detail": self.removal_error_detail,
             "removal_checks": self.removal_checks,
             "app_pod_tips": list(self.app_pod_tips),
+            "attach": dict(self.attach),
         }
 
     @classmethod
@@ -383,10 +410,13 @@ class LaunchJob:
             removal_failures=_count_field(d.get("removal_failures")),
             removal_retry_at=_time_field(d.get("removal_retry_at")),
             app_pods=_names_field(d.get("app_pods")),
+            signin_mode=_signin_mode(d.get("signin_mode")),
+            pod_key_sent=d.get("pod_key_sent") is True,
             removal_error=str(d.get("removal_error") or ""),
             removal_error_detail=str(d.get("removal_error_detail") or ""),
             removal_checks=_count_field(d.get("removal_checks")),
             app_pod_tips=_commits_field(d.get("app_pod_tips")),
+            attach=dict(d["attach"]) if isinstance(d.get("attach"), dict) else {},
         )
 
 
@@ -402,6 +432,13 @@ def _names_field(value: object) -> list:
     if not isinstance(value, list):
         return []
     return [v for v in value if isinstance(v, str) and v]
+
+
+def _signin_mode(value: object) -> str:
+    """A stored sign-in mode; an absent or unknown one is the device code."""
+    if isinstance(value, str) and value in launch_api_key.SIGNIN_MODES:
+        return value
+    return launch_api_key.SIGNIN_DEVICE_CODE
 
 
 def _time_field(value: object) -> float:

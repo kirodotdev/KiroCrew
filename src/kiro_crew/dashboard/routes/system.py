@@ -19,7 +19,7 @@ from kiro_crew.apps.builtin_unavailable import record_unavailable_builtin
 from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.constants import env_flag_enabled
-from kiro_crew.dashboard import handlers
+from kiro_crew.dashboard import handlers, handlers_hosts_attach
 from kiro_crew.dashboard.handlers import agent_plugins_list
 from kiro_crew.dashboard.handlers import automations as automations_handlers
 from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
@@ -130,6 +130,9 @@ def register(app: web.Application) -> None:
     # (handlers/gateway_cutover.py). The cutover is the machine owner's alone; the
     # other two answer only an app token holding the route's exact entry.
     gateway_cutover_handlers.register(app)
+    # Attach a machine the owner already has for an app, list, check and detach it
+    # (dashboard/handlers_hosts_attach.py): the machine owner's own session alone.
+    handlers_hosts_attach.register(app)
     # Only expose the simulation endpoint in dev/debug environments. Both are local
     # developer switches, which an LTS build ignores (RFC D3).
     _is_dev_env = os.environ.get("KIROCREW_HOME", "").endswith("-dev")

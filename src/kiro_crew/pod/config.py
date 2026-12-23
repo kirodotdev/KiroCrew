@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kiro_crew import platform_compat
-from kiro_crew.config.paths import _default_home
+from kiro_crew.config.paths import _default_home, config_dir
 from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 
 logger = logging.getLogger(__name__)
@@ -219,6 +219,11 @@ def environment_vars(cfg: PodConfig) -> dict[str, str]:
         from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
 
         out[BUNDLED_KAS_DIR_ENV] = str(cfg.kas_engine_dir)
+    # The data home the CLI uses, so the boot's own data-home work and audit rows land
+    # there too. Pinned only when an override sets one other than the default; the
+    # pod's gateway still gets a home of its own (``runtime.build_pod_env``).
+    if os.environ.get("KIROCREW_HOME") and config_dir() != _default_home():
+        out["KIROCREW_HOME"] = str(config_dir())
     return out
 
 

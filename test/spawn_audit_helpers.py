@@ -760,9 +760,19 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # The same program starting ITSELF (`sys.executable` and its own file, with a verb
         # and arguments it checked) as a detached job on a host not booted with systemd.
         "cloud/host_pod_job.py::launch",
-        # The same program reading a detached job's start time on a host without
-        # `/proc` (macOS): `ps -o lstart= -o stat= -p <pid>`, the pid an int it wrote.
-        "cloud/host_pod_job.py::_ps_start",
+        # The same program reading this user's Linger property (fixed argv) once, before
+        # its own env exists, to pick its runner on a host where it runs no sudo.
+        "cloud/host_pod_job_env.py::linger_now",
+        # Its sibling, shipped beside it and imported by it on the host: the user's own
+        # login shell printing its PATH (a fixed argv: `$SHELL -l -c 'printf ...'`, no
+        # terminal, 10 s), and `node --version` (`_version`) for each node found on the two PATHs.
+        "cloud/host_pod_job_env.py::read_login_path",
+        "cloud/host_pod_job_env.py::_version",
+        # The gateway's own counterpart: the owner's login shell printing its PATH (fixed
+        # argv `$SHELL -l -c 'printf ...'`, no terminal, its own session, 10 s, nothing
+        # agent-influenced), read once a process to append its folders to the attach
+        # lane's ssh children only.
+        "cloud/owner_login_path.py::read_login_path",
         "cloud/source.py::_git_tracked_files",
         # `check-attr filter` over the same tracked list: reads attributes, runs
         # no driver, fixed argv, the hardened env. Same classification.
@@ -935,6 +945,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # _build_ssh_argv or the tunnel's _build_argv, in a process group of its
         # own so a ProxyCommand it leaves behind can be ended.
         "instances/token_mint.py::spawn_one_shot_ssh",
+        # Its blocking twin for the attach lane's pod transport: the same argv
+        # builders' output, the same env and group leader.
+        "instances/token_mint.py::popen_one_shot_ssh",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` in the
         # desktop tunnel keeper's CLI entry point. The only child it creates is the
         # forward ``_SshTunnel.start`` spawns, listed just above.

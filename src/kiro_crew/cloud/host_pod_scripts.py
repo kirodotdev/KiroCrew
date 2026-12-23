@@ -1,11 +1,12 @@
 """The fixed scripts ``ctx.hosts.pod*`` runs on a host through its lane's ``run``.
 
 Every script is the same few lines: check the host has the tools the job needs
-(``base64``, ``gunzip``, ``git``; else ``no_tools``), find a Python 3.7 or later
+(``base64``, ``gunzip``; else ``no_tools``; the job finds ``git``), find a Python 3.7 or later
 (``cloud/host_python.find_python``: ``python3``, the interpreter of the host's own
 ``kirocrew``, then ``python3.X``; else ``no_python``), write the host job
-(``cloud/host_pod_job.py``, gzip and Base64, named by its own SHA-256 so a host keeps one
-copy per version) and run ``<python> job.py <verb> <args>``. The verb comes from
+(``cloud/host_pod_job.py`` and the sibling it imports, :data:`JOB_FILES`, gzip and Base64,
+into a folder named by their SHA-256 so a host keeps one copy per version) and run
+``<python> host_pod_job.py <verb> <args>``. The verb comes from
 :data:`VERBS`, and every argument is checked here against a fixed pattern and then
 ``shlex.quote``\\ d, so no text from an app reaches the host's shell as anything but one
 argument.
@@ -60,12 +61,15 @@ VERBS: dict[str, tuple[re.Pattern[str], ...]] = {
     "handout": (NAME, NUMBER, DIGEST),
     # A read whose answer may hold the pod's text: it crosses a forward (``answer``).
     "answer": (NAME, NUMBER, DIGEST, ASKED),
+    "probe": (REPO,),
 }
 
 #: The line the job prints its answer on.
 RESULT_MARK = "KCHP-RESULT "
 #: The tools a script checks for before it writes the job, and the code it answers without.
-TOOLS = ("base64", "gunzip", "git")
+#: What the script itself needs before the job runs. ``git`` is the job's to find, on the
+#: login ``PATH`` too (``host_pod_job.git_bin``), so a Git only the login profile adds counts.
+TOOLS = ("base64", "gunzip")
 NO_TOOLS = "no_tools"
 NO_TOOLS_EXIT = 69
 #: The oldest Python the job runs on (it uses ``from __future__ import annotations``).
@@ -74,16 +78,73 @@ JOB_PYTHON = (3, 7)
 REPO_URL = ec2.PUBLIC_REPO_URL
 
 
+#: The user unit files a pod on an attached host may have outside the host pods folder (a
+#: unit only where lingering allows one), under the prefix the job gives that pod CLI
+#: (``host_pod_job_env.POD_UNIT_PREFIX``): the template, and in each pod's drop-in folder
+#: the one drop-in the pod CLI writes (``pod.unit``'s ``50-kirocrew-pod.conf``).
+UNIT_FILES = ("kchp-pod@.service", "kchp-pod@*.service.d/50-kirocrew-pod.conf")
+
+_CLEAN_FAILED = '{ echo \'KCHP-RESULT {"ok": false, "code": "clean_failed"}\'; exit 1; }'
+#: The fixed script that cleans an attached host on the owner's detach: it deletes the
+#: pod unit files of :data:`UNIT_FILES` (a drop-in folder only once it is empty, so the
+#: owner's own overrides stay), then the host pods folder, and nothing else. It refuses
+#: when the folder's path is a symlink, and answers ``clean_failed`` when a removal
+#: fails, so a unit file it could not remove keeps the folder.
+CLEAN_SCRIPT = (
+    "set -u\n"
+    'D="$HOME/kirocrew-host-pods"\n'
+    'if [ -L "$D" ]; then echo \'KCHP-RESULT {"ok": false, "code": "clean_refused"}\'; exit 1; fi\n'
+    'U="$HOME/.config/systemd/user"\n'
+    'if [ -d "$U" ] && [ ! -L "$U" ]; then\n'
+    f'  rm -f -- "$U"/kchp-pod@.service || {_CLEAN_FAILED}\n'
+    '  for F in "$U"/kchp-pod@*.service.d/50-kirocrew-pod.conf; do\n'
+    '    [ -e "$F" ] || continue\n'
+    '    [ -L "$(dirname "$F")" ] && continue\n'
+    f'    rm -f -- "$F" || {_CLEAN_FAILED}\n'
+    '    rmdir -- "$(dirname "$F")" 2>/dev/null\n'
+    "  done\n"
+    "  command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/null 2>&1\n"
+    "fi\n"
+    f'rm -rf -- "$D" || {_CLEAN_FAILED}\n'
+    "echo 'KCHP-RESULT {\"ok\": true}'\n"
+)
+
+
 class ScriptRefused(ValueError):
     """A verb or an argument that is not one; nothing was built."""
 
 
-def _job() -> tuple[str, str]:
-    """``(sha12, base64 of the gzipped job source)``, read from the package."""
-    source = Path(__file__).with_name("host_pod_job.py").read_bytes()
-    digest = hashlib.sha256(source).hexdigest()[:12]
-    packed = base64.b64encode(gzip.compress(source, mtime=0)).decode("ascii")
-    return digest, packed
+#: The files the host job is, in the order a script writes them: the job last, so a folder
+#: that has it has them all.
+JOB_FILES = (
+    "host_pod_job_env.py",
+    "host_pod_job_probe.py",
+    "host_pod_job_token.py",
+    "host_pod_job_up.py",
+    "host_pod_job.py",
+)
+
+
+def job_digest() -> str:
+    """The first 12 hex digits of the SHA-256 over :data:`JOB_FILES`: the folder's name."""
+    hasher = hashlib.sha256()
+    for name in JOB_FILES:
+        hasher.update(name.encode("ascii") + b"\0" + Path(__file__).with_name(name).read_bytes())
+    return hasher.hexdigest()[:12]
+
+
+def _job() -> tuple[str, list[tuple[str, str]]]:
+    """``(sha12, [(file name, base64 of its gzipped source)])``, read from the package."""
+    packed = [
+        (
+            name,
+            base64.b64encode(
+                gzip.compress(Path(__file__).with_name(name).read_bytes(), mtime=0)
+            ).decode("ascii"),
+        )
+        for name in JOB_FILES
+    ]
+    return job_digest(), packed
 
 
 def script(verb: str, *args: str) -> str:
@@ -97,6 +158,8 @@ def script(verb: str, *args: str) -> str:
         if not isinstance(value, str) or not pattern.match(value):
             raise ScriptRefused(f"an argument of {verb} is not one")
     digest, packed = _job()
+    writes = [f' && echo {data} | $B64D | gunzip > "$T/{name}"' for name, data in packed]
+    moves = [f' && mv -f "$T/{name}" "$K/{name}"' for name, _data in packed]
     quoted = " ".join(shlex.quote(a) for a in (verb, *args))
     no_python = RESULT_MARK + json.dumps(
         {"ok": False, "code": host_python.NO_PYTHON, "detail": "no Python 3.7 or later"}
@@ -121,22 +184,33 @@ def script(verb: str, *args: str) -> str:
         "fi\n"
         'D="$HOME/kirocrew-host-pods"\n'
         'mkdir -p "$D"\n'
-        f'J="$D/job-{digest}.py"\n'
-        # A temp file of this script's own (``$$``): two scripts that start together on
-        # one host both write the job, and each renames its own copy into place.
-        f'if [ ! -f "$J" ]; then echo {packed} | base64 -d | gunzip > "$J.$$" '
-        '&& mv -f "$J.$$" "$J" || { rm -f "$J.$$"; [ -f "$J" ] || exit 3; }; fi\n'
+        f'K="$D/job-{digest}"\n'
+        'J="$K/host_pod_job.py"\n'
+        # ``base64 -d`` on Linux and macOS 13 or later, ``-D`` on an older macOS.
+        'B64D="base64 -d"; echo | base64 -d >/dev/null 2>&1 || B64D="base64 -D"\n'
+        # A temp folder of this script's own (``$$``): two scripts that start together on
+        # one host both write the job, and each renames its own copies into place, the
+        # job last, so a folder holding the job holds its sibling too.
+        'if [ ! -f "$J" ]; then\n'
+        '  T="$D/.job-$$"\n'
+        '  mkdir -p "$T" "$K"' + "".join(writes) + "".join(moves) + "\n"
+        '  rm -rf "$T" 2>/dev/null\n'
+        '  [ -f "$J" ] || exit 3\n'
+        "fi\n"
         f'exec "$KCHO_PY" "$J" {quoted}\n'
     )
 
 
 __all__ = [
+    "JOB_FILES",
     "JOB_PYTHON",
     "NO_TOOLS",
     "REPO_URL",
     "RESULT_MARK",
     "TOOLS",
+    "UNIT_FILES",
     "VERBS",
     "ScriptRefused",
+    "job_digest",
     "script",
 ]

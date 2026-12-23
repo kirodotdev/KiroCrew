@@ -8288,6 +8288,7 @@
       "defaultValue": {
         "max_live_per_app": 2,
         "lifetime_hours": 4,
+        "max_attached_per_app": 3,
         "sizes": [
           "light",
           "light-x86"
@@ -8321,6 +8322,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4
+    },
+    {
+      "path": "app_hosts.max_attached_per_app",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Attached machines per app",
+      "help": "The most machines you already have, reached over SSH, that you may attach for one app. They cost nothing here and have no lifetime, so they do not count against Hosts per app. 0 stops attaching. Default 3; loads clamped to [0, 20].",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 3
     },
     {
       "path": "app_hosts.sizes",

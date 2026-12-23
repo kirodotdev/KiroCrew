@@ -106,6 +106,8 @@ POD_SEND_UNSUPPORTED = "pod_send_unsupported"
 POD_OPEN_NOT_LOCAL = "pod_open_not_local"
 #: Refused: opening needs a ``forward``, and the host's lane has none.
 POD_OPEN_UNSUPPORTED = "pod_open_unsupported"
+#: Refused: the attached host's last preflight says it cannot run pods (nothing is sent).
+HOST_CANNOT_RUN_PODS = "host_cannot_run_pods"
 #: Refused: the app already has :data:`MAX_PODS_PER_HOST` pods on this host.
 POD_LIMIT_REACHED = "pod_limit_reached"
 #: Refused: an ``up`` of this pod is still running, or its forward is already opening.
@@ -123,6 +125,22 @@ FORWARD_LIMIT_REACHED = "forward_limit_reached"
 #: Keys of the host's ``pod status --json`` a status answer passes on when the host's
 #: build prints them (a build may print none of them).
 STATUS_PASS_KEYS = ("sign_in", "sign_in_problem", "backend", "not_enforced", "process")
+#: What an ``up`` on an attached host says of the pod's sign-in. The pod there never reads
+#: the machine's own sign-in (its home is inside the host pods folder, an inherited key is
+#: dropped: ``host_pod_job_env.confined``, and every ``pod up`` there passes ``--sign-in
+#: none``: ``host_pod_job.CONFINED_SIGN_IN``), and no pod key is carried to it, so it
+#: starts signed out.
+KEY_NOT_CARRIED = "pod_key_not_carried"
+KEY_NOT_CARRIED_NOTE = (
+    "No Kiro API key was carried to this machine, so the pod starts signed out. It never "
+    "uses this machine's own Kiro Crew sign-in."
+)
+#: What an ``up`` that found the pod already running says instead: the job left that pod,
+#: and whatever sign-in it has, as it was.
+KEY_NOT_CARRIED_RUNNING_NOTE = (
+    "The pod was already running, so it and its sign-in were left unchanged. No Kiro API "
+    "key was carried to this machine."
+)
 #: The most characters one passed-on status value may have once encoded.
 _MAX_PASSED_CHARS = 4000
 
@@ -191,13 +209,23 @@ def _lines(value: Any, row: hs._Row) -> int:
 def lane_pod_parts(provider_id: str) -> tuple[str, ...]:
     """What lane *provider_id*'s descriptor says its hosts offer pods. Blocking (the seam read).
 
-    ``()`` for a lane the deployment does not offer, or one that declares nothing valid.
+    ``()`` for a lane the deployment does not offer, one that declares nothing valid, or one
+    this gateway cannot run (``hosts_sdk.runs_here``, the rule ``offered_lanes`` applies).
     """
+    from kiro_crew.cloud.attach_engine import ATTACH_REMOTE_PROVISIONER
     from kiro_crew.platform.interfaces_pods import pod_parts
     from kiro_crew.platform.provisioner_listing import offered_provisioners
 
-    for lane in offered_provisioners():
+    # Core's own attach lane is known without reading the deployment's lanes, whose listing
+    # loads cloud configuration: a read of an attached host stays off that file read.
+    if provider_id == ATTACH_REMOTE_PROVISIONER.id:
+        lanes = [ATTACH_REMOTE_PROVISIONER]
+    else:
+        lanes = offered_provisioners()
+    for lane in lanes:
         if lane.id == provider_id:
+            if not hs.runs_here(lane):
+                return ()
             return pod_parts(getattr(lane, "pod_transport", ()))
     return ()
 
@@ -221,10 +249,43 @@ def _ready(job: Any, row: hs._Row, parts: tuple[str, ...]) -> None:
 
     if not parts:
         raise hs._refuse(row, PODS_UNSUPPORTED, "this host's lane carries no pods")
+    from kiro_crew.cloud.attach_engine import is_attached
+
     if job.removed_at or job.removal_requested_at:
         raise hs._refuse(row, HOST_NOT_READY, "the host is being removed")
-    if job.status != lj.DONE or not job.instance_id:
+    standing = job.instance_id or (is_attached(job) and job.profile)
+    if job.status != lj.DONE or not standing:
         raise hs._refuse(row, HOST_NOT_READY, f"the host is {job.status}")
+
+
+def can_run_pods(job: Any) -> bool:
+    """Whether an ``up`` may be tried on *job*: its lane carries pods, and on an attached host
+    the last preflight passed. Blocking (the seam read)."""
+    from kiro_crew.cloud.attach_engine import is_attached
+
+    if not lane_pod_parts(job.provider_id):
+        return False
+    if not is_attached(job):
+        return True
+    preflight = (getattr(job, "attach", None) or {}).get("preflight")
+    return isinstance(preflight, dict) and preflight.get("ok") is True
+
+
+def _preflight_refusal(job: Any, row: hs._Row) -> None:
+    """Refuse an ``up`` on an attached host whose last preflight says it cannot run pods."""
+    from kiro_crew.cloud.attach_engine import is_attached
+
+    if not is_attached(job) or can_run_pods(job):
+        return
+    preflight = (getattr(job, "attach", None) or {}).get("preflight")
+    missing = preflight.get("missing") if isinstance(preflight, dict) else None
+    said = " ".join(str(m) for m in missing) if isinstance(missing, list) and missing else ""
+    raise hs._refuse(
+        row,
+        HOST_CANNOT_RUN_PODS,
+        (said or "The host has not passed a preflight.")
+        + " Fix it on the host, then check the host again.",
+    )
 
 
 def _own_pod(job: Any, name: str, row: hs._Row) -> None:
@@ -335,7 +396,12 @@ async def _transport(state: Any, job: Any, row: hs._Row) -> Any:
     row.hide = hs._owner_profile(job)
 
     def make() -> Any:
-        engine = hs._hc()._engine(state, job.provider_id)
+        from kiro_crew.cloud import attach_engine
+
+        if attach_engine.is_attached(job):
+            engine: Any = attach_engine.engine_for_job(job)
+        else:
+            engine = hs._hc()._engine(state, job.provider_id)
         factory = getattr(engine, "pod_transport", None)
         if not callable(factory):
             return None
@@ -493,6 +559,7 @@ async def pod(
                 raise hs._refuse(row, hs.INVALID_ARGUMENT, "fetch_bases is True or False")
             row.resources = _resources(jid, pod_name, f"commit={sha[:12]}")
             state, job, lane, parts = await _host(sdk, row, jid)
+            _preflight_refusal(job, row)
             return await _up(
                 state, job, lane, pod_name, path, sha, row, fetch_bases=fetch_bases, parts=parts
             )
@@ -758,6 +825,13 @@ async def _up(
         view["previous_commit"] = previous if _COMMIT_RE.match(previous) else ""
     if outcome == "already_running":
         view.update(_pod_fields(_dict(answer.get("pod"))))
+    from kiro_crew.cloud.attach_engine import is_attached
+
+    if is_attached(job):
+        view["key_delivered"] = False
+        running = outcome == "already_running"
+        view["sign_in_note"] = KEY_NOT_CARRIED_RUNNING_NOTE if running else KEY_NOT_CARRIED_NOTE
+        view["sign_in_code"] = KEY_NOT_CARRIED
     return view
 
 
@@ -1085,7 +1159,10 @@ async def pod_close(sdk: "AppHostsSDK", job_id: Any, name: Any) -> dict[str, Any
 __all__ = [
     "FORWARD_LIMIT_REACHED",
     "FORWARD_SECS",
+    "HOST_CANNOT_RUN_PODS",
     "HOST_NOT_READY",
+    "KEY_NOT_CARRIED",
+    "KEY_NOT_CARRIED_NOTE",
     "MAX_FORWARDS_PER_APP",
     "MAX_LOG_LINES",
     "MAX_PODS_PER_HOST",
@@ -1101,6 +1178,7 @@ __all__ = [
     "UNKNOWN_POD",
     "UNKNOWN_VERB",
     "VERBS",
+    "can_run_pods",
     "close_forward",
     "close_job_forwards",
     "lane_pod_parts",

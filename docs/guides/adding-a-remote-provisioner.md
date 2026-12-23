@@ -83,6 +83,7 @@ A descriptor says which lanes exist and how to draw each one. It never says how 
 | `pod_transport` | What your hosts offer an app's pods: `()`, `("run",)` or `("run", "forward")` | `ctx.hosts.pod*` and `providers()` | Yours; see [F. Carrying pods](#f-carrying-pods) |
 | `billed_to_owner` | Whether a machine of this lane is billed to the owner; `False` when you do not say | `providers()` (`bills`) | Yours; a plain fact for an app's dialog, nothing in core acts on it |
 | `short_label` | A few words for where `label` does not fit, or `""` to use `label` | `providers()` (`short_label`) | Yours; edition-owned copy like `label` |
+| `attaches` | Whether the lane's hosts are machines the owner already has, attached rather than launched; `False` when you do not say | `ctx.hosts.launch` (refuses `attach_only`), `providers()` (`attach`, `removal`) | Core's own `ssh_attach` lane sets it; see [Example 3](#example-3-a-machine-the-owner-already-has-the-attach-lane) |
 
 ### `RemoteProvisionerProvider` — the provider
 
@@ -269,6 +270,28 @@ The two things people get wrong here:
 
 **Assuming a light bootstrap means a light `teardown`.** A prebuilt image makes `provision` fast; it does nothing for the confirmation `teardown` owes. A leased environment that was never released keeps billing exactly like an EC2 instance would.
 
+### Example 3: a machine the owner already has (the attach lane)
+
+`cloud/attach_engine.py` is core's own lane, `ssh_attach`, and the one in this repository
+whose hosts are not launched. The owner types an ssh destination on an app's page
+(`POST /api/hosts/attached`), and the machine becomes a host of that app. It shows how
+little a lane needs when it only carries pods:
+
+| Piece | What it does |
+|---|---|
+| Descriptor | `attaches=True`, `billed_to_owner=False`, `pod_transport=("run", "forward")`. `hosts_sdk.offered_lanes` adds it whatever provider is composed, so no provider lists it |
+| `provision` | Raises: `ctx.hosts.launch` refuses `attach_only` before it is reached |
+| `pod_transport` | `cloud/ssh_pod_transport.SshPodTransport`: `run` is `ssh -T ... -- <destination> 'exec sh -s'` with the script on stdin, `forward` a loopback `ssh -N -L` |
+| Removal | Detach (`apps/hosts_attach.detach`): stop this product's pods there and forget the record. The machine is never deleted, stopped or changed |
+
+The record is still a `LaunchJob` (`status=done`, `profile` the destination, `attach`
+holding the port, the remote user and the last preflight), so the launch lock, `app_pods`
+and every pod call work as on a launched host. It counts against its own limit,
+`app_hosts.max_attached_per_app`. What differs, and why: the owner's ssh configuration and
+host keys are used as they are, never weakened; the job never runs `sudo` there
+(`KCHP_SUDO=no`), so it uses a systemd unit only when lingering is already on; and the host
+may have no Kiro Crew at all, so the pod driver is picked by what the host can do (below).
+
 ## F. Carrying pods
 
 An app that launched a host on your lane can run a pod of an unfinished commit there
@@ -311,7 +334,12 @@ a Session Manager port forward for `forward`, about 80 lines.
   nothing).
 - A Python 3.7 or later: `python3`, the interpreter of the host's own `kirocrew` launcher, or
   a `python3.X` (else `no_python`).
-- A `kirocrew` with the `pod` verbs, in `~/.local/bin` or on `PATH`.
+- A pod driver. The host's own `kirocrew` (in `~/.local/bin` or on `PATH`) is used only when
+  its help lists every option and verb the job runs and its own interpreter finds the runner
+  this host needs; otherwise a Python 3.12 or later installs the sent checkout into its own
+  worktree (`bootstrap`). An installed one that fails naming a missing option or runner is
+  replaced by that install once. The pod's state and the attach preflight say which driver
+  ran and why.
 - Egress to the repository the host clones; a host that cannot fetch fails `fetch_failed`.
 - Nothing about systemd. On a host booted with systemd the job runs as a user unit and
   needs lingering for its user (`no_linger` otherwise); on any other host it runs as a
