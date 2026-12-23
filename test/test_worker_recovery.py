@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -1051,6 +1052,39 @@ def test_a_restored_worker_whose_seed_left_its_window_is_seeded(tmp_path, monkey
     assert slot is not None and slot._disk_older_count > 0
     assert not any(r.get("role") == "user" for r in slot.messages)
     assert wr._never_seeded(slot) is False
+
+
+def test_a_conductor_whose_tab_waits_for_its_restore_is_not_gone() -> None:
+    state = SimpleNamespace(_slots={}, unrestored_slot_keys={"chat-1"})
+    assert wr._conductor_live(state, "dashboard:chat-1") is True
+    assert wr._conductor_live(state, "chat-2") is False
+
+
+def test_a_binding_another_handle_holds_for_a_moment_is_still_swept(monkeypatch) -> None:
+    """Windows refuses a read while a writer replaces the file: a pass that skipped it
+    would leave the item with no worker and no word."""
+    from kiro_crew import atomic_write
+
+    _bound_item()
+    held = [PermissionError(13, "sharing violation")]
+    real = atomic_write._read_bytes
+
+    def read(path: Any, cap: Any) -> bytes:
+        if held and path.parent == wl.bindings_dir():
+            raise held.pop()
+        return real(path, cap)
+
+    monkeypatch.setattr(atomic_write, "_read_bytes", read)
+    monkeypatch.setattr(Path, "read_text", lambda self, **_kw: read(self, None).decode())
+    monkeypatch.setattr(atomic_write, "retry_read_sharing_window", _twice)
+    assert len(wr.orphaned_items({wr._worker_key(CONDUCTOR)})) == 1 and not held
+
+
+def _twice(read: Any, _path: Any) -> Any:
+    try:
+        return read()
+    except PermissionError:
+        return read()
 
 
 def test_a_worker_that_holds_only_a_note_was_never_seeded() -> None:

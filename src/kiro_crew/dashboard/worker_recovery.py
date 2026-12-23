@@ -355,9 +355,11 @@ GONE_CONDUCTOR_SUMMARY = (
 
 
 def _conductor_live(state: Any, conductor_key: str) -> bool:
-    """Whether *conductor_key*'s session has a slot here (an archived one revived
-    counts; a closed one does not). No IO."""
+    """Whether *conductor_key*'s session is open here: it has a slot, or its tab is still
+    to be restored (a closed one has neither). No IO."""
     want = _worker_key(conductor_key)
+    if any(want == _worker_key(k) for k in getattr(state, "unrestored_slot_keys", None) or ()):
+        return True
     return any(
         _worker_key(slot.key) == want or _worker_key(_session_key(slot)) == want
         for slot in list(getattr(state, "_slots", {}).values())
@@ -1402,8 +1404,7 @@ ORPHAN_SUMMARY = (
 )
 
 
-#: How long an orphan report waits for the event loop to say who is live; past it the
-#: report is a miss and is tried again.
+#: How long an orphan report waits for the loop to say who is live; past it, a miss.
 LIVE_READ_SECS = 30.0
 #: The summary for a worker whose session is open but never got its seed.
 UNSEEDED_SUMMARY = (
@@ -1414,12 +1415,9 @@ UNSEEDED_SUMMARY = (
 
 
 def _never_seeded(slot: Any) -> bool:
-    """Whether *slot* holds no turn at all: no row of one, none running, none queued.
-
-    Reads the sidebar's rows (``summary_rows``), so a restored slot whose window is
-    still pending answers from its tail and nothing is read from disk on the loop.
-    Rows older than the window (``_disk_older_count``) mean it held a turn once.
-    """
+    """Whether *slot* holds no turn at all: no row of one, none running, none queued. Reads
+    the sidebar's rows (``summary_rows``): nothing is read from disk on the loop. Rows
+    older than the window (``_disk_older_count``) mean it held a turn once."""
     from kiro_crew.dashboard.slot_projection import summary_rows
     from kiro_crew.dashboard.transient_resume import _turn_row
 
@@ -1488,6 +1486,8 @@ def orphaned_items(live: set[str]) -> list[tuple[str, str, str]]:
     names. BLOCKING."""
     import json
 
+    from kiro_crew.atomic_write import read_bytes_with_retry
+
     found: list[tuple[str, str, str]] = []
     try:
         files = sorted(work_ledger.bindings_dir().glob("*.json"))
@@ -1495,7 +1495,7 @@ def orphaned_items(live: set[str]) -> list[tuple[str, str, str]]:
         return found
     for path in files:
         try:
-            worker = json.loads(path.read_text(encoding="utf-8")).get("worker_slot_key")
+            worker = json.loads(read_bytes_with_retry(path)).get("worker_slot_key")
         except (OSError, ValueError, AttributeError):
             continue
         if isinstance(worker, str) and worker and (owes := _orphan(worker, live)):
